@@ -10,6 +10,18 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { AiPendingActionRepository } from '../../../../../data/repositories/AiPendingActionRepository'
 import { hasRequiredFeatures } from '../../../../../lib/auth'
 import { serializePendingActionForClient } from '../../../../../lib/pending-action-client'
+import {
+  resolvePendingActionApiKeyCannotDecideMessage,
+  resolvePendingActionInvalidIdMessage,
+  resolvePendingActionInvalidJsonBodyMessage,
+  resolvePendingActionInvalidReconcileBodyMessage,
+  resolvePendingActionMissingFeatureMessage,
+  resolvePendingActionNotFoundMessage,
+  resolvePendingActionReconcileInternalErrorMessage,
+  resolvePendingActionReconcileValidationMessages,
+  resolvePendingActionUnauthenticatedMessage,
+  type PendingActionReconcileValidationMessages,
+} from '../../../../../lib/pending-action-messages'
 import { executePendingActionReconcile } from '../../../../../lib/pending-action-reconcile'
 import { AI_PENDING_ACTION_APPROVE_FEATURE } from '../../../../../lib/pending-action-types'
 
@@ -23,44 +35,60 @@ const logger = createLogger('ai_assistant')
  * action to `pending`/`cancelled`/`expired` or replays a mutation. Only a
  * signed-in approver who explicitly confirms they verified the target system's
  * audit records may record a terminal `confirmed` (`applied`) or `failed`
- * (`not_applied`) outcome once the configured staleness window has elapsed.
+ * (`not_applied`) outcome once the configured staleness window has elapsed and
+ * no live worker holds the execution lease.
  */
 
 const REQUIRED_FEATURE = 'ai_assistant.view'
 
-const idParamSchema = z.object({
-  id: z.string().trim().pipe(z.guid('id must be a UUID')),
-})
-
-const bodySchema = z
-  .object({
-    outcome: z.enum(['applied', 'not_applied']),
-    auditVerified: z.literal(true),
-    reason: z
-      .string()
-      .max(500, 'reason must be at most 500 characters')
-      .optional(),
-    recordId: z
-      .string()
-      .trim()
-      .min(1, 'recordId must not be empty')
-      .max(256, 'recordId must be at most 256 characters')
-      .optional(),
-    commandName: z
-      .string()
-      .trim()
-      .min(1, 'commandName must not be empty')
-      .max(256, 'commandName must be at most 256 characters')
-      .optional(),
+function buildIdParamSchema(messages: PendingActionReconcileValidationMessages) {
+  return z.object({
+    id: z.string().trim().pipe(z.guid(messages.idUuid)),
   })
-  .strict()
-  .refine(
-    (value) => value.outcome === 'applied' || (value.recordId === undefined && value.commandName === undefined),
-    {
-      message: 'recordId and commandName may only be supplied when outcome is "applied".',
-      path: ['recordId'],
-    },
+}
+
+function buildBodySchema(messages: PendingActionReconcileValidationMessages) {
+  return z
+    .object({
+      outcome: z.enum(['applied', 'not_applied'], { error: messages.invalidOutcome }),
+      auditVerified: z.literal(true, { error: messages.auditVerifiedRequired }),
+      reason: z
+        .string()
+        .max(500, messages.reasonMax)
+        .optional(),
+      recordId: z
+        .string()
+        .trim()
+        .min(1, messages.recordIdEmpty)
+        .max(256, messages.recordIdMax)
+        .optional(),
+      commandName: z
+        .string()
+        .trim()
+        .min(1, messages.commandNameEmpty)
+        .max(256, messages.commandNameMax)
+        .optional(),
+    })
+    .strict()
+    .refine(
+      (value) => value.outcome === 'applied' || (value.recordId === undefined && value.commandName === undefined),
+      {
+        message: messages.appliedOnlyFields,
+        path: ['recordId'],
+      },
+    )
+}
+
+function localizeValidationIssues(
+  issues: z.core.$ZodIssue[],
+  messages: PendingActionReconcileValidationMessages,
+): z.core.$ZodIssue[] {
+  return issues.map((issue) =>
+    issue.code === 'unrecognized_keys'
+      ? { ...issue, message: messages.unrecognizedKeys }
+      : issue,
   )
+}
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'AI Assistant',
@@ -71,7 +99,8 @@ export const openApi: OpenApiRouteDoc = {
       summary: 'Reconcile a stale executing AI pending action after verifying target-system audit records.',
       description:
         'Allows a signed-in approver holding `ai_assistant.pending_actions.approve` to resolve ' +
-        'a stale `executing` pending action after confirming target-system audit records (`auditVerified: true`). ' +
+        'a stale `executing` pending action after confirming target-system audit records (`auditVerified: true`) ' +
+        'and confirming no live worker holds its execution lease. ' +
         'Outcome `applied` transitions `executing → confirmed` with reconciliation metadata (non-replayable); ' +
         'outcome `not_applied` transitions `executing → failed` with `error.code = "reconciled_not_applied"`, ' +
         'releasing the idempotency key for a fresh proposal without blind retry. ' +
@@ -88,7 +117,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthenticated caller.' },
         { status: 403, description: 'API key caller or caller lacks `ai_assistant.view` / `ai_assistant.pending_actions.approve`.' },
         { status: 404, description: 'Pending action not found in the caller scope.' },
-        { status: 409, description: 'Pending action is not in `executing` status, already has an execution result, or has not exceeded the staleness window.' },
+        { status: 409, description: 'Pending action is not in `executing` status, already has an execution result, has not exceeded the staleness window, or is still actively executing.' },
         { status: 500, description: 'Unexpected server failure during reconciliation.' },
       ],
     },
@@ -130,20 +159,21 @@ async function readRequestBody(req: NextRequest): Promise<unknown> {
 export async function POST(req: NextRequest, context: RouteContext): Promise<Response> {
   const auth = await getAuthFromRequest(req)
   if (!auth) {
-    return jsonError(401, 'Unauthorized', 'unauthenticated')
+    return jsonError(401, await resolvePendingActionUnauthenticatedMessage(), 'unauthenticated')
   }
   if (auth.isApiKey) {
     return jsonError(
       403,
-      'Pending actions are decided by a signed-in user, not an API key.',
+      await resolvePendingActionApiKeyCannotDecideMessage(),
       'api_key_cannot_decide',
     )
   }
 
+  const validationMessages = await resolvePendingActionReconcileValidationMessages()
   const rawParams = await context.params
-  const paramResult = idParamSchema.safeParse(rawParams)
+  const paramResult = buildIdParamSchema(validationMessages).safeParse(rawParams)
   if (!paramResult.success) {
-    return jsonError(400, 'Invalid pending action id.', 'validation_error', {
+    return jsonError(400, await resolvePendingActionInvalidIdMessage(), 'validation_error', {
       issues: paramResult.error.issues,
     })
   }
@@ -151,12 +181,12 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
 
   const rawBody = await readRequestBody(req)
   if (rawBody === BAD_JSON) {
-    return jsonError(400, 'Invalid JSON body.', 'validation_error')
+    return jsonError(400, await resolvePendingActionInvalidJsonBodyMessage(), 'validation_error')
   }
-  const bodyResult = bodySchema.safeParse(rawBody)
+  const bodyResult = buildBodySchema(validationMessages).safeParse(rawBody)
   if (!bodyResult.success) {
-    return jsonError(400, 'Invalid reconcile body.', 'validation_error', {
-      issues: bodyResult.error.issues,
+    return jsonError(400, await resolvePendingActionInvalidReconcileBodyMessage(), 'validation_error', {
+      issues: localizeValidationIssues(bodyResult.error.issues, validationMessages),
     })
   }
   const parsedBody = bodyResult.data
@@ -170,13 +200,17 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     })
 
     if (!hasRequiredFeatures([REQUIRED_FEATURE], acl.features, acl.isSuperAdmin, rbacService)) {
-      return jsonError(403, `Caller lacks required feature "${REQUIRED_FEATURE}".`, 'forbidden')
+      return jsonError(
+        403,
+        await resolvePendingActionMissingFeatureMessage(REQUIRED_FEATURE),
+        'forbidden',
+      )
     }
 
     if (!hasRequiredFeatures([AI_PENDING_ACTION_APPROVE_FEATURE], acl.features, acl.isSuperAdmin, rbacService)) {
       return jsonError(
         403,
-        `Caller lacks required feature "${AI_PENDING_ACTION_APPROVE_FEATURE}".`,
+        await resolvePendingActionMissingFeatureMessage(AI_PENDING_ACTION_APPROVE_FEATURE),
         'forbidden',
       )
     }
@@ -184,7 +218,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     if (!auth.tenantId) {
       return jsonError(
         404,
-        `No pending action "${pendingActionId}" accessible to the caller.`,
+        await resolvePendingActionNotFoundMessage(),
         'pending_action_not_found',
       )
     }
@@ -199,7 +233,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     if (!row) {
       return jsonError(
         404,
-        `No pending action "${pendingActionId}" accessible to the caller.`,
+        await resolvePendingActionNotFoundMessage(),
         'pending_action_not_found',
       )
     }
@@ -236,7 +270,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     })
     return jsonError(
       500,
-      'Failed to reconcile pending action.',
+      await resolvePendingActionReconcileInternalErrorMessage(),
       'reconcile_internal_error',
     )
   }

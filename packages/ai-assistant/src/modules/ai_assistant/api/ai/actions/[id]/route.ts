@@ -145,8 +145,13 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
 
     const action = serializePendingActionWithRequester(row)
     if (row.status === 'executing') {
+      const executionActive =
+        typeof repo.isExecutionActive === 'function'
+          ? await repo.isExecutionActive({ tenantId: auth.tenantId, pendingActionId: row.id })
+          : false
       const reconciliation = evaluateExecutingReconciliation(row, {
         canReconcile: canApproveAny,
+        executionActive,
       })
       if (reconciliation) action.reconciliation = reconciliation
     }

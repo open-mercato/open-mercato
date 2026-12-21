@@ -382,6 +382,7 @@ describe('PendingActionDetailPageClient', () => {
       reconciliation: {
         eligible: true,
         stale: true,
+        executionActive: false,
         startedAt: '2026-10-22T10:01:00.000Z',
         staleAfterSeconds: 1800,
         ageSeconds: 2400,
@@ -451,6 +452,7 @@ describe('PendingActionDetailPageClient', () => {
         reconciliation: {
           eligible: false,
           stale: false,
+          executionActive: false,
           startedAt: '2026-10-22T10:01:00.000Z',
           staleAfterSeconds: 1800,
           ageSeconds: 120,
@@ -467,6 +469,101 @@ describe('PendingActionDetailPageClient', () => {
     expect(screen.getByText(/1680s/)).toBeTruthy()
   })
 
+  it('ticks down the executing countdown and automatically refreshes at eligibility time without navigation', async () => {
+    jest.useFakeTimers()
+    try {
+      let fetchCount = 0
+      let becomeEligible = false
+      respondWith(() => {
+        fetchCount += 1
+        return {
+          ok: true,
+          status: 200,
+          result: makeAction({
+            status: 'executing',
+            reconciliation: becomeEligible
+              ? {
+                  eligible: true,
+                  stale: true,
+                  executionActive: false,
+                  startedAt: '2026-10-22T10:01:00.000Z',
+                  staleAfterSeconds: 1800,
+                  ageSeconds: 1800,
+                  retryAfterSeconds: 0,
+                  correlationId: 'corr-auto-1',
+                  canReconcile: true,
+                }
+              : {
+                  eligible: false,
+                  stale: false,
+                  executionActive: false,
+                  startedAt: '2026-10-22T10:01:00.000Z',
+                  staleAfterSeconds: 1800,
+                  ageSeconds: 1798,
+                  retryAfterSeconds: 2,
+                  correlationId: 'corr-auto-1',
+                  canReconcile: true,
+                },
+          }),
+        }
+      })
+
+      renderWithProviders(<PendingActionDetailPageClient id={ACTION_ID} />, { dict })
+
+      expect(await screen.findByText(dict['ai_assistant.pendingActions.detail.executingTitle'])).toBeTruthy()
+      expect(screen.queryByText(dict['ai_assistant.pendingActions.actions.reconcile'])).toBeNull()
+      expect(screen.getByText(/2s/)).toBeTruthy()
+
+      await act(async () => {
+        jest.advanceTimersByTime(1_000)
+      })
+      expect(screen.getByText(/1s/)).toBeTruthy()
+
+      becomeEligible = true
+      await act(async () => {
+        jest.advanceTimersByTime(1_000)
+      })
+
+      expect(await screen.findByText(dict['ai_assistant.pendingActions.detail.executingStaleTitle'])).toBeTruthy()
+      expect(screen.getByText(dict['ai_assistant.pendingActions.actions.reconcile'])).toBeTruthy()
+      const settledFetchCount = fetchCount
+
+      await act(async () => {
+        jest.advanceTimersByTime(15_000)
+      })
+      expect(fetchCount).toBe(settledFetchCount)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('keeps the reconcile button hidden and explains when a stale action is still actively running', async () => {
+    respondWith(() => ({
+      ok: true,
+      status: 200,
+      result: makeAction({
+        status: 'executing',
+        reconciliation: {
+          eligible: false,
+          stale: true,
+          executionActive: true,
+          startedAt: '2026-10-22T10:01:00.000Z',
+          staleAfterSeconds: 1800,
+          ageSeconds: 2400,
+          retryAfterSeconds: 0,
+          correlationId: 'corr-live-1',
+          canReconcile: true,
+        },
+      }),
+    }))
+    renderWithProviders(<PendingActionDetailPageClient id={ACTION_ID} />, { dict })
+
+    expect(
+      await screen.findByText(dict['ai_assistant.pendingActions.detail.executingStillActiveDescription']),
+    ).toBeTruthy()
+    expect(screen.queryByText(dict['ai_assistant.pendingActions.actions.reconcile'])).toBeNull()
+  })
+
   it('submits reconciliation via Cmd/Ctrl+Enter only after audit verification is checked', async () => {
     let action = makeAction({
       status: 'executing',
@@ -474,6 +571,7 @@ describe('PendingActionDetailPageClient', () => {
       reconciliation: {
         eligible: true,
         stale: true,
+        executionActive: false,
         startedAt: '2026-10-22T10:01:00.000Z',
         staleAfterSeconds: 1800,
         ageSeconds: 2400,

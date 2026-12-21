@@ -1,6 +1,22 @@
+const requestHeaders = { acceptLanguage: '' }
+
+jest.mock('next/headers', () => ({
+  cookies: async () => ({ get: () => undefined }),
+  headers: async () => ({
+    get: (name: string) => (name.toLowerCase() === 'accept-language' ? requestHeaders.acceptLanguage : null),
+  }),
+}))
+
+import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AiPendingAction } from '../../data/entities'
 import type { AiPendingActionRepository } from '../../data/repositories/AiPendingActionRepository'
+import enTranslations from '../../i18n/en.json'
+import plTranslations from '../../i18n/pl.json'
+import {
+  AiPendingActionExecutionActiveError,
+  runWithInProcessPendingActionExecutionLease,
+} from '../pending-action-execution-lease'
 import {
   AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS,
   AI_PENDING_ACTION_EXECUTING_STALE_ENV_VAR,
@@ -54,7 +70,10 @@ function makeRow(overrides: Partial<Row> = {}): Row {
   } as Row
 }
 
-function makeRepoStub(initial: Row, options: { raceStatus?: AiPendingActionStatus } = {}) {
+function makeRepoStub(
+  initial: Row,
+  options: { raceStatus?: AiPendingActionStatus; executionActive?: boolean } = {},
+) {
   const row = { ...initial }
   const setStatus = jest.fn(
     async (
@@ -64,6 +83,9 @@ function makeRepoStub(initial: Row, options: { raceStatus?: AiPendingActionStatu
       extra?: Record<string, unknown>,
     ) => {
       if (id !== row.id) throw new Error(`not found: ${id}`)
+      if (options.executionActive && extra?.requireExecutionIdle === true) {
+        throw new AiPendingActionExecutionActiveError(id)
+      }
       if (options.raceStatus) {
         row.status = options.raceStatus
         throw new AiPendingActionStateError(options.raceStatus, nextStatus)
@@ -142,11 +164,28 @@ describe('evaluateExecutingReconciliation', () => {
     expect(state).toEqual({
       eligible: false,
       stale: false,
+      executionActive: false,
       startedAt: '2026-04-18T10:00:00.000Z',
       staleAfterSeconds: 1800,
       ageSeconds: 300,
       retryAfterSeconds: 1500,
       correlationId: 'corr-123',
+      canReconcile: true,
+    })
+  })
+
+  it('marks stale rows ineligible while executionActive is true', () => {
+    const row = makeRow({ resolvedAt: new Date('2026-04-18T10:00:00.000Z') })
+    const state = evaluateExecutingReconciliation(row, {
+      now: new Date('2026-04-18T10:40:00.000Z'),
+      staleAfterSeconds: 1800,
+      canReconcile: true,
+      executionActive: true,
+    })
+    expect(state).toMatchObject({
+      eligible: false,
+      stale: true,
+      executionActive: true,
       canReconcile: true,
     })
   })
@@ -174,6 +213,22 @@ describe('evaluateExecutingReconciliation', () => {
 })
 
 describe('executePendingActionReconcile', () => {
+  beforeAll(() => {
+    registerModules([
+      {
+        id: 'ai_assistant',
+        translations: {
+          en: enTranslations,
+          pl: plTranslations,
+        },
+      },
+    ] as Parameters<typeof registerModules>[0])
+  })
+
+  beforeEach(() => {
+    requestHeaders.acceptLanguage = ''
+  })
+
   const staleNow = new Date('2026-04-18T10:31:00.000Z')
   const freshNow = new Date('2026-04-18T10:05:00.000Z')
   const ctx = {
@@ -286,6 +341,7 @@ describe('executePendingActionReconcile', () => {
       { tenantId: TENANT_ID, organizationId: ORG_ID, userId: APPROVER_ID },
       expect.objectContaining({
         expectedStatus: 'executing',
+        requireExecutionIdle: true,
         resolvedByUserId: APPROVER_ID,
         now: staleNow,
       }),
@@ -384,6 +440,93 @@ describe('executePendingActionReconcile', () => {
       extra: { status: 'confirmed' },
     })
     expect(emitEvent).not.toHaveBeenCalled()
+  })
+
+  it('refuses reconciliation with 409 execution_still_active when an in-process or cross-process lease is held', async () => {
+    const row = makeRow({ id: 'pa-active-lease-1' })
+    const stub1 = makeRepoStub(row)
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+
+    const inProcessResult = await runWithInProcessPendingActionExecutionLease(
+      { tenantId: TENANT_ID, pendingActionId: row.id },
+      () =>
+        executePendingActionReconcile({
+          action: row,
+          ctx,
+          outcome: 'not_applied',
+          auditVerified: true,
+          repo: stub1.repo,
+          emitEvent,
+          now: staleNow,
+          staleAfterSeconds: 1800,
+        }),
+    )
+    expect(inProcessResult).toMatchObject({
+      ok: false,
+      status: 409,
+      code: 'execution_still_active',
+      message: enTranslations['ai_assistant.pendingActions.errors.execution_still_active'],
+    })
+    expect(stub1.setStatus).not.toHaveBeenCalled()
+    expect(emitEvent).not.toHaveBeenCalled()
+
+    const stub2 = makeRepoStub(row, { executionActive: true })
+    const dbLeaseResult = await executePendingActionReconcile({
+      action: row,
+      ctx,
+      outcome: 'not_applied',
+      auditVerified: true,
+      repo: stub2.repo,
+      emitEvent,
+      now: staleNow,
+      staleAfterSeconds: 1800,
+    })
+    expect(dbLeaseResult).toMatchObject({
+      ok: false,
+      status: 409,
+      code: 'execution_still_active',
+    })
+    expect(emitEvent).not.toHaveBeenCalled()
+  })
+
+  it('localizes reconciliation error messages while preserving machine-readable codes', async () => {
+    requestHeaders.acceptLanguage = 'pl'
+    const row = makeRow()
+    const { repo } = makeRepoStub(row)
+
+    const unverified = await executePendingActionReconcile({
+      action: row,
+      ctx,
+      outcome: 'not_applied',
+      auditVerified: false,
+      repo,
+      now: staleNow,
+    })
+    expect(unverified).toMatchObject({
+      ok: false,
+      status: 400,
+      code: 'audit_verification_required',
+      message: plTranslations['ai_assistant.pendingActions.errors.audit_verification_required'],
+    })
+
+    const notStale = await executePendingActionReconcile({
+      action: row,
+      ctx,
+      outcome: 'not_applied',
+      auditVerified: true,
+      repo,
+      now: freshNow,
+      staleAfterSeconds: 1800,
+    })
+    expect(notStale).toMatchObject({
+      ok: false,
+      status: 409,
+      code: 'execution_not_stale',
+      message: plTranslations['ai_assistant.pendingActions.errors.execution_not_stale_detail'].replace(
+        '{seconds}',
+        '1800',
+      ),
+    })
   })
 
   it('reports event emit failures to telemetry without failing the persisted reconciliation', async () => {

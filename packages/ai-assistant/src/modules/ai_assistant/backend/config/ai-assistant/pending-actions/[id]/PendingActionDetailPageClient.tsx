@@ -50,6 +50,7 @@ import {
 export const REJECT_REASON_MAX_LENGTH = 500
 export const RECONCILE_REASON_MAX_LENGTH = 500
 export const RECONCILE_RECORD_ID_MAX_LENGTH = 256
+const EXECUTING_POLL_INTERVAL_MS = 5_000
 
 type ApiErrorBody = { error?: unknown; code?: unknown }
 
@@ -413,9 +414,45 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
     queryKey: ['ai_assistant', 'pending_actions', 'detail', id],
     queryFn: () => loadPendingAction(id),
     retry: false,
+    refetchInterval: (currentQuery) => {
+      const data = currentQuery.state.data
+      if (data?.kind !== 'found') return false
+      if (data.action.status !== 'executing') return false
+      const reconciliation = data.action.reconciliation
+      if (reconciliation?.eligible) return false
+      if (reconciliation && !reconciliation.stale && reconciliation.retryAfterSeconds > 0) {
+        return Math.min(EXECUTING_POLL_INTERVAL_MS, Math.max(1_000, reconciliation.retryAfterSeconds * 1000))
+      }
+      return EXECUTING_POLL_INTERVAL_MS
+    },
   })
 
   const action = query.data?.kind === 'found' ? query.data.action : null
+  const executingReconciliation = action?.status === 'executing' ? action.reconciliation ?? null : null
+  const [nowMs, setNowMs] = React.useState(() => Date.now())
+
+  React.useEffect(() => {
+    if (!executingReconciliation || executingReconciliation.stale || executingReconciliation.retryAfterSeconds <= 0) {
+      return
+    }
+    setNowMs(Date.now())
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now())
+    }, 1_000)
+    return () => {
+      window.clearInterval(timer)
+    }
+  }, [executingReconciliation, query.dataUpdatedAt])
+
+  const remainingRetrySeconds = React.useMemo(() => {
+    if (!executingReconciliation || executingReconciliation.stale || executingReconciliation.retryAfterSeconds <= 0) {
+      return 0
+    }
+    const baseMs = query.dataUpdatedAt > 0 ? query.dataUpdatedAt : nowMs
+    const elapsedSeconds = Math.max(0, Math.floor((nowMs - baseMs) / 1_000))
+    return Math.max(0, executingReconciliation.retryAfterSeconds - elapsedSeconds)
+  }, [executingReconciliation, nowMs, query.dataUpdatedAt])
+
   const requesterIds = React.useMemo(() => [action?.requester.userId ?? null], [action])
   const requesterLabels = useRequesterLabels(requesterIds)
 
@@ -621,9 +658,12 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
       </div>
 
       {isExecuting ? (
-        <Alert status={reconciliationState?.stale ? 'warning' : 'information'} data-pending-action-executing-alert>
+        <Alert
+          status={reconciliationState?.eligible ? 'warning' : 'information'}
+          data-pending-action-executing-alert
+        >
           <AlertTitle>
-            {reconciliationState?.stale
+            {reconciliationState?.eligible
               ? t(
                   'ai_assistant.pendingActions.detail.executingStaleTitle',
                   'Execution requires audit reconciliation',
@@ -632,22 +672,27 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
           </AlertTitle>
           <AlertDescription className="flex flex-col gap-1">
             <span>
-              {reconciliationState?.stale
+              {reconciliationState?.eligible
                 ? t(
                     'ai_assistant.pendingActions.detail.executingStaleDescription',
                     'This action has exceeded the execution safety window without a recorded result. Elapsed time never replays it automatically; verify target-system audit records before recording an outcome.',
                   )
-                : t(
-                    'ai_assistant.pendingActions.detail.executingDescription',
-                    'This action cannot be confirmed, cancelled, or replayed automatically while execution is unresolved.',
-                  )}
+                : reconciliationState?.stale && reconciliationState.executionActive
+                  ? t(
+                      'ai_assistant.pendingActions.detail.executingStillActiveDescription',
+                      'This action is still actively running on a worker. Manual reconciliation stays locked until execution finishes.',
+                    )
+                  : t(
+                      'ai_assistant.pendingActions.detail.executingDescription',
+                      'This action cannot be confirmed, cancelled, or replayed automatically while execution is unresolved.',
+                    )}
             </span>
-            {reconciliationState && !reconciliationState.stale && reconciliationState.retryAfterSeconds > 0 ? (
+            {reconciliationState && !reconciliationState.stale && remainingRetrySeconds > 0 ? (
               <span>
                 {t(
                   'ai_assistant.pendingActions.detail.executingRetryAfter',
                   'Manual reconciliation unlocks in {seconds}s if no result arrives.',
-                  { seconds: String(reconciliationState.retryAfterSeconds) },
+                  { seconds: String(remainingRetrySeconds) },
                 )}
               </span>
             ) : null}

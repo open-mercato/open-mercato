@@ -4,18 +4,22 @@
  * Security invariant (PR #12519):
  * - Elapsed time alone NEVER reverts an `executing` action to `pending`,
  *   `cancelled`, or `expired`, and NEVER replays a mutation.
- * - An unresolved `executing` row retains its `idempotencyKey` until an
+ * - An unresolved `executing` row retains its `idempotencyKey` until the
+ *   original execution is no longer holding its execution lease AND an
  *   authorized approver verifies the target system's audit records and
  *   explicitly records a terminal outcome:
  *   - `'applied'`     → `executing → confirmed` (stores `executionResult` +
  *                        `reconciliation` metadata so the mutation cannot replay)
  *   - `'not_applied'` → `executing → failed` (`error.code = 'reconciled_not_applied'`
  *                        + `reconciliation` metadata; terminal failure releases
- *                        the idempotency key so a fresh proposal can be created)
+ *                        the idempotency key for a fresh proposal only after
+ *                        proving no live execution holds the execution lease)
  *
  * Both transitions go through `AiPendingActionRepository.setStatus` with
- * `expectedStatus: 'executing'` under `PESSIMISTIC_WRITE`, so a concurrent
- * real handler completion wins cleanly and is never overwritten.
+ * `expectedStatus: 'executing'` and `requireExecutionIdle: true` under
+ * `PESSIMISTIC_WRITE` + `pg_try_advisory_xact_lock`, so a still-running
+ * handler refuses reconciliation (`409 execution_still_active`) and keeps the
+ * idempotency key reserved until execution ends.
  */
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -24,6 +28,17 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { AiPendingActionRepository } from '../data/repositories/AiPendingActionRepository'
 import type { AiPendingAction } from '../data/entities'
 import { emitAiAssistantEvent, type AiActionConfirmedPayload } from '../events'
+import {
+  AiPendingActionExecutionActiveError,
+  isPendingActionExecutionActiveInProcess,
+} from './pending-action-execution-lease'
+import {
+  resolvePendingActionAlreadyInStatusMessage,
+  resolvePendingActionAuditVerificationRequiredMessage,
+  resolvePendingActionExecutionNotStaleDetailMessage,
+  resolvePendingActionExecutionStillActiveMessage,
+  resolvePendingActionReconcileInvalidStatusMessage,
+} from './pending-action-messages'
 import {
   AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS,
   AiPendingActionStateError,
@@ -45,6 +60,7 @@ export const PENDING_ACTION_RECONCILED_NOT_APPLIED_CODE = 'reconciled_not_applie
 export interface PendingActionReconciliationState {
   eligible: boolean
   stale: boolean
+  executionActive: boolean
   startedAt: string
   staleAfterSeconds: number
   ageSeconds: number
@@ -57,6 +73,7 @@ export interface EvaluateExecutingReconciliationOptions {
   now?: Date
   staleAfterSeconds?: number
   canReconcile?: boolean
+  executionActive?: boolean
 }
 
 export type ReconcileEmitter = (
@@ -89,6 +106,7 @@ export type PendingActionReconcileErrorCode =
   | 'audit_verification_required'
   | 'invalid_status'
   | 'execution_not_stale'
+  | 'execution_still_active'
 
 export type PendingActionReconcileResult =
   | { ok: true; action: AiPendingAction; executionResult: AiPendingActionExecutionResult }
@@ -148,6 +166,7 @@ export function evaluateExecutingReconciliation(
   const ageMs = Math.max(0, clock.getTime() - startedAt.getTime())
   const thresholdMs = staleAfterSeconds * 1000
   const stale = ageMs >= thresholdMs && row.executionResult == null
+  const executionActive = options.executionActive === true
   const ageSeconds = Math.floor(ageMs / 1000)
   const retryAfterSeconds =
     row.executionResult != null || ageMs >= thresholdMs
@@ -159,8 +178,9 @@ export function evaluateExecutingReconciliation(
       : null
 
   return {
-    eligible: stale,
+    eligible: stale && !executionActive,
     stale,
+    executionActive,
     startedAt: startedAt.toISOString(),
     staleAfterSeconds,
     ageSeconds,
@@ -210,10 +230,12 @@ async function clearNotificationsSafe(
 
 /**
  * Atomically records an operator's audit-verified reconciliation decision for
- * a stale `executing` pending action.
+ * a stale `executing` pending action whose original execution is no longer
+ * holding its execution lease.
  *
- * Never reverts to `pending`/`cancelled`/`expired` and never invokes the tool
- * handler.
+ * Never reverts to `pending`/`cancelled`/`expired`, never invokes the tool
+ * handler, and never releases the idempotency key while the original execution
+ * is still active.
  */
 export async function executePendingActionReconcile(
   input: PendingActionReconcileInput,
@@ -224,7 +246,7 @@ export async function executePendingActionReconcile(
       ok: false,
       status: 400,
       code: 'audit_verification_required',
-      message: 'Reconciliation requires explicit confirmation that target-system audit records were verified.',
+      message: await resolvePendingActionAuditVerificationRequiredMessage(),
     }
   }
 
@@ -233,7 +255,7 @@ export async function executePendingActionReconcile(
       ok: false,
       status: 409,
       code: 'invalid_status',
-      message: `Pending action is in status "${action.status}" and cannot be reconciled as executing.`,
+      message: await resolvePendingActionReconcileInvalidStatusMessage(action.status),
     }
   }
 
@@ -249,12 +271,21 @@ export async function executePendingActionReconcile(
       ok: false,
       status: 409,
       code: 'execution_not_stale',
-      message: `Pending action has not exceeded the ${staleAfterSeconds}s staleness window before reconciliation.`,
+      message: await resolvePendingActionExecutionNotStaleDetailMessage(staleAfterSeconds),
       extra: {
         retryAfterSeconds: state?.retryAfterSeconds ?? staleAfterSeconds,
         staleAfterSeconds,
         startedAt: state?.startedAt ?? clock.toISOString(),
       },
+    }
+  }
+
+  if (isPendingActionExecutionActiveInProcess({ tenantId: ctx.tenantId, pendingActionId: action.id })) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'execution_still_active',
+      message: await resolvePendingActionExecutionStillActiveMessage(),
     }
   }
 
@@ -308,11 +339,20 @@ export async function executePendingActionReconcile(
   try {
     reconciledRow = await repo.setStatus(action.id, nextStatus, scope, {
       expectedStatus: 'executing',
+      requireExecutionIdle: true,
       resolvedByUserId: ctx.userId,
       executionResult,
       now: clock,
     })
   } catch (error) {
+    if (error instanceof AiPendingActionExecutionActiveError) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'execution_still_active',
+        message: await resolvePendingActionExecutionStillActiveMessage(),
+      }
+    }
     if (!(error instanceof AiPendingActionStateError)) throw error
     const current = await repo.getByIdForApprover(
       action.id,
@@ -323,7 +363,7 @@ export async function executePendingActionReconcile(
       ok: false,
       status: 409,
       code: 'invalid_status',
-      message: `Pending action is already in status "${current?.status ?? error.from}".`,
+      message: await resolvePendingActionAlreadyInStatusMessage(current?.status ?? error.from),
       ...(current ? { extra: { status: current.status } } : {}),
     }
   }

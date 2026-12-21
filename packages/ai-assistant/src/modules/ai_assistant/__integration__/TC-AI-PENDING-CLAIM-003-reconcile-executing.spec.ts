@@ -9,10 +9,11 @@ import { AiPendingAction } from '@open-mercato/ai-assistant/modules/ai_assistant
 import { AiPendingActionRepository } from '@open-mercato/ai-assistant/modules/ai_assistant/data/repositories/AiPendingActionRepository'
 import { executePendingActionConfirm } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/pending-action-executor'
 import { executePendingActionCancel } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/pending-action-cancel'
+import { buildPendingActionExecutionLockKey } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/pending-action-execution-lease'
 import { executePendingActionReconcile } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/pending-action-reconcile'
 import { AI_RAW_TOOL_AGENT_ID, AiPendingActionStateError } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/pending-action-types'
 
-test('stale executing actions can be reconciled after audit verification without blind replay', async () => {
+test('stale executing actions require execution lease release before reconciliation and preserve business-effect uniqueness', async () => {
   const schema = `ai_reconcile_${randomUUID().replaceAll('-', '')}`
   const orm = await MikroORM.init({
     clientUrl: resolveIntegrationDatabaseUrl(),
@@ -31,10 +32,20 @@ test('stale executing actions can be reconciled after audit verification without
   const emitEvent = async (_eventId: 'ai.action.confirmed', payload: { pendingActionId: string; status: string }) => {
     emitted.push({ pendingActionId: payload.pendingActionId, status: payload.status })
   }
+  const writeEffect = async (label: string) => {
+    await orm.em.getConnection().execute('insert into effects (label) values (?)', [label])
+  }
+  const listEffects = async (): Promise<string[]> => {
+    const rows = await orm.em.getConnection().execute<Array<{ label: string }>>(
+      'select label from effects order by id asc',
+    )
+    return rows.map((row) => row.label)
+  }
 
   try {
     await orm.schema.create()
     await orm.em.getConnection().execute('create table encryption_maps (like public.encryption_maps)')
+    await orm.em.getConnection().execute('create table effects (id serial primary key, label text not null)')
 
     const claimTime = new Date('2026-04-18T10:00:00.000Z')
     const freshCheck = new Date('2026-04-18T10:10:00.000Z')
@@ -91,7 +102,9 @@ test('stale executing actions can be reconciled after audit verification without
       { userId: otherTenant.userId, canApproveAny: true },
     )).toBeNull()
 
-    // Explicit audit-verified reconciliation as not_applied moves executing -> failed and unlocks fresh proposal.
+    // Explicit audit-verified reconciliation of an orphaned (no live execution lease) row as
+    // not_applied moves executing -> failed, releases the idempotency key, and allows a single
+    // fresh replacement execution to commit its business effect.
     const reconciledNotApplied = await executePendingActionReconcile({
       action: executingRow,
       ctx: { tenantId: scope.tenantId, organizationId: scope.organizationId, userId: approverId, container },
@@ -129,6 +142,28 @@ test('stale executing actions can be reconciled after audit verification without
     expect(reproposed.reused).toBe(false)
     expect(reproposed.row.id).not.toBe(executingRow.id)
     expect(reproposed.row.status).toBe('pending')
+
+    const replacementRun = await executePendingActionConfirm({
+      action: reproposed.row,
+      agent: null,
+      repo: repo(),
+      now: staleCheck,
+      ctx: { ...scope, container, isSuperAdmin: false, userFeatures: ['ai_assistant.pending_actions.approve'] },
+      emitEvent: async () => {},
+      tool: {
+        name: 'fixture.write',
+        description: 'Replacement write after crash reconciliation',
+        isMutation: true,
+        inputSchema: z.object({}),
+        requiredFeatures: ['ai_assistant.pending_actions.approve'],
+        handler: async () => {
+          await writeEffect('replacement-after-crash')
+          return { recordId: 'replacement-1' }
+        },
+      },
+    })
+    expect(replacementRun.ok).toBe(true)
+    expect(await listEffects()).toEqual(['replacement-after-crash'])
 
     // Reconciling a second stale executing row as applied locks it in terminal confirmed with executionResult.
     const idemApplied = `it-reconcile-ap-${randomUUID()}`
@@ -187,8 +222,10 @@ test('stale executing actions can be reconciled after audit verification without
     })).toMatchObject({ ok: false, status: 409, code: 'invalid_status' })
     expect(emitted).toHaveLength(2)
 
-    // A late handler completion after reconciliation must not overwrite the reconciled outcome
-    // or emit a second ai.action.confirmed event.
+    // While a real execution is still running (even past the staleness window),
+    // reconciliation MUST be refused (409 execution_still_active) and the
+    // idempotency key MUST stay reserved so no replacement can duplicate the
+    // business effect or leave a false not_applied audit record.
     const lateInput = {
       createdByUserId: scope.userId,
       agentId: AI_RAW_TOOL_AGENT_ID,
@@ -202,25 +239,26 @@ test('stale executing actions can be reconciled after audit verification without
     const { row: lateRow } = await repo().create(lateInput, scope)
     const started = Promise.withResolvers<void>()
     const finish = Promise.withResolvers<void>()
-    const lateEvents: string[] = []
+    const lateEvents: Array<{ eventId: string; status: string }> = []
     const execution = executePendingActionConfirm({
       action: lateRow,
       agent: null,
       repo: repo(),
       now: claimTime,
       ctx: { ...scope, container, isSuperAdmin: false, userFeatures: ['ai_assistant.pending_actions.approve'] },
-      emitEvent: async (eventId) => {
-        lateEvents.push(eventId)
+      emitEvent: async (eventId, payload) => {
+        lateEvents.push({ eventId, status: payload.status })
       },
       tool: {
         name: lateInput.toolName,
-        description: 'Slow handler',
+        description: 'Slow handler that commits a business effect after delay',
         isMutation: true,
         inputSchema: z.object({}),
         requiredFeatures: ['ai_assistant.pending_actions.approve'],
         handler: async () => {
           started.resolve()
           await finish.promise
+          await writeEffect('original-slow-handler')
           return { recordId: 'late-write' }
         },
       },
@@ -231,33 +269,104 @@ test('stale executing actions can be reconciled after audit verification without
       { tenantId: scope.tenantId, organizationId: scope.organizationId },
       { userId: approverId, canApproveAny: true },
     ))!
-    const reconciledLate = await executePendingActionReconcile({
+    expect(await repo().isExecutionActive({ tenantId: scope.tenantId, pendingActionId: lateRow.id })).toBe(true)
+
+    const blockedReconcile = await executePendingActionReconcile({
       action: liveExecuting,
       ctx: { tenantId: scope.tenantId, organizationId: scope.organizationId, userId: approverId, container },
       outcome: 'not_applied',
       auditVerified: true,
-      reason: 'Reconciled before late completion',
+      reason: 'Attempted while original handler still running',
       repo: repo(),
       emitEvent,
       now: staleCheck,
       staleAfterSeconds: 1800,
     })
-    expect(reconciledLate.ok).toBe(true)
+    expect(blockedReconcile).toMatchObject({ ok: false, status: 409, code: 'execution_still_active' })
+
+    // Idempotency key remains reserved while execution is live; no replacement proposal is allowed.
+    expect(await repo().create({ ...lateInput, now: staleCheck }, scope)).toMatchObject({
+      reused: true,
+      row: { id: lateRow.id, status: 'executing' },
+    })
+
     finish.resolve()
     const lateResult = await execution
-    expect(lateResult.ok).toBe(false)
-    expect(lateEvents).toHaveLength(0)
+    expect(lateResult.ok).toBe(true)
+    expect(lateEvents).toEqual([{ eventId: 'ai.action.confirmed', status: 'confirmed' }])
+    expect(await repo().isExecutionActive({ tenantId: scope.tenantId, pendingActionId: lateRow.id })).toBe(false)
     expect(await repo().getByIdForApprover(
       lateRow.id,
       { tenantId: scope.tenantId, organizationId: scope.organizationId },
       { userId: approverId, canApproveAny: true },
     )).toMatchObject({
-      status: 'failed',
-      executionResult: {
-        error: { code: 'reconciled_not_applied', message: 'Reconciled before late completion' },
-        reconciliation: { outcome: 'not_applied', auditVerified: true },
-      },
+      status: 'confirmed',
+      executionResult: { recordId: 'late-write' },
     })
+    expect(await listEffects()).toEqual(['replacement-after-crash', 'original-slow-handler'])
+
+    // Cross-process PostgreSQL advisory lock check: holding the session advisory
+    // lock on an independent PG connection (without the in-process guard) still
+    // fences reconciliation until that session releases the lock.
+    const idemCrossPod = `it-reconcile-crosspod-${randomUUID()}`
+    const { row: crossPodSeed } = await repo().create({
+      createdByUserId: scope.userId,
+      agentId: AI_RAW_TOOL_AGENT_ID,
+      channel: 'mcp',
+      toolName: 'fixture.write',
+      idempotencyKey: idemCrossPod,
+      normalizedInput: {},
+      now: claimTime,
+      ttlSeconds: 300,
+    }, scope)
+    await repo().setStatus(crossPodSeed.id, 'confirmed', scope, { expectedStatus: 'pending', now: claimTime })
+    const crossPodExecuting = await repo().setStatus(crossPodSeed.id, 'executing', scope, { expectedStatus: 'confirmed', now: claimTime })
+    const crossPodLockKey = buildPendingActionExecutionLockKey({
+      tenantId: scope.tenantId,
+      pendingActionId: crossPodExecuting.id,
+    })
+    const conn = orm.em.getConnection()
+    const kysely = conn.getClient()
+    await kysely.connection().execute(async (remoteSession) => {
+      const locked = await conn.execute<Array<{ locked: boolean }>>(
+        'select pg_try_advisory_lock(hashtextextended(?::text, 0)) as locked',
+        [crossPodLockKey],
+        'all',
+        remoteSession,
+      )
+      expect(locked[0]?.locked).toBe(true)
+      try {
+        expect(await repo().isExecutionActive({ tenantId: scope.tenantId, pendingActionId: crossPodExecuting.id })).toBe(true)
+        expect(await executePendingActionReconcile({
+          action: crossPodExecuting,
+          ctx: { tenantId: scope.tenantId, organizationId: scope.organizationId, userId: approverId, container },
+          outcome: 'not_applied',
+          auditVerified: true,
+          repo: repo(),
+          emitEvent,
+          now: staleCheck,
+          staleAfterSeconds: 1800,
+        })).toMatchObject({ ok: false, status: 409, code: 'execution_still_active' })
+      } finally {
+        await conn.execute(
+          'select pg_advisory_unlock(hashtextextended(?::text, 0))',
+          [crossPodLockKey],
+          'all',
+          remoteSession,
+        )
+      }
+    })
+    expect(await repo().isExecutionActive({ tenantId: scope.tenantId, pendingActionId: crossPodExecuting.id })).toBe(false)
+    expect(await executePendingActionReconcile({
+      action: crossPodExecuting,
+      ctx: { tenantId: scope.tenantId, organizationId: scope.organizationId, userId: approverId, container },
+      outcome: 'not_applied',
+      auditVerified: true,
+      repo: repo(),
+      emitEvent,
+      now: staleCheck,
+      staleAfterSeconds: 1800,
+    })).toMatchObject({ ok: true, action: { status: 'failed' } })
   } finally {
     await container.dispose()
     try {
