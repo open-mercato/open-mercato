@@ -92,7 +92,7 @@ All packages below are **off by default** unless explicitly selected by environm
 
 ### Search providers
 
-Fulltext providers receive the selected index projection and query text, which can include personal data. Set `SEARCH_EXCLUDE_ENCRYPTED_FIELDS=true` before indexing to exclude encrypted fields and reindex. When changing providers, separately review deletion and retention of the old index and its backups.
+Full-text providers receive selected fields and query text, which can include personal data. Mapped encrypted fields are excluded by default when tenant data encryption is enabled. Set `SEARCH_EXCLUDE_ENCRYPTED_FIELDS=true` to enforce exclusion in every deployment and [rebuild existing indexes](./hardening#3-exclude-encrypted-fields-from-meilisearch-oss). When changing providers, separately review deletion and retention of the old index and its backups.
 
 | Package / module | Data sent | Trigger / default | Disable or replace | Region & transfer note |
 |---|---|---|---|---|

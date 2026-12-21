@@ -9,7 +9,7 @@ import {
   resolveIsoCurrencyDecimalPlaces,
 } from '@open-mercato/shared/lib/decimal'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { deriveBuyerPriceSide } from '../lib/buyerPriceDerivation'
+import { deriveBuyerPriceSide, type BuyerPriceSide } from '../lib/buyerPriceDerivation'
 import { isPromotionPriceKind } from '../lib/omnibusPresentedEntry'
 import type { PriceRow, PricingContext } from '../lib/pricing'
 import type { CatalogPricingService } from './catalogPricingService'
@@ -57,6 +57,13 @@ export type ResolvedLinePrice = {
   amountGrossExact?: string | null
   /** The percentage rate used to derive whichever side the winning row did not carry; `null` when neither side needed deriving or no rate could be resolved. */
   taxRatePercent: number | null
+  /**
+   * The authored price basis of the winning `priceRow`: `'net'` when the row carries only a
+   * net price (gross was derived) or uses an `excluding-tax` price kind; `'gross'` when the
+   * row carries only a gross price (net was derived) or uses an `including-tax` price kind;
+   * `null` when no row matched or the basis cannot be determined.
+   */
+  priceBasis?: BuyerPriceSide | null
   /** `true` when the winning row's price kind is a promotional kind (same semantic as `EvaluateItem.priceIsPromotional`, SPEC-055 D-R4-16). */
   priceIsPromotional: boolean
   /** The tier `context.quantity` currently falls into, or `null` when there is no tiering. */
@@ -103,6 +110,21 @@ type AmountSource = {
 
 function rowAmountSource(row: PriceRow): AmountSource {
   return { net: row.unitPriceNet, gross: row.unitPriceGross, rowTaxRate: row.taxRate }
+}
+
+function resolveRowPriceBasis(row: PriceRow | null): BuyerPriceSide | null {
+  if (!row) return null
+  const hasNet = parseExactAmount(row.unitPriceNet) !== null
+  const hasGross = parseExactAmount(row.unitPriceGross) !== null
+  if (!hasNet && !hasGross) return null
+  if (hasNet && !hasGross) return 'net'
+  if (hasGross && !hasNet) return 'gross'
+  const priceKind = row.priceKind
+  if (priceKind && typeof priceKind !== 'string') {
+    if (priceKind.displayMode === 'excluding-tax') return 'net'
+    if (priceKind.displayMode === 'including-tax') return 'gross'
+  }
+  return null
 }
 
 function createFallbackTaxRateLoader(
@@ -295,6 +317,7 @@ export class DefaultCatalogBuyerPricingService implements CatalogBuyerPricingSer
       amountNetExact: sides.netExact,
       amountGrossExact: sides.grossExact,
       taxRatePercent: sides.taxRatePercent,
+      priceBasis: resolveRowPriceBasis(priceRow),
       priceIsPromotional,
       currentTier,
       nextTier,

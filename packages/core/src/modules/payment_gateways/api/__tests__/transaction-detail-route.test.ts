@@ -26,7 +26,9 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 describe('GET /api/payment_gateways/transactions/[id]', () => {
-  const em = {}
+  const em = {
+    transactional: <Result>(read: (readEm: object) => Promise<Result>) => read(em),
+  }
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -45,18 +47,19 @@ describe('GET /api/payment_gateways/transactions/[id]', () => {
 
   it('surfaces durable reconciliation operations in the scoped detail response without leaking internal keys', async () => {
     const updatedAt = new Date('2026-12-17T12:00:00.000Z')
-    mockFindOneWithDecryption.mockResolvedValue({
+    mockFindOneWithDecryption.mockResolvedValueOnce({
       id: 'txn-1',
       paymentId: 'pay-1',
       providerKey: 'mock',
       unifiedStatus: 'cancelled',
       amount: '100',
+      capturedAmount: '100',
       currencyCode: 'EUR',
       gatewayMetadata: null,
       webhookLog: [],
       createdAt: updatedAt,
       updatedAt,
-    })
+    }).mockResolvedValueOnce(null)
     mockFindWithDecryption.mockResolvedValue([
       {
         operationId: 'op-reconcile',

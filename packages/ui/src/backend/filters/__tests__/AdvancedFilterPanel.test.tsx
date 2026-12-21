@@ -5,13 +5,47 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   },
 }))
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { AdvancedFilterPanel } from '../AdvancedFilterPanel'
+import { workspaceStorageKey } from '../../utils/workspaceStorage'
 import { createEmptyTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import type { FilterFieldDef } from '@open-mercato/shared/lib/query/advanced-filter'
 
 const fields: FilterFieldDef[] = [{ key: 'name', label: 'Name', type: 'text', group: 'CRM' }]
 const flashMock = jest.fn()
+const north = { tenantId: 'tenant', organizationId: 'north' }
+const south = { tenantId: 'tenant', organizationId: 'south' }
+const peopleKey = workspaceStorageKey('advanced-filters:customers.people.list', 'u1', north)!
+const legacyKey = 'open-mercato:advanced-filters:customers.people.list'
+
+function panel(userId: string, value: string, onChange = jest.fn(), list = 'customers.people.list') {
+  const tree = createEmptyTree()
+  tree.root.children.push({ id: 'name', type: 'rule', field: 'name', operator: 'contains', value })
+  return (
+    <AdvancedFilterPanel
+      fields={fields}
+      value={tree}
+      onChange={onChange}
+      onApply={jest.fn()}
+      onClear={jest.fn()}
+      pendingErrors={[]}
+      userId={userId}
+      presets={[]}
+      open
+      onOpenChange={jest.fn()}
+      savedFilterStorageKey={list}
+    />
+  )
+}
+
+async function saveFilter(name: string) {
+  fireEvent.click(screen.getByRole('button', { name: 'Save filter' }))
+  fireEvent.change(screen.getByLabelText('Filter name'), { target: { value: name } })
+  const dialog = screen.getByRole('dialog', { name: 'Save filter' })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save filter' }))
+  await screen.findByRole('button', { name })
+}
 
 jest.mock('../../FlashMessages', () => ({
   flash: (...args: unknown[]) => flashMock(...args),
@@ -21,6 +55,64 @@ describe('AdvancedFilterPanel', () => {
   beforeEach(() => {
     window.localStorage.clear()
     flashMock.mockReset()
+    emitOrganizationScopeChanged(north)
+  })
+
+  it('keeps same-name criteria separate across mounted switches and remounts', async () => {
+    const onChange = jest.fn()
+    const view = render(panel('u1', 'North fixture', onChange))
+    await saveFilter('Follow up')
+    fireEvent.click(screen.getByRole('button', { name: 'Save filter' }))
+    fireEvent.change(screen.getByLabelText('Filter name'), { target: { value: 'Draft' } })
+    act(() => emitOrganizationScopeChanged(south))
+    expect(screen.queryByLabelText('Filter name')).toBeNull()
+    expect(screen.queryByText('Follow up')).toBeNull()
+    view.rerender(panel('u1', 'South fixture', onChange))
+    await saveFilter('Follow up')
+
+    view.rerender(panel('u2', 'Other user'))
+    expect(screen.queryByText('Follow up')).toBeNull()
+    act(() => emitOrganizationScopeChanged({ ...south, tenantId: 'other' }))
+    view.rerender(panel('u1', 'Other tenant'))
+    expect(screen.queryByText('Follow up')).toBeNull()
+    act(() => emitOrganizationScopeChanged(north))
+    view.rerender(panel('u1', '', onChange))
+    fireEvent.click(screen.getByRole('button', { name: 'Follow up' }))
+    expect(onChange.mock.lastCall?.[0].root.children[0].value).toBe('North fixture')
+    view.unmount()
+
+    emitOrganizationScopeChanged(south)
+    const restored = render(panel('u1', '', onChange))
+    fireEvent.click(screen.getByRole('button', { name: 'Follow up' }))
+    expect(onChange.mock.lastCall?.[0].root.children[0].value).toBe('South fixture')
+    restored.rerender(panel('u1', 'Updated South', onChange))
+    await saveFilter('Follow up')
+    fireEvent.click(screen.getByRole('button', { name: 'Follow up' }))
+    expect(onChange.mock.lastCall?.[0].root.children[0].value).toBe('Updated South')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete saved filter: Follow up' }))
+    act(() => emitOrganizationScopeChanged(north))
+    fireEvent.click(screen.getByRole('button', { name: 'Follow up' }))
+    expect(onChange.mock.lastCall?.[0].root.children[0].value).toBe('North fixture')
+    act(() => emitOrganizationScopeChanged(south))
+    expect(screen.queryByText('Follow up')).toBeNull()
+  })
+
+  it('waits for the user and tenant and separates all-organizations from single-organization lists', async () => {
+    emitOrganizationScopeChanged({ tenantId: null, organizationId: null })
+    const view = render(panel('u1', 'Fixture'))
+    expect(screen.queryByText('Save filter')).toBeNull()
+    view.rerender(panel('', 'Fixture'))
+    act(() => emitOrganizationScopeChanged({ ...north, organizationId: null }))
+    expect(screen.queryByText('Save filter')).toBeNull()
+    view.rerender(panel('u1', 'Fixture'))
+    await saveFilter('All organizations')
+    for (const list of ['customers.companies.list', 'customers.deals.list']) {
+      view.rerender(panel('u1', 'Fixture', jest.fn(), list))
+      expect(screen.queryByText('All organizations')).toBeNull()
+    }
+    act(() => emitOrganizationScopeChanged(north))
+    view.rerender(panel('u1', 'Fixture'))
+    expect(screen.queryByText('All organizations')).toBeNull()
   })
 
   it('renders the empty state when tree has no rules and popover is open', () => {
@@ -207,7 +299,8 @@ describe('AdvancedFilterPanel', () => {
 
       await waitFor(() => expect(flashMock).toHaveBeenCalledWith('Filter saved', 'success'))
       expect(fetchMock).not.toHaveBeenCalled()
-      const raw = window.localStorage.getItem('open-mercato:advanced-filters:customers.people.list')
+      expect(window.localStorage.getItem(legacyKey)).toBeNull()
+      const raw = window.localStorage.getItem(peopleKey)
       expect(raw).toBeTruthy()
       const saved = JSON.parse(String(raw))
       expect(saved).toEqual({
@@ -229,7 +322,7 @@ describe('AdvancedFilterPanel', () => {
   })
 
   it('applies a saved filter from the filter panel', async () => {
-    window.localStorage.setItem('open-mercato:advanced-filters:customers.people.list', JSON.stringify([
+    window.localStorage.setItem(peopleKey, JSON.stringify([
       {
         id: 'saved-1',
         name: 'Owned leads',
@@ -248,6 +341,7 @@ describe('AdvancedFilterPanel', () => {
         updatedAt: '2026-05-10T00:00:00.000Z',
       },
     ]))
+    window.localStorage.setItem(legacyKey, window.localStorage.getItem(peopleKey)!.replace('Owned leads', 'Unknown owner'))
     const onChange = jest.fn()
     const onOpenChange = jest.fn()
 
@@ -268,6 +362,7 @@ describe('AdvancedFilterPanel', () => {
       />,
     )
 
+    expect(screen.queryByText('Unknown owner')).toBeNull()
     fireEvent.click(await screen.findByRole('button', { name: 'Owned leads' }))
 
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
