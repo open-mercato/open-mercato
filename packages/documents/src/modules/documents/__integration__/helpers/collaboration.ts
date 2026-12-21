@@ -87,13 +87,16 @@ export async function deleteDocument(
   document: CreatedDocument | null,
 ): Promise<void> {
   if (!token || !document) return
-  const detail = await apiRequest(request, 'GET', `/api/documents/${document.id}`, { token }).catch(() => null)
-  const body = detail ? await readJsonSafe<{ updatedAt?: string }>(detail) : null
-  await request.fetch(`/api/documents/${document.id}`, {
+  const detail = await apiRequest(request, 'GET', `/api/documents/${document.id}`, { token })
+  if (detail.status() === 404) return
+  expect(detail.status()).toBe(200)
+  const body = await readJsonSafe<{ updatedAt?: string }>(detail)
+  const deleted = await request.fetch(`/api/documents/${document.id}`, {
     method: 'DELETE',
     headers: {
       Authorization: `Bearer ${token}`,
-      [OPTIMISTIC_LOCK_HEADER_NAME]: body?.updatedAt ?? document.updatedAt,
+      [OPTIMISTIC_LOCK_HEADER_NAME]: expectId(body?.updatedAt, 'document cleanup revision'),
     },
-  }).catch(() => undefined)
+  })
+  expect([200, 204, 404]).toContain(deleted.status())
 }

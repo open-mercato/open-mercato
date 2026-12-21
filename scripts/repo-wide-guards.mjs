@@ -515,6 +515,10 @@ export const REPO_WIDE_GUARDS = [
  */
 export const CROSS_PACKAGE_EXCEPTIONS = [
   {
+    path: 'packages/cli/src/lib/__tests__/documents-collaboration.test.ts',
+    reason: 'Creates a fake Documents package under a per-test mkdtemp app root; its package paths are fixtures, not reads of repository Documents source. The CLI test suite owns this supervisor behavior.',
+  },
+  {
     path: 'apps/mercato/src/components/__tests__/DemoFeedbackWidget.test.tsx',
     reason: 'Reads onboarding locale dictionaries as fixture data for the app widget; it does not audit onboarding source. The app-owned Jest suite runs when this component changes, and onboarding owns dictionary validation.',
   },
