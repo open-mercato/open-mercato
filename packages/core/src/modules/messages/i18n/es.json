@@ -138,6 +138,7 @@
   "messages.errors.senderRequiresExternalRecipient": "Un buzón de remitente solo puede usarse en un mensaje dirigido a un destinatario externo.",
   "messages.errors.senderUnavailable": "El envío desde tu propio buzón no está disponible.",
   "messages.errors.stateChangeFailed": "No se pudo actualizar el estado del mensaje.",
+  "messages.errors.terminalActionNotUndoable": "Esta acción no se puede deshacer.",
   "messages.errors.uploadAttachmentFailed": "No se pudo subir el adjunto.",
   "messages.externalEmail": "Correo externo",
   "messages.externalName": "Nombre externo",

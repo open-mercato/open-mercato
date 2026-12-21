@@ -624,7 +624,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         return notification
       }
 
-      const targetStatus = status ?? 'read'
+      const targetStatus: NotificationStatus = notification.actionedAt != null ? 'actioned' : status ?? 'read'
       notification.status = targetStatus
       notification.dismissedAt = null
 
@@ -660,7 +660,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
 
       // Reject an already-actioned notification before dispatching the command,
       // so a retry or double-click cannot re-run the side effect.
-      if (notification.status === 'actioned') {
+      if (notification.status === 'actioned' || notification.actionedAt != null) {
         throw conflict('Notification action already executed')
       }
 
@@ -683,29 +683,26 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         .where('recipient_user_id' as any, '=', ctx.userId as any)
         .where('tenant_id' as any, '=', ctx.tenantId)
         .where('status' as any, '!=', 'actioned')
+        .where('actioned_at', 'is', null)
         .executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
 
       if (Number(claimResult?.numUpdatedRows ?? 0) === 0) {
         throw conflict('Notification action already executed')
       }
 
-      // The claim is provisional: if the side-effecting command fails, the action
-      // never actually completed, so release the claim to its prior state. This
-      // lets the user retry the action instead of the notification being locked as
-      // `actioned` forever. Only release while we still own the claim
-      // (status = 'actioned'), so a concurrent winner's state is never clobbered.
       const releaseClaim = async () => {
         await getDb(em)
           .updateTable('notifications' as any)
           .set({
-            status: previousStatus,
+            status: sql`case when status = 'actioned' then ${previousStatus} else status end`,
             actioned_at: previousActionedAt,
             action_taken: previousActionTaken,
           } as any)
           .where('id' as any, '=', notification.id)
           .where('recipient_user_id' as any, '=', ctx.userId as any)
           .where('tenant_id' as any, '=', ctx.tenantId)
-          .where('status' as any, '=', 'actioned')
+          .where('actioned_at', '=', actionedAt)
+          .where('action_taken', '=', input.actionId)
           .executeTakeFirst()
       }
 

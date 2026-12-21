@@ -138,6 +138,7 @@
   "messages.errors.senderRequiresExternalRecipient": "Skrzynki nadawcy można użyć tylko w wiadomości do odbiorcy zewnętrznego.",
   "messages.errors.senderUnavailable": "Wysyłka z własnej skrzynki jest niedostępna.",
   "messages.errors.stateChangeFailed": "Nie udało się zaktualizować stanu wiadomości.",
+  "messages.errors.terminalActionNotUndoable": "Tej akcji nie można cofnąć.",
   "messages.errors.uploadAttachmentFailed": "Nie udało się przesłać załącznika.",
   "messages.externalEmail": "Zewnętrzny e-mail",
   "messages.externalName": "Nazwa zewnętrzna",

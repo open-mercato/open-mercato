@@ -709,6 +709,79 @@ describe('notification service', () => {
     )
   })
 
+  it('restores a dismissed notification whose action was executed as actioned', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const service = createNotificationService({ em, eventBus })
+
+    const actionedAt = new Date('2026-01-01T10:00:00.000Z')
+    const readAt = new Date('2026-01-01T10:00:00.000Z')
+    const notification: Notification = {
+      id: 'note-restore-actioned',
+      recipientUserId: baseCtx.userId ?? null,
+      tenantId: baseCtx.tenantId,
+      status: 'dismissed',
+      readAt,
+      actionedAt,
+      actionTaken: 'approve',
+      actionResult: { ok: true },
+      dismissedAt: new Date('2026-01-01T10:05:00.000Z'),
+    } as unknown as Notification
+
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(notification)
+
+    for (const requested of ['read', 'unread', undefined] as const) {
+      notification.status = 'dismissed'
+      notification.dismissedAt = new Date('2026-01-01T10:05:00.000Z')
+      eventBus.emit.mockClear()
+
+      await service.restoreDismissed(notification.id, requested, baseCtx)
+
+      expect(notification.status).toBe('actioned')
+      expect(notification.dismissedAt).toBeNull()
+      expect(notification.readAt).toBe(readAt)
+      expect(notification.actionedAt).toBe(actionedAt)
+      expect(notification.actionTaken).toBe('approve')
+      expect(eventBus.emit).toHaveBeenCalledWith(
+        NOTIFICATION_EVENTS.RESTORED,
+        expect.objectContaining({ notificationId: notification.id, status: 'actioned' }),
+      )
+    }
+  })
+
+  it('restores a dismissed notification with no executed action to the requested status', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const service = createNotificationService({ em, eventBus })
+
+    const notification: Notification = {
+      id: 'note-restore-plain',
+      recipientUserId: baseCtx.userId ?? null,
+      tenantId: baseCtx.tenantId,
+      status: 'dismissed',
+      readAt: new Date('2026-01-01T10:00:00.000Z'),
+      actionedAt: null,
+      actionTaken: null,
+      dismissedAt: new Date('2026-01-01T10:05:00.000Z'),
+    } as Notification
+
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(notification)
+
+    await service.restoreDismissed(notification.id, 'unread', baseCtx)
+    expect(notification.status).toBe('unread')
+    expect(notification.readAt).toBeNull()
+    expect(notification.dismissedAt).toBeNull()
+
+    notification.status = 'dismissed'
+    await service.restoreDismissed(notification.id, undefined, baseCtx)
+    expect(notification.status).toBe('read')
+    expect(notification.readAt).toBeInstanceOf(Date)
+    expect(eventBus.emit).toHaveBeenLastCalledWith(
+      NOTIFICATION_EVENTS.RESTORED,
+      expect.objectContaining({ notificationId: notification.id, status: 'read' }),
+    )
+  })
+
   it('rejects an already-actioned notification without dispatching the command', async () => {
     const em = buildEm()
     const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
@@ -735,6 +808,10 @@ describe('notification service', () => {
       service.executeAction(notification.id, { actionId: 'approve', payload: {} }, baseCtx)
     ).rejects.toMatchObject({ status: 409 })
 
+    notification.status = 'dismissed'
+    notification.actionedAt = new Date()
+    await expect(service.executeAction(notification.id, { actionId: 'approve', payload: {} }, baseCtx))
+      .rejects.toMatchObject({ status: 409 })
     expect(commandBus.execute).not.toHaveBeenCalled()
   })
 
@@ -792,7 +869,7 @@ describe('notification service', () => {
     // prior, retryable state instead of leaving it locked as `actioned`.
     expect(setPayloads).toHaveLength(2)
     expect(setPayloads[0]).toMatchObject({ status: 'actioned', action_taken: 'approve' })
-    expect(setPayloads[1]).toMatchObject({ status: 'unread', actioned_at: null, action_taken: null })
+    expect(setPayloads[1]).toMatchObject({ status: expect.objectContaining({ toOperationNode: expect.any(Function) }), actioned_at: null, action_taken: null })
 
     // The failed action did not persist an actioned state or emit the actioned event.
     expect(em.flush).not.toHaveBeenCalled()

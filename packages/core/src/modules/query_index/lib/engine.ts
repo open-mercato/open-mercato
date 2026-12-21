@@ -30,6 +30,7 @@ import {
   type ResolvedJoin,
 } from '@open-mercato/shared/lib/query/join-utils'
 import { resolveSearchConfig, type SearchConfig } from '@open-mercato/shared/lib/search/config'
+import { isLiteralSearchField } from '@open-mercato/shared/lib/query/literal-search'
 import { isEncryptedLikeField, resolveEncryptedLikeFieldSet } from '@open-mercato/shared/lib/query/engine'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import {
@@ -303,6 +304,7 @@ type SearchRuntime = {
    * ILIKE-on-ciphertext that matches nothing.
    */
   encryptedFields?: Set<string> | null
+  knownEncryptedFields?: Set<string> | null
   /** Per-`query()` alias minter for `search_tokens` subqueries (see #2738). */
   mintAlias: () => string
 }
@@ -663,11 +665,10 @@ export class HybridQueryEngine implements QueryEngine {
       const searchRuntime: SearchRuntime = { ...searchRuntimeBase, searchSources, enabled: searchEnabled && hasSearchTokens }
       if (
         searchRuntime.enabled &&
-        searchConfig.useIlikeForNonEncryptedFields === true &&
+        (searchConfig.useIlikeForNonEncryptedFields === true ||
+          sourceSearchFilters.some((filter) => isLiteralSearchField(String(entity), String(filter.field)))) &&
         sourceSearchFilters.some((filter) => !String(filter.field).startsWith('cf:'))
       ) {
-        // Gated on OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS (default false per #5383; set it
-        // to true to opt into the #5803 fix ahead of that follow-up).
         // `ignoreRuntimeHealth` asks the on-disk question -- a column holds ciphertext even while
         // the KMS is down -- so an outage keeps encrypted columns on the token path (#4622).
         // `organizationId: null` is deliberate, not an omission: the service then unions in every
@@ -679,7 +680,7 @@ export class HybridQueryEngine implements QueryEngine {
           const encryptionService = this.getEncryptionService()
           const readEncryptedFieldNames = encryptionService?.getEncryptedFieldNames?.bind(encryptionService)
           if (readEncryptedFieldNames) {
-            searchRuntime.encryptedFields = await resolveEncryptedLikeFieldSet(
+            searchRuntime.knownEncryptedFields = await resolveEncryptedLikeFieldSet(
               () => readEncryptedFieldNames(
                 entity as EntityId,
                 opts.tenantId ?? null,
@@ -693,10 +694,10 @@ export class HybridQueryEngine implements QueryEngine {
             // Encryption is on but the service is unreachable (a swallowed DI failure looks
             // exactly like "no service"): treat the map as UNKNOWN and keep the token rewrite,
             // rather than guessing "plaintext" and running ILIKE against ciphertext.
-            searchRuntime.encryptedFields = null
+            searchRuntime.knownEncryptedFields = null
           } else {
             // Encryption disabled: nothing is ciphertext at rest, exact ILIKE is always right.
-            searchRuntime.encryptedFields = new Set()
+            searchRuntime.knownEncryptedFields = new Set()
           }
         } catch (err) {
           // The fallback is safe (the old rewrite-everything behavior), but taking it silently
@@ -705,7 +706,10 @@ export class HybridQueryEngine implements QueryEngine {
             entity: String(entity),
             error: err instanceof Error ? err.message : String(err),
           })
-          searchRuntime.encryptedFields = null
+          searchRuntime.knownEncryptedFields = null
+        }
+        if (searchConfig.useIlikeForNonEncryptedFields === true) {
+          searchRuntime.encryptedFields = searchRuntime.knownEncryptedFields
         }
       }
       if (searchFilters.length) {
@@ -2088,6 +2092,13 @@ export class HybridQueryEngine implements QueryEngine {
       // Doc-based filter via `ei` alias — returned as EXISTS where possible
       return this.buildIndexDocFilterExpression(eb, 'ei', entity, fieldName, filter.op, filter.value, 'b.id', searchRuntime)
     }
+    if (
+      (filter.op === 'like' || filter.op === 'ilike') && searchRuntime?.enabled && typeof filter.value === 'string' &&
+      searchRuntime.knownEncryptedFields && isLiteralSearchField(String(entity), fieldName) &&
+      !isEncryptedLikeField(searchRuntime.knownEncryptedFields, fieldName)
+    ) {
+      return this.buildColumnFilterExpression(eb, qualify(baseField), filter.op, filter.value)
+    }
     // For like/ilike with active search-tokens, route through hashed-token EXISTS subquery
     // so encrypted-at-rest columns can still be searched. Plaintext base columns keep exact
     // SQL ILIKE -- see SearchRuntime.encryptedFields.
@@ -2975,6 +2986,13 @@ export class HybridQueryEngine implements QueryEngine {
     filter: NormalizedFilter,
     search?: SearchRuntime & { entity: string; field: string; recordIdColumn?: string },
   ): AnyBuilder {
+    if (
+      (filter.op === 'like' || filter.op === 'ilike') && search?.enabled && typeof filter.value === 'string' &&
+      search.knownEncryptedFields && isLiteralSearchField(search.entity, search.field) &&
+      !isEncryptedLikeField(search.knownEncryptedFields, search.field)
+    ) {
+      return q.where(column, filter.op, filter.value)
+    }
     if (
       (filter.op === 'like' || filter.op === 'ilike') &&
       search?.enabled &&

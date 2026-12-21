@@ -1,9 +1,17 @@
+import { getApiInterceptorsForRoute } from '@open-mercato/shared/lib/crud/interceptor-registry'
+import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/interceptor-runner'
+import { isIdsParamProvided, mergeIdFilter, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
+import { parseExtensionHeaders } from '@open-mercato/shared/lib/umes/extension-headers'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import type { DealListQuery } from '../route'
 import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager as CoreEntityManager } from '@mikro-orm/core'
 import type { EntityManager as PgEntityManager } from '@mikro-orm/postgresql'
 import { runWithCacheTenant } from '@open-mercato/cache'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -19,7 +27,7 @@ import {
   isCrudCacheEnabled,
   resolveCrudCache,
 } from '@open-mercato/shared/lib/crud/cache'
-import { readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
+import { buildQueryParams, readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { fetchStuckDealIds } from '../../../lib/stuckDeals'
@@ -171,7 +179,7 @@ function readArrayParam(searchParams: URLSearchParams, key: string): string[] | 
   return values.length ? values : null
 }
 
-function restrictToIds(where: string[], values: Array<string | number | null>, ids: string[]) {
+function restrictToIds(where: string[], values: unknown[], ids: string[]) {
   if (ids.length === 0) {
     where.push('id = ?')
     values.push('00000000-0000-0000-0000-000000000000')
@@ -180,6 +188,98 @@ function restrictToIds(where: string[], values: Array<string | number | null>, i
   const placeholders = ids.map(() => '?').join(',')
   where.push(`id IN (${placeholders})`)
   values.push(...ids)
+}
+
+async function resolveBoardListSource(
+  request: Request,
+  query: AggregateQuery,
+  em: PgEntityManager,
+  ctx: CrudCtx & { auth: NonNullable<CrudCtx['auth']>; organizationIds: string[] },
+  where: string[],
+  values: unknown[],
+): Promise<Response | { sql: string; params: readonly unknown[] } | undefined> {
+  if (ctx.organizationScope?.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({
+      error: translate('customers.errors.organization_forbidden', 'Organization not accessible'),
+      code: 'organization_selection_invalid',
+    }, { status: 422, headers: { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' } })
+  }
+  if (isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) {
+    where.push('FALSE')
+    return
+  }
+  const { buildDealListFilters, dealListQuerySchema } = await import('../route')
+  const { CustomerDeal } = await import('../../../data/entities')
+  const url = new URL('/api/customers/deals', request.url)
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined) continue
+    for (const token of Array.isArray(value) ? value : [value]) url.searchParams.append(key, String(token))
+  }
+  url.searchParams.set('page', '1')
+  url.searchParams.set('pageSize', '100')
+  const headers = Object.fromEntries(request.headers.entries())
+  const organizationId = ctx.selectedOrganizationId
+  const tenantId = ctx.auth.tenantId
+  const rbac = ctx.container.resolve<RbacService>('rbacService')
+  const userFeatures = await rbac.getGrantedFeatures(ctx.auth.sub, { tenantId, organizationId })
+  const context = {
+    userId: ctx.auth.sub, tenantId: tenantId ?? '', organizationId: organizationId ?? '',
+    container: ctx.container, em, userFeatures, extensionHeaders: parseExtensionHeaders(headers),
+  }
+  const stages = query.pipelineId
+    ? await em.getConnection().execute<Array<{ pipeline_stage_id: string | null }>>(
+      `SELECT DISTINCT pipeline_stage_id FROM customer_deals WHERE ${where.join(' AND ')}`,
+      [...values],
+    )
+    : []
+  const groups = new Map<string, { query: DealListQuery; stages: Array<string | null> }>()
+  for (const stage of stages.length ? stages : [null]) {
+    const stageId = stage?.pipeline_stage_id ?? '__unassigned'
+    if (stage) url.searchParams.set('pipelineStageId', stageId)
+    const input = dealListQuerySchema.parse(buildQueryParams(url.searchParams))
+    const result = await runApiInterceptorsBefore({
+      routePath: 'customers/deals',
+      method: 'GET',
+      request: { url: url.toString(), method: 'GET', query: input, headers },
+      context,
+    })
+    if (!result.ok) return NextResponse.json(result.body, { status: result.statusCode })
+    const parsed = dealListQuerySchema.safeParse(result.request.query ?? input)
+    if (!parsed.success) return NextResponse.json({ error: 'Invalid query parameters' }, { status: 400 })
+    const effective = parsed.data
+    const stageScoped = stage && effective.pipelineStageId === stageId
+    if (stageScoped) delete effective.pipelineStageId
+    const key = JSON.stringify([Boolean(stageScoped), effective])
+    const group = groups.get(key) ?? { query: effective, stages: [] }
+    if (stageScoped) group.stages.push(stage.pipeline_stage_id)
+    groups.set(key, group)
+  }
+
+  url.searchParams.delete('pipelineStageId')
+  const listCtx = { ...ctx, request: new Request(url, { headers }) }
+  const branches: Record<string, unknown>[] = []
+  for (const group of groups.values()) {
+    const filters = await buildDealListFilters(group.query, listCtx)
+    const narrowed = mergeIdFilter(filters, parseIdsParam(group.query.ids), {
+      idsParamProvided: isIdsParamProvided(group.query.ids),
+    })
+    if (!group.stages.length) {
+      branches.push(narrowed)
+      continue
+    }
+    const assigned = group.stages.filter((id) => id !== null)
+    const stages = [
+      ...(assigned.length ? [{ pipelineStageId: { $in: assigned } }] : []),
+      ...(group.stages.includes(null) ? [{ pipelineStageId: null }] : []),
+    ]
+    branches.push({ $and: [{ $or: stages }, narrowed] })
+  }
+  return em.createQueryBuilder(CustomerDeal, 'listed')
+    .select(['tenantId', 'organizationId', 'deletedAt', 'pipelineId', 'pipelineStageId', 'valueCurrency', 'valueAmount', 'status'])
+    .where({ tenantId, organizationId: { $in: ctx.organizationIds }, deletedAt: null })
+    .andWhere({ $or: branches })
+    .toQuery()
 }
 
 export async function GET(req: Request) {
@@ -219,7 +319,9 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
-  const aggregateCache = isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
+  const hasListInterceptors = getApiInterceptorsForRoute('customers/deals', 'GET')
+    .some(({ interceptor }) => typeof interceptor.before === 'function')
+  const aggregateCache = !hasListInterceptors && isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
     ? resolveCrudCache(container)
     : null
   const aggregateCacheKey = aggregateCache
@@ -274,103 +376,119 @@ export async function GET(req: Request) {
     `organization_id IN (${orgPlaceholders})`,
     'deleted_at IS NULL',
   ]
-  const values: Array<string | number | null> = [effectiveTenantId, ...orgFilterIds]
+  const values: unknown[] = [effectiveTenantId, ...orgFilterIds]
 
   if (parsed.data.pipelineId) {
     where.push('pipeline_id = ?')
     values.push(parsed.data.pipelineId)
   }
-  const search = parsed.data.search?.trim()
-  if (search) {
-    const searchCtx: CrudCtx = {
+  let dealSource = 'customer_deals'
+  if (hasListInterceptors) {
+    const source = await resolveBoardListSource(req, parsed.data, em as PgEntityManager, {
+      auth: { ...auth, tenantId: effectiveTenantId, orgId: scope.selectedId },
       container,
-      auth,
       organizationScope: scope,
-      selectedOrganizationId: orgFilterIds[0],
+      selectedOrganizationId: scope.selectedId,
       organizationIds: orgFilterIds,
-      request: req,
+    }, where, values)
+    if (source instanceof Response) return source
+    if (source) {
+      dealSource = `(${source.sql}) AS customer_deals`
+      values.unshift(...source.params)
     }
-    const matchingIds = await findMatchingEntityIdsBySearchTokensAcrossSources({
-      ctx: searchCtx,
-      query: search,
-      sources: [
-        {
-          entityType: E.customers.customer_deal,
-          fields: [
-            'title',
-            'description',
-            'status',
-            'pipeline_stage',
-            'source',
-            'value_amount',
-            'value_currency',
-            'cf:competitive_risk',
-            'cf:implementation_complexity',
-          ],
-        },
-      ],
-    })
-    if (matchingIds !== null && matchingIds.length > 0) {
-      restrictToIds(where, values, matchingIds)
-    } else if (isTenantDataEncryptionEnabled()) {
-      // `customers:customer_deal.title` and `.description` are declared in
-      // `encryption.ts` as encrypted columns. A raw `ILIKE` over the ciphertext would
-      // silently match nothing on encrypted tenants and produce misleading lane totals,
-      // so we collapse the result to zero rows instead — consistent with the list
-      // endpoint's behavior when the token index has nothing to offer.
-      restrictToIds(where, values, [])
-    } else {
-      const searchPattern = `%${escapeLikePattern(search)}%`
-      where.push("(title ILIKE ? ESCAPE '\\' OR description ILIKE ? ESCAPE '\\')")
-      values.push(searchPattern, searchPattern)
+  } else {
+    const search = parsed.data.search?.trim()
+    if (search) {
+      const searchCtx: CrudCtx = {
+        container,
+        auth,
+        organizationScope: scope,
+        selectedOrganizationId: orgFilterIds[0],
+        organizationIds: orgFilterIds,
+        request: req,
+      }
+      const matchingIds = await findMatchingEntityIdsBySearchTokensAcrossSources({
+        ctx: searchCtx,
+        query: search,
+        sources: [
+          {
+            entityType: E.customers.customer_deal,
+            fields: [
+              'title',
+              'description',
+              'status',
+              'pipeline_stage',
+              'source',
+              'value_amount',
+              'value_currency',
+              'cf:competitive_risk',
+              'cf:implementation_complexity',
+            ],
+          },
+        ],
+      })
+      if (matchingIds !== null && matchingIds.length > 0) {
+        restrictToIds(where, values, matchingIds)
+      } else if (isTenantDataEncryptionEnabled()) {
+        // `customers:customer_deal.title` and `.description` are declared in
+        // `encryption.ts` as encrypted columns. A raw `ILIKE` over the ciphertext would
+        // silently match nothing on encrypted tenants and produce misleading lane totals,
+        // so we collapse the result to zero rows instead — consistent with the list
+        // endpoint's behavior when the token index has nothing to offer.
+        restrictToIds(where, values, [])
+      } else {
+        const searchPattern = `%${escapeLikePattern(search)}%`
+        where.push("(title ILIKE ? ESCAPE '\\' OR description ILIKE ? ESCAPE '\\')")
+        values.push(searchPattern, searchPattern)
+      }
     }
-  }
-  if (parsed.data.status && parsed.data.status.length) {
-    // Non-empty input always expands to a non-empty set, so this always narrows.
-    const expandedStatuses = expandDealStatusAliases(parsed.data.status)
-    const placeholders = expandedStatuses.map(() => '?').join(',')
-    where.push(`status IN (${placeholders})`)
-    values.push(...expandedStatuses)
-  }
-  if (parsed.data.ownerUserId && parsed.data.ownerUserId.length) {
-    const placeholders = parsed.data.ownerUserId.map(() => '?').join(',')
-    where.push(`owner_user_id IN (${placeholders})`)
-    values.push(...parsed.data.ownerUserId)
-  }
-  if (parsed.data.expectedCloseAtFrom) {
-    where.push('expected_close_at >= ?')
-    values.push(parsed.data.expectedCloseAtFrom)
-  }
-  if (parsed.data.expectedCloseAtTo) {
-    where.push('expected_close_at <= ?')
-    values.push(parsed.data.expectedCloseAtTo)
-  }
-  if (parsed.data.isOverdue) {
-    // Mirror the list route's precedence: the caller-supplied status filter wins, and
-    // status='open' is injected only when none was provided.
-    const hasCallerStatus = !!parsed.data.status?.length
-    if (hasCallerStatus) {
-      where.push('expected_close_at < CURRENT_DATE')
-    } else {
-      where.push("expected_close_at < CURRENT_DATE AND status = 'open'")
+    if (parsed.data.status && parsed.data.status.length) {
+      // Non-empty input always expands to a non-empty set, so this always narrows.
+      const expandedStatuses = expandDealStatusAliases(parsed.data.status)
+      const placeholders = expandedStatuses.map(() => '?').join(',')
+      where.push(`status IN (${placeholders})`)
+      values.push(...expandedStatuses)
     }
-  }
-  if (parsed.data.isStuck) {
-    // Reuse the list endpoint's stuck-deal lookup so kanban headers, lane counts, and the
-    // cards rendered inside each lane agree on the same definition of "stuck". Empty result
-    // → narrow to a sentinel UUID so the WHERE clause collapses to zero rows.
-    const stuckIds = await fetchStuckDealIds(em as unknown as PgEntityManager, orgFilterIds[0], effectiveTenantId)
-    restrictToIds(where, values, stuckIds)
-  }
-  if (parsed.data.personId && parsed.data.personId.length) {
-    const placeholders = parsed.data.personId.map(() => '?').join(',')
-    where.push(`EXISTS (SELECT 1 FROM customer_deal_people dp WHERE dp.deal_id = customer_deals.id AND dp.person_entity_id IN (${placeholders}))`)
-    values.push(...parsed.data.personId)
-  }
-  if (parsed.data.companyId && parsed.data.companyId.length) {
-    const placeholders = parsed.data.companyId.map(() => '?').join(',')
-    where.push(`EXISTS (SELECT 1 FROM customer_deal_companies dc WHERE dc.deal_id = customer_deals.id AND dc.company_entity_id IN (${placeholders}))`)
-    values.push(...parsed.data.companyId)
+    if (parsed.data.ownerUserId && parsed.data.ownerUserId.length) {
+      const placeholders = parsed.data.ownerUserId.map(() => '?').join(',')
+      where.push(`owner_user_id IN (${placeholders})`)
+      values.push(...parsed.data.ownerUserId)
+    }
+    if (parsed.data.expectedCloseAtFrom) {
+      where.push('expected_close_at >= ?')
+      values.push(parsed.data.expectedCloseAtFrom)
+    }
+    if (parsed.data.expectedCloseAtTo) {
+      where.push('expected_close_at <= ?')
+      values.push(parsed.data.expectedCloseAtTo)
+    }
+    if (parsed.data.isOverdue) {
+      // Mirror the list route's precedence: the caller-supplied status filter wins, and
+      // status='open' is injected only when none was provided.
+      const hasCallerStatus = !!parsed.data.status?.length
+      if (hasCallerStatus) {
+        where.push('expected_close_at < CURRENT_DATE')
+      } else {
+        where.push("expected_close_at < CURRENT_DATE AND status = 'open'")
+      }
+    }
+    if (parsed.data.isStuck) {
+      // Reuse the list endpoint's stuck-deal lookup so kanban headers, lane counts, and the
+      // cards rendered inside each lane agree on the same definition of "stuck". Empty result
+      // → narrow to a sentinel UUID so the WHERE clause collapses to zero rows.
+      const stuckIds = await fetchStuckDealIds(em as unknown as PgEntityManager, orgFilterIds[0], effectiveTenantId)
+      restrictToIds(where, values, stuckIds)
+    }
+    if (parsed.data.personId && parsed.data.personId.length) {
+      const placeholders = parsed.data.personId.map(() => '?').join(',')
+      where.push(`EXISTS (SELECT 1 FROM customer_deal_people dp WHERE dp.deal_id = customer_deals.id AND dp.person_entity_id IN (${placeholders}))`)
+      values.push(...parsed.data.personId)
+    }
+    if (parsed.data.companyId && parsed.data.companyId.length) {
+      const placeholders = parsed.data.companyId.map(() => '?').join(',')
+      where.push(`EXISTS (SELECT 1 FROM customer_deal_companies dc WHERE dc.deal_id = customer_deals.id AND dc.company_entity_id IN (${placeholders}))`)
+      values.push(...parsed.data.companyId)
+    }
   }
 
   const whereSql = where.join(' AND ')
@@ -391,7 +509,7 @@ export async function GET(req: Request) {
         COALESCE(SUM(value_amount), 0) AS total,
         COUNT(*) AS count,
         COUNT(*) FILTER (WHERE status = 'open') AS open_count
-      FROM customer_deals
+      FROM ${dealSource}
       WHERE ${whereSql}
       GROUP BY pipeline_stage_id, UPPER(COALESCE(value_currency, ''))`,
     values,

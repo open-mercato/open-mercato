@@ -201,6 +201,7 @@ export async function POST(req: Request) {
       tx.persist(quote)
     })
 
+    const totalAmount = quote.grandTotalGrossAmount ?? quote.grandTotalNetAmount ?? '0'
     const appUrl = process.env.APP_URL || ''
     const url = appUrl ? `${appUrl.replace(/\/$/, '')}/quote/${rawAcceptanceToken}` : `/quote/${rawAcceptanceToken}`
 
@@ -215,7 +216,7 @@ export async function POST(req: Request) {
       preview: translate('sales.quotes.email.preview', 'Quote {quoteNumber} is ready for review', { quoteNumber: quote.quoteNumber }),
       heading: translate('sales.quotes.email.heading', 'Quote {quoteNumber}', { quoteNumber: quote.quoteNumber }),
       total: translate('sales.quotes.email.total', 'Total: {amount} {currency}', {
-        amount: quote.grandTotalGrossAmount ?? quote.grandTotalNetAmount ?? '0',
+        amount: new Intl.NumberFormat(locale, { maximumFractionDigits: 4 }).format(totalAmount as `${number}`),
         currency: quote.currencyCode,
       }),
       validUntil: translate('sales.quotes.email.validUntil', 'Valid until: {date}', { date: validUntilFormatted }),

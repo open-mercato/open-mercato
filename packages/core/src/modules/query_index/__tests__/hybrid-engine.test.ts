@@ -1,3 +1,5 @@
+import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
+import { searchConfig as staffSearchConfig } from '../../staff/search'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { HybridQueryEngine, coerceSortDirection, clearBaseTableExistsCache } from '../../query_index/lib/engine'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
@@ -2133,6 +2135,35 @@ describe('HybridQueryEngine like/ilike routing by column encryption (applyColumn
     recordIdColumn: 'b.id',
   })
 
+  test.each(['%Bug meeting%', '%nfix%', '%note-42%'])('staff notes retain %s only on known plaintext', (value) => {
+    const previous = getSearchModuleConfigs()
+    registerSearchModuleConfigs([staffSearchConfig])
+    try {
+      const entity = 'staff:staff_time_entry'
+      const field = 'notes'
+      const filter = { field, op: 'ilike' as const, value }
+      for (const knownEncryptedFields of [new Set<string>(), new Set(['notes']), null]) {
+        const { engine, tokensSpy } = makeEngine()
+        const { q, wheres } = makeBuilder()
+        const search = { ...runtime(null), knownEncryptedFields, entity, field }
+        engine['applyColumnFilter'](q, 'b.notes', filter, search)
+        if (knownEncryptedFields?.size === 0) {
+          expect(tokensSpy).not.toHaveBeenCalled()
+          expect(wheres).toEqual([{ args: ['b.notes', 'ilike', value] }])
+          const compare = (column: string, op: string, pattern: string) => [column, op, pattern]
+          expect(engine['buildBaseFilterExpression'](
+            compare, filter, (name) => name, (name) => `b.${name}`, entity, search,
+          )).toEqual(['b.notes', 'ilike', value])
+        } else {
+          expect(tokensSpy).toHaveBeenCalled()
+          expect(wheres).not.toContainEqual({ args: ['b.notes', 'ilike', value] })
+        }
+      }
+    } finally {
+      registerSearchModuleConfigs(previous)
+    }
+  })
+
   test('a plaintext column keeps exact ILIKE when the gate has resolved a set', () => {
     const { engine, tokensSpy } = makeEngine()
     const { q, wheres } = makeBuilder()
@@ -2308,6 +2339,21 @@ describe('HybridQueryEngine like/ilike routing default (#5383, #5803)', () => {
   // per-column carve-out is active -- the routing it then drives is pinned by the
   // `applyColumnFilter` suite above, which the fake builder cannot exercise because it never
   // invokes Kysely's expression callbacks.
+  test('literal policy resolves encryption even with the global opt-in off', async () => {
+    const previous = getSearchModuleConfigs()
+    const fieldPolicy = { searchable: ['title'], literalSearchFields: ['title'] }
+    registerSearchModuleConfigs([{ entities: [{ entityId: 'example:todo', fieldPolicy }] }])
+    try {
+      const { engine, readEncryptedFieldNames } = buildEngine()
+      await search(engine)
+      expect(readEncryptedFieldNames).toHaveBeenCalledWith(
+        'example:todo', 't1', null, { ignoreRuntimeHealth: true },
+      )
+    } finally {
+      registerSearchModuleConfigs(previous)
+    }
+  })
+
   test('with the env var unset, query() never consults the map and every column stays on tokens', async () => {
     const { engine, readEncryptedFieldNames } = buildEngine()
 

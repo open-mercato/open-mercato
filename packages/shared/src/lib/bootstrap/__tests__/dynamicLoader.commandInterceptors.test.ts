@@ -42,6 +42,7 @@ const mockedLogger = createLogger('shared') as unknown as {
 }
 
 const GENERATED_MODULES: Record<string, { ts: string; compiled: string }> = {
+  'api-routes.generated': { ts: 'export const apiRoutes = []', compiled: 'module.exports = { apiRoutes: [{ path: "/customers/people" }] }' },
   'entities.ids.generated': { ts: 'export const E = {}', compiled: 'module.exports = { E: {} }' },
   'modules.cli.generated': { ts: 'export const modules = []', compiled: 'module.exports = { modules: [] }' },
   'entities.generated': { ts: 'export const entities = []', compiled: 'module.exports = { entities: [] }' },
@@ -127,6 +128,7 @@ describe('loadBootstrapData — command interceptors reach worker/CLI bootstrap 
   it('returns commandInterceptorEntries from command-interceptors.generated', async () => {
     const data = await loadBootstrapData(appRoot)
 
+    expect(data.apiRoutes).toEqual([{ path: '/customers/people' }])
     expect(data.commandInterceptorEntries).toEqual([
       { moduleId: 'example', interceptors: [{ id: 'example.adjust-probability' }] },
     ])

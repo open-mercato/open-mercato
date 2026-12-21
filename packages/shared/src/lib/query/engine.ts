@@ -20,6 +20,7 @@ import {
   type SearchTokenProbeQueryBuilder,
 } from '../search/availability'
 import { tokenizeText } from '../search/tokenize'
+import { isLiteralSearchField } from './literal-search'
 import { buildContainmentPatterns } from '../search/containment'
 import { fieldNameCandidates } from './encrypted-sort'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
@@ -485,17 +486,18 @@ export class BasicQueryEngine implements QueryEngine {
     // the encryption service could not answer at all; keep the pre-existing rewrite-everything
     // behavior then, because guessing "plaintext" would turn encrypted-column search into an
     // ILIKE-on-ciphertext that matches nothing.
-    let encryptedLikeFields: Set<string> | null = null
+    let knownEncryptedFields: Set<string> | null = null
     if (
       searchActive &&
-      searchConfig.useIlikeForNonEncryptedFields === true &&
+      (searchConfig.useIlikeForNonEncryptedFields === true ||
+        searchFilters.some((filter) => isLiteralSearchField(String(entity), String(filter.field)))) &&
       searchFilters.some((filter) => !String(filter.field).startsWith('cf:'))
     ) {
       try {
         const service = this.getEncryptionService()
         const readEncryptedFieldNames = service?.getEncryptedFieldNames?.bind(service)
         if (readEncryptedFieldNames) {
-          encryptedLikeFields = await resolveEncryptedLikeFieldSet(
+          knownEncryptedFields = await resolveEncryptedLikeFieldSet(
             () => readEncryptedFieldNames(
               String(entity),
               opts.tenantId ?? null,
@@ -509,10 +511,10 @@ export class BasicQueryEngine implements QueryEngine {
           // Encryption is on but the service is unreachable (a swallowed DI failure looks
           // exactly like "no service"): treat the map as UNKNOWN and keep the token rewrite,
           // rather than guessing "plaintext" and running ILIKE against ciphertext.
-          encryptedLikeFields = null
+          knownEncryptedFields = null
         } else {
           // Encryption disabled: nothing is ciphertext at rest, exact ILIKE is always right.
-          encryptedLikeFields = new Set()
+          knownEncryptedFields = new Set()
         }
       } catch (err) {
         // The fallback is safe (the old rewrite-everything behavior), but taking it silently
@@ -521,9 +523,10 @@ export class BasicQueryEngine implements QueryEngine {
           entity: String(entity),
           error: err instanceof Error ? err.message : String(err),
         })
-        encryptedLikeFields = null
+        knownEncryptedFields = null
       }
     }
+    const encryptedLikeFields = searchConfig.useIlikeForNonEncryptedFields === true ? knownEncryptedFields : null
     if (searchFilters.length) {
       const fields = searchFilters.map((filter) => String(filter.field))
       this.logSearchDebug('search:init', {
@@ -596,6 +599,13 @@ export class BasicQueryEngine implements QueryEngine {
     const recordIdColumn = qualify('id')
 
     const applyFilterOp = (builder: AnyBuilder, column: string | RawBuilder<unknown>, op: string, value: unknown, fieldName?: string): AnyBuilder => {
+      if (
+        (op === 'like' || op === 'ilike') && searchActive && typeof value === 'string' &&
+        fieldName && typeof column === 'string' && knownEncryptedFields &&
+        isLiteralSearchField(String(entity), fieldName) && !isEncryptedLikeField(knownEncryptedFields, fieldName)
+      ) {
+        return this.applyColumnOp(builder, column, op, value)
+      }
       if (
         (op === 'like' || op === 'ilike') &&
         searchActive &&

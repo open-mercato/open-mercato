@@ -1,3 +1,5 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
@@ -43,6 +45,16 @@ const errorSchema = z.object({
   error: z.string(),
 })
 
+async function translateUndoError(key: string, fallback: string): Promise<string> {
+  try {
+    const { translate } = await resolveTranslations()
+    return translate(key, fallback)
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'audit_logs', code: 'audit_logs.undo_error_translation_failed' })
+    return fallback
+  }
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -51,7 +63,12 @@ export async function POST(req: Request) {
 
   const body = (await req.json().catch(() => null)) as UndoRequestBody | null
   const undoToken = body?.undoToken?.trim()
-  if (!undoToken) return NextResponse.json({ error: 'Invalid undo token' }, { status: 400 })
+  if (!undoToken) {
+    return NextResponse.json(
+      { error: await translateUndoError('audit_logs.error.invalid_undo_token', 'Invalid undo token') },
+      { status: 400 },
+    )
+  }
 
   const container = await createRequestContainer()
   const commandBus = (container.resolve('commandBus') as CommandBus)
@@ -79,26 +96,32 @@ export async function POST(req: Request) {
       })
     : false
 
+  const undoTokenUnavailableResponse = async () =>
+    NextResponse.json(
+      { error: await translateUndoError('audit_logs.error.undo_token_unavailable', 'Undo token not available') },
+      { status: 400 },
+    )
+
   const target = await logs.findByUndoToken(undoToken)
   if (!target || target.executionState !== 'done') {
-    return NextResponse.json({ error: 'Undo token not available' }, { status: 400 })
+    return undoTokenUnavailableResponse()
   }
   const targetActorSubject = resolveActionLogActorSubject(target)
   const isLegacyApiKeyOwner = target.actorUserId === authSubject.storageId
     && authSubject.kind === 'api_key'
     && target.contextJson?.actorSubject === undefined
   if (target.actorUserId && !targetActorSubject && !isLegacyApiKeyOwner) {
-    return NextResponse.json({ error: 'Undo token not available' }, { status: 400 })
+    return undoTokenUnavailableResponse()
   }
   if (target.actorUserId && !actionLogBelongsToAuth(target, auth) && !canUndoTenant) {
-    return NextResponse.json({ error: 'Undo token not available' }, { status: 400 })
+    return undoTokenUnavailableResponse()
   }
   // Fail closed on tenant scope: `audit_logs.undo_tenant` only widens scope WITHIN a
   // tenant, never across tenants, so a tenant-scoped target always requires a caller
   // bound to that same tenant. A caller whose tenantId is null (tenant-less global
   // account or unscoped API key) must never undo a tenant-scoped row (issue #2685).
   if (target.tenantId && target.tenantId !== (auth.tenantId ?? null)) {
-    return NextResponse.json({ error: 'Undo token not available' }, { status: 400 })
+    return undoTokenUnavailableResponse()
   }
   const scopedOrgId = canUndoTenant ? organizationId ?? null : singleOrganizationId
   // Tenant-level undoers may undo across organizations within the tenant, so an
@@ -109,7 +132,7 @@ export async function POST(req: Request) {
     ? Boolean(target.organizationId && scopedOrgId && target.organizationId !== scopedOrgId)
     : Boolean(target.organizationId && target.organizationId !== scopedOrgId)
   if (orgScopeMismatch) {
-    return NextResponse.json({ error: 'Undo token not available' }, { status: 400 })
+    return undoTokenUnavailableResponse()
   }
 
   const lookupActorId = canUndoTenant
@@ -139,20 +162,24 @@ export async function POST(req: Request) {
     })
   }
   if (!latest || latest.id !== target.id) {
-    return NextResponse.json({ error: 'Undo token not available' }, { status: 400 })
+    return undoTokenUnavailableResponse()
   }
-  if (!rbac) return NextResponse.json({ error: 'Undo token not available' }, { status: 400 })
+  if (!rbac) return undoTokenUnavailableResponse()
   const replayRbac = rbac
 
   try {
     const ctx = await createRuntimeContext(container, auth, req)
+    const unavailableMessage = await translateUndoError(
+      'audit_logs.error.undo_token_unavailable',
+      'Undo token not available',
+    )
     ctx.replayTransactionGuard = ({ logEntry, transactionalEm }) =>
       authorizeAuditReplayWithEntityManager(transactionalEm, replayRbac, logEntry, {
         auth,
         organizationId,
         selfFeature: 'audit_logs.undo_self',
         tenantFeature: 'audit_logs.undo_tenant',
-        unavailableMessage: 'Undo token not available',
+        unavailableMessage,
       })
     await commandBus.undo(undoToken, ctx)
     return NextResponse.json({ ok: true, logId: target.id })

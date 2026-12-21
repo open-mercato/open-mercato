@@ -7,7 +7,7 @@
 // `registerDiRegistrars` clears the cache so HMR sees fresh subscribers.
 // `OM_BOOTSTRAP_CACHE` gates the whole behavior; default OFF.
 
-import { asValue } from 'awilix'
+import { asFunction, asValue } from 'awilix'
 import type { AwilixContainer } from 'awilix'
 
 // Mock the deep ORM/engine imports BEFORE importing container.ts so we can
@@ -16,7 +16,7 @@ jest.mock(
   '@open-mercato/shared/lib/db/mikro',
   () => {
     const baseEm: any = {
-      fork: () => baseEm,
+      fork: () => ({ ...baseEm }),
       getRepository: () => ({ find: async () => [], findOne: async () => null }),
     }
     return {
@@ -208,6 +208,33 @@ describe('bootstrap once-guard cache', () => {
     registerDiRegistrars([])
     await createRequestContainer()
     expect(bootstrapMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('registers each encryption subscriber with its own service after cached replay', async () => {
+    process.env.OM_BOOTSTRAP_CACHE = '1'
+    bootstrapMock.mockImplementationOnce(async (container) => {
+      container.register({
+        tenantEncryptionService: asFunction(({ em }: { em: unknown }) => ({ em, isEnabled: () => true })).proxy().scoped(),
+      })
+    })
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+    const first = await createRequestContainer()
+    const firstService = first.resolve('tenantEncryptionService')
+    const firstEm = first.resolve('em')
+    await first.dispose()
+    const second = await createRequestContainer()
+    try {
+      const secondService = second.resolve<{ em: unknown }>('tenantEncryptionService')
+      expect(secondService.em).toBe(second.resolve('em'))
+      expect(secondService.em).not.toBe(firstEm)
+      expect(subscriberRegistered.mock.calls.at(-1)?.[0]).toBe(secondService.em)
+      expect(bootstrapMock).toHaveBeenCalledTimes(1)
+      expect(secondService).not.toBe(firstService)
+      expect(second.resolve('tenantEncryptionService')).toBe(secondService)
+      expect(subscriberRegistered.mock.calls.at(-1)?.[1]).toBe(secondService)
+    } finally {
+      await second.dispose()
+    }
   })
 
   it('registers the encryption subscriber per request without consulting tenantEncryptionService.isEnabled()', async () => {

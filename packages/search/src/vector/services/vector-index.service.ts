@@ -478,7 +478,7 @@ export class VectorIndexService {
     })
 
     const metadataRecord = extractSearchableFields(record, { fieldPolicy: entry.config.fieldPolicy })
-    const metadataCustomFields = extractSearchableFields(customFields, { fieldPolicy: entry.config.fieldPolicy })
+    const metadataCustomFields = extractSearchableFields(customFields, { fieldPolicy: entry.config.fieldPolicy, customFieldKeys: true })
     const normalizedPresenter = this.ensurePresenter(presenter, metadataRecord, metadataCustomFields, args.recordId, args.entityId)
     const normalizedLinks = Array.isArray(links) && links.length ? links : null
     const snapshot = this.deriveSnapshot(metadataRecord, metadataCustomFields)

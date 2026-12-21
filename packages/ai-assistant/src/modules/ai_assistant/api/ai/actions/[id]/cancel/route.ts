@@ -1,3 +1,5 @@
+import { AiPendingActionStateError } from '../../../../../lib/pending-action-types'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
@@ -230,6 +232,10 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
       pendingAction: serializePendingActionForClient(cancelResult.row),
     })
   } catch (error) {
+    if (error instanceof AiPendingActionStateError) {
+      const { translate } = await resolveTranslations()
+      return jsonError(409, translate('ai_assistant.chat.mutation_cards.confirmation.invalidStatusBody'), 'invalid_status')
+    }
     logger.error('AI Pending Action CANCEL — Failure', { err: error })
     return jsonError(
       500,

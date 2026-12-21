@@ -168,4 +168,40 @@ describe('ConfirmationCard', () => {
     fireEvent.click(document.querySelector('[data-ai-confirmation-cancel]')!)
     await waitFor(() => expect(cancelPendingAction).toHaveBeenCalledWith('pa-1', expect.any(Object)))
   })
+  it('disables Cancel and ignores click and Escape while a parent confirm is in flight', () => {
+    installPollingMock(baseAction({ status: 'pending' }))
+    renderWithProviders(
+      <ConfirmationCard componentId="confirmation-card" pendingActionId="pa-1" confirming />,
+      { dict },
+    )
+    const cancelButton = document.querySelector('[data-ai-confirmation-cancel]') as HTMLButtonElement
+    const card = document.querySelector('[data-ai-confirmation-card]') as HTMLElement
+    expect(cancelButton.disabled).toBe(true)
+    fireEvent.click(cancelButton, { detail: 1 })
+    fireEvent.click(cancelButton, { detail: 2 })
+    fireEvent.keyDown(card, { key: 'Escape' })
+    expect(cancelPendingAction).not.toHaveBeenCalled()
+  })
+
+  it('ignores concurrent Cancel triggers while a cancel request is already in flight', async () => {
+    let resolveCancel!: (value: { ok: true; data: { ok: true; pendingAction: AiPendingActionCardAction } }) => void
+    ;(cancelPendingAction as jest.Mock).mockReturnValue(
+      new Promise((resolve) => {
+        resolveCancel = resolve
+      }),
+    )
+    installPollingMock(baseAction({ status: 'pending' }))
+    renderWithProviders(
+      <ConfirmationCard componentId="confirmation-card" pendingActionId="pa-1" />,
+      { dict },
+    )
+    const cancelButton = document.querySelector('[data-ai-confirmation-cancel]') as HTMLButtonElement
+    const card = document.querySelector('[data-ai-confirmation-card]') as HTMLElement
+    fireEvent.click(cancelButton, { detail: 1 })
+    fireEvent.click(cancelButton, { detail: 1 })
+    fireEvent.keyDown(card, { key: 'Escape' })
+    expect(cancelPendingAction).toHaveBeenCalledTimes(1)
+    resolveCancel({ ok: true, data: { ok: true, pendingAction: baseAction({ status: 'cancelled' }) } })
+    await waitFor(() => expect(cancelButton.disabled).toBe(false))
+  })
 })

@@ -25,7 +25,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 jest.mock('../RolesSection', () => ({
-  RolesSection: () => null,
+  RolesSection: ({ entityId }: { entityId: string }) => <div>Roles for {entityId}</div>,
 }))
 
 jest.mock('../CreatePersonDialog', () => ({
@@ -118,6 +118,7 @@ describe('CompanyPeopleSection', () => {
     )
 
     await waitForInitialPeopleLoad()
+    expect(screen.getByText('Roles for company-123')).toBeInTheDocument()
     fireEvent.click(await screen.findByRole('button', { name: 'Create person' }))
 
     expect(screen.getByText('Add new person')).toBeInTheDocument()

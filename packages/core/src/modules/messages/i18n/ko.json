@@ -138,6 +138,7 @@
   "messages.errors.senderRequiresExternalRecipient": "발신 메일함은 외부 수신자에게 보내는 메시지에만 사용할 수 있습니다.",
   "messages.errors.senderUnavailable": "본인 메일함에서 보내기를 사용할 수 없습니다.",
   "messages.errors.stateChangeFailed": "메시지 상태 업데이트에 실패했습니다.",
+  "messages.errors.terminalActionNotUndoable": "이 작업은 실행 취소할 수 없습니다.",
   "messages.errors.uploadAttachmentFailed": "첨부 파일 업로드에 실패했습니다.",
   "messages.externalEmail": "외부 이메일",
   "messages.externalName": "외부 이름",

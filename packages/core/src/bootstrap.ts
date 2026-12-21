@@ -1,5 +1,5 @@
 import type { AwilixContainer } from 'awilix'
-import { asValue } from 'awilix'
+import { asFunction, asValue } from 'awilix'
 import { getDefaultEncryptionMaps, type ModuleSubscriber } from '@open-mercato/shared/modules/registry'
 import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryption'
 import { createEventBus } from '@open-mercato/events/index'
@@ -204,15 +204,13 @@ export async function bootstrap(container: AwilixContainer) {
   }
   try {
     const em = container.resolve('em') as EntityManager
-    const cacheService = (() => {
-      try { return container.resolve('cache') as any } catch { return null }
-    })()
-    const tenantEncryptionService = new TenantDataEncryptionService(em, {
-      cache: cacheService,
-      kms: kmsService,
-      defaultEncryptionMaps,
+    container.register({
+      tenantEncryptionService: asFunction(({ em, cache }: { em: EntityManager; cache: CacheStrategy }) => new TenantDataEncryptionService(
+        em,
+        { cache, kms: kmsService, defaultEncryptionMaps },
+      )).proxy().scoped(),
     })
-    container.register({ tenantEncryptionService: asValue(tenantEncryptionService) })
+    const tenantEncryptionService = container.resolve<TenantDataEncryptionService>('tenantEncryptionService')
     // Register on the static config toggle only — never on KMS health. The
     // subscriber re-checks `service.isEnabled()` (which includes KMS health) on
     // every read/write, so registering while Vault is down is a no-op that

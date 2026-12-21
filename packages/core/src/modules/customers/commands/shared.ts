@@ -6,6 +6,7 @@ import { ensureOrganizationScope, ensureSameScope } from '@open-mercato/shared/l
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EventBus } from '@open-mercato/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('customers')
 export { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
@@ -84,7 +85,8 @@ export async function requireTimelineParentEntity(
   if (deal) {
     throw new CrudHttpError(422, { error: 'entityId must reference a person or company, not a deal' })
   }
-  throw notFound('Customer not found')
+  const { translate } = await resolveTranslations()
+  throw notFound(translate('customers.errors.customer_not_found', 'Customer not found'))
 }
 
 export async function syncEntityTags(
