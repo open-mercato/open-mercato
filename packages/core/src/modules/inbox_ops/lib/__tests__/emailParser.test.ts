@@ -95,6 +95,19 @@ describe('parseInboundEmail', () => {
     expect(result1.contentHash).toHaveLength(64) // SHA-256 hex
   })
 
+  it('keeps display names containing commas together across recipient lists', () => {
+    const { to } = parseInboundEmail({ to: ['"Doe, Alex" <alex@example.com>, <ops@EXAMPLE.COM>'] })
+    expect(to).toEqual([{ name: 'Doe, Alex', email: 'alex@example.com' }, { name: '', email: 'ops@example.com' }])
+  })
+
+  it('includes the entire body and both alternatives even for long templates', () => {
+    const prefix = 'Order terms '.repeat(100)
+    const hash = (text: string, html?: string) => parseInboundEmail({ text, html }).contentHash
+    expect(hash(prefix + '10 units')).not.toBe(hash(prefix + '20 units'))
+    expect(hash(prefix, '<b>10 units</b>')).not.toBe(hash(prefix, '<b>20 units</b>'))
+    expect(hash('a\r\nb')).toBe(hash('a\nb'))
+  })
+
   it('generates different hashes for different content', () => {
     const result1 = parseInboundEmail({ from: 'a@b.com', subject: 'A', text: 'Hello' })
     const result2 = parseInboundEmail({ from: 'a@b.com', subject: 'B', text: 'Hello' })

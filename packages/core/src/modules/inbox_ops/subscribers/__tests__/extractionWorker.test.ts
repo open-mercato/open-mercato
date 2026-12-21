@@ -44,7 +44,9 @@ jest.mock('@open-mercato/core/modules/inbox_ops/lib/priceValidator', () => ({
 }))
 
 const mockFindOneWithDecryption = jest.fn()
+const mockFindWithDecryption = jest.fn()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
 }))
 
@@ -86,6 +88,9 @@ const mockPersist = jest.fn()
 const mockEm = {
   fork: jest.fn(),
   nativeUpdate: mockNativeUpdate,
+  begin: jest.fn(),
+  rollback: jest.fn(),
+  commit: jest.fn(),
   findOne: mockFindOne,
   find: jest.fn(),
   create: mockCreate,
@@ -105,6 +110,7 @@ const mockCtx = {
     if (token === 'SalesOrder') return MockSalesOrder
     if (token === 'SalesChannel') return MockSalesChannel
     if (token === 'CatalogProduct') return MockCatalogProduct
+    if (token === 'CatalogProductVariant') return undefined
     if (token === 'CatalogProductPrice') return MockCatalogProductPrice
     if (token === 'CustomerEntity') return MockCustomerEntity
     throw new Error(`Unknown DI token: ${token}`)
@@ -182,6 +188,7 @@ const basePayload = {
 describe('extractionWorker', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockNativeUpdate.mockReset()
     mockEm.fork.mockReturnValue(mockEm)
     mockFlush.mockResolvedValue(undefined)
     mockEmitInboxOpsEvent.mockResolvedValue(undefined)
@@ -191,6 +198,7 @@ describe('extractionWorker', () => {
     mockFetchCatalog.mockResolvedValue([])
     mockValidatePrices.mockResolvedValue([])
     mockFindOneWithDecryption.mockResolvedValue(null)
+    mockFindWithDecryption.mockResolvedValue([])
   })
 
   describe('race condition handling', () => {
@@ -201,11 +209,36 @@ describe('extractionWorker', () => {
 
       expect(mockNativeUpdate).toHaveBeenCalledWith(
         InboxEmail,
-        { id: 'email-1', status: 'received' },
-        { status: 'processing' },
+        { id: 'email-1', tenantId: 'tenant-1', organizationId: 'org-1', status: 'received', deletedAt: null, isActive: true },
+        expect.objectContaining({ status: 'processing', updatedAt: expect.any(Date), metadata: expect.anything() }),
       )
       expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
       expect(mockFlush).not.toHaveBeenCalled()
+    })
+
+    it('releases the claim for redelivery when the first read fails', async () => {
+      mockNativeUpdate.mockResolvedValue(1)
+      mockFindOneWithDecryption.mockRejectedValueOnce(new Error('interrupted read'))
+      await expect(handle(basePayload, mockCtx)).rejects.toThrow('interrupted read')
+      expect(mockNativeUpdate).toHaveBeenLastCalledWith(InboxEmail,
+        expect.objectContaining({ status: 'processing', deletedAt: null }),
+        expect.objectContaining({ status: 'received' }))
+      mockFindOneWithDecryption.mockResolvedValueOnce(makeEmail({ rawText: '' }))
+      await handle(basePayload, mockCtx)
+      expect(mockFindOneWithDecryption.mock.calls.filter(([, entity]) => entity === InboxEmail)).toHaveLength(2)
+    })
+
+    it('rolls back publication if deleted or reclaimed during extraction', async () => {
+      mockNativeUpdate.mockResolvedValueOnce(1).mockResolvedValueOnce(0)
+      mockFindOneWithDecryption.mockResolvedValueOnce(makeEmail())
+      mockRunExtraction.mockResolvedValueOnce({
+        object: makeExtractionResult({ proposedActions: [], participants: [] }), totalTokens: 10, modelWithProvider: 'test',
+      })
+      await handle(basePayload, mockCtx)
+      expect(mockNativeUpdate.mock.calls[1][1]).toMatchObject({ status: 'processing', deletedAt: null })
+      expect(mockEm.rollback).toHaveBeenCalled()
+      expect(mockFlush).not.toHaveBeenCalled()
+      expect(mockEmitInboxOpsEvent).not.toHaveBeenCalled()
     })
 
     it('proceeds when nativeUpdate claims the email (returns 1)', async () => {
@@ -224,13 +257,13 @@ describe('extractionWorker', () => {
 
       expect(mockNativeUpdate).toHaveBeenCalledWith(
         InboxEmail,
-        { id: 'email-1', status: 'received' },
-        { status: 'processing' },
+        { id: 'email-1', tenantId: 'tenant-1', organizationId: 'org-1', status: 'received', deletedAt: null, isActive: true },
+        expect.objectContaining({ status: 'processing', updatedAt: expect.any(Date), metadata: expect.anything() }),
       )
       expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
         mockEm,
         InboxEmail,
-        { id: 'email-1' },
+        expect.objectContaining({ id: 'email-1', deletedAt: null, tenantId: 'tenant-1', organizationId: 'org-1' }),
         undefined,
         expect.objectContaining({ tenantId: 'tenant-1' }),
       )
@@ -371,6 +404,99 @@ describe('extractionWorker', () => {
     })
   })
 
+  describe('order matching and review checks', () => {
+    const basic = {
+      customerName: 'Buyer', customerEmail: 'buyer@example.com', currencyCode: 'USD',
+      lineItems: [{ productName: 'Widget', quantity: 2, unitPrice: 1 }],
+    }
+    const extracted = (actionType: string, payload: Record<string, unknown>) => ({
+      actionType, description: actionType, confidence: 0.9, payloadJson: JSON.stringify(payload),
+    })
+    const rows = (entity: unknown) => mockCreate.mock.calls.filter(([cls]) => cls === entity).map(([, row]) => row)
+
+    async function run(proposedActions: ReturnType<typeof extracted>[], other = {}, headers = {}) {
+      mockNativeUpdate.mockResolvedValue(1)
+      const email = makeEmail({ forwardedByAddress: 'staff@example.com', ...headers })
+      mockFindOneWithDecryption.mockResolvedValueOnce(email).mockResolvedValueOnce(null).mockResolvedValue({ id: 'channel' })
+      mockRunExtraction.mockResolvedValueOnce({
+        object: makeExtractionResult({ participants: [], proposedActions, ...other }), totalTokens: 50, modelWithProvider: 'test',
+      })
+      await handle(basePayload, mockCtx)
+      expect(email.status).toBe('processed')
+      return rows(InboxProposalAction)
+    }
+
+    it('validates the final forwarded order with its actual buyer, product and channel', async () => {
+      mockMatchContacts.mockResolvedValueOnce(['staff', 'buyer'].map((name) => ({
+        participant: { name, email: name + '@example.com' },
+        match: { contactId: name, contactType: 'person', confidence: 1, contactName: name },
+      })))
+      mockFetchCatalog.mockResolvedValueOnce([
+        { id: 'plus', name: 'Widget Plus', sku: 'P' }, { id: 'exact', name: 'Widget', sku: 'W' },
+      ])
+      const order = { ...basic, lineItems: [{ ...basic.lineItems[0], sku: 'W' }] }
+      const actions = await run([extracted('create_order', order)], {}, { subject: 'Fwd: PO' })
+      const saved = actions.find((a) => a.actionType === 'create_order').payload
+      expect(saved).toMatchObject({
+        customerEntityId: 'buyer', resolvedCustomerName: 'buyer', channelId: 'channel',
+        lineItems: [{ productId: 'exact', sku: 'W', unitPrice: '1', quantity: '2' }],
+      })
+      expect(mockValidatePrices.mock.calls.at(-1)[1][0].payload).toEqual(saved)
+    })
+
+    it('checks a pasted buyer missing from participants without inheriting the employee identity', async () => {
+      mockMatchContacts.mockResolvedValueOnce([{
+        participant: { name: 'Employee', email: 'staff@example.com' }, match: { contactId: 'staff' },
+      }])
+      const actions = await run([extracted('create_order', basic)], {}, { toAddress: 'text-extract' })
+      expect(mockMatchContacts.mock.calls.at(-1)[1]).toEqual([
+        { name: 'Buyer', email: 'buyer@example.com', role: 'buyer' },
+      ])
+      expect(actions.find((a) => a.actionType === 'create_order').payload.customerEntityId).toBeUndefined()
+    })
+
+    it.each([false, true])('keeps checks on their source orders after company removal, draft=%s', async (draft) => {
+      const actions = await run([
+        extracted('create_contact', { type: 'company', name: 'Acme' }),
+        extracted('create_contact', { type: 'person', name: 'Ann Lee', companyName: 'Acme' }),
+        extracted('create_order', basic),
+        extracted('create_quote', { ...basic, lineItems: [{ productName: 'Second', quantity: '1' }] }),
+      ], {
+        draftReplies: draft ? [{ to: basic.customerEmail, subject: 'Reply', body: 'Text' }] : [],
+        discrepancies: [{ actionIndex: 3, description: 'Check date', type: 'date_conflict', severity: 'error' }],
+      })
+      const issues = rows(InboxDiscrepancy)
+      const order = actions.find((a) => a.actionType === 'create_order')
+      const quote = actions.find((a) => a.actionType === 'create_quote')
+      expect(issues.find((d) => d.foundValue === 'Widget').actionId).toBe(order.id)
+      expect(issues.find((d) => d.foundValue === 'Second').actionId).toBe(quote.id)
+      expect(issues.find((d) => d.type === 'date_conflict').actionId).toBe(quote.id)
+    })
+
+    it('merges repeated lines with a model product but keeps distinct SKUs', async () => {
+      const actions = await run([
+        extracted('create_order', { ...basic, lineItems: ['R', 'R', 'B'].map((sku) => ({ ...basic.lineItems[0], sku })) }),
+        extracted('create_product', { title: 'Widget', sku: 'R', description: 'Red' }),
+        extracted('create_product', { title: 'Widget', sku: 'R' }),
+      ])
+      expect(actions.slice(0, 2).map((a) => a.payload)).toMatchObject([{ sku: 'R', description: 'Red' }, { sku: 'B' }])
+      expect(actions.filter((a) => a.actionType === 'create_product')).toHaveLength(2)
+    })
+
+    it('queries products outside the prompt sample before creating an item', async () => {
+      mockFetchCatalog.mockResolvedValueOnce(Array.from({ length: 50 }, (_, i) => ({ id: String(i), name: 'Other ' + i })))
+      mockFindWithDecryption.mockResolvedValueOnce([{ id: 'older', title: 'Widget', sku: 'W' }])
+      const actions = await run([extracted('create_product', { title: 'Widget' }), extracted('create_order', basic)], {
+        discrepancies: [{ actionIndex: 1, type: 'product_not_found', description: 'Missing from sample', severity: 'error' }],
+      })
+      expect(rows(InboxDiscrepancy).filter((d) => d.type === 'product_not_found')).toHaveLength(0)
+      expect(actions.filter((a) => a.actionType === 'create_product')).toHaveLength(0)
+      expect(actions.find((a) => a.actionType === 'create_order').payload.lineItems[0].productId).toBe('older')
+      expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
+      expect(mockFindWithDecryption.mock.calls[0][3]).toBeUndefined()
+    })
+  })
+
   describe('duplicate order detection', () => {
     it('creates duplicate_order discrepancy when customerReference matches existing order', async () => {
       mockNativeUpdate.mockResolvedValue(1)
@@ -401,14 +527,13 @@ describe('extractionWorker', () => {
         modelWithProvider: 'anthropic:test-model',
       })
 
-      // detectDuplicateOrders (runs before enrichOrderPayload) finds an existing order
+      // Channel enrichment precedes validation of the saved order.
+      mockFindOneWithDecryption.mockResolvedValueOnce(null)
       mockFindOneWithDecryption.mockResolvedValueOnce({
         id: 'existing-order-1',
         orderNumber: 'ORD-500',
         customerReference: 'PO-2026-001',
       })
-      // enrichOrderPayload resolves channel via findOneWithDecryption
-      mockFindOneWithDecryption.mockResolvedValueOnce(null)
 
       await handle(basePayload, mockCtx as any)
 
@@ -454,7 +579,7 @@ describe('extractionWorker', () => {
           type: 'unknown_contact',
           severity: 'warning',
           description: 'inbox_ops.discrepancy.desc.no_matching_contact',
-          foundValue: 'Unknown Person (unknown@example.com)',
+          foundValue: 'unknown@example.com',
         }),
       )
     })
@@ -590,7 +715,7 @@ describe('extractionWorker', () => {
 
       const arjunDiscrepancy = discrepancyCalls.find(
         (d: Record<string, unknown>) =>
-          d.type === 'unknown_contact' && d.foundValue === 'Arjun Patel (arjun@example.com)',
+          d.type === 'unknown_contact' && d.foundValue === 'arjun@example.com',
       )
       expect(arjunDiscrepancy).toBeDefined()
     })

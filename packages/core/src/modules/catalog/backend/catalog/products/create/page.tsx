@@ -2,10 +2,10 @@
 
 import { useCatalogCommercialLookups } from "@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups";
 import { ErrorMessage } from "@open-mercato/ui/backend/detail";
-import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+import { InboxActionHandoff, type InboxFormDraft } from "@open-mercato/core/modules/inbox_ops/components/InboxActionHandoff";
 import * as React from "react";
 import { extensionPoints } from "@open-mercato/core/modules/catalog/extension-points";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Page, PageBody } from "@open-mercato/ui/backend/Page";
 import {
   CrudForm,
@@ -219,24 +219,6 @@ function resolveBooleanFlag(value: unknown): boolean {
 }
 
 
-interface InboxProductDraft {
-  actionId: string;
-  proposalId: string;
-  payload: Record<string, unknown>;
-}
-
-function readInboxProductDraft(): InboxProductDraft | null {
-  try {
-    const raw = sessionStorage.getItem("inbox_ops.productDraft");
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as InboxProductDraft;
-    if (!parsed.actionId || !parsed.proposalId || !parsed.payload) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 type VariantPriceEdits = Map<string, Map<string, string>>;
 
 function applyVariantPriceEdits(variants: VariantDraft[], edits: VariantPriceEdits): VariantDraft[] {
@@ -256,6 +238,14 @@ function applyVariantPriceEdits(variants: VariantDraft[], edits: VariantPriceEdi
 }
 
 export default function CreateCatalogProductPage() {
+  return (
+    <InboxActionHandoff kind="product">
+      {(draft) => <CreateProduct inboxDraft={draft} />}
+    </InboxActionHandoff>
+  );
+}
+
+function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
   const t = useT();
   const { taxRatesPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups();
   const locale = useLocale();
@@ -264,14 +254,6 @@ export default function CreateCatalogProductPage() {
     [locale],
   );
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const inboxEnabled = useModuleEnabled("inbox_ops")
-  const fromInboxAction = inboxEnabled === false ? null : searchParams.get("fromInboxAction");
-
-  const inboxDraft = React.useMemo<InboxProductDraft | null>(() => {
-    if (!fromInboxAction) return null;
-    return readInboxProductDraft();
-  }, [fromInboxAction]);
 
   const initialValuesRef = React.useRef<ProductFormValues | null>(null);
   const variantPriceEditsRef = React.useRef<VariantPriceEdits>(new Map());
@@ -721,6 +703,7 @@ export default function CreateCatalogProductPage() {
               }
             }
 
+            await inboxDraft?.beforeCreate();
             const cleanupState: {
               productId: string | null;
               variantIds: string[];
@@ -826,31 +809,8 @@ export default function CreateCatalogProductPage() {
                 });
               }
 
-              if (inboxDraft) {
-                try {
-                  sessionStorage.removeItem("inbox_ops.productDraft");
-                } catch { /* ignore */ }
-                try {
-                  await apiCall(
-                    `/api/inbox_ops/proposals/${inboxDraft.proposalId}/actions/${inboxDraft.actionId}/complete`,
-                    {
-                      method: "PATCH",
-                      body: JSON.stringify({
-                        createdEntityId: productId,
-                        createdEntityType: "catalog_product",
-                      }),
-                    },
-                  );
-                } catch {
-                  flash(
-                    t(
-                      "inbox_ops.flash.complete_failed",
-                      "Product created but failed to update inbox action status.",
-                    ),
-                    "warning",
-                  );
-                }
-              }
+              // A link failure leaves a complete product. Never run create cleanup or create it again.
+              if (inboxDraft && !(await inboxDraft.complete(productId))) return;
 
               if (mediaTransfer.failedCount > 0) {
                 flash(

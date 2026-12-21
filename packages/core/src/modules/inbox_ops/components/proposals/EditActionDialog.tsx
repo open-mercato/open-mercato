@@ -51,6 +51,16 @@ function ShipmentPayloadEditor({
           <Input value={(payload.statusLabel as string) || ''} onChange={(event) => updateField('statusLabel', event.target.value)} />
         </div>
       </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <Label htmlFor="shipment-number">{t('inbox_ops.edit_dialog.shipment_number', 'Shipment number')}</Label>
+          <Input id="shipment-number" value={String(payload.shipmentNumber ?? '')} onChange={(event) => updateField('shipmentNumber', event.target.value || undefined)} />
+        </div>
+        <div>
+          <Label htmlFor="shipment-id">{t('inbox_ops.edit_dialog.shipment_id', 'Shipment ID')}</Label>
+          <Input id="shipment-id" value={String(payload.shipmentId ?? '')} onChange={(event) => updateField('shipmentId', event.target.value || undefined)} />
+        </div>
+      </div>
       <div>
         <Label>{t('inbox_ops.edit_dialog.tracking_numbers', 'Tracking Numbers')}</Label>
         <Input

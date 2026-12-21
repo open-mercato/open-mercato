@@ -447,13 +447,14 @@ async function runBulk(
   body: TestWhere,
   tenantId: string = TENANT_ID,
   expectedUpdatedAt?: string,
+  orderChanges?: TestWhere,
 ) {
   const harness = makeHarness(world, tenantId, expectedUpdatedAt)
   let caught: unknown
   let result: BulkResult | undefined
   try {
     result = (await bulkHandler().execute(
-      { body: { organizationId: ORG_ID, tenantId: TENANT_ID, orderId: ORDER_ID, ...body } } as never,
+      { orderChanges, body: { organizationId: ORG_ID, tenantId: TENANT_ID, orderId: ORDER_ID, ...body } } as never,
       harness.ctx as never,
     )) as BulkResult
   } catch (err) {
@@ -780,6 +781,25 @@ describe('sales.orders.lines.upsert_many', () => {
       lines: [newLineBody(1), newLineBody(2), newLineBody(3), newLineBody(4)],
     })
     expect(em.findCounts.SalesOrderLine).toBe(1)
+  })
+
+  it.each([false, true])('commits header and line changes together (invalid second line %s)', async (invalid) => {
+    const world = makeWorld(2)
+    const expectedDeliveryAt = new Date('2027-01-03T00:00:00Z')
+    const { caught, em } = await runBulk(world, {
+      lines: [
+        { id: world.lines[0].id, quantity: 5, currencyCode: 'USD' },
+        { id: invalid ? '5f0c6a3e-9d2b-4c1e-8a7f-2b3c4d5e6f70' : world.lines[1].id, quantity: 3, currencyCode: 'USD' },
+      ],
+    }, TENANT_ID, undefined, { noteAdditions: ['New instructions'], expectedDeliveryAt })
+    if (invalid) {
+      expect(caught).toMatchObject({ status: 404 })
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(world.order).not.toMatchObject({ comments: 'New instructions' })
+    } else {
+      expect(caught).toBeUndefined()
+      expect(world.order).toMatchObject({ comments: 'New instructions', expectedDeliveryAt })
+    }
   })
 
   it('updates a line by id and appends an id-less line in the same call', async () => {

@@ -8,8 +8,14 @@ import { invalidateCountsCache } from '@open-mercato/core/modules/inbox_ops/lib/
 import { z } from 'zod'
 
 const mockFindOneWithDecryption = jest.fn()
+const mockFindWithDecryption = jest.fn()
+const mockRevalidateOrder = jest.fn()
+jest.mock('@open-mercato/core/modules/inbox_ops/lib/revalidateOrder', () => ({
+  revalidateOrder: (...args: unknown[]) => mockRevalidateOrder(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
 }))
 
@@ -33,6 +39,7 @@ const mockGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn()
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
+    if (token === 'CustomerEntity') return class Customer {}
     if (token === 'crudMutationGuardService') return mockGuard
     return null
   }),
@@ -94,6 +101,24 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
     )
   })
 
+  it('resolves the old draft warning when the new recipient is known', async () => {
+    const action = {
+      id: 'action-1', proposalId: 'proposal-1', actionType: 'draft_reply', status: 'pending',
+      payload: { to: 'old@example.com', subject: 'Meeting', body: 'Hello' },
+    }
+    const error = { foundValue: action.payload.to, resolved: false }
+    mockFindOneWithDecryption.mockResolvedValueOnce(action).mockResolvedValueOnce({ id: action.proposalId })
+    mockFindWithDecryption.mockResolvedValueOnce([{ id: 'person', primaryEmail: 'new@example.com', kind: 'person' }])
+      .mockResolvedValueOnce([error])
+    const response = await PATCH(makeRequest({ payload: { to: 'new@example.com' } }))
+    expect(response.status).toBe(200)
+    expect(error.resolved).toBe(true)
+    expect(mockFindWithDecryption).toHaveBeenLastCalledWith(
+      mockTransactionEm, expect.anything(), expect.objectContaining({ type: 'unknown_contact', actionId: action.id }),
+      undefined, expect.anything(),
+    )
+  })
+
   it('merges payload and saves the action', async () => {
     const action = {
       id: 'action-1',
@@ -122,6 +147,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
 
     expect(response.status).toBe(200)
     expect(payload.ok).toBe(true)
+    expect(mockRevalidateOrder).toHaveBeenCalledWith(mockTransactionEm, action, expect.anything(), mockContainer, { edited: true })
     expect(action.payload).toEqual(
       expect.objectContaining({ customerName: 'New Name', currencyCode: 'USD' }),
     )

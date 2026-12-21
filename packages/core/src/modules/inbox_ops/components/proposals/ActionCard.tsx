@@ -31,6 +31,9 @@ export { hasContactNameIssue }
 export function useDiscrepancyDescriptions(): (description: string, foundValue?: string | null) => string {
   const t = useT()
   const translations: Record<string, string> = {
+    'inbox_ops.discrepancy.desc.price_unavailable': t('inbox_ops.discrepancy.desc.price_unavailable', 'Could not verify the catalog price. Check the line price.'),
+    'inbox_ops.discrepancy.desc.customer_conflict': t('inbox_ops.discrepancy.desc.customer_conflict', 'Customer details conflict. Confirm the buyer before proceeding.'),
+    'inbox_ops.discrepancy.desc.product_conflict': t('inbox_ops.discrepancy.desc.product_conflict', 'Product details conflict. Confirm the product before proceeding.'),
     'inbox_ops.discrepancy.desc.no_channel': t('inbox_ops.discrepancy.desc.no_channel', 'No sales channel available. Create a channel in Sales settings before accepting this order.'),
     'inbox_ops.discrepancy.desc.no_currency': t('inbox_ops.discrepancy.desc.no_currency', 'No currency could be resolved for this order. Set a currency code on the order.'),
     'inbox_ops.discrepancy.desc.product_not_matched': t('inbox_ops.discrepancy.desc.product_not_matched', 'Product could not be matched to any catalog product'),
@@ -123,17 +126,29 @@ function OrderPreview({ payload }: { payload: Record<string, unknown> }) {
   const t = useT()
   const lineItems = (payload.lineItems as Record<string, unknown>[]) || []
   const customerName = (payload.customerName as string) || ''
+  const address = payload.resolvedAddress as Record<string, unknown> | null
+  const addressText = [address?.addressLine1, address?.addressLine2, address?.city, address?.postalCode, address?.country]
+    .filter((part) => typeof part === 'string' && part).join(', ')
   const currencyCode = (payload.currencyCode as string) || ''
   const notes = (payload.notes as string) || ''
   const deliveryDate = (payload.requestedDeliveryDate as string) || ''
 
   return (
     <div className="mt-2 space-y-2 text-xs">
-      {customerName && (
-        <div className="flex gap-1">
+      {(customerName || typeof payload.customerEmail === 'string') && (
+        <div className="flex flex-wrap gap-1">
           <span className="text-muted-foreground">{t('inbox_ops.preview.customer', 'Customer')}:</span>
           <span>{customerName}</span>
           {typeof payload.customerEmail === 'string' && <span className="text-muted-foreground">({payload.customerEmail})</span>}
+        </div>
+      )}
+      {typeof payload.customerEntityId === 'string' && (
+        <div className="break-words">
+          <span className="text-muted-foreground">{t('inbox_ops.preview.matched_customer', 'Matched customer')} </span>
+          {String(payload.resolvedCustomerName ?? '')} <span className="text-muted-foreground">{payload.customerEntityId}</span>
+          {addressText && <p>{addressText}</p>}
+          {typeof payload.billingAddressId === 'string' && <p>{t('inbox_ops.preview.billing', 'Billing address')} · {payload.billingAddressId}</p>}
+          {typeof payload.shippingAddressId === 'string' && <p>{t('inbox_ops.preview.shipping', 'Shipping address')} · {payload.shippingAddressId}</p>}
         </div>
       )}
       {lineItems.length > 0 && (
@@ -149,7 +164,13 @@ function OrderPreview({ payload }: { payload: Record<string, unknown> }) {
             <tbody>
               {lineItems.map((item, index) => (
                 <tr key={index} className="border-t">
-                  <td className="px-2 py-1">{(item.productName as string) || '—'}</td>
+                  <td className="px-2 py-1 break-words">
+                    {String(item.productName || item.name || '—')}
+                    {typeof item.sku === 'string' && <span> · {item.sku}</span>}
+                    {typeof item.productId === 'string' && (
+                      <div className="text-muted-foreground break-all">{String(item.resolvedProductName ?? '')} {item.productId}</div>
+                    )}
+                  </td>
                   <td className="px-2 py-1 text-right">{String(item.quantity ?? '')}</td>
                   <td className="px-2 py-1 text-right">{item.unitPrice ? `${item.unitPrice} ${currencyCode}` : '—'}</td>
                 </tr>
@@ -255,6 +276,14 @@ export function ActionCard({
           <span className="text-sm font-medium">{label}</span>
         </div>
         <p className="text-sm text-muted-foreground">{displayDescription}</p>
+        {action.executionError && (
+          <div className="mt-2 space-y-2">
+            <p className="text-xs text-status-warning-text">{action.executionError}</p>
+            <Button type="button" size="sm" variant="outline" onClick={() => onRetry(action.id)}>
+              {t('inbox_ops.action.retry_link', 'Retry linking')}
+            </Button>
+          </div>
+        )}
         {action.createdEntityId && (
           <div className="mt-2">
             <span className="text-xs text-status-success-text">
@@ -328,6 +357,8 @@ export function ActionCard({
 
   if (action.status !== 'pending') {
     const isProcessing = action.status === 'processing'
+    const canResume = isProcessing && (action.actionType === 'create_order' || action.actionType === 'create_quote') &&
+      action.updatedAt && Date.parse(action.updatedAt) < Date.now() - 15 * 60_000
     const statusLabel = action.status === 'accepted'
       ? t('inbox_ops.status.accepted', 'Accepted')
       : isProcessing
@@ -345,6 +376,11 @@ export function ActionCard({
           <span className="text-xs text-muted-foreground">{statusLabel}</span>
         </div>
         <p className="text-sm text-muted-foreground">{displayDescription}</p>
+        {canResume && (
+          <Button type="button" size="sm" variant="outline" onClick={() => onRetry(action.id)}>
+            {t('inbox_ops.action.retry', 'Retry')}
+          </Button>
+        )}
       </div>
     )
   }

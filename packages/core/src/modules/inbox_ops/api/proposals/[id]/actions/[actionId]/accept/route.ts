@@ -39,7 +39,7 @@ export async function POST(req: Request) {
       ctx.em,
       InboxProposalAction,
       { id: resolved.action.id, deletedAt: null },
-      undefined,
+      { refresh: true },
       ctx.scope,
     )
 
@@ -47,7 +47,7 @@ export async function POST(req: Request) {
       ctx.em,
       InboxProposal,
       { id: resolved.proposal.id, deletedAt: null },
-      undefined,
+      { refresh: true },
       ctx.scope,
     )
 
@@ -61,6 +61,7 @@ export async function POST(req: Request) {
         status: freshAction.status,
         createdEntityId: freshAction.createdEntityId,
         createdEntityType: freshAction.createdEntityType,
+        ...(freshAction.executionError && { executionError: freshAction.executionError }),
         executedAt: freshAction.executedAt,
         executedByUserId: freshAction.executedByUserId,
       } : null,

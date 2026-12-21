@@ -70,6 +70,8 @@ export const updateOrderPayloadSchema = z
 
 export const updateShipmentPayloadSchema = z
   .object({
+    shipmentId: uuid().optional(),
+    shipmentNumber: z.string().trim().min(1).max(100).optional(),
     orderId: uuid().optional(),
     orderNumber: z.string().trim().max(100).optional(),
     trackingNumbers: z.array(z.string().trim().max(200)).optional(),
@@ -194,7 +196,15 @@ export const extractedActionSchema = z.object({
   description: z.string(),
   confidence: z.number(),
   requiredFeature: z.string().optional(),
-  payloadJson: z.string().describe('JSON-encoded payload object for this action'),
+  payloadJson: z.string().max(204800).refine((encoded) => {
+    try {
+      const payload = JSON.parse(encoded)
+      return payload && typeof payload === 'object' && !Array.isArray(payload)
+        && Object.values(payload).every((value) => !Array.isArray(value) || value.length <= 100)
+    } catch {
+      return false
+    }
+  }, 'Invalid or oversized action payload').describe('JSON-encoded payload object for this action'),
 })
 
 export const extractedDiscrepancySchema = z.object({
@@ -218,16 +228,16 @@ export const extractedDiscrepancySchema = z.object({
 export const extractionOutputSchema = z.object({
   summary: z.string(),
   category: inboxProposalCategoryEnum.optional(),
-  participants: z.array(extractedParticipantSchema),
-  proposedActions: z.array(extractedActionSchema),
-  discrepancies: z.array(extractedDiscrepancySchema),
+  participants: z.array(extractedParticipantSchema).max(100),
+  proposedActions: z.array(extractedActionSchema).max(20),
+  discrepancies: z.array(extractedDiscrepancySchema).max(200),
   draftReplies: z.array(z.object({
     to: z.string(),
     toName: z.string().optional(),
     subject: z.string(),
     body: z.string(),
     context: z.string().optional(),
-  })),
+  })).max(20),
   confidence: z.number(),
   detectedLanguage: z.string().optional(),
   possiblyIncomplete: z.boolean().optional(),

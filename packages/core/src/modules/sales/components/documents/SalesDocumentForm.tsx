@@ -139,6 +139,8 @@ export type SalesDocumentFormValues = {
 } & Record<string, unknown>
 
 type InboxPreFill = {
+  creationKey?: string
+  beforeCreate?: () => Promise<void>
   customerEntityId?: string
   currencyCode?: string
   channelId?: string
@@ -1292,8 +1294,9 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
     [],
   )
 
-  // The order lines card only exists for orders; CrudForm cannot read the live
+  // Inbox quotes also submit the reviewed lines. CrudForm cannot read the live
   // document kind from its own values, so the toggle mirrors it here.
+  const linkedToInbox = Boolean(inboxPreFill?.creationKey)
   const [documentKindState, setDocumentKindState] = React.useState<DocumentKind>(initialKind === 'order' ? 'order' : 'quote')
 
   const fields = React.useMemo<CrudField[]>(() => [
@@ -1314,6 +1317,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
                   <Button
                     key={kind}
                     type="button"
+                    disabled={linkedToInbox && current !== kind}
                     variant={current === kind ? 'default' : 'ghost'}
                     onClick={() => {
                       setValue(kind)
@@ -1542,7 +1546,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
       label: '',
       type: 'custom',
       rendersOwnError: true,
-      component: ({ value, error, values, setValue }) => values?.documentKind === 'order' ? (
+      component: ({ value, error, values, setValue }) => values && (values.documentKind === 'order' || linkedToInbox) ? (
         <SalesOrderDraftLines
           currencyCode={typeof values.currencyCode === 'string' ? values.currencyCode : defaultCurrency}
           customerId={typeof values.customerEntityId === 'string' ? values.customerEntityId : null}
@@ -1569,6 +1573,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
     customersEnabled,
     currencyLabels,
     defaultCurrency,
+    linkedToInbox,
     organizationId,
     tenantId,
     fetchCurrencyOptions,
@@ -1637,7 +1642,8 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         return createSalesOrderLineDraft({
           kind: item.kind || (item.productId ? 'product' : 'service'),
           productId: typeof item.productId === 'string' ? item.productId : undefined,
-          productVariantId: typeof item.productVariantId === 'string' ? item.productVariantId : undefined,
+          productVariantId: typeof item.productVariantId === 'string' ? item.productVariantId
+            : typeof item.variantId === 'string' ? item.variantId : undefined,
           name: item.productName || item.name || `Line ${index + 1}`,
           quantity: Number.isFinite(quantity) ? quantity : 1,
           currencyCode: inboxPreFill?.currencyCode || defaultCurrency,
@@ -1696,10 +1702,13 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         }
         payload[documentKind === 'order' ? 'orderNumber' : 'quoteNumber'] = documentNumber
       }
-      if (documentKind === 'order') {
+      if (inboxPreFill?.creationKey) payload.creationKey = inboxPreFill.creationKey
+      if (documentKind === 'order' || linkedToInbox) {
         const lines = Array.isArray(base.lines) ? base.lines : []
-        if (lines.length === 0) {
-          const message = t('sales.orders.linesRequired', 'Add at least one line item before creating the order.')
+        if (lines.length === 0 && (documentKind === 'order' || inboxPreFill?.lineItems?.length)) {
+          const message = documentKind === 'order'
+            ? t('sales.orders.linesRequired', 'Add at least one line item before creating the order.')
+            : t('inbox_ops.quote.lines_required', 'Add at least one line item before creating the quote.')
           throw withErrorFocusTarget(createCrudFormError(message, { lines: message }), linesErrorRef)
         }
         payload.lines = lines.map((line) => {
@@ -1770,6 +1779,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
       }
 
       try {
+        await inboxPreFill?.beforeCreate?.()
         let shippingId = payload.shippingAddressId as string | undefined
         let billingId = payload.billingAddressId as string | undefined
         if (customersEnabled && base.customerEntityId && shippingSnapshot && base.saveShippingAddress) {
@@ -1823,7 +1833,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
           throw createCrudFormError(t('sales.documents.form.errors.id', 'Document id missing after create.'))
         }
         flash(t('sales.documents.form.success', 'Sales document created.'), 'success')
-        onCreated({ id: newId, kind: documentKind })
+        await onCreated({ id: newId, kind: documentKind })
       } catch (err) {
         const { fieldErrors } = normalizeCrudServerError(err)
         if (fieldErrors) {
@@ -1845,7 +1855,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         throw createCrudFormError(t('sales.documents.form.errors.submit', 'Failed to create document.'))
       }
     },
-    [addressCustomFields, addressOptions, canEditDocumentNumber, customersEnabled, onCreated, t],
+    [addressCustomFields, addressOptions, canEditDocumentNumber, customersEnabled, inboxPreFill, linkedToInbox, onCreated, t],
   )
 
   const cancelHref = initialKind === 'order' ? '/backend/sales/orders' : '/backend/sales/quotes'
@@ -1862,7 +1872,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
       submitLabel={t('sales.documents.form.submit', 'Create')}
       cancelHref={cancelHref}
       onSubmit={handleSubmit}
-      hiddenGroupIds={documentKindState === 'order' ? undefined : ['lines']}
+      hiddenGroupIds={documentKindState === 'order' || linkedToInbox ? undefined : ['lines']}
     />
   )
 }

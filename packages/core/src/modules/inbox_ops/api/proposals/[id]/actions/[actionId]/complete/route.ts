@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { LockMode } from '@mikro-orm/core'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runWithCacheTenant } from '@open-mercato/cache'
@@ -9,7 +10,7 @@ import { organizationEventScope } from '@open-mercato/shared/lib/events/organiza
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { InboxProposal, InboxProposalAction } from '../../../../../../data/entities'
-import { ACTION_EXECUTABLE_STATUSES, recalculateProposalStatus } from '../../../../../../lib/executionEngine'
+import { ACTION_EXECUTABLE_STATUSES, lockActiveProposal, reconcileCompletedAction } from '../../../../../../lib/executionEngine'
 import { formatZodErrors } from '../../../../../../lib/validation'
 import { resolveCache, invalidateCountsCache } from '../../../../../../lib/cache'
 import {
@@ -26,6 +27,7 @@ export const metadata = {
 }
 
 const completeBodySchema = z.object({
+  expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
   createdEntityId: z.string().uuid(),
   createdEntityType: z.string().trim().min(1).max(100),
 })
@@ -37,13 +39,6 @@ export async function PATCH(req: Request) {
     if (isErrorResponse(resolved)) return resolved
 
     const { action, proposal } = resolved
-
-    if (!ACTION_EXECUTABLE_STATUSES.includes(action.status)) {
-      return NextResponse.json(
-        { error: 'Action already processed' },
-        { status: 409 },
-      )
-    }
 
     let body: Record<string, unknown>
     try {
@@ -58,10 +53,23 @@ export async function PATCH(req: Request) {
     }
 
     const em = ctx.em.fork()
-    const executedAt = new Date()
+    let executedAt = new Date()
+    let completed = action
     const { createdEntityId, createdEntityType } = parsed.data
     const eventId = 'inbox_ops.action.executed'
     const claimed = await em.transactional(async (transaction) => {
+      if (!await lockActiveProposal(transaction, proposal.id, ctx.scope)) return false
+      const current = await findOneWithDecryption(transaction, InboxProposalAction, {
+        id: action.id, proposalId: action.proposalId, ...ctx.scope, deletedAt: null,
+      }, { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE }, ctx.scope)
+      if (!current) return false
+      completed = current
+      if (current.status === 'executed' && current.createdEntityId === createdEntityId && current.createdEntityType === createdEntityType) {
+        executedAt = current.executedAt ?? executedAt
+        return 'replay'
+      }
+      if (!ACTION_EXECUTABLE_STATUSES.includes(current.status)) return false
+      if (parsed.data.expectedUpdatedAt && current.updatedAt.getTime() !== Date.parse(parsed.data.expectedUpdatedAt)) return false
       const updated = await transaction.nativeUpdate(
         InboxProposalAction,
         {
@@ -102,10 +110,10 @@ export async function PATCH(req: Request) {
     }
 
     try {
-      await recalculateProposalStatus(em, proposal.id, ctx.scope)
+      await reconcileCompletedAction({ ...completed, createdEntityId, createdEntityType }, ctx)
     } finally {
       try {
-        await ctx.eventBus?.emit(eventId, {
+        if (claimed !== 'replay') await ctx.eventBus?.emit(eventId, {
           actionId: action.id,
           proposalId: proposal.id,
           actionType: action.actionType,

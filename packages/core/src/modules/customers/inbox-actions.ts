@@ -32,9 +32,10 @@ const logger = createLogger('customers')
 async function resolveOrCreateCompany(
   hCtx: ReturnType<typeof asHelperContext>,
   companyName: string,
+  details?: Pick<CreateContactPayload, 'email' | 'phone'>,
 ): Promise<string | null> {
   const CustomerEntityClass = resolveEntityClass(hCtx, 'CustomerEntity')
-  if (CustomerEntityClass) {
+  if (CustomerEntityClass && !details?.email && !details?.phone) {
     const allCompanies = await findWithDecryption(
       hCtx.em,
       CustomerEntityClass,
@@ -63,6 +64,8 @@ async function resolveOrCreateCompany(
         tenantId: hCtx.tenantId,
         displayName: companyName.trim(),
         legalName: companyName.trim(),
+        ...(details?.email && { primaryEmail: details.email.trim().toLowerCase() }),
+        ...(details?.phone && { primaryPhone: details.phone }),
         source: 'ai_inbox',
         status: 'active',
       },
@@ -133,7 +136,7 @@ async function executeCreateContactAction(
   if (payload.type === 'company') {
     // Use find-or-create to prevent duplicates when a person action with the
     // same companyName already created this company (or vice versa).
-    const companyId = await resolveOrCreateCompany(hCtx, payload.name)
+    const companyId = await resolveOrCreateCompany(hCtx, payload.name, payload)
     if (!companyId) {
       throw new ExecutionError('Company creation did not return an entity ID', 500)
     }

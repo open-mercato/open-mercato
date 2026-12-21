@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { EntityClass } from '@mikro-orm/core'
+import { LockMode, type EntityClass } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import type { EventBus } from '@open-mercato/events/types'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
@@ -347,35 +347,14 @@ export async function resolveCustomerEntityIdByEmail(
   const CustomerEntityClass = resolveEntityClass(ctx, 'CustomerEntity')
   if (!CustomerEntityClass) return null
 
-  const entity = await findOneWithDecryption(
-    ctx.em,
-    CustomerEntityClass,
-    {
-      primaryEmail: normalized,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      deletedAt: null,
-    },
-    undefined,
+  const { matchContacts } = await import('./contactMatcher')
+  const [result] = await matchContacts(
+    ctx.em, [{ name: '', email: normalized, role: 'buyer' }],
     { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+    { customerEntityClass: CustomerEntityClass },
   )
-  if (entity) return entity.id
-
-  const candidates = await findWithDecryption(
-    ctx.em,
-    CustomerEntityClass,
-    {
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      deletedAt: null,
-    },
-    { limit: 100, orderBy: { createdAt: 'DESC' } },
-    { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-  )
-  const match = candidates.find(
-    (e) => e.primaryEmail && e.primaryEmail.toLowerCase() === normalized,
-  )
-  return match?.id ?? null
+  if (result?.ambiguous) throw new ExecutionError('Multiple contacts use this email. Confirm the contact first.', 422)
+  return result?.match?.contactId ?? null
 }
 
 export async function resolveContactIdByNameAndType(
@@ -419,16 +398,10 @@ export async function loadOrderLineItems(
   ctx: ExecutionHelperContext,
   orderId: string,
 ): Promise<OrderLineItem[]> {
-  try {
-    const result = await executeCommand<Record<string, unknown>, { lines?: OrderLineItem[] }>(
-      ctx,
-      'sales.orders.lines.list',
-      { orderId, organizationId: ctx.organizationId, tenantId: ctx.tenantId },
-    )
-    return result.lines ?? []
-  } catch {
-    return []
-  }
+  const Line = resolveEntityClass(ctx, 'SalesOrderLine')
+  if (!Line) throw new ExecutionError('Sales order lines are unavailable', 503)
+  const scope = { organizationId: ctx.organizationId, tenantId: ctx.tenantId }
+  return findWithDecryption(ctx.em, Line, { ...scope, order: orderId }, undefined, scope)
 }
 
 export function matchLineItemByName(
@@ -438,14 +411,8 @@ export function matchLineItemByName(
   const target = lineItemName.trim().toLowerCase()
   if (!target) return null
 
-  const exact = orderLines.find((l) => (l.name || '').trim().toLowerCase() === target)
-  if (exact) return exact.id
-
-  const partial = orderLines.find((l) => {
-    const name = (l.name || '').trim().toLowerCase()
-    return name.includes(target) || target.includes(name)
-  })
-  return partial?.id ?? null
+  const matches = orderLines.filter((line) => line.name?.trim().toLowerCase() === target)
+  return matches.length === 1 ? matches[0].id : null
 }
 
 // ---------------------------------------------------------------------------
@@ -496,74 +463,48 @@ export async function resolveProductDiscrepanciesInProposal(
   productTitle: string,
   productId: string,
   scope: { tenantId: string; organizationId: string },
+  container: AwilixContainer,
+  sku?: string,
 ): Promise<void> {
   const { InboxDiscrepancy, InboxProposalAction } = await import('../data/entities')
-
+  const { normalized, findCatalogCandidates, resolveProduct } = await import('./productMatching')
   const discrepancies = await findWithDecryption(
-    em,
-    InboxDiscrepancy,
-    {
-      proposalId,
-      type: 'product_not_found',
-      resolved: false,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    },
-    undefined,
-    scope,
+    em, InboxDiscrepancy,
+    { ...scope, proposalId, type: 'product_not_found', resolved: false, deletedAt: null },
+    undefined, scope,
   )
+  const affected = discrepancies.filter((item) => item.actionId && (item.expectedValue
+    ? normalized(item.expectedValue) === normalized(sku)
+    : normalized(item.foundValue) === normalized(productTitle)))
+  if (!affected.length) return
 
-  const normalizedTitle = productTitle.toLowerCase().trim()
-  const matchingDiscrepancies = discrepancies.filter((d) => {
-    const foundValue = (d.foundValue || '').toLowerCase().trim()
-    return foundValue === normalizedTitle
-  })
-
-  if (matchingDiscrepancies.length === 0) return
-
-  // Phase 1: flush scalar mutations before any queries to avoid UoW tracking loss (SPEC-018)
-  for (const discrepancy of matchingDiscrepancies) {
-    discrepancy.resolved = true
-  }
-  await em.flush()
-
-  // Phase 2: update line item product IDs (involves findOneWithDecryption queries)
-  const actionIds = matchingDiscrepancies
-    .map((d) => d.actionId)
-    .filter((id): id is string => !!id)
-
-  for (const actionId of actionIds) {
-    const action = await findOneWithDecryption(
-      em,
-      InboxProposalAction,
-      { id: actionId, deletedAt: null },
-      undefined,
-      scope,
-    )
-    if (!action) continue
-
-    const payload = action.payload as Record<string, unknown>
-    const lineItems = Array.isArray(payload?.lineItems)
-      ? (payload.lineItems as Record<string, unknown>[])
-      : []
-
-    let updated = false
-    for (const item of lineItems) {
-      if (item.productId) continue
-      const itemName = (typeof item.productName === 'string' ? item.productName : '').toLowerCase().trim()
-      if (itemName === normalizedTitle) {
-        item.productId = productId
-        updated = true
-        break
-      }
-    }
-
-    if (updated) {
-      action.payload = { ...payload, lineItems }
-    }
-  }
-
-  if (actionIds.length > 0) {
+  const orders = await findWithDecryption(
+    em, InboxProposalAction, {
+      ...scope, proposalId, deletedAt: null, id: { $in: affected.map((item) => item.actionId!) },
+      actionType: { $in: ['create_order', 'create_quote'] }, status: { $in: ['pending', 'failed'] },
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope,
+  )
+  const candidates = await findCatalogCandidates(em, scope, [{ productName: productTitle, productId, sku }], container)
+  const { revalidateOrder } = await import('./revalidateOrder')
+  for (const order of orders) {
+    if (!Array.isArray(order.payload.lineItems)) continue
+    const issues = affected.filter((item) => item.actionId === order.id)
+    let changed = false
+    const lineItems = order.payload.lineItems.map((item: Record<string, unknown>) => {
+      if (item.productId) return item
+      const { match } = resolveProduct(item, candidates)
+      if (match?.id !== productId) return item
+      const matching = issues.filter((issue) => normalized(issue.foundValue) === normalized(item.productName)
+        && (!item.sku || normalized(item.sku) === normalized(sku)))
+      if (!matching.length) return item
+      for (const issue of matching) issue.resolved = true
+      changed = true
+      return { ...item, productId, ...(match.variantId && { variantId: match.variantId }) }
+    })
+    if (!changed) continue
+    order.payload = { ...order.payload, lineItems }
+    await em.flush()
+    await revalidateOrder(em, order, scope, container)
     await em.flush()
   }
 }

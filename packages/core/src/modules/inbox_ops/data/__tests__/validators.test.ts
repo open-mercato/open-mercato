@@ -305,6 +305,13 @@ describe('extractionOutputSchema', () => {
     expect(result.success).toBe(true)
   })
 
+  it('rejects excess actions and oversized lists inside encoded order payloads', () => {
+    const action = validOutput.proposedActions[0]
+    expect(extractionOutputSchema.safeParse({ ...validOutput, proposedActions: Array(21).fill(action) }).success).toBe(false)
+    const payloadJson = JSON.stringify({ lineItems: Array(101).fill({ productName: 'Widget' }) })
+    expect(extractionOutputSchema.safeParse({ ...validOutput, proposedActions: [{ ...action, payloadJson }] }).success).toBe(false)
+  })
+
   it('rejects missing summary', () => {
     const { summary, ...rest } = validOutput
     const result = extractionOutputSchema.safeParse(rest)

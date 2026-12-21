@@ -83,6 +83,7 @@ async function executeCreateDocumentAction(
     currencyCode,
     taxRateId: payload.taxRateId,
     comments: payload.notes,
+    creationKey: `inbox-ops:${action.id}`,
     metadata,
     lines,
   }
@@ -154,65 +155,33 @@ async function executeUpdateOrderAction(
 
   const order = await resolveOrderByReference(hCtx, payload.orderId, payload.orderNumber)
 
-  const updateInput: Record<string, unknown> = {
-    id: order.id,
-    organizationId: hCtx.organizationId,
-    tenantId: hCtx.tenantId,
-  }
-
-  const newDeliveryDate = parseDateToken(payload.deliveryDateChange?.newDate)
-  if (newDeliveryDate) {
-    updateInput.expectedDeliveryAt = newDeliveryDate
-  }
-
-  const noteLines = payload.noteAdditions?.map((note) => note.trim()).filter((note) => note.length > 0) ?? []
-  if (noteLines.length > 0) {
-    const mergedNotes = [order.comments ?? null, ...noteLines].filter(Boolean).join('\n')
-    updateInput.comments = mergedNotes
-  }
-
-  if (Object.keys(updateInput).length > 3) {
-    await executeCommand<Record<string, unknown>, { orderId?: string }>(
-      hCtx,
-      'sales.orders.update',
-      updateInput,
-    )
-  }
-
-  const quantityChanges = payload.quantityChanges ?? []
-  const orderLines = quantityChanges.length > 0 && quantityChanges.some((qc) => !qc.lineItemId)
-    ? await loadOrderLineItems(hCtx, order.id)
-    : []
-
-  for (const quantityChange of quantityChanges) {
-    let lineItemId = quantityChange.lineItemId
-    if (!lineItemId) {
-      const matched = matchLineItemByName(orderLines, quantityChange.lineItemName)
-      if (matched) {
-        lineItemId = matched
-      } else {
-        const availableNames = orderLines.map((l) => l.name).filter(Boolean).join(', ')
-        throw new ExecutionError(
-          `Cannot resolve line item "${quantityChange.lineItemName}". Available line items: ${availableNames || 'none'}`,
-          400,
-        )
-      }
+  const expectedDeliveryAt = parseDateToken(payload.deliveryDateChange?.newDate)
+  if (payload.deliveryDateChange && !expectedDeliveryAt) throw new ExecutionError('Invalid delivery date')
+  const noteAdditions = payload.noteAdditions?.map((note) => note.trim()).filter(Boolean) ?? []
+  const changes = payload.quantityChanges ?? []
+  const orderLines = changes.length ? await loadOrderLineItems(hCtx, order.id) : []
+  const lines = changes.map((change) => {
+    const id = change.lineItemId ?? matchLineItemByName(orderLines, change.lineItemName)
+    if (!id || !orderLines.some((line) => line.id === id)) {
+      throw new ExecutionError(`Cannot resolve line item "${change.lineItemName}" uniquely on this order`)
     }
-
-    await executeCommand<{ body: Record<string, unknown> }, { orderId?: string; lineId?: string }>(
-      hCtx,
-      'sales.orders.lines.upsert',
-      {
-        body: {
-          id: lineItemId,
-          orderId: order.id,
-          organizationId: hCtx.organizationId,
-          tenantId: hCtx.tenantId,
-          quantity: parseNumberToken(quantityChange.newQuantity, 'quantityChanges.newQuantity'),
-          currencyCode: order.currencyCode,
-        },
-      },
-    )
+    const quantity = parseNumberToken(change.newQuantity, 'quantityChanges.newQuantity')
+    return { id, quantity, currencyCode: order.currencyCode }
+  })
+  const scope = { organizationId: hCtx.organizationId, tenantId: hCtx.tenantId }
+  if (lines.length) {
+    // One locked order graph, calculation and commit for the entire reviewed change.
+    await executeCommand(hCtx, 'sales.orders.lines.upsert_many', {
+      body: { ...scope, orderId: order.id, lines },
+      orderChanges: { expectedDeliveryAt, noteAdditions },
+    })
+  } else if (expectedDeliveryAt || noteAdditions.length) {
+    await executeCommand(hCtx, 'sales.orders.update', {
+      ...scope,
+      id: order.id,
+      ...(expectedDeliveryAt && { expectedDeliveryAt }),
+      ...(noteAdditions.length && { comments: [order.comments, ...noteAdditions].filter(Boolean).join('\n') }),
+    })
   }
 
   return { createdEntityId: order.id, createdEntityType: 'sales_order' }
@@ -236,9 +205,9 @@ async function executeUpdateShipmentAction(
     throw new ExecutionError('Sales module entities not available', 503)
   }
 
-  const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
+  const { findWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
 
-  const shipment = await findOneWithDecryption(
+  const shipments = await findWithDecryption(
     hCtx.em,
     SalesShipmentClass,
     {
@@ -247,13 +216,22 @@ async function executeUpdateShipmentAction(
       organizationId: hCtx.organizationId,
       deletedAt: null,
     },
-    { orderBy: { createdAt: 'DESC' } },
+    undefined,
     { tenantId: hCtx.tenantId, organizationId: hCtx.organizationId },
   )
 
-  if (!shipment) {
-    throw new ExecutionError('No shipment found for the referenced order', 404)
+  if (!shipments.length) throw new ExecutionError('No shipment found for the referenced order', 404)
+  const normalize = (value: string) => value.trim().toLowerCase()
+  const tracking = new Set(payload.trackingNumbers?.map(normalize).filter(Boolean))
+  const referenced = shipments.filter((row) => row.trackingNumbers?.some((value) => tracking.has(normalize(value))))
+  const candidates = (referenced.length ? referenced : shipments).filter((row) =>
+    (!payload.shipmentId || row.id === payload.shipmentId) &&
+    (!payload.shipmentNumber || normalize(row.shipmentNumber ?? '') === normalize(payload.shipmentNumber)),
+  )
+  if (candidates.length !== 1 || referenced.length > 1) {
+    throw new ExecutionError('Select one shipment by ID or number and check its tracking references before accepting.', 422)
   }
+  const [shipment] = candidates
 
   const statusEntryId = await resolveShipmentStatusEntryId(hCtx, payload.statusLabel)
   if (!statusEntryId) {
@@ -329,7 +307,7 @@ export const inboxActions: InboxActionDefinition[] = [
     payloadSchema: updateShipmentPayloadSchema,
     label: 'Update Shipment',
     promptSchema: `update_shipment payload:
-{ orderId?: uuid, orderNumber?: string, trackingNumbers?: string[], carrierName?: string, statusLabel: string, shippedAt?: string, deliveredAt?: string, estimatedDelivery?: string, notes?: string }`,
+{ orderId?: uuid, orderNumber?: string, shipmentId?: uuid, shipmentNumber?: string, trackingNumbers?: string[], carrierName?: string, statusLabel: string, shippedAt?: string, deliveredAt?: string, estimatedDelivery?: string, notes?: string }`,
     promptRules: ['For update_shipment: use statusLabel text only.'],
     execute: executeUpdateShipmentAction,
   },

@@ -144,16 +144,17 @@ const mockRecalculateProposalStatus = jest.fn(async () => {})
 
 jest.mock('@open-mercato/core/modules/inbox_ops/lib/executionEngine', () => ({
   ACTION_EXECUTABLE_STATUSES: ['pending', 'failed'],
-  recalculateProposalStatus: (...args: unknown[]) => mockRecalculateProposalStatus(...args),
+  lockActiveProposal: jest.fn(async () => ({ id: 'proposal-1' })),
+  reconcileCompletedAction: (...args: unknown[]) => mockRecalculateProposalStatus(...args),
 }))
 
 const SALES_ORDER_ID = 'd290f1ee-6c54-4b01-90e6-d701748f0851'
 const OTHER_ORDER_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
 
-function makeRequest(createdEntityId: string = SALES_ORDER_ID) {
+function makeRequest(createdEntityId: string = SALES_ORDER_ID, expectedUpdatedAt?: string) {
   return new Request('http://localhost/api/inbox_ops/proposals/proposal-1/actions/action-1/complete', {
     method: 'PATCH',
-    body: JSON.stringify({ createdEntityId, createdEntityType: 'sales_order' }),
+    body: JSON.stringify({ createdEntityId, createdEntityType: 'sales_order', expectedUpdatedAt }),
   })
 }
 
@@ -188,7 +189,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     }))
     expect(store.action.executedAt).toBeInstanceOf(Date)
     expect(store.action.updatedAt.getTime()).toBeGreaterThan(new Date('2026-01-01T00:00:00.000Z').getTime())
-    expect(mockRecalculateProposalStatus).toHaveBeenCalledWith(mockForkedEm, 'proposal-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(mockRecalculateProposalStatus).toHaveBeenCalledWith(expect.objectContaining({ createdEntityId: SALES_ORDER_ID }), expect.objectContaining({ userId: 'user-1' }))
     expect(mockInvalidateCountsCache).toHaveBeenCalled()
     expect(mockLog).toHaveBeenCalledWith({
       tenantId: 'tenant-1',
@@ -238,6 +239,22 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
 
     expect(response.status).toBe(500)
     expect(store.action.status).toBe('executed')
+    expect(mockLog).toHaveBeenCalledTimes(1)
+    expect(mockEmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks the version again under the action lock', async () => {
+    const expected = store.action.updatedAt.toISOString()
+    store.afterFirstActionRead = (row) => { row.updatedAt = new Date('2026-03-02T00:00:00Z') }
+    expect((await PATCH(makeRequest(SALES_ORDER_ID, expected))).status).toBe(409)
+    expect(store.action.status).toBe('pending')
+    expect(mockLog).not.toHaveBeenCalled()
+  })
+
+  it('replays a matching saved entity without publishing a second completion', async () => {
+    const version = store.action.updatedAt.toISOString()
+    expect((await PATCH(makeRequest(SALES_ORDER_ID, version))).status).toBe(200)
+    expect((await PATCH(makeRequest(SALES_ORDER_ID, version))).status).toBe(200)
     expect(mockLog).toHaveBeenCalledTimes(1)
     expect(mockEmit).toHaveBeenCalledTimes(1)
   })
