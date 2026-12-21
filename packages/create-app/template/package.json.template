@@ -70,6 +70,7 @@
     "@open-mercato/cli": "{{PACKAGE_VERSION}}",
     "@open-mercato/content": "{{PACKAGE_VERSION}}",
     "@open-mercato/core": "{{PACKAGE_VERSION}}",
+    "@open-mercato/inbox-ops": "{{PACKAGE_VERSION}}",
     "@open-mercato/documents": "{{PACKAGE_VERSION}}",
     "@open-mercato/enterprise": "{{PACKAGE_VERSION}}",
     "@open-mercato/event-transport-provider-postgres": "{{PACKAGE_VERSION}}",

@@ -3,7 +3,7 @@
 const executeCommandMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 
-jest.mock('../../inbox_ops/lib/executionHelpers', () => ({
+jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/executionHelpers', () => ({
   asHelperContext: (ctx: unknown) => ctx,
   ExecutionError: class ExecutionError extends Error {},
   executeCommand: (...args: unknown[]) => executeCommandMock(...args),
