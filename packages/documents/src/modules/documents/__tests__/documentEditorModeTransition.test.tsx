@@ -6,6 +6,7 @@ import type { Editor } from '@tiptap/core'
 import { DOCUMENTS_REALTIME_SETUP_GUIDE_URL } from '../lib/constants'
 
 const apiCallMock = jest.fn()
+const mockUpload = jest.fn()
 const flashMock = jest.fn()
 const surfaceRecordConflictMock = jest.fn(() => false)
 const translate = (key: string) => key
@@ -17,6 +18,7 @@ jest.mock('next/navigation', () => ({
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => translate }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
+  apiCallOrThrow: (...args: unknown[]) => mockUpload(...args),
   withScopedApiRequestHeaders: (_headers: unknown, operation: () => unknown) => operation(),
 }))
 jest.mock('@open-mercato/ui/backend/utils/optimisticLock', () => ({ buildOptimisticLockHeader: () => ({}) }))
@@ -117,6 +119,47 @@ describe('fallback editor mode transition', () => {
     expect(screen.getByRole('button', { name: 'documents.editor.conflict.download' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'toggle-mode' }))
     expect(apiCallMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the active editor while an image is uploading and saves it before preview', async () => {
+    const upload = deferred<{ result: { id: string } }>()
+    mockUpload.mockReturnValueOnce(upload.promise)
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: { updatedAt: INITIAL_UPDATED_AT } })
+    let editor: Editor | null = null
+    render(<EditorHarness onEditorReady={(next) => { if (next) editor = next }} />)
+    await waitFor(() => expect(editor).not.toBeNull())
+    const file = new File(['image'], 'photo.png', { type: 'image/png' })
+    fireEvent.change(screen.getByLabelText('documents.editor.imageInput'), { target: { files: { item: () => file } } })
+    const toggle = screen.getByRole('button', { name: 'toggle-mode' })
+    fireEvent.click(toggle)
+    expect(flashMock).toHaveBeenCalledWith('documents.editor.error.insertionPending', 'warning')
+    expect(screen.getByTestId('editor-mode').textContent).toBe('edit')
+    expect(apiCallMock).not.toHaveBeenCalled()
+    await act(async () => { upload.resolve({ result: { id: 'photo' } }) })
+    expect(editor!.getHTML()).toContain('/attachments/photo')
+    await act(async () => { toggle.click() })
+    expect(apiCallMock.mock.calls[0][1].body).toContain('/attachments/photo')
+    expect(screen.getByTestId('editor-mode').textContent).toBe('preview')
+  })
+
+  it('rechecks pending insertions when the save before preview completes', async () => {
+    const save = deferred<{ ok: boolean; status: number; result: { updatedAt: string } }>()
+    const upload = deferred<{ result: { id: string } }>()
+    apiCallMock.mockReturnValueOnce(save.promise)
+    mockUpload.mockReturnValueOnce(upload.promise)
+    let editor: Editor | null = null
+    render(<EditorHarness onEditorReady={(next) => { if (next) editor = next }} />)
+    await waitFor(() => expect(editor).not.toBeNull())
+    act(() => { editor!.commands.setContent('<p>Before upload</p>') })
+    fireEvent.click(screen.getByRole('button', { name: 'toggle-mode' }))
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(1))
+    const file = new File(['image'], 'photo.png', { type: 'image/png' })
+    fireEvent.change(screen.getByLabelText('documents.editor.imageInput'), { target: { files: { item: () => file } } })
+    await act(async () => { save.resolve({ ok: true, status: 200, result: { updatedAt: INITIAL_UPDATED_AT } }) })
+    expect(flashMock).toHaveBeenCalledWith('documents.editor.error.insertionPending', 'warning')
+    expect(screen.getByTestId('editor-mode').textContent).toBe('edit')
+    await act(async () => { upload.resolve({ result: { id: 'photo' } }) })
+    expect(editor!.getHTML()).toContain('/attachments/photo')
   })
 
   it('explains how to enable realtime without replacing the editable fallback', async () => {

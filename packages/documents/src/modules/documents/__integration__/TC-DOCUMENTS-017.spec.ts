@@ -454,16 +454,18 @@ test.describe('TC-DOCUMENTS-017: realtime rollover, pages, PDF, and record snaps
 
       // The detail page still has its original editor capabilities. A newly
       // read-only session must never send a local pagination snapshot.
-      await secondPage.getByRole('button', { name: 'Export', exact: true }).click()
-      const [viewerExport] = await Promise.all([
-        secondPage.waitForResponse((response) => {
-          const url = new URL(response.url())
-          return url.pathname === `/api/documents/${document!.id}/export` && url.searchParams.get('format') === 'docx'
-        }),
-        secondPage.getByRole('menuitem', { name: 'Word (.docx)', exact: true }).click(),
-      ])
-      expect(viewerExport.request().method()).toBe('GET')
-      expect(viewerExport.status()).toBe(200)
+      for (const [format, name] of [['docx', 'Word (.docx)'], ['pdf', 'PDF']] as const) {
+        await secondPage.getByRole('button', { name: 'Export', exact: true }).click()
+        const [viewerExport] = await Promise.all([
+          secondPage.waitForResponse((response) => {
+            const url = new URL(response.url())
+            return url.pathname === `/api/documents/${document!.id}/export` && url.searchParams.get('format') === format
+          }),
+          secondPage.getByRole('menuitem', { name, exact: true }).click(),
+        ])
+        expect(viewerExport.request().method()).toBe('GET')
+        expect(viewerExport.status()).toBe(200)
+      }
 
       const pdfResponse = await apiRequest(
         request,

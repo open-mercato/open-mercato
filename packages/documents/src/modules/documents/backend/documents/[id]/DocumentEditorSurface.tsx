@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { useContentSecurityPolicyNonce } from '@open-mercato/ui/theme/ContentSecurityPolicyProvider'
 import { Link2, Unlink } from 'lucide-react'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Alert } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -124,18 +125,29 @@ export function DocumentEditorSurface(input: Props) {
   }) ? input.onComment : undefined
   const handleModeChange = React.useCallback(async (nextMode: EditorMode) => {
     if (nextMode === input.mode || modeChangeInFlightRef.current) return
-    if (input.transport !== 'fallback' || nextMode !== 'preview') {
+    if (nextMode !== 'preview') {
       input.onModeChange(nextMode)
       return
     }
 
+    const insertionBlocksPreview = () => {
+      if (!hasPendingInsertions()) return false
+      flash(t('documents.editor.error.insertionPending'), 'warning')
+      return true
+    }
+    if (insertionBlocksPreview()) return
     modeChangeInFlightRef.current = true
     try {
-      if (await fallbackPersistence.saveNow()) input.onModeChange(nextMode)
+      if (input.transport === 'fallback') {
+        if (!await fallbackPersistence.saveNow()) return
+        // An insertion can also start while a previous edit is being saved.
+        if (insertionBlocksPreview()) return
+      }
+      input.onModeChange(nextMode)
     } finally {
       modeChangeInFlightRef.current = false
     }
-  }, [fallbackPersistence.saveNow, input.mode, input.onModeChange, input.transport])
+  }, [fallbackPersistence.saveNow, hasPendingInsertions, input.mode, input.onModeChange, input.transport, t])
 
   return (
     <div className={cn('space-y-3', input.transport === 'collab' && 'om-doc-collab', input.mode === 'preview' && 'om-doc-preview')}>
