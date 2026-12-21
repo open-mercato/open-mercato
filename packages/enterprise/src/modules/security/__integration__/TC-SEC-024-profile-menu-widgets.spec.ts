@@ -50,7 +50,7 @@ async function provisionScopedUser(
   return { roleId, userId, email, password }
 }
 
-test('TC-SEC-024: renders Security & MFA once in profile dropdown and sidebar for permitted users', async ({
+test('TC-SEC-024: renders Security & MFA once in the profile dropdown and links to /backend/profile/security', async ({
   page,
   request,
   baseURL,
@@ -70,53 +70,46 @@ test('TC-SEC-024: renders Security & MFA once in profile dropdown and sidebar fo
 
     const { token } = await loginViaApi(request, user.email, user.password)
     await setSessionCookie(page, token, baseURL)
+    // Legacy change-password route redirects to /backend/profile/security in enterprise security builds.
     await page.goto('/backend/profile/change-password')
+    await expect(page).toHaveURL(/\/backend\/profile\/security$/)
     await waitForInjectionRegistryReady(page)
+
+    const sectionSidebar = page.getByTestId('appshell-section-sidebar')
+    await expect(sectionSidebar).toBeVisible()
+    const directSecurityLinks = sectionSidebar.locator('a[href="/backend/profile/security"]')
+    await expect(directSecurityLinks).toHaveCount(1)
+    await expect(directSecurityLinks.first()).toContainText('Security & MFA')
+    await expect(page.locator('aside a[href="/backend/profile/security"]')).toHaveCount(1)
+    await testInfo.attach('Profile sidebar with single /backend/profile/security link', {
+      body: await page.screenshot({ animations: 'disabled' }),
+      contentType: 'image/png',
+    })
 
     await page.getByTestId('profile-dropdown-trigger').click()
     const dropdown = page.getByTestId('profile-dropdown')
     await expect(dropdown).toBeVisible()
-    await expect(dropdown.getByRole('menuitem', { name: 'Change Password' })).toBeVisible()
-    await expect(dropdown.getByRole('menuitem', { name: 'Sign Out' })).toBeVisible()
+    await expect(dropdown.getByRole('menuitem', { name: 'Logout' })).toBeVisible()
 
-    const dropdownItems = dropdown.locator('[role="menuitem"][href="/backend/profile/security"]')
-    await expect(dropdownItems).toHaveCount(1)
-    await expect(dropdownItems.first()).toHaveAttribute('data-menu-item-id', 'security-profile-security-mfa')
-    await expect(dropdownItems.first()).toContainText('Security & MFA')
-    await expect(dropdownItems.first().locator('svg')).toHaveCount(1)
-
-    const order = await dropdown.locator('[role="menuitem"]').evaluateAll((items) =>
-      items.map((item) => item.textContent?.trim() ?? ''),
-    )
-    const securityIndex = order.findIndex((text) => text.includes('Security & MFA'))
-    const signOutIndex = order.findIndex((text) => text.includes('Sign Out'))
-    expect(securityIndex).toBeGreaterThanOrEqual(0)
-    expect(signOutIndex).toBeGreaterThan(securityIndex)
-
-    await testInfo.attach('Profile dropdown with Security & MFA', {
+    // Ensure the dead profile-dropdown-security-item widget is not injected alongside the built-in entry.
+    await expect(dropdown.locator('[data-menu-item-id="security-profile-security-mfa"]')).toHaveCount(0)
+    await expect(dropdown.locator('[role="menuitem"][href="/backend/profile/security"]')).toHaveCount(0)
+    const securityMenuItems = dropdown.getByRole('menuitem', { name: 'Security & MFA' })
+    await expect(securityMenuItems).toHaveCount(1)
+    await testInfo.attach('Profile dropdown with single Security & MFA item', {
       body: await page.screenshot({ animations: 'disabled' }),
       contentType: 'image/png',
     })
 
-    await dropdownItems.first().click()
+    await securityMenuItems.first().click()
     await expect(page).toHaveURL(/\/backend\/profile\/security$/)
-
-    const sectionSidebar = page.getByTestId('appshell-section-sidebar')
-    const sectionLinks = sectionSidebar.locator('a[href="/backend/profile/security"]')
-    await expect(sectionLinks).toHaveCount(1)
-    await expect(sectionLinks.first()).toContainText('Security & MFA')
-    await expect(page.locator('aside a[href="/backend/profile/security"]')).toHaveCount(1)
-    await testInfo.attach('Profile sidebar with Security & MFA', {
-      body: await page.screenshot({ animations: 'disabled' }),
-      contentType: 'image/png',
-    })
   } finally {
     await deleteUserIfExists(request, adminToken, userId)
     await deleteRoleIfExists(request, adminToken, roleId)
   }
 })
 
-test('TC-SEC-024: hides Security & MFA from profile dropdown and sidebar without security.profile.view', async ({
+test('TC-SEC-024: omits /backend/profile/security from sidebar and denies direct access without security.profile.view', async ({
   page,
   request,
   baseURL,
@@ -136,23 +129,22 @@ test('TC-SEC-024: hides Security & MFA from profile dropdown and sidebar without
 
     const { token } = await loginViaApi(request, user.email, user.password)
     await setSessionCookie(page, token, baseURL)
-    await page.goto('/backend/profile/change-password')
+    await page.goto('/backend/profile/security')
     await waitForInjectionRegistryReady(page)
 
+    await expect(page.getByText('Access Denied')).toBeVisible()
     const sectionSidebar = page.getByTestId('appshell-section-sidebar')
     await expect(sectionSidebar).toBeVisible()
-    await expect(sectionSidebar.getByRole('link', { name: 'Change Password' })).toBeVisible()
     await expect(sectionSidebar.locator('a[href="/backend/profile/security"]')).toHaveCount(0)
     await expect(page.locator('aside a[href="/backend/profile/security"]')).toHaveCount(0)
 
     await page.getByTestId('profile-dropdown-trigger').click()
     const dropdown = page.getByTestId('profile-dropdown')
     await expect(dropdown).toBeVisible()
-    await expect(dropdown.getByRole('menuitem', { name: 'Change Password' })).toBeVisible()
-    await expect(dropdown.getByRole('menuitem', { name: 'Sign Out' })).toBeVisible()
+    await expect(dropdown.getByRole('menuitem', { name: 'Logout' })).toBeVisible()
+    await expect(dropdown.locator('[data-menu-item-id="security-profile-security-mfa"]')).toHaveCount(0)
     await expect(dropdown.locator('[role="menuitem"][href="/backend/profile/security"]')).toHaveCount(0)
-    await expect(dropdown.getByRole('menuitem', { name: 'Security & MFA' })).toHaveCount(0)
-    await testInfo.attach('Profile dropdown without security.profile.view', {
+    await testInfo.attach('Profile without security.profile.view', {
       body: await page.screenshot({ animations: 'disabled' }),
       contentType: 'image/png',
     })
