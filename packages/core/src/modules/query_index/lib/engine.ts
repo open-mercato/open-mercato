@@ -99,7 +99,6 @@ import {
   resolveEncryptedSortFields,
   resolveEncryptedSortMaxRows,
   selectSortedPage,
-  sortRowsInMemory,
 } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { LIST_COUNT_ALIAS, resolveListCountCap, takeListCount } from '@open-mercato/shared/lib/query/count-cap'
 import { queryExportContinuation, registerExportContinuation, type ExportPage } from '@open-mercato/shared/lib/query/export-continuation'
@@ -3466,9 +3465,12 @@ export class HybridQueryEngine implements QueryEngine {
           if (isProtected(sort.field)) assertCustomDocumentPlaintext(customDocumentValue(row, sort.field, authorizedCustomFields !== undefined))
         }
       }
-      candidates = sortRowsInMemory(candidates, (opts.sort ?? []).map((sort) => ({ ...sort, field: sort.field.startsWith('cf:') ? this.sanitize(sort.field) : sort.field })))
       const total = candidates.length
-      const items = candidates.slice((page - 1) * pageSize, page * pageSize).map((row) => {
+      const resolvedSorts = (opts.sort ?? []).map((sort) => ({
+        ...sort,
+        field: sort.field.startsWith('cf:') ? this.sanitize(sort.field) : sort.field,
+      }))
+      const items = selectSortedPage(candidates, resolvedSorts, page, pageSize).map((row) => {
         const projected = { ...row }
         for (const field of hiddenFields) delete projected[field]
         for (const comparisonAlias of jsonComparisonAliases.values()) delete projected[comparisonAlias]
