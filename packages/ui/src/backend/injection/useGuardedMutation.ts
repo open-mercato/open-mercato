@@ -6,7 +6,8 @@ import { loadInjectionWidgetsForSpot } from '@open-mercato/shared/modules/widget
 import { useInjectionSpotEvents } from './InjectionSpot'
 import { GLOBAL_MUTATION_INJECTION_SPOT_ID, dispatchBackendMutationError, type BackendMutationErrorEventDetail } from './mutationEvents'
 import { getWidgetSharedState } from './WidgetSharedState'
-import { withScopedApiRequestHeaders } from '../utils/apiCall'
+import { hasGrantedWidgetFeatures } from './widgetFeatureAccess'
+import { apiCall, withScopedApiRequestHeaders } from '../utils/apiCall'
 import { surfaceRecordConflict } from '../conflicts'
 import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -270,13 +271,29 @@ export async function runGuardedMutationDirect<
     }
   }
 
-  let loadedWidgets: Awaited<ReturnType<typeof loadInjectionWidgetsForSpot>> = []
+  let loadedWidgets: Awaited<ReturnType<typeof loadInjectionWidgetsForSpot>>
   try {
-    loadedWidgets = (await loadInjectionWidgetsForSpot(spotId)).filter(
+    const enabled = (await loadInjectionWidgetsForSpot(spotId)).filter(
       (widget) => widget.metadata.enabled !== false,
     )
+    const features = [...new Set(enabled.flatMap(({ metadata }) => metadata.features ?? []))]
+    if (features.length === 0) {
+      loadedWidgets = enabled
+    } else {
+      const response = await apiCall<{ granted?: unknown }>('/api/auth/feature-check', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ features }),
+      })
+      const granted = response.result?.granted
+      if (!response.ok || !Array.isArray(granted) || !granted.every((feature) => typeof feature === 'string')) {
+        throw new Error(blockedMessage)
+      }
+      loadedWidgets = enabled.filter(({ metadata }) => hasGrantedWidgetFeatures(metadata, granted, true))
+    }
   } catch (error) {
-    logger.error('Failed to load widgets for direct guarded mutation', { spotId, err: error })
+    emitMutationSaveError(error)
+    throw error
   }
 
   const mergedRequestHeaders: Record<string, string> = {}
