@@ -19,6 +19,7 @@ jest.mock('../insert', () => {
     ...actual,
     insertRows: (...args: unknown[]) => insertRowsMock(...args),
     loadTableColumns: (...args: unknown[]) => loadTableColumnsMock(...args),
+    withPerfSeedLock: async (_db: unknown, _scope: unknown, _outDir: string, run: () => Promise<number>) => run(),
   }
 })
 
@@ -38,6 +39,7 @@ jest.mock('../setup', () => {
     ensurePerfPipelines: (...args: unknown[]) => ensurePerfPipelinesMock(...args),
     ensurePerfTags: (...args: unknown[]) => ensurePerfTagsMock(...args),
     loadSeedDictionaries: (...args: unknown[]) => loadSeedDictionariesMock(...args),
+    validatePerfSeedScope: async () => null,
   }
 })
 
@@ -154,11 +156,30 @@ describe('perf seed orchestration (run.ts) and pipeline default preservation', (
       expect(partialState?.nextEntityIndex).toBe(4)
       expect(partialState?.insertFinishedAt).toBeNull()
 
+      await writeFile(ownersFile, JSON.stringify({ owners: [{ userId: TEST_ORG_ID }] }))
+      insertRowsMock.mockClear()
+      const rejections: string[] = []
+      const rejected = makeFakeContainer()
+      expect(await runPerfSeed([...baseArgs, '--resume'], {
+        createContainer: async () => rejected.container as unknown as never,
+        seedDictionaries: async () => undefined,
+        ensureCustomFieldDefinitions: async () => undefined,
+        writeLine: () => undefined,
+        writeError: (line) => rejections.push(line),
+        now: () => now,
+        cwd: tempDir,
+      })).toBe(SEED_PERF_EXIT.usage)
+      expect(rejections).toEqual([expect.stringContaining('Checkpoint owners')])
+      expect(insertRowsMock).not.toHaveBeenCalled()
+      expect(await readSeedState(outDir)).toEqual(partialState)
+      await writeFile(ownersFile, JSON.stringify({ owners: [{ userId: TEST_TENANT_ID }] }))
+
       // Second run with --resume: finishes remaining batches (4..8 and 8..10), writes manifest/catalog, verifies
       insertRowsMock.mockClear()
       insertRowsMock.mockResolvedValue(undefined)
       const second = makeFakeContainer()
-      const secondCode = await runPerfSeed([...baseArgs, '--resume'], {
+      const argsWithoutAnchor = baseArgs.filter((argument, index) => argument !== '--anchor' && baseArgs[index - 1] !== '--anchor')
+      const secondCode = await runPerfSeed([...argsWithoutAnchor, '--resume'], {
         createContainer: async () => second.container as unknown as never,
         seedDictionaries: async () => undefined,
         ensureCustomFieldDefinitions: async () => undefined,

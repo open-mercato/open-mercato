@@ -31,6 +31,7 @@ export const seedStateSchema = z.object({
   nextEntityIndex: z.number().int().nonnegative(),
   counts: countsSchema,
   baseline: countsSchema,
+  inputsChecksum: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   startedAt: z.string(),
   updatedAt: z.string(),
   insertFinishedAt: z.string().nullable(),
@@ -68,6 +69,9 @@ export function decideResume(existing: SeedState | null, requested: SeedIdentity
   if (mismatches.length) {
     return { kind: 'error', message: `Checkpoint does not match the requested run (${mismatches.join('; ')}).` }
   }
+  if (existing.nextEntityIndex > requested.entityCount) {
+    return { kind: 'error', message: 'Checkpoint progress exceeds the size of the dataset.' }
+  }
   return { kind: 'resume', state: existing }
 }
 
@@ -91,12 +95,10 @@ export function advanceState(state: SeedState, nextEntityIndex: number, batchCou
   return { ...state, nextEntityIndex, counts, updatedAt: now.toISOString() }
 }
 
-export function pendingBatchRanges(nextEntityIndex: number, entityCount: number, batchSize: number): Array<{ start: number; end: number }> {
-  const ranges: Array<{ start: number; end: number }> = []
+export function* pendingBatchRanges(nextEntityIndex: number, entityCount: number, batchSize: number) {
   for (let start = Math.max(0, nextEntityIndex); start < entityCount; start += batchSize) {
-    ranges.push({ start, end: Math.min(entityCount, start + batchSize) })
+    yield { start, end: Math.min(entityCount, start + batchSize) }
   }
-  return ranges
 }
 
 export async function readSeedState(outDir: string): Promise<SeedState | null> {

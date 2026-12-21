@@ -16,6 +16,16 @@ import {
 import { emptyManifestCounts } from '../types'
 import { TEST_ORG_ID, TEST_TENANT_ID } from './fixtures'
 
+jest.mock('../insert', () => ({
+  ...jest.requireActual('../insert'),
+  withPerfSeedLock: async (_db: unknown, _scope: unknown, _outDir: string, run: () => Promise<number>) => run(),
+}))
+
+jest.mock('../setup', () => ({
+  ...jest.requireActual('../setup'),
+  validatePerfSeedScope: async () => null,
+}))
+
 const identity: SeedIdentity = {
   profile: 'perf-v1',
   tier: 'XS',
@@ -53,7 +63,7 @@ describe('perf seed checkpoint and resume', () => {
 
   it('persists progress and resumes from the next unprocessed entity', async () => {
     let state = createInitialState(identity, emptyManifestCounts(), new Date('2026-11-26T10:00:00Z'))
-    const ranges = pendingBatchRanges(state.nextEntityIndex, identity.entityCount, 750)
+    const ranges = Array.from(pendingBatchRanges(state.nextEntityIndex, identity.entityCount, 750))
     expect(ranges).toEqual([{ start: 0, end: 750 }, { start: 750, end: 1500 }, { start: 1500, end: 2000 }])
     state = advanceState(state, ranges[0].end, { customer_entities: 750, customer_interactions: 7000 }, new Date('2026-11-26T10:01:00Z'))
     await writeSeedState(outDir, state)
@@ -63,14 +73,14 @@ describe('perf seed checkpoint and resume', () => {
     if (decision.kind !== 'resume') throw new Error('expected resume decision')
     expect(decision.state.nextEntityIndex).toBe(750)
     expect(decision.state.counts.customer_entities).toBe(750)
-    expect(pendingBatchRanges(decision.state.nextEntityIndex, identity.entityCount, 750)).toEqual([
+    expect(Array.from(pendingBatchRanges(decision.state.nextEntityIndex, identity.entityCount, 750))).toEqual([
       { start: 750, end: 1500 },
       { start: 1500, end: 2000 },
     ])
     const finished = advanceState(decision.state, 2000, { customer_entities: 1250 }, new Date())
     expect(finished.counts.customer_entities).toBe(2000)
     expect(finished.counts.customer_interactions).toBe(7000)
-    expect(pendingBatchRanges(finished.nextEntityIndex, identity.entityCount, 750)).toEqual([])
+    expect(Array.from(pendingBatchRanges(finished.nextEntityIndex, identity.entityCount, 750))).toEqual([])
   })
 
   it('returns null when no checkpoint exists', async () => {

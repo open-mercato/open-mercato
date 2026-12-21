@@ -38,6 +38,7 @@ function createMockService(enabled = true) {
   })
   const service = {
     isEnabled: () => enabled,
+    getEncryptedFieldNames: async (entityId: string) => entityId === 'customers:customer_entity' ? ENCRYPTED_ENTITY_FIELDS : [],
     encryptEntityPayload,
     decryptEntityPayload,
   } as unknown as TenantDataEncryptionService
@@ -140,6 +141,14 @@ describe('perf seed encryption wiring', () => {
         buildEncryptor(unhealthyService).encryptRows('customers:customer_entity', 'customer_entities', [row]),
       ).rejects.toThrow('KMS unavailable (reject)')
       expect(unhealthyService.encryptEntityPayload).toHaveBeenCalledTimes(1)
+
+      const plaintextFallbackService = {
+        getEncryptedFieldNames: async () => ['display_name'],
+        encryptEntityPayload: jest.fn(async (_entityId: string, payload: SqlRow) => payload),
+      } as unknown as TenantDataEncryptionService
+      await expect(
+        buildEncryptor(plaintextFallbackService).encryptRows('customers:customer_entity', 'customer_entities', [row]),
+      ).rejects.toThrow('Tenant encryption did not seal customer_entities.display_name')
     } finally {
       if (prev === undefined) delete process.env.TENANT_DATA_ENCRYPTION
       else process.env.TENANT_DATA_ENCRYPTION = prev

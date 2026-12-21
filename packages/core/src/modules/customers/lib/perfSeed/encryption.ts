@@ -105,10 +105,26 @@ export function createRowEncryptor(options: RowEncryptorOptions): RowEncryptor {
       throw new Error('[seed-perf] tenant data encryption is enabled but TenantDataEncryptionService is unavailable')
     }
     const output: SqlRow[] = []
+    const fieldsByScope = new Map<string, string[]>()
     for (const row of rows) {
       const { tenantId, organizationId } = readScope(row)
       const encrypted = await service.encryptEntityPayload(entityId, { ...row }, tenantId, organizationId, { em: options.em })
-      output.push(normalizeRow(table, encrypted))
+      const scopeKey = `${tenantId}:${organizationId}`
+      let columns = fieldsByScope.get(scopeKey)
+      if (!columns) {
+        const fields = await service.getEncryptedFieldNames(entityId, tenantId, organizationId, { ignoreRuntimeHealth: true, em: options.em })
+        columns = fields.map(toSnakeCase)
+        fieldsByScope.set(scopeKey, columns)
+      }
+      const stored = normalizeRow(table, encrypted)
+      for (const column of columns) {
+        const plaintext = row[column]
+        if (plaintext == null || plaintext === '') continue
+        if (stored[column] == null || stored[column] === plaintext) {
+          throw new Error(`[internal] Tenant encryption did not seal ${table}.${column}`)
+        }
+      }
+      output.push(stored)
     }
     return output
   }
@@ -130,6 +146,9 @@ export function createRowEncryptor(options: RowEncryptorOptions): RowEncryptor {
             fieldKey: draft.fieldKey,
           })
         : draft.value
+      if (encrypted && isTenantDataEncryptionEnabled() && (stored == null || String(stored) === String(draft.value))) {
+        throw new Error('[internal] Tenant encryption did not seal a generated custom-field value')
+      }
       const row: SqlRow = {
         id: options.customFieldRowId(draft),
         entity_id: draft.entityId,

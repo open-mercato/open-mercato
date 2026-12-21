@@ -1,4 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerDictionaryEntry, CustomerPipeline, CustomerPipelineStage, CustomerTag } from '../../data/entities'
 import {
@@ -12,6 +14,26 @@ import {
 import { deterministicUuid } from './prng'
 import { TAG_COLORS, TAG_KINDS, TAG_WORDS, type PerfProfile } from './profile'
 import type { AppearanceRef, PipelineRef, SeedDictionaries, SeedScope } from './types'
+
+export async function validatePerfSeedScope(em: EntityManager, scope: SeedScope, owners: string[]): Promise<string | null> {
+  const organization = await findOneWithDecryption(
+    em,
+    Organization,
+    { id: scope.organizationId, tenant: scope.tenantId, isActive: true, deletedAt: null },
+    { fields: ['id'] },
+    scope,
+  )
+  if (!organization) return 'The organization must be active and belong to the selected tenant.'
+
+  const users = await findWithDecryption(
+    em,
+    User,
+    { id: { $in: owners }, tenantId: scope.tenantId, deletedAt: null },
+    { fields: ['id'] },
+    scope,
+  )
+  return users.length === owners.length ? null : 'Every owner must be an existing user of the selected tenant.'
+}
 
 export function perfTagSlugs(profile: PerfProfile): string[] {
   return Array.from({ length: profile.tagCount }, (_, position) => `perf-tag-${String(position + 1).padStart(2, '0')}`)

@@ -18,6 +18,7 @@ export type SeedPerfOptions = {
   profile: PerfProfileId
   seed: number
   anchor: string
+  anchorProvided: boolean
   ownersFile: string | null
   batch: number
   resume: boolean
@@ -86,6 +87,7 @@ export function parseSeedPerfOptions(argv: readonly string[], now: Date, cwd: st
       profile: value.profile,
       seed: value.seed,
       anchor: value.anchor ?? now.toISOString().slice(0, 10),
+      anchorProvided: value.anchor !== undefined,
       ownersFile: value['owners-file'] ? path.resolve(cwd, value['owners-file']) : null,
       batch: value.batch,
       resume: value.resume,

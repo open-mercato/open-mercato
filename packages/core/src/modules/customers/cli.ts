@@ -49,7 +49,6 @@ import {
   CUSTOMER_INTERACTION_TODO_ADAPTER_SOURCE,
 } from './lib/interactionCompatibility'
 import { CUSTOMER_CUSTOM_FIELD_SETS } from './customFieldDefaults'
-import { runPerfSeed } from './lib/perfSeed/run'
 import {
   ENTITY_STATUS_DEFAULTS,
   ENTITY_SOURCE_DEFAULTS,
@@ -2929,6 +2928,7 @@ const seedPerf: ModuleCli = {
   databaseAccess: 'tenant-or-maintenance' as const,
   command: 'seed-perf',
   async run(rest) {
+    const { runPerfSeed } = await import('./lib/perfSeed/run')
     process.exitCode = await runPerfSeed(rest, {
       createContainer: () => createRequestContainer(),
       seedDictionaries: async (em, scope) => {

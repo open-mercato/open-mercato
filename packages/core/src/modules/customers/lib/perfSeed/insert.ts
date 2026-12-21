@@ -25,12 +25,33 @@ export async function insertRows(db: PerfSeedDb, table: string, rows: readonly S
   for (let offset = 0; offset < rows.length; offset += chunkSize) {
     const chunk = rows.slice(offset, offset + chunkSize)
     const values = chunk.map((row) => sql`(${sql.join(columns.map((column) => row[column] ?? null))})`)
-    await sql`insert into ${sql.table(table)} (${sql.join(columns.map((column) => sql.ref(column)))}) values ${sql.join(values)} on conflict do nothing`.execute(db)
+    await sql`insert into ${sql.table(table)} (${sql.join(columns.map((column) => sql.ref(column)))}) values ${sql.join(values)} on conflict (id) do nothing`.execute(db)
   }
   return rows.length
 }
 
 const LINK_TABLES_VIA_DEAL = new Set(['customer_deal_people', 'customer_deal_companies'])
+
+export async function withPerfSeedLock<T>(db: PerfSeedDb, scope: SeedScope, outDir: string, run: () => Promise<T>): Promise<T | null> {
+  const keys = [`customers.seed-perf:scope:${scope.tenantId}:${scope.organizationId}`, `customers.seed-perf:output:${outDir}`]
+  return db.connection().execute(async (connection) => {
+    const held: string[] = []
+    const setting = await sql<{ timeout: string }>`select current_setting('idle_session_timeout') as timeout`.execute(connection)
+    const timeout = setting.rows[0].timeout
+    try {
+      for (const key of keys) {
+        const result = await sql<{ locked: boolean }>`select pg_try_advisory_lock(hashtextextended(${key}, 0)) as locked`.execute(connection)
+        if (!result.rows[0]?.locked) return null
+        held.push(key)
+      }
+      await sql`select set_config('idle_session_timeout', '0', false)`.execute(connection)
+      return await run()
+    } finally {
+      await sql`select pg_advisory_unlock(hashtextextended(key, 0)) from unnest(${held}::text[]) as keys(key)`.execute(connection)
+      await sql`select set_config('idle_session_timeout', ${timeout}, false)`.execute(connection)
+    }
+  })
+}
 
 export async function countScopedRows(db: PerfSeedDb, table: string, scope: SeedScope): Promise<number> {
   const result = LINK_TABLES_VIA_DEAL.has(table)

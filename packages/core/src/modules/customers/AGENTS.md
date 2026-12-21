@@ -138,7 +138,7 @@ Keep the avatar footprint at `xl` for companies and `lg` for people. When a wrap
 
 ## CLI Commands
 
-- `mercato customers seed-perf` — deterministic performance-test dataset seeder (`lib/perfSeed/`), intended for dedicated test tenants (refuses non-empty tenants unless `--allow-non-empty` or `--resume` is passed). It bulk-inserts encrypted rows via `TenantDataEncryptionService` and never reindexes, so run both `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` afterwards; the first alone leaves most entity types without `entity_indexes` rows and search tokens.
+- `mercato customers seed-perf` generates deterministic CRM fixtures for dedicated test tenants. Supply a tenant, an organization within it, and an owners file containing users from that tenant. Use a distinct output directory per dataset and keep it for `--resume`. Reusing an output directory requires the same generation inputs. An existing, unrelated dataset requires explicit `--allow-non-empty`. The command uses `TenantDataEncryptionService`. After seeding, run both `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` to populate search and query indexes.
 
 ## AI Agents in This Module
 

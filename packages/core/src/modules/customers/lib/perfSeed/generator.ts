@@ -1,4 +1,6 @@
 import { E as CoreEntities } from '#generated/entities.ids.generated'
+import { moneyToColumns } from '@open-mercato/shared/lib/db/moneyColumns'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import type { CustomFieldDefinition } from '@open-mercato/shared/modules/entities'
 import {
   CUSTOMER_ACTIVITY_CUSTOM_FIELDS,
@@ -73,11 +75,11 @@ export function formatAnchorDate(date: Date): string {
   return date.toISOString().slice(0, 10)
 }
 
-function idNamespace(ctx: GeneratorContext): string {
+function idNamespace(ctx: Pick<GeneratorContext, 'profile' | 'seed' | 'scope'>): string {
   return `${ctx.profile.id}|${ctx.seed}|${ctx.scope.tenantId}|${ctx.scope.organizationId}`
 }
 
-export function seedRecordId(ctx: GeneratorContext, ...parts: Array<string | number>): string {
+export function seedRecordId(ctx: Pick<GeneratorContext, 'profile' | 'seed' | 'scope'>, ...parts: Array<string | number>): string {
   return deterministicUuid(idNamespace(ctx), ...parts)
 }
 
@@ -448,6 +450,7 @@ function buildDeals(
     const createdAt = new Date(Math.min(createdCandidate.getTime(), lastAt.getTime() - path.length * DAY_MS))
     const amount = rng.int(5, 250) * 1000 + rng.int(0, 999)
     const currency = profile.dealCurrencies[rng.weighted(profile.dealCurrencies.map((entry) => entry.weight))].code
+    const value = moneyToColumns(restoreMoney({ amount: `${amount}.00`, currencyCode: currency, currencyDecimalPlaces: 2 }))
     const expectedCloseAt = terminal ? lastAt : daysAfter(anchor, rng.between(7, 180))
     const topic = rng.pick(TOPIC_WORDS)
     const dealKind = rng.pick(DEAL_KINDS)
@@ -462,8 +465,8 @@ function buildDeals(
       pipeline_stage: stageRef.name,
       pipeline_id: pipelineRef.id,
       pipeline_stage_id: stageRef.id,
-      value_amount: `${amount}.00`,
-      value_currency: currency,
+      value_amount: value.amount,
+      value_currency: value.currencyCode,
       probability: stageSpec.probability,
       expected_close_at: expectedCloseAt,
       owner_user_id: plan.ownerUserId,
