@@ -76,7 +76,7 @@ flowchart LR
   Rbac --> PricesPage["/backend/catalog/prices (page.meta requireFeatures)"]
 ```
 
-All existing components are reused (`rbacService.loadOrganizationAcls`, `authorizeFeatures`, `POST /api/auth/feature-check`, `legacyRequireFeatures`). The only new public surface is the additive ACL feature ID `catalog.pricing.view` and the optional prop `showPricesColumn?: boolean` on `ProductVariantsDataTable`.
+All existing components are reused (`rbacService.loadOrganizationAcls`, `authorizeFeatures`, `POST /api/auth/feature-check`, `legacyRequireFeatures`). The new public surfaces are the additive ACL feature ID `catalog.pricing.view` and the optional prop `showPricesColumn?: boolean` on `ProductVariantsDataTable`.
 
 ## 📝 Data Model
 
@@ -95,6 +95,20 @@ No schema changes, new tables, or snapshot updates. One idempotent data-only mig
   - Response item schema: unchanged (`pricing` is already nullable/optional; `omnibus` is already optional).
   - When caller lacks `catalog.pricing.view` (or legacy `catalog.pricing.manage` bridge) for a product's organization: `item.pricing` is `null` and `item.omnibus` is omitted. Query parameters such as `priceDate`, `customerId`, `channelId`, `quantity` produce no price output for redacted rows.
 - `POST /api/auth/feature-check`: unchanged; evaluated for `catalog.pricing.view`.
+
+### Additional catalog price-read paths
+
+Phase 2 must apply the same organization-scoped decision to the following existing consumers before it ships:
+
+- `GET /api/catalog/offers`: skip price queries and resolution for unauthorized products; preserve offer metadata and existing response keys, returning `prices: []` for denied rows. Cover offer-bound and fallback prices, mixed-organization lists, and exports.
+- `GET /api/catalog/price-kinds`: add the pricing-view reader alongside existing settings and variant-management readers. Price-kind metadata is not a product price; preserve those metadata workflows without exposing product price amounts.
+- `catalog.get_product`, `catalog.get_product_bundle`, and `catalog.list_selected_products`: preserve metadata access and response shapes, but empty or omit all raw, resolved, and nested price outputs when denied. Skip price queries and resolvers for those products, including mixed-organization selections.
+- `catalog.list_offers`: inherit offer-price redaction from its API-backed implementation.
+- `catalog.search_products`: reject price-based filters without pricing-view access so product inclusion cannot reveal hidden amounts. Ordinary product searches remain available and their results contain no unauthorized prices.
+
+Reuse one module-local `lib/pricingAccess.ts` helper composing existing RBAC primitives. An explicit removal of `catalog.pricing.view` via `isAclFeatureRemoved` takes precedence over wildcard grants and the temporary legacy-manage bridge. Do not infer price access from product or variant management. This adds no cross-module service or pricing algorithm and preserves existing tool IDs and inputs.
+
+The Q3 variant-form exclusion is a UI scope boundary, not a guarantee about custom role composition. A role with `catalog.variants.manage` but no pricing-view/manage grant must not retrieve prices from the protected paths. Existing create/edit screens may encounter a denied price request; improving that form UX is deferred without weakening server enforcement.
 
 ## 📝 UI/UX
 
@@ -168,3 +182,14 @@ No schema changes, new tables, or snapshot updates. One idempotent data-only mig
 
 - Unit: `acl-dependencies.test.ts`, `declared-feature-guards.test.ts`, `prices.route.test.ts`, `products.channels.test.ts`, `ProductsDataTable.test.tsx`, `ProductVariantsDataTable` render tests, `prices-offers-pack.test.ts`.
 - Integration: `TC-CAT-11670-pricing-view-permission.spec.ts` (API + UI, EN + PL locales, narrow tenant-scoped roles, cleanup in `finally`).
+- Extend the integration matrix above to offers (including fallback prices), price-kind metadata readers, and execution of `catalog.list_prices`, `catalog.list_offers`, `catalog.get_product`, `catalog.get_product_bundle`, `catalog.list_selected_products`, and `catalog.search_products`. Exercise product-only, pricing-view, legacy pricing-manage, and variant-management-only principals; mixed-organization selections; explicit null overrides; forbidden price-filter inference; and unchanged metadata/ordinary searches. Fixtures and cleanup must be self-contained. Unit coverage for offers, price kinds, product AI tools, merchandising tools, and their shared helper must prove denied paths do not query or resolve prices.
+
+## Final Compliance Report
+
+- Reuses existing scoped RBAC, CRUD, and AI contracts; no new tables, relationships, monetary fields, or price calculation algorithms.
+- Documents the intentional read-permission restriction, migration, temporary legacy bridge, upgrade records, and rollback without removing routes, tool IDs, or response keys.
+- Requires API, AI, export, and UI integration coverage in the implementation change. This specification-only change does not implement or claim execution of those tests.
+
+## Changelog
+
+- 2026-12-21: Specify catalog pricing-view access and migration. Review revision closes offer and AI read-path gaps, defines shared override precedence, and extends the integration coverage matrix.
