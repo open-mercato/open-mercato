@@ -722,6 +722,29 @@ describe('DomainMappingService.healthCheck', () => {
     expect(result.status).toBe('active')
   })
 
+  it('refuses to activate and transitions to tls_failed when ok is true without originHeaderPresent', async () => {
+    const row = seedDomain({ status: 'verified', tlsRetryCount: 0 })
+    const em = createFakeEm({ domains: [row] })
+    const healthCheck = jest.fn(async () => ({ ok: true, originHeaderPresent: false }))
+    const service = new DomainMappingService(em as unknown as EntityManager, { healthCheck })
+
+    const result = await service.healthCheck(row.id)
+
+    expect(result.status).toBe('tls_failed')
+    expect(result.tlsFailureReason).toBe('Missing origin-proof header')
+    expect(result.tlsRetryCount).toBe(1)
+    expect(em.__store.get(row.id)?.status).toBe('tls_failed')
+    expect(healthCheck).toHaveBeenCalledTimes(3)
+    expect(emitCustomerAccountsEvent).toHaveBeenCalledWith(
+      'customer_accounts.domain_mapping.tls_failed',
+      expect.objectContaining({ id: row.id, reason: 'Missing origin-proof header', retryCount: 1 }),
+    )
+    expect(emitCustomerAccountsEvent).not.toHaveBeenCalledWith(
+      'customer_accounts.domain_mapping.activated',
+      expect.objectContaining({ id: row.id }),
+    )
+  }, 30_000)
+
   // C1 regression guard: defaultHealthCheck must hit the underscore route. We
   // can't easily test the network call here without intercepting node:https,
   // but we can at least pin the behavior contract via the exported __testing__
