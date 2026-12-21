@@ -24,10 +24,12 @@
  */
 
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { StaffTimeEntry, StaffTimeEntryTag, StaffTimeProject, StaffTimeTag } from '../../data/entities'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { StaffTeamMember, StaffTimeEntry, StaffTimeEntryTag, StaffTimeProject, StaffTimeTag } from '../../data/entities'
 import { DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES, entryAmountExact } from '../time-tracking/cost'
 import { decimalToNumber } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 export type TimeEntryTagSummary = {
   id: string
@@ -51,6 +53,7 @@ type EntryRow = Record<string, unknown>
 
 const FIELD = {
   id: ['id', 'id'],
+  staffMemberId: ['staff_member_id', 'staffMemberId'],
   roundedMinutes: ['rounded_minutes', 'roundedMinutes'],
   notes: ['notes', 'notes'],
   timeProjectId: ['time_project_id', 'timeProjectId'],
@@ -186,6 +189,34 @@ async function loadCurrencyDecimalPlaces(
   return Object.fromEntries(resolved)
 }
 
+async function loadStaffMemberNames(
+  em: EntityManager,
+  staffMemberIds: string[],
+  tenantId: string,
+  organizationId: string,
+): Promise<Map<string, string>> {
+  const byId = new Map<string, string>()
+  if (staffMemberIds.length === 0) return byId
+  const scope = { tenantId, organizationId }
+  const members = await findWithDecryption(
+    em,
+    StaffTeamMember,
+    {
+      id: { $in: staffMemberIds },
+      tenantId,
+      organizationId,
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+  for (const member of members) {
+    const displayName = toNullableString(member.displayName)?.trim()
+    if (displayName) byId.set(member.id, displayName)
+  }
+  return byId
+}
+
 /**
  * Decorates the given rows IN PLACE. Callers that must not touch their input pass
  * shallow copies — which is what the enricher does, so its contract stays additive.
@@ -198,13 +229,31 @@ export async function decorateTimeEntryRows(
 
   const { tenantId, organizationId, canSeeRates } = scope
   let tagsByEntryId = new Map<string, TimeEntryTagSummary[]>()
+  let memberNamesById = new Map<string, string>()
   let moneyByEntryId = new Map<string, EntryMoney>()
   let moneyByProjectId = new Map<string, ProjectMoney>()
   let decimalPlacesByCurrency: Record<string, number> = {}
 
   if (tenantId && organizationId) {
+    // Isolate read-only decoration queries (tags, optional rates, +1 batched staff_team_members lookup)
+    // from the caller's unit-of-work identity map.
+    const em = scope.em.fork()
+    const staffMemberIds = Array.from(
+      new Set(
+        rows
+          .map((row) => readValue(row, FIELD.staffMemberId))
+          .filter((value): value is string => typeof value === 'string' && value.length > 0),
+      ),
+    )
+    if (staffMemberIds.length > 0) {
+      try {
+        memberNamesById = await loadStaffMemberNames(em, staffMemberIds, tenantId, organizationId)
+      } catch (err) {
+        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_entry_member_names_failed' })
+        scope.onError?.(err)
+      }
+    }
     try {
-      const em = scope.em.fork()
       const entryIds = rows
         .map((row) => readValue(row, FIELD.id))
         .filter((value): value is string => typeof value === 'string')
@@ -238,6 +287,7 @@ export async function decorateTimeEntryRows(
 
   for (const row of rows) {
     const entryId = readValue(row, FIELD.id)
+    const staffMemberId = readValue(row, FIELD.staffMemberId)
     const lockedReportId = toNullableString(readValue(row, FIELD.lockedReportId))
     const roundedMinutes = toNullableNumber(readValue(row, FIELD.roundedMinutes))
     const isBillable = toBoolean(readValue(row, FIELD.isBillable), true)
@@ -248,6 +298,10 @@ export async function decorateTimeEntryRows(
     row.isLocked = lockedReportId !== null
     row.lockedReportId = lockedReportId
     row.tags = typeof entryId === 'string' ? tagsByEntryId.get(entryId) ?? [] : []
+    row.staffMemberName =
+      typeof staffMemberId === 'string' && staffMemberId.length > 0
+        ? memberNamesById.get(staffMemberId) ?? null
+        : null
 
     if (!canSeeRates) {
       // Belt and braces: the projection selects neither column, so there is
