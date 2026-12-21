@@ -6,7 +6,7 @@ import { ZodError } from 'zod'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
-import { EnforcementAudience, EnforcementScope, MfaEnforcementPolicy, MfaRecoveryCode, UserMfaMethod } from '../data/entities'
+import { EnforcementAudience, MfaRecoveryCode, UserMfaMethod } from '../data/entities'
 import { emitSecurityEvent } from '../events'
 import type { MfaProviderRegistry } from '../lib/mfa-provider-registry'
 import type { MfaProviderConfirmResult, MfaProviderRuntimeContext, MfaProviderSetupResult, MfaProviderUser } from '../lib/mfa-provider-interface'
@@ -22,7 +22,11 @@ import {
 } from '../lib/mfa-principal'
 import type { SecurityModuleConfig } from '../lib/security-config'
 import { readSecurityModuleConfig } from '../lib/security-config'
-import { resolveEffectivePortalPolicy, type MfaEnforcementService } from './MfaEnforcementService'
+import {
+  resolveEffectiveBackofficeEnforcement,
+  resolveEffectivePortalPolicy,
+  type MfaEnforcementService,
+} from './MfaEnforcementService'
 
 type PortalMfaRemovalScope = { tenantId: string; organizationId: string }
 
@@ -292,10 +296,13 @@ export class MfaService {
     orgId?: string,
     audience: EnforcementAudience = EnforcementAudience.BACKOFFICE,
   ): Promise<ProviderDisplay[]> {
-    const policy = audience === EnforcementAudience.PORTAL
-      ? await this.resolvePortalPolicy(this.em, tenantId, orgId)
-      : await this.resolveActiveEnforcementPolicy(tenantId, orgId, audience)
-    return this.getProviderDisplays(audience, policy?.isEnforced ? policy.allowedMethods ?? null : null)
+    if (audience === EnforcementAudience.PORTAL) {
+      const policy = await this.resolvePortalPolicy(this.em, tenantId, orgId)
+      return this.getProviderDisplays(audience, policy?.isEnforced ? policy.allowedMethods ?? null : null)
+    }
+
+    const allowedMethods = await this.resolveBackofficeAllowedMethods(this.em, tenantId, orgId)
+    return this.getProviderDisplays(audience, allowedMethods)
   }
 
   getProviderDisplays(audience: EnforcementAudience, allowedMethods: string[] | null): ProviderDisplay[] {
@@ -547,38 +554,23 @@ export class MfaService {
       ?? resolveEffectivePortalPolicy(em, tenantId, orgId)
   }
 
-  private async resolveActiveEnforcementPolicy(
+  private async resolveBackofficeAllowedMethods(
+    em: EntityManager,
     tenantId: string,
-    orgId: string | undefined,
-    audience: EnforcementAudience,
-  ): Promise<MfaEnforcementPolicy | null> {
-    if (orgId) {
-      const organizationPolicy = await this.em.findOne(MfaEnforcementPolicy, {
-        audience,
-        scope: EnforcementScope.ORGANISATION,
+    orgId?: string | null,
+  ): Promise<string[] | null> {
+    if (this.mfaEnforcementService) {
+      const policy = await this.mfaEnforcementService.resolveEffectivePolicy(
         tenantId,
-        organizationId: orgId,
-        isEnforced: true,
-        deletedAt: null,
-      })
-      if (organizationPolicy) return organizationPolicy
+        orgId,
+        EnforcementAudience.BACKOFFICE,
+        em,
+      )
+      return policy?.isEnforced ? policy.allowedMethods ?? null : null
     }
 
-    const tenantPolicy = await this.em.findOne(MfaEnforcementPolicy, {
-      audience,
-      scope: EnforcementScope.TENANT,
-      tenantId,
-      isEnforced: true,
-      deletedAt: null,
-    })
-    if (tenantPolicy) return tenantPolicy
-
-    return this.em.findOne(MfaEnforcementPolicy, {
-      audience,
-      scope: EnforcementScope.PLATFORM,
-      isEnforced: true,
-      deletedAt: null,
-    })
+    const effective = await resolveEffectiveBackofficeEnforcement(em, tenantId, orgId)
+    return effective.allowedMethods
   }
 }
 

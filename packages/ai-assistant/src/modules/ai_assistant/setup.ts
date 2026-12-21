@@ -1,3 +1,4 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createHash } from 'node:crypto'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
@@ -17,22 +18,18 @@ const PENDING_ACTION_CLEANUP_SCHEDULE_ID = stableScheduleUuid(PENDING_ACTION_CLE
 const TOKEN_USAGE_PRUNE_SCHEDULE_ID = stableScheduleUuid(TOKEN_USAGE_PRUNE_SCHEDULE_KEY)
 const AGENT_RUN_PRUNE_SCHEDULE_ID = stableScheduleUuid(AGENT_RUN_PRUNE_SCHEDULE_KEY)
 
-/**
- * System-scoped recurring schedule: every 5 minutes, enqueue a job to the
- * `ai-pending-action-cleanup` queue so the worker can sweep rows whose TTL
- * elapsed without any confirm/cancel activity (Step 5.12). The schedule id
- * is stable and `scheduler.register()` is an upsert, so calling this from
- * every tenant bootstrap stays idempotent.
- */
-async function ensurePendingActionCleanupSchedule(
+type ModuleSchedulerServiceLike = {
+  ensureModuleSchedule?: (registration: Record<string, unknown>) => Promise<void>
+  register: (registration: Record<string, unknown>) => Promise<void>
+}
+
+async function ensureAiAssistantSystemSchedule(
   container: import('awilix').AwilixContainer | undefined,
+  registration: Record<string, unknown>,
+  label: string,
 ): Promise<void> {
   if (!container) return
-  let schedulerService:
-    | {
-        register: (registration: Record<string, unknown>) => Promise<void>
-      }
-    | undefined
+  let schedulerService: ModuleSchedulerServiceLike | undefined
   try {
     schedulerService = container.resolve('schedulerService')
   } catch {
@@ -40,7 +37,30 @@ async function ensurePendingActionCleanupSchedule(
   }
   if (!schedulerService) return
   try {
-    await schedulerService.register({
+    if (typeof schedulerService.ensureModuleSchedule === 'function') {
+      await schedulerService.ensureModuleSchedule(registration)
+    } else {
+      await schedulerService.register(registration)
+    }
+  } catch (error) {
+    reportTelemetryError(error, { module: 'ai_assistant', code: 'ai_assistant.schedule_registration_failed' })
+    logger.warn(`Failed to register ${label} schedule`, { err: error })
+  }
+}
+
+/**
+ * System-scoped recurring schedule: every 5 minutes, enqueue a job to the
+ * `ai-pending-action-cleanup` queue so the worker can sweep rows whose TTL
+ * elapsed without any confirm/cancel activity (Step 5.12). Uses
+ * `ensureModuleSchedule` so repeated tenant/org bootstraps preserve operator
+ * pause state and pending deadlines.
+ */
+async function ensurePendingActionCleanupSchedule(
+  container: import('awilix').AwilixContainer | undefined,
+): Promise<void> {
+  await ensureAiAssistantSystemSchedule(
+    container,
+    {
       id: PENDING_ACTION_CLEANUP_SCHEDULE_ID,
       name: 'AI pending-action cleanup',
       description:
@@ -55,10 +75,9 @@ async function ensurePendingActionCleanupSchedule(
       sourceType: 'module',
       sourceModule: 'ai_assistant',
       isEnabled: true,
-    })
-  } catch (error) {
-    logger.warn('Failed to register pending-action cleanup schedule', { err: error })
-  }
+    },
+    'pending-action cleanup',
+  )
 }
 
 /**
@@ -71,20 +90,9 @@ async function ensurePendingActionCleanupSchedule(
 async function ensureTokenUsagePruneSchedule(
   container: import('awilix').AwilixContainer | undefined,
 ): Promise<void> {
-  if (!container) return
-  let schedulerService:
-    | {
-        register: (registration: Record<string, unknown>) => Promise<void>
-      }
-    | undefined
-  try {
-    schedulerService = container.resolve('schedulerService')
-  } catch {
-    schedulerService = undefined
-  }
-  if (!schedulerService) return
-  try {
-    await schedulerService.register({
+  await ensureAiAssistantSystemSchedule(
+    container,
+    {
       id: TOKEN_USAGE_PRUNE_SCHEDULE_ID,
       name: 'AI token-usage prune',
       description:
@@ -99,10 +107,9 @@ async function ensureTokenUsagePruneSchedule(
       sourceType: 'module',
       sourceModule: 'ai_assistant',
       isEnabled: true,
-    })
-  } catch (error) {
-    logger.warn('Failed to register token-usage prune schedule', { err: error })
-  }
+    },
+    'token-usage prune',
+  )
 }
 
 /**
@@ -113,20 +120,9 @@ async function ensureTokenUsagePruneSchedule(
 async function ensureAgentRunPruneSchedule(
   container: import('awilix').AwilixContainer | undefined,
 ): Promise<void> {
-  if (!container) return
-  let schedulerService:
-    | {
-        register: (registration: Record<string, unknown>) => Promise<void>
-      }
-    | undefined
-  try {
-    schedulerService = container.resolve('schedulerService')
-  } catch {
-    schedulerService = undefined
-  }
-  if (!schedulerService) return
-  try {
-    await schedulerService.register({
+  await ensureAiAssistantSystemSchedule(
+    container,
+    {
       id: AGENT_RUN_PRUNE_SCHEDULE_ID,
       name: 'AI agent-run prune',
       description:
@@ -141,10 +137,9 @@ async function ensureAgentRunPruneSchedule(
       sourceType: 'module',
       sourceModule: 'ai_assistant',
       isEnabled: true,
-    })
-  } catch (error) {
-    logger.warn('Failed to register agent-run prune schedule', { err: error })
-  }
+    },
+    'agent-run prune',
+  )
 }
 
 export const setup: ModuleSetupConfig = {

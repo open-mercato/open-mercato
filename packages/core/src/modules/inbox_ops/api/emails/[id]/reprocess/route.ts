@@ -1,3 +1,9 @@
+<<<<<<< HEAD
+=======
+import { LockMode } from '@mikro-orm/core'
+import { dispatchExtraction } from '../../../../lib/extractionDispatch'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+>>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -33,43 +39,35 @@ export async function POST(req: Request) {
 
     const ctx = await resolveRequestContext(req)
 
-    const email = await findOneWithDecryption(
-      ctx.em,
-      InboxEmail,
-      {
-        id,
-        organizationId: ctx.organizationId,
-        tenantId: ctx.tenantId,
-        deletedAt: null,
-      },
-      undefined,
-      ctx.scope,
-    )
-
-    if (!email) {
-      return NextResponse.json({ error: 'Email not found' }, { status: 404 })
-    }
-
-    if (email.status === 'received' || email.status === 'processing') {
-      return NextResponse.json({ error: 'Email is already queued for processing' }, { status: 409 })
-    }
-
+    let email!: InboxEmail | null
     let retiredCounts = { retiredProposalCount: 0, retiredActionCount: 0 }
-    await withAtomicFlush(ctx.em, [
-      async () => {
-        retiredCounts = await retireActiveProposalsForEmail(ctx.em, email.id, ctx.userId, ctx.scope)
-      },
-      () => {
+    await withAtomicFlush(ctx.em, [async () => {
+      email = await findOneWithDecryption(
+        ctx.em, InboxEmail, { id, ...ctx.scope, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, ctx.scope,
+      )
+      if (!email) return
+      if (email.status === 'processing') {
+        throw new ReprocessConflictError('Email is already processing')
+      }
+      // A dispatch retry must never retire another set of proposals.
+      if (email.status !== 'received') {
+        retiredCounts = await retireActiveProposalsForEmail(ctx.em, id, ctx.userId, ctx.scope)
         email.status = 'received'
         email.processingError = null
-      },
-    ], { transaction: true })
+      }
+    }], { transaction: true })
 
+    if (!email) return NextResponse.json({ error: 'Email not found' }, { status: 404 })
+    if (!await dispatchExtraction(email)) {
+      return NextResponse.json({ error: 'Extraction dispatch unavailable. Retry the queued email.' }, { status: 503 })
+    }
     try {
       await emitInboxOpsEvent('inbox_ops.email.reprocessed', {
         emailId: email.id,
         tenantId: email.tenantId,
         organizationId: email.organizationId,
+<<<<<<< HEAD
       })
       await emitInboxOpsEvent('inbox_ops.email.received', {
         emailId: email.id,
@@ -82,6 +80,9 @@ export async function POST(req: Request) {
         tenantId: email.tenantId,
         organizationId: email.organizationId,
       })
+=======
+      }, organizationEventScope(email))
+>>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
     } catch (eventError) {
       logger.error('Failed to emit events', { err: eventError })
     }
@@ -111,11 +112,12 @@ async function retireActiveProposalsForEmail(
     em,
     InboxProposal,
     {
+      ...scope,
       inboxEmailId: emailId,
       isActive: true,
       deletedAt: null,
     },
-    undefined,
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
     scope,
   )
 
@@ -128,6 +130,7 @@ async function retireActiveProposalsForEmail(
     em,
     InboxProposalAction,
     {
+      ...scope,
       proposalId: { $in: proposalIds },
       deletedAt: null,
     },
@@ -135,7 +138,8 @@ async function retireActiveProposalsForEmail(
     scope,
   )
 
-  if (actions.some((action) => action.status === 'accepted' || action.status === 'executed' || action.status === 'processing')) {
+  // A failed execution may already have committed its ERP command.
+  if (actions.some((action) => action.createdEntityId || !['pending', 'rejected'].includes(action.status))) {
     throw new ReprocessConflictError('Cannot reprocess after actions were already executed. Open the latest proposal instead.')
   }
 
@@ -146,6 +150,7 @@ async function retireActiveProposalsForEmail(
     em,
     InboxDiscrepancy,
     {
+      ...scope,
       proposalId: { $in: proposalIds },
       resolved: false,
       deletedAt: null,
@@ -174,7 +179,7 @@ async function retireActiveProposalsForEmail(
 
   let retiredActionCount = 0
   for (const action of actions) {
-    if (action.status !== 'pending' && action.status !== 'failed') {
+    if (action.status !== 'pending') {
       continue
     }
     action.status = 'rejected'
@@ -203,6 +208,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Email queued for reprocessing' },
         { status: 404, description: 'Email not found' },
+        { status: 503, description: 'Queued for recovery after a failed dispatch' },
         { status: 409, description: 'Email is already processing or proposal cannot be superseded safely' },
       ],
     },

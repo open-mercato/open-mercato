@@ -1,5 +1,7 @@
 // @ts-nocheck
 
+import { calculateDocumentTotalsInCurrency } from '../lib/documentCurrency'
+
 import { randomUUID } from "crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -4854,6 +4856,7 @@ async function assertQuoteGraphUndoCurrent(
   const current = await loadQuoteSnapshot(em, quoteId);
   const unchanged =
     !!current &&
+    (!restoring || sameUndoDocumentHeader(current.quote, expected.quote)) &&
     sameIds(current.lines, expected.lines) &&
     sameIds(current.adjustments, expected.adjustments) &&
     sameRecords(current.notes, expected.notes) &&
@@ -5328,6 +5331,18 @@ function customFieldsByRecordInAnyOrder(customFieldsByRecord: unknown): unknown 
   );
 }
 
+function sameUndoDocumentHeader(current: ComparableRecord, expected: ComparableRecord): boolean {
+  return Object.entries(expected).every(([key, value]) => {
+    if (key === "addressCustomValues" || key === "updatedAt" || !Object.hasOwn(current, key)) {
+      return true;
+    }
+    if (key === "customFields") {
+      return isDeepStrictEqual(customFieldsInAnyOrder(current[key]), customFieldsInAnyOrder(value));
+    }
+    return isDeepStrictEqual(current[key], value);
+  });
+}
+
 function comparableShipment(shipment: ComparableRecord): ComparableRecord {
   return {
     ...shipment,
@@ -5438,6 +5453,7 @@ async function assertOrderGraphUndoCurrent(
     return throwDocumentUndoStale("order");
   }
   const unchanged =
+    (!restoring || sameUndoDocumentHeader(current.order, expected.order)) &&
     sameLineProgress(current.lines, expected.lines) &&
     sameIds(current.adjustments, expected.adjustments) &&
     sameRecords(current.shipments, expected.shipments, comparableShipment) &&
@@ -6188,7 +6204,7 @@ const createQuoteCommand = {
       shippingMethodCode: quote.shippingMethodCode ?? null,
       paymentMethodCode: quote.paymentMethodCode ?? null,
     });
-    const calculation = await salesCalculationService.calculateDocumentTotals({
+    const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
       documentKind: "quote",
       lines: lineSnapshots,
       adjustments: adjustmentDrafts,
@@ -6947,7 +6963,7 @@ const updateQuoteCommand = {
               paymentMethodCode: quote.paymentMethodCode ?? null,
             });
             const calculation =
-              await salesCalculationService.calculateDocumentTotals({
+              await calculateDocumentTotalsInCurrency(salesCalculationService, {
                 documentKind: "quote",
                 lines: calcLines,
                 adjustments: adjustmentDrafts,
@@ -7312,7 +7328,7 @@ const updateOrderCommand = {
               paymentMethodCode: order.paymentMethodCode ?? null,
             });
             const calculation =
-              await salesCalculationService.calculateDocumentTotals({
+              await calculateDocumentTotalsInCurrency(salesCalculationService, {
                 documentKind: "order",
                 lines: calcLines,
                 adjustments: adjustmentDrafts,
@@ -7791,7 +7807,7 @@ const createOrderCommand = {
       shippingMethodCode: order.shippingMethodCode ?? null,
       paymentMethodCode: order.paymentMethodCode ?? null,
     });
-    const calculation = await salesCalculationService.calculateDocumentTotals({
+    const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
       documentKind: "order",
       lines: lineSnapshots,
       adjustments: adjustmentDrafts,
@@ -9651,19 +9667,6 @@ const orderLineUpsertCommand: CommandHandler<
         existingSnapshot?.lineNumber ?? null,
       );
 
-      const firstLineCurrency =
-        typeof updatedSnapshot.currencyCode === "string"
-          ? updatedSnapshot.currencyCode.trim().toUpperCase()
-          : null;
-      if (
-        (!parsed.id || readOmnibusReplaySnapshots(ctx)?.has(parsed.id)) &&
-        lineSnapshots.length === 0 &&
-        firstLineCurrency &&
-        firstLineCurrency !== order.currencyCode
-      ) {
-        order.currencyCode = firstLineCurrency;
-      }
-
       const sourceInputs = nextLines.map((line, index) => ({
         ...line,
         statusEntryId: (line as any).statusEntryId ?? null,
@@ -9691,7 +9694,7 @@ const orderLineUpsertCommand: CommandHandler<
         shippingMethodCode: order.shippingMethodCode ?? null,
         paymentMethodCode: order.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "order",
         lines: calcLines,
         adjustments: adjustmentDrafts,
@@ -9855,7 +9858,7 @@ const orderLineDeleteCommand: CommandHandler<
         shippingMethodCode: order.shippingMethodCode ?? null,
         paymentMethodCode: order.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "order",
         lines: calcLines,
         adjustments: adjustmentDrafts,
@@ -9950,8 +9953,14 @@ function placeOrderLine(
  *
  * All-or-nothing: a refusal on any line or delete aborts the whole batch.
  */
+// Internal command option. Keep header changes out of the public line-edit body.
+const bulkOrderChangesSchema = z.object({
+  expectedDeliveryAt: z.coerce.date().optional(),
+  noteAdditions: z.array(z.string().trim().min(1).max(4000)),
+});
+
 const orderLineBulkUpsertCommand: CommandHandler<
-  { body?: Record<string, unknown>; query?: Record<string, unknown> },
+  { body?: Record<string, unknown>; query?: Record<string, unknown>; orderChanges?: z.input<typeof bulkOrderChangesSchema> },
   { orderId: string; lineIds: string[] }
 > = {
   id: "sales.orders.lines.upsert_many",
@@ -10122,7 +10131,7 @@ const orderLineBulkUpsertCommand: CommandHandler<
         shippingMethodCode: order.shippingMethodCode ?? null,
         paymentMethodCode: order.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "order",
         lines: calcLines,
         adjustments: adjustmentDrafts,
@@ -10141,6 +10150,13 @@ const orderLineBulkUpsertCommand: CommandHandler<
         replaySnapshots: readOmnibusReplaySnapshots(ctx),
       });
       applyOrderTotals(order, calculation.totals, calculation.lines.length);
+      if (input.orderChanges) {
+        const { expectedDeliveryAt, noteAdditions } = bulkOrderChangesSchema.parse(input.orderChanges);
+        if (expectedDeliveryAt) order.expectedDeliveryAt = expectedDeliveryAt;
+        if (noteAdditions.length) {
+          order.comments = z.string().max(4000).parse([order.comments, ...noteAdditions].filter(Boolean).join("\n"));
+        }
+      }
       return { result: { orderId: order.id, lineIds }, calculation };
     });
   },
@@ -10494,19 +10510,6 @@ const quoteLineUpsertCommand: CommandHandler<
         existingSnapshot?.lineNumber ?? null,
       );
 
-      const firstLineCurrency =
-        typeof updatedSnapshot.currencyCode === "string"
-          ? updatedSnapshot.currencyCode.trim().toUpperCase()
-          : null;
-      if (
-        (!parsed.id || readOmnibusReplaySnapshots(ctx)?.has(parsed.id)) &&
-        lineSnapshots.length === 0 &&
-        firstLineCurrency &&
-        firstLineCurrency !== quote.currencyCode
-      ) {
-        quote.currencyCode = firstLineCurrency;
-      }
-
       const sourceInputs = nextLines.map((line, index) => ({
         ...line,
         statusEntryId: (line as any).statusEntryId ?? null,
@@ -10534,7 +10537,7 @@ const quoteLineUpsertCommand: CommandHandler<
         shippingMethodCode: quote.shippingMethodCode ?? null,
         paymentMethodCode: quote.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "quote",
         lines: calcLines,
         adjustments: adjustmentDrafts,
@@ -10658,7 +10661,7 @@ const quoteLineDeleteCommand: CommandHandler<
         shippingMethodCode: quote.shippingMethodCode ?? null,
         paymentMethodCode: quote.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "quote",
         lines: calcLines,
         adjustments: adjustmentDrafts,
@@ -10857,7 +10860,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
           (adj) => adj.id !== adjustmentId,
         );
         const baselineCalculation =
-          await salesCalculationService.calculateDocumentTotals({
+          await calculateDocumentTotalsInCurrency(salesCalculationService, {
             documentKind: "order",
             lines: calcLines,
             adjustments: baselineAdjustments,
@@ -10921,7 +10924,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
           });
         }
       }
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "order",
         lines: calcLines,
         adjustments: nextAdjustments,
@@ -11040,7 +11043,7 @@ const orderAdjustmentDeleteCommand: CommandHandler<
         shippingMethodCode: order.shippingMethodCode ?? null,
         paymentMethodCode: order.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "order",
         lines: calcLines,
         adjustments: adjustmentDrafts,
@@ -11250,7 +11253,7 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
           (adj) => adj.id !== adjustmentId,
         );
         const baselineCalculation =
-          await salesCalculationService.calculateDocumentTotals({
+          await calculateDocumentTotalsInCurrency(salesCalculationService, {
             documentKind: "quote",
             lines: calcLines,
             adjustments: baselineAdjustments,
@@ -11313,7 +11316,7 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
           });
         }
       }
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "quote",
         lines: calcLines,
         adjustments: nextAdjustments,
@@ -11429,7 +11432,7 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
         shippingMethodCode: quote.shippingMethodCode ?? null,
         paymentMethodCode: quote.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "quote",
         lines: calcLines,
         adjustments: adjustmentDrafts,

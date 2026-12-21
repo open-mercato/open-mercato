@@ -40,4 +40,28 @@ describe('ai_assistant setup schedules', () => {
     const queues = register.mock.calls.map(([registration]) => registration.targetQueue)
     expect(queues).toContain('ai-agent-run-prune')
   })
+
+  it('uses ensureModuleSchedule for the three AI Assistant system schedules when available (#11109)', async () => {
+    const ensureModuleSchedule = jest.fn(async (_registration: Record<string, unknown>) => {})
+    const register = jest.fn(async () => {})
+    const container = {
+      hasRegistration(name: string) {
+        return name === 'schedulerService'
+      },
+      resolve(name: string) {
+        if (name !== 'schedulerService') throw new Error(`unexpected registration: ${name}`)
+        return { ensureModuleSchedule, register }
+      },
+    }
+
+    await setup.seedDefaults?.({ container } as never)
+
+    expect(ensureModuleSchedule).toHaveBeenCalledTimes(3)
+    expect(ensureModuleSchedule.mock.calls.map(([registration]) => registration.targetQueue)).toEqual([
+      'ai-pending-action-cleanup',
+      'ai-token-usage-prune',
+      'ai-agent-run-prune',
+    ])
+    expect(register).not.toHaveBeenCalled()
+  })
 })

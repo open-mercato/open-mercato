@@ -2666,7 +2666,7 @@
         "empty": []
       },
       "customers": {
-        "count": 713,
+        "count": 711,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -3137,10 +3137,8 @@
           "customers.roles.changeUser",
           "customers.roles.dialog.assign",
           "customers.roles.dialog.change",
-          "customers.roles.dialog.constraint",
           "customers.roles.dialog.defaultEntity.company",
           "customers.roles.dialog.defaultEntity.person",
-          "customers.roles.dialog.footerNote",
           "customers.roles.dialog.noAvailableRoles",
           "customers.roles.dialog.noResults",
           "customers.roles.dialog.preview",
@@ -6872,7 +6870,7 @@
         "empty": []
       },
       "customers": {
-        "count": 775,
+        "count": 773,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -7394,10 +7392,8 @@
           "customers.roles.changeUser",
           "customers.roles.dialog.assign",
           "customers.roles.dialog.change",
-          "customers.roles.dialog.constraint",
           "customers.roles.dialog.defaultEntity.company",
           "customers.roles.dialog.defaultEntity.person",
-          "customers.roles.dialog.footerNote",
           "customers.roles.dialog.noAvailableRoles",
           "customers.roles.dialog.noResults",
           "customers.roles.dialog.preview",

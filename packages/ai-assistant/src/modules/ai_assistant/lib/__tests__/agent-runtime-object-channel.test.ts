@@ -193,6 +193,8 @@ describe('runAiAgentObject channel mutation policy (MCP parity §3.1)', () => {
     expect(callArg.system).toContain('Effective policy: destructive-confirm-required.')
     expect(callArg.system).toContain('Tools that REQUIRE APPROVAL under the effective policy: customers.update_deal.')
     expect(callArg.system).toContain('queued as a pending action')
+    expect(callArg.system).toContain('already-executed')
+    expect(callArg.system).toContain('NEVER say it awaits approval')
     expect(callArg.system).not.toContain('WILL RUN DIRECTLY')
     expect(callArg.system).not.toContain('inline approval card')
     expect(prepareMutationMock).toHaveBeenCalledTimes(1)

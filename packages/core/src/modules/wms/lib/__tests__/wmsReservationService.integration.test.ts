@@ -573,6 +573,41 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
     expect(state.reservations[0].status).toBe('active')
   }, 30_000)
 
+  it('preserves replay and release after warehouse deactivation while refusing a new reservation', async () => {
+    const fixture = await seedFixture('10')
+    const input = buildReserveInput(fixture, 4)
+    const ctx = buildContext(fixture)
+    const reserve = (reservationInput: typeof input) => activeOrm().em.fork().transactional((trx) =>
+      service.reserveInTransaction(trx as EntityManager, ctx, reservationInput),
+    )
+    const existing = await reserve(input)
+
+    const em = activeOrm().em.fork()
+    const warehouse = await em.findOneOrFail(Warehouse, { id: fixture.warehouseId })
+    warehouse.isActive = false
+    await em.flush()
+
+    await expect(reserve(input)).resolves.toMatchObject({
+      reservationId: existing.reservationId,
+      idempotentReplay: true,
+      touchedBalances: [],
+    })
+    await expect(reserve(buildReserveInput(fixture, 3)))
+      .rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
+    const beforeRelease = await readState(fixture)
+    expect(beforeRelease.quantityReserved).toBe(4)
+    expect(beforeRelease.reservations.map(({ id, status }) => ({ id, status })))
+      .toEqual([{ id: existing.reservationId, status: 'active' }])
+
+    await em.transactional((trx) => service.releaseInTransaction(
+      trx as EntityManager, ctx, buildReleaseInput(fixture, existing.reservationId, 'manual release'),
+    ))
+    const afterRelease = await readState(fixture)
+    expect(afterRelease.quantityReserved).toBe(0)
+    expect(afterRelease.reservations.map(({ id, status }) => ({ id, status })))
+      .toEqual([{ id: existing.reservationId, status: 'released' }])
+  })
+
   it('replays the winning row from the savepoint when a row rewritten to the same active key commits after the pre-check, leaving no balance change behind', async () => {
     const fixture = await seedFixture('10')
     const input = buildReserveInput(fixture, 4)
@@ -682,4 +717,323 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
     expect(state.reservations[0].metadata).toEqual(afterFirst.reservations[0].metadata)
     expect((state.reservations[0].metadata as Record<string, unknown>).releasedReason).toBe('first release')
   })
+<<<<<<< HEAD
+=======
+
+  async function seedReverseOrderedBalancesFixture(): Promise<Fixture & { catalogProductId: string }> {
+    const em = activeOrm().em.fork()
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const catalogVariantId = randomUUID()
+    const catalogProductId = randomUUID()
+    const [smallerId, largerId] = [randomUUID(), randomUUID()].sort()
+    const createdEarlier = new Date(Date.now() - 60_000)
+    const createdLater = new Date()
+    const warehouse = em.create(Warehouse, { tenantId, organizationId, name: 'Main', code: `WH-${randomUUID()}` })
+    const firstLocation = em.create(WarehouseLocation, { tenantId, organizationId, warehouse, code: 'BIN-1', type: 'bin' })
+    const secondLocation = em.create(WarehouseLocation, { tenantId, organizationId, warehouse, code: 'BIN-2', type: 'bin' })
+    const earlierBalance = em.create(InventoryBalance, {
+      id: largerId,
+      tenantId,
+      organizationId,
+      warehouse,
+      location: firstLocation,
+      catalogVariantId,
+      quantityOnHand: '2',
+      quantityReserved: '0',
+      quantityAllocated: '0',
+      createdAt: createdEarlier,
+    })
+    em.create(InventoryBalance, {
+      id: smallerId,
+      tenantId,
+      organizationId,
+      warehouse,
+      location: secondLocation,
+      catalogVariantId,
+      quantityOnHand: '3',
+      quantityReserved: '0',
+      quantityAllocated: '0',
+      createdAt: createdLater,
+    })
+    await em.flush()
+    await em.execute(
+      'insert into catalog_product_variants (id, product_id, tenant_id, organization_id) values (?, ?, ?, ?)',
+      [catalogVariantId, catalogProductId, tenantId, organizationId],
+    )
+    return {
+      tenantId,
+      organizationId,
+      warehouseId: warehouse.id,
+      balanceId: earlierBalance.id,
+      locationId: firstLocation.id,
+      catalogVariantId,
+      catalogProductId,
+    }
+  }
+
+  function isDeadlock(reason: unknown): boolean {
+    if (!reason || typeof reason !== 'object') return false
+    const code = (reason as { code?: unknown }).code
+    const message = (reason as { message?: unknown }).message
+    return code === '40P01' || (typeof message === 'string' && message.includes('deadlock detected'))
+  }
+
+  it('serializes the checkout gate against a concurrent direct reserve without a deadlock or an oversell', async () => {
+    for (let iteration = 0; iteration < 6; iteration += 1) {
+      const fixture = await seedReverseOrderedBalancesFixture()
+      const balanceRows = await activeOrm().em.fork().find(InventoryBalance, { tenantId: fixture.tenantId })
+      const sortedById = [...balanceRows].sort((left, right) => (left.id < right.id ? -1 : 1))
+      const sortedByCreatedAt = [...balanceRows].sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime())
+      expect(sortedById.map((row) => row.id)).toEqual(sortedByCreatedAt.map((row) => row.id).reverse())
+
+      const runGate = () =>
+        activeOrm().em.fork().transactional((trx) =>
+          service.reserveLinesForCheckout(trx as EntityManager, buildContext(fixture), {
+            scope: { tenantId: fixture.tenantId, organizationId: fixture.organizationId },
+            lines: [
+              {
+                key: 'line-1',
+                catalogProductId: fixture.catalogProductId,
+                catalogVariantId: fixture.catalogVariantId,
+                quantity: 3,
+                mode: 'exact',
+              },
+            ],
+            sourceType: 'checkout',
+            sourceId: randomUUID(),
+            holdId: randomUUID(),
+            expiresAt: new Date(Date.now() + 15 * 60_000),
+            warehouseIds: null,
+          }),
+        )
+      const runDirectReserve = () =>
+        activeOrm().em.fork().transactional((trx) =>
+          service.reserveInTransaction(trx as EntityManager, buildContext(fixture), buildReserveInput(fixture, 3)),
+        )
+      const gateStartsFirst = iteration % 2 === 0
+      const directFirst = gateStartsFirst ? null : runDirectReserve()
+      const gatePromise = runGate()
+      const directPromise = directFirst ?? runDirectReserve()
+      const [gateOutcome, directOutcome] = await Promise.allSettled([gatePromise, directPromise])
+
+      for (const outcome of [gateOutcome, directOutcome]) {
+        if (outcome.status === 'rejected') expect(isDeadlock(outcome.reason)).toBe(false)
+      }
+      if (gateOutcome.status === 'rejected') throw gateOutcome.reason
+      const gateWon = gateOutcome.value.ok
+      if (!gateOutcome.value.ok) {
+        expect(gateOutcome.value.lines).toEqual([{ key: 'line-1', requested: 3, sellable: 2 }])
+      }
+      const directWon = directOutcome.status === 'fulfilled'
+      if (directOutcome.status === 'rejected') {
+        expect(directOutcome.reason).toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
+      }
+      expect([gateWon, directWon].filter(Boolean)).toHaveLength(1)
+
+      const em = activeOrm().em.fork()
+      const balances = await em.find(InventoryBalance, { tenantId: fixture.tenantId })
+      const activeReservations = await em.find(InventoryReservation, { tenantId: fixture.tenantId, status: 'active' })
+      const reservedTotal = balances.reduce((sum, balance) => sum + Number(balance.quantityReserved), 0)
+      for (const balance of balances) {
+        expect(Number(balance.quantityReserved)).toBeLessThanOrEqual(Number(balance.quantityOnHand))
+      }
+      expect(reservedTotal).toBe(3)
+      expect(activeReservations.reduce((sum, reservation) => sum + Number(reservation.quantity), 0)).toBe(reservedTotal)
+      expect(activeReservations.every((reservation) => reservation.sourceType === (gateWon ? 'checkout' : 'order'))).toBe(true)
+    }
+  }, 60_000)
+
+  it('decrements the balance once and reports alreadyReleased for the loser of two concurrent releases', async () => {
+    const fixture = await seedFixture('10')
+    const reserved = await activeOrm().em.fork().transactional((trx) =>
+      service.reserveInTransaction(trx as EntityManager, buildContext(fixture), buildReserveInput(fixture, 4)),
+    )
+    expect((await readState(fixture)).quantityReserved).toBe(4)
+    const releaseOnce = () =>
+      activeOrm().em.fork().transactional((trx) =>
+        service.releaseInTransaction(
+          trx as EntityManager,
+          buildContext(fixture),
+          buildReleaseInput(fixture, reserved.reservationId, 'race'),
+        ),
+      )
+
+    const [first, second] = await Promise.all([releaseOnce(), releaseOnce()])
+
+    expect([Boolean(first.alreadyReleased), Boolean(second.alreadyReleased)].sort()).toEqual([false, true])
+    const loser = first.alreadyReleased ? first : second
+    expect(loser.touchedBalances).toEqual([])
+    const state = await readState(fixture)
+    expect(state.quantityReserved).toBe(0)
+    expect(state.reservations).toHaveLength(1)
+    expect(state.reservations[0].status).toBe('released')
+  }, 30_000)
+
+  async function seedTwoWarehouseConversionFixture() {
+    const em = activeOrm().em.fork()
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const catalogVariantId = randomUUID()
+    const catalogProductId = randomUUID()
+    const [smallerWarehouseId, largerWarehouseId] = [randomUUID(), randomUUID()].sort()
+    const [smallerBalanceId, largerBalanceId] = [randomUUID(), randomUUID()].sort()
+    const createdEarlier = new Date(Date.now() - 60_000)
+    const createdLater = new Date()
+    const warehouseA = em.create(Warehouse, {
+      id: largerWarehouseId,
+      tenantId,
+      organizationId,
+      name: 'A',
+      code: `WH-A-${randomUUID()}`,
+      isPrimary: true,
+      createdAt: createdEarlier,
+    })
+    const warehouseB = em.create(Warehouse, {
+      id: smallerWarehouseId,
+      tenantId,
+      organizationId,
+      name: 'B',
+      code: `WH-B-${randomUUID()}`,
+      createdAt: createdLater,
+    })
+    const locationA = em.create(WarehouseLocation, { tenantId, organizationId, warehouse: warehouseA, code: 'BIN-A', type: 'bin' })
+    const locationB = em.create(WarehouseLocation, { tenantId, organizationId, warehouse: warehouseB, code: 'BIN-B', type: 'bin' })
+    em.create(InventoryBalance, {
+      id: largerBalanceId,
+      tenantId,
+      organizationId,
+      warehouse: warehouseA,
+      location: locationA,
+      catalogVariantId,
+      quantityOnHand: '5',
+      quantityReserved: '0',
+      quantityAllocated: '0',
+      createdAt: createdEarlier,
+    })
+    em.create(InventoryBalance, {
+      id: smallerBalanceId,
+      tenantId,
+      organizationId,
+      warehouse: warehouseB,
+      location: locationB,
+      catalogVariantId,
+      quantityOnHand: '5',
+      quantityReserved: '0',
+      quantityAllocated: '0',
+      createdAt: createdLater,
+    })
+    await em.flush()
+    await em.execute(
+      'insert into catalog_product_variants (id, product_id, tenant_id, organization_id) values (?, ?, ?, ?)',
+      [catalogVariantId, catalogProductId, tenantId, organizationId],
+    )
+    const fixture: Fixture & { catalogProductId: string; warehouseBId: string } = {
+      tenantId,
+      organizationId,
+      warehouseId: warehouseA.id,
+      warehouseBId: warehouseB.id,
+      balanceId: largerBalanceId,
+      locationId: locationA.id,
+      catalogVariantId,
+      catalogProductId,
+    }
+    return fixture
+  }
+
+  it('plans checkout reservations using stock at active warehouses', async () => {
+    const fixture = await seedTwoWarehouseConversionFixture()
+    const em = activeOrm().em.fork()
+    const warehouse = await em.findOneOrFail(Warehouse, { id: fixture.warehouseId })
+    warehouse.isActive = false
+    warehouse.isPrimary = false
+    await em.flush()
+
+    const scope = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+    const result = await em.transactional((trx) => service.reserveLinesForCheckout(trx as EntityManager, buildContext(fixture), {
+      scope,
+      lines: [{ key: 'line-1', catalogProductId: fixture.catalogProductId, catalogVariantId: fixture.catalogVariantId, quantity: 3, mode: 'exact' }],
+      sourceType: 'checkout',
+      sourceId: randomUUID(),
+      holdId: randomUUID(),
+    }))
+
+    expect(result).toMatchObject({
+      ok: true,
+      lines: [{ key: 'line-1', sellable: 5, heldQuantity: 3 }],
+    })
+    const state = await readState(fixture)
+    expect(state.quantityReserved).toBe(0)
+    expect(state.reservations.map((reservation) => reservation.warehouse.id)).toEqual([fixture.warehouseBId])
+  })
+
+  it('never holds more than the order needs when a standalone conversion races the order reserve across two warehouses', async () => {
+    for (let iteration = 0; iteration < 6; iteration += 1) {
+      const fixture = await seedTwoWarehouseConversionFixture()
+      const scope = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+      const sessionId = randomUUID()
+      const holdId = randomUUID()
+      const orderId = randomUUID()
+      const gate = await activeOrm().em.fork().transactional((trx) =>
+        service.reserveLinesForCheckout(trx as EntityManager, buildContext(fixture), {
+          scope,
+          lines: [{ key: 'line-1', catalogProductId: fixture.catalogProductId, catalogVariantId: fixture.catalogVariantId, quantity: 3, mode: 'exact' }],
+          sourceType: 'checkout',
+          sourceId: sessionId,
+          holdId,
+          expiresAt: new Date(Date.now() + 15 * 60_000),
+          warehouseIds: [fixture.warehouseId],
+        }),
+      )
+      if (!gate.ok) throw new Error('[internal] checkout gate refused the fixture')
+      const [checkoutRowId] = gate.lines[0].reservationIds
+
+      const runConversion = () =>
+        activeOrm().em.fork().transactional((trx) =>
+          service.convertInTransaction(trx as EntityManager, buildContext(fixture), {
+            ...scope,
+            reservationId: checkoutRowId,
+            sourceType: 'order',
+            sourceId: orderId,
+            expectedSourceId: sessionId,
+            holdId,
+          }),
+        )
+      const runOrderReserve = () =>
+        activeOrm().em.fork().transactional((trx) =>
+          service.reserveIfNeededInTransaction(
+            trx as EntityManager,
+            buildContext(fixture),
+            inventoryReservationCreateSchema.parse({
+              ...scope,
+              warehouseId: fixture.warehouseBId,
+              catalogVariantId: fixture.catalogVariantId,
+              quantity: 3,
+              sourceType: 'order',
+              sourceId: orderId,
+              priorReservationCount: 0,
+              requiredQuantity: 3,
+            }),
+          ),
+        )
+      const conversionFirst = iteration % 2 === 0
+      const first = conversionFirst ? runConversion() : runOrderReserve()
+      const second = conversionFirst ? runOrderReserve() : runConversion()
+      const outcomes = await Promise.allSettled([first, second])
+      for (const outcome of outcomes) {
+        if (outcome.status === 'rejected') {
+          expect(isDeadlock(outcome.reason)).toBe(false)
+          throw outcome.reason
+        }
+      }
+
+      const em = activeOrm().em.fork()
+      const active = await em.find(InventoryReservation, { tenantId: fixture.tenantId, status: 'active' })
+      const balances = await em.find(InventoryBalance, { tenantId: fixture.tenantId })
+      expect(active.every((row) => row.sourceType === 'order' && row.sourceId === orderId)).toBe(true)
+      expect(active.reduce((sum, row) => sum + Number(row.quantity), 0)).toBe(3)
+      expect(balances.reduce((sum, balance) => sum + Number(balance.quantityReserved), 0)).toBe(3)
+    }
+  }, 90_000)
+>>>>>>> 12f7ed1466 (fix(wms): refuse new reservations at inactive warehouses (#13364) (#13488))
 })

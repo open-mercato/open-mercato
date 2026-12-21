@@ -1,3 +1,4 @@
+import { registerExtractionRecovery } from './lib/extractionRecoverySchedule'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { ensureInboxSettings } from './lib/ensure-settings'
 
@@ -22,7 +23,14 @@ export const setup: ModuleSetupConfig = {
     await ensureInboxSettings(em, { tenantId, organizationId })
   },
 
+<<<<<<< HEAD
   async seedDefaults() {},
+=======
+  async seedDefaults({ container }) {
+    await registerInboxOpsRetentionSchedule(container)
+    await registerExtractionRecovery(container)
+  },
+>>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
 }
 
 export default setup

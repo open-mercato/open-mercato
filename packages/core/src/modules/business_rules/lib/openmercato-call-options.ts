@@ -69,14 +69,18 @@ function hasPathSegment(path: string, segment: string): boolean {
   return path.split('/').some((part) => part === segment)
 }
 
-function shouldExposeEndpoint(path: string, method: string, operation: Record<string, any>): boolean {
-  if (!isOpenMercatoCallMethod(method.toUpperCase())) return false
+function isDiscoverableEndpointPath(path: string): boolean {
   if (!path.startsWith('/api/')) return false
   if (path.includes('{')) return false
   if (path.includes('[')) return false
   if (path.startsWith('/api/docs')) return false
   if (hasPathSegment(path, 'options')) return false
-  if (path === '/api/business_rules/openmercato-call-options') return false
+  return path !== '/api/business_rules/openmercato-call-options'
+}
+
+function shouldExposeEndpoint(path: string, method: string, operation: Record<string, any>): boolean {
+  if (!isOpenMercatoCallMethod(method.toUpperCase())) return false
+  if (!isDiscoverableEndpointPath(path)) return false
   if (operation.deprecated === true) return false
   return true
 }
@@ -232,7 +236,7 @@ export async function getCurrentOpenMercatoEndpointOptions(): Promise<OpenMercat
 /**
  * Resolves a single CALL_OPEN_MERCATO endpoint option without eagerly loading
  * every API route module in the manifest. Preserves the same discoverability,
- * exclusion (#11105), and deprecated-method checks as `getCurrentOpenMercatoEndpointOptions`.
+ * and deprecated-method checks as `getCurrentOpenMercatoEndpointOptions`.
  */
 export async function findCurrentOpenMercatoEndpointOption(
   endpoint: string,
@@ -446,10 +450,8 @@ export async function validateOpenMercatoCallActions(
     const apiKeyId = typeof config.apiKeyId === 'string' ? config.apiKeyId : ''
     const params = { index: index + 1 }
 
-<<<<<<< HEAD
-=======
-    let endpointUnavailable = isExcludedOpenMercatoEndpoint(endpoint)
-    if (!endpointUnavailable && !options.grantCeilingOnly) {
+    let endpointUnavailable = false
+    if (!options.grantCeilingOnly) {
       if (endpointOptions) {
         endpointUnavailable = !findOpenMercatoEndpointOption(endpoint, method, endpointOptions)
       } else {
@@ -470,7 +472,6 @@ export async function validateOpenMercatoCallActions(
       ))
     }
 
->>>>>>> 3b4e352c40 (fix(business_rules): register API route manifests in standalone workers (#7361) (#13381))
     if (options.grantCeilingOnly) {
       const storedApiKey = await resolveOpenMercatoApiKeyProfile(em, apiKeyId, scope)
       if (storedApiKey && options.grant && readApiKeyRoleIds(storedApiKey).length > 0 && !await canActorUseOpenMercatoApiKeyProfile({
@@ -488,15 +489,6 @@ export async function validateOpenMercatoCallActions(
         ))
       }
       continue
-    }
-
-    availableEndpointOptions ??= await getCurrentOpenMercatoEndpointOptions()
-    if (!findOpenMercatoEndpointOption(endpoint, method, availableEndpointOptions)) {
-      errors.push(translate(
-        'business_rules.errors.openMercatoCall.endpointUnavailable',
-        'Action {{index}}: selected OpenMercato endpoint is not available',
-        params,
-      ))
     }
 
     const apiKey = await resolveOpenMercatoApiKeyProfile(em, apiKeyId, scope)

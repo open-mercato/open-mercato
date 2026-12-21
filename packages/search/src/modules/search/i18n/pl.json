@@ -213,6 +213,8 @@
   "search.settings.reindexErrorLabel": "Reindeksacja nie powiodła się",
   "search.settings.reindexInProgress": "Reindeksacja w toku",
   "search.settings.reindexInProgressDetails": "Operacja reindeksacji jest w toku. Proszę poczekać na jej zakończenie.",
+  "search.settings.reindexQueuedLabel": "Reindeksacja uruchomiona (zakolejkowano zadań: {{count}})",
+  "search.settings.reindexSuccessCountLabel": "{{label}}: zaindeksowano dokumentów: {{count}}",
   "search.settings.reindexSuccessLabel": "Reindeksacja zakończona",
   "search.settings.status.configured": "Wyszukiwanie wektorowe skonfigurowane",
   "search.settings.status.notConfigured": "Wyszukiwanie wektorowe nie skonfigurowane",

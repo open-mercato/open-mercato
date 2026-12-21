@@ -146,6 +146,7 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
           'References': '<ref-1@example.com>',
         }),
       }),
+      { idempotencyKey: expect.any(String) },
     )
   })
 
@@ -169,7 +170,7 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
         'In-Reply-To': '<message-1@example.com> <message-2@example.com>',
         References: '<first@example.com> <second@example.com> <third@example.com>',
       },
-    }))
+    }), { idempotencyKey: expect.any(String) })
     expect(mockCreateMessageRecordForReply).toHaveBeenCalledWith(
       expect.objectContaining({ subject: 'Re: Order update' }),
       'email-1',
@@ -190,7 +191,7 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
         'In-Reply-To': '<message@example.com>',
         References: '<first@example.com> <second@example.com>',
       },
-    }))
+    }), { idempotencyKey: expect.any(String) })
   })
 
   it('omits empty threading headers', async () => {
@@ -317,7 +318,8 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
 
     const first = await POST(makeRequest())
     expect(first.status).toBe(200)
-    expect((action.metadata as Record<string, unknown>).replySentAt).toBeTruthy()
+    action.metadata = JSON.parse(mockEm.nativeUpdate.mock.calls[1][2].metadata.params[0])
+    expect(action.metadata?.replySentAt).toBeTruthy()
 
     mockResendSend.mockClear()
     mockFindOneWithDecryption
@@ -398,7 +400,7 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
     setupHappyPath()
     mockResendSend.mockResolvedValueOnce({
       data: null,
-      error: { message: 'Invalid API key' },
+      error: { statusCode: 401, message: 'Invalid API key' },
     })
 
     const response = await POST(makeRequest())
@@ -412,14 +414,55 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
     setupHappyPath()
     mockResendSend.mockResolvedValueOnce({
       data: null,
-      error: { message: 'Invalid API key' },
+      error: { statusCode: 401, message: 'Invalid API key' },
     })
 
     const response = await POST(makeRequest())
 
     expect(response.status).toBe(502)
-    // The claim (nativeUpdate #1) plus the release (nativeUpdate #2) must both run.
+    expect(JSON.parse(mockEm.nativeUpdate.mock.calls[1][2].metadata.params[0])).toEqual({})
     expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['throw', 'transport', 'no-id'])('resumes uncertain %s with the original provider key', async (failure) => {
+    setupHappyPath()
+    if (failure === 'throw') mockResendSend.mockRejectedValueOnce(new Error('interrupted'))
+    else mockResendSend.mockResolvedValueOnce({ data: null, error: failure === 'transport' ? { statusCode: null } : null })
+    expect((await POST(makeRequest())).status).toBe(502)
+    const { action } = setupHappyPath()
+    action.metadata = JSON.parse(mockEm.nativeUpdate.mock.calls[1][2].metadata.params[0])
+    expect(action.metadata?.replySendUncertainAt).toBeTruthy()
+    expect((await POST(makeRequest())).status).toBe(200)
+    expect(mockResendSend.mock.calls[1][1].idempotencyKey).toBe(mockResendSend.mock.calls[0][1].idempotencyKey)
+  })
+
+  it('reconciles an interrupted acceptance write once the claim expires', async () => {
+    setupHappyPath()
+    mockEm.nativeUpdate.mockResolvedValueOnce(1).mockRejectedValueOnce(new Error('connection lost'))
+    expect((await POST(makeRequest())).status).toBe(500)
+    expect(mockCreateMessageRecordForReply).not.toHaveBeenCalled()
+    const { action } = setupHappyPath()
+    action.metadata = {
+      ...JSON.parse(mockEm.nativeUpdate.mock.calls[0][2].metadata.params[0]),
+      replySendClaimedAt: new Date(Date.now() - 6 * 60_000).toISOString(),
+    }
+    expect((await POST(makeRequest())).status).toBe(200)
+    expect(mockResendSend.mock.calls[1][1]).toEqual(mockResendSend.mock.calls[0][1])
+    expect(mockCreateMessageRecordForReply).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['legacy', 'expired', 'changed'])('blocks %s attempts until manual reconciliation', async (reason) => {
+    setupHappyPath()
+    mockResendSend.mockRejectedValueOnce(new Error('interrupted'))
+    await POST(makeRequest())
+    const { action } = setupHappyPath()
+    const prior = JSON.parse(mockEm.nativeUpdate.mock.calls[1][2].metadata.params[0])
+    if (reason === 'changed') action.payload.body = 'Edited'
+    if (reason === 'expired') prior.replySendStartedAt = new Date(Date.now() - 24 * 60 * 60_000).toISOString()
+    if (reason === 'legacy') delete prior.replySendKey
+    action.metadata = prior
+    expect((await POST(makeRequest())).status).toBe(409)
+    expect(mockResendSend).toHaveBeenCalledTimes(1)
   })
 
   it('returns 401 when not authenticated', async () => {
@@ -434,7 +477,7 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
 
   describe('messages registration', () => {
     it('records the sent reply in messages after external delivery succeeds', async () => {
-      const { action } = setupHappyPath()
+      setupHappyPath()
       mockCreateMessageRecordForReply.mockResolvedValueOnce({ messageId: 'msg-record-123' })
 
       const response = await POST(makeRequest())
@@ -445,10 +488,10 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
       expect(payload.sentMessageId).toBe('sent-msg-1')
       expect(payload.messageRecordId).toBe('msg-record-123')
       expect(mockResendSend).toHaveBeenCalled()
-      expect(action.metadata).toEqual(expect.objectContaining({
+      expect(JSON.parse(mockEm.nativeUpdate.mock.calls[1][2].metadata.params[0])).toMatchObject({
         sentMessageId: 'sent-msg-1',
-        messageRecordId: 'msg-record-123',
-      }))
+      })
+      expect(mockEm.nativeUpdate.mock.calls[2][2].metadata.params).toEqual(['msg-record-123'])
       expect(mockResendSend.mock.invocationCallOrder[0]).toBeLessThan(
         mockCreateMessageRecordForReply.mock.invocationCallOrder[0],
       )
@@ -512,7 +555,7 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
       setupHappyPath()
       mockResendSend.mockResolvedValueOnce({
         data: null,
-        error: { message: 'Invalid API key' },
+        error: { statusCode: 401, message: 'Invalid API key' },
       })
 
       const response = await POST(makeRequest())

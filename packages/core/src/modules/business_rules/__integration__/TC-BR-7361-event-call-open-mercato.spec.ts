@@ -16,7 +16,6 @@ import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/h
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withNextRuntime } from '@open-mercato/core/helpers/integration/nextRuntime'
 import type { createRequestContainer as CreateRequestContainerFn } from '@open-mercato/shared/lib/di/container'
-import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import {
   buildBusinessRulePayload,
   cleanupBusinessRulesUser,
@@ -118,7 +117,6 @@ async function dispatchCompanyUpdatedEvent(
           event: 'customers.company.updated',
           payload: { id: input.companyId, displayName: input.displayName },
           options: { tenantId: input.tenantId, organizationId: input.organizationId },
-          scopeProvenance: eventScopeProvenanceVersion,
           targetSubscriberIds: ['business_rules:crud-rule-trigger'],
         },
         createdAt: new Date().toISOString(),
@@ -154,7 +152,7 @@ async function readLatestRuleLog(
 }
 
 test.describe('TC-BR-7361: CALL_OPEN_MERCATO fired by entity event in standalone events worker', () => {
-  test('executes allowed endpoints and enforces #7320 and #11105 checks after bootstrapFromAppRoot', async ({
+  test('executes allowed endpoints and enforces #7320 checks after bootstrapFromAppRoot', async ({
     request,
     workerRuntime,
   }) => {
@@ -163,10 +161,6 @@ test.describe('TC-BR-7361: CALL_OPEN_MERCATO fired by entity event in standalone
       workerRuntime.manifestPaths.length,
       'bootstrapFromAppRoot should register API route manifests without createApiDispatcher',
     ).toBeGreaterThan(0)
-    expect(
-      workerRuntime.manifestPaths,
-      'excluded route must exist in the manifest so rejection proves #11105 enforcement rather than absence',
-    ).toContain('/api/business_rules/execute')
 
     const adminToken = await getAuthToken(request, 'admin')
     const { organizationId, tenantId, userId: adminUserId } = getTokenScope(adminToken)
@@ -179,7 +173,6 @@ test.describe('TC-BR-7361: CALL_OPEN_MERCATO fired by entity event in standalone
     let author: { token: string; roleId: string; userId: string } | null = null
     let companyId: string | null = null
     let allowedRuleId: string | null = null
-    let excludedRuleId: string | null = null
 
     try {
       profileRoleId = await createRoleFixture(request, adminToken, {
@@ -279,70 +272,8 @@ test.describe('TC-BR-7361: CALL_OPEN_MERCATO fired by entity event in standalone
           error: expect.stringContaining('cannot grant every role'),
         }),
       ])
-
-      // 3. #11105 check on event path: pre-existing rule targeting an excluded endpoint stays refused.
-      excludedRuleId = randomUUID()
-      const container = await workerRuntime.createContainer()
-      try {
-        const em = container.resolve<EntityManager>('em').fork()
-        const now = new Date()
-        await em.execute(
-          `insert into business_rules
-            (id, rule_id, rule_name, description, rule_type, entity_type, event_type,
-             condition_expression, success_actions, enabled, priority, version,
-             tenant_id, organization_id, created_by, updated_by, created_at, updated_at, deleted_at)
-           values (?, ?, ?, ?, 'ACTION', 'customers.company', 'updated',
-                   ?::jsonb, ?::jsonb, true, 100, 1, ?, ?, ?, ?, ?, ?, null)`,
-          [
-            excludedRuleId,
-            `TC_BR_7361_EXCL_${stamp}`,
-            `QA Excluded Endpoint ${stamp}`,
-            'Verifies #11105 exclusions hold on the entity-event worker path',
-            JSON.stringify({
-              operator: 'AND',
-              rules: [{ field: 'id', operator: 'IS_NOT_EMPTY', value: null }],
-            }),
-            JSON.stringify([{
-              type: 'CALL_OPEN_MERCATO',
-              config: {
-                endpoint: '/api/business_rules/execute',
-                method: 'POST',
-                apiKeyId,
-              },
-            }]),
-            tenantId,
-            organizationId,
-            adminUserId ?? null,
-            adminUserId ?? null,
-            now,
-            now,
-          ],
-        )
-        const cache = workerRuntime.resolveBusinessRuleDiscoveryCache(container.resolve.bind(container))
-        await workerRuntime.invalidateBusinessRuleDiscoveryCache(cache, tenantId as string, organizationId as string)
-      } finally {
-        await container.dispose()
-      }
-
-      const excludedEntityId = randomUUID()
-      await dispatchCompanyUpdatedEvent(workerRuntime, {
-        companyId: excludedEntityId,
-        displayName: `QA 7361 Excluded ${stamp}`,
-        tenantId: tenantId as string,
-        organizationId: organizationId as string,
-      })
-
-      const excludedLog = await readLatestRuleLog(request, adminToken, excludedRuleId)
-      expect(excludedLog, 'excluded-endpoint event run should write an execution log').toBeDefined()
-      expect(excludedLog?.outputContext?.actionsExecuted).toEqual([
-        expect.objectContaining({
-          type: 'CALL_OPEN_MERCATO',
-          success: false,
-          error: expect.stringContaining('currently available /api/* endpoint'),
-        }),
-      ])
     } finally {
-      const cleanupRuleIds = [allowedRuleId, excludedRuleId].filter((id): id is string => Boolean(id))
+      const cleanupRuleIds = [allowedRuleId].filter((id): id is string => Boolean(id))
       if (cleanupRuleIds.length > 0) {
         const container = await workerRuntime.createContainer().catch(() => null)
         if (container) {
@@ -350,11 +281,6 @@ test.describe('TC-BR-7361: CALL_OPEN_MERCATO fired by entity event in standalone
             const em = container.resolve<EntityManager>('em').fork()
             const placeholders = cleanupRuleIds.map(() => '?').join(', ')
             await em.execute(`delete from rule_execution_logs where rule_id in (${placeholders})`, cleanupRuleIds)
-            if (excludedRuleId) {
-              await em.execute('delete from business_rules where id = ?', [excludedRuleId])
-              const cache = workerRuntime.resolveBusinessRuleDiscoveryCache(container.resolve.bind(container))
-              await workerRuntime.invalidateBusinessRuleDiscoveryCache(cache, tenantId as string, organizationId as string)
-            }
           } catch {
             // Keep executing remaining API teardown if direct DB cleanup fails.
           } finally {

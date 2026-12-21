@@ -1,4 +1,4 @@
-import { sanitizeAmount, sanitizeProbability } from '../dealNumericInput'
+import { parseDealAmount, sanitizeAmount, sanitizeProbability } from '../dealNumericInput'
 
 describe('sanitizeAmount', () => {
   it('strips non-numeric characters', () => {
@@ -39,6 +39,33 @@ describe('sanitizeAmount', () => {
   it.each(['en', 'ko', undefined])('keeps the comma as grouping in %s', (locale) => {
     expect(sanitizeAmount('1,250', locale)).toBe('1250')
     expect(sanitizeAmount('1,250.50', locale)).toBe('1250.50')
+  })
+
+  it.each(['de', 'es', 'pl'])('treats dot-grouped thousands as integer thousands in %s (#9072)', (locale) => {
+    expect(sanitizeAmount('15.000', locale)).toBe('15000')
+    expect(sanitizeAmount('1.250.000', locale)).toBe('1250000')
+    expect(sanitizeAmount('1.250.000,50', locale)).toBe('1250000.50')
+    expect(sanitizeAmount('0.125', locale)).toBe('0.125')
+  })
+
+  it('keeps single-dot numbers as decimals in English (#9072)', () => {
+    expect(sanitizeAmount('15.000', 'en')).toBe('15.000')
+  })
+})
+
+describe('parseDealAmount (#9072)', () => {
+  it.each(['de', 'es', 'pl'])('parses dot-grouped thousands in %s while preserving negative values for validation', (locale) => {
+    expect(parseDealAmount('15.000', locale)).toBe('15000')
+    expect(parseDealAmount('1.250.000', locale)).toBe('1250000')
+    expect(parseDealAmount('1.250,50', locale)).toBe('1250.5')
+    expect(parseDealAmount('12,50', locale)).toBe('12.5')
+    expect(parseDealAmount('0.125', locale)).toBe('0.125')
+    expect(parseDealAmount('-1', locale)).toBe('-1')
+  })
+
+  it('keeps English decimal semantics', () => {
+    expect(parseDealAmount('15.000', 'en')).toBe('15')
+    expect(parseDealAmount('15,000', 'en')).toBe('15000')
   })
 })
 
