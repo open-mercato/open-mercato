@@ -4,11 +4,6 @@ import { NextResponse } from 'next/server'
 const mockEnforceIpRateLimit = jest.fn()
 const mockResolveAll = jest.fn()
 
-jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
-  checkAuthRateLimit: jest.fn(),
-  resetAuthRateLimit: jest.fn(),
-}))
-
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
   enforceIpRateLimit: (...args: unknown[]) => mockEnforceIpRateLimit(...args),
   RATE_LIMIT_FALLBACK_KEY: 'global',

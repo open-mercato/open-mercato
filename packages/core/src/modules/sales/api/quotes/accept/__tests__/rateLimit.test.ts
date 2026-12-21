@@ -1,5 +1,5 @@
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { RATE_LIMIT_FALLBACK_KEY, setRateLimiterResolver } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { POST } from '../route'
 
@@ -60,5 +60,27 @@ it('keeps unresolved requests and verified quote resources in separate budgets',
   } finally {
     delete (globalThis as Record<string, unknown>)[RL_GLOBAL_KEY]
     await limiter.destroy()
+  }
+})
+
+it('fails closed with 503 instead of 400 when resolving the rate limiter throws', async () => {
+  mockExecute.mockClear()
+  mockFlush.mockClear()
+  const previousEnabled = process.env.RATE_LIMIT_ENABLED
+  process.env.RATE_LIMIT_ENABLED = 'true'
+  delete (globalThis as Record<string, unknown>)[RL_GLOBAL_KEY]
+  setRateLimiterResolver(() => {
+    throw new Error('rate limit provider failed')
+  })
+
+  try {
+    const res = await accept('00000000-0000-4000-8000-000000000001')
+    expect(res.status).toBe(503)
+    expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockFlush).not.toHaveBeenCalled()
+  } finally {
+    setRateLimiterResolver(null)
+    if (previousEnabled === undefined) delete process.env.RATE_LIMIT_ENABLED
+    else process.env.RATE_LIMIT_ENABLED = previousEnabled
   }
 })

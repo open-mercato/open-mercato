@@ -259,6 +259,7 @@ describe('enforceIpRateLimit', () => {
       )
       expect(res?.status).toBe(503)
       expect(await res?.json()).toEqual({ error: 'Translated unavailable' })
+      expect(resolveTranslations).toHaveBeenCalledTimes(1)
     })
 
     it('returns 503 when consume() throws and sanitizes reported telemetry error', async () => {

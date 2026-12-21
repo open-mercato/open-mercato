@@ -9,7 +9,7 @@ import {
   RATE_LIMIT_FALLBACK_KEY,
   rateLimitErrorSchema,
 } from '@open-mercato/shared/lib/ratelimit/helpers'
-import { domainResolveAllIpRateLimitConfig } from '@open-mercato/core/modules/customer_accounts/lib/rateLimiter'
+import { domainResolveAllIpRateLimitConfig } from '@open-mercato/core/modules/customer_accounts/lib/rateLimitConfigs'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customer_accounts').child({ component: 'domain-resolve-all' })

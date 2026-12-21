@@ -9,12 +9,16 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import { readEndpointRateLimitConfig, readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
 import {
   enforceIpRateLimit,
   RATE_LIMIT_FALLBACK_KEY,
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
   rateLimitErrorSchema,
+  rateLimitUnavailableResponse,
   resolveRateLimiterService,
+  shouldBypassRateLimitInTestMode,
 } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { recurringQuoteConversionErrorSchema } from '../../openapi'
 import { validateSameOriginMutationRequest } from './originGuard'
@@ -61,12 +65,21 @@ export async function POST(req: Request) {
       )
     }
 
-    const rateLimiterService = resolveRateLimiterService()
+    let rateLimiterService: ReturnType<typeof resolveRateLimiterService> = null
+    let checkedClientIp = false
+    const rateLimitErrorMessage = translate('api.errors.rateLimit', 'Too many requests. Please try again later.')
+    if (!shouldBypassRateLimitInTestMode(req) && readRateLimitEnabled()) {
+      try {
+        rateLimiterService = resolveRateLimiterService()
+      } catch {
+        return rateLimitUnavailableResponse(
+          translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
+        )
+      }
+    }
     const limitConfig = rateLimiterService?.sharedEnabled
       ? { ...quoteAcceptRateLimitConfig, requireShared: true }
       : quoteAcceptRateLimitConfig
-    let checkedClientIp = false
-    const rateLimitErrorMessage = translate('api.errors.rateLimit', 'Too many requests. Please try again later.')
     const rateLimitResponse = await enforceIpRateLimit(req, limitConfig, {
       rateLimiterService,
       failClosed: true,

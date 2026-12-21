@@ -165,11 +165,6 @@ export function rateLimitUnavailableResponse(message = RATE_LIMIT_UNAVAILABLE_FA
   return NextResponse.json({ error: message }, { status: 503 })
 }
 
-async function resolveRateLimitMessage(key: string, fallback: string): Promise<string> {
-  const translations = await resolveTranslations().catch(() => null)
-  return translations?.translate(key, fallback) ?? fallback
-}
-
 /**
  * Cross-cutting IP rate-limit preamble for API routes.
  *
@@ -202,7 +197,9 @@ export async function enforceIpRateLimit(
     if (!rateLimiterService) {
       if (!failClosed) return null
       if (!options.unavailableMessage) {
-        unavailableMessage = await resolveRateLimitMessage(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
+        const missingTranslations = await resolveTranslations().catch(() => null)
+        unavailableMessage = missingTranslations?.translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
+          ?? RATE_LIMIT_UNAVAILABLE_FALLBACK
       }
       return rateLimitUnavailableResponse(unavailableMessage)
     }
@@ -220,10 +217,17 @@ export async function enforceIpRateLimit(
     if (!rawKey) return null
 
     const resolvedKey = options.keyPrefix ? `${options.keyPrefix}:${rawKey}` : rawKey
+    const needsErrorTranslation = options.errorMessage === undefined
+    const needsUnavailableTranslation = failClosed && !options.unavailableMessage
+    const translations = needsErrorTranslation || needsUnavailableTranslation
+      ? await resolveTranslations().catch(() => null)
+      : null
     const errorMessage = options.errorMessage
-      ?? await resolveRateLimitMessage(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK)
-    if (failClosed && !options.unavailableMessage) {
-      unavailableMessage = await resolveRateLimitMessage(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
+      ?? translations?.translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK)
+      ?? RATE_LIMIT_ERROR_FALLBACK
+    if (needsUnavailableTranslation) {
+      unavailableMessage = translations?.translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
+        ?? RATE_LIMIT_UNAVAILABLE_FALLBACK
     }
 
     return await checkRateLimit(
