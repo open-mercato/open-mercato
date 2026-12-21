@@ -1,3 +1,4 @@
+import { parseCoreTeamLogins, parseTrustedBots, parseTrustedTriageAuthors, isTrustedTriageAuthor } from './ci/pr-triage-labels.mts'
 import { randomUUID } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
@@ -9,6 +10,41 @@ export const MAINTENANCE_BOT = 'open-mercato-maintenance[bot]'
 const normalize = (value) => String(value ?? '').toLowerCase()
 const compareLabels = (left, right) => left < right ? -1 : left > right ? 1 : 0
 const labelsOf = (pr) => pr.labels.map((label) => typeof label === 'string' ? label : label.name)
+
+export function canonicalTriage(comments, head, coreTeam, trustedAuthors) {
+  const headers = ['🤖 `om-triage-pr` — 🏷️ triage', '🤖 om-triage-pr — 🏷️ triage']
+  return comments.some((comment) => {
+    if (!isTrustedTriageAuthor(comment.user, coreTeam, trustedAuthors)) return false
+    const lines = (comment.body ?? '').trimEnd().split(/\r?\n/)
+    if (!headers.includes(lines[0])) return false
+    const marker = /^CI-Triage-Head: ([0-9a-f]{40})$/i.exec(lines.at(-1))
+    let fence = null
+    let htmlComment = false
+    for (const line of lines.slice(0, -1)) {
+      const token = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+      if (!htmlComment && token && !fence) fence = token
+      else if (token && fence && token[0] === fence[0] && token.length >= fence.length) fence = null
+      if (!fence) for (const match of line.matchAll(/<!--|-->/g)) htmlComment = match[0] === '<!--'
+    }
+    return !fence && !htmlComment && /^[0-9a-f]{40}$/i.test(head) && marker?.[1].toLowerCase() === head.toLowerCase()
+  })
+}
+
+async function readClaim(api, number) {
+  try {
+    const refs = await api(`/git/matching-refs/om-locks/pr-${number}`)
+    if (!Array.isArray(refs)) throw new Error('Invalid claim ref list')
+    const matches = refs.filter((entry) => entry.ref === `refs/om-locks/pr-${number}`)
+    if (!matches.length) return { status: 'absent' }
+    if (matches.length !== 1 || matches[0].object?.type !== 'commit' || !/^[0-9a-f]{40}$/.test(matches[0].object.sha)) throw new Error('Malformed claim ref')
+    const sha = matches[0].object.sha
+    const commit = await api(`/git/commits/${sha}`)
+    if (!commit.message?.startsWith('om-claim-v1\n')) throw new Error('Malformed claim metadata')
+    const claim = JSON.parse(commit.message.slice('om-claim-v1\n'.length))
+    if (claim.repo !== REPOSITORY || claim.kind !== 'pr' || claim.item !== String(number) || typeof claim.runId !== 'string' || !claim.runId || typeof claim.actor !== 'string' || !claim.actor || !Number.isFinite(Date.parse(commit.committer?.date))) throw new Error('Unverified claim metadata')
+    return { status: 'held', ref: matches[0].ref, sha, runId: claim.runId, actor: claim.actor }
+  } catch { return { status: 'unknown' } }
+}
 
 export async function selectQueue(page, limit = 10) {
   const candidates = []
@@ -72,6 +108,7 @@ export function decide(pr, evidence) {
   for (const label of ['blocked', 'do-not-merge', 'qa-failed', 'changes-requested', 'qa', 'in-progress', 'automerge-blocked']) {
     if (labels.includes(label)) blockers.push(`Label: ${label}`)
   }
+  if (blockers.length) return { outcome: 'blocked', blockers, actions }
   if (!labels.includes('triaged') || !evidence.triaged) blockers.push('Current-head trusted triage missing')
   if (evidence.review.external && !evidence.accepted) blockers.push('Trusted human external acceptance must be verified')
   if (evidence.review.changesRequested.length) blockers.push('Outstanding changes requested')
@@ -89,9 +126,9 @@ export function decide(pr, evidence) {
   return { outcome: blockers.length ? 'preparation-required' : 'queued-for-manager-evaluation', blockers, actions }
 }
 
-export async function scan({ api, state = {}, scheduler = {}, coreTeam = [], proofs = [], checkpoint = () => {}, deadline = Infinity }) {
+export async function scan({ api, state = {}, scheduler = {}, proofs = [], checkpoint = () => {}, deadline = Infinity }) {
   const selected = await selectQueue((page) => api(`/pulls?state=open&sort=created&direction=asc&per_page=100&page=${page}`))
-  const report = { version: 1, reconciled: [], repository: REPOSITORY, project: process.env.CEZ_PROJECT_ID ?? 'open-mercato', at: new Date().toISOString(), selected: selected.map((pr) => pr.number), results: [], githubWrites: 0 }
+  const report = { version: 1, reconciled: [], repository: REPOSITORY, project: process.env.CEZ_PROJECT_ID ?? 'open-mercato', at: new Date().toISOString(), selected: selected.map((pr) => pr.number), results: [], githubWrites: 0, complete: false }
   for (const number of state.previousSelected ?? []) {
     if (selected.some((pr) => pr.number === number)) continue
     try {
@@ -110,7 +147,20 @@ export async function scan({ api, state = {}, scheduler = {}, coreTeam = [], pro
         checkpoint(report)
         continue
       }
+      const claim = await readClaim(api, pr.number)
+      if (claim.status !== 'absent') {
+        report.results.push({ number: pr.number, head: pr.head.sha, outcome: claim.status === 'held' ? 'claimed-elsewhere' : 'ownership-uncertain', blockers: ['Authoritative claim ref is held or unreadable'], actions: [], claim })
+        checkpoint(report)
+        continue
+      }
       const target = await api(`/commits/${encodeURIComponent(pr.base.ref)}`)
+      const coreFile = await api(`/contents/.github/core-team.json?ref=${target.sha}`)
+      const configFile = await api(`/contents/.ai/agentic.config.json?ref=${target.sha}`)
+      const coreTeamSet = parseCoreTeamLogins(Buffer.from(coreFile.content, 'base64').toString('utf8'))
+      const coreTeam = [...coreTeamSet]
+      const config = Buffer.from(configFile.content, 'base64').toString('utf8')
+      const trustedAuthors = parseTrustedTriageAuthors(config)
+      const trustedBots = parseTrustedBots(config)
       const reviews = await api(`/pulls/${pr.number}/reviews?per_page=100`, true)
       const permissions = {}
       for (const review of reviews) {
@@ -135,31 +185,36 @@ export async function scan({ api, state = {}, scheduler = {}, coreTeam = [], pro
       const { checks: headChecks, runs } = await collectChecks(pr.head.sha)
       const { checks: targetChecks, runs: targetRuns } = await collectChecks(target.sha)
       const comments = await api(`/issues/${pr.number}/comments?per_page=100`, true)
-      const trusted = [MAINTENANCE_BOT, 'open-mercato-assistant[bot]', ...coreTeam].map(normalize)
-      const triaged = comments.some((comment) => trusted.includes(normalize(comment.user.login)) && comment.body.includes(`CI-Triage-Head: ${pr.head.sha}`))
+      const triaged = canonicalTriage(comments, pr.head.sha, coreTeamSet, trustedAuthors)
       const claimed = labelsOf(pr).includes('in-progress') || pr.assignees?.length > 0 ||
         scheduler.activePrs?.some((entry) => entry.number === pr.number && (entry.reservation || entry.instanceId))
       const review = approvalEligibility(pr, reviews, permissions, coreTeam)
+      review.external = !coreTeamSet.has(normalize(pr.user.login)) && !trustedBots.has(normalize(pr.user.login))
+      review.eligible = review.approvals.some((entry) => !review.external || entry.user.type === 'User')
       const ci = classifyCi(pr.head.sha, target.sha, headChecks, targetChecks, proofs)
       const events = review.external ? await api(`/issues/${pr.number}/events?per_page=100`, true) : []
       const acceptance = events.filter((event) => ['labeled', 'unlabeled'].includes(event.event) && event.label?.name === 'human-triage-accepted').at(-1)
       const accepted = !review.external || (labelsOf(pr).includes('human-triage-accepted') && acceptance?.event === 'labeled' && acceptance.actor?.type === 'User' && coreTeam.map(normalize).includes(normalize(acceptance.actor.login)))
-      const evidence = { review, ci, triaged, accepted, claimed, headChecks, targetChecks, runs, targetRuns }
+      const triageComments = comments.filter((comment) => canonicalTriage([comment], pr.head.sha, coreTeamSet, trustedAuthors)).map((comment) => ({ id: comment.id, author: comment.user.login }))
+      const evidence = { policySha: target.sha, triageComments, review, ci, triaged, accepted, claimed, headChecks, targetChecks, runs, targetRuns }
       const decision = decide(pr, evidence)
       const fresh = await api(`/pulls/${pr.number}`)
       const freshTarget = await api(`/commits/${encodeURIComponent(pr.base.ref)}`)
       const stale = fresh.base.ref !== pr.base.ref || JSON.stringify(fresh.assignees) !== JSON.stringify(pr.assignees) || fresh.head.sha !== pr.head.sha || freshTarget.sha !== target.sha || fresh.state !== pr.state || fresh.draft !== pr.draft || JSON.stringify(labelsOf(fresh).sort(compareLabels)) !== JSON.stringify(labelsOf(pr).sort(compareLabels))
+      const freshClaim = await readClaim(api, pr.number)
       row = { number: pr.number, url: pr.html_url, createdAt: pr.created_at, author: pr.user.login, head: pr.head.sha, target: target.sha, targetBranch: pr.base.ref,
         ...decision, evidence, key: `${REPOSITORY}#${pr.number}@${pr.head.sha}:${target.sha}` }
       if (stale) { row.outcome = 'stale-snapshot'; row.blockers.push('Head, target or queue state changed; rerun before acting'); row.actions = [] }
+      if (freshClaim.status !== 'absent') { row.outcome = freshClaim.status === 'held' ? 'claimed-elsewhere' : 'ownership-uncertain'; row.blockers.push('Claim ownership changed or is uncertain'); row.actions = [] }
       row.tasks = state.tasks?.[pr.number] ?? {}
       row.actions = row.actions.map((action) => ({ ...action, existingTask: row.tasks[action.stage === 'ci-investigation' ? 'fix' : action.stage] ?? null }))
-      row.managerHandoff = { project: report.project, repository: REPOSITORY, pr: pr.number, reviewedHead: review.eligible ? pr.head.sha : null, observedHead: pr.head.sha, targetSha: target.sha, targetBranch: pr.base.ref, eligibility: row.outcome, blockers: row.blockers, evidenceKey: row.key,
+      if (freshClaim.status === 'absent') row.managerHandoff = { project: report.project, repository: REPOSITORY, pr: pr.number, reviewedHead: review.eligible ? pr.head.sha : null, observedHead: pr.head.sha, targetSha: target.sha, targetBranch: pr.base.ref, eligibility: row.outcome, blockers: row.blockers, evidenceKey: row.key,
         requiredService: 'cez-manager merge', mergeContract: 'OM uses the supported manager service with its user-selected head re-pinning semantics', next: 'OM must read the live head, target, checks, reviews and claims before a deliberate merge request; revalidate changed code when necessary. No merge was attempted.' }
     } catch (error) { row = { number: candidate.number, outcome: 'read-error', blockers: [error.message], actions: [] } }
     report.results.push(row)
     checkpoint(report)
   }
+  report.complete = report.results.length === report.selected.length && !report.results.some((row) => row.outcome === 'deadline') && Date.now() < deadline
   return report
 }
 
@@ -221,21 +276,18 @@ export async function main(args = process.argv.slice(2)) {
   }
   const scheduler = readJson(resolve(meta, 'merge-buddy.json'), {})
   if (scheduler.repository && scheduler.repository !== REPOSITORY) throw new Error('Foreign scheduler repository')
-  const coreTeam = JSON.parse(command('git', ['show', 'HEAD:.github/core-team.json'])).logins
-  if (!Array.isArray(coreTeam)) throw new Error('Trusted core team config unavailable')
   const archive = resolve(stateDir, 'runs', `${new Date().toISOString().replaceAll(':', '-')}-${randomUUID()}.json`)
   const save = (value) => {
     atomicJson(output, value)
     if (!options.dryRun) atomicJson(archive, value)
   }
-  const report = await scan({ api, state, scheduler, coreTeam, proofs: options.proofs ? readJson(resolve(options.proofs), []) : [], deadline,
+  const report = await scan({ api, state, scheduler, proofs: options.proofs ? readJson(resolve(options.proofs), []) : [], deadline,
     checkpoint: (partial) => save({ ...partial, dryRun: options.dryRun, complete: false }) })
   report.dryRun = options.dryRun
-  report.complete = true
   report.lock = { protocol: 'merge-buddy.lock OS flock', scope: 'snapshot only; preparation workers MUST acquire fenced reservations and tracker claims before writes' }
   save(report)
   if (!options.dryRun) atomicJson(stateFile, { ...state, lastReport: archive, lastRun: report.at, previousSelected: report.selected })
-  console.log(JSON.stringify({ report: output, selected: report.selected, results: report.results.map(({ number, outcome, blockers, actions }) => ({ number, outcome, blockers, actions })), githubWrites: 0 }))
+  console.log(JSON.stringify({ report: output, complete: report.complete, selected: report.selected, results: report.results.map(({ number, outcome, blockers, actions }) => ({ number, outcome, blockers, actions })), githubWrites: 0 }))
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

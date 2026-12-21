@@ -30,4 +30,4 @@ Additive opt-in tooling only. Existing merge-buddy scheduler is read, never rewr
 
 ## Changelog
 
-2026-12-21: Added queue evidence script and focused tests; prepared paused definition and capability evidence for OM.
+2026-12-21: Addressed review findings with hard-block/QA action suppression, authoritative claim reads, persisted deadline completeness and canonical target-policy triage validation; added regressions. Added queue evidence script and focused tests; prepared paused definition and capability evidence for OM.
