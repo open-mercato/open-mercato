@@ -251,6 +251,7 @@
   "auth.acl.features.directory.organizations.manage": "Administrar organizaciones",
   "auth.acl.features.directory.organizations.view": "Ver organizaciones",
   "auth.acl.features.directory.tenants.manage": "Administrar inquilinos",
+  "auth.acl.features.directory.tenants.purge": "Purgar inquilinos permanentemente",
   "auth.acl.features.directory.tenants.view": "Ver inquilinos",
   "auth.acl.features.documents.create": "Crear documentos",
   "auth.acl.features.documents.delete": "Eliminar documentos",

@@ -251,6 +251,7 @@
   "auth.acl.features.directory.organizations.manage": "Zarządzaj organizacjami",
   "auth.acl.features.directory.organizations.view": "Wyświetl organizacje",
   "auth.acl.features.directory.tenants.manage": "Zarządzaj najemcami",
+  "auth.acl.features.directory.tenants.purge": "Trwale usuwaj najemców",
   "auth.acl.features.directory.tenants.view": "Wyświetl najemców",
   "auth.acl.features.documents.create": "Twórz dokumenty",
   "auth.acl.features.documents.delete": "Usuwaj dokumenty",

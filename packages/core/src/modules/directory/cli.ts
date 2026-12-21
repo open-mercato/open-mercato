@@ -10,6 +10,7 @@ import {
   normalizeLegalEntityIdentity,
   type LegalEntityService,
 } from './lib/legalEntity'
+import { runTenantHardPurge, TenantHardPurgeError, type TenantHardPurgeResult } from './lib/tenantHardPurge'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -140,4 +141,73 @@ const setLegalEntityCommand: ModuleCli = {
   },
 }
 
-export default [setLegalEntityCommand]
+export type PurgeTenantCliArgs = {
+  tenantId: string
+  dryRun: boolean
+  confirm: string | null
+  json: boolean
+}
+
+export function parsePurgeTenantArgs(rest: string[]): PurgeTenantCliArgs {
+  let tenantId = ''
+  let dryRun = false
+  let confirm: string | null = null
+  let json = false
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i]
+    if (arg === '--tenant-id' || arg === '--tenant') {
+      tenantId = (rest[i + 1] ?? '').trim()
+      i += 1
+    } else if (arg.startsWith('--tenant-id=')) {
+      tenantId = arg.slice('--tenant-id='.length).trim()
+    } else if (arg === '--confirm') {
+      confirm = (rest[i + 1] ?? '').trim() || null
+      i += 1
+    } else if (arg.startsWith('--confirm=')) {
+      confirm = arg.slice('--confirm='.length).trim() || null
+    } else if (arg === '--dry-run') {
+      dryRun = true
+    } else if (arg === '--json') {
+      json = true
+    } else {
+      throw new Error(`Unknown option: ${arg}`)
+    }
+  }
+  if (!UUID_RE.test(tenantId)) throw new Error('Missing or invalid --tenant-id <uuid>.')
+  if (!dryRun && confirm?.toLowerCase() !== tenantId.toLowerCase()) {
+    throw new Error('Refusing to purge without confirmation. Re-run with --confirm <tenant-id> (or use --dry-run to preview).')
+  }
+  return { tenantId, dryRun, confirm, json }
+}
+
+export function formatPurgeTenantReport(result: TenantHardPurgeResult): string[] {
+  const lines = [
+    `${result.dryRun ? 'Dry run' : 'Purged'} tenant ${result.tenantId}: ${result.totalRows} row(s) across ${result.tables.length} table(s)`,
+  ]
+  for (const entry of result.tables) lines.push(`  ${entry.table.padEnd(48)} ${String(entry.rows).padStart(8)}  (${entry.strategy})`)
+  if (!result.dryRun) {
+    lines.push(`Cache cleared: ${result.externalCleanup.cacheCleared ? 'yes' : 'no'}; search entities purged: ${result.externalCleanup.searchPurgedEntities}`)
+  }
+  return lines
+}
+
+const purgeTenantCommand: ModuleCli = {
+  command: 'purge-tenant',
+  async run(rest: string[]) {
+    const args = parsePurgeTenantArgs(rest)
+    const container = await createRequestContainer()
+    const em = container.resolve<EntityManager>('em')
+    try {
+      const result = await runTenantHardPurge(em, container, { tenantId: args.tenantId, dryRun: args.dryRun, confirm: args.confirm, actorId: 'cli' })
+      if (args.json) console.log(JSON.stringify(result))
+      else for (const line of formatPurgeTenantReport(result)) console.log(line)
+    } catch (error) {
+      if (error instanceof TenantHardPurgeError) {
+        throw new Error(`Tenant purge refused (${error.code}): ${error.message.replace('[internal] ', '')}`)
+      }
+      throw error
+    }
+  },
+}
+
+export default [setLegalEntityCommand, purgeTenantCommand]

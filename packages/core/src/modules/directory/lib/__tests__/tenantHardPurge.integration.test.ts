@@ -1,0 +1,154 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals'
+import { randomUUID } from 'node:crypto'
+import { Client } from 'pg'
+import type { StartedTestContainer } from 'testcontainers'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { createContainer } from 'awilix'
+import { runTenantHardPurge, TenantHardPurgeError } from '../tenantHardPurge'
+
+jest.mock('../../events', () => ({ emitDirectoryEvent: jest.fn(async () => undefined) }))
+
+const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
+
+function toPgPlaceholders(sql: string): string {
+  let index = 0
+  return sql.replace(/\?/g, () => `$${++index}`)
+}
+
+function createPgEntityManager(client: Client): EntityManager {
+  const adapter = {
+    fork: () => adapter,
+    execute: async (sql: string, params: unknown[] = []) => (await client.query(toPgPlaceholders(sql), params)).rows,
+    transactional: async <T>(fn: (tx: typeof adapter) => Promise<T>): Promise<T> => {
+      await client.query('begin')
+      try {
+        const result = await fn(adapter)
+        await client.query('commit')
+        return result
+      } catch (error) {
+        await client.query('rollback')
+        throw error
+      }
+    },
+  }
+  return adapter as unknown as EntityManager
+}
+
+const emptyContainer = createContainer()
+
+describeWithPostgres('runTenantHardPurge against PostgreSQL', () => {
+  let postgres: StartedTestContainer | undefined
+  let client: Client
+  let em: EntityManager
+  const tenantA = randomUUID()
+  const tenantB = randomUUID()
+
+  beforeAll(async () => {
+    const { GenericContainer, Wait } = await import('testcontainers')
+    postgres = await new GenericContainer('postgres:16')
+      .withEnvironment({ POSTGRES_DB: 'purge_test', POSTGRES_USER: 'purge', POSTGRES_PASSWORD: 'purge' })
+      .withExposedPorts(5432)
+      .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
+      .start()
+    client = new Client({
+      host: postgres.getHost(), port: postgres.getMappedPort(5432),
+      database: 'purge_test', user: 'purge', password: 'purge',
+    })
+    await client.connect()
+    await client.query(`
+      create table tenants (id uuid primary key);
+      create table organizations (id uuid primary key, tenant_id uuid not null references tenants(id), parent_id uuid references organizations(id));
+      create table users (id uuid primary key, tenant_id uuid not null, organization_id uuid references organizations(id));
+      create table sessions (id uuid primary key, user_id uuid not null references users(id));
+      create table session_audits (id uuid primary key, session_id uuid not null references sessions(id));
+      create table user_prefs (id uuid primary key, user_id uuid not null references users(id) on delete cascade);
+      create table notes (id uuid primary key, tenant_id uuid, user_id uuid references users(id));
+      create table text_logs (id uuid primary key, tenant_id text);
+      create table global_settings (id uuid primary key, value text);
+    `)
+    em = createPgEntityManager(client)
+  }, 120_000)
+
+  afterAll(async () => {
+    try {
+      await client?.end()
+    } finally {
+      await postgres?.stop()
+    }
+  }, 30_000)
+
+  async function seedTenant(tenantId: string) {
+    const orgRoot = randomUUID()
+    const orgChild = randomUUID()
+    const user = randomUUID()
+    const session = randomUUID()
+    await client.query('insert into tenants (id) values ($1)', [tenantId])
+    await client.query('insert into organizations (id, tenant_id) values ($1, $2)', [orgRoot, tenantId])
+    await client.query('insert into organizations (id, tenant_id, parent_id) values ($1, $2, $3)', [orgChild, tenantId, orgRoot])
+    await client.query('insert into users (id, tenant_id, organization_id) values ($1, $2, $3)', [user, tenantId, orgChild])
+    await client.query('insert into sessions (id, user_id) values ($1, $2)', [session, user])
+    await client.query('insert into session_audits (id, session_id) values ($1, $2)', [randomUUID(), session])
+    await client.query('insert into user_prefs (id, user_id) values ($1, $2)', [randomUUID(), user])
+    await client.query('insert into notes (id, tenant_id, user_id) values ($1, $2, $3)', [randomUUID(), tenantId, user])
+    await client.query('insert into text_logs (id, tenant_id) values ($1, $2)', [randomUUID(), tenantId])
+    return { user }
+  }
+
+  async function countAll(): Promise<Record<string, number>> {
+    const tables = ['tenants', 'organizations', 'users', 'sessions', 'session_audits', 'user_prefs', 'notes', 'text_logs', 'global_settings']
+    const result: Record<string, number> = {}
+    for (const table of tables) result[table] = Number((await client.query(`select count(*) from ${table}`)).rows[0].count)
+    return result
+  }
+
+  beforeEach(async () => {
+    await client.query('truncate tenants, organizations, users, sessions, session_audits, user_prefs, notes, text_logs, global_settings cascade')
+    await seedTenant(tenantA)
+    await seedTenant(tenantB)
+    await client.query('insert into global_settings (id, value) values ($1, $2)', [randomUUID(), 'keep'])
+  })
+
+  it('reports counts without deleting anything in dry-run mode', async () => {
+    const before = await countAll()
+    const result = await runTenantHardPurge(em, emptyContainer, { tenantId: tenantA, dryRun: true })
+    expect(await countAll()).toEqual(before)
+    const byTable = Object.fromEntries(result.tables.map((entry) => [entry.table, entry.rows]))
+    expect(byTable).toMatchObject({ tenants: 1, organizations: 2, users: 1, sessions: 1, session_audits: 1, notes: 1, text_logs: 1 })
+    expect(byTable.global_settings).toBeUndefined()
+  })
+
+  it('refuses a real purge without matching confirmation', async () => {
+    await expect(runTenantHardPurge(em, emptyContainer, { tenantId: tenantA, dryRun: false, confirm: tenantB }))
+      .rejects.toMatchObject({ code: 'confirmation_mismatch' })
+  })
+
+  it('deletes every row of the tenant and leaves other tenants untouched', async () => {
+    const result = await runTenantHardPurge(em, emptyContainer, { tenantId: tenantA, dryRun: false, confirm: tenantA })
+    expect(result.totalRows).toBeGreaterThanOrEqual(8)
+    expect(await countAll()).toEqual({
+      tenants: 1, organizations: 2, users: 1, sessions: 1, session_audits: 1, user_prefs: 1, notes: 1, text_logs: 1, global_settings: 1,
+    })
+    const remainingTenant = await client.query('select id from tenants')
+    expect(remainingTenant.rows[0].id).toBe(tenantB)
+  })
+
+  it('aborts atomically when another tenant references purged rows', async () => {
+    const { user } = await (async () => ({ user: (await client.query('select id from users where tenant_id = $1', [tenantA])).rows[0].id as string }))()
+    await client.query('insert into notes (id, tenant_id, user_id) values ($1, $2, $3)', [randomUUID(), tenantB, user])
+    const before = await countAll()
+    await expect(runTenantHardPurge(em, emptyContainer, { tenantId: tenantA, dryRun: false, confirm: tenantA }))
+      .rejects.toBeInstanceOf(TenantHardPurgeError)
+    expect(await countAll()).toEqual(before)
+  })
+
+  it('refuses to purge the only tenant of the installation', async () => {
+    await runTenantHardPurge(em, emptyContainer, { tenantId: tenantB, dryRun: false, confirm: tenantB })
+    await expect(runTenantHardPurge(em, emptyContainer, { tenantId: tenantA, dryRun: true }))
+      .rejects.toMatchObject({ code: 'last_tenant' })
+  })
+
+  it('reports unknown tenants', async () => {
+    await expect(runTenantHardPurge(em, emptyContainer, { tenantId: randomUUID(), dryRun: true }))
+      .rejects.toMatchObject({ code: 'tenant_not_found' })
+  })
+})

@@ -1,0 +1,78 @@
+/** @jest-environment node */
+import { buildTenantPurgeTargets, isTenantPurgeApiEnabled, type TenantPurgeSchema } from '../tenantHardPurge'
+import { parsePurgeTenantArgs } from '../../cli'
+
+jest.mock('../../events', () => ({ emitDirectoryEvent: jest.fn(async () => undefined) }))
+
+const TENANT = '11111111-1111-4111-8111-111111111111'
+
+const schema: TenantPurgeSchema = {
+  tenantTables: ['organizations', 'users', 'notes'],
+  foreignKeys: [
+    { childTable: 'organizations', childColumn: 'tenant_id', parentTable: 'tenants', parentColumn: 'id', deleteRule: 'a' },
+    { childTable: 'users', childColumn: 'organization_id', parentTable: 'organizations', parentColumn: 'id', deleteRule: 'a' },
+    { childTable: 'sessions', childColumn: 'user_id', parentTable: 'users', parentColumn: 'id', deleteRule: 'a' },
+    { childTable: 'session_audits', childColumn: 'session_id', parentTable: 'sessions', parentColumn: 'id', deleteRule: 'r' },
+    { childTable: 'user_prefs', childColumn: 'user_id', parentTable: 'users', parentColumn: 'id', deleteRule: 'c' },
+    { childTable: 'notes', childColumn: 'user_id', parentTable: 'users', parentColumn: 'id', deleteRule: 'a' },
+    { childTable: 'organizations', childColumn: 'parent_id', parentTable: 'organizations', parentColumn: 'id', deleteRule: 'a' },
+  ],
+}
+
+describe('buildTenantPurgeTargets', () => {
+  const targets = buildTenantPurgeTargets(schema, TENANT)
+  const order = targets.map((target) => target.table)
+
+  test('anchors every predicate on the tenant id parameter', () => {
+    for (const target of targets) {
+      expect(target.params.length).toBeGreaterThan(0)
+      expect(target.params.every((param) => param === TENANT)).toBe(true)
+      expect(target.predicate).not.toContain(TENANT)
+    }
+  })
+
+  test('adds blocking foreign-key children transitively but leaves cascades to the database', () => {
+    expect(order).toEqual(expect.arrayContaining(['sessions', 'session_audits']))
+    expect(order).not.toContain('user_prefs')
+    const audits = targets.find((target) => target.table === 'session_audits')!
+    expect(audits.strategy).toBe('fk_child')
+    expect(audits.predicate).toContain('"sessions"')
+    expect(audits.predicate).toContain('"users"')
+  })
+
+  test('orders children before parents and the tenant row last', () => {
+    expect(order.indexOf('session_audits')).toBeLessThan(order.indexOf('sessions'))
+    expect(order.indexOf('sessions')).toBeLessThan(order.indexOf('users'))
+    expect(order.indexOf('notes')).toBeLessThan(order.indexOf('users'))
+    expect(order.indexOf('users')).toBeLessThan(order.indexOf('organizations'))
+    expect(order[order.length - 1]).toBe('tenants')
+  })
+
+  test('rejects unsafe identifiers', () => {
+    expect(() => buildTenantPurgeTargets({ tenantTables: ['bad"name'], foreignKeys: [] }, TENANT)).toThrow('[internal]')
+  })
+})
+
+describe('tenant purge configuration', () => {
+  test('API is disabled by default', () => {
+    expect(isTenantPurgeApiEnabled({})).toBe(false)
+    expect(isTenantPurgeApiEnabled({ OM_TENANT_PURGE_API_ENABLED: 'true' })).toBe(true)
+  })
+})
+
+describe('parsePurgeTenantArgs', () => {
+  test('dry run needs no confirmation', () => {
+    expect(parsePurgeTenantArgs(['--tenant-id', TENANT, '--dry-run'])).toEqual({ tenantId: TENANT, dryRun: true, confirm: null, json: false })
+  })
+
+  test('real purge requires the tenant id as confirmation', () => {
+    expect(() => parsePurgeTenantArgs(['--tenant-id', TENANT])).toThrow('Refusing to purge')
+    expect(() => parsePurgeTenantArgs(['--tenant-id', TENANT, '--confirm', '22222222-2222-4222-8222-222222222222'])).toThrow('Refusing to purge')
+    expect(parsePurgeTenantArgs([`--tenant-id=${TENANT}`, `--confirm=${TENANT}`, '--json'])).toMatchObject({ dryRun: false, json: true })
+  })
+
+  test('rejects invalid tenant ids and unknown options', () => {
+    expect(() => parsePurgeTenantArgs(['--tenant-id', 'nope', '--dry-run'])).toThrow('--tenant-id')
+    expect(() => parsePurgeTenantArgs(['--tenant-id', TENANT, '--force'])).toThrow('Unknown option')
+  })
+})
