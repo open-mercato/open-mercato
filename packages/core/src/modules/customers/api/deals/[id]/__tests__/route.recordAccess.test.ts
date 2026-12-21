@@ -13,7 +13,7 @@ let mockFixture: RecordAccessFixture | null = null
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
-    if (token === 'rbacService') return { userHasAllFeatures: jest.fn(async () => true) }
+    if (token === 'rbacService') return { userHasAllFeatures: async (_userId: string, [feature]: string[]) => feature !== 'customers.interactions.view' }
     if (token === 'accessScopeQueryHook') return mockFixture?.queryHook ?? null
     if (token === 'accessScopeFieldHook') return mockFixture?.fieldHook ?? null
     return null

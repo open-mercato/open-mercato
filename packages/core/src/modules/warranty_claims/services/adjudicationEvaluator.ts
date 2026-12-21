@@ -3,6 +3,7 @@ import type { WarrantyClaimEffectiveSettings } from '../lib/settings'
 import type { ClaimRiskAssessment } from '../lib/risk'
 import type { WarrantyClaim, WarrantyClaimLine } from '../data/entities'
 import { tryResolve } from '../lib/tryResolve'
+import { assertValidAssessmentDate, resolveWarrantyCoverageDecision } from '../lib/coverage'
 import { parseDecimal } from '@open-mercato/shared/lib/decimal'
 
 export interface WarrantyAdjudicationDecision {
@@ -19,6 +20,7 @@ export interface WarrantyAdjudicationEvaluator {
     container: { resolve: <R = unknown>(n: string) => R }
     em: EntityManager
     scope: { tenantId: string; organizationId: string }
+    now?: Date
   }): Promise<WarrantyAdjudicationDecision>
 }
 
@@ -84,12 +86,15 @@ function readDecision(value: unknown): WarrantyAdjudicationDecision['decision'] 
   return value === 'auto_approve' || value === 'manual_review' ? value : null
 }
 
-function buildBusinessRulesData(args: {
-  claim: WarrantyClaim
-  lines: WarrantyClaimLine[]
-  settings: WarrantyClaimEffectiveSettings
-  risk: ClaimRiskAssessment
-}): BusinessRulesClaimData {
+function buildBusinessRulesData(
+  args: {
+    claim: WarrantyClaim
+    lines: WarrantyClaimLine[]
+    settings: WarrantyClaimEffectiveSettings
+    risk: ClaimRiskAssessment
+  },
+  assessedAt: Date,
+): BusinessRulesClaimData {
   return {
     claim: {
       id: args.claim.id,
@@ -101,16 +106,22 @@ function buildBusinessRulesData(args: {
       orderId: args.claim.orderId ?? null,
       reasonCode: args.claim.reasonCode ?? null,
     },
-    lines: args.lines.map((line) => ({
-      id: line.id,
-      warrantyStatus: line.warrantyStatus,
-      lineStatus: line.lineStatus,
-      qtyClaimed: numericAmount(line.qtyClaimed),
-      creditAmount: numericAmount(line.creditAmount),
-      disposition: line.disposition ?? null,
-      conditionGrade: line.conditionGrade ?? null,
-      quarantineStatus: line.quarantineStatus,
-    })),
+    lines: args.lines.map((line) => {
+      const coverage = resolveWarrantyCoverageDecision(line, assessedAt)
+      return {
+        id: line.id,
+        warrantyStatus: coverage.status,
+        storedWarrantyStatus: coverage.storedStatus,
+        warrantyCoverageSource: coverage.source,
+        warrantyExpiresAt: coverage.warrantyExpiresAt ? coverage.warrantyExpiresAt.toISOString() : null,
+        lineStatus: line.lineStatus,
+        qtyClaimed: numericAmount(line.qtyClaimed),
+        creditAmount: numericAmount(line.creditAmount),
+        disposition: line.disposition ?? null,
+        conditionGrade: line.conditionGrade ?? null,
+        quarantineStatus: line.quarantineStatus,
+      }
+    }),
     settings: {
       autoApproveEnabled: args.settings.autoApproveEnabled,
       autoApproveMaxAmount: args.settings.autoApproveMaxAmount,
@@ -122,12 +133,15 @@ function buildBusinessRulesData(args: {
   }
 }
 
-function evaluateLightEligibility(args: {
-  claim: WarrantyClaim
-  lines: WarrantyClaimLine[]
-  settings: WarrantyClaimEffectiveSettings
-  risk: ClaimRiskAssessment
-}): LightDecisionEvaluation {
+function evaluateLightEligibility(
+  args: {
+    claim: WarrantyClaim
+    lines: WarrantyClaimLine[]
+    settings: WarrantyClaimEffectiveSettings
+    risk: ClaimRiskAssessment
+  },
+  assessedAt: Date,
+): LightDecisionEvaluation {
   const currencyCode = args.claim.currencyCode ?? null
   const hasLimit = args.settings.autoApproveMaxAmount !== null && args.settings.autoApproveCurrencyCode !== null
   const currencyMatches = currencyCode === args.settings.autoApproveCurrencyCode
@@ -140,8 +154,12 @@ function evaluateLightEligibility(args: {
     && claimedAmount !== null
     && claimedAmount.gt(0)
     && claimedAmount.lte(maxAmount)
+  const lineCoverages = args.lines.map((line) => ({
+    lineId: line.id,
+    ...resolveWarrantyCoverageDecision(line, assessedAt),
+  }))
   const warrantyRequirementSatisfied = !args.settings.autoApproveRequireInWarranty
-    || args.lines.every((line) => line.warrantyStatus === 'in_warranty')
+    || lineCoverages.every((coverage) => coverage.status === 'in_warranty')
   const eligible = args.settings.autoApproveEnabled
     && hasLimit
     && args.lines.length > 0
@@ -163,19 +181,30 @@ function evaluateLightEligibility(args: {
       currencyMatches,
       amountWithinLimit,
       warrantyRequirementSatisfied,
+      evaluatedAt: assessedAt.toISOString(),
+      lineCoverage: lineCoverages.map((coverage) => ({
+        lineId: coverage.lineId,
+        status: coverage.status,
+        source: coverage.source,
+        warrantyExpiresAt: coverage.warrantyExpiresAt ? coverage.warrantyExpiresAt.toISOString() : null,
+        storedStatus: coverage.storedStatus,
+      })),
       riskLevel: args.risk.level,
       riskSignalCount: args.risk.signals.length,
     },
   }
 }
 
-function lightDecision(args: {
-  claim: WarrantyClaim
-  lines: WarrantyClaimLine[]
-  settings: WarrantyClaimEffectiveSettings
-  risk: ClaimRiskAssessment
-}): WarrantyAdjudicationDecision {
-  const light = evaluateLightEligibility(args)
+function lightDecision(
+  args: {
+    claim: WarrantyClaim
+    lines: WarrantyClaimLine[]
+    settings: WarrantyClaimEffectiveSettings
+    risk: ClaimRiskAssessment
+  },
+  assessedAt: Date,
+): WarrantyAdjudicationDecision {
+  const light = evaluateLightEligibility(args, assessedAt)
   return {
     decision: light.eligible ? 'auto_approve' : 'manual_review',
     facts: light.facts,
@@ -252,20 +281,23 @@ function parseBusinessRulesDecision(value: unknown, risk: ClaimRiskAssessment): 
   })
 }
 
-async function evaluateWithBusinessRules(args: {
-  claim: WarrantyClaim
-  lines: WarrantyClaimLine[]
-  settings: WarrantyClaimEffectiveSettings
-  risk: ClaimRiskAssessment
-  container: { resolve: <R = unknown>(n: string) => R }
-  em: EntityManager
-  scope: { tenantId: string; organizationId: string }
-}): Promise<BusinessRulesEvaluation> {
+async function evaluateWithBusinessRules(
+  args: {
+    claim: WarrantyClaim
+    lines: WarrantyClaimLine[]
+    settings: WarrantyClaimEffectiveSettings
+    risk: ClaimRiskAssessment
+    container: { resolve: <R = unknown>(n: string) => R }
+    em: EntityManager
+    scope: { tenantId: string; organizationId: string }
+  },
+  assessedAt: Date,
+): Promise<BusinessRulesEvaluation> {
   const service = tryResolve<BusinessRulesServiceLike>(args.container, 'businessRulesService')
     ?? tryResolve<BusinessRulesServiceLike>(args.container, 'ruleEngine')
   if (!service) return { kind: 'unavailable' }
 
-  const data = buildBusinessRulesData(args)
+  const data = buildBusinessRulesData(args, assessedAt)
   const serviceArgs: BusinessRulesClaimEvaluationArgs = {
     claim: args.claim,
     lines: args.lines,
@@ -317,8 +349,9 @@ async function evaluateWithBusinessRules(args: {
 export function createWarrantyAdjudicationEvaluator(): WarrantyAdjudicationEvaluator {
   return {
     async evaluate(args) {
+      const assessedAt = assertValidAssessmentDate(args.now ?? new Date())
       if (args.risk.level === 'high') {
-        const light = evaluateLightEligibility(args)
+        const light = evaluateLightEligibility(args, assessedAt)
         return {
           decision: 'manual_review',
           facts: {
@@ -332,7 +365,7 @@ export function createWarrantyAdjudicationEvaluator(): WarrantyAdjudicationEvalu
 
       if (args.settings.adjudicationUseRules) {
         try {
-          const evaluation = await evaluateWithBusinessRules(args)
+          const evaluation = await evaluateWithBusinessRules(args, assessedAt)
           if (evaluation.kind === 'decision') return evaluation.value
         } catch {
           return businessRulesDecision('manual_review', args.risk, {
@@ -341,7 +374,7 @@ export function createWarrantyAdjudicationEvaluator(): WarrantyAdjudicationEvalu
         }
       }
 
-      return lightDecision(args)
+      return lightDecision(args, assessedAt)
     },
   }
 }

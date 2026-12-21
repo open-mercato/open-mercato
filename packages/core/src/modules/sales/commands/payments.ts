@@ -4,7 +4,7 @@ import { LockMode, type OptionalProps, type RequiredEntityData } from '@mikro-or
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, forbidden, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
+import { loadSnapshotCustomFields } from '../lib/snapshotCustomFields'
 import {
   normalizeCustomFieldResponse,
   normalizeCustomFieldValues,
@@ -216,79 +216,73 @@ export async function loadPaymentSnapshot(em: EntityManager, id: string, scope?:
     scope,
   )
   if (!payment) return null
-  const allocationEntities = Array.from(payment.allocations ?? [])
-  const allocationIds = allocationEntities.map((allocation) => allocation.id)
-  const allocationCustomFieldValues = allocationIds.length
-    ? await loadCustomFieldValues({
-        em,
-        entityId: E.sales.sales_payment_allocation,
-        recordIds: allocationIds,
-        tenantIdByRecord: Object.fromEntries(allocationIds.map((id) => [id, payment.tenantId ?? null])),
-        organizationIdByRecord: Object.fromEntries(allocationIds.map((id) => [id, payment.organizationId ?? null])),
-      })
-    : {}
-  const allocations: PaymentAllocationSnapshot[] = allocationEntities.map((allocation) => {
-    const normalizedAllocationCustomFields = normalizeCustomFieldResponse(allocationCustomFieldValues[allocation.id])
+  return (await buildPaymentSnapshots(em, [payment]))[0]
+}
+
+export async function buildPaymentSnapshots(em: EntityManager, payments: SalesPayment[]): Promise<PaymentSnapshot[]> {
+  const entries = payments.map((payment) => ({ payment, allocationEntities: Array.from(payment.allocations ?? []) }))
+  const allocationRows = entries.flatMap(({ payment, allocationEntities }) =>
+    allocationEntities.map(({ id }) => ({ id, tenantId: payment.tenantId, organizationId: payment.organizationId })),
+  )
+  const allocationCustomFieldValues = await loadSnapshotCustomFields(em, E.sales.sales_payment_allocation, allocationRows)
+  const customFieldValues = await loadSnapshotCustomFields(em, E.sales.sales_payment, payments)
+  return entries.map(({ payment, allocationEntities }) => {
+    const allocations: PaymentAllocationSnapshot[] = allocationEntities.map((allocation) => {
+      const normalizedAllocationCustomFields = normalizeCustomFieldResponse(allocationCustomFieldValues[allocation.id])
+      return {
+        id: allocation.id,
+        orderId:
+          typeof allocation.order === 'string'
+            ? allocation.order
+            : allocation.order?.id ?? readLegacyId(allocation, 'order_id'),
+        invoiceId:
+          typeof allocation.invoice === 'string'
+            ? allocation.invoice
+            : allocation.invoice?.id ?? readLegacyId(allocation, 'invoice_id'),
+        amount: toNumber(allocation.amount),
+        amountExact: toNumericString(allocation.amount) ?? '0',
+        currencyCode: allocation.currencyCode,
+        metadata: allocation.metadata ? cloneJson(allocation.metadata) : null,
+        customFields:
+          normalizedAllocationCustomFields && Object.keys(normalizedAllocationCustomFields).length
+            ? normalizedAllocationCustomFields
+            : null,
+      }
+    })
+    const customFields = customFieldValues[payment.id]
+    const normalizedCustomFields =
+      customFields && Object.keys(customFields).length ? customFields : null
     return {
-      id: allocation.id,
-      orderId:
-        typeof allocation.order === 'string'
-          ? allocation.order
-          : allocation.order?.id ?? readLegacyId(allocation, 'order_id'),
-      invoiceId:
-        typeof allocation.invoice === 'string'
-          ? allocation.invoice
-          : allocation.invoice?.id ?? readLegacyId(allocation, 'invoice_id'),
-      amount: toNumber(allocation.amount),
-      amountExact: toNumericString(allocation.amount) ?? '0',
-      currencyCode: allocation.currencyCode,
-      metadata: allocation.metadata ? cloneJson(allocation.metadata) : null,
-      customFields:
-        normalizedAllocationCustomFields && Object.keys(normalizedAllocationCustomFields).length
-          ? normalizedAllocationCustomFields
-          : null,
+      id: payment.id,
+      createdAt: payment.createdAt?.toISOString(),
+      orderId: typeof payment.order === 'string' ? payment.order : payment.order?.id ?? null,
+      organizationId: payment.organizationId,
+      tenantId: payment.tenantId,
+      paymentMethodId:
+        typeof payment.paymentMethod === 'string'
+          ? payment.paymentMethod
+          : payment.paymentMethod?.id ?? null,
+      paymentReference: payment.paymentReference ?? null,
+      // Only keyed payments carry the field, so an unkeyed snapshot stays equal to one
+      // logged before the key existed (the order-graph undo compares them).
+      ...(payment.operationKey ? { operationKey: payment.operationKey } : {}),
+      statusEntryId: payment.statusEntryId ?? null,
+      status: payment.status ?? null,
+      amount: toNumber(payment.amount),
+      amountExact: toNumericString(payment.amount) ?? '0',
+      currencyCode: payment.currencyCode,
+      capturedAmount: toNumber(payment.capturedAmount),
+      capturedAmountExact: toNumericString(payment.capturedAmount) ?? '0',
+      refundedAmount: toNumber(payment.refundedAmount),
+      refundedAmountExact: toNumericString(payment.refundedAmount) ?? '0',
+      receivedAt: payment.receivedAt ? payment.receivedAt.toISOString() : null,
+      capturedAt: payment.capturedAt ? payment.capturedAt.toISOString() : null,
+      metadata: payment.metadata ? cloneJson(payment.metadata) : null,
+      customFields: normalizedCustomFields,
+      customFieldSetId: payment.customFieldSetId ?? readLegacyId(payment, 'custom_field_set_id'),
+      allocations,
     }
   })
-  const customFieldValues = await loadCustomFieldValues({
-    em,
-    entityId: E.sales.sales_payment,
-    recordIds: [payment.id],
-    tenantIdByRecord: { [payment.id]: payment.tenantId ?? null },
-    organizationIdByRecord: { [payment.id]: payment.organizationId ?? null },
-  })
-  const customFields = customFieldValues[payment.id]
-  const normalizedCustomFields =
-    customFields && Object.keys(customFields).length ? customFields : null
-  return {
-    id: payment.id,
-    createdAt: payment.createdAt?.toISOString(),
-    orderId: typeof payment.order === 'string' ? payment.order : payment.order?.id ?? null,
-    organizationId: payment.organizationId,
-    tenantId: payment.tenantId,
-    paymentMethodId:
-      typeof payment.paymentMethod === 'string'
-        ? payment.paymentMethod
-        : payment.paymentMethod?.id ?? null,
-    paymentReference: payment.paymentReference ?? null,
-    // Only keyed payments carry the field, so an unkeyed snapshot stays equal to one
-    // logged before the key existed (the order-graph undo compares them).
-    ...(payment.operationKey ? { operationKey: payment.operationKey } : {}),
-    statusEntryId: payment.statusEntryId ?? null,
-    status: payment.status ?? null,
-    amount: toNumber(payment.amount),
-    amountExact: toNumericString(payment.amount) ?? '0',
-    currencyCode: payment.currencyCode,
-    capturedAmount: toNumber(payment.capturedAmount),
-    capturedAmountExact: toNumericString(payment.capturedAmount) ?? '0',
-    refundedAmount: toNumber(payment.refundedAmount),
-    refundedAmountExact: toNumericString(payment.refundedAmount) ?? '0',
-    receivedAt: payment.receivedAt ? payment.receivedAt.toISOString() : null,
-    capturedAt: payment.capturedAt ? payment.capturedAt.toISOString() : null,
-    metadata: payment.metadata ? cloneJson(payment.metadata) : null,
-    customFields: normalizedCustomFields,
-    customFieldSetId: payment.customFieldSetId ?? readLegacyId(payment, 'custom_field_set_id'),
-    allocations,
-  }
 }
 
 export async function restorePaymentSnapshot(em: EntityManager, snapshot: PaymentSnapshot): Promise<void> {

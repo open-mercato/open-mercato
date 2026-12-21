@@ -998,3 +998,41 @@ describe('Vector entry write without a tenant key (KMS-unavailable policy)', () 
     expect(driver.upsertCalls).toHaveLength(1)
   })
 })
+
+describe('Legacy vector fallback metadata alias normalization (#8136)', () => {
+  it('preserves permitted camelCase fallback title under snake_case fieldPolicy.searchable while blocking hashOnly/excluded aliases', async () => {
+    const driver = createDriver()
+    const service = createService({
+      driver,
+      embeddingService: createEmbeddingService({ value: null }),
+      queryEngine: createQueryEngine({
+        id: 'rec-alias-1',
+        displayName: 'Acme Industrial Supply',
+        primaryEmail: 'secret@acme.test',
+        passwordHash: 'hashed-secret',
+        'cf:publicNote': 'Permitted custom note',
+        cf_private_note: 'Blocked custom note',
+      }),
+      moduleConfigs: [{
+        entities: [{
+          entityId: 'demo:alias_entity',
+          fieldPolicy: {
+            searchable: ['display_name', 'primary_email', 'password_hash', 'cf:public_note', 'cf:private_note'],
+            hashOnly: ['primary_email'],
+            excluded: ['password_hash', 'cf_private_note'],
+          },
+        }],
+      }],
+    })
+
+    await service.indexRecord({ entityId: 'demo:alias_entity', recordId: 'rec-alias-1', tenantId: 'tenant-1' })
+
+    expect(driver.upsertCalls).toHaveLength(1)
+    const stored = driver.upsertCalls[0]
+    expect(stored.resultTitle).toBe('Acme Industrial Supply')
+    const serialized = JSON.stringify(stored)
+    expect(serialized).not.toContain('secret@acme.test')
+    expect(serialized).not.toContain('hashed-secret')
+    expect(serialized).not.toContain('Blocked custom note')
+  })
+})

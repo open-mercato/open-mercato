@@ -5,6 +5,7 @@ import { formSaveBarPropsSchema, type FormSaveState } from '@open-mercato/ui/blo
 import { Input } from '@open-mercato/ui/primitives/input'
 import { FieldLabel } from '@open-mercato/ui/primitives/label'
 import type { GalleryEntry } from '../types'
+import { useLocalizeBlockExample } from '../demos/localize-block-example'
 
 type CompanyDraft = { name: string; city: string; contact: string; phone: string; notes: string }
 
@@ -28,8 +29,9 @@ const SAVE_DELAY_MS = 1200
 const SAVED_CONFIRMATION_MS = 2500
 
 function useCompanyDraft(initial: CompanyDraft) {
-  const [saved, setSaved] = React.useState<CompanyDraft>(SAVED_COMPANY)
-  const [draft, setDraft] = React.useState<CompanyDraft>(initial)
+  const localize = useLocalizeBlockExample()
+  const [saved, setSaved] = React.useState<CompanyDraft>(() => localize(SAVED_COMPANY))
+  const [draft, setDraft] = React.useState<CompanyDraft>(() => localize(initial))
   const [savedAt, setSavedAt] = React.useState<string | undefined>(undefined)
   const [confirming, setConfirming] = React.useState(false)
   const timers = React.useRef<Array<ReturnType<typeof setTimeout>>>([])
@@ -74,11 +76,12 @@ function CompanyFields({
   fields: Array<{ key: keyof CompanyDraft; label: string }>
   onChange: (key: keyof CompanyDraft, value: string) => void
 }) {
+  const localize = useLocalizeBlockExample()
   return (
     <div className="flex flex-col gap-4">
       {fields.map((field) => (
         <div key={field.key} className="flex flex-col gap-1">
-          <FieldLabel htmlFor={`${idPrefix}-${field.key}`}>{field.label}</FieldLabel>
+          <FieldLabel htmlFor={`${idPrefix}-${field.key}`}>{localize(field.label)}</FieldLabel>
           <Input
             id={`${idPrefix}-${field.key}`}
             value={draft[field.key]}
