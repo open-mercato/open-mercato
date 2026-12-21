@@ -109,7 +109,7 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
         {composeTool}
         {props.onResetLayout ? <IconTool label={t('dashboard.v2.resetLayout')} onClick={props.onResetLayout} className="hidden sm:inline-flex"><RotateCcw className="size-4" /></IconTool> : null}
         <Divider />
-        <Button type="button" variant="ghost" className={TOOL_CLASS} onClick={props.onCancelEditing} aria-label={t('dashboard.v2.edit.cancel')} title={t('dashboard.v2.edit.cancel')}>
+        <Button type="button" variant="ghost" className={TOOL_CLASS} onClick={props.onCancelEditing} disabled={props.saving} aria-label={t('dashboard.v2.edit.cancel')} title={t('dashboard.v2.edit.cancel')}>
           <X className="size-4 sm:hidden" aria-hidden="true" />
           <span className={TOOL_LABEL_CLASS}>{t('dashboard.v2.edit.cancel')}</span>
         </Button>

@@ -1,3 +1,4 @@
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { findEntityIdsBySearchTokensCompat } from '@open-mercato/shared/lib/search/tokenLookup'
 import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
@@ -8,6 +9,9 @@ const owner = '33333333-3333-4333-8333-333333333333'
 const auth = { sub: owner, tenantId: 'tenant-1', orgId: 'org-1' }
 const em = { fork: () => em, getKysely: () => ({}) }
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => auth.orgId),
+}))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: async () => auth }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({ resolve: () => em }),
@@ -92,4 +96,13 @@ test('rejects an unknown kind and an API key without a bound user', async () => 
   resolveSubject.mockResolvedValue(null)
   expect((await get('kind=user')).status).toBe(403)
   expect(findAndCount).not.toHaveBeenCalled()
+})
+
+test('looks up recipients in the organization selected by the dispatcher', async () => {
+  jest.mocked(resolveAuthorizedOrganizationIdForRequest).mockResolvedValueOnce('org-2')
+
+  expect((await get('kind=user')).status).toBe(200)
+  const [, , where, , scope] = findAndCount.mock.calls[0]
+  expect(where).toMatchObject({ tenantId: 'tenant-1', organizationId: 'org-2' })
+  expect(scope).toEqual({ tenantId: 'tenant-1', organizationId: 'org-2' })
 })

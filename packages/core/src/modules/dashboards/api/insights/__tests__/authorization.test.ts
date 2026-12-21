@@ -36,6 +36,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 jest.mock('@open-mercato/shared/lib/crud/interceptor-runner', () => ({ runApiInterceptorsBefore: jest.fn() }))
 jest.mock('../../../services/widgetDataService', () => ({
+  buildWidgetDataCachePartitionKey: ({ actorUserId }: { actorUserId: string }) => actorUserId,
   createWidgetDataService: () => ({ fetchWidgetData }), WidgetDataValidationError: class extends Error {},
 }))
 jest.mock('ai', () => ({ generateObject: async () => ({ object: { bullets: ['Orders held steady.'] } }) }))
@@ -65,6 +66,10 @@ test('applies widget scope metadata to every KPI and trend read with the selecte
     context: {
       auth, container, em, userId: auth.sub, tenantId: auth.tenantId,
       organizationId: 'org-b', organizationIds: ['org-b'], userFeatures: features,
+      metadata: { authenticatedScope: {
+        auth, organizationScope: { selectedId: 'org-b', filterIds: ['org-b'] },
+        selectedOrganizationId: 'org-b', organizationIds: ['org-b'],
+      } },
     },
   })
   expect(runner).toHaveBeenCalledTimes(8)
@@ -107,10 +112,10 @@ test('returns 503 when a trend interceptor supplies malformed scope metadata', a
   expect(fetchWidgetData).not.toHaveBeenCalled()
 })
 
-test.each(['KPI', 'series'])('partitions the cache by the effective %s predicate and preserves the unrestricted key', async (kind) => {
+test.each(['KPI', 'series'])('partitions the cache by the effective %s predicate and reuses identical requests', async (kind) => {
   await GET(new Request(url))
-  const legacyKey = 'dashboards:insights:f5855841c035b25cec912101'
-  expect([...entries.keys()]).toEqual([legacyKey])
+  const [unrestrictedKey] = entries.keys()
+  expect(entries.size).toBe(1)
 
   for (const [owner, cached] of [['owner-a', false], ['owner-b', false], ['owner-a', true]] as const) {
     runner.mockImplementation(async ({ request }) => ({
@@ -125,7 +130,19 @@ test.each(['KPI', 'series'])('partitions the cache by the effective %s predicate
   }
 
   const [, first, second, repeated] = cache.get.mock.calls.map(([key]) => key)
-  expect(new Set([legacyKey, first, second]).size).toBe(3)
+  expect(new Set([unrestrictedKey, first, second]).size).toBe(3)
   expect(repeated).toBe(first)
   expect(cache.set).toHaveBeenCalledTimes(3)
+})
+
+test('keeps digests separate when the actor changes within the same organization', async () => {
+  const initial = auth.sub
+  try {
+    await GET(new Request(url))
+    auth.sub = 'another-actor'
+    await GET(new Request(url))
+    expect(entries.size).toBe(2)
+  } finally {
+    auth.sub = initial
+  }
 })

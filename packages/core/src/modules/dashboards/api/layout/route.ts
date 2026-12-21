@@ -10,6 +10,7 @@ import { dashboardLayoutSchema } from '@open-mercato/core/modules/dashboards/dat
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
 import { resolvePublicWidgetModuleId } from '@open-mercato/core/modules/dashboards/lib/publicWidgetModuleId'
 import { resolveAllowedWidgetIds } from '@open-mercato/core/modules/dashboards/lib/access'
+import { resolveDashboardOrganization } from '@open-mercato/core/modules/dashboards/lib/layoutScope'
 import { normalizeLayoutState, resolveHomeDefault, serializeLayoutStateForStoredShape, type DashboardLayoutState } from '@open-mercato/core/modules/dashboards/lib/layoutState'
 import {
   applyStarterView,
@@ -51,6 +52,11 @@ type LayoutScope = {
   userId: string
   tenantId: string | null
   organizationId: string | null
+}
+
+// Older layouts created by GET have no updatedAt until the first edit.
+function layoutVersion(layout: DashboardLayout | null): Date | null {
+  return layout?.updatedAt ?? layout?.createdAt ?? null
 }
 
 async function loadScopeLayout(em: EntityManager, scope: LayoutScope, options?: { lock?: boolean }): Promise<DashboardLayout | null> {
@@ -102,10 +108,12 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
 
+  const organizationId = await resolveDashboardOrganization(req, container, auth)
+  if (organizationId instanceof Response) return organizationId
   const scope: LayoutScope = {
     userId,
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    organizationId,
   }
 
   const effectiveFeatures = await rbac.getEffectiveFeatures(auth.sub, {
@@ -186,12 +194,14 @@ export async function GET(req: Request) {
       }
     }
     if (hasRegisteredWidgets && !auth.isApiKey) {
+      const now = new Date()
       layout = em.create(DashboardLayout, {
         userId: scope.userId,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
         layoutJson: serializeLayoutStateForStoredShape([], state),
-        createdAt: new Date(),
+        createdAt: now,
+        updatedAt: now,
       })
       em.persist(layout)
       hasChanged = true
@@ -249,7 +259,7 @@ export async function GET(req: Request) {
   const userLabel = userName || userEmail || scope.userId
 
   const response = {
-    updatedAt: layout?.updatedAt ? layout.updatedAt.toISOString() : null,
+    updatedAt: layoutVersion(layout)?.toISOString() ?? null,
     layout: {
       items: state.items,
       ...(state.preferences ? { preferences: state.preferences } : {}),
@@ -313,10 +323,12 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
 
+  const organizationId = await resolveDashboardOrganization(req, container, auth)
+  if (organizationId instanceof Response) return organizationId
   const scope: LayoutScope = {
     userId,
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    organizationId,
   }
 
   const canConfigure = await rbac.userHasAllFeatures(
@@ -438,8 +450,8 @@ export async function PUT(req: Request) {
         assertOptimisticLock({
           resourceKind: RESOURCE_KIND,
           resourceId: scope.userId,
-          expected: readOptimisticLockExpected(req),
-          current: layout?.updatedAt ?? null,
+          expected: expectedVersion,
+          current: layoutVersion(layout),
         })
       } catch (err) {
         if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
@@ -511,7 +523,7 @@ export async function PUT(req: Request) {
   } catch (err) {
     if (isUniqueViolation(err)) {
       const winner = await loadScopeLayout(em.fork({ clear: true }), scope)
-      const currentIso = (winner?.updatedAt ?? new Date()).toISOString()
+      const currentIso = (layoutVersion(winner) ?? new Date()).toISOString()
       return NextResponse.json(buildOptimisticLockConflictBody(currentIso, expectedVersion ?? currentIso), { status: 409 })
     }
     throw err
@@ -523,7 +535,7 @@ export async function PUT(req: Request) {
 
   return NextResponse.json({
     ok: true,
-    updatedAt: layout.updatedAt ? layout.updatedAt.toISOString() : null,
+    updatedAt: layoutVersion(layout)?.toISOString() ?? null,
     ...(storedPreferences ? { preferences: storedPreferences } : {}),
     ...(sanitizedPresets && sanitizedPresets.length > 0 ? { presets: sanitizedPresets } : {}),
     ...(activePresetId ? { activePresetId } : {}),

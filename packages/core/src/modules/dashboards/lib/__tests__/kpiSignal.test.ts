@@ -1,7 +1,7 @@
 import { buildSeriesBuckets, resolveKpiSignal, resolveSeriesWindow } from '../kpiSignal'
 import type { WidgetDataRequest, WidgetDataResponse } from '../../services/widgetDataService'
 
-function response(points: Array<[string, number]>): WidgetDataResponse {
+function response(points: Array<[string, number | null]>): WidgetDataResponse {
   return {
     value: null,
     data: points.map(([groupKey, value]) => ({ groupKey, value })),
@@ -29,6 +29,15 @@ describe('resolveSeriesWindow', () => {
 
   it('returns null without a granularity', () => {
     expect(resolveSeriesWindow({ ...dailyRequest, groupBy: undefined })).toBeNull()
+  })
+
+  it('resolves a weekly preset in the same calendar as the service', () => {
+    const window = resolveSeriesWindow({
+      ...dailyRequest,
+      dateRange: { field: 'placedAt', preset: 'this_week' },
+    }, { weekStartsOn: 0, now: new Date(2026, 9, 14, 12) })
+    expect(window?.from.toISOString()).toBe('2026-10-11T00:00:00.000Z')
+    expect(window?.to.toISOString()).toBe('2026-10-17T00:00:00.000Z')
   })
 })
 
@@ -78,6 +87,30 @@ describe('buildSeriesBuckets', () => {
 describe('resolveKpiSignal', () => {
   const format = (value: number) => value.toFixed(0)
   const now = new Date('2026-10-20T10:00:00.000Z')
+
+  it('keeps the first Sunday group and reports incomplete weeks without a signal', () => {
+    const request: WidgetDataRequest = {
+      ...dailyRequest,
+      groupBy: { field: 'placedAt', granularity: 'week' },
+      dateRange: { field: 'placedAt', from: '2026-10-12', to: '2026-10-18' },
+    }
+    const resolved = resolveKpiSignal(response([['2026-10-11', 4], ['2026-10-18', 6]]), request, {
+      weekStartsOn: 0, fillMissing: true, t, formatValue: format, now,
+    })
+    expect(resolved?.values).toEqual([4, 6])
+    expect(resolved?.starts.map((start) => start.toISOString().slice(0, 10))).toEqual(['2026-10-11', '2026-10-18'])
+    expect(resolved?.completeCount).toBe(1)
+    expect(resolved?.signal).toBeUndefined()
+  })
+
+  it('preserves actual observation dates and real zero averages, skipping absent and null values', () => {
+    const resolved = resolveKpiSignal(response([['2026-10-02', 0], ['2026-10-04', null], ['2026-10-06', 90]]),
+      { ...dailyRequest, metric: { field: 'grandTotalGrossAmount', aggregate: 'avg' } },
+      { fillMissing: false, t, formatValue: format, now: new Date(2026, 9, 6, 12) })
+    expect(resolved?.values).toEqual([0, 90])
+    expect(resolved?.starts.map((start) => start.toISOString().slice(0, 10))).toEqual(['2026-10-02', '2026-10-06'])
+    expect(resolved?.completeCount).toBe(1)
+  })
 
   it('labels routine series as within the normal range with a limits band', () => {
     const days = [10, 12, 9, 11, 10, 13, 9, 11, 12, 10, 11, 9, 10, 12]

@@ -1,7 +1,8 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 
 /**
  * TC-DASH-028: two overlapping saves of the same dashboard layout version.
@@ -10,7 +11,7 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
  * the client loaded; the version check runs on the locked layout row, so exactly one save wins
  * and the other answers 409 instead of silently replacing it.
  *
- * Self-contained: the caller's layout is read first and written back in `finally`.
+ * A fresh user ensures the version comes from the first GET, before any PUT has run.
  */
 
 const LAYOUT = '/api/dashboards/layout'
@@ -18,41 +19,42 @@ const LOCK_HEADER = 'x-om-ext-optimistic-lock-expected-updated-at'
 const ORDERS_KPI = 'dashboards.analytics.ordersKpi'
 
 type LayoutItem = { id: string; widgetId: string; order: number; [key: string]: unknown }
-type Preset = { id: string; name: string; items: LayoutItem[]; preferences?: Record<string, unknown> }
-type LayoutEnvelope = { items?: LayoutItem[]; preferences?: Record<string, unknown>; presets?: Preset[]; activePresetId?: string; homeDefault?: string }
+type Preset = { id: string; name: string; items: LayoutItem[] }
+type LayoutEnvelope = { items?: LayoutItem[]; presets?: Preset[]; activePresetId?: string; homeDefault?: string }
 type LayoutResponse = { layout?: LayoutEnvelope | LayoutItem[]; updatedAt?: string | null }
 
-async function readLayout(request: APIRequestContext, token: string): Promise<{ layout: LayoutEnvelope; updatedAt: string | null }> {
+async function readLayout(request: APIRequestContext, token: string): Promise<{ layout: LayoutEnvelope; updatedAt: string }> {
   const response = await apiRequest(request, 'GET', LAYOUT, { token })
   expect(response.status()).toBe(200)
   const body = await readJsonSafe<LayoutResponse>(response)
   const layout = Array.isArray(body?.layout) ? { items: body.layout } : body?.layout ?? {}
-  return { layout, updatedAt: body?.updatedAt ?? null }
+  const updatedAt = body?.updatedAt
+  if (!updatedAt) throw new Error('GET must return the stored layout version even before the first save')
+  return { layout, updatedAt }
 }
 
 function viewsPayload(name: string, presetId: string): Record<string, unknown> {
   const items: LayoutItem[] = [{ id: randomUUID(), widgetId: ORDERS_KPI, order: 0, size: 'sm' }]
-  return { items, presets: [{ id: presetId, name, items }], activePresetId: presetId }
+  return { items, presets: [{ id: presetId, name, items }], activePresetId: presetId, homeDefault: presetId }
 }
 
 test.describe('TC-DASH-028: concurrent dashboard layout saves', () => {
   test('TC-DASH-028: only one of two saves of the same version is stored, the other gets 409', async ({ request }) => {
-    const token = await getAuthToken(request, 'admin')
-    const original = await readLayout(request, token)
+    const actor = await createMinimalRoleUser(request, {
+      label: 'tc-dash-028',
+      features: ['dashboards.view', 'dashboards.configure', 'analytics.view', 'sales.orders.view'],
+    })
+    const { token } = actor
     const presetId = randomUUID()
     const stamp = Date.now()
 
     try {
-      const baseline = await apiRequest(request, 'PUT', LAYOUT, { token, data: viewsPayload(`QA TC-DASH-028 base ${stamp}`, presetId) })
-      expect(baseline.status(), `the baseline save should pass, got ${JSON.stringify(await readJsonSafe(baseline))}`).toBe(200)
-      const version = (await readJsonSafe<{ updatedAt?: string }>(baseline))?.updatedAt
-      expect(typeof version, 'the save returns the stored version').toBe('string')
-
+      const { updatedAt: version } = await readLayout(request, token)
       const names = [`QA TC-DASH-028 first ${stamp}`, `QA TC-DASH-028 second ${stamp}`]
       const responses = await Promise.all(names.map((name) => apiRequest(request, 'PUT', LAYOUT, {
         token,
         data: viewsPayload(name, presetId),
-        headers: { [LOCK_HEADER]: version as string },
+        headers: { [LOCK_HEADER]: version },
         retryTransport: false,
       })))
       const statuses = responses.map((response) => response.status())
@@ -62,18 +64,28 @@ test.describe('TC-DASH-028: concurrent dashboard layout saves', () => {
       expect(conflict?.code).toBe('optimistic_lock_conflict')
       const stored = await readLayout(request, token)
       expect(stored.layout.presets?.find((preset) => preset.id === presetId)?.name, 'the winning save is the one stored').toBe(names[statuses.indexOf(200)])
-    } finally {
-      const restore = await apiRequest(request, 'PUT', LAYOUT, {
+      expect(stored.updatedAt).not.toBe(version)
+
+      const itemId = stored.layout.items?.[0]?.id
+      if (!itemId) throw new Error('The saved view must have an orders widget')
+      const patch = await apiRequest(request, 'PATCH', `${LAYOUT}/${itemId}`, { token, data: { size: 'lg' } })
+      expect(patch.status()).toBe(200)
+      const patched = await readLayout(request, token)
+      expect(patched.layout.items?.[0]?.size).toBe('lg')
+      expect(patched.layout.homeDefault).toBe(presetId)
+      expect(patched.layout.activePresetId).toBe(presetId)
+      expect(patched.layout.presets).toEqual(stored.layout.presets)
+      expect(patched.updatedAt).not.toBe(stored.updatedAt)
+
+      const stale = await apiRequest(request, 'PUT', LAYOUT, {
         token,
-        data: {
-          items: original.layout.items ?? [],
-          preferences: { ...(original.layout.preferences ?? {}), viewFilters: (original.layout.preferences?.viewFilters as Record<string, unknown> | undefined) ?? {} },
-          presets: original.layout.presets ?? [],
-          ...(original.layout.activePresetId ? { activePresetId: original.layout.activePresetId } : {}),
-          ...(original.layout.homeDefault ? { homeDefault: original.layout.homeDefault } : {}),
-        },
+        data: stored.layout,
+        headers: { [LOCK_HEADER]: stored.updatedAt },
+        retryTransport: false,
       })
-      expect(restore.status(), 'the original layout is written back').toBe(200)
+      expect(stale.status(), 'a stale full save must not overwrite the legacy edit').toBe(409)
+    } finally {
+      await actor.cleanup()
     }
   })
 })

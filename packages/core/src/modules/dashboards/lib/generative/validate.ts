@@ -195,8 +195,7 @@ export function sanitizeGenerativeSpec(input: unknown, options: SanitizeGenerati
   const rawElements = asRecord(source?.elements)
   if (!source || !rawElements) return { spec: { ...EMPTY_GENERATIVE_SPEC, elements: {} }, notes }
 
-  const elements: Record<string, GenerativeElement> = {}
-  const childKeys: Record<string, string[]> = {}
+  const elements = new Map<string, GenerativeElement>()
   for (const [key, rawElement] of Object.entries(rawElements)) {
     const element = asRecord(rawElement)
     if (!element) continue
@@ -207,62 +206,71 @@ export function sanitizeGenerativeSpec(input: unknown, options: SanitizeGenerati
     }
     const props = normalizeProps(element.type, element.props, options, note)
     if (!props) continue
-    elements[key] = { type: element.type, props }
-    childKeys[key] = Array.isArray(element.children) ? element.children.filter((child): child is string => typeof child === 'string') : []
+    const children = CONTAINER_TYPES.has(element.type) && Array.isArray(element.children)
+      ? element.children.filter((child): child is string => typeof child === 'string')
+      : []
+    elements.set(key, { type: element.type, props, children })
   }
 
-  let root = typeof source.root === 'string' && elements[source.root] ? source.root : null
+  let root = typeof source.root === 'string' && elements.has(source.root) ? source.root : null
   if (!root) {
-    const referenced = new Set(Object.values(childKeys).flat())
-    root = Object.keys(elements).find((key) => !referenced.has(key)) ?? null
+    const referenced = new Set<string>()
+    for (const element of elements.values()) {
+      for (const child of element.children ?? []) referenced.add(child)
+    }
+    const keys = Array.from(elements.keys())
+    // A cycle can leave no unreferenced root. Start at the first block and repair its edges.
+    root = keys.find((key) => !referenced.has(key)) ?? keys[0] ?? null
     if (!root) return { spec: { ...EMPTY_GENERATIVE_SPEC, elements: {} }, notes }
   }
 
-  const ordered: string[] = []
+  // Claim each block once, before following its children. The first parent keeps it, and
+  // counting unfinished ancestors against the element budget also bounds recursion depth.
   const seen = new Set<string>()
-  const visit = (key: string) => {
-    if (seen.has(key) || !elements[key]) return
-    seen.add(key)
-    ordered.push(key)
-    for (const child of childKeys[key] ?? []) visit(child)
-  }
-  visit(root)
-  if (!options.partial) {
-    for (const key of Object.keys(elements)) if (!seen.has(key)) notes.push({ kind: 'structure', elementKey: key, detail: 'orphan' })
-  }
-
+  const ancestors = new Set<string>()
+  const finalElements = new Map<string, GenerativeElement>()
   let metrics = 0
-  let kept = 0
-  const dropped = new Set<string>()
-  for (const key of ordered) {
-    const element = elements[key]
-    if (kept >= GENERATIVE_LIMITS.maxElements) { dropped.add(key); notes.push({ kind: 'element_limit', elementKey: key }); continue }
-    if (element.type === 'Metric') {
-      metrics += 1
-      if (metrics > GENERATIVE_LIMITS.maxMetrics) { dropped.add(key); notes.push({ kind: 'metric_limit', elementKey: key }); continue }
-    }
-    kept += 1
-  }
-
-  const finalElements: Record<string, GenerativeElement> = {}
   const attach = (key: string): boolean => {
-    if (dropped.has(key) || !elements[key]) return false
-    const element = elements[key]
+    const element = elements.get(key)
+    if (!element) return false
+    if (seen.has(key)) {
+      if (!options.partial) {
+        notes.push({ kind: 'structure', elementKey: key, detail: ancestors.has(key) ? 'cycle' : 'duplicate_child' })
+      }
+      return false
+    }
+    seen.add(key)
+    if (finalElements.size + ancestors.size >= GENERATIVE_LIMITS.maxElements) {
+      notes.push({ kind: 'element_limit', elementKey: key })
+      return false
+    }
+    if (element.type === 'Metric') {
+      if (metrics >= GENERATIVE_LIMITS.maxMetrics) {
+        notes.push({ kind: 'metric_limit', elementKey: key })
+        return false
+      }
+      metrics += 1
+    }
+    let children: string[] = []
     if (CONTAINER_TYPES.has(element.type)) {
-      const children = (childKeys[key] ?? []).filter((child) => child !== key && attach(child))
+      ancestors.add(key)
+      children = (element.children ?? []).filter(attach)
+      ancestors.delete(key)
       if (children.length === 0 && !options.partial) {
         notes.push({ kind: 'structure', elementKey: key, detail: 'empty_container' })
         return false
       }
-      finalElements[key] = { type: element.type, props: element.props, children }
-      return true
     }
-    finalElements[key] = { type: element.type, props: element.props, children: [] }
+    finalElements.set(key, { ...element, children })
     return true
   }
-  if (!attach(root)) return { spec: { ...EMPTY_GENERATIVE_SPEC, elements: {} }, notes }
+  const attached = attach(root)
+  if (!options.partial) {
+    for (const key of elements.keys()) if (!seen.has(key)) notes.push({ kind: 'structure', elementKey: key, detail: 'orphan' })
+  }
+  if (!attached) return { spec: { ...EMPTY_GENERATIVE_SPEC, elements: {} }, notes }
 
-  const spec: GenerativeSpec = { root, elements: finalElements }
+  const spec: GenerativeSpec = { root, elements: Object.fromEntries(finalElements) }
   const checked = generativeCatalog.validate(spec)
   if (!checked.success) {
     notes.push({ kind: 'invalid_props', detail: 'catalog' })

@@ -24,4 +24,10 @@ describe('fitBreakdownRows', () => {
     expect(fitted.rows.map((row) => row.value)).toEqual([40, 25])
     expect(fitted.hidden).toBe(3)
   })
+
+  it('includes groups beyond the server cap in the panel and exported remainder', () => {
+    const options = { additive: true, remainderLabel: 'Other', truncatedTotal: 125 }
+    expect(fitBreakdownRows(rows, 3, options).rows.map((row) => row.value)).toEqual([40, 25, 60])
+    expect(fitBreakdownRows(rows, rows.length + 1, options).rows.map((row) => row.value)).toEqual([40, 25, 20, 10, 5, 25])
+  })
 })

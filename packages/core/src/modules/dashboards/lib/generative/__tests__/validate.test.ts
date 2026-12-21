@@ -19,6 +19,10 @@ function metric(title: string, query: Record<string, unknown>) {
   return { type: 'Metric', props: { title, query: { entityType: 'sales:orders', aggregate: 'count', ...query } } }
 }
 
+function grid(...children: string[]) {
+  return { type: 'Grid', props: { columns: 2 }, children }
+}
+
 describe('sanitizeGenerativeSpec', () => {
   it('keeps a valid canvas untouched and passes the catalog check', () => {
     const input = {
@@ -35,8 +39,84 @@ describe('sanitizeGenerativeSpec', () => {
     const { spec, notes } = sanitizeGenerativeSpec(input, { entities, allowedWidgetIds: allowed })
     expect(notes).toEqual([])
     expect(Object.keys(spec.elements).sort()).toEqual(['orders', 'queue', 'revenue', 'root', 'tiles', 'trend'])
+    expect(spec.elements.root.children).toEqual(['tiles', 'trend'])
+    expect(spec.elements.tiles.children).toEqual(['orders', 'revenue', 'queue'])
     expect(generativeCatalog.validate(spec).success).toBe(true)
     expect(spec.elements.trend.props).toMatchObject({ kind: 'line', query: { granularity: 'week', limit: 10, dateRangePreset: null } })
+  })
+
+  it('cuts indirect cycles and keeps the remaining canvas renderable during and after streaming', () => {
+    const input = {
+      root: 'root',
+      elements: {
+        root: grid('outer'),
+        outer: { type: 'Section', props: { title: 'Sales' }, children: ['inner'] },
+        inner: grid('root', 'orders'),
+        orders: metric('Orders', {}),
+      },
+    }
+    const options = { entities, allowedWidgetIds: allowed }
+    const { spec, notes } = sanitizeGenerativeSpec(input, options)
+    expect(spec.elements.inner.children).toEqual(['orders'])
+    expect(notes).toEqual([{ kind: 'structure', elementKey: 'root', detail: 'cycle' }])
+    expect(generativeCatalog.validate(spec).success).toBe(true)
+    expect(sanitizeGenerativeSpec(input, { ...options, partial: true })).toEqual({ spec, notes: [] })
+    expect(sanitizeGenerativeSpec(spec, options)).toEqual({ spec, notes: [] })
+  })
+
+  it('returns an empty canvas with a repair note when a cycle has no usable children or root', () => {
+    const input = { elements: { a: grid('b'), b: grid('a') } }
+    const { spec, notes } = sanitizeGenerativeSpec(input, { entities, allowedWidgetIds: allowed })
+    expect(spec).toEqual({ root: '', elements: {} })
+    expect(notes).toContainEqual({ kind: 'structure', elementKey: 'a', detail: 'cycle' })
+  })
+
+  it('keeps only the first reference to a child within a container and across parents', () => {
+    const input = {
+      root: 'root',
+      elements: {
+        root: grid('first', 'second', 'first'),
+        first: grid('orders', 'orders'),
+        second: grid('orders', 'other'),
+        orders: metric('Orders', {}),
+        other: { type: 'Text', props: { body: 'Sales' } },
+      },
+    }
+    const { spec, notes } = sanitizeGenerativeSpec(input, { entities, allowedWidgetIds: allowed })
+    expect(spec.elements.root.children).toEqual(['first', 'second'])
+    expect(spec.elements.first.children).toEqual(['orders'])
+    expect(spec.elements.second.children).toEqual(['other'])
+    expect(notes.filter((note) => note.detail === 'duplicate_child')).toHaveLength(3)
+    expect(generativeCatalog.validate(spec).success).toBe(true)
+  })
+
+  it('counts parent containers toward the element limit and preserves child order', () => {
+    const children = Array.from({ length: GENERATIVE_LIMITS.maxElements + 1 }, (_, index) => `text${index}`)
+    const elements = {
+      root: grid(...children),
+      ...Object.fromEntries(children.map((key) => [key, { type: 'Text', props: { body: key } }])),
+    }
+    const { spec, notes } = sanitizeGenerativeSpec({ root: 'root', elements }, { entities, allowedWidgetIds: allowed })
+    expect(Object.keys(spec.elements)).toHaveLength(GENERATIVE_LIMITS.maxElements)
+    expect(spec.elements.root.children).toEqual(children.slice(0, GENERATIVE_LIMITS.maxElements - 1))
+    expect(notes.filter((note) => note.kind === 'element_limit')).toHaveLength(2)
+  })
+
+  it('bounds traversal depth before descending and keeps valid siblings of an overlong branch', () => {
+    const elements: Record<string, unknown> = {
+      root: grid('g0', 'orders'),
+      orders: metric('Orders', {}),
+    }
+    for (let i = 0; i < 10_000; i += 1) elements[`g${i}`] = grid(`g${i + 1}`)
+    const input = { root: 'root', elements }
+    const options = { entities, allowedWidgetIds: allowed }
+    const { spec, notes } = sanitizeGenerativeSpec(input, options)
+    expect(spec.elements.root.children).toEqual(['orders'])
+    expect(Object.keys(spec.elements)).toHaveLength(2)
+    expect(notes).toContainEqual({ kind: 'element_limit', elementKey: `g${GENERATIVE_LIMITS.maxElements - 1}` })
+    const partial = sanitizeGenerativeSpec(input, { ...options, partial: true })
+    expect(Object.keys(partial.spec.elements)).toHaveLength(GENERATIVE_LIMITS.maxElements)
+    expect(generativeCatalog.validate(partial.spec).success).toBe(true)
   })
 
   it('drops unknown blocks, foreign entities, unknown fields and disallowed widgets with a note each', () => {

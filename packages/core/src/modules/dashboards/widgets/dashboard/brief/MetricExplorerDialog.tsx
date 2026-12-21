@@ -14,6 +14,7 @@ import { useWidgetData } from '@open-mercato/ui/backend/dashboard/widgetData'
 import { resolveDateRange } from '@open-mercato/ui/backend/date-range'
 import { Alert, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { useWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
@@ -25,8 +26,8 @@ import type { AnalyticsRecordsLink } from '@open-mercato/shared/modules/analytic
 import { buildRecordsHref } from '../../../lib/recordsLink'
 import { fitBreakdownRows } from '../../../lib/fitBreakdownRows'
 import { formatCurrency, formatCurrencyWithDecimals } from '../../../lib/formatters'
-import { buildKpiBreakdownRequest, buildKpiRequest, buildKpiSeriesRequest, type KpiKey } from '../../../lib/kpiRequests'
-import { nextBucket, resolveKpiSignal, resolveSeriesWindow, startOfBucket } from '../../../lib/kpiSignal'
+import { buildKpiBreakdownRequest, buildKpiRequest, buildKpiSeriesRequest, getKpiAutoGranularity, type KpiKey } from '../../../lib/kpiRequests'
+import { resolveKpiSignal } from '../../../lib/kpiSignal'
 import type { WidgetDataRequest, WidgetDataResponse } from '../../../services/widgetDataService'
 import { comparisonLabelFor, comparisonRange, formatDayRange } from './PeriodSummary'
 
@@ -113,18 +114,6 @@ function resolveChoice(choice: RangeChoice, dashboard: MetricExplorerRange): Met
   return { from: format(resolved.start, 'yyyy-MM-dd'), to: format(resolved.end, 'yyyy-MM-dd'), compare: dashboard.compare, preset: choice }
 }
 
-function bucketStarts(request: WidgetDataRequest, count: number): { starts: Date[]; granularity: DateGranularity } | null {
-  const window = resolveSeriesWindow(request)
-  if (!window) return null
-  const starts: Date[] = []
-  let cursor = startOfBucket(window.from, window.granularity)
-  while (starts.length < count) {
-    starts.push(cursor)
-    cursor = nextBucket(cursor, window.granularity)
-  }
-  return { starts, granularity: window.granularity }
-}
-
 function formatBucket(date: Date, granularity: DateGranularity, locale?: string): string {
   const options: Intl.DateTimeFormatOptions = granularity === 'year'
     ? { year: 'numeric', timeZone: 'UTC' }
@@ -139,7 +128,8 @@ function humanizeField(field: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-type Summary = { value: WidgetDataResponse; series: WidgetDataResponse; seriesRequest: WidgetDataRequest }
+type Summary = { value: WidgetDataResponse; series: WidgetDataResponse }
+type LoadResult<T> = { request: WidgetDataRequest; data: T | null }
 
 /**
  * The deeper look at one metric, opened from any KPI tile: change the period without leaving, read the
@@ -169,6 +159,7 @@ type MetricExplorerProps = {
 function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, records }: MetricExplorerProps) {
   const t = useT()
   const locale = useLocale()
+  const weekStartsOn = useWeekStartsOn()
   const fetchWidgetData = useWidgetData()
   const reportRef = React.useRef<HTMLAnchorElement>(null)
   const panelRef = React.useRef<HTMLDivElement>(null)
@@ -189,50 +180,56 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, recor
   const dashboardIsPreset = isPresetChoice(dashboardRange.preset)
   const [choice, setChoice] = React.useState<RangeChoice>(isPresetChoice(dashboardRange.preset) ? dashboardRange.preset : 'dashboard')
   const [dimension, setDimension] = React.useState<string>(TIME)
-  const [summary, setSummary] = React.useState<Summary | null>(null)
-  const [breakdown, setBreakdown] = React.useState<{ dimension: string; response: WidgetDataResponse } | null>(null)
-  const [loading, setLoading] = React.useState(true)
-  const [breakdownLoading, setBreakdownLoading] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
+  const [summaryResult, setSummaryResult] = React.useState<LoadResult<Summary> | null>(null)
+  const [breakdownResult, setBreakdownResult] = React.useState<LoadResult<WidgetDataResponse> | null>(null)
 
   const range = React.useMemo(() => resolveChoice(choice, dashboardRange), [choice, dashboardRange])
   const { from, to, compare } = range
-  const loadError = t('dashboards.explorer.error')
+  const { valueRequest, seriesRequest } = React.useMemo(() => ({
+    valueRequest: buildKpiRequest(metricKey, { from, to, compare }),
+    seriesRequest: buildKpiSeriesRequest(metricKey, { from, to, compare }),
+  }), [compare, from, metricKey, to])
+  const breakdownRequest = React.useMemo(() => dimension === TIME
+    ? null
+    : buildKpiBreakdownRequest(metricKey, { from, to, compare }, dimension),
+  [compare, dimension, from, metricKey, to])
+
+  // Match results during render so a new period can never export the previous period's data.
+  const summary = summaryResult?.request === valueRequest ? summaryResult.data : undefined
+  const breakdown = breakdownResult?.request === breakdownRequest ? breakdownResult.data : undefined
+  const loading = summary === undefined
+  const breakdownLoading = breakdownRequest !== null && breakdown === undefined
+  const error = summary === null || breakdown === null ? t('dashboards.explorer.error') : null
 
   React.useEffect(() => {
     let cancelled = false
-    const kpiRange = { from, to, compare }
-    const seriesRequest = buildKpiSeriesRequest(metricKey, kpiRange)
-    setLoading(true)
-    setError(null)
+    setSummaryResult(null)
     Promise.all([
-      fetchWidgetData<WidgetDataResponse>(buildKpiRequest(metricKey, kpiRange)),
+      fetchWidgetData<WidgetDataResponse>(valueRequest),
       fetchWidgetData<WidgetDataResponse>(seriesRequest),
     ])
-      .then(([value, series]) => { if (!cancelled) setSummary({ value, series, seriesRequest }) })
+      .then(([value, series]) => { if (!cancelled) setSummaryResult({ request: valueRequest, data: { value, series } }) })
       .catch((err) => {
         if (cancelled) return
         logger.error('Failed to load metric explorer data', { err })
-        setError(loadError)
+        setSummaryResult({ request: valueRequest, data: null })
       })
-      .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [compare, fetchWidgetData, from, loadError, metricKey, to])
+  }, [fetchWidgetData, seriesRequest, valueRequest, weekStartsOn])
 
   React.useEffect(() => {
-    if (dimension === TIME) return
+    setBreakdownResult(null)
+    if (!breakdownRequest) return
     let cancelled = false
-    setBreakdownLoading(true)
-    fetchWidgetData<WidgetDataResponse>(buildKpiBreakdownRequest(metricKey, { from, to, compare }, dimension))
-      .then((response) => { if (!cancelled) setBreakdown({ dimension, response }) })
+    fetchWidgetData<WidgetDataResponse>(breakdownRequest)
+      .then((response) => { if (!cancelled) setBreakdownResult({ request: breakdownRequest, data: response }) })
       .catch((err) => {
         if (cancelled) return
         logger.error('Failed to load metric breakdown', { err })
-        setError(loadError)
+        setBreakdownResult({ request: breakdownRequest, data: null })
       })
-      .finally(() => { if (!cancelled) setBreakdownLoading(false) })
     return () => { cancelled = true }
-  }, [compare, dimension, fetchWidgetData, from, loadError, metricKey, to])
+  }, [breakdownRequest, fetchWidgetData])
 
   const currency = summary?.value.metadata?.currency ?? null
   const formatValue = React.useCallback((value: number) => {
@@ -241,13 +238,13 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, recor
     return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value)
   }, [currency, locale, metricKey])
 
-  const resolved = React.useMemo(
-    () => (summary ? resolveKpiSignal(summary.series, summary.seriesRequest, { fillMissing: true, t, formatValue }) : undefined),
-    [formatValue, summary, t],
+  const additive = ADDITIVE[metricKey]
+  const buckets = React.useMemo(
+    () => (summary ? resolveKpiSignal(summary.series, seriesRequest, { weekStartsOn, fillMissing: additive, t, formatValue }) : undefined),
+    [additive, formatValue, seriesRequest, summary, t, weekStartsOn],
   )
-  const values = React.useMemo(() => resolved?.values ?? [], [resolved])
-  const signal = resolved?.signal
-  const buckets = React.useMemo(() => (summary ? bucketStarts(summary.seriesRequest, values.length) : null), [summary, values.length])
+  const values = React.useMemo(() => buckets?.values ?? [], [buckets])
+  const signal = buckets?.signal
   const pointLabels = React.useMemo(() => buckets?.starts.map((start) => formatBucket(start, buckets.granularity, locale)) ?? [], [buckets, locale])
   const axisLabels = React.useMemo(() => {
     if (pointLabels.length === 0) return []
@@ -260,13 +257,13 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, recor
   const previous = summary?.value.comparison?.value ?? null
   const deltaPct = total !== null ? relativeChange(total, previous) : null
   const unknownLabel = t('dashboards.analytics.labels.unknown')
-  const breakdownRows = breakdown && breakdown.dimension === dimension
-    ? breakdown.response.data.map((item, index) => ({
+  const breakdownRows = React.useMemo(() => breakdown
+    ? breakdown.data.filter((item) => additive || item.value !== null).map((item, index) => ({
         key: String(item.groupKey ?? index),
         label: formatGroupValueLabel(item.groupLabel ?? item.groupKey, t, unknownLabel),
         value: item.value ?? 0,
       }))
-    : null
+    : null, [additive, breakdown, t, unknownLabel])
   const reportHref = buildRecordsHref(records, { from, to })
   const periodText = formatDayRange(from, to, locale)
   // Scale of the chart, top to bottom; the sparkline spans the same minimum and maximum (values plus the band).
@@ -284,9 +281,9 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, recor
   const formatAverage = metricKey === 'revenue' || metricKey === 'aov'
     ? formatValue
     : (value: number) => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(value)
-  const completeValues = values.slice(0, signal?.completeCount ?? values.length)
+  const completeValues = values.slice(0, buckets?.completeCount ?? 0)
   const hasSeries = completeValues.length > 1
-  const granularity = (buckets ?? resolveSeriesWindow(buildKpiSeriesRequest(metricKey, { from, to, compare })))?.granularity ?? 'day'
+  const granularity = buckets?.granularity ?? getKpiAutoGranularity(range)
   // The arithmetic mean of the complete buckets; the band's centre line can be a different statistic.
   const average = hasSeries ? completeValues.reduce((sum, value) => sum + value, 0) / completeValues.length : null
   const peakIndex = hasSeries ? completeValues.reduce((best, value, index) => (value > completeValues[best] ? index : best), 0) : -1
@@ -311,13 +308,18 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, recor
       note: hasPeak ? pointLabels[peakIndex] : undefined,
     },
   ]
+  const truncated = breakdown?.metadata.truncated === true
+  const truncatedTotal = truncated && additive ? breakdown.value ?? total ?? undefined : undefined
+  const limitedExport = truncated && truncatedTotal === undefined
+  const remainderLabel = t('dashboards.analytics.labels.other')
   const fittedBreakdown = breakdownRows
-    ? fitBreakdownRows(breakdownRows, panelRows, { additive: ADDITIVE[metricKey], remainderLabel: t('dashboards.analytics.labels.other') })
+    ? fitBreakdownRows(breakdownRows, panelRows, { additive, remainderLabel, truncatedTotal })
     : null
 
   const dimensionLabel = dimension === TIME ? t('dashboards.explorer.dimension.time') : t(`dashboards.catalog.fields.${dimension}`, humanizeField(dimension))
   // Exports what is on screen: the open period and view, with raw numbers so a spreadsheet can sum them.
   const exportData = React.useMemo<PreparedExport | null>(() => {
+    if (!summary || error || breakdownLoading) return null
     const currencyColumn = currency ? [{ field: 'currency', header: t('dashboards.explorer.export.columns.currency') }] : []
     if (dimension === TIME) {
       if (!buckets || values.length === 0) return null
@@ -327,17 +329,26 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, recor
       }
     }
     if (!breakdownRows || breakdownRows.length === 0) return null
-    const sum = breakdownRows.reduce((acc, row) => acc + row.value, 0)
+    const rows = truncatedTotal !== undefined
+      ? fitBreakdownRows(breakdownRows, breakdownRows.length + 1, { additive, remainderLabel, truncatedTotal }).rows
+      : breakdownRows
+    const sum = rows.reduce((acc, row) => acc + row.value, 0)
+    const showShare = additive && !limitedExport && sum > 0
     return {
       columns: [
         { field: 'group', header: dimensionLabel },
         { field: 'value', header: title },
-        { field: 'share', header: t('dashboards.explorer.export.columns.share') },
+        ...(showShare ? [{ field: 'share', header: t('dashboards.explorer.export.columns.share') }] : []),
         ...currencyColumn,
       ],
-      rows: breakdownRows.map((row) => ({ group: row.label, value: row.value, share: sum > 0 ? Math.round((row.value / sum) * 1000) / 10 : 0, ...(currency ? { currency } : {}) })),
+      rows: rows.map((row) => ({
+        group: row.label,
+        value: row.value,
+        ...(showShare ? { share: Math.round((row.value / sum) * 1000) / 10 } : {}),
+        ...(currency ? { currency } : {}),
+      })),
     }
-  }, [breakdownRows, buckets, currency, dimension, dimensionLabel, t, title, values])
+  }, [additive, breakdownLoading, breakdownRows, buckets, currency, dimension, dimensionLabel, error, limitedExport, remainderLabel, summary, t, title, truncatedTotal, values])
 
   const handleExport = () => {
     if (!exportData) return
@@ -437,7 +448,7 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, recor
                       <Sparkline
                         values={values}
                         band={signal?.band}
-                        completeCount={signal?.completeCount}
+                        completeCount={buckets?.completeCount}
                         highlightIndexes={signal?.highlightIndexes}
                         pointLabels={pointLabels}
                         formatValue={formatValue}
@@ -463,7 +474,7 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, recor
                   </li>
                 ) : null}
                 {signal?.highlightIndexes?.length ? <li className="flex items-center gap-2"><span className="size-2.5 rounded-full bg-chart-1" aria-hidden="true" />{t('dashboards.widgets.brief.detail.legendSignal')}</li> : null}
-                {signal && signal.completeCount !== undefined && signal.completeCount < values.length ? (
+                {buckets && buckets.completeCount < values.length ? (
                   <li className="flex items-center gap-2"><span className="w-5 border-t-2 border-dotted border-chart-1" aria-hidden="true" />{t('dashboards.widgets.brief.detail.legendInProgress')}</li>
                 ) : null}
               </ul>
@@ -475,8 +486,10 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, recor
           )
         ) : fittedBreakdown && fittedBreakdown.rows.length > 0 ? (
           <div className="space-y-2">
-            <BreakdownList rows={fittedBreakdown.rows} sort={false} formatValue={formatValue} locale={locale} />
-            {fittedBreakdown.hidden > 0 ? <p className="text-base text-muted-foreground">{t('dashboards.explorer.more', { count: fittedBreakdown.hidden })}</p> : null}
+            <BreakdownList rows={fittedBreakdown.rows} sort={false} showShare={additive && !limitedExport} formatValue={formatValue} locale={locale} />
+            {limitedExport ? (
+              <p className="text-sm text-muted-foreground">{t('dashboards.explorer.limited', { count: breakdownRows?.length ?? 0 })}</p>
+            ) : fittedBreakdown.hidden > 0 ? <p className="text-base text-muted-foreground">{t('dashboards.explorer.more', { count: fittedBreakdown.hidden })}</p> : null}
           </div>
         ) : (
           <p className="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">

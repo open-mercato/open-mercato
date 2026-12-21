@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { parseBucketDate } from '../../../lib/bucketDate'
@@ -59,6 +60,7 @@ const CustomMetricWidgetClient: React.FC<DashboardWidgetComponentProps<CustomMet
 }) => {
   const t = useT()
   const locale = useLocale()
+  const weekStartsOn = useWeekStartsOn()
   const hydrated = React.useMemo(() => hydrateSettings(settings), [settings])
   const { catalog, loading: catalogLoading, error: catalogError } = useCustomMetricCatalog()
   const [data, setData] = React.useState<WidgetDataResponse | null>(null)
@@ -127,7 +129,7 @@ const CustomMetricWidgetClient: React.FC<DashboardWidgetComponentProps<CustomMet
   const valueLabel = selectedMetric?.label ?? t('dashboards.analytics.labels.value')
   const groupedRows = data?.data ?? []
   // A trend has a point for every day of the period, also the quiet ones; see `fillTimeSeriesGaps`.
-  const seriesRows = selectedGroup?.kind === 'timestamp' ? fillTimeSeriesGaps(groupedRows, request) ?? groupedRows : groupedRows
+  const seriesRows = selectedGroup?.kind === 'timestamp' ? fillTimeSeriesGaps(groupedRows, request, { weekStartsOn }) ?? groupedRows : groupedRows
   const chartRows: ChartRow[] = seriesRows.map((item) => ({
     group: selectedGroup?.kind === 'timestamp' ? formatDateGroup(item.groupKey, normalized.granularity, locale) : formatGroupValueLabel(('groupLabel' in item ? item.groupLabel : null) ?? item.groupKey, t, unknownLabel),
     [VALUE_KEY]: item.value ?? 0,

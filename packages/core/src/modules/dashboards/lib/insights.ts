@@ -4,6 +4,8 @@ import { generateObject } from 'ai'
 import type { AwilixContainer } from 'awilix'
 import { createContainer } from 'awilix'
 import type { CacheStrategy } from '@open-mercato/cache'
+import type { FirstDayOfWeek } from '@open-mercato/shared/lib/date-locale/types'
+import { reportDashboardsError } from './apiErrors'
 import { resolveDashboardAiModel } from './dashboardAiModel'
 import { z } from 'zod'
 import { resolveEntityFeatureAccess } from './widgetDataBatch'
@@ -94,15 +96,20 @@ export type InsightsScope = {
   tenantId: string
   organizationIds?: string[]
   effectiveOrgScope?: string[] | 'all'
+  partitions?: Array<{ entityType: string; organizationIds?: string[]; cachePartitionKey: string }>
 }
 
-export type ComputeInsightsDeps = {
+type EntityAccess =
+  | { allowedEntityTypes: ReadonlySet<string>; checkFeatures?: never }
+  | { allowedEntityTypes?: never; checkFeatures(features: string[]): Promise<boolean> }
+
+export type ComputeInsightsDeps = EntityAccess & {
+  weekStartsOn?: FirstDayOfWeek
   widgetDataService: {
     fetchWidgetData(request: WidgetDataRequest): Promise<WidgetDataResponse>
   }
   authorizeWidgetRequest?(request: WidgetDataRequest): Promise<WidgetDataRequest>
   analyticsRegistry: Pick<AnalyticsRegistry, 'getRequiredFeatures' | 'getLegacyRequiredFeatures'>
-  checkFeatures(features: string[]): Promise<boolean>
   cache?: CacheStrategy | null
   now?: () => Date
   container?: AwilixContainer
@@ -177,16 +184,19 @@ function buildInsightsCacheKey(
   scope: InsightsScope,
   range: KpiRangeInput,
   locale: string | undefined,
+  weekStartsOn: FirstDayOfWeek = 1,
   effectiveRequests?: InsightWidgetRequests[],
 ): string {
   const hash = createHash('sha256')
   hash.update(JSON.stringify({
     tenantId: scope.tenantId,
     effectiveOrgScope: resolveEffectiveOrgScope(scope),
+    partitions: scope.partitions,
     from: range.from,
     to: range.to,
     compare: range.compare,
     locale: resolveDigestLanguage(locale).code,
+    weekStartsOn,
     version: INSIGHTS_CACHE_VERSION,
     effectiveRequests,
   }))
@@ -337,7 +347,9 @@ async function fetchDigestTrends(
         const series = await readSeries(deps, seriesRequest)
         const trend = mapKpiSeriesToTrend(series)
         if (trend.length > 0) trends[key] = trend
-      } catch {
+      } catch (error) {
+        // A missing series leaves the other trends and deterministic KPI values usable.
+        reportDashboardsError(error, 'insights.trend_failed', { metric: key })
       }
     }),
   )
@@ -424,11 +436,12 @@ async function computeMetricSignal(
   key: KpiKey,
   seriesRequest: WidgetDataRequest,
 ): Promise<InsightMetricSignal | null> {
-  const window = resolveSeriesWindow(seriesRequest)
+  const now = deps.now?.()
+  const window = resolveSeriesWindow(seriesRequest, { weekStartsOn: deps.weekStartsOn, now })
   if (!window) return null
   try {
     const series = await readSeries(deps, seriesRequest)
-    const buckets = buildSeriesBuckets(series, window, { fillMissing: key !== 'aov', now: deps.now?.() })
+    const buckets = buildSeriesBuckets(series, window, { fillMissing: key !== 'aov', now })
     const result = analyzeKpiSeries(buckets)
     if (result.status === 'insufficient') return null
     return {
@@ -521,13 +534,17 @@ export async function computeInsights(
     valueRequest: buildKpiRequest(key, range),
     seriesRequest: buildKpiSeriesRequest(key, range),
   })).filter(({ valueRequest }) => deps.analyticsRegistry.getRequiredFeatures(valueRequest.entityType) !== null)
-  const access = await resolveEntityFeatureAccess(
-    requests.map(({ valueRequest }) => valueRequest.entityType),
-    (entityType) => deps.analyticsRegistry.getRequiredFeatures(entityType),
-    deps.checkFeatures,
-    (entityType) => deps.analyticsRegistry.getLegacyRequiredFeatures?.(entityType),
-  )
-  const allowedRequests = requests.filter(({ valueRequest }) => access.get(valueRequest.entityType) !== false)
+  const access = deps.allowedEntityTypes
+    ? deps.allowedEntityTypes
+    : await resolveEntityFeatureAccess(
+        requests.map(({ valueRequest }) => valueRequest.entityType),
+        (entityType) => deps.analyticsRegistry.getRequiredFeatures(entityType),
+        deps.checkFeatures,
+        (entityType) => deps.analyticsRegistry.getLegacyRequiredFeatures?.(entityType),
+      )
+  const allowedRequests = requests.filter(({ valueRequest }) => (
+    access instanceof Map ? access.get(valueRequest.entityType) === true : access.has(valueRequest.entityType)
+  ))
   const authorize = deps.authorizeWidgetRequest
   const effectiveRequests = authorize
     ? await Promise.all(allowedRequests.map(async ({ key, valueRequest, seriesRequest }) => ({
@@ -541,6 +558,7 @@ export async function computeInsights(
     scope,
     range,
     deps.locale,
+    deps.weekStartsOn,
     isDeepStrictEqual(allowedRequests, effectiveRequests) ? undefined : effectiveRequests,
   )
   const cachedEntry = await readCachedInsights(deps.cache, cacheKey)

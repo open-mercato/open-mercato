@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
 import { ShoppingCart } from 'lucide-react'
 import type { DashboardDateRangeCompare, DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useWidgetData, type WidgetDataFetcher } from '@open-mercato/ui/backend/dashboard/widgetData'
@@ -87,6 +88,7 @@ const OrdersKpiWidget: React.FC<DashboardWidgetComponentProps<OrdersKpiSettings>
 }) => {
   const t = useT()
   const locale = useLocale()
+  const weekStartsOn = useWeekStartsOn()
   const hydrated = React.useMemo(() => hydrateSettings(settings), [settings])
   const [value, setValue] = React.useState<number | null>(null)
   const [delta, setDelta] = React.useState<KpiTrend | undefined>(undefined)
@@ -98,9 +100,9 @@ const OrdersKpiWidget: React.FC<DashboardWidgetComponentProps<OrdersKpiSettings>
   const formatCount = React.useCallback((count: number) => count.toLocaleString(locale, { maximumFractionDigits: 1 }), [locale])
   const resolvedSignal = React.useMemo(
     () => hydrated.signalMode === 'xmr' && series
-      ? resolveKpiSignal(series.response, series.request, { fillMissing: true, t, formatValue: formatCount })
+      ? resolveKpiSignal(series.response, series.request, { weekStartsOn, fillMissing: true, t, formatValue: formatCount })
       : undefined,
-    [hydrated.signalMode, series, t, formatCount],
+    [hydrated.signalMode, series, t, formatCount, weekStartsOn],
   )
   const sparkline = resolvedSignal?.values ?? (series ? mapKpiSeriesToTrend(series.response) : undefined)
   const fetchWidgetData = useWidgetData()

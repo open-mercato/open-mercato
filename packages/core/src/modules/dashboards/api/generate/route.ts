@@ -106,6 +106,7 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
+  // Keep the widget catalog lookup isolated from the generated view session.
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const rbac = container.resolve('rbacService') as RbacService
   const userId = String(auth.sub)

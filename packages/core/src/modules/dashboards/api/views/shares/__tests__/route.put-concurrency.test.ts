@@ -1,3 +1,5 @@
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { GET, PUT } from '../route'
 
@@ -44,6 +46,9 @@ const services: Record<string, unknown> = {
   rbacService: { userHasAllFeatures: jest.fn(async () => true) },
 }
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => auth.orgId),
+}))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: async () => auth }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({ resolve: (name: string) => services[name] }),
@@ -123,4 +128,16 @@ test('writers that send no version are still serialized and replace rather than 
   expect(first.status).toBe(200)
   expect(second.status).toBe(200)
   expect(rows.map((row) => row.recipientUserId)).toEqual([userC])
+})
+
+test('uses the selected organization for the layout, mutation guards and recipient updates', async () => {
+  jest.mocked(resolveAuthorizedOrganizationIdForRequest).mockResolvedValueOnce('org-2')
+  const response = await put([userB])
+
+  expect(response.status).toBe(200)
+  const selected = { tenantId: auth.tenantId, organizationId: 'org-2' }
+  expect(jest.mocked(runRouteMutationGuards).mock.calls[0][0].auth).toMatchObject(selected)
+  expect(findLayout.mock.calls[0][2]).toMatchObject(selected)
+  expect(findRows.mock.calls[0][2]).toMatchObject(selected)
+  expect(rows).toContainEqual(expect.objectContaining({ ...selected, recipientUserId: userB }))
 })

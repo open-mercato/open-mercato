@@ -87,6 +87,27 @@ function createMemoryCache(): CacheStrategy {
 }
 
 describe('computeInsights', () => {
+  test('partitions weekly signals by week start and reuses the same calendar', async () => {
+    const fetchWidgetData = jest.fn(async (_request: WidgetDataRequest) => response(0, null))
+    const deps: ComputeInsightsDeps = {
+      widgetDataService: { fetchWidgetData },
+      analyticsRegistry: createRegistry({ 'customers:entities': [] }),
+      checkFeatures: async () => true,
+      cache: createMemoryCache(),
+      ...createProviderDeps(),
+    }
+    const scope = { tenantId: 'tenant-1' }
+    const range = { ...RANGE, from: '2026-04-06', to: '2026-06-27' }
+    const monday = await computeInsights(deps, scope, range)
+    const sunday = await computeInsights({ ...deps, weekStartsOn: 0 }, scope, range)
+    const repeated = await computeInsights({ ...deps, weekStartsOn: 0 }, scope, range)
+    expect(monday.metrics[0].signal?.periods).toBe(11)
+    expect(sunday.cached).toBe(false)
+    expect(sunday.metrics[0].signal?.periods).toBe(12)
+    expect(repeated.cached).toBe(true)
+    expect(fetchWidgetData).toHaveBeenCalledTimes(4)
+  })
+
   test('queries only registered entities when sales is disabled', async () => {
     const fetchWidgetData = jest.fn(async (_request: WidgetDataRequest) => response(5, 4))
     const result = await computeInsights({

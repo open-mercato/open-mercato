@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
 import Link from 'next/link'
 import { format } from 'date-fns/format'
 import { AlertTriangle, ArrowRight, ArrowUpRight, CircleAlert, CircleDollarSign, Info, Maximize2, Receipt, Search, ShoppingCart, UserPlus, type LucideIcon } from 'lucide-react'
@@ -157,6 +158,7 @@ const ScopedBrief: React.FC<DashboardWidgetComponentProps<Record<string, never>>
 }) => {
   const t = useT()
   const locale = useLocale()
+  const weekStartsOn = useWeekStartsOn()
   const fetchWidgetData = useWidgetData()
   const range = React.useMemo(() => resolveRange(context), [context])
   const [data, setData] = React.useState<BriefData | null>(null)
@@ -215,6 +217,7 @@ const ScopedBrief: React.FC<DashboardWidgetComponentProps<Record<string, never>>
     for (const [key, entry] of Object.entries(series) as Array<[KpiKey, SeriesEntry | undefined]>) {
       if (!entry) continue
       const resolved = resolveKpiSignal(entry.response, entry.request, {
+        weekStartsOn,
         fillMissing: key !== 'aov',
         t,
         formatValue: (value) => formatMetricValue(key, value, locale, entry.response.metadata?.currency ?? null),
@@ -222,7 +225,7 @@ const ScopedBrief: React.FC<DashboardWidgetComponentProps<Record<string, never>>
       if (resolved) out[key] = { ...resolved, request: entry.request }
     }
     return out
-  }, [locale, series, t])
+  }, [locale, series, t, weekStartsOn])
 
   if (loading && !data) {
     return (

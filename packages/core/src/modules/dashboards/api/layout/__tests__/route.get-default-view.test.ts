@@ -20,6 +20,7 @@ const rbac = {
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return null
     if (name === 'em') return em
     if (name === 'rbacService') return rbac
     throw new Error(`Unexpected container resolve: ${name}`)
@@ -56,8 +57,14 @@ jest.mock('@open-mercato/core/modules/dashboards/lib/access', () => ({
   resolveAllowedWidgetIds: (...args: unknown[]) => resolveAllowedWidgetIdsMock(...args),
 }))
 
+jest.mock('@open-mercato/core/modules/dashboards/lib/layoutScope', () => ({
+  resolveDashboardOrganization: jest.fn(),
+}))
+
+import { resolveDashboardOrganization } from '@open-mercato/core/modules/dashboards/lib/layoutScope'
 import { registerAnalyticsModuleConfigs } from '@open-mercato/shared/modules/analytics'
 import { analyticsConfig as customersAnalyticsConfig } from '@open-mercato/core/modules/customers/analytics'
+import { PATCH } from '../[itemId]/route'
 import { GET, PUT } from '../route'
 
 registerAnalyticsModuleConfigs([customersAnalyticsConfig])
@@ -108,6 +115,7 @@ describe('dashboards layout GET: the CRM view as the starting view', () => {
     em.create.mockImplementation((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'rec', ...payload }))
     rbac.getEffectiveFeatures.mockResolvedValue(crmFeatures)
     rbac.userHasAllFeatures.mockResolvedValue(true)
+    jest.mocked(resolveDashboardOrganization).mockResolvedValue(organizationId)
     loadAllWidgetsMock.mockResolvedValue(registry)
     resolveAllowedWidgetIdsMock.mockResolvedValue(allWidgetIds)
   })
@@ -118,7 +126,10 @@ describe('dashboards layout GET: the CRM view as the starting view', () => {
     const response = await GET(buildRequest())
     const body = await response.json()
 
-    const stored = em.create.mock.calls[0][1].layoutJson as StoredState
+    const created = em.create.mock.calls[0][1]
+    expect(created.updatedAt).toBeInstanceOf(Date)
+    expect(body.updatedAt).toBe(created.updatedAt.toISOString())
+    const stored = created.layoutJson as StoredState
     expect(stored.presets).toHaveLength(1)
     expect(stored.presets?.[0].name).toBe('CRM')
     expect(stored.presets?.[0].items).toHaveLength(10)
@@ -184,9 +195,11 @@ describe('dashboards layout GET: the CRM view as the starting view', () => {
   })
 
   it('does not offer the view a second time, also after the user deleted it', async () => {
-    const storedLayout: { id: string; layoutJson: unknown } = {
+    const storedLayout = {
       id: 'layout-1',
       layoutJson: { items: [...automaticItems], starterViews: ['crm'] },
+      createdAt: new Date('2026-11-27T10:00:00.000Z'),
+      updatedAt: null,
     }
     em.findOne.mockResolvedValue(storedLayout)
 
@@ -195,7 +208,55 @@ describe('dashboards layout GET: the CRM view as the starting view', () => {
 
     expect((storedLayout.layoutJson as StoredState).presets).toBeUndefined()
     expect(body.layout.presets).toBeUndefined()
+    expect(body.updatedAt).toBe(storedLayout.createdAt.toISOString())
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it.each(['GET', 'PUT', 'PATCH'])('stops %s before accessing a rejected organization', async (method) => {
+    const denied = new Response(null, { status: 422 })
+    jest.mocked(resolveDashboardOrganization).mockResolvedValueOnce(denied)
+    const item = automaticItems[0]
+    const request = new Request('http://localhost/api/dashboards/layout', {
+      method,
+      body: method === 'GET' ? undefined : JSON.stringify(method === 'PUT' ? { items: [item] } : { size: 'lg' }),
+    })
+    const result = method === 'GET' ? await GET(request)
+      : method === 'PUT' ? await PUT(request)
+        : await PATCH(request, { params: { itemId: item.id } })
+
+    expect(result).toBe(denied)
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('keeps the selected organization and home view across a full save and a legacy item edit', async () => {
+    const selected = '55555555-5555-4555-8555-555555555555'
+    jest.mocked(resolveDashboardOrganization).mockResolvedValue(selected)
+    const item = automaticItems[0]
+    const preset = { id: 'my-view', name: 'My view', items: [item] }
+    const storedLayout = { layoutJson: { items: [], starterViews: ['crm'] } }
+    em.findOne.mockResolvedValue(storedLayout)
+
+    const saved = await PUT(new Request('http://localhost/api/dashboards/layout', {
+      method: 'PUT',
+      body: JSON.stringify({ items: [item], presets: [preset], activePresetId: preset.id, homeDefault: preset.id }),
+    }))
+    expect(saved.status).toBe(200)
+    const patched = await PATCH(new Request(`http://localhost/api/dashboards/layout/${item.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ size: 'lg' }),
+    }), { params: { itemId: item.id } })
+    expect(patched.status).toBe(200)
+    const body = await (await GET(buildRequest())).json()
+
+    expect(body.context.organizationId).toBe(selected)
+    expect(body.layout.homeDefault).toBe(preset.id)
+    expect(body.layout.activePresetId).toBe(preset.id)
+    expect(body.layout.items[0].size).toBe('lg')
+    expect(body.layout.presets[0].items[0].size).toBe(item.size)
+    expect(storedLayout.layoutJson.starterViews).toEqual(['crm'])
+    expect(em.findOne.mock.calls.map(([, where]) => where.organizationId)).toEqual([selected, selected, selected])
+    expect(em.flush).toHaveBeenCalledTimes(2)
   })
 
   it('carries the marker through a save that does not send it', async () => {

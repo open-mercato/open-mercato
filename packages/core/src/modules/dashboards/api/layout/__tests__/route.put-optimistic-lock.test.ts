@@ -25,6 +25,7 @@ const rbac = {
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return null
     if (name === 'em') return em
     if (name === 'rbacService') return rbac
     throw new Error(`Unexpected container resolve: ${name}`)
@@ -33,6 +34,10 @@ const container = {
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
+}))
+
+jest.mock('@open-mercato/core/modules/dashboards/lib/layoutScope', () => ({
+  resolveDashboardOrganization: async () => organizationId,
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -45,14 +50,18 @@ jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/dashboards/lib/widgets', () => ({
-  loadAllWidgets: jest.fn(async () => [{ metadata: { id: 'sales-summary' } }]),
+  loadAllWidgets: jest.fn(async () => [{ key: 'sales:summary', moduleId: 'sales', metadata: { id: 'sales-summary' } }]),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: async () => null,
 }))
 
 jest.mock('@open-mercato/core/modules/dashboards/lib/access', () => ({
   resolveAllowedWidgetIds: jest.fn(async () => ['sales-summary']),
 }))
 
-import { PUT } from '../route'
+import { GET, PUT } from '../route'
 
 const storedVersion = new Date('2026-11-10T09:00:00.000Z')
 
@@ -68,7 +77,7 @@ function buildRequest(expectedVersion?: string): Request {
 }
 
 describe('dashboards layout PUT optimistic lock', () => {
-  let stored: { layoutJson: unknown; updatedAt: Date | null }
+  let stored: { layoutJson: unknown; updatedAt: Date | null; createdAt?: Date }
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -92,6 +101,20 @@ describe('dashboards layout PUT optimistic lock', () => {
     expect(stored.layoutJson).toEqual({ items: [], presets: [{ id: 'view-a', name: 'Sales', items: [] }] })
   })
 
+  it('checks the creation timestamp on older layouts that have never been updated', async () => {
+    stored.updatedAt = null
+    stored.createdAt = storedVersion
+
+    const stale = await PUT(buildRequest('2026-11-10T08:00:00.000Z'))
+    expect(stale.status).toBe(409)
+    expect((await stale.json()).currentUpdatedAt).toBe(storedVersion.toISOString())
+    expect(em.flush).not.toHaveBeenCalled()
+
+    const matching = await PUT(buildRequest(storedVersion.toISOString()))
+    expect(matching.status).toBe(200)
+    expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
   it('saves when the version matches and returns the new version', async () => {
     const response = await PUT(buildRequest(storedVersion.toISOString()))
 
@@ -109,7 +132,24 @@ describe('dashboards layout PUT optimistic lock', () => {
     expect(em.flush).toHaveBeenCalledTimes(1)
   })
 
-  it('lets only one of two overlapping saves of the same version through', async () => {
+  it.each(['first', 'existing'])('accepts just one overlapping save of the %s layout version', async (scenario) => {
+    if (scenario === 'first') {
+      em.findOne.mockResolvedValueOnce(null)
+      em.create.mockImplementationOnce((_entity: unknown, data: typeof stored) => {
+        stored = data
+        return stored
+      })
+    }
+    jest.useFakeTimers({ now: storedVersion })
+    let version: string
+    try {
+      const loaded = await GET(new Request('http://localhost/api/dashboards/layout'))
+      version = (await loaded.json()).updatedAt
+      expect(version).toBe(storedVersion.toISOString())
+    } finally {
+      jest.useRealTimers()
+    }
+    em.flush.mockClear()
     let queue: Promise<unknown> = Promise.resolve()
     em.transactional.mockImplementation((work: (tem: unknown) => Promise<unknown>) => {
       const run = queue.then(() => work(em))
@@ -122,8 +162,8 @@ describe('dashboards layout PUT optimistic lock', () => {
     })
 
     const [first, second] = await Promise.all([
-      PUT(buildRequest(storedVersion.toISOString())),
-      PUT(buildRequest(storedVersion.toISOString())),
+      PUT(buildRequest(version)),
+      PUT(buildRequest(version)),
     ])
 
     expect([first.status, second.status].sort()).toEqual([200, 409])

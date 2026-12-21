@@ -29,6 +29,7 @@ export function sharedViewKey(view: Pick<SharedDashboardView, 'ownerUserId' | 'p
 export type ViewShareAudience = 'organization' | 'selected'
 /** The audience picked while creating a view; a chosen list of people is set later in the share dialog. */
 export type NewViewAudience = 'private' | 'organization'
+type CreateView = (name: string, audience?: NewViewAudience) => void | Promise<boolean | void>
 
 export type DashboardHeaderProps = {
   dateRange: DashboardGlobalDateRange
@@ -45,7 +46,7 @@ export type DashboardHeaderProps = {
   onSelectPreset: (id: string) => void
   onSelectShared: (view: SharedDashboardView) => void
   /** Creates an empty saved view with this name and opens it for editing. */
-  onCreateView: (name: string, audience?: NewViewAudience) => void
+  onCreateView: CreateView
   /** Whether the user may open a view to the whole organization; adds the audience choice to view creation. */
   canShareOrganization?: boolean
   onDateRangeChange: (next: DashboardGlobalDateRange) => void
@@ -181,7 +182,7 @@ type ViewTabsProps = {
   onSelectBrief: () => void
   onSelectPreset: (id: string) => void
   onSelectShared: (view: SharedDashboardView) => void
-  onCreateView: (name: string, audience?: NewViewAudience) => void
+  onCreateView: CreateView
   canShareOrganization: boolean
 }
 
@@ -291,19 +292,20 @@ function ViewTabs({ briefAvailable, briefActive, presets, activePresetId, shared
   )
 }
 
-function NewViewPopover({ atLimit, onCreate, canShareOrganization }: { atLimit: boolean; onCreate: (name: string, audience?: NewViewAudience) => void; canShareOrganization: boolean }) {
+function NewViewPopover({ atLimit, onCreate, canShareOrganization }: { atLimit: boolean; onCreate: CreateView; canShareOrganization: boolean }) {
   const t = useT()
   const [open, setOpen] = React.useState(false)
   const [name, setName] = React.useState('')
   const [audience, setAudience] = React.useState<NewViewAudience>('private')
   const trimmed = name.trim()
-  const submit = (event: React.FormEvent) => {
+  const submit = async (event: React.FormEvent) => {
     event.preventDefault()
     if (!trimmed || atLimit) return
-    onCreate(trimmed, canShareOrganization ? audience : 'private')
+    setOpen(false)
+    // Keep the entered name and audience available for a retry if persistence fails.
+    if (await onCreate(trimmed, canShareOrganization ? audience : 'private') === false) return
     setName('')
     setAudience('private')
-    setOpen(false)
   }
   return (
     <Popover open={open} onOpenChange={setOpen}>

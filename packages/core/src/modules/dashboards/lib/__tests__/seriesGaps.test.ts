@@ -11,6 +11,20 @@ const request = (aggregate: 'count' | 'sum' | 'avg'): WidgetDataRequest => ({
 const now = new Date('2026-11-10T12:00:00.000Z')
 
 describe('fillTimeSeriesGaps', () => {
+  it('fills only missing Sundays for a tenant whose week begins on Sunday', () => {
+    const filled = fillTimeSeriesGaps([
+      { groupKey: '2026-10-11', value: 4 },
+      { groupKey: '2026-10-25', value: 6 },
+    ], {
+      ...request('sum'),
+      groupBy: { field: 'placedAt', granularity: 'week' },
+      dateRange: { field: 'placedAt', from: '2026-10-12', to: '2026-10-31' },
+    }, { weekStartsOn: 0, now })
+    expect(filled?.map((point) => [point.groupKey.slice(0, 10), point.value])).toEqual([
+      ['2026-10-11', 4], ['2026-10-18', 0], ['2026-10-25', 6],
+    ])
+  })
+
   it('lays counts onto every day of the period, with zero on quiet days', () => {
     const filled = fillTimeSeriesGaps([
       { groupKey: '2026-10-12T00:00:00.000Z', value: 2 },

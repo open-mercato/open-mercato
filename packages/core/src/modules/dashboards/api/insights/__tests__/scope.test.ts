@@ -9,6 +9,7 @@ const salesOrdersConfig = {
   fieldMappings: { createdAt: { dbColumn: 'created_at', type: 'timestamp' } },
 }
 const registry = {
+  getRequiredFeatures: (type: string) => type === 'sales:orders' ? ['sales.orders.view'] : null,
   getAllEntityConfigs: () => [salesOrdersConfig],
   getEntityConfig: (entityType: string) => (entityType === salesOrdersConfig.entityId ? salesOrdersConfig : null),
 }
@@ -33,6 +34,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 jest.mock('../../../lib/insights', () => ({ computeInsights: jest.fn() }))
 jest.mock('../../../services/widgetDataService', () => ({
+  buildWidgetDataCachePartitionKey: () => 'actor-features',
   createWidgetDataService: jest.fn(() => ({})),
   WidgetDataValidationError: class extends Error {},
 }))
@@ -54,7 +56,8 @@ describe('dashboard analytics request organization scope', () => {
     jest.mocked(computeInsights).mockImplementation(async (deps) => ({
       metrics: [],
       digest: null,
-      aiAvailable: await deps.checkFeatures(['sales.orders.view']),
+      aiAvailable: Boolean(deps.allowedEntityTypes?.has('sales:orders')),
+      findings: [],
       cached: false,
     }))
   })
@@ -65,16 +68,17 @@ describe('dashboard analytics request organization scope', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ aiAvailable: false })
     expect(rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', ['sales.orders.view'], { tenantId: 'tenant-1', organizationId: 'org-b' })
-    expect(createWidgetDataService).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', organizationIds: ['org-b'] }, registry, cache, baseCurrencyService, mockRecordGuard)
+    expect(createWidgetDataService).not.toHaveBeenCalled()
     expect(jest.mocked(computeInsights).mock.calls[0][0].cache).toBe(cache)
   })
 
   test('insights applies record access and bypasses organization-wide caches when active', async () => {
     mockRecordGuard.isActive = true
+    rbac.userHasAllFeatures.mockResolvedValue(true)
     const response = await insights(new Request('http://localhost/api/dashboards/insights?from=2026-06-01&to=2026-06-30'))
 
     expect(response.status).toBe(200)
-    expect(createWidgetDataService).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', organizationIds: ['org-b'] }, registry, undefined, baseCurrencyService, mockRecordGuard)
+    expect(createWidgetDataService).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', organizationIds: ['org-b'], actorUserId: auth.sub, cachePartitionKey: 'actor-features' }, registry, undefined, baseCurrencyService, mockRecordGuard)
     expect(jest.mocked(computeInsights).mock.calls[0][0].cache).toBeUndefined()
   })
 
@@ -118,10 +122,10 @@ describe('dashboard analytics request organization scope', () => {
 
     await insights(new Request('http://localhost/api/dashboards/insights?from=2026-06-01&to=2026-06-30'))
 
-    expect(createWidgetDataService).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', organizationIds: [] }, registry, cache, baseCurrencyService, mockRecordGuard)
+    expect(createWidgetDataService).not.toHaveBeenCalled()
     expect(computeInsights).toHaveBeenCalledWith(expect.anything(), {
-      tenantId: 'tenant-1', organizationIds: [], effectiveOrgScope: [],
+      tenantId: 'tenant-1', organizationIds: [], effectiveOrgScope: [], partitions: [],
     }, expect.anything())
-    expect(rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', ['sales.orders.view'], { tenantId: 'tenant-1', organizationId: null })
+    expect(rbac.userHasAllFeatures).not.toHaveBeenCalled()
   })
 })

@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
 import { DashboardLayout } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardLayoutItemPatchSchema } from '@open-mercato/core/modules/dashboards/data/validators'
+import { resolveDashboardOrganization } from '@open-mercato/core/modules/dashboards/lib/layoutScope'
 import { normalizeLayoutState, serializeLayoutStateForStoredShape } from '@open-mercato/core/modules/dashboards/lib/layoutState'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -58,10 +59,12 @@ export async function PATCH(req: Request, ctx: { params?: { itemId?: string } })
     return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
 
+  const organizationId = await resolveDashboardOrganization(req, container, auth)
+  if (organizationId instanceof Response) return organizationId
   const scope = {
     userId,
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    organizationId,
   }
 
   const canConfigure = await rbac.userHasAllFeatures(
@@ -97,41 +100,38 @@ export async function PATCH(req: Request, ctx: { params?: { itemId?: string } })
     parsed.data = updated.data
   }
 
-  const layout = await em.findOne(DashboardLayout, {
-    userId: scope.userId,
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    deletedAt: null,
-  })
-  if (!layout) {
-    return NextResponse.json({ error: 'Layout not found' }, { status: 404 })
-  }
+  // Serialize legacy item edits with full-layout saves so both work from the latest saved views.
+  const error = await em.transactional(async (tem) => {
+    const layout = await tem.findOne(DashboardLayout, {
+      userId: scope.userId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      deletedAt: null,
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+    if (!layout) {
+      return NextResponse.json({ error: 'Layout not found' }, { status: 404 })
+    }
 
-  const layoutState = normalizeLayoutState(layout.layoutJson)
-  const idx = layoutState.items.findIndex((item) => item.id === layoutItemId)
-  if (idx === -1) {
-    return NextResponse.json({ error: 'Layout item not found' }, { status: 404 })
-  }
-
-  const current = layoutState.items[idx]
-  if (!current) {
-    return NextResponse.json({ error: 'Layout item not found' }, { status: 404 })
-  }
-  const items = [...layoutState.items]
-  items[idx] = {
-    ...current,
-    size: parsed.data.size ?? current.size ?? DEFAULT_SIZE,
-    height: parsed.data.height ?? current.height,
-    accent: parsed.data.accent ?? current.accent,
-    settings: parsed.data.settings ?? current.settings,
-  }
-  layout.layoutJson = serializeLayoutStateForStoredShape(layout.layoutJson, {
-    items,
-    ...(layoutState.preferences ? { preferences: layoutState.preferences } : {}),
-    ...(layoutState.presets ? { presets: layoutState.presets } : {}),
-    ...(layoutState.activePresetId ? { activePresetId: layoutState.activePresetId } : {}),
+    const layoutState = normalizeLayoutState(layout.layoutJson)
+    const idx = layoutState.items.findIndex((item) => item.id === layoutItemId)
+    const current = layoutState.items[idx]
+    if (!current) {
+      return NextResponse.json({ error: 'Layout item not found' }, { status: 404 })
+    }
+    const items = [...layoutState.items]
+    items[idx] = {
+      ...current,
+      size: parsed.data.size ?? current.size ?? DEFAULT_SIZE,
+      height: parsed.data.height ?? current.height,
+      accent: parsed.data.accent ?? current.accent,
+      settings: parsed.data.settings ?? current.settings,
+    }
+    layout.layoutJson = serializeLayoutStateForStoredShape(layout.layoutJson, { ...layoutState, items })
+    layout.updatedAt = new Date()
+    await tem.flush()
+    return null
   })
-  await em.flush()
+  if (error) return error
 
   await guardResult.runAfterSuccess()
 

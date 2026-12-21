@@ -1,3 +1,5 @@
+import { LockMode } from '@mikro-orm/postgresql'
+
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
@@ -5,6 +7,7 @@ const layoutItemId = '66666666-6666-4666-8666-666666666666'
 
 const em = {
   fork: jest.fn(),
+  transactional: jest.fn(),
   find: jest.fn(),
   findOne: jest.fn(),
   create: jest.fn(),
@@ -32,6 +35,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
 }))
 
+jest.mock('@open-mercato/core/modules/dashboards/lib/layoutScope', () => ({
+  resolveDashboardOrganization: async () => organizationId,
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({ sub: userId, tenantId, orgId: organizationId })),
 }))
@@ -49,6 +56,7 @@ function buildRequest(): Request {
 describe('dashboards layout item route mutation guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    em.transactional.mockImplementation(async (work: (tem: unknown) => unknown) => work(em))
     em.flush.mockResolvedValue(undefined)
     rbac.loadAcl.mockResolvedValue({ isSuperAdmin: true, features: [] })
     rbac.userHasAllFeatures.mockResolvedValue(true)
@@ -114,7 +122,7 @@ describe('dashboards layout item route mutation guard', () => {
     })
   })
 
-  it('preserves saved presets and activePresetId when patching an item', async () => {
+  it('locks the layout and preserves the saved views, home default and starter markers', async () => {
     const presetId = '77777777-7777-4777-8777-777777777777'
     const layout = {
       layoutJson: {
@@ -127,6 +135,8 @@ describe('dashboards layout item route mutation guard', () => {
           },
         ],
         activePresetId: presetId,
+        homeDefault: presetId,
+        starterViews: ['crm'],
       },
     }
     em.findOne.mockResolvedValue(layout)
@@ -134,6 +144,12 @@ describe('dashboards layout item route mutation guard', () => {
     const response = await PATCH(buildRequest(), { params: { itemId: layoutItemId } })
 
     expect(response.status).toBe(200)
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(em.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      { userId, tenantId, organizationId, deletedAt: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+    )
     expect(layout.layoutJson).toEqual({
       items: [{ id: layoutItemId, widgetId: 'sales-summary', order: 0, priority: 0, size: 'lg', settings: undefined }],
       presets: [
@@ -144,6 +160,8 @@ describe('dashboards layout item route mutation guard', () => {
         },
       ],
       activePresetId: presetId,
+      homeDefault: presetId,
+      starterViews: ['crm'],
     })
   })
 })

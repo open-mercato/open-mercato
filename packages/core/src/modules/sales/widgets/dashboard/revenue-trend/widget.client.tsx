@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useWidgetData } from '@open-mercato/ui/backend/dashboard/widgetData'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
@@ -92,6 +93,7 @@ const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSet
 }) => {
   const t = useT()
   const locale = useLocale()
+  const weekStartsOn = useWeekStartsOn()
   const hydrated = React.useMemo(() => hydrateSettings(settings), [settings])
   const [data, setData] = React.useState<LineChartDataItem[]>([])
   const [currency, setCurrency] = React.useState<string | null>(null)
@@ -109,7 +111,7 @@ const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSet
       const request = buildRevenueTrendRequest(hydrated, context)
       const result = await fetchWidgetData<WidgetDataResponse>(request)
       // Every bucket of the period gets a point, zero where nothing was sold; see `fillTimeSeriesGaps`.
-      const sortedData = fillTimeSeriesGaps(result.data, request) ?? [...result.data].sort((a, b) => {
+      const sortedData = fillTimeSeriesGaps(result.data, request, { weekStartsOn }) ?? [...result.data].sort((a, b) => {
         const aTime = new Date(a.groupKey as string || 0).getTime()
         const bTime = new Date(b.groupKey as string || 0).getTime()
         return aTime - bTime
@@ -127,7 +129,7 @@ const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSet
       setLoading(false)
       onRefreshStateChange?.(false)
     }
-  }, [context, hydrated, fetchWidgetData, locale, onRefreshStateChange, t])
+  }, [context, hydrated, fetchWidgetData, locale, onRefreshStateChange, t, weekStartsOn])
 
   React.useEffect(() => {
     refresh().catch(() => {})

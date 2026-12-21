@@ -1,6 +1,8 @@
 "use client"
 
-import * as React from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useOptionalLocale } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '../utils/apiCall'
 
 const CATALOG_ENDPOINT = '/api/dashboards/analytics/catalog'
@@ -28,8 +30,6 @@ export type AnalyticsFilterValue = { value: string; label: string }
 
 type CatalogResponse = { entities?: Array<Partial<AnalyticsCatalogEntity> & { entityType?: string }> }
 
-let catalogPromise: Promise<AnalyticsCatalogEntity[]> | null = null
-
 async function fetchCatalog(): Promise<AnalyticsCatalogEntity[]> {
   const call = await apiCall<CatalogResponse>(CATALOG_ENDPOINT)
   if (!call.ok || !call.result || !Array.isArray(call.result.entities)) {
@@ -45,38 +45,20 @@ async function fetchCatalog(): Promise<AnalyticsCatalogEntity[]> {
     }))
 }
 
-/**
- * Loads the analytics catalog once per page. A caller without access to the catalog, or a failed
- * request, resolves to an empty list and the next call tries again.
- */
-export function loadAnalyticsCatalog(): Promise<AnalyticsCatalogEntity[]> {
-  if (!catalogPromise) {
-    catalogPromise = fetchCatalog().catch(() => {
-      catalogPromise = null
-      return []
-    })
-  }
-  return catalogPromise
-}
-
-export function resetAnalyticsCatalogCache(): void {
-  catalogPromise = null
-}
-
-/** The analytics catalog, or `null` while it loads or while `enabled` is false. */
+/** Only mounted cards in the same scope and language share a catalog request. */
 export function useAnalyticsCatalog(enabled = true): AnalyticsCatalogEntity[] | null {
-  const [entities, setEntities] = React.useState<AnalyticsCatalogEntity[] | null>(null)
-  React.useEffect(() => {
-    if (!enabled) return
-    let cancelled = false
-    void loadAnalyticsCatalog().then((loaded) => {
-      if (!cancelled) setEntities(loaded)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [enabled])
-  return entities
+  const scopeVersion = useOrganizationScopeVersion()
+  const locale = useOptionalLocale()
+  const query = useQuery({
+    queryKey: ['dashboards', 'analytics-catalog', scopeVersion, locale],
+    queryFn: fetchCatalog,
+    enabled,
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+  })
+  if (!enabled || query.isPending) return null
+  return query.data ?? []
 }
 
 /** Values a filter field of one entity can offer, with their labels. A failed request reads as none. */

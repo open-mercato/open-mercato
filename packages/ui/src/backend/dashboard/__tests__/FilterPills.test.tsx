@@ -44,6 +44,18 @@ describe('FilterPills', () => {
     expect(all[1].loadValues).not.toHaveBeenCalled()
   })
 
+  it('lets the user replace a selection without exceeding the stored value limit', async () => {
+    const choices = Array.from({ length: 51 }, (_, index) => ({ value: String(index), label: 'Item ' + index }))
+    const field = { ...fields()[1], loadValues: async () => choices }
+    const value: KeyedDeclaredFilter[] = [{ key: field.key, operator: 'in', values: choices.slice(0, 50).map((item) => item.value) }]
+    renderWithProviders(<FilterPills fields={[field]} value={value} onChange={jest.fn()} max={5} />, { dict })
+    fireEvent.click(await screen.findByText('Item 0 +49'))
+    const extra = await screen.findByRole('checkbox', { name: 'Item 50' })
+    expect(extra).toBeDisabled()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Item 0' }))
+    expect(extra).toBeEnabled()
+  })
+
   it('removes a filter', () => {
     const onChange = jest.fn()
     const value: KeyedDeclaredFilter[] = [

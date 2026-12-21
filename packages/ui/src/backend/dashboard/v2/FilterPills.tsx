@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { MAX_STORED_FILTER_VALUES } from '@open-mercato/shared/modules/dashboard/blockQuery'
 import { Link2, Plus, Tag as TagIcon, UserRound, X } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -234,6 +235,7 @@ function FilterPill({ fieldKey, label, kind, filter, options, startOpen, onOpen,
 
   const toggleValue = (optionValue: string) => {
     const has = selection.values.includes(optionValue)
+    if (!has && selection.values.length >= MAX_STORED_FILTER_VALUES) return
     update({ ...selection, values: has ? selection.values.filter((entry) => entry !== optionValue) : [...selection.values, optionValue] })
   }
 
@@ -316,7 +318,11 @@ function FilterPill({ fieldKey, label, kind, filter, options, startOpen, onOpen,
             ) : null}
             {visibleOptions.map((option) => (
               <label key={option.value} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-muted">
-                <Checkbox checked={selection.values.includes(option.value)} onCheckedChange={() => toggleValue(option.value)} />
+                <Checkbox
+                  checked={selection.values.includes(option.value)}
+                  disabled={selection.values.length >= MAX_STORED_FILTER_VALUES && !selection.values.includes(option.value)}
+                  onCheckedChange={() => toggleValue(option.value)}
+                />
                 <span className="min-w-0 flex-1 truncate text-sm">{option.label}</span>
               </label>
             ))}

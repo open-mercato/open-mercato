@@ -2,24 +2,20 @@ import { dashboardRangeDays, isoDateToUtcMs, MAX_DASHBOARD_DATE_RANGE_DAYS } fro
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CacheStrategy } from '@open-mercato/cache'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { resolveOptionalBaseCurrencyResolver } from '../../lib/optionalBaseCurrency'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsErrorSchema, dashboardsTag } from '../openapi'
 import { computeInsights, type InsightsScope } from '../../lib/insights'
-import { kpiEntityType } from '../../lib/kpiRequests'
-import { runWidgetDataBeforeInterceptors } from '../../lib/widgetDataInterceptors'
+import { KPI_KEYS, kpiEntityType } from '../../lib/kpiRequests'
+import { createDashboardDataReader } from '../../lib/dashboardDataReader'
 import type { AnalyticsRegistry } from '../../services/analyticsRegistry'
-import { createWidgetDataService, WidgetDataValidationError } from '../../services/widgetDataService'
+import { WidgetDataValidationError } from '../../services/widgetDataService'
 import { dashboardsErrorResponse, reportDashboardsError } from '../../lib/apiErrors'
 
 const logger = createLogger('dashboards').child({ component: 'insights-api' })
@@ -129,7 +125,7 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const analyticsRegistry = container.resolve<AnalyticsRegistry>('analyticsRegistry')
-  const rbacService = container.resolve<RbacService>('rbacService')
+  // Isolate concurrent widget reads from the request identity map.
   const em = (container.resolve('em') as EntityManager).fork({
     clear: true,
     freshEventManager: true,
@@ -137,50 +133,40 @@ export async function GET(req: Request) {
   })
 
   const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(orgScope, auth)
-  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
-  const cache = recordAccess.isActive ? undefined : container.resolve<CacheStrategy>('cache')
-  const widgetDataService = createWidgetDataService(
-    em,
-    { tenantId, organizationIds },
-    analyticsRegistry,
-    cache,
-    resolveOptionalBaseCurrencyResolver(container),
-    recordAccess,
-  )
+  const { organizationIds } = resolveOrganizationScopeFilter(orgScope, auth)
   const { locale, translate } = await resolveTranslations()
 
   try {
-    const rbacScope = { tenantId, organizationId: rbacOrganizationId }
-    const userFeatures = await rbacService.getGrantedFeatures(auth.sub, rbacScope)
+    const reader = await createDashboardDataReader(req, container, em, auth, tenantId, orgScope)
+    const types = [...new Set(KPI_KEYS.map(kpiEntityType))]
+    const entities = new Map(await Promise.all(types.map(async (type) => [type, await reader.forEntity(type)] as const)))
+    const requireEntity = (type: string) => {
+      const entity = entities.get(type)
+      if (!entity) throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+      return entity
+    }
     const result = await computeInsights(
       {
-        widgetDataService,
+        widgetDataService: {
+          fetchWidgetData: (request) => requireEntity(request.entityType).service.fetchWidgetData(request),
+        },
         authorizeWidgetRequest: async (request) => {
-          const intercepted = await runWidgetDataBeforeInterceptors(req, structuredClone(request), {
-            em,
-            container,
-            userId: auth.sub,
-            tenantId,
-            organizationId: rbacOrganizationId ?? '',
-            organizationIds: organizationIds ?? null,
-            auth,
-            userFeatures,
-          })
+          const intercepted = await requireEntity(request.entityType).authorize(request)
           if (!intercepted.ok) throw new CrudHttpError(intercepted.statusCode, intercepted.body)
           return intercepted.request
         },
         analyticsRegistry,
         container,
-        checkFeatures: (features) => {
-          if (features.length === 0) return Promise.resolve(true)
-          return rbacService.userHasAllFeatures(auth.sub, features, rbacScope)
-        },
-        cache,
+        allowedEntityTypes: new Set(types.filter((type) => entities.get(type))),
+        cache: reader.cache,
+        ...reader.calendar,
         locale,
         translate,
       },
-      buildInsightsScope(tenantId, organizationIds),
+      {
+        ...buildInsightsScope(tenantId, organizationIds),
+        partitions: [...entities.values()].flatMap((entity) => entity ? [entity.partition] : []),
+      },
       parsed.data,
     )
     const metrics = result.metrics.map((metric) => ({

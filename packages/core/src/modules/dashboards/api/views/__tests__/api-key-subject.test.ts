@@ -1,3 +1,5 @@
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { GET as getShares } from '../shares/route'
@@ -41,6 +43,7 @@ jest.mock('@open-mercato/shared/modules/analytics', () => ({
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: async () => null,
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => auth.orgId),
 }))
 
 const resolveSubject = jest.mocked(resolveUserDataSubject)
@@ -88,4 +91,18 @@ describe.each(Object.entries(calls))('%s with an API key', (_name, call) => {
     expect(findOne).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
   })
+})
+
+test('a stale selected organization cannot update attention state in the home organization', async () => {
+  resolveSubject.mockResolvedValue(boundUser)
+  jest.mocked(resolveAuthorizedOrganizationIdForRequest).mockRejectedValueOnce(
+    new CrudHttpError(422, { code: 'organization_selection_invalid' }),
+  )
+
+  const response = await calls['POST /attention/state']()
+
+  expect(response.status).toBe(422)
+  expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+  expect(findOne).not.toHaveBeenCalled()
+  expect(em.flush).not.toHaveBeenCalled()
 })

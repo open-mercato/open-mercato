@@ -149,13 +149,13 @@ export function buildKpiSeriesRequest(key: KpiKey, range: KpiRangeInput): Widget
   }
 }
 
-/** The KPI's measure split by one field of its entity (status, channel, customer), largest groups first. */
-export function buildKpiBreakdownRequest(key: KpiKey, range: KpiRangeInput, field: string, limit = 8): WidgetDataRequest {
+/** Omit the limit to let the service report truncation and the full total at its built-in cap. */
+export function buildKpiBreakdownRequest(key: KpiKey, range: KpiRangeInput, field: string, limit?: number): WidgetDataRequest {
   const definition = KPI_DEFINITIONS[key]
   return {
     entityType: definition.entityType,
     metric: definition.metric,
-    groupBy: { field, limit, resolveLabels: true },
+    groupBy: { field, ...(limit === undefined ? {} : { limit }), resolveLabels: true },
     dateRange: {
       field: definition.dateField,
       from: range.from,

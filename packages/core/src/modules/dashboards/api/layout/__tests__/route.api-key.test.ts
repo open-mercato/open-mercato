@@ -6,7 +6,7 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 const actorId = 'api_key:44444444-4444-4444-8444-444444444444'
 const itemId = '55555555-5555-4555-8555-555555555555'
-const lockedRead = (method: string) => (method === 'PUT' ? [{ lockMode: LockMode.PESSIMISTIC_WRITE }] : [])
+const lockedRead = (method: string) => (method === 'GET' ? [] : [{ lockMode: LockMode.PESSIMISTIC_WRITE }])
 const authMock = jest.fn<Promise<AuthContext>, []>()
 const findUser = jest.fn()
 const em: Record<string, jest.Mock> = { fork: jest.fn(), transactional: jest.fn(), findOne: jest.fn(), create: jest.fn(), persist: jest.fn(), flush: jest.fn() }
@@ -22,6 +22,9 @@ const container = {
   },
 }
 
+jest.mock('@open-mercato/core/modules/dashboards/lib/layoutScope', () => ({
+  resolveDashboardOrganization: async (_req: Request, _container: unknown, auth: AuthContext) => auth.orgId ?? null,
+}))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: () => authMock() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => container }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: (...args: unknown[]) => findUser(...args) }))

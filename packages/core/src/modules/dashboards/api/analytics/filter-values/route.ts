@@ -1,18 +1,14 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CacheStrategy } from '@open-mercato/cache'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { dashboardsErrorSchema, dashboardsTag } from '../../openapi'
 import type { AnalyticsRegistry } from '../../../services/analyticsRegistry'
 import {
-  createWidgetDataService,
   type WidgetDataRequest,
   type WidgetDataResponse,
   WidgetDataEncryptionUnavailableError,
@@ -20,9 +16,7 @@ import {
   WidgetDataValidationError,
 } from '../../../services/widgetDataService'
 import { collectFilterValues } from '../../../lib/filterValues'
-import { resolveEntityFeatureAccess } from '../../../lib/widgetDataBatch'
-import { runWidgetDataBeforeInterceptors } from '../../../lib/widgetDataInterceptors'
-import { resolveOptionalBaseCurrencyResolver } from '../../../lib/optionalBaseCurrency'
+import { createDashboardDataReader } from '../../../lib/dashboardDataReader'
 import { dashboardsErrorResponse, reportDashboardsError } from '../../../lib/apiErrors'
 
 const logger = createLogger('dashboards').child({ component: 'analytics-filter-values' })
@@ -80,21 +74,9 @@ export async function POST(req: Request) {
 
   const container = await createRequestContainer()
   const analyticsRegistry = container.resolve<AnalyticsRegistry>('analyticsRegistry')
-  const rbacService = container.resolve<RbacService>('rbacService')
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
 
-  const knownEntityTypes = parsed.data.entityTypes.filter((entityType) => analyticsRegistry.isValidEntityType(entityType))
-  const access = await resolveEntityFeatureAccess(
-    knownEntityTypes,
-    (entityType) => analyticsRegistry.getRequiredFeatures(entityType),
-    (features) => {
-      if (features.length === 0) return Promise.resolve(true)
-      return rbacService.userHasAllFeatures(auth.sub, features, { tenantId, organizationId: rbacOrganizationId })
-    },
-  )
-  const readableEntityTypes = knownEntityTypes.filter((entityType) => access.get(entityType) !== false)
-
+  // Isolate concurrent widget reads from the request identity map.
   const em = (container.resolve('em') as EntityManager).fork({
     clear: true,
     freshEventManager: true,
@@ -102,29 +84,16 @@ export async function POST(req: Request) {
   })
 
   try {
-    const cache = container.resolve<CacheStrategy>('cache')
-    const service = createWidgetDataService(
-      em,
-      { tenantId, organizationIds },
-      analyticsRegistry,
-      cache,
-      resolveOptionalBaseCurrencyResolver(container),
-    )
-    const userFeatures = await rbacService.getGrantedFeatures(auth.sub, { tenantId, organizationId: rbacOrganizationId })
-
+    const reader = await createDashboardDataReader(req, container, em, auth, tenantId, scope)
+    const known = [...new Set(parsed.data.entityTypes)].filter((type) => analyticsRegistry.isValidEntityType(type))
+    const readable = await Promise.all(known.map(async (type) => (await reader.forEntity(type)) ? type : null))
+    const readableEntityTypes = readable.filter((type): type is string => type !== null)
     const fetchGroups = async (request: WidgetDataRequest): Promise<WidgetDataResponse> => {
-      const intercepted = await runWidgetDataBeforeInterceptors(req, request, {
-        em,
-        container,
-        userId: auth.sub,
-        tenantId,
-        organizationId: rbacOrganizationId ?? '',
-        organizationIds: organizationIds ?? null,
-        auth,
-        userFeatures,
-      })
+      const entity = await reader.forEntity(request.entityType)
+      if (!entity) return EMPTY_GROUPS
+      const intercepted = await entity.authorize(request)
       if (!intercepted.ok) return EMPTY_GROUPS
-      return service.fetchWidgetData(intercepted.request)
+      return entity.service.fetchWidgetData(intercepted.request)
     }
 
     const result = await collectFilterValues({

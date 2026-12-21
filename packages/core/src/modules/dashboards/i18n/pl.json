@@ -273,6 +273,7 @@
   "dashboards.explorer.facts.current": "Ten okres",
   "dashboards.explorer.facts.peak": "Najwyższa wartość",
   "dashboards.explorer.facts.previous": "Poprzedni okres",
+  "dashboards.explorer.limited": "Eksport CSV obejmuje tylko {count} największych grup.",
   "dashboards.explorer.more": "+{count} więcej",
   "dashboards.explorer.noData": "Brak danych w tym okresie",
   "dashboards.explorer.open": "Zobacz szczegóły: {metric}",

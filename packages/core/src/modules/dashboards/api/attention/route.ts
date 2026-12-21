@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CacheStrategy } from '@open-mercato/cache'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -15,24 +14,13 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { DashboardAttentionState } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardsErrorSchema, dashboardsTag } from '../openapi'
 import { evaluateAttention } from '../../lib/attention'
-import { runWidgetDataBeforeInterceptors } from '../../lib/widgetDataInterceptors'
-import type { AnalyticsRegistry } from '../../services/analyticsRegistry'
-import { createWidgetDataService } from '../../services/widgetDataService'
+import { createDashboardDataReader } from '../../lib/dashboardDataReader'
 import { dashboardsErrorResponse, reportDashboardsError } from '../../lib/apiErrors'
 
 const logger = createLogger('dashboards').child({ component: 'attention-api' })
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['dashboards.view'] },
-}
-
-type RbacFeatureService = {
-  userHasAllFeatures: (
-    userId: string,
-    features: string[],
-    scope: { tenantId: string; organizationId?: string | null },
-  ) => Promise<boolean>
-  getGrantedFeatures: (userId: string, scope: { tenantId: string; organizationId?: string | null }) => Promise<string[]>
 }
 
 const attentionItemSchema = z.object({
@@ -56,23 +44,18 @@ export async function GET(req: Request) {
   if (!tenantId) return await dashboardsErrorResponse('dashboards.errors.tenant_required', 'Tenant context is required', 400)
 
   const container = await createRequestContainer()
-  const analyticsRegistry = container.resolve<AnalyticsRegistry>('analyticsRegistry')
-  const rbacService = container.resolve<RbacFeatureService>('rbacService')
+  // Isolate concurrent widget reads from the request identity map.
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(orgScope, auth)
-  const cache = container.resolve<CacheStrategy>('cache')
-  const widgetDataService = createWidgetDataService(em, { tenantId, organizationIds }, analyticsRegistry, cache)
+  const { rbacOrganizationId: organizationId } = resolveOrganizationScopeFilter(orgScope, auth)
   const userId = await resolveUserDataSubject(em, auth)
   if (!userId) {
     const { translate } = await resolveTranslations()
     return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
-  const organizationId = rbacOrganizationId
-  const rbacScope = { tenantId, organizationId }
 
   try {
-    const userFeatures = await rbacService.getGrantedFeatures(auth.sub, rbacScope)
+    const reader = await createDashboardDataReader(req, container, em, auth, tenantId, orgScope)
     const states = await findWithDecryption(
       em,
       DashboardAttentionState,
@@ -82,26 +65,16 @@ export async function GET(req: Request) {
     )
     const result = await evaluateAttention({
       rules: getAllAnalyticsAttentionRules(),
-      fetchCount: (request) => widgetDataService.fetchWidgetData(request),
-      authorize: async (request) => {
-        const intercepted = await runWidgetDataBeforeInterceptors(req, structuredClone(request), {
-          em,
-          container,
-          userId: auth.sub,
-          tenantId,
-          organizationId: organizationId ?? '',
-          organizationIds: organizationIds ?? null,
-          auth,
-          userFeatures,
-        })
-        return intercepted.ok ? intercepted.request : null
+      canRead: async (rule) => Boolean(await reader.forEntity(rule.entityId, rule.requiredFeatures)),
+      authorize: async (request, rule) => {
+        const entity = await reader.forEntity(rule.entityId, rule.requiredFeatures)
+        const intercepted = await entity?.authorize(request)
+        return intercepted?.ok ? intercepted.request : null
       },
-      canRead: async (rule) => {
-        const entityFeatures = analyticsRegistry.getRequiredFeatures(rule.entityId)
-        if (entityFeatures === null) return false
-        const features = [...entityFeatures, ...(rule.requiredFeatures ?? [])]
-        if (features.length === 0) return true
-        return rbacService.userHasAllFeatures(auth.sub, features, rbacScope)
+      fetchCount: async (request, rule) => {
+        const entity = await reader.forEntity(rule.entityId, rule.requiredFeatures)
+        if (!entity) throw new Error('Missing authorized attention entity')
+        return entity.service.fetchWidgetData(request)
       },
       states: states.map((state) => ({
         ruleId: state.ruleId,

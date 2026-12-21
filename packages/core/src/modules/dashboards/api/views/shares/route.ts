@@ -1,3 +1,4 @@
+import { resolveDashboardOrganization } from '../../../lib/layoutScope'
 import { NextResponse } from 'next/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
@@ -63,10 +64,13 @@ export async function GET(req: Request) {
   if (!presetId && !listAll) return await dashboardsErrorResponse('dashboards.errors.preset_id_required', 'presetId is required', 400)
 
   const container = await createRequestContainer()
+  // Keep share lookups and writes separate from any pending owner layout changes.
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const rbac = container.resolve('rbacService') as RbacService
-  const rbacScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
-  if (!(await rbac.userHasAllFeatures(String(auth.sub), [SHARE_FEATURE], rbacScope))) {
+  const organizationId = await resolveDashboardOrganization(req, container, auth)
+  if (organizationId instanceof Response) return organizationId
+  const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId }
+  if (!(await rbac.userHasAllFeatures(String(auth.sub), [SHARE_FEATURE], scope))) {
     return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
   }
 
@@ -75,7 +79,6 @@ export async function GET(req: Request) {
     const { translate } = await resolveTranslations()
     return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
-  const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
   if (!presetId) {
     const ownRows = await findWithDecryption(em, DashboardViewShare, {
       ownerUserId,
@@ -86,7 +89,7 @@ export async function GET(req: Request) {
     }, {}, { tenantId: scope.tenantId, organizationId: scope.organizationId })
     return NextResponse.json({
       views: summarizeViewShares(ownRows),
-      canShareEveryone: await rbac.userHasAllFeatures(String(auth.sub), [SHARE_ORGANIZATION_FEATURE], rbacScope),
+      canShareEveryone: await rbac.userHasAllFeatures(String(auth.sub), [SHARE_ORGANIZATION_FEATURE], scope),
     })
   }
   const rows = await loadOwnerShareRows(em, ownerUserId, presetId, scope)
@@ -97,8 +100,8 @@ export async function GET(req: Request) {
     everyone: rows.some(isOrganizationShare),
     isDefault: rows.some((row) => row.isDefault),
     version: resolveShareVersion(rows),
-    canSetDefault: await rbac.userHasAllFeatures(String(auth.sub), [SET_DEFAULT_FEATURE], rbacScope),
-    canShareEveryone: await rbac.userHasAllFeatures(String(auth.sub), [SHARE_ORGANIZATION_FEATURE], rbacScope),
+    canSetDefault: await rbac.userHasAllFeatures(String(auth.sub), [SET_DEFAULT_FEATURE], scope),
+    canShareEveryone: await rbac.userHasAllFeatures(String(auth.sub), [SHARE_ORGANIZATION_FEATURE], scope),
   })
 }
 
@@ -113,14 +116,16 @@ export async function PUT(req: Request) {
   }
 
   const container = await createRequestContainer()
+  // Keep share lookups and writes separate from any pending owner layout changes.
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const rbac = container.resolve('rbacService') as RbacService
-  const rbacScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
-  if (!(await rbac.userHasAllFeatures(String(auth.sub), [SHARE_FEATURE], rbacScope))) {
+  const organizationId = await resolveDashboardOrganization(req, container, auth)
+  if (organizationId instanceof Response) return organizationId
+  const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId }
+  if (!(await rbac.userHasAllFeatures(String(auth.sub), [SHARE_FEATURE], scope))) {
     return await dashboardsErrorResponse('api.errors.forbidden', 'Forbidden', 403)
   }
 
-  const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
   const ownerUserId = await resolveUserDataSubject(em, auth)
   if (!ownerUserId) {
     const { translate } = await resolveTranslations()
@@ -147,9 +152,9 @@ export async function PUT(req: Request) {
     parsed.data = updated.data
   }
 
-  const canSetDefault = await rbac.userHasAllFeatures(String(auth.sub), [SET_DEFAULT_FEATURE], rbacScope)
+  const canSetDefault = await rbac.userHasAllFeatures(String(auth.sub), [SET_DEFAULT_FEATURE], scope)
   const isDefault = canSetDefault ? parsed.data.isDefault : false
-  const canShareEveryone = await rbac.userHasAllFeatures(String(auth.sub), [SHARE_ORGANIZATION_FEATURE], rbacScope)
+  const canShareEveryone = await rbac.userHasAllFeatures(String(auth.sub), [SHARE_ORGANIZATION_FEATURE], scope)
   const everyone = canShareEveryone ? parsed.data.everyone : false
   const presetId = parsed.data.presetId
   const userIds = parsed.data.userIds.filter((id) => id !== ownerUserId)

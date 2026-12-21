@@ -1,3 +1,4 @@
+import { resolveDashboardOrganization } from '../../../lib/layoutScope'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -29,9 +30,12 @@ export async function GET(req: Request) {
   if (!auth) return await dashboardsErrorResponse('api.errors.unauthorized', 'Unauthorized', 401)
 
   const container = await createRequestContainer()
+  // Isolate shared layouts from the current user’s managed dashboard entities.
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const rbac = container.resolve('rbacService') as RbacService
-  const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
+  const organizationId = await resolveDashboardOrganization(req, container, auth)
+  if (organizationId instanceof Response) return organizationId
+  const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId }
   const viewerId = await resolveUserDataSubject(em, auth)
   if (!viewerId) {
     const { translate } = await resolveTranslations()
@@ -144,8 +148,11 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
+  // Isolate shared layouts from the current user’s managed dashboard entities.
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
-  const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
+  const organizationId = await resolveDashboardOrganization(req, container, auth)
+  if (organizationId instanceof Response) return organizationId
+  const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId }
   const viewerId = await resolveUserDataSubject(em, auth)
   if (!viewerId) {
     const { translate } = await resolveTranslations()

@@ -368,9 +368,18 @@ test.describe('TC-DB2-004: /backend dashboard v2 UI', () => {
       expect(persisted.items.some((item) => item.size === 'full')).toBe(true)
       expect(persisted.items.some((item) => item.widgetId === WIDGET_IDS.customMetric)).toBe(true)
 
+      // A direct visit has a fresh client registry. The shell can render even when no widget modules load.
+      const legacyData = page.waitForResponse(
+        (response) => response.url().includes('/api/dashboards/widgets/data') && response.request().method() === 'POST' && response.ok(),
+        { timeout: 30_000 },
+      )
       await page.goto('/backend/dashboard/legacy', { waitUntil: 'domcontentloaded' })
       await expect(page.getByRole('heading', { name: /^Dashboard$/i })).toBeVisible()
       await expect(page.getByText(/Arrange and personalize the widgets/i)).toBeVisible()
+      await legacyData
+      const orders = page.locator('[data-slot="kpi-explorer-trigger"]').filter({ has: page.getByRole('button', { name: /^Explore Orders$/i }) })
+      await expect(orders.getByRole('button', { name: /^Explore Orders$/i })).toBeEnabled({ timeout: 15_000 })
+      await expect(orders.getByText(/^\d[\d\s,.]*$/).first()).toBeVisible()
     } finally {
       await putLayout(request, adminToken, originalLayout)
     }

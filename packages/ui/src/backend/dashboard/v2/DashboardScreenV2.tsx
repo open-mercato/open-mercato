@@ -249,8 +249,10 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   const dateRangeTouchedRef = React.useRef(false)
   const editingRef = React.useRef(false)
   React.useEffect(() => { editingRef.current = editing }, [editing])
-  const [savingDraft, setSavingDraft] = React.useState(false)
-  const savingDraftRef = React.useRef(false)
+  const pendingAddsRef = React.useRef<DashboardWidgetCatalogItem[]>([])
+  const [waitingForWidgets, setWaitingForWidgets] = React.useState(false)
+  const [layoutBusy, setLayoutBusy] = React.useState(false)
+  const layoutBusyRef = React.useRef(false)
   // Saves before the first successful load would persist the empty initial presets and wipe the user's saved views.
   const loadedRef = React.useRef(false)
   // Version of the stored layout this tab last read or wrote; sent as the optimistic-lock header on every save.
@@ -262,23 +264,23 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   React.useEffect(() => { presetsRef.current = presets }, [presets])
   React.useEffect(() => { activePresetIdRef.current = activePresetId }, [activePresetId])
 
+  const isCurrentScope = React.useCallback(() => scopeVersion === getCurrentOrganizationScopeVersion(), [scopeVersion])
   const loadOwnSharesRef = React.useRef<() => Promise<void>>(async () => {})
-  const queueLayoutSave = React.useCallback((items: DashboardLayoutItem[], range = dateRangeRef.current, presetList = presetsRef.current, activeId = activePresetIdRef.current, home = homeDefaultRef.current): Promise<LayoutSaveOutcome> => {
+  const queueLayoutSave = React.useCallback((items: DashboardLayoutItem[], range = dateRangeRef.current, presetList = presetsRef.current, activeId = activePresetIdRef.current, home = homeDefaultRef.current, filters = viewFiltersRef.current): Promise<LayoutSaveOutcome> => {
     layoutRevisionRef.current += 1
     if (!canConfigure) return Promise.resolve('skipped')
     if (!loadedRef.current) {
       logger.warn('Skipped a dashboard layout save requested before the layout finished loading')
       return Promise.resolve('skipped')
     }
-    const payload = buildPayload(items, range, presetList, activeId, home, viewFiltersRef.current, personalFiltersRef.current)
+    const payload = buildPayload(items, range, presetList, activeId, home, filters, personalFiltersRef.current)
     // A save queued in one organization never runs after the user switched to another one.
-    const isCurrent = () => scopeVersion === getCurrentOrganizationScopeVersion()
     pendingSavesRef.current += 1
     const run = saveQueueRef.current.then(async (): Promise<LayoutSaveOutcome> => {
       try {
-        if (!isCurrent()) return 'skipped'
+        if (!isCurrentScope()) return 'skipped'
         await runMutation({
-          isCurrent,
+          isCurrent: isCurrentScope,
           operation: async () => {
             // The saved version travels with every write; a tab holding an older copy gets a 409 instead of overwriting.
             const call = await withScopedApiRequestHeaders(buildOptimisticLockHeader(layoutVersionRef.current), () => apiCall<{ updatedAt?: string | null }>('/api/dashboards/layout', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }))
@@ -289,9 +291,11 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
           context: { entityId: 'dashboards.layout', operation: 'update', retryLastMutation },
           mutationPayload: payload,
         })
+        if (!isCurrentScope()) return 'skipped'
         setError(null)
         return 'saved'
       } catch (err) {
+        if (!isCurrentScope()) return 'skipped'
         if (extractOptimisticLockConflict(err)) {
           surfaceRecordConflict(err, t, { title: t('dashboard.v2.conflict.title'), onRefresh: () => { void reloadAfterConflictRef.current() } })
           return 'conflict'
@@ -305,9 +309,24 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
     })
     saveQueueRef.current = run
     return run
-  }, [canConfigure, retryLastMutation, runMutation, scopeVersion, t])
+  }, [canConfigure, isCurrentScope, retryLastMutation, runMutation, t])
 
-  const load = React.useCallback(async () => {
+  const resetEditingSession = React.useCallback(() => {
+    editingRef.current = false
+    pendingAddsRef.current = []
+    setWaitingForWidgets(false)
+    setAddOpen(false)
+    setWizard(null)
+    setEditing(false)
+    setSettingsId(null)
+    setComposed(null)
+    draftBaselineRef.current = null
+    historyRef.current = emptyLayoutHistory()
+    historyTagRef.current = null
+    setHistoryVersion((value) => value + 1)
+  }, [])
+
+  const load = React.useCallback(async (replaceDraft = false) => {
     // Only the first load swaps the grid for the skeleton. A reload of a layout that is already
     // on screen (i18n identity change, org-scope tick, refresh after a conflict) keeps the blocks
     // mounted, so an open popover, a drag or a block's own state survives it; the blocks are asked
@@ -360,6 +379,14 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
       // cancels an in-flight drag. Outside editing, only swap state when content changed
       // so item identity stays stable.
       const staleRead = hadPendingSave || layoutRevisionRef.current !== revisionAtStart
+      if (replaceDraft && !staleRead) {
+        resetEditingSession()
+        dateRangeTouchedRef.current = false
+        homeDefaultRef.current = normalized.homeDefault
+        setHomeDefault(normalized.homeDefault)
+        setViewingShared(null)
+        setHomeMode(nextActive || !briefInCatalog ? 'grid' : 'brief')
+      }
       if (!editingRef.current && !staleRead && JSON.stringify(nextItems) !== JSON.stringify(layoutRef.current)) {
         layoutRef.current = nextItems
         setLayout(nextItems)
@@ -385,10 +412,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
       setAllowedWidgetIds(call.result.allowedWidgetIds ?? [])
       setCanConfigure(!!call.result.canConfigure)
       setContext(call.result.context ?? null)
-      if (!call.result.canConfigure) {
-        setEditing(false)
-        setSettingsId(null)
-      }
+      if (!call.result.canConfigure) resetEditingSession()
     } catch (err) {
       logger.error('Failed to load dashboard layout', { err })
       setError(t('dashboard.v2.loadFailed'))
@@ -396,10 +420,9 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
       setLoading(false)
       if (reloaded) setRefreshToken((value) => value + 1)
     }
-  }, [applyViewFilters, t])
+  }, [applyViewFilters, resetEditingSession, t])
 
   React.useEffect(() => { void load() }, [load])
-  reloadAfterConflictRef.current = load
   const metaById = React.useMemo(() => new Map(catalog.map((meta) => [meta.id, meta])), [catalog])
   const resolveWidgetIllustration = React.useCallback(
     (meta: DashboardWidgetCatalogItem) => meta.visualization ?? modules[meta.loaderKey]?.module?.metadata?.visualization ?? null,
@@ -450,6 +473,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   const updateLayout = React.useCallback((producer: (prev: DashboardLayoutItem[]) => DashboardLayoutItem[], historyTag: string | null = null) => {
     // Compute from the ref and queue the save OUTSIDE the state updater — React
     // StrictMode double-invokes updaters in dev, which would double the PUT.
+    if (layoutBusyRef.current) return
     const prev = layoutRef.current
     const produced = producer(prev)
     if (produced === prev) return
@@ -469,7 +493,6 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
     setLayout(next)
   }, [queueLayoutSave])
 
-  const pendingAddsRef = React.useRef<DashboardWidgetCatalogItem[]>([])
   const addLoadedWidget = React.useCallback((meta: DashboardWidgetCatalogItem) => {
     const state = modules[meta.loaderKey]
     const mod = state?.module
@@ -501,10 +524,14 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
     while (pendingAddsRef.current.length > 0) {
       const [next, ...rest] = pendingAddsRef.current
       const state = modules[next.loaderKey]
-      if (!state?.module && !state?.error) return
+      if (!state?.module && !state?.error) {
+        setWaitingForWidgets(true)
+        return
+      }
       pendingAddsRef.current = rest
       addLoadedWidget(next)
     }
+    setWaitingForWidgets(false)
   }, [addLoadedWidget, modules])
 
   const handleAddWidget = React.useCallback((meta: DashboardWidgetCatalogItem) => {
@@ -578,7 +605,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   // with opens it the same way. On a view shared by someone else the change is the viewer's own.
   const handleViewFiltersChange = React.useCallback((next: DashboardViewFilter[]) => {
     if (viewingShared) {
-      const nextPersonal = { ...personalFiltersRef.current, [sharedViewKey(viewingShared)]: next }
+      const nextPersonal = normalizePersonalViewFilters({ ...personalFiltersRef.current, [sharedViewKey(viewingShared)]: next }) ?? {}
       personalFiltersRef.current = nextPersonal
       setPersonalFilters(nextPersonal)
     } else {
@@ -637,13 +664,6 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
     updateLayout((prev) => reorderLayoutItems(prev, activeId, overId))
   }, [updateLayout])
 
-  const resetEditingSession = React.useCallback(() => {
-    draftBaselineRef.current = null
-    historyRef.current = emptyLayoutHistory()
-    historyTagRef.current = null
-    setHistoryVersion((value) => value + 1)
-  }, [])
-
   const handleStartEditing = React.useCallback(() => {
     if (!canConfigure || viewingShared) return
     draftBaselineRef.current = layoutRef.current
@@ -658,7 +678,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
 
   const pinWidgetRef = React.useRef<(detail: DashboardPinWidgetDetail) => void>(() => {})
   pinWidgetRef.current = (detail) => {
-    if (!canConfigure || viewingShared) return
+    if (layoutBusyRef.current || !canConfigure || viewingShared) return
     const meta = metaById.get(detail.widgetId)
     if (!meta) {
       flash(t('dashboard.v2.pin.unavailable'), 'error')
@@ -684,44 +704,6 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
     return () => window.removeEventListener(DASHBOARD_PIN_WIDGET_EVENT, listener)
   }, [])
 
-  const saveGeneratedViewRef = React.useRef<(detail: DashboardSaveGeneratedViewDetail) => void>(() => {})
-  saveGeneratedViewRef.current = (detail) => {
-    if (!canConfigure || viewingShared || editingRef.current) return
-    const meta = metaById.get(DASHBOARD_GENERATED_WIDGET_ID)
-    if (!meta) {
-      flash(t('dashboard.v2.pin.unavailable'), 'error')
-      return
-    }
-    if (presetsRef.current.length >= MAX_DASHBOARD_PRESETS) {
-      flash(t('dashboard.v2.presets.limitReached'), 'error')
-      return
-    }
-    const name = detail.name.trim().slice(0, 80) || t('dashboard.v2.compose.defaultName')
-    const items: DashboardLayoutItem[] = [{ id: generateId(), widgetId: meta.id, order: 0, priority: 0, size: 'full', settings: { name, goal: detail.goal, spec: detail.spec } }]
-    const id = generateId()
-    const preset: DashboardPreset = { id, name, items, preferences: { dateRange: dateRangeRef.current } }
-    const nextPresets = [...presetsWithLiveActive(), preset]
-    presetsRef.current = nextPresets
-    setPresets(nextPresets)
-    activePresetIdRef.current = id
-    setActivePresetId(id)
-    layoutRef.current = items
-    setLayout(items)
-    applyViewFilters([])
-    queueLayoutSave(items, dateRangeRef.current, nextPresets, id)
-    setHomeMode('grid')
-    flash(t('dashboard.v2.compose.savedAsView', { name }), 'success')
-  }
-
-  React.useEffect(() => {
-    const listener = (event: Event) => {
-      const detail = (event as CustomEvent<DashboardSaveGeneratedViewDetail>).detail
-      if (detail && typeof detail.goal === 'string' && detail.spec) saveGeneratedViewRef.current(detail)
-    }
-    window.addEventListener(DASHBOARD_SAVE_GENERATED_VIEW_EVENT, listener)
-    return () => window.removeEventListener(DASHBOARD_SAVE_GENERATED_VIEW_EVENT, listener)
-  }, [])
-
   const handleAddFromHeader = React.useCallback(() => {
     if (!editing) handleStartEditing()
     setAddOpen(true)
@@ -733,21 +715,18 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   }, [])
 
   const handleSaveDraft = React.useCallback(async () => {
-    if (savingDraftRef.current) return
+    if (layoutBusyRef.current || pendingAddsRef.current.length > 0) return
     const dirty = isDraftDirty()
     if (dirty) {
-      savingDraftRef.current = true
-      setSavingDraft(true)
+      layoutBusyRef.current = true
+      setLayoutBusy(true)
       const outcome = await queueLayoutSave(layoutRef.current)
-      savingDraftRef.current = false
-      setSavingDraft(false)
+      layoutBusyRef.current = false
+      setLayoutBusy(false)
       // A refused or failed save keeps the draft and its undo history; the error or the conflict
       // bar says why.
       if (outcome !== 'saved') return
     }
-    setEditing(false)
-    setSettingsId(null)
-    setComposed(null)
     resetEditingSession()
     if (dirty) flash(t('dashboard.v2.edit.saved'), 'success')
   }, [isDraftDirty, queueLayoutSave, resetEditingSession, t])
@@ -768,29 +747,40 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
     setRefreshToken((value) => value + 1)
   }, [canConfigure, handleStartEditing, viewingShared])
 
+  const confirmDiscard = React.useCallback(() => confirm({
+    title: t('dashboard.v2.edit.discardTitle'),
+    text: t('dashboard.v2.edit.discardText'),
+    confirmText: t('dashboard.v2.edit.discardConfirm'),
+    cancelText: t('dashboard.v2.edit.discardCancel'),
+    variant: 'destructive',
+  }), [confirm, t])
+
+  reloadAfterConflictRef.current = async () => {
+    if (layoutBusyRef.current || (isDraftDirty() && !(await confirmDiscard()))) return
+    layoutBusyRef.current = true
+    setLayoutBusy(true)
+    try {
+      await load(true)
+    } finally {
+      layoutBusyRef.current = false
+      setLayoutBusy(false)
+    }
+  }
 
   const handleCancelEditing = React.useCallback(async () => {
+    if (layoutBusyRef.current) return
     const baseline = draftBaselineRef.current
     if (isDraftDirty() && baseline) {
-      const confirmed = await confirm({
-        title: t('dashboard.v2.edit.discardTitle'),
-        text: t('dashboard.v2.edit.discardText'),
-        confirmText: t('dashboard.v2.edit.discardConfirm'),
-        cancelText: t('dashboard.v2.edit.discardCancel'),
-        variant: 'destructive',
-      })
-      if (!confirmed) return
+      if (!(await confirmDiscard())) return
       layoutRef.current = baseline
       setLayout(baseline)
     }
-    setComposed(null)
-    setEditing(false)
-    setSettingsId(null)
     resetEditingSession()
     if (presetsRef.current.length === 0 && metaById.has(DASHBOARD_BRIEF_WIDGET_ID)) setHomeMode('brief')
-  }, [confirm, isDraftDirty, metaById, resetEditingSession, t])
+  }, [confirmDiscard, isDraftDirty, metaById, resetEditingSession])
 
   const handleUndo = React.useCallback(() => {
+    if (layoutBusyRef.current) return
     const result = undoLayoutHistory(historyRef.current, layoutRef.current)
     if (!result) return
     historyRef.current = result.history
@@ -801,6 +791,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   }, [])
 
   const handleRedo = React.useCallback(() => {
+    if (layoutBusyRef.current) return
     const result = redoLayoutHistory(historyRef.current, layoutRef.current)
     if (!result) return
     historyRef.current = result.history
@@ -881,6 +872,80 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
     queueLayoutSave(layoutRef.current, dateRangeRef.current, synced, id)
   }, [applyPresetContent, presetsWithLiveActive, queueLayoutSave])
 
+  const saveNewView = React.useCallback(async (preset: DashboardPreset, base: DashboardPreset[], message: string, share = false) => {
+    if (layoutBusyRef.current || pendingAddsRef.current.length > 0) return false
+    const nextPresets = [...base, preset]
+    const range = normalizeDateRange(preset.preferences?.dateRange)
+    const filters = normalizeViewFilters(preset.preferences?.filters)
+    layoutBusyRef.current = true
+    setLayoutBusy(true)
+    try {
+      const outcome = await queueLayoutSave(preset.items, range, nextPresets, preset.id, homeDefaultRef.current, filters)
+      if (outcome !== 'saved' || !isCurrentScope()) return false
+      presetsRef.current = nextPresets
+      setPresets(nextPresets)
+      activePresetIdRef.current = preset.id
+      setActivePresetId(preset.id)
+      setViewingShared(null)
+      setSharedDateRange(null)
+      setHomeMode('grid')
+      applyPresetContent(preset)
+      resetEditingSession()
+      flash(message, 'success')
+      if (!share) return true
+      const payload = { presetId: preset.id, userIds: [], roleIds: [], everyone: true, isDefault: false }
+      try {
+        await runMutation({
+          isCurrent: isCurrentScope,
+          operation: async () => {
+            const call = await apiCall('/api/dashboards/views/shares', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
+            if (!call.ok) throw new Error('[internal] Failed to share the new dashboard view')
+            return call
+          },
+          context: { entityId: 'dashboards.viewShares', operation: 'update', retryLastMutation },
+          mutationPayload: payload,
+        })
+        if (isCurrentScope()) await loadOwnSharesRef.current()
+      } catch (err) {
+        if (!isCurrentScope()) return true
+        logger.error('Failed to share a newly created dashboard view', { err })
+        flash(t('dashboard.v2.share.failed'), 'error')
+      }
+      return true
+    } finally {
+      layoutBusyRef.current = false
+      setLayoutBusy(false)
+    }
+  }, [applyPresetContent, isCurrentScope, queueLayoutSave, resetEditingSession, retryLastMutation, runMutation, t])
+
+  const saveGeneratedViewRef = React.useRef<(detail: DashboardSaveGeneratedViewDetail) => void>(() => {})
+  saveGeneratedViewRef.current = (detail) => {
+    if (!canConfigure || viewingShared || editingRef.current) return
+    const meta = metaById.get(DASHBOARD_GENERATED_WIDGET_ID)
+    if (!meta) {
+      flash(t('dashboard.v2.pin.unavailable'), 'error')
+      return
+    }
+    if (presetsRef.current.length >= MAX_DASHBOARD_PRESETS) {
+      flash(t('dashboard.v2.presets.limitReached'), 'error')
+      return
+    }
+    const name = detail.name.trim().slice(0, 80) || t('dashboard.v2.compose.defaultName')
+    const items: DashboardLayoutItem[] = [{ id: generateId(), widgetId: meta.id, order: 0, priority: 0, size: 'full', settings: { name, goal: detail.goal, spec: detail.spec } }]
+    const id = generateId()
+    const preset: DashboardPreset = { id, name, items, preferences: { dateRange: dateRangeRef.current } }
+    void saveNewView(preset, presetsWithLiveActive(), t('dashboard.v2.compose.savedAsView', { name }))
+  }
+
+  React.useEffect(() => {
+    const listener = (event: Event) => {
+      const detail = (event as CustomEvent<DashboardSaveGeneratedViewDetail>).detail
+      if (detail && typeof detail.goal === 'string' && detail.spec) saveGeneratedViewRef.current(detail)
+    }
+    window.addEventListener(DASHBOARD_SAVE_GENERATED_VIEW_EVENT, listener)
+    return () => window.removeEventListener(DASHBOARD_SAVE_GENERATED_VIEW_EVENT, listener)
+  }, [])
+
   // A new view starts empty; its empty state is the contextual creator, so nothing opens on top of it.
   const handleCreateView = React.useCallback((rawName: string, audience: 'private' | 'organization' = 'private') => {
     if (!canConfigure || editingRef.current) return
@@ -892,40 +957,8 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
     }
     const id = generateId()
     const preset: DashboardPreset = { id, name, items: [], preferences: { dateRange: dateRangeRef.current } }
-    const nextPresets = [...presetsWithLiveActive(), preset]
-    presetsRef.current = nextPresets
-    setPresets(nextPresets)
-    activePresetIdRef.current = id
-    setActivePresetId(id)
-    layoutRef.current = []
-    setLayout([])
-    applyViewFilters([])
-    setViewingShared(null)
-    setHomeMode('grid')
-    setSettingsId(null)
-    queueLayoutSave([], dateRangeRef.current, nextPresets, id)
-    flash(t('dashboard.v2.views.created', { name }), 'success')
-    if (audience !== 'organization') return
-    // The view has to be saved before it can be shared, so the share waits behind the layout save.
-    const payload = { presetId: id, userIds: [], roleIds: [], everyone: true, isDefault: false }
-    saveQueueRef.current = saveQueueRef.current.then(async () => {
-      try {
-        await runMutation({
-          operation: async () => {
-            const call = await apiCall('/api/dashboards/views/shares', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
-            if (!call.ok) throw new Error(`[internal] sharing the new view failed with status ${call.status}`)
-            return call
-          },
-          context: { entityId: 'dashboards.viewShares', operation: 'update', retryLastMutation },
-          mutationPayload: payload,
-        })
-        await loadOwnSharesRef.current()
-      } catch (err) {
-        logger.error('Failed to share a newly created dashboard view', { err })
-        flash(t('dashboard.v2.share.failed'), 'error')
-      }
-    })
-  }, [applyViewFilters, canConfigure, presetsWithLiveActive, queueLayoutSave, retryLastMutation, runMutation, t])
+    return saveNewView(preset, presetsWithLiveActive(), t('dashboard.v2.views.created', { name }), audience === 'organization')
+  }, [canConfigure, presetsWithLiveActive, saveNewView, t])
 
   const handleSaveComposedAsView = React.useCallback(() => {
     if (!composed || !canConfigure) return
@@ -939,20 +972,8 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
     // The draft replaced the open view's tiles on screen only; that view keeps what it had before the draft.
     const baseline = draftBaselineRef.current
     const base = presetsRef.current.map((entry) => entry.id === activePresetIdRef.current && baseline ? { ...entry, items: baseline, preferences: { ...entry.preferences, filters: viewFiltersRef.current } } : entry)
-    const nextPresets = [...base, preset]
-    presetsRef.current = nextPresets
-    setPresets(nextPresets)
-    activePresetIdRef.current = id
-    setActivePresetId(id)
-    applyViewFilters([])
-    setHomeMode('grid')
-    queueLayoutSave(layoutRef.current, dateRangeRef.current, nextPresets, id)
-    setEditing(false)
-    setSettingsId(null)
-    setComposed(null)
-    resetEditingSession()
-    flash(t('dashboard.v2.compose.savedAsView', { name }), 'success')
-  }, [applyViewFilters, canConfigure, composed, queueLayoutSave, resetEditingSession, t])
+    void saveNewView(preset, base, t('dashboard.v2.compose.savedAsView', { name }))
+  }, [canConfigure, composed, saveNewView, t])
 
   const handleDeletePreset = React.useCallback(async (id: string) => {
     if (!canConfigure || editingRef.current) return
@@ -1056,17 +1077,8 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
       items: sortLayout(view.items),
       preferences: view.preferences ?? { dateRange: sharedDateRange ?? dateRangeRef.current },
     }
-    const nextPresets = [...base, preset]
-    presetsRef.current = nextPresets
-    setPresets(nextPresets)
-    activePresetIdRef.current = id
-    setActivePresetId(id)
-    setViewingShared(null)
-    setSharedDateRange(null)
-    applyPresetContent(preset)
-    queueLayoutSave(layoutRef.current, dateRangeRef.current, nextPresets, id)
-    flash(t('dashboard.v2.share.savedCopy', { name: view.name }), 'success')
-  }, [applyPresetContent, canConfigure, presetsWithLiveActive, queueLayoutSave, sharedDateRange, t, viewingShared])
+    void saveNewView(preset, base, t('dashboard.v2.share.savedCopy', { name: view.name }))
+  }, [canConfigure, presetsWithLiveActive, saveNewView, sharedDateRange, t, viewingShared])
 
   const handleHideShared = React.useCallback(async (view: SharedDashboardView) => {
     const payload = { ownerUserId: view.ownerUserId, presetId: view.presetId }
@@ -1133,7 +1145,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   )
 
   if (loading) return <SkeletonGrid />
-  if (error && layout.length === 0 && !editing) return <ErrorMessage label={error} action={<Button type="button" variant="outline" onClick={load}>{t('dashboard.v2.refreshAll')}</Button>} />
+  if (error && layout.length === 0 && !editing) return <ErrorMessage label={error} action={<Button type="button" variant="outline" onClick={() => { void load() }}>{t('dashboard.v2.refreshAll')}</Button>} />
 
   const canUndo = historyRef.current.past.length > 0
   const canRedo = historyRef.current.future.length > 0
@@ -1145,7 +1157,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
 
   return (
     <DashboardCatalogProvider value={catalogContextValue}>
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-8" inert={layoutBusy} aria-busy={layoutBusy}>
       <DashboardHeader dateRange={shownDateRange} canConfigure={canConfigure && !viewingShared} editing={editing} editingName={activePresetName} presets={presets} activePresetId={activePresetId} maxPresets={MAX_DASHBOARD_PRESETS} sharedViews={sharedViews} ownShares={ownShares} canShareOrganization={canShareOrganization} activeSharedKey={viewingShared ? sharedViewKey(viewingShared) : null} onSelectPreset={handleSelectPreset} onSelectShared={handleSelectShared} onCreateView={handleCreateView} onDateRangeChange={handleDateRangeChange} onRefreshAll={() => setRefreshToken((value) => value + 1)} homeMode={effectiveHomeMode} briefAvailable={!!briefMeta} onSelectBrief={briefMeta && !editing ? handleSelectBrief : undefined} homeDefault={homeDefault} toolsVisible={toolsVisible} onToggleTools={canConfigure && !viewingShared && !pageMeta ? toggleTools : undefined} filterRow={pageMeta || editing || (viewDimensions.length === 0 && effectiveViewFilters.length === 0) ? null : <ViewFilterRow dimensions={viewDimensions} value={effectiveViewFilters} onChange={handleViewFiltersChange} onReset={hasPersonalSet ? handleResetSharedFilters : undefined} />} />
       {editing ? null : <h1 className="sr-only">{pageHeading}</h1>}
       {!error && degraded && (
@@ -1184,7 +1196,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
             <p className="text-sm text-muted-foreground">{composed.summary || t('dashboard.v2.compose.reviewHint')}</p>
           </div>
           {draftBaselineRef.current && draftBaselineRef.current.length > 0 ? (
-            <Button type="button" variant="outline" size="sm" onClick={handleSaveComposedAsView}>
+            <Button type="button" variant="outline" size="sm" onClick={handleSaveComposedAsView} disabled={layoutBusy || waitingForWidgets}>
               {t('dashboard.v2.compose.saveAsView', { name: composed.name })}
             </Button>
           ) : null}
@@ -1246,14 +1258,14 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
           onShare={canConfigure && activePresetId && !pageMeta ? () => setShareOpen(true) : undefined}
           onResetLayout={canConfigure && !pageMeta ? () => { void confirmResetLayout() } : undefined}
           onDeleteView={canConfigure && activePresetId && !pageMeta ? () => { void handleDeletePreset(activePresetId) } : undefined}
-          dirty={draftDirty}
-          canUndo={canUndo}
-          canRedo={canRedo}
+          dirty={draftDirty && !waitingForWidgets}
+          canUndo={canUndo && !layoutBusy}
+          canRedo={canRedo && !layoutBusy}
           onUndo={handleUndo}
           onRedo={handleRedo}
           onCancelEditing={() => { void handleCancelEditing() }}
           onSaveDraft={() => { void handleSaveDraft() }}
-          saving={savingDraft}
+          saving={layoutBusy}
         />
       )}
       {ConfirmDialogElement}

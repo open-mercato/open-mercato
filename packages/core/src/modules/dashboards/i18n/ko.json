@@ -273,6 +273,7 @@
   "dashboards.explorer.facts.current": "이번 기간",
   "dashboards.explorer.facts.peak": "최고값",
   "dashboards.explorer.facts.previous": "이전 기간",
+  "dashboards.explorer.limited": "CSV에는 상위 {count}개 그룹만 포함됩니다.",
   "dashboards.explorer.more": "외 {count}개",
   "dashboards.explorer.noData": "이 기간의 데이터가 없습니다",
   "dashboards.explorer.open": "{metric} 자세히 보기",

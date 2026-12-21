@@ -273,6 +273,7 @@
   "dashboards.explorer.facts.current": "This period",
   "dashboards.explorer.facts.peak": "Highest",
   "dashboards.explorer.facts.previous": "Previous period",
+  "dashboards.explorer.limited": "CSV is limited to the top {count} groups.",
   "dashboards.explorer.more": "+{count} more",
   "dashboards.explorer.noData": "No data for this period",
   "dashboards.explorer.open": "Explore {metric}",

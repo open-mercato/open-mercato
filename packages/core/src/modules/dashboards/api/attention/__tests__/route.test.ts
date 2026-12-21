@@ -8,7 +8,11 @@ import { GET } from '../route'
 const auth = { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-a' }
 const features = ['sales.orders.view']
 const getGrantedFeatures = jest.fn(async () => features)
-const userHasAllFeatures = jest.fn(async () => true)
+const userHasAllFeatures = jest.fn(async (_user: string, _features: string[], _scope: { organizationId: string | null }) => true)
+const mockRecordGuard = { isActive: false }
+jest.mock('@open-mercato/shared/lib/access/route', () => ({
+  resolveRouteRecordReadGuard: () => mockRecordGuard,
+}))
 const em = {}
 const services: Record<string, unknown> = {
   em: { fork: () => em },
@@ -46,6 +50,7 @@ jest.mock('@open-mercato/shared/lib/crud/interceptor-runner', () => ({ runApiInt
 const reportTelemetryError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ reportTelemetryError: (...args: unknown[]) => reportTelemetryError(...args) }))
 jest.mock('../../../services/widgetDataService', () => ({
+  buildWidgetDataCachePartitionKey: () => 'actor-features',
   createWidgetDataService: (...args: unknown[]) => createWidgetDataService(...args),
 }))
 
@@ -59,6 +64,7 @@ function scope(overrides: Partial<OrganizationScope>): OrganizationScope {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockRecordGuard.isActive = false
   orgScope = null
   runner.mockImplementation(async ({ request }) => ({ ok: true, request, metadataByInterceptor: {} }))
 })
@@ -69,9 +75,8 @@ test('an explicitly empty organization scope counts nothing and never falls back
   const response = await GET(new Request(url))
 
   expect(response.status).toBe(200)
-  expect(createWidgetDataService.mock.calls[0][1]).toEqual({ tenantId: auth.tenantId, organizationIds: [] })
-  expect(getGrantedFeatures).toHaveBeenCalledWith(auth.sub, { tenantId: auth.tenantId, organizationId: null })
-  expect(userHasAllFeatures).toHaveBeenCalledWith(auth.sub, ['sales.orders.view'], { tenantId: auth.tenantId, organizationId: null })
+  expect(createWidgetDataService).not.toHaveBeenCalled()
+  expect(fetchWidgetData).not.toHaveBeenCalled()
   expect(findStates.mock.calls[0][2]).toEqual({ userId: auth.sub, tenantId: auth.tenantId, organizationId: null })
 })
 
@@ -82,7 +87,7 @@ test('a switched organization is used for counts, permissions, interceptors and 
   const body = await response.json()
 
   expect(body.items).toEqual([expect.objectContaining({ id: rule.id, count: 4 })])
-  expect(createWidgetDataService.mock.calls[0][1]).toEqual({ tenantId: auth.tenantId, organizationIds: ['org-b'] })
+  expect(createWidgetDataService.mock.calls[0][1]).toMatchObject({ tenantId: auth.tenantId, organizationIds: ['org-b'], actorUserId: auth.sub, cachePartitionKey: 'actor-features' })
   expect(getGrantedFeatures).toHaveBeenCalledWith(auth.sub, { tenantId: auth.tenantId, organizationId: 'org-b' })
   expect(userHasAllFeatures).toHaveBeenCalledWith(auth.sub, ['sales.orders.view'], { tenantId: auth.tenantId, organizationId: 'org-b' })
   expect(findStates.mock.calls[0][2]).toEqual({ userId: auth.sub, tenantId: auth.tenantId, organizationId: 'org-b' })
@@ -124,4 +129,19 @@ test('a failing request is reported and answers with a generic translated messag
   expect(response.status).toBe(500)
   expect(body.error).not.toContain('dashboard_attention_states')
   expect(reportTelemetryError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ module: 'dashboards', code: 'dashboards.attention.failed' }))
+})
+
+test('restricts a combined scope per entity and passes the active record guard without caching counts', async () => {
+  orgScope = scope({ filterIds: ['org-a', 'org-b'] })
+  mockRecordGuard.isActive = true
+  userHasAllFeatures.mockImplementationOnce(async () => false).mockImplementationOnce(async () => true)
+  const response = await GET(new Request(url))
+  expect(response.status).toBe(200)
+  expect(createWidgetDataService).toHaveBeenCalledWith(em, expect.objectContaining({ organizationIds: ['org-b'] }),
+    services.analyticsRegistry, undefined, undefined, mockRecordGuard)
+  expect(runner).toHaveBeenCalledWith(expect.objectContaining({
+    context: expect.objectContaining({ metadata: { authenticatedScope: expect.objectContaining({
+      organizationIds: ['org-b'], selectedOrganizationId: 'org-b',
+    }) } }),
+  }))
 })

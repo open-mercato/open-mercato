@@ -1,3 +1,4 @@
+import { resolveDashboardOrganization } from '../../../lib/layoutScope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
@@ -62,11 +63,13 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
+  // Keep recipient lookups isolated from managed user records on this request.
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const ownerUserId = await resolveUserDataSubject(em, auth)
   if (!ownerUserId) return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
 
-  const organizationId = auth.orgId ?? null
+  const organizationId = await resolveDashboardOrganization(req, container, auth)
+  if (organizationId instanceof Response) return organizationId
   const scope = { tenantId, organizationId }
   const { kind, q, page, ids } = parsed.data
   const search = q && q.length > 0 ? q : null
