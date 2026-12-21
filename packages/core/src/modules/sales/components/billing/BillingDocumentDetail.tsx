@@ -164,7 +164,7 @@ export function BillingDocumentDetailView({ data, backLabel }: { data: BillingDo
             {recurringPeriod ? (
               <StatusBadge variant="info">
                 {t('sales.billing.detail.recurringPeriod', 'Billing period {index}: {start} – {end}', {
-                  index: recurringPeriod.periodIndex,
+                  index: recurringPeriod.periodIndex + 1,
                   start: formatDate(recurringPeriod.periodStart),
                   end: formatDate(recurringPeriod.periodEnd),
                 })}

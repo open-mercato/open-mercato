@@ -97,7 +97,7 @@ describe('BillingDocumentDetailView', () => {
 
     expect(screen.getByRole('heading', { name: 'INV-0001' })).toBeInTheDocument()
     expect(screen.getByText('issued')).toBeInTheDocument()
-    expect(screen.getByText(/Billing period 3:/)).toBeInTheDocument()
+    expect(screen.getByText(/Billing period 4:/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'SO-0001' })).toHaveAttribute('href', `/backend/sales/orders/${ORDER_ID}`)
     expect(screen.getByText('Acme')).toBeInTheDocument()
     expect(screen.getByText('Coffee beans')).toBeInTheDocument()
