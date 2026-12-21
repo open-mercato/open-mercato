@@ -1303,12 +1303,14 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           ctx,
           logEntry,
         })
+        const emailHash = computeEmailHash(before.email)
         user = await findOneWithDecryption(em, User, { id: before.id }, {}, { tenantId: null, organizationId: null })
         if (user) {
           if (user.deletedAt) {
             user.deletedAt = null
           }
           user.email = before.email
+          user.emailHash = emailHash
           user.organizationId = before.organizationId ?? null
           user.tenantId = before.tenantId ?? null
           user.passwordHash = before.passwordHash ?? null
@@ -1322,6 +1324,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
             data: {
               id: before.id,
               email: before.email,
+              emailHash,
               organizationId: before.organizationId ?? null,
               tenantId: before.tenantId ?? null,
               passwordHash: before.passwordHash ?? null,

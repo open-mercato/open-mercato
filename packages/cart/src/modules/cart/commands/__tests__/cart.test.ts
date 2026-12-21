@@ -267,6 +267,7 @@ function makeCtx(opts: {
         if (token === 'promotionsService') return opts.promotionsService ?? makeDefaultPromotionsService()
         if (token === 'catalogScopedProductService') return opts.catalogScopedProductService ?? makeDefaultCatalogScopedProductService()
         if (token === 'storeContextService') return opts.storeContextService
+        if (token === 'customerGroupsService') return undefined
         throw new Error(`Unexpected DI token: ${token}`)
       },
       register: jest.fn((...args: unknown[]) => {
@@ -1321,6 +1322,96 @@ describe('cart.get — §5.2 triggers 2-4 (Step 5.1)', () => {
     expect(result.cart.locale).toBe('de-DE')
     expect(result.cart.buyerDigest).toBe('digest-1')
     expect(result.cart.currencyCode).toBe('USD')
+  })
+
+  it('applies combined buyerDigest, currencyCode and locale changes atomically in the first reprice and resolves precision for the effective currency (#11099)', async () => {
+    const cart = seedCartWithLine({ currencyCode: 'EUR', locale: 'en', buyerDigest: 'digest-eur-en' })
+    const handler = commandRegistry.get<CartGetInput, CartGetResult>('cart.get')
+    const { em } = makeEm()
+    const dataEngine = makeDataEngine()
+    const seenCurrencies: string[] = []
+    const catalogBuyerPricingService = {
+      resolveLinePrice: jest.fn(async (_em, _rows, context) => {
+        seenCurrencies.push(context.currencyCode)
+        expect(context.currencyDecimalPlaces).toBe(0)
+        return makeResolvedLinePrice({
+          priceRow: { id: 'price-jpy', currencyCode: 'JPY' },
+          amountNet: 1500,
+          amountGross: 1500,
+          taxRatePercent: 0,
+        })
+      }),
+    }
+    const ctx = makeCtx({ em, dataEngine, catalogBuyerPricingService })
+
+    const freshContext = makeRouteContext({
+      buyerDigest: 'digest-jpy-ja',
+      currencyCode: 'JPY',
+      locale: 'ja',
+    })
+    const first = await handler!.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext },
+      ctx,
+    )
+
+    expect(first.found).toBe(true)
+    if (!first.found) throw new Error('expected found')
+    expect(first.versionBumpReason).toBe('repricing')
+    expect(first.priceChanges).toEqual([
+      expect.objectContaining({ lineId: 'line-1', reason: 'buyer_context_changed', newUnitPriceNet: '1500', newUnitPriceGross: '1500' }),
+    ])
+    expect(first.cart.buyerDigest).toBe('digest-jpy-ja')
+    expect(first.cart.currencyCode).toBe('JPY')
+    expect(first.cart.locale).toBe('ja')
+    expect(seenCurrencies).toEqual(['JPY'])
+
+    // A second immediate unchanged GET adds no repricing bump.
+    const commandBus = makeFakeCommandBus()
+    const secondCtx = makeCtx({ em, dataEngine, commandBus, catalogBuyerPricingService })
+    const second = await handler!.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext },
+      secondCtx,
+    )
+    expect(second.found).toBe(true)
+    if (!second.found) throw new Error('expected found')
+    expect(second.versionBumpReason).toBeUndefined()
+    expect(second.priceChanges).toBeUndefined()
+    expect(commandBus.execute as jest.Mock).not.toHaveBeenCalled()
+    expect(second.cart.currencyCode).toBe('JPY')
+    expect(second.cart.locale).toBe('ja')
+  })
+
+  it('rolls back header and line changes together when a combined context-drift reprice fails (#11099)', async () => {
+    const cart = seedCartWithLine({ currencyCode: 'EUR', locale: 'en', buyerDigest: 'digest-eur-en' })
+    const handler = commandRegistry.get<CartGetInput, CartGetResult>('cart.get')
+    const { em } = makeEm()
+    const dataEngine = makeDataEngine()
+    const pricingFailure = new Error('[internal] pricing service unavailable')
+    const catalogBuyerPricingService = {
+      resolveLinePrice: jest.fn(async () => {
+        throw pricingFailure
+      }),
+    }
+    const ctx = makeCtx({ em, dataEngine, catalogBuyerPricingService })
+
+    const freshContext = makeRouteContext({
+      buyerDigest: 'digest-usd-fr',
+      currencyCode: 'USD',
+      locale: 'fr',
+    })
+
+    await expect(
+      handler!.execute(
+        { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext },
+        ctx,
+      ),
+    ).rejects.toThrow(pricingFailure)
+
+    expect(em.begin).toHaveBeenCalledTimes(1)
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(em.commit).not.toHaveBeenCalled()
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+    expect(emitCartEventMock).not.toHaveBeenCalled()
   })
 
   it('trigger 4 (staleness): reprices and discloses a stale_snapshot priceChange + versionBumpReason when nothing but the staleness budget differs', async () => {

@@ -70,8 +70,24 @@ beforeEach(() => {
 })
 afterEach(() => { process.env = originalEnv; jest.restoreAllMocks() })
 
+test.each([
+  ['true', undefined, false, true, true],
+  ['false', undefined, false, false, false],
+  ['true', 'false', true, false, true],
+  ['false', ' ON ', true, true, false],
+  ['true', '  ', false, true, true],
+  ['true', 'invalid', true, true, true],
+] as const)('fulltext reports the effective policy for encryption=%s and override=%s', async (encryption, override, set, value, defaultValue) => {
+  process.env.TENANT_DATA_ENCRYPTION = encryption
+  if (override === undefined) delete process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS
+  else process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS = override
+  const body = await (await fulltextGET(req())).json()
+  expect(body.optionalEnvVars.SEARCH_EXCLUDE_ENCRYPTED_FIELDS).toMatchObject({ set, value, default: defaultValue })
+})
+
 test.each(['en', 'pl', 'de', 'es', 'ko'] as const)('fulltext hints resolve the %s dictionary without changing the response shape', async (locale) => {
   mockLocale = locale
+  process.env.TENANT_DATA_ENCRYPTION = 'false'
   process.env.MEILISEARCH_HOST = ' http://search.test:7700 '
   process.env.MEILISEARCH_API_KEY = 'never-return-this-secret'
   process.env.MEILISEARCH_INDEX_PREFIX = 'tenant'

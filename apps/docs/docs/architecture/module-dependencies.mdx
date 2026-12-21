@@ -69,7 +69,7 @@ The tables below list the modules that ship in the monorepo and the create-app t
 | `auth` | Authentication & Accounts | — | ✅ (api_keys, devices, documents, push_notifications) |
 | `business_rules` | Business Rules | — | ✅ (workflows) |
 | `catalog` | Product Catalog | `attachments`, `currencies`, `dictionaries`, `entities` | ✅ (cart, ecommerce, eudr, sales, sync_akeneo, wms, wms_sales) |
-| `communication_channels` | Communication Channels | `progress` | ✅ (channel_resend, channel_ses, channel_smtp, push_notifications) |
+| `communication_channels` | Communication Channels | — | ✅ (channel_resend, channel_ses, channel_smtp, push_notifications) |
 | `configs` | Configuration | — | |
 | `currencies` | Currencies | — | ✅ (catalog) |
 | `customer_accounts` | Customer Identity & Portal Authentication | — | ✅ (forms, portal) |
@@ -92,7 +92,7 @@ The tables below list the modules that ship in the monorepo and the create-app t
 | `phone_calls` | Phone Calls | — | ✅ (tillio) |
 | `planner` | Worktime / Availabilities | — | ✅ (staff) |
 | `portal` | Customer Portal | `customer_accounts`, `feature_toggles` | |
-| `progress` | Progress | — | ✅ (communication_channels, customers, sync_akeneo) |
+| `progress` | Progress | — | ✅ (customers, sync_akeneo) |
 | `push_notifications` | Push Notifications | `auth`, `devices`, `notifications`, `communication_channels`, `integrations` | |
 | `query_index` | Query Indexes | — | ✅ (entities) |
 | `resources` | Resource planning | — | ✅ (staff) |
@@ -165,7 +165,6 @@ catalog                → attachments, currencies, dictionaries, entities
 channel_resend         → communication_channels, integrations
 channel_ses            → communication_channels, integrations
 channel_smtp           → communication_channels, integrations
-communication_channels → progress
 customers              → progress, dictionaries, feature_toggles
 devices                → auth
 documents              → auth, directory, attachments

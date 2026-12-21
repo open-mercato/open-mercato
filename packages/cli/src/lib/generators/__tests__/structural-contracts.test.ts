@@ -589,6 +589,43 @@ describe('frontend-routes.generated.ts', () => {
     expect(content).toContain('moduleId: "orders"')
     expect(content).toContain('resolvePageRouteMetadata("/",')
   })
+
+  it('omits loadMetadata for frontend pages without a generateMetadata export', () => {
+    expect(content).not.toContain('loadMetadata')
+  })
+})
+
+describe('frontend-routes.generated.ts page generateMetadata', () => {
+  it('exposes a lazy loadMetadata only for frontend pages that export generateMetadata', async () => {
+    const enabled = scaffoldFixture()
+    touchFile(
+      pkgModulePath('orders', 'frontend', 'track', '[id]', 'page.tsx'),
+      "export async function generateMetadata() { return { title: 'Tracked' } }\nexport default function TrackPage() { return null }\n",
+    )
+    touchFile(
+      pkgModulePath('orders', 'frontend', 'aliased', 'page.tsx'),
+      "async function buildMetadata() { return { title: 'Aliased' } }\nexport { buildMetadata as generateMetadata }\nexport default function AliasedPage() { return null }\n",
+    )
+    touchFile(
+      pkgModulePath('orders', 'frontend', 'typed', 'page.tsx'),
+      "export type generateMetadata = () => void\nexport default function TypedPage() { return null }\n",
+    )
+    touchFile(
+      pkgModulePath('orders', 'backend', 'track', 'page.tsx'),
+      "export async function generateMetadata() { return { title: 'Backend' } }\nexport default function BackendTrackPage() { return null }\n",
+    )
+    const resolver = createMockResolver(enabled)
+    await generateModuleRegistry({ resolver, quiet: true })
+
+    const frontend = readGenerated('frontend-routes.generated.ts')
+    const backend = readGenerated('backend-routes.generated.ts')
+
+    expect(countMatches(frontend, /loadMetadata: async \(\) =>/g)).toBe(2)
+    expect(frontend).toContain('return (mod as any).generateMetadata')
+    expect(frontend).toContain('import("@open-mercato/core/modules/orders/frontend/track/[id]/page")')
+    expect(frontend).toContain('import("@open-mercato/core/modules/orders/frontend/aliased/page")')
+    expect(backend).not.toContain('loadMetadata')
+  })
 })
 
 describe('backend-routes.generated.ts', () => {

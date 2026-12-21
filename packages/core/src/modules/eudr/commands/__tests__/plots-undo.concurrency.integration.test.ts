@@ -4,10 +4,11 @@ import { EntityManager as CoreEntityManager, MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
-import { commandRegistry } from '@open-mercato/shared/lib/commands'
+import { CommandBus, commandRegistry } from '@open-mercato/shared/lib/commands'
 import { CustomFieldDef, CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
 import { EudrPlot } from '../../data/entities'
+import { importPlotsWithProgress, type PlotImportJobPayload } from '../../lib/plotImport'
 import '../plots'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -216,13 +217,20 @@ describeWithPostgres('EUDR plot undo against later plot writes on real PostgreSQ
 
   beforeAll(async () => {
     const { GenericContainer, Wait } = await import('testcontainers')
-    postgres = await new GenericContainer('postgres:16')
+    class LoopbackPostgresContainer extends GenericContainer {
+      exposePostgres() {
+        this.withExposedPorts(5432)
+        this.hostConfig.PortBindings = { '5432/tcp': [{ HostIp: '127.0.0.1', HostPort: '0' }] }
+        return this
+      }
+    }
+    postgres = await new LoopbackPostgresContainer('postgres:16')
       .withEnvironment({
         POSTGRES_DB: DATABASE_NAME,
         POSTGRES_USER: DATABASE_USER,
         POSTGRES_PASSWORD: DATABASE_PASSWORD,
       })
-      .withExposedPorts(5432)
+      .exposePostgres()
       .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
       .start()
     orm = await MikroORM.init<PostgreSqlDriver, EntityManager<PostgreSqlDriver>>({
@@ -265,6 +273,63 @@ describeWithPostgres('EUDR plot undo against later plot writes on real PostgreSQ
     await Promise.allSettled([orm?.close(true)])
     await Promise.allSettled([postgres?.stop()])
   }, 30_000)
+
+  it('reuses committed plots when an import restarts before saving its checkpoint', async () => {
+    const scope = await newScope()
+    const supplierEntityId = randomUUID()
+    const feature = { type: 'Feature', properties: { name: 'North field' }, geometry: POLYGON }
+    const payload: PlotImportJobPayload = {
+      progressJobId: randomUUID(),
+      supplierEntityId,
+      defaultCountry: 'BR',
+      features: [feature, feature],
+      scope,
+    }
+    const interruption = new Error('[internal] Worker stopped before checkpoint persistence')
+    let interrupt = true
+    const progressService = {
+      getJob: async () => ({ status: 'running', meta: null }),
+      startJob: async () => ({ status: 'running' }),
+      isCancellationRequested: async () => false,
+      updateProgress: async (_jobId: string, update: { meta?: unknown }) => {
+        if (interrupt && update.meta) {
+          interrupt = false
+          throw interruption
+        }
+      },
+      completeJob: jest.fn(),
+    }
+    const log = jest.fn(async () => null)
+    const markOrmEntityChange = jest.fn()
+    const runImport = () => {
+      const services: Record<string, unknown> = {
+        em: rootEm(),
+        commandBus: new CommandBus(),
+        actionLogService: { log },
+        dataEngine: { ...dataEngine, markOrmEntityChange },
+        progressService,
+      }
+      const container = { resolve: (name: string) => services[name] } as unknown as AwilixContainer
+      return importPlotsWithProgress({ container, payload })
+    }
+    const countPlots = () => rootEm().count(EudrPlot, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      supplierEntityId,
+    })
+
+    await expect(runImport()).rejects.toBe(interruption)
+    await expect(countPlots()).resolves.toBe(1)
+    await expect(runImport()).resolves.toEqual({ created: 2, failed: [] })
+    await expect(countPlots()).resolves.toBe(2)
+    expect(progressService.completeJob).toHaveBeenCalledWith(
+      payload.progressJobId,
+      { resultSummary: { created: 2, failed: [] } },
+      scope,
+    )
+    expect(log).toHaveBeenCalledTimes(2)
+    expect(markOrmEntityChange).toHaveBeenCalledTimes(2)
+  }, CASE_TIMEOUT_MS)
 
   it('restores an update that nothing changed since, without a false conflict on real timestamps, numerics and jsonb', async () => {
     const scope = await newScope()

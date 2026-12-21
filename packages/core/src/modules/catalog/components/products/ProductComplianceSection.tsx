@@ -647,7 +647,8 @@ export function ProductComplianceSection({
             </Label>
             <Input
               id="catalog-product-compliance-canonical-url"
-              type="url"
+              type="text"
+              inputMode="url"
               maxLength={500}
               placeholder="https://"
               value={values.canonicalUrl ?? ""}

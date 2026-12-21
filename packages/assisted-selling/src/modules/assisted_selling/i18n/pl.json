@@ -16,5 +16,10 @@
   "assisted_selling.errors.store_required": "Ten koszyk nie jest powiązany ze sklepem.",
   "assisted_selling.errors.thread_already_open": "Dla tego koszyka jest już otwarta rozmowa.",
   "assisted_selling.errors.unauthorized": "Brak autoryzacji",
-  "assisted_selling.errors.unexpected": "Coś poszło nie tak. Spróbuj ponownie."
+  "assisted_selling.errors.unexpected": "Coś poszło nie tak. Spróbuj ponownie.",
+  "assisted_selling.optionalRequires.scheduler": "Cogodzinne zamykanie nieaktywnych i codzienne usuwanie przeterminowanych rozmów sprzedażowych",
+  "assisted_selling.upgradeActions.schedules.cta": "Zaplanuj porządkowanie rozmów",
+  "assisted_selling.upgradeActions.schedules.loading": "Planowanie porządkowania rozmów…",
+  "assisted_selling.upgradeActions.schedules.message": "Zarejestruj w tej organizacji cogodzinne zamykanie nieaktywnych rozmów sprzedażowych i codzienne usuwanie rozmów po okresie przechowywania.",
+  "assisted_selling.upgradeActions.schedules.success": "Porządkowanie rozmów sprzedażowych zostało zaplanowane."
 }

@@ -1,4 +1,6 @@
 /** @jest-environment node */
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import '@open-mercato/core/modules/customer_accounts/commands'
 
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
@@ -32,13 +34,13 @@ const mockRbacService = { userHasAllFeatures: jest.fn(async () => true) }
 const mockCustomerRbacService = { invalidateUserCache: jest.fn(async () => undefined) }
 const mockCustomerUserService = {
   softDelete: jest.fn(async () => undefined),
-  updateProfile: jest.fn(async () => undefined),
 }
 const mockCustomerSessionService = { revokeAllUserSessions: jest.fn(async () => undefined) }
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
+    if (token === 'commandBus') return new CommandBus()
     if (token === 'rbacService') return mockRbacService
     if (token === 'customerRbacService') return mockCustomerRbacService
     if (token === 'customerUserService') return mockCustomerUserService
@@ -108,20 +110,17 @@ describe('customer_accounts admin user optimistic locking', () => {
   it('PUT never writes the encrypted display_name through nativeUpdate (#3837)', async () => {
     const res = await PUT(request('PUT', CURRENT_VERSION, { displayName: 'X' }), params)
     expect(res.status).toBe(200)
-    // `nativeUpdate` skips the flush hooks the tenant-encryption subscriber depends on, so
-    // display_name must travel through the service, which writes it via the managed entity.
     const updates = mockEm.nativeUpdate.mock.calls[0][2] as Record<string, unknown>
     expect(updates.displayName).toBeUndefined()
-    expect(mockCustomerUserService.updateProfile).toHaveBeenCalledWith(
-      expect.objectContaining({ id: USER_ID }),
-      { displayName: 'X' },
-    )
+    const managedUser = await mockFindOneWithDecryption.mock.results[0].value
+    expect(managedUser.displayName).toBe('X')
+    expect(mockEm.flush).toHaveBeenCalledTimes(1)
   })
 
-  it('PUT leaves the profile service alone when no display name is submitted', async () => {
+  it('PUT skips the profile flush when no display name is submitted', async () => {
     const res = await PUT(request('PUT', CURRENT_VERSION, { isActive: false }), params)
     expect(res.status).toBe(200)
-    expect(mockCustomerUserService.updateProfile).not.toHaveBeenCalled()
+    expect(mockEm.flush).not.toHaveBeenCalled()
   })
 
   it('PUT is a no-op (no 409) when the client sends no expected-version header (strictly additive)', async () => {
@@ -162,7 +161,8 @@ describe('customer_accounts admin user CRM links', () => {
 
     expect(res.status).toBe(200)
     expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
-    expect(mockCustomerUserService.updateProfile).toHaveBeenCalledWith(user, { displayName: 'Buyer' })
+    expect(user).toMatchObject({ displayName: 'Buyer' })
+    expect(mockEm.flush).toHaveBeenCalledTimes(1)
     expect(mockEm.nativeUpdate).toHaveBeenCalledWith(
       CustomerUser,
       { id: USER_ID, tenantId: TENANT_ID, organizationId: user.organizationId },
