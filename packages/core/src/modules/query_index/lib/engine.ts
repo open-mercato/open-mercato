@@ -24,7 +24,7 @@ import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-merca
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { decryptIndexDocCustomFields } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { canResolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
-import { decryptCustomEntityDocument, isCustomEntityDocumentCiphertext } from '@open-mercato/shared/lib/encryption/customEntityDoc'
+import { decryptCustomEntityDocument, isCustomEntityDocumentCiphertext, type CustomEntityDocumentField } from '@open-mercato/shared/lib/encryption/customEntityDoc'
 import type { TenantDataEncryptionService, TenantFieldDecryptor } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   DECLINED_ENCRYPTED_SORT_LOG_MESSAGE,
@@ -3332,13 +3332,87 @@ export class HybridQueryEngine implements QueryEngine {
     const serviceReportsDisabled = (): boolean =>
       typeof encryptionService?.isEnabled === 'function' && encryptionService.isEnabled() === false
     let sealedDocumentServiceError: Error | null = null
-    const assertDocumentOpened = (doc: Record<string, unknown>): void => {
-      if (documentEncryptionService || !encryptedKeys.size) return
-      const sealed = Object.entries(doc).some(([key, value]) => isProtected(key)
+    const hasProtectedCiphertext = (doc: Record<string, unknown>): boolean => {
+      if (!encryptedKeys.size) return false
+      return Object.entries(doc).some(([key, value]) => isProtected(key)
         && (isCustomEntityDocumentCiphertext(value) || (Array.isArray(value) && value.some(isCustomEntityDocumentCiphertext))))
-      if (!sealed || serviceReportsDisabled()) return
+    }
+    const assertDocumentOpened = (doc: Record<string, unknown>): void => {
+      if (documentEncryptionService || !hasProtectedCiphertext(doc) || serviceReportsDisabled()) return
       sealedDocumentServiceError ??= createSealedDocumentServiceError(entity)
       throw sealedDocumentServiceError
+    }
+
+    const fieldsByScope = new Map<string | null, Map<string | null, readonly CustomEntityDocumentField[]>>()
+    const resolveScopeFields = (organizationId: string | null, tenantId: string | null): readonly CustomEntityDocumentField[] => {
+      let orgMap = fieldsByScope.get(tenantId)
+      if (!orgMap) {
+        orgMap = new Map()
+        fieldsByScope.set(tenantId, orgMap)
+      }
+      const cached = orgMap.get(organizationId)
+      if (cached) return cached
+      const fields = Object.entries(resolveKinds(organizationId, tenantId)).map(([key, kind]) => ({
+        key,
+        kind,
+        encrypted: encryptedKeys.has(key),
+      }))
+      orgMap.set(organizationId, fields)
+      return fields
+    }
+
+    const dekCache = new Map<string | null, string | null>()
+    const dekInFlight = new Map<string, Promise<void>>()
+
+    const decryptDocumentWithScanCache = async (
+      item: Record<string, unknown>,
+      fields: readonly CustomEntityDocumentField[],
+      tenantId: string | null,
+    ): Promise<Record<string, unknown>> => {
+      if (!documentEncryptionService || !tenantId) {
+        return decryptCustomEntityDocument(item, fields, tenantId, documentEncryptionService)
+      }
+      while (!dekCache.has(tenantId) && dekInFlight.has(tenantId)) {
+        await dekInFlight.get(tenantId)
+      }
+      const cachedKey = dekCache.get(tenantId)
+      if (typeof cachedKey === 'string' && cachedKey.length > 0) {
+        const rowCache = new Map<string | null, string | null>([[tenantId, cachedKey]])
+        let needsRetry = false
+        let next: Record<string, unknown> | undefined
+        try {
+          next = await decryptCustomEntityDocument(item, fields, tenantId, documentEncryptionService, rowCache)
+          needsRetry = hasProtectedCiphertext(next)
+        } catch {
+          needsRetry = true
+        }
+        if (!needsRetry) return next!
+        if (dekCache.get(tenantId) === cachedKey) dekCache.delete(tenantId)
+        const retryCache = new Map<string | null, string | null>()
+        const retried = await decryptCustomEntityDocument(item, fields, tenantId, documentEncryptionService, retryCache)
+        const refreshedKey = retryCache.get(tenantId)
+        if (typeof refreshedKey === 'string' && refreshedKey.length > 0) {
+          dekCache.set(tenantId, refreshedKey)
+        }
+        return retried
+      }
+      let finishInFlight!: () => void
+      const inFlight = new Promise<void>((resolve) => {
+        finishInFlight = resolve
+      })
+      dekInFlight.set(tenantId, inFlight)
+      try {
+        const rowCache = new Map<string | null, string | null>()
+        const next = await decryptCustomEntityDocument(item, fields, tenantId, documentEncryptionService, rowCache)
+        const resolvedKey = rowCache.get(tenantId)
+        if (typeof resolvedKey === 'string' && resolvedKey.length > 0) {
+          dekCache.set(tenantId, resolvedKey)
+        }
+        return next
+      } finally {
+        if (dekInFlight.get(tenantId) === inFlight) dekInFlight.delete(tenantId)
+        finishInFlight()
+      }
     }
 
     const decryptRow = async (item: Record<string, unknown>): Promise<Record<string, unknown>> => {
@@ -3352,8 +3426,8 @@ export class HybridQueryEngine implements QueryEngine {
           callerOrganizationId: hasOrganizationScope ? null : opts.organizationId ?? null,
         })
         if (decision.decrypt) {
-          const fields = Object.entries(resolveKinds(decision.organizationId, decision.tenantId)).map(([key, kind]) => ({ key, kind, encrypted: encryptedKeys.has(key) }))
-          next = await decryptCustomEntityDocument(item, fields, decision.tenantId, documentEncryptionService)
+          const fields = resolveScopeFields(decision.organizationId, decision.tenantId)
+          next = await decryptDocumentWithScanCache(item, fields, decision.tenantId)
           assertDocumentOpened(next)
         }
       }
