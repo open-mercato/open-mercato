@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Dataset } from '@open-mercato/shared/modules/reports/dsl'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { hasReportFeature } from './feature-access'
 import { collectQuerySubscribers, entityIdToEventEntity } from '@open-mercato/shared/lib/query/query-extension-runner'
 
 /**
@@ -41,9 +41,9 @@ export function visibilityFingerprint(input: {
   userFeatures: ReadonlySet<string> | readonly string[]
   userId?: string | null
 }): string {
-  const granted = Array.from(input.userFeatures)
+  const granted = new Set(input.userFeatures)
   const datasets = [input.dataset, ...(input.joinedDatasets ?? [])]
-  const held = relevantDatasetFeatures(datasets).filter((feature) => hasFeature(granted, feature))
+  const held = relevantDatasetFeatures(datasets).filter((feature) => hasReportFeature(granted, feature))
   const scope = datasets.some((dataset) => datasetRowScope(dataset) === 'user') ? `u:${input.userId ?? ''}` : 'org'
   const digest = createHash('sha256').update(`${datasets.map((d) => d.id).join(',')}|${held.join('|')}|${scope}`).digest('hex')
   return `${scope === 'org' ? 'o' : 'u'}_${digest.slice(0, 24)}`

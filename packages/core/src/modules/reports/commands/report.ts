@@ -37,7 +37,7 @@ import {
 } from '../lib/materialize'
 import { loadDataset } from '../lib/datasets-registry'
 import { getMaterializeRefreshQueue, type MaterializeRefreshJob } from '../lib/queues'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { hasReportFeature } from '../lib/feature-access'
 import { createRowUndo, rawInputId } from './row-undo'
 
 async function enqueueMaterializationRefresh(job: MaterializeRefreshJob): Promise<void> {
@@ -339,7 +339,7 @@ const updateMaterializationCommand: CommandHandler<ReportMaterializationUpdateIn
     const { folder, acl, access } = await loadAclContext(ctx, em, report.folderId, tenantId, organizationId)
     const perm = resolveArtifactPermission({ folder, artifactOwnerUserId: report.ownerUserId, ctx: acl })
     if (perm !== 'edit') throw new CrudHttpError(403, { error: 'Forbidden' })
-    if (!hasFeature([...acl.userFeatures], 'reports.materialize')) throw new CrudHttpError(403, { error: 'Forbidden' })
+    if (!hasReportFeature(acl.userFeatures, 'reports.materialize')) throw new CrudHttpError(403, { error: 'Forbidden' })
     const policy = input.policy ? parseMaterializationPolicy(input.policy) : null
     if (input.policy && !policy) throw new CrudHttpError(400, { error: 'Invalid materialisation policy' })
     const dataset = await loadDataset(report.datasetId, acl.userFeatures, { em, access })
