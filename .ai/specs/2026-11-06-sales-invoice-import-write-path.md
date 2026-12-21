@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | Implemented — Phases 1–3. The sales maintainers answered yes to both questions in [Maintainer decisions](#maintainer-decisions) |
+| **Status** | Implemented — Phases 1–3. Q1 confirmed. Q2 guidance awaits public confirmation. |
 | **Created** | 2026-11-06 |
 | **Module** | `sales` (`packages/core/src/modules/sales`) |
 | **Issue** | [#7336](https://github.com/open-mercato/open-mercato/issues/7336) |
@@ -26,7 +26,7 @@
 
 ## Maintainer decisions
 
-`sales/AGENTS.md:7-9` asks for `salesCalculationService` for document math, the Quote → Order → Invoice flow and a channel on every document. Invoices already work differently: `SalesInvoice` has no channel column, `orderId` is optional, and `.ai/specs/2026-09-07-sales-external-amounts-mode.md` leaves invoices out because they already take caller-asserted amounts. Two questions went to the sales maintainers, and only Q1 gated code. Both were answered yes on 2026-11-30 (PR #9641).
+`sales/AGENTS.md:7-9` asks for `salesCalculationService` for document math, the Quote → Order → Invoice flow and a channel on every document. Invoices already work differently: `SalesInvoice` has no channel column, `orderId` is optional, and `.ai/specs/2026-09-07-sales-external-amounts-mode.md` leaves invoices out because they already take caller-asserted amounts. Two questions went to the sales maintainers, and only Q1 gated code. [The maintainer confirmed Q1](https://github.com/open-mercato/open-mercato/pull/9641#issuecomment-7274343950).
 
 **Q1, which gated Phases 2 and 3 — yes.** `sales.invoices.create` and `sales.invoices.update` may store the amounts the caller sends, without deriving header totals from the lines, including:
 - negative amounts on the five line fields, on any line `kind`, and on `taxTotalAmount`, `subtotalNetAmount` and `grandTotalNetAmount`, while the gross totals stay ≥ 0;
@@ -34,18 +34,18 @@
 
 *Why:* an imported invoice was already issued by the source system. Recomputing it with Open Mercato's prices, tax rates and rounding could change amounts the customer was billed, and the Xero App Spec's Phase 2 acceptance criteria require header and line amounts identical to Xero's. Odoo and ERPNext also allow negative lines while refusing a negative total (Market Reference, under [Overview](#overview)). [Design Decisions](#design-decisions) gives the reason for each item: negative amounts on any `kind`, the three header fields, and why replacement waits on an invoice with allocations.
 
-**Q2, which gated only the `sales/AGENTS.md` line and the Xero App Spec — yes.** An invoice that mirrors an external ledger may exist without an order, and so without a channel, which invoices do not have.
+**Q2 — proposed guidance for the Xero App Spec.** [The author reports agreement in maintainer chat](https://github.com/open-mercato/open-mercato/pull/9641#issuecomment-7284415804) that an invoice mirroring an external ledger may exist without an order or channel. The sales module rules remain unchanged pending direct confirmation.
 
 *Why:* an invoice issued directly in the source ledger has no order there to point to, and `orderId` is already optional, so the answer records what the API accepts today. The customer is still recorded: the import writes the invoice's Company link as a custom field in the same transaction (see [Problem Statement](#problem-statement)). The alternative, an order nobody placed, is worse, as the rejected option below shows.
 
-- **Scope of both answers:**
+- **Scope of the decision and proposed guidance**
   - Code that issues an invoice inside Open Mercato, such as the worker in `.ai/specs/2026-10-21-sales-recurring-orders.md`, still computes it from its order with `salesCalculationService` and links that order. #9482 stores that link through the invoice's `order` relation.
   - Q2 is guidance, not a check. The API keeps `orderId` optional, because requiring it would narrow the request schema. The Xero App Spec recognizes an imported invoice by a `SyncExternalIdMapping` row with `internalEntityType='sales.invoice'`, written after the invoice commits.
   - No Open Mercato payment is created for an invoice without an order, because `sales.payments.create` requires an order (`commands/payments.ts:503`); an allocation of an order's payment can still name such an invoice (App Spec § 6.2 rule 4). An imported invoice is therefore a mirror whose paid and outstanding amounts come from the source. Changing that is for #7202 and the Xero App Spec.
   - Credit memos are not covered. Importing credit notes needs its own decision.
   - One exception to amounts as sent remains: `deriveExactLineNetFromGross` rewrites a line with a net of 0 and a positive gross (see [Risks](#risk-register)).
 
-  One line under **Always** in `sales/AGENTS.md` records both answers and points to this spec. The agent instruction budget (`yarn agents:check-budget`) lets that chain only shrink, so this section and [Negative amounts](#negative-amounts-phase-2) carry the full rule.
+
 - **Rejected: synthetic orders.** One order per imported invoice, with external totals (`totals_mode='external'`), would fit the amounts, but each would be an order nobody placed: it takes a number from the order sequence and shows in order lists and the new-orders dashboard widget. One order per source organization does not work either, because the customer lives on the order and one ledger bills many customers.
 - **Deferred: an explicit provenance or amounts-mode column on invoices.** It would make "imported" checkable and give #7202 and the GL posting work something to branch on, but it needs a migration. It is listed in [Out of Scope](#out-of-scope) as the long-term follow-up.
 
@@ -368,7 +368,7 @@ Independent of [Maintainer decisions](#maintainer-decisions).
 
 Built on Q1 in [Maintainer decisions](#maintainer-decisions).
 
-1. Record the invoice exemption in `sales/AGENTS.md`, as one line that points to this spec.
+1. Preserve the existing sales module rules pending direct confirmation of Q2.
 2. Relax the five line fields and add the line rule, its keys and its compatibility rows. Test: each field on every `kind`; rejections for `quantity`, `discountAmount`, a missing total, and a net ≤ 0 with a positive gross.
 3. Relax the three header fields. Test: those pass; negative `subtotalGrossAmount` and `grandTotalGrossAmount` are rejected.
 
@@ -390,7 +390,7 @@ Built on Q1 and on Phases 1 and 2.
 | `sales/commands/documents.ts` | Modify | Create, update, undo and `throwDocumentUndoStale` |
 | `sales/commands/shared.ts` | Modify | `sales_invoices` in `lockSalesDocumentRow`; `INVOICE_LINES_HELD_BY_PAYMENT_CODE` |
 | `sales/i18n/*.json` | Modify | New keys |
-| `sales/AGENTS.md` | Modify | Exemption, in Phase 2 |
+| `sales/AGENTS.md` | Unchanged | Guidance deferred pending Q2 confirmation |
 | `upgrade-notes/unreleased/2026-11-15-sales-invoice-write-path.md`, `upgrade-notes/compatibility-records/2026-11-15-sales-invoice-import-write-path.md` | Create | Upgrade note and compatibility record, per phase |
 | `packages/core/src/modules/audit_logs/api/audit-logs/actions/undo/route.ts`, `…/redo/route.ts` | Modify | 409 (undo) and 404 (redo) statuses in `openApi` |
 | `sales/commands/__tests__/documents.invoice-write-path.test.ts`, `sales/data/__tests__/validators.invoice-write-path.test.ts` | Create | Unit coverage |
@@ -602,7 +602,7 @@ The blast radius is limited to invoices and to writers that reference one. A rep
 | `BACKWARD_COMPATIBILITY.md` | Validators must not narrow | Compliant | New schema rules apply only to input that is rejected today, or to the new flag. Custom-field values that cannot be stored now fail in the write, not in the schema, and are recorded in the compatibility table |
 | root AGENTS.md | No hard-coded user strings | Compliant | Keys listed per phase |
 | `.ai/qa/AGENTS.md` | Integration coverage for affected paths | Compliant | Acceptance per phase, `TC-SALES-7336-*` |
-| `sales/AGENTS.md` | `salesCalculationService`, document flow, channel scope | Compliant | Exempted by the maintainers' answers to Q1 and Q2 in Maintainer decisions |
+| `sales/AGENTS.md` | Calculation service, document flow, channel scope | Q1 confirmed | Existing order and channel rules remain in place |
 | `sales/AGENTS.md` | Ask before changing flow or channel behavior | Compliant | Asked and answered in Maintainer decisions |
 | `packages/core/AGENTS.md` | `makeCrudRoute` with `indexer`, `openApi` exported | Compliant | Route shape unchanged; `openApi` updated |
 | root AGENTS.md | Optimistic locking on new entities | N/A | No new entity; existing guard kept |
@@ -628,7 +628,7 @@ Fully compliant. Phases 2 and 3 rest on the maintainers' yes to Q1.
 | Phase | Status | Date | Notes |
 |-------|--------|------|-------|
 | Phase 1 — Custom fields and safe undo | Done | 2026-11-08 | Steps 1–5; unit and integration tests |
-| Phase 2 — Negative amounts | Done | 2026-11-08 | Invoice commands keep amounts as sent; only imported invoices may lack an order or a channel. The exemption is one line in `sales/AGENTS.md`, confirmed by the sales maintainers on 2026-11-30 |
+| Phase 2 — Negative amounts | Done | 2026-11-08 | Invoice commands keep the amounts sent by the caller |
 | Phase 3 — Line replacement | Done | 2026-11-29 | Steps 1–4 |
 | Xero App Spec alignment | Not started | — | Its own PR, now that #7335 has merged |
 
@@ -638,7 +638,7 @@ Fully compliant. Phases 2 and 3 rest on the maintainers' yes to Q1.
 - [x] P1.3 Update writes custom fields in their own phase; audit `changes` include `customFields`
 - [x] P1.4 Update undo: one transaction under the row lock, stale check, custom-field reset, index side effects, `invoice` kind of `throwDocumentUndoStale`, 409 in the undo route `openApi`
 - [x] P1.5 Create undo: `FOR UPDATE`, stale check, dependant count (allocations, credit memos incl. soft-deleted, notes), custom-field row delete, line index removal
-- [x] P2.1 Exemption in `sales/AGENTS.md`: one line under **Always** that points to this spec; it drops two rules the file already states as “never reimplement pricing inline” (Pricing Calculations) and “Never skip configured document workflow states” (Never)
+- [ ] P2.1 Follow up on Q2 before changing the sales module guidance.
 - [x] P2.2 Five signed line fields with the negative-line rule
 - [x] P2.3 Three signed header fields
 - [x] P3.1 `replaceLines` and `invoiceUpdateInputSchema`
@@ -651,13 +651,16 @@ Tests: `commands/__tests__/documents.invoice-write-path.test.ts`, `data/__tests_
 
 ## Changelog
 
+### 2026-12-21
+- Retained the existing sales module rules and updated the undo fixtures to use action log snapshots.
+
 ### 2026-12-03
 - Replacement lines check and store `serviceId` as create does (#11375)
 - GL posting readers: name the #11034 module skeleton and its tables
 - Risk register: attachments left behind by create undo; design sections cite functions instead of line numbers
 
 ### 2026-11-30
-- The sales maintainers answered yes to Q1 and Q2
+- The sales maintainer confirmed Q1. The contributor reported agreement on Q2 in chat.
 
 ### 2026-11-29
 - A required total sent as `null` or blank answers 400 (`invoiceCreateInputSchema`, `invoiceUpdateInputSchema`)
