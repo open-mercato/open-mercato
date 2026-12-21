@@ -351,4 +351,122 @@ describe('POST /api/warranty_claims/return-label provider orchestration', () => 
     expect(mockNotConfigured).toHaveBeenCalledTimes(1)
     expect(mockCommandExecute).not.toHaveBeenCalled()
   })
+
+  test('rejects whitespace-only Idempotency-Key header, manual+key, and header/body version mismatch with 400', async () => {
+    const wsRes = await POST(makeReq({ claimId: CLAIM_ID }, { 'idempotency-key': '   ' }))
+    expect(wsRes.status).toBe(400)
+
+    const manualKeyRes = await POST(makeReq(
+      { claimId: CLAIM_ID, manual: true, trackingNumber: 'TRK-1' },
+      { 'idempotency-key': 'manual-key' },
+    ))
+    expect(manualKeyRes.status).toBe(400)
+
+    const verMismatchRes = await POST(makeReq(
+      { claimId: CLAIM_ID, updatedAt: VERSION },
+      { 'x-om-ext-optimistic-lock-expected-updated-at': '2026-07-02T00:00:00.000Z' },
+    ))
+    expect(verMismatchRes.status).toBe(400)
+    expect(mockReserve).not.toHaveBeenCalled()
+  })
+
+  test('passes header-only optimistic lock version into reserveOrReplayReturnLabelOperation', async () => {
+    mockReserve.mockResolvedValue({ kind: 'replay', response: { status: 'notConfigured' } })
+    const res = await POST(makeReq(
+      { claimId: CLAIM_ID },
+      {
+        'idempotency-key': 'hdr-ver-key',
+        'x-om-ext-optimistic-lock-expected-updated-at': VERSION,
+      },
+    ))
+    expect(res.status).toBe(200)
+    expect(mockReserve).toHaveBeenCalledWith(expect.objectContaining({
+      idempotencyKey: 'hdr-ver-key',
+      expectedUpdatedAt: VERSION,
+    }))
+  })
+
+  test('recover falls back to createReturnLabel when lookupReturnLabel returns notFound and marks reconciling if lookup throws', async () => {
+    mockReserve.mockResolvedValue({
+      kind: 'recover',
+      operationId: OP_ID,
+      idempotencyKey: 'recover-nf-key',
+      leaseToken: LEASE_TOKEN,
+      expectedUpdatedAt: new Date(VERSION),
+      claim: { id: CLAIM_ID, status: 'approved' } as WarrantyClaim,
+      lines: [] as WarrantyClaimLine[],
+    })
+    provider.lookupReturnLabel = jest.fn(async () => ({ status: 'notFound' as const }))
+    ;(provider.createReturnLabel as jest.Mock).mockResolvedValue({
+      status: 'created',
+      labelUrl: 'https://labels.example.test/recovered.pdf',
+      trackingNumber: 'TRK-REC',
+      carrier: 'UPS',
+    })
+    mockCommandExecute.mockResolvedValue({
+      result: {
+        claimId: CLAIM_ID,
+        labelUrl: 'https://labels.example.test/recovered.pdf',
+        trackingNumber: 'TRK-REC',
+        carrier: 'UPS',
+      },
+    })
+
+    const res = await POST(makeReq({ claimId: CLAIM_ID, idempotencyKey: 'recover-nf-key', updatedAt: VERSION }))
+    expect(res.status).toBe(200)
+    expect(provider.lookupReturnLabel).toHaveBeenCalledTimes(1)
+    expect(provider.createReturnLabel).toHaveBeenCalledWith(
+      expect.objectContaining({ idempotencyKey: 'recover-nf-key', operationId: OP_ID }),
+      expect.anything(),
+      expect.anything(),
+    )
+
+    jest.clearAllMocks()
+    mockReserve.mockResolvedValue({
+      kind: 'recover',
+      operationId: OP_ID,
+      idempotencyKey: 'recover-throw-key',
+      leaseToken: LEASE_TOKEN,
+      expectedUpdatedAt: new Date(VERSION),
+      claim: { id: CLAIM_ID, status: 'approved' } as WarrantyClaim,
+      lines: [] as WarrantyClaimLine[],
+    })
+    provider.lookupReturnLabel = jest.fn(async () => {
+      throw new Error('lookup timeout with secret')
+    })
+
+    const errRes = await POST(makeReq({ claimId: CLAIM_ID, idempotencyKey: 'recover-throw-key', updatedAt: VERSION }))
+    expect(errRes.status).toBe(500)
+    expect(provider.createReturnLabel).not.toHaveBeenCalled()
+    expect(mockReconciling).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      operationId: OP_ID,
+      errorCode: 'provider_error',
+    }))
+  })
+
+  test('rejects provider label URL containing embedded credentials with 502 and reconciling', async () => {
+    mockReserve.mockResolvedValue({
+      kind: 'reserved',
+      operationId: OP_ID,
+      idempotencyKey: 'cred-url-key',
+      leaseToken: LEASE_TOKEN,
+      expectedUpdatedAt: new Date(VERSION),
+      claim: { id: CLAIM_ID, status: 'approved' } as WarrantyClaim,
+      lines: [] as WarrantyClaimLine[],
+    })
+    ;(provider.createReturnLabel as jest.Mock).mockResolvedValue({
+      status: 'created',
+      labelUrl: 'https://user:pass@labels.example.test/label.pdf',
+      trackingNumber: 'TRK-CRED',
+      carrier: 'UPS',
+    })
+
+    const res = await POST(makeReq({ claimId: CLAIM_ID, idempotencyKey: 'cred-url-key', updatedAt: VERSION }))
+    expect(res.status).toBe(502)
+    expect(mockReconciling).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      operationId: OP_ID,
+      errorCode: 'invalid_provider_result',
+    }))
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
 })

@@ -668,6 +668,7 @@ export type WarrantyClaimReturnLabelOperationStatus =
   | 'reconciling'
   | 'completed'
   | 'not_configured'
+  | 'superseded'
 
 @Entity({ tableName: 'warranty_claim_return_label_operations' })
 @Index({

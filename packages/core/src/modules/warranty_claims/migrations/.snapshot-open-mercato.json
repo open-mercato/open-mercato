@@ -1723,7 +1723,12 @@
           "unique": true
         }
       ],
-      "checks": [],
+      "checks": [
+        {
+          "name": "warranty_claim_rl_ops_status_check",
+          "expression": "\"status\" in ('reserved', 'reconciling', 'completed', 'not_configured', 'superseded')"
+        }
+      ],
       "triggers": [],
       "foreignKeys": {},
       "comment": null

@@ -126,9 +126,9 @@ export function isClaimReturnLabelGeneratableStatus(status: string | null | unde
 }
 
 export function hasStoredReturnLabelResult(
-  operation: Pick<WarrantyClaimReturnLabelOperation, 'labelUrl' | 'trackingNumber' | 'carrier'>,
+  operation: Pick<WarrantyClaimReturnLabelOperation, 'labelUrl' | 'trackingNumber'>,
 ): boolean {
-  return Boolean(operation.labelUrl || operation.trackingNumber || operation.carrier)
+  return Boolean(operation.labelUrl || operation.trackingNumber)
 }
 
 export function timestampsMatch(

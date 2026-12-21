@@ -7,6 +7,7 @@ import {
   WarrantyClaimEvent,
   WarrantyClaimLine,
   WarrantyClaimRegistration,
+  WarrantyClaimReturnLabelOperation,
 } from '../data/entities'
 import { createWarrantyClaimsPrivacyHandler } from '../lib/privacy'
 
@@ -177,20 +178,30 @@ describe('createWarrantyClaimsPrivacyHandler', () => {
       createdAt: new Date(),
     }
 
+    const rlOp = {
+      id: 'rl-op-1',
+      claimId: 'claim-1',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      labelUrl: 'https://labels.example.test/p.pdf',
+      trackingNumber: 'TRK-P',
+      carrier: 'UPS',
+      externalLabelId: 'ext-p',
+      idempotencyKey: 'pii-email@example.com',
+    }
     const flush = jest.fn(async () => {})
     const nativeDelete = jest.fn(async () => 1)
-    const nativeUpdate = jest.fn(async () => 1)
     const em: Record<string, unknown> = {
       find: jest.fn(async (entity: unknown) => {
         if (entity === WarrantyClaim) return [closedClaim]
         if (entity === WarrantyClaimLine) return [line]
         if (entity === WarrantyClaimEvent) return [event]
         if (entity === WarrantyClaimRegistration) return [reg]
+        if (entity === WarrantyClaimReturnLabelOperation) return [rlOp]
         return []
       }),
       count: jest.fn(async () => 1),
       nativeDelete,
-      nativeUpdate,
       flush,
       fork() {
         return em
@@ -255,7 +266,14 @@ describe('createWarrantyClaimsPrivacyHandler', () => {
     expect(event.payload).toBeNull()
     expect(event.actorCustomerId).toBeNull()
     expect(nativeDelete).toHaveBeenCalledWith(WarrantyClaimRegistration, expect.any(Object))
-    expect(nativeUpdate).toHaveBeenCalled()
+    expect(rlOp.labelUrl).toBeNull()
+    expect(rlOp.trackingNumber).toBeNull()
+    expect(rlOp.carrier).toBeNull()
+    expect(rlOp.externalLabelId).toBeNull()
+    expect(rlOp.idempotencyKey).toBe('redacted:rl-op-1')
+    expect(res.tableBreakdown).toEqual(expect.arrayContaining([
+      { table: 'warranty_claim_return_label_operations', action: 'anonymize', count: 1 },
+    ]))
     expect(flush).toHaveBeenCalledTimes(1)
   })
 })

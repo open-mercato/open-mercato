@@ -7,6 +7,8 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { normalizeIsoToken } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -127,7 +129,10 @@ function resolveRequestIdempotencyKey(
   translate: ActionRouteContext['translate'],
 ): string | null {
   const rawHeader = req.headers.get('idempotency-key')
-  const headerKey = rawHeader && rawHeader.trim().length > 0 ? rawHeader.trim() : null
+  if (rawHeader !== null && rawHeader.trim().length === 0) {
+    throw new CrudHttpError(400, { error: translate('warranty_claims.errors.invalidInput', 'Invalid input') })
+  }
+  const headerKey = rawHeader ? rawHeader.trim() : null
   if (headerKey && headerKey.length > 191) {
     throw new CrudHttpError(400, { error: translate('warranty_claims.errors.invalidInput', 'Invalid input') })
   }
@@ -135,6 +140,28 @@ function resolveRequestIdempotencyKey(
     throw new CrudHttpError(400, { error: translate('warranty_claims.errors.invalidInput', 'Invalid input') })
   }
   return headerKey ?? bodyKey ?? null
+}
+
+function resolveExpectedUpdatedAt(
+  req: Request,
+  bodyUpdatedAt: string | null | undefined,
+  translate: ActionRouteContext['translate'],
+): string | null {
+  const rawHeader = readOptimisticLockExpected(req)
+  const headerIso = rawHeader ? normalizeIsoToken(rawHeader) : null
+  const bodyIso = bodyUpdatedAt ? normalizeIsoToken(bodyUpdatedAt) : null
+  if (headerIso && bodyIso && headerIso !== bodyIso) {
+    throw new CrudHttpError(400, { error: translate('warranty_claims.errors.invalidInput', 'Invalid input') })
+  }
+  return bodyIso ?? headerIso ?? bodyUpdatedAt ?? rawHeader ?? null
+}
+
+function assertProviderLabelUrlHasNoCredentials(labelUrl: string | undefined): void {
+  if (!labelUrl) return
+  const parsed = new URL(labelUrl)
+  if (parsed.username || parsed.password) {
+    throw new Error('Provider label URL must not contain embedded credentials')
+  }
 }
 
 function isManualRequest(input: ReturnLabelRequest): boolean {
@@ -235,9 +262,13 @@ export async function POST(req: Request) {
       return guarded.response
     }
     const guardedInput = guarded.modifiedPayload ? toReturnLabelRequest(guarded.modifiedPayload) : requestInput
+    const idempotencyKey = resolveRequestIdempotencyKey(req, guardedInput.idempotencyKey, translate)
     const commandBus = context.ctx.container.resolve('commandBus') as CommandBus
 
     if (isManualRequest(guardedInput)) {
+      if (idempotencyKey) {
+        throw new CrudHttpError(400, { error: translate('warranty_claims.errors.invalidInput', 'Invalid input') })
+      }
       const response = await executeSetReturnLabel(
         commandBus,
         toSetReturnLabelInput(guardedInput, context),
@@ -249,7 +280,7 @@ export async function POST(req: Request) {
     }
 
     const provider = context.ctx.container.resolve<WarrantyReturnLabelProvider>('warrantyReturnLabelProvider')
-    const idempotencyKey = resolveRequestIdempotencyKey(req, guardedInput.idempotencyKey, translate)
+    const expectedUpdatedAt = resolveExpectedUpdatedAt(req, guardedInput.updatedAt, translate)
     const scope = { tenantId: context.tenantId, organizationId: context.organizationId }
     const em = (context.ctx.container.resolve('em') as EntityManager).fork()
     const reservation = await reserveOrReplayReturnLabelOperation({
@@ -258,7 +289,7 @@ export async function POST(req: Request) {
       scope,
       claimId: guardedInput.claimId,
       idempotencyKey,
-      expectedUpdatedAt: guardedInput.updatedAt ?? null,
+      expectedUpdatedAt,
       providerSupportsIdempotency: provider.supportsIdempotency === true,
       translate,
     })
@@ -357,6 +388,7 @@ export async function POST(req: Request) {
           expectedUpdatedAt: reservation.expectedUpdatedAt,
         },
       )
+      assertProviderLabelUrlHasNoCredentials(setLabelInput.labelUrl ?? undefined)
     } catch (_validationErr) {
       await recordReturnLabelReconciling(em.fork(), {
         operationId: reservation.operationId,
@@ -366,7 +398,7 @@ export async function POST(req: Request) {
       }).catch((recordErr) => {
         logger.error('warranty_claims.return-label.reconcile_mark_failed', {
           operationId: reservation.operationId,
-          err: recordErr,
+          errorName: recordErr instanceof Error ? recordErr.name : typeof recordErr,
         })
       })
       throw new CrudHttpError(502, {
@@ -392,7 +424,7 @@ export async function POST(req: Request) {
       }).catch((recordErr) => {
         logger.error('warranty_claims.return-label.reconcile_mark_failed', {
           operationId: reservation.operationId,
-          err: recordErr,
+          errorName: recordErr instanceof Error ? recordErr.name : typeof recordErr,
         })
       })
       throw persistErr
@@ -408,7 +440,9 @@ export async function POST(req: Request) {
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: translate(firstTranslatableIssueKey(err), 'Invalid input') }, { status: 400 })
     }
-    logger.error('warranty_claims.return-label.post failed', { err })
+    logger.error('warranty_claims.return-label.post failed', {
+      errorName: err instanceof Error ? err.name : typeof err,
+    })
     return NextResponse.json({ error: translate('warranty_claims.errors.save_failed', 'Failed to save warranty claim.') }, { status: 500 })
   }
 }

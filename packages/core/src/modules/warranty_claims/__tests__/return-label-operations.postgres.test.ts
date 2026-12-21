@@ -574,4 +574,91 @@ postgresDescribe('return-label durable reservations against disposable PostgreSQ
   test('direct entity metadata keeps table name consistent with migration snapshot', () => {
     expect(orm.getMetadata().get(WarrantyClaimReturnLabelOperation).tableName).toBe('warranty_claim_return_label_operations')
   })
+
+  test('cross-claim idempotencyKey reuse fails with 409 and manual entry supersedes reconciling op while blocking live lease', async () => {
+    const first = await createClaimFixture()
+    const second = await createClaimFixture()
+    const key = `rl-cross-${randomUUID()}`
+
+    const reserved = await reserveOrReplayReturnLabelOperation({
+      em: orm.em.fork(),
+      ctx: makeCtx(first.claim.updatedAt.toISOString()).ctx,
+      scope,
+      claimId: first.claim.id,
+      idempotencyKey: key,
+      expectedUpdatedAt: first.claim.updatedAt.toISOString(),
+      providerSupportsIdempotency: true,
+      translate,
+    })
+    if (reserved.kind !== 'reserved') throw new Error('expected reserved')
+
+    // Reusing key on a different claim in the same scope must fail.
+    await expect(reserveOrReplayReturnLabelOperation({
+      em: orm.em.fork(),
+      ctx: makeCtx(second.claim.updatedAt.toISOString()).ctx,
+      scope,
+      claimId: second.claim.id,
+      idempotencyKey: key,
+      expectedUpdatedAt: second.claim.updatedAt.toISOString(),
+      providerSupportsIdempotency: true,
+      translate,
+    })).rejects.toMatchObject({ status: 409, body: { code: 'warranty_claims.errors.idempotencyKeyConflict' } })
+
+    // Live reserved lease blocks manual entry with 409.
+    await expect(setReturnLabelCommand.execute({
+      id: first.claim.id,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      trackingNumber: 'TRK-MANUAL-RACE',
+      updatedAt: first.claim.updatedAt.toISOString(),
+    }, makeCtx(first.claim.updatedAt.toISOString()).ctx)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'warranty_claims.errors.returnLabelInProgress' },
+    })
+
+    // Once stale/reconciling, manual entry succeeds and supersedes the reconciling op atomically.
+    await recordReturnLabelReconciling(orm.em.fork(), {
+      operationId: reserved.operationId,
+      leaseToken: reserved.leaseToken,
+      scope,
+      errorCode: 'provider_error',
+    })
+
+    // Stale leaseToken cannot complete or overwrite reconciling state after lease cleared.
+    const staleMarked = await recordReturnLabelReconciling(orm.em.fork(), {
+      operationId: reserved.operationId,
+      leaseToken: reserved.leaseToken,
+      scope,
+      errorCode: 'late_worker_error',
+    })
+    expect(staleMarked).toBe(false)
+
+    await expect(setReturnLabelCommand.execute({
+      id: first.claim.id,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      trackingNumber: 'TRK-LATE-WORKER',
+      updatedAt: first.claim.updatedAt.toISOString(),
+      operationId: reserved.operationId,
+      operationLeaseToken: reserved.leaseToken,
+    }, makeCtx(first.claim.updatedAt.toISOString()).ctx)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'warranty_claims.errors.returnLabelInProgress' },
+    })
+
+    // Manual entry supersedes reconciling op and clears active-claim lock.
+    await setReturnLabelCommand.execute({
+      id: first.claim.id,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      trackingNumber: 'TRK-MANUAL-RECONCILED',
+      updatedAt: first.claim.updatedAt.toISOString(),
+    }, makeCtx(first.claim.updatedAt.toISOString()).ctx)
+
+    const opRow = await observer.query<{ status: string; last_error_code: string }>(
+      `select status, last_error_code from "${schema}"."warranty_claim_return_label_operations" where id = $1`,
+      [reserved.operationId],
+    )
+    expect(opRow.rows[0]).toEqual({ status: 'superseded', last_error_code: 'superseded_by_manual' })
+  })
 })

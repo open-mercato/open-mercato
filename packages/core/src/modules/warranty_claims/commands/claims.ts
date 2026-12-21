@@ -2232,6 +2232,40 @@ const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetRe
           operation.lastErrorCode = null
           operation.completedAt = now
           operation.updatedAt = now
+        } else {
+          // Manual entry: never race an in-flight provider lease; supersede stale/reconciling ops atomically.
+          const activeOp = await findOneWithDecryption(
+            em,
+            WarrantyClaimReturnLabelOperation,
+            {
+              claimId: claim.id,
+              tenantId: scope.tenantId,
+              organizationId: scope.organizationId,
+              status: { $in: ['reserved', 'reconciling'] },
+            },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            scope,
+          )
+          if (activeOp) {
+            const now = new Date()
+            const leaseLive = activeOp.status === 'reserved'
+              && Boolean(activeOp.leaseToken && activeOp.leaseExpiresAt && activeOp.leaseExpiresAt.getTime() > now.getTime())
+            if (leaseLive) {
+              const { translate } = await resolveTranslations()
+              throw new CrudHttpError(409, {
+                error: translate(
+                  'warranty_claims.errors.returnLabelInProgress',
+                  'A return label operation is already in progress for this claim.',
+                ),
+                code: 'warranty_claims.errors.returnLabelInProgress',
+              })
+            }
+            activeOp.status = 'superseded'
+            activeOp.lastErrorCode = 'superseded_by_manual'
+            activeOp.leaseToken = null
+            activeOp.leaseExpiresAt = null
+            activeOp.updatedAt = now
+          }
         }
       },
       () => {
@@ -2278,6 +2312,8 @@ const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetRe
   },
   buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.set_return_label', 'Set return label', result.claimId, snapshots),
   undo: async ({ logEntry, ctx }) => {
+    // Completed provider operation records remain immutable as historical audit evidence:
+    // undoing local claim fields does not void an externally created carrier label.
     const payload = extractUndoPayload<ClaimUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return

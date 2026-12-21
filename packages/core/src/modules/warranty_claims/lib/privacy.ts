@@ -617,6 +617,18 @@ export function createWarrantyClaimsPrivacyHandler(
         if (registrations.length > 0) {
           tableBreakdown.push({ table: 'warranty_claim_registrations', action: 'delete', count: registrations.length })
         }
+        const relatedClaimIds = [...Array.from(deletableIds), ...Array.from(anonymizableIds)]
+        const rlOps = relatedClaimIds.length > 0
+          ? await em.find(WarrantyClaimReturnLabelOperation, { ...base, claimId: { $in: relatedClaimIds } })
+          : []
+        const deletableRlOpCount = rlOps.filter((op) => deletableIds.has(op.claimId)).length
+        const anonymizableRlOpCount = rlOps.filter((op) => anonymizableIds.has(op.claimId)).length
+        if (deletableRlOpCount > 0) {
+          tableBreakdown.push({ table: 'warranty_claim_return_label_operations', action: 'delete', count: deletableRlOpCount })
+        }
+        if (anonymizableRlOpCount > 0) {
+          tableBreakdown.push({ table: 'warranty_claim_return_label_operations', action: 'anonymize', count: anonymizableRlOpCount })
+        }
         const touched = [...deletedRefs, ...anonymizedRefs]
 
         if (opts.dryRun) {
@@ -644,16 +656,19 @@ export function createWarrantyClaimsPrivacyHandler(
           if (anonymizableClaims.length > 0) {
             const ids = Array.from(anonymizableIds)
             const decryptScope = { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId }
-            const [managedClaims, managedLines, managedEvents] = await Promise.all([
+            const [managedClaims, managedLines, managedEvents, managedRlOps] = await Promise.all([
               findWithDecryption(tx, WarrantyClaim, { ...base, id: { $in: ids } }, undefined, decryptScope),
               findWithDecryption(tx, WarrantyClaimLine, { ...base, claim: { $in: ids } }, undefined, decryptScope),
               findWithDecryption(tx, WarrantyClaimEvent, { ...base, claim: { $in: ids } }, undefined, decryptScope),
+              tx.find(WarrantyClaimReturnLabelOperation, { ...base, claimId: { $in: ids } }),
             ])
-            await tx.nativeUpdate(
-              WarrantyClaimReturnLabelOperation,
-              { ...base, claimId: { $in: ids } },
-              { labelUrl: null, trackingNumber: null },
-            )
+            for (const op of managedRlOps) {
+              op.labelUrl = null
+              op.trackingNumber = null
+              op.carrier = null
+              op.externalLabelId = null
+              op.idempotencyKey = `redacted:${op.id}`
+            }
 
             for (const claim of managedClaims) {
               claim.customerId = null
