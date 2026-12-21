@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { LockMode, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -165,7 +166,7 @@ export class MfaAdminService {
         resetAt: now.toISOString(),
       }
     })
-    await emitSecurityEvent('security.mfa.reset', resetEvent)
+    await emitSecurityEvent('security.mfa.reset', resetEvent, organizationEventScope(resetEvent))
   }
 
   async resetPrincipalMfa(
@@ -229,7 +230,7 @@ export class MfaAdminService {
       recoveryCodesInvalidated,
       challengesInvalidated,
       resetAt: now.toISOString(),
-    })
+    }, organizationEventScope(options))
 
     return { methodCount, recoveryCodesInvalidated, challengesInvalidated }
   }

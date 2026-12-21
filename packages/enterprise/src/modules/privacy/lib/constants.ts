@@ -1,11 +1,48 @@
 export const PRIVACY_MODULE_ID = 'privacy'
 export const PRIVACY_RESOURCE_KIND = 'privacy.request'
+export const PRIVACY_RETENTION_SETTINGS_RESOURCE_KIND = 'privacy.retention_settings'
+export const PRIVACY_RETENTION_OPERATION_RESOURCE_KIND = 'privacy.retention_operation'
+export const PRIVACY_RETENTION_SCHEDULE_RESOURCE_KIND = 'privacy.retention_schedule'
+export const PRIVACY_TENANT_PURGE_OPERATION_RESOURCE_KIND = 'privacy.tenant_purge_operation'
+export const PRIVACY_RETENTION_MANAGE_FEATURE = 'privacy.retention.manage'
+export const PRIVACY_RETENTION_SCHEDULE_FEATURE = 'privacy.retention.schedule'
+export const PRIVACY_TENANT_PURGE_FEATURE = 'privacy.tenant_purge'
+export const PRIVACY_RETENTION_SETTINGS_SERVICE_DI_KEY = 'privacyRetentionSettingsService'
+export const PRIVACY_RETENTION_RUNNER_SERVICE_DI_KEY = 'privacyRetentionRunnerService'
+export const PRIVACY_TENANT_PURGE_SERVICE_DI_KEY = 'privacyTenantPurgeService'
+export const PRIVACY_MAX_RETENTION_DAYS = 36_500
 
 export const PRIVACY_DISPATCH_QUEUE = 'privacy:dispatch-request-actions'
 export const PRIVACY_RETENTION_QUEUE = 'privacy:retention-sweep'
+export const PRIVACY_DATA_RETENTION_QUEUE = 'privacy-retention'
+export const PRIVACY_DATA_RETENTION_WORKER_ID = 'privacy:retention'
+export const PRIVACY_DATA_RETENTION_CRON = '17 3 * * *'
+export const PRIVACY_TENANT_PURGE_QUEUE = 'privacy-tenant-purge'
+export const PRIVACY_TENANT_PURGE_WORKER_ID = 'privacy:tenant-purge'
+export const PRIVACY_TENANT_PURGE_BATCH_LIMIT = 1000
 
 export const PRIVACY_DISPATCH_SCHEDULE_ID = '9c42e81b-3f1d-5a72-8c0a-7e3b9d1a2001'
 export const PRIVACY_RETENTION_SCHEDULE_ID = '9c42e81b-3f1d-5a72-8c0a-7e3b9d1a2002'
+export const PRIVACY_DATA_RETENTION_SCHEDULE_ID = '9c42e81b-3f1d-5a72-8c0a-7e3b9d1a2003'
+
+export const PRIVACY_OPERATION_KINDS = ['retention', 'tenant_purge'] as const
+export type PrivacyOperationKind = (typeof PRIVACY_OPERATION_KINDS)[number]
+
+export const PRIVACY_OPERATION_STATUSES = ['queued', 'running', 'completed', 'incomplete', 'failed'] as const
+export type PrivacyOperationStatus = (typeof PRIVACY_OPERATION_STATUSES)[number]
+
+export const PRIVACY_ACTIVE_OPERATION_STATUSES: readonly PrivacyOperationStatus[] = ['queued', 'running']
+
+export const PRIVACY_OPERATION_TRIGGER_SOURCES = ['manual_api', 'manual_cli', 'scheduled'] as const
+export type PrivacyOperationTriggerSource = (typeof PRIVACY_OPERATION_TRIGGER_SOURCES)[number]
+
+export const PRIVACY_PLAN_TOKEN_STATUSES = ['active', 'consumed', 'expired'] as const
+export type PrivacyPlanTokenStatus = (typeof PRIVACY_PLAN_TOKEN_STATUSES)[number]
+
+export const PRIVACY_OPERATION_PLAN_TTL_MS = 15 * 60 * 1000
+export const PRIVACY_OPERATION_LEASE_MS = 5 * 60 * 1000
+export const PRIVACY_RETENTION_BATCH_LIMIT = 500
+export const PRIVACY_RETENTION_CLASS_BUDGET_MS = 5 * 60 * 1000
 
 export const PRIVACY_REQUESTED_RIGHTS = ['access_export', 'removal'] as const
 export type PrivacyRequestedRight = (typeof PRIVACY_REQUESTED_RIGHTS)[number]

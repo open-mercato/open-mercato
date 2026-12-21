@@ -30,3 +30,27 @@ export async function resolvePendingActionAlreadyResolvedMessage(): Promise<stri
   const { translate } = await resolveTranslations()
   return translate('ai_assistant.chat.mutation_cards.confirmation.invalidStatusBody')
 }
+
+export async function resolvePendingActionNotFoundMessage(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate(
+    'ai_assistant.pendingActions.errors.pending_action_not_found',
+    'This action no longer exists or you no longer have access to it.',
+  )
+}
+
+export async function resolvePendingActionExpiredMessage(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate(
+    'ai_assistant.pendingActions.errors.expired',
+    'This action expired before it was decided.',
+  )
+}
+
+export async function resolvePendingActionExecutionFailedMessage(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate(
+    'ai_assistant.pendingActions.errors.execution_failed',
+    'The action was approved but failed while running.',
+  )
+}

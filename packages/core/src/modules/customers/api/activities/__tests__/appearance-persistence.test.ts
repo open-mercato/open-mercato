@@ -85,6 +85,7 @@ function setupPersistence() {
   }))
   const afterMutationSuccess = jest.fn(async () => {})
   const emitEvent = jest.fn(async () => {})
+  const userHasAllFeatures = jest.fn(async () => true)
   jest.mocked(findOneWithDecryption).mockResolvedValue(managed as unknown as CustomerInteraction)
   const container = createContainer()
   const execute = jest.fn(async (commandId: string, options: { input: unknown; ctx: CommandRuntimeContext }) => {
@@ -96,6 +97,7 @@ function setupPersistence() {
     em: asValue({ fork: jest.fn(() => em) }),
     commandBus: asValue({ execute }),
     dataEngine: asValue(dataEngine),
+    rbacService: asValue({ userHasAllFeatures }),
     eventBus: asValue({ emitEvent }),
     crudMutationGuardService: asValue({ validateMutation, afterMutationSuccess }),
     organizationHierarchyService: asValue({ resolveAncestorIds: async () => [] }),
@@ -117,7 +119,7 @@ function setupPersistence() {
     organizationIds: [ORGANIZATION_ID],
     scope: { selectedId: ORGANIZATION_ID, filterIds: [ORGANIZATION_ID], allowedIds: [ORGANIZATION_ID], tenantId: TENANT_ID },
   }))
-  return { em, execute, dataEngine, validateMutation, afterMutationSuccess, emitEvent, read: () => ({ ...stored }) }
+  return { em, execute, dataEngine, validateMutation, afterMutationSuccess, emitEvent, userHasAllFeatures, read: () => ({ ...stored }) }
 }
 
 describe('activity writes reach canonical interaction persistence', () => {
@@ -134,7 +136,7 @@ describe('activity writes reach canonical interaction persistence', () => {
     { appearanceIcon: 'lucide:star', appearanceColor: '#654321' },
     { appearance_icon: 'lucide:star', appearance_color: '#654321' },
   ])('persists the supplied fields and retains omitted appearance: %j', async (fields) => {
-    const { em, execute, read } = setupPersistence()
+    const { em, execute, read, userHasAllFeatures } = setupPersistence()
     const response = await PUT(new Request('http://localhost/api/customers/activities', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
@@ -145,6 +147,7 @@ describe('activity writes reach canonical interaction persistence', () => {
     expect(await response.json()).toEqual({ ok: true })
     expect(execute).toHaveBeenCalledWith('customers.interactions.update', expect.anything())
     const scope = { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }
+    expect(userHasAllFeatures).toHaveBeenCalledWith(ENTITY_ID, ['customers.interactions.manage'], scope)
     expect(findOneWithDecryption).toHaveBeenCalledWith(
       em,
       CustomerInteraction,

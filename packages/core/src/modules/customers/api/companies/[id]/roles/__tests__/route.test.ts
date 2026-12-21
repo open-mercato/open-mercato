@@ -1,3 +1,5 @@
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const companyId = '33333333-3333-4333-8333-333333333333'
@@ -225,5 +227,47 @@ describe('/api/customers/companies/[id]/roles', () => {
     expect(foreignOrgBody).toEqual({ error: 'Customer not found' })
     // The cross-org write never reached the command bus.
     expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('strips the role optimistic-lock header from parent guards while forwarding it to updateEntityRoleCommand (#8869)', async () => {
+    userHasAllFeaturesMock.mockResolvedValue(true)
+    const expectedVersion = '2026-12-19T20:37:25.411Z'
+    const putRequest = new Request(`http://localhost/api/customers/companies/${companyId}/roles?roleId=${roleId}`, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        [OPTIMISTIC_LOCK_HEADER_NAME]: expectedVersion,
+      },
+      body: JSON.stringify({ userId }),
+    })
+    const originalRequest = mockContext.commandContext.request
+    mockContext.commandContext.request = putRequest as unknown as null
+    findOneWithDecryptionMock.mockResolvedValueOnce({
+      id: roleId,
+      entityType: 'company',
+      entityId: companyId,
+      organizationId,
+      tenantId,
+      deletedAt: null,
+    })
+    try {
+      const { PUT } = await import('../route')
+      const response = await PUT(putRequest, { params: { id: companyId } })
+      expect(response.status).toBe(200)
+      expect(mutationGuard.validateMutation).toHaveBeenCalledTimes(1)
+      const guardInput = mutationGuard.validateMutation.mock.calls[0][0]
+      expect(guardInput.resourceKind).toBe('customers.company')
+      expect(guardInput.resourceId).toBe(companyId)
+      expect(guardInput.requestHeaders.get(OPTIMISTIC_LOCK_HEADER_NAME)).toBeNull()
+      expect(mockCommandBus.execute).toHaveBeenCalledWith(
+        'customers.entityRoles.update',
+        expect.objectContaining({
+          ctx: expect.objectContaining({ request: putRequest }),
+        }),
+      )
+      expect(putRequest.headers.get(OPTIMISTIC_LOCK_HEADER_NAME)).toBe(expectedVersion)
+    } finally {
+      mockContext.commandContext.request = originalRequest
+    }
   })
 })

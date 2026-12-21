@@ -39,6 +39,33 @@ function createPool(options: {
 }
 
 describe('pgvector extension availability', () => {
+  it.each([false, true])('acknowledges a missing-relation error only when vector storage is absent (%s)', async (absent) => {
+    const calls: QueryCall[] = []
+    const pool = createPool({ calls })
+    const originalQuery = pool.query
+    pool.query = (async (text: string, params?: unknown[]) => {
+      if (text.startsWith('DELETE FROM')) {
+        calls.push({ text, params })
+        throw pgError('42P01', 'relation does not exist')
+      }
+      if (text.includes('to_regclass')) return { rows: [{ absent }] }
+      return originalQuery(text, params)
+    }) as PgPool['query']
+    const driver = createPgVectorDriver({ pool, schema: 'privacy', tableName: 'vectors' })
+
+    const deletion = driver.deleteForPrivacy!('customers:customer_deal', 'rec-1', 'tenant-1')
+    if (absent) {
+      await expect(deletion).resolves.toBeUndefined()
+    } else {
+      await expect(deletion).rejects.toMatchObject({ code: '42P01' })
+    }
+    expect(calls).toContainEqual({
+      text: 'DELETE FROM "privacy"."vectors" WHERE driver_id = $1 AND entity_id = $2 AND record_id = $3 AND tenant_id = $4::uuid',
+      params: ['pgvector', 'customers:customer_deal', 'rec-1', 'tenant-1'],
+    })
+    expect(calls.some(({ text }) => /CREATE EXTENSION|CREATE TABLE/.test(text))).toBe(false)
+  })
+
   it('refuses to resize a shared vector table from the runtime driver', async () => {
     const calls: QueryCall[] = []
     const driver = createPgVectorDriver({ pool: createPool({ calls }), dimension: 1536 })

@@ -21,8 +21,8 @@ import { E } from '#generated/entities.ids.generated'
 import { omnibusBlockSchema } from '../../../lib/omnibusTypes'
 import { resolveOmnibusPresentedEntries } from '../../../lib/omnibusPresentedEntry'
 import { resolvePriceHistoryOrganizationIds } from '../../../lib/priceHistoryQuery'
-import { resolvePriceVariantId, selectBestPrice, type PriceRow } from '../../../lib/pricing'
-import type { CatalogOmnibusService } from '../../../services/catalogOmnibusService'
+import { filterRowsForVariant, selectBestPrice, type PriceRow } from '../../../lib/pricing'
+import { serializeCatalogOmnibusBlock, type CatalogOmnibusService } from '../../../services/catalogOmnibusService'
 
 const logger = createLogger('catalog')
 
@@ -135,10 +135,7 @@ export async function GET(req: Request) {
       { populate: ['offer', 'variant', 'product', 'priceKind'] },
       productScope,
     )
-    const scopedRows = (priceRows as PriceRow[]).filter((row) => {
-      const rowVariantId = resolvePriceVariantId(row)
-      return !query.variantId || !rowVariantId || rowVariantId === query.variantId
-    })
+    const scopedRows = filterRowsForVariant(priceRows as PriceRow[], query.variantId ?? null)
     const presentedPrice = selectBestPrice(scopedRows, {
       channelId: query.channelId ?? null,
       offerId: query.offerId ?? null,
@@ -152,23 +149,36 @@ export async function GET(req: Request) {
       : new Map()
 
     const service = container.resolve('catalogOmnibusService') as CatalogOmnibusService
-    const block = await service.resolveOmnibusBlock(
+    const config = await service.getConfig({ tenantId, organizationId })
+    const channelConfig = query.channelId ? config?.channels[query.channelId] : undefined
+    const previewConfig = config ? {
+      ...config,
+      defaultPresentedPriceKindId: query.priceKindId,
+      channels: query.channelId && channelConfig ? {
+        ...config.channels,
+        [query.channelId]: { ...channelConfig, presentedPriceKindId: query.priceKindId },
+      } : config.channels,
+    } : null
+    const [block] = await service.resolveOmnibusBlocks(
       em,
-      {
-        tenantId,
-        organizationId,
-        productId,
-        variantId: query.variantId ?? null,
-        offerId: query.offerId ?? null,
-        channelId: query.channelId ?? null,
-        priceKindId: query.priceKindId,
-        currencyCode: query.currencyCode,
-        isStorefront: false,
-      },
-      presentedPrice ? presentedEntries.get(presentedPrice.id) ?? null : null,
-      priceKind.isPromotion === true,
+      [{
+        context: {
+          tenantId,
+          organizationId,
+          productId,
+          variantId: query.variantId ?? null,
+          offerId: query.offerId ?? null,
+          channelId: query.channelId ?? null,
+          priceKindId: query.priceKindId,
+          currencyCode: query.currencyCode,
+          isStorefront: false,
+        },
+        presentedEntry: presentedPrice ? presentedEntries.get(presentedPrice.id) ?? null : null,
+        priceKindIsPromotion: priceKind.isPromotion === true,
+      }],
+      { scope: { tenantId, organizationId }, value: previewConfig },
     )
-    return NextResponse.json(block)
+    return NextResponse.json(serializeCatalogOmnibusBlock(block))
   } catch (err) {
     logger.error('catalog.prices.omnibus-preview.GET Unexpected error', { err })
     getTelemetryRuntime()?.reportError(err, {

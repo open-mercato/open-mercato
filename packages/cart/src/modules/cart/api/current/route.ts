@@ -159,7 +159,7 @@ export const openApi: OpenApiRouteDoc = {
       headers: z.object({ 'X-Cart-Token': z.string().optional() }),
       responses: [{ status: 200, description: 'Cart found' }],
       errors: [
-        { status: 404, description: 'No `X-Cart-Token` header, or the token does not resolve a cart' },
+        { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, or the cart is identified and the request lacks that buyer\'s own customer session (cookie or Bearer customer JWT, §8.4)' },
         { status: 429, description: 'Rate limited' },
         { status: 503, description: 'No store context resolvable for this request (§6a.1a)' },
       ],

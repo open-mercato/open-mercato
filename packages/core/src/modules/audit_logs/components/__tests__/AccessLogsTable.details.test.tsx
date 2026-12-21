@@ -6,6 +6,7 @@ import '@testing-library/jest-dom'
 import * as React from 'react'
 import { cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { registerCoreInjectionTables, registerCoreInjectionWidgets, registerEnabledModuleIds } from '@open-mercato/shared/modules/widgets/injection-loader'
 
 class MockResizeObserver {
@@ -108,6 +109,19 @@ describe('AccessLogsTable MCP outcome and details', () => {
     expect(within(dialog).getByRole('heading', { name: 'MCP tool call' })).toBeInTheDocument()
   })
 
+  it('renders localized channel and principal labels for an external-runtime call', async () => {
+    const combinedDict = { ...english, ...authEnglish, ...aiAssistantEnglish }
+    const externalItem: AccessLogItem = {
+      ...mcpItem,
+      id: 'log-2',
+      context: { ...mcpItem.context, channel: 'external-runtime', principal: 'external_runtime', mcpServer: null, apiKeyId: null },
+    }
+    renderWithProviders(<AccessLogsTable items={[externalItem]} />, { dict: combinedDict })
+    fireEvent.click(await screen.findByText('MCP tool call · customers.list_deals'))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getAllByText('External agent runtime')).toHaveLength(2)
+  })
+
   it('renders the retention notice with formatted core resource kinds when retention is provided', async () => {
     const combinedDict = { ...english, ...authEnglish, ...aiAssistantEnglish }
     renderWithProviders(
@@ -131,5 +145,13 @@ describe('AccessLogsTable MCP outcome and details', () => {
     renderWithProviders(<AccessLogsTable items={[mcpItem]} />, { dict: english })
     await screen.findByText(/customers\.list_deals/)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('formats the details dialog timestamp using the active viewer locale (#11909)', async () => {
+    renderWithProviders(<AccessLogsTable items={[mcpItem]} />, { locale: 'pl', dict: english })
+    fireEvent.click(await screen.findByText(/customers\.list_deals/))
+    const dialog = await screen.findByRole('dialog')
+    const expectedPlDate = formatDisplayDateTime(mcpItem.createdAt, 'pl')!
+    expect(within(dialog).getByText(expectedPlDate)).toBeInTheDocument()
   })
 })

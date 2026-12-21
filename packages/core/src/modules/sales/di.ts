@@ -1,7 +1,10 @@
+import { readAttachmentParentFeature } from './lib/attachment-parent-feature'
 import { salesAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CacheStrategy } from '@open-mercato/cache'
 import type { EventBus } from '@open-mercato/events'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { createGenericOptimisticLockReader, type OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
@@ -14,6 +17,7 @@ import { DefaultSalesOrderService } from './services/salesOrderService'
 import { registerCatalogCommerceLookup } from '@open-mercato/core/modules/catalog/services/catalogCommerceLookup'
 import { salesCatalogCommerceLookup } from './services/salesCatalogCommerceLookup'
 import { createSalesPaymentOrderTotalResolver } from './services/paymentOrderTotalResolver'
+import { createSalesDocumentLookupService } from './services/salesDocumentLookupService'
 import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
 import type { ReferenceResolverRbacService } from '@open-mercato/shared/lib/ai/entityReferenceResolver'
 import {
@@ -22,6 +26,13 @@ import {
   SALES_ORDER_REFERENCE_RESOLVER_ID,
   SALES_QUOTE_REFERENCE_RESOLVER_ID,
 } from './lib/referenceResolvers'
+import {
+  createSalesPrivacyHandler,
+  type CustomerPersonLookupServiceLike,
+  type SalesPrivacyAttachmentServiceLike,
+  type SalesPrivacyModuleConfigServiceLike,
+  type ShippingCarrierPrivacyServiceLike,
+} from './lib/privacy'
 import {
   SalesOrder,
   SalesOrderLine,
@@ -147,6 +158,7 @@ registerOptimisticLockReaders({
 export function register(container: AppContainer) {
   registerCatalogCommerceLookup(container, salesCatalogCommerceLookup)
   container.register({
+    'attachmentParentFeature.sales': asValue(readAttachmentParentFeature),
     salesCalculationService: asFunction((cradle: AppCradle) => {
       const precisionContainer = { resolve: <T,>(name: string) => (cradle as unknown as Record<string, T>)[name] }
       return new DefaultSalesCalculationService(cradle.eventBus ?? null, (lookup) =>
@@ -178,6 +190,9 @@ export function register(container: AppContainer) {
     })
       .scoped()
       .proxy(),
+    salesDocumentLookupService: asFunction(({ em }: AppCradle) => createSalesDocumentLookupService({ em }))
+      .scoped()
+      .proxy(),
     [agentReferenceResolverDiKey(SALES_ORDER_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
       createSalesOrderReferenceResolver(
         container.resolve<EntityManager>('em'),
@@ -189,6 +204,21 @@ export function register(container: AppContainer) {
         container.resolve<EntityManager>('em'),
         container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
       ),
+    ),
+    salesPrivacyHandler: asScopedService((container) =>
+      createSalesPrivacyHandler({
+        em: container.resolve<EntityManager>('em'),
+        customerPersonLookupService:
+          container.resolve<CustomerPersonLookupServiceLike>('customerPersonLookupService', { allowUnregistered: true }) ?? null,
+        shippingCarrierService:
+          tryResolve<ShippingCarrierPrivacyServiceLike>(container, 'shippingCarrierService'),
+        attachmentService:
+          container.resolve<SalesPrivacyAttachmentServiceLike>('attachmentService', { allowUnregistered: true }) ?? null,
+        moduleConfigService:
+          container.resolve<SalesPrivacyModuleConfigServiceLike>('moduleConfigService', { allowUnregistered: true }) ?? null,
+        cache:
+          container.resolve<CacheStrategy>('cache', { allowUnregistered: true }) ?? null,
+      }),
     ),
     'attachmentAssignmentLinks.sales': asValue(salesAttachmentAssignmentLinks),
     SalesOrder: asValue(SalesOrder),

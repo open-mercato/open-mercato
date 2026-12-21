@@ -293,7 +293,7 @@ type WorkflowStep = {
 type Workflow = {
   on: Record<string, { types?: string[] }>
   permissions: Record<string, string>
-  jobs: Record<string, { if?: string; permissions?: unknown; steps: WorkflowStep[] }>
+  jobs: Record<string, { if?: string; environment?: string; permissions?: unknown; steps: WorkflowStep[] }>
 }
 
 function readGuardWorkflow(): Workflow {
@@ -310,8 +310,10 @@ test('GITHUB_TOKEN stays read-only and the app token is scoped to issues and pul
   const workflow = readGuardWorkflow()
   assert.deepEqual(workflow.permissions, { contents: 'read' })
   for (const job of Object.values(workflow.jobs)) assert.equal(job.permissions, undefined)
+  assert.equal(workflow.jobs.guard.environment, 'release-automation')
   const tokenStep = workflow.jobs.guard.steps.find((step) => step.uses?.startsWith('actions/create-github-app-token@'))
   assert.ok(tokenStep, 'the job mints the release app token')
+  assert.equal(tokenStep.with?.['private-key'], '${{ secrets.RELEASE_ENV_APP_PRIVATE_KEY }}')
   assert.equal(tokenStep.with?.['permission-issues'], 'write')
   assert.equal(tokenStep.with?.['permission-pull-requests'], 'write')
   const scopes = Object.keys(tokenStep.with ?? {}).filter((key) => key.startsWith('permission-'))

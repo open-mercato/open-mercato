@@ -23,15 +23,17 @@ export const integrationMeta = {
 
 type OperationalDashboardResponse = {
   kpis?: Array<{ id?: string; count?: number }>
+  expiryLots?: Array<{ id?: string; category?: string; availableQuantity?: number }>
 }
 
 const STOCKLESS_LOT_COUNT = 100
 const CREATE_BATCH_SIZE = 10
+const OTHER_WAREHOUSE_LOT_COUNT = 5
 
 test.describe('TC-WMS-DASHBOARD-002 expiring-soon KPI counts past the lot fetch limit', () => {
   test.setTimeout(180_000)
 
-  test('counts a stocked expiring lot even when 100 earlier-expiring lots have no stock', async ({ request }) => {
+  test('counts and lists a stocked expiring lot even when 100 earlier-expiring lots have no stock', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
@@ -58,6 +60,9 @@ test.describe('TC-WMS-DASHBOARD-002 expiring-soon KPI counts past the lot fetch 
     let stockedLotId: string | null = null
     let stockAdjusted = false
     const stocklessLotIds: string[] = []
+    let otherWarehouseId: string | null = null
+    let otherLocationId: string | null = null
+    const otherWarehouseLotIds: string[] = []
 
     try {
       productId = await createProductFixture(request, adminToken, {
@@ -147,6 +152,55 @@ test.describe('TC-WMS-DASHBOARD-002 expiring-soon KPI counts past the lot fetch 
       })
       stockAdjusted = true
 
+      otherWarehouseId = await createCrudFixture(request, adminToken, '/api/wms/warehouses', {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        name: `TC-WMS-DASHBOARD-002 Other Warehouse ${suffix}`,
+        code: `TCD2O${suffix}`,
+        city: 'Lodz',
+        country: 'PL',
+        timezone: 'Europe/Warsaw',
+        isActive: true,
+      })
+
+      otherLocationId = await createCrudFixture(request, adminToken, '/api/wms/locations', {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        warehouseId: otherWarehouseId,
+        code: `BIN-OTHER-${suffix}`,
+        type: 'bin',
+        capacityUnits: 100,
+        capacityWeight: 500,
+        isActive: true,
+      })
+
+      const otherSoon = Date.now() + 5 * 60 * 1000
+      for (let index = 0; index < OTHER_WAREHOUSE_LOT_COUNT; index += 1) {
+        const otherLotId = await createCrudFixture(request, adminToken, '/api/wms/lots', {
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+          catalogVariantId: variantId,
+          sku: `TCD2-V-${suffix}`,
+          lotNumber: `OTHER-${suffix}-${index}`,
+          status: 'available',
+          expiresAt: new Date(otherSoon + index * 1000).toISOString(),
+        })
+        otherWarehouseLotIds.push(otherLotId)
+        await postAction(request, adminToken, '/api/wms/inventory/adjust', {
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+          warehouseId: otherWarehouseId,
+          locationId: otherLocationId,
+          catalogVariantId: variantId,
+          lotId: otherLotId,
+          delta: 2,
+          reason: 'Other warehouse earlier-expiring stock',
+          referenceType: 'manual',
+          referenceId: randomUUID(),
+          performedBy: scope.userId,
+        })
+      }
+
       const dashboardResponse = await apiRequest(
         request,
         'GET',
@@ -157,6 +211,9 @@ test.describe('TC-WMS-DASHBOARD-002 expiring-soon KPI counts past the lot fetch 
       const dashboardBody = await readJsonSafe<OperationalDashboardResponse>(dashboardResponse)
       const expiringSoon = dashboardBody?.kpis?.find((kpi) => kpi.id === 'expiringSoon')
       expect(expiringSoon?.count).toBe(1)
+      expect(dashboardBody?.expiryLots).toEqual([
+        expect.objectContaining({ id: stockedLotId, category: 'expiringSoon', availableQuantity: 2 }),
+      ])
     } finally {
       if (stockAdjusted && warehouseId && locationId && variantId && stockedLotId) {
         await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
@@ -186,6 +243,32 @@ test.describe('TC-WMS-DASHBOARD-002 expiring-soon KPI counts past the lot fetch 
       }
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
+
+      if (otherWarehouseId && otherLocationId && variantId) {
+        for (const otherLotId of otherWarehouseLotIds) {
+          await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
+            token: adminToken,
+            data: {
+              organizationId: scope.organizationId,
+              tenantId: scope.tenantId,
+              warehouseId: otherWarehouseId,
+              locationId: otherLocationId,
+              catalogVariantId: variantId,
+              lotId: otherLotId,
+              delta: -2,
+              reason: 'Test cleanup',
+              referenceType: 'manual',
+              referenceId: randomUUID(),
+              performedBy: scope.userId,
+            },
+          }).catch(() => undefined)
+        }
+      }
+      for (const otherLotId of otherWarehouseLotIds) {
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/lots', otherLotId)
+      }
+      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', otherLocationId)
+      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', otherWarehouseId)
       await deleteCatalogProductIfExists(request, adminToken, productId)
       await restoreAdminAcl()
     }

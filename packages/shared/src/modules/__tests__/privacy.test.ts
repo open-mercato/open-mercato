@@ -5,7 +5,9 @@ import {
   getPrivacyDeclarations,
   normalizePrivacyIdentifier,
   normalizePrivacyIdentifierValue,
+  privacyErasePendingSchema,
   privacyRequestSchema,
+  resolveEffectiveEraseMode,
   validatePrivacyDeclaration,
   type PrivacyModuleDeclaration,
 } from '../privacy'
@@ -184,5 +186,119 @@ describe('privacy module contract', () => {
       expect(collected).toHaveLength(1)
       expect(collected[0].moduleId).toBe('auth')
     })
+
+    it('accepts derived-store-only post_erase declarations with empty tables', () => {
+      const searchDecl: PrivacyModuleDeclaration = {
+        dataClasses: [
+          {
+            id: 'search.indexes',
+            subjectKinds: [],
+            tables: [],
+            handler: 'searchPrivacyHandler',
+            eraseMode: 'delete',
+            erasePhase: 'post_erase',
+            eraseOrder: 50,
+            supportedEraseModes: ['anonymize', 'hard_delete'],
+            capabilities: ['post_erase'],
+            derivedStores: ['meilisearch', 'vector_index', 'search_tokens'],
+          },
+        ],
+      }
+      expect(validatePrivacyDeclaration('search', searchDecl)).toEqual(searchDecl)
+    })
+
+    it('rejects post_erase class whose explicit capabilities omit post_erase', () => {
+      expect(() =>
+        validatePrivacyDeclaration('search', {
+          dataClasses: [
+            {
+              id: 'search.indexes',
+              subjectKinds: [],
+              tables: [],
+              handler: 'searchPrivacyHandler',
+              eraseMode: 'delete',
+              erasePhase: 'post_erase',
+              capabilities: ['export'],
+              derivedStores: ['meilisearch'],
+            },
+          ],
+        }),
+      ).toThrow(/post_erase/)
+    })
+  })
+
+  describe('resolveEffectiveEraseMode', () => {
+    it('prefers explicit mode over deprecated prefer and defaultMode', () => {
+      expect(resolveEffectiveEraseMode({ dryRun: false, mode: 'hard_delete', prefer: 'anonymize' }, 'anonymize')).toBe('hard_delete')
+      expect(resolveEffectiveEraseMode({ dryRun: false, mode: 'anonymize', prefer: 'delete' }, 'delete')).toBe('anonymize')
+    })
+
+    it('bridges deprecated prefer values and falls back to defaultMode', () => {
+      expect(resolveEffectiveEraseMode({ dryRun: true, prefer: 'delete' }, 'anonymize')).toBe('hard_delete')
+      expect(resolveEffectiveEraseMode({ dryRun: true, prefer: 'anonymize' }, 'delete')).toBe('anonymize')
+      expect(resolveEffectiveEraseMode({ dryRun: true }, 'delete')).toBe('hard_delete')
+      expect(resolveEffectiveEraseMode({ dryRun: true }, 'anonymize')).toBe('anonymize')
+    })
+  })
+
+  describe('privacyErasePendingSchema', () => {
+    it('validates bounded pending refs with explicit nullable organizationId', () => {
+      const orgId = '00000000-0000-4000-8000-000000000002'
+      expect(
+        privacyErasePendingSchema.safeParse({
+          refs: [
+            { entityType: 'customers:customer_entity', recordId: 'rec-1', organizationId: orgId },
+            { entityType: 'auth:user', recordId: 'usr-1', organizationId: null },
+          ],
+          fileIds: ['file-1'],
+          cursor: 'batch:2',
+        }).success,
+      ).toBe(true)
+
+      expect(
+        privacyErasePendingSchema.safeParse({
+          refs: [{ entityType: 'customers:customer_entity', recordId: 'rec-1' }],
+        }).success,
+      ).toBe(false)
+    })
+  })
+})
+
+describe('retention and tenant purge declarations', () => {
+  const declaration = {
+    dataClasses: [],
+    operationalRetention: [{ key: 'records:prune', name: 'Prune records', tables: ['records'] }],
+    tenantPurge: {
+      records: {
+        kind: 'discriminator_scope',
+        discriminatorColumn: 'scope_type',
+        discriminatorValue: 'tenant',
+        tenantColumn: 'scope_id',
+        extraParentLinks: [{ column: 'parent_id', parentTable: 'parent_records', parentColumn: 'id' }],
+      },
+    },
+  }
+
+  it('preserves valid schedule and purge metadata', () => {
+    expect(validatePrivacyDeclaration('records', declaration)).toEqual(declaration)
+  })
+
+  it('rejects schedule keys outside the module namespace', () => {
+    expect(() => validatePrivacyDeclaration('other', declaration)).toThrow('must start with "other:"')
+  })
+
+  it('rejects schedule key collisions across declaration entries', () => {
+    const entry = { moduleId: 'records', declaration }
+    expect(() => collectPrivacyDeclarations([entry, entry])).toThrow('Duplicate retention schedule key')
+  })
+
+  it.each([
+    { kind: 'parent_links', links: [] },
+    { kind: 'nullable_tenant_fallback', links: [{ column: 'invalid-name', parentTable: 'parents', parentColumn: 'id' }] },
+    { kind: 'discriminator_scope', discriminatorColumn: 'scope_type', discriminatorValue: '', tenantColumn: 'scope_id' },
+    { kind: 'global', reason: ' ' },
+  ])('rejects malformed tenant purge metadata %j', (rule) => {
+    expect(() => validatePrivacyDeclaration('records', { dataClasses: [], tenantPurge: { records: rule } }))
+      .toThrow('tenantPurge.records')
   })
 })

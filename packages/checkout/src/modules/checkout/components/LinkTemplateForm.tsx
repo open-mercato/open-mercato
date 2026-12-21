@@ -27,6 +27,10 @@ import { ComboboxInput, type ComboboxOption } from '@open-mercato/ui/backend/inp
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { SwitchableMarkdownInput } from '@open-mercato/ui/backend/inputs'
+import {
+  mergeCheckoutLegalDocumentDefaults,
+  type CheckoutLegalDocumentDefaultItem,
+} from '../lib/optionalLegalServices'
 import { apiCall, apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -1553,6 +1557,34 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
     if (recordId || mode !== 'link' || !templateId) return
     void applyTemplate(templateId).catch(() => null)
   }, [applyTemplate, mode, recordId, templateId])
+
+  React.useEffect(() => {
+    if (recordId || templateId) return
+    const controller = new AbortController()
+    let active = true
+    void apiCall<{ items?: CheckoutLegalDocumentDefaultItem[] }>(
+      `/api/checkout/legal-document-defaults?kinds=terms,privacy&locale=${encodeURIComponent(locale)}`,
+      { signal: controller.signal },
+    )
+      .then((res) => {
+        if (!active || !res.ok || !Array.isArray(res.result?.items) || res.result.items.length === 0) return
+        setInitialValues((current) => {
+          if (!current || current.templateId) return current
+          const merged = mergeCheckoutLegalDocumentDefaults(
+            normalizeLegalDocuments(current.legalDocuments),
+            res.result!.items!,
+          )
+          if (!merged.changed) return current
+          setFormInstanceKey((key) => key + 1)
+          return { ...current, legalDocuments: merged.next }
+        })
+      })
+      .catch(() => null)
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [locale, recordId, templateId])
 
   React.useEffect(() => {
     const currentTemplateId = readString(initialValues?.templateId).trim()

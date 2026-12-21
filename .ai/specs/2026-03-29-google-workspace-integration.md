@@ -727,3 +727,4 @@ All risks from the archived SPEC-045g remain valid. Additional risks:
 | Date | Author | Change |
 |------|--------|--------|
 | 2026-03-29 | AI | New spec superseding archived SPEC-045g. Bundle architecture with connector + product import children. Project-aware OAuth (one project = one Google account). Integration commands & events. |
+| 2026-12-15 | AI | Cross-referenced `@open-mercato/google-auth` (extracted in `.ai/specs/2026-11-19-calendar-sync-hub-google-calendar.md` / PR #12649): future Google Workspace connectors should consume `@open-mercato/google-auth` instead of implementing a duplicate Google OAuth client. |

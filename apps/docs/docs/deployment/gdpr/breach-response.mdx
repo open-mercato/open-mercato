@@ -1,0 +1,67 @@
+---
+title: Breach response
+description: Evidence sources, preservation steps, GDPR Art. 33–34 notification clocks, required notice content, and an Art. 33(5) breach register template.
+---
+
+> **Not legal advice:** This page describes operational incident-response steps and evidence sources available in Open Mercato. It is not legal advice and does not determine whether a specific incident must be notified. The controller decides on risk assessment and notification.
+
+References: [GDPR Art. 33 and Art. 34](https://eur-lex.europa.eu/eli/reg/2016/679/oj), [EDPB Guidelines 9/2022](https://www.edpb.europa.eu/documents/guideline/guidelines-92022-on-personal-data-breach-notification-under-gdpr_en) §37, and [EDPB Guidelines 01/2021](https://www.edpb.europa.eu/documents/guideline/guidelines-012021-on-examples-regarding-personal-data-breach-notification_en).
+
+## Detection and scoping sources
+
+Know where investigation evidence lives and how quickly it expires:
+
+| Source | What it shows | Current retention / status | Edition |
+|---|---|---|---|
+| Action log (`action_logs`) | State-changing commands, actor, resource, timestamps; automatic value-free `data.export` entries on CRUD list, audit-log, and form exports (`packages/shared/src/lib/crud/export-audit.ts:10,199`, logging actor, scope, `resourceKind`, `format`, `scope`, `rowCount`, and `filtered` with no exported values/snapshots); Enterprise Data Exit runs (`data_exit.subject.resolve`, `data_exit.subject.estimate`, `data_exit.subject.export`, `data_exit.part.download`, subject erasure runs). | **Enterprise:** tenant-configurable via `audit_logs.retention.actionLogDays` (minimum **90 days**, unset keeps indefinitely; preserves subject-request and Data Exit evidence under separate policies). **OSS:** kept until manually pruned. | OSS / Enterprise |
+| Access logs (`access_logs`) | Read access to tracked entities (`packages/core/src/modules/audit_logs/services/accessLogService.ts:103-104`) | **7 days** (core entities), **8 hours** (non-core) via `AUDIT_LOGS_CORE_RETENTION_DAYS` / `AUDIT_LOGS_NON_CORE_RETENTION_HOURS` | OSS |
+| Enterprise sign-in activity log | Staff password sign-in history with IP and user agent where recorded | Available with the [Enterprise sign-in prerequisites](./hardening#11-configure-staff-sign-in-activity-enterprise). Check the configured [retention window](./retention) and event worker health before relying on coverage. |
+| `integration_logs` and `webhook_deliveries` | Outbound integration calls, sync jobs, and webhook payloads dispatched to external endpoints | **30 days** default via shipped OSS daily pruners (`OM_INTEGRATIONS_INTEGRATION_LOGS_RETENTION_DAYS`, `OM_WEBHOOKS_WEBHOOK_DELIVERIES_RETENTION_DAYS`, `OM_WEBHOOKS_WEBHOOK_INGESTIONS_RETENTION_DAYS`; preserves in-flight rows and `webhook_inbound_receipts`; set `0` to disable — see [Retention](./retention)) | OSS |
+| Reverse proxy, database, KMS, and external provider logs | Raw HTTP requests (including list/file exports), authentication traffic, DB connections, key reads, mail/payment/cloud provider audit trails | Set by the operator and each external provider | OSS / Enterprise |
+
+## Step 1 — Preserve evidence before cleanup (OSS / Enterprise)
+
+Act quickly before short-lived logs roll over:
+
+1. **Export short-lived logs immediately:** Copy `access_logs` (which expire in **8 hours** for non-core entities and **7 days** for core entities), `action_logs`, `integration_logs`, `webhook_deliveries`, and reverse-proxy access logs into an isolated, read-only incident folder.
+2. **Raise access-log retention during investigation if needed:** Increase `AUDIT_LOGS_CORE_RETENTION_DAYS` and `AUDIT_LOGS_NON_CORE_RETENTION_HOURS` while investigating so ongoing activity is not pruned inline.
+3. **Snapshot state before remediation:** Take a forensic snapshot of PostgreSQL, attachment storage, container/host logs, and relevant external provider audit logs before revoking sessions, rotating keys, or purging compromised accounts.
+4. **Contain the incident:** Revoke affected staff/portal sessions and API keys, rotate compromised secrets/tokens (see [Encryption setup](../../user-guide/encryption#key-rotation-and-backfills)), and isolate compromised hosts or integrations.
+
+## Step 2 — Notification clocks (Art. 33)
+
+- **Controller to supervisory authority (Art. 33(1)):** Notify the competent supervisory authority without undue delay and, where feasible, **not later than 72 hours** after having become aware of the personal-data breach ([EDPB 9/2022](https://www.edpb.europa.eu/documents/guideline/guidelines-92022-on-personal-data-breach-notification-under-gdpr_en) §37), unless the breach is unlikely to result in a risk to the rights and freedoms of natural persons. If notification takes longer than 72 hours, include reasons for the delay.
+- **Phased reporting (Art. 33(4)):** Where it is not possible to provide all information at the same time, supply details in phases without undue further delay.
+- **Processor to controller (Art. 33(2)):** A SaaS operator acting as processor must notify each affected tenant (controller) **without undue delay** after becoming aware of a personal-data breach.
+
+## Step 3 — Required content of authority notification (Art. 33(3))
+
+Include at minimum:
+
+1. The **nature** of the personal-data breach, including where possible the categories and approximate number of **data subjects** concerned and the categories and approximate number of **personal-data records** concerned.
+2. The name and contact details of the **Data Protection Officer** or other contact point where more information can be obtained.
+3. The **likely consequences** of the personal-data breach.
+4. The **measures taken or proposed** to address the breach, including, where appropriate, measures to mitigate its possible adverse effects.
+
+## Step 4 — Communicating to affected individuals (Art. 34)
+
+Notify the affected individuals without undue delay when the breach is likely to result in a **high risk** to their rights and freedoms ([EDPB 01/2021](https://www.edpb.europa.eu/documents/guideline/guidelines-012021-on-examples-regarding-personal-data-breach-notification_en)), unless one of the Art. 34(3) exceptions applies:
+
+- the controller had implemented appropriate technical and organizational protection measures rendering the personal data **unintelligible** to any person not authorized to access it (for example strong per-tenant field encryption where the KMS/encryption keys were **not** compromised);
+- the controller has taken subsequent measures ensuring the high risk is no longer likely to materialize; or
+- individual notification would involve disproportionate effort, in which case a public communication or similar equally effective measure is used.
+
+## Art. 33(5) internal breach register template
+
+Under Art. 33(5), the controller must document **every** personal-data breach — whether or not it was notified to a supervisory authority — so the authority can verify compliance. Maintain this register outside the compromised environment:
+
+| Field | What to record |
+|---|---|
+| **Breach ID** | Unique incident identifier (e.g. `BR-2026-001`) |
+| **Dates & timestamps (UTC)** | Occurred (estimated/actual); became aware (starts 72 h clock); contained; closed |
+| **Description** | What happened, affected systems/modules, root cause, confidentiality / integrity / availability impact |
+| **Data & people affected** | Categories and approximate counts of data subjects and records; whether encrypted fields were exposed without keys |
+| **Likely consequences** | Concrete impact on individuals (identity theft, financial fraud, discrimination, service disruption) |
+| **Risk assessment** | Unlikely risk / risk / high risk, with supporting reasoning (citing [EDPB 01/2021](https://www.edpb.europa.eu/documents/guideline/guidelines-012021-on-examples-regarding-personal-data-breach-notification_en) factors) |
+| **Notifications** | Supervisory authority notified (name, date/time, reference) or documented reason why not; data subjects notified (date/method) or Art. 34(3) exception; processor-to-controller notice (if SaaS) |
+| **Remedial & preventive actions** | Containment steps, key/credential rotations, patches, process changes, owners, and completion dates |

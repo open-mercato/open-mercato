@@ -1,3 +1,5 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { readAttachmentParentFeature } from './lib/attachment-parent-feature'
 import { customerAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue } from 'awilix'
@@ -7,14 +9,21 @@ import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encry
 import type { OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
 import { registerPrivacyEntitySubjectLink } from '@open-mercato/shared/modules/privacy'
+import { registerOutboundPolicy } from '../messages/lib/outboundPolicy'
+import { crmOutreachOutboundPolicy } from './lib/outreachSuppression'
 import { createCalendarEventTypeRegistry } from './calendar-event-types'
 import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/calendar/eventTypeResolver'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
-import { CustomerEntity, CustomerAddress, CustomerInteraction } from './data/entities'
+import { CustomerEntity, CustomerAddress, CustomerInteraction, CustomerPersonProfile } from './data/entities'
 import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
 import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from './lib/privacy'
 import type { AttachmentService } from '../attachments/lib/attachment-service'
+import type { CacheStrategy } from '@open-mercato/cache'
 import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
+import { createCustomerPersonEmailMatcher } from './lib/personEmailMatcher'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { CUSTOMER_INTERACTION_ENTITY_ID } from './lib/interactionCompatibility'
+import { createCustomerInteractionAccess } from './lib/interactionAccess'
 import { customerInteractionReader } from './services/customerInteractionReader'
 import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
@@ -91,12 +100,15 @@ registerOptimisticLockReaders({
 })
 
 registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
+if (!hasEnabledModulesRegistry() || isModuleEnabled('messages')) registerOutboundPolicy(crmOutreachOutboundPolicy)
 
 const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 
 export function register(container: AppContainer) {
   registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
+  if (!hasEnabledModulesRegistry() || isModuleEnabled('messages')) registerOutboundPolicy(crmOutreachOutboundPolicy)
   container.register({
+    'attachmentParentFeature.customers': asValue(readAttachmentParentFeature),
     customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
     'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),
     customerReferenceReader: asValue(customerReferenceReader),
@@ -108,6 +120,24 @@ export function register(container: AppContainer) {
       createInboundEmailContactLookup(
         container.resolve<EntityManager>('em'),
         container.resolve<TenantDataEncryptionService>('tenantEncryptionService', { allowUnregistered: true }),
+      ),
+    ),
+    customerPersonEmailMatcher: asScopedService((container) =>
+      createCustomerPersonEmailMatcher(container.resolve<EntityManager>('em')),
+    ),
+    customerInteractionAccess: asScopedService((container) =>
+      createCustomerInteractionAccess(
+        container.resolve<EntityManager>('em'),
+        container.resolve<OrganizationHierarchyService>('organizationHierarchyService', { allowUnregistered: true }) ?? null,
+        async ({ tenantId, organizationId, userId, interactionId }) => {
+          if (!userId) return false
+          const guard = resolveRouteRecordReadGuard(container, {
+            auth: { sub: userId, tenantId, orgId: organizationId },
+            requiredFeatures: ['customers.interactions.view'],
+            effectiveOrganizationId: organizationId,
+          })
+          return guard.canRead(CUSTOMER_INTERACTION_ENTITY_ID, interactionId)
+        },
       ),
     ),
     calendarEventTypeRegistry: asValue(calendarEventTypeRegistry),
@@ -140,8 +170,46 @@ export function register(container: AppContainer) {
       createCustomersPrivacyHandler(
         container.resolve<EntityManager>('em'),
         container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true }) ?? null,
+        container.resolve<CacheStrategy>('cache', { allowUnregistered: true }) ?? null,
       ),
     ),
+    customerPersonLookupService: asScopedService((container) => {
+      const em = container.resolve<EntityManager>('em')
+      return {
+        async getProfileIds(
+          scope: { tenantId: string; organizationId?: string },
+          personEntityIds: readonly string[],
+        ): Promise<ReadonlyMap<string, string>> {
+          if (!scope.tenantId || personEntityIds.length === 0) return new Map()
+          const profiles = await em.find(
+            CustomerPersonProfile,
+            {
+              tenantId: scope.tenantId,
+              ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+              entity: { $in: [...personEntityIds] },
+            },
+            { fields: ['id', 'entity'] as const },
+          )
+          return new Map(profiles.map((profile) => [profile.entity.id, profile.id]))
+        },
+        async getProfileId(
+          scope: { tenantId: string; organizationId?: string },
+          personEntityId: string,
+        ): Promise<string | null> {
+          if (!scope.tenantId || !personEntityId) return null
+          const profile = await em.findOne(
+            CustomerPersonProfile,
+            {
+              tenantId: scope.tenantId,
+              ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+              entity: personEntityId,
+            },
+            { fields: ['id'] as const },
+          )
+          return profile?.id ?? null
+        },
+      }
+    }),
     [agentReferenceResolverDiKey(CUSTOMER_COMPANY_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
       createCustomerCompanyReferenceResolver(
         container.resolve<EntityManager>('em'),

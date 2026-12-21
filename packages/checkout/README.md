@@ -36,6 +36,21 @@
 - Publish the link when the page is ready to accept payments.
 - Track attempts in Transactions, where customer PII is gated behind `checkout.viewPii`.
 
+## Recovering reserved pay-link slots
+
+Set these environment variables on the process running the checkout transaction expiry worker. Values are positive, finite numbers of minutes. Missing, blank or invalid values use the defaults. Restart workers after changing the settings.
+
+| Setting | Default | Eligible transactions |
+| --- | ---: | --- |
+| `CHECKOUT_UNPAID_RESERVATION_EXPIRY_MINUTES` | 15 | Pending transactions and processing transactions with no gateway transaction or a pending payment |
+| `CHECKOUT_PROCESSING_EXPIRY_MINUTES` | 120 | Processing transactions with a gateway transaction and a non-pending or unknown payment status |
+
+The worker measures age from transaction creation. A transaction becomes eligible on the first worker pass after the threshold. Allow enough time for customers to finish payment and for the gateway to confirm it.
+
+For immediate recovery, staff with `checkout.edit` can send `POST /api/checkout/links/{id}/release-reservations` in the link's tenant and organization. The request considers up to 500 unpaid reservations, oldest first, regardless of age. It can cancel live payment sessions. Confirm that customers should stop using those sessions before calling it.
+
+The response reports `releasedCount`, `activeReservationCount` and `isLocked`. Authorized and captured payments count as completions. A partial capture, partial refund or unverified cancellation keeps the reservation active. A successful response can therefore leave the link locked. Check outstanding payments at the gateway and retry after resolving the cause. Retrying leaves terminal transactions and their completion counts intact.
+
 ## Public flow
 
 - `GET /api/checkout/pay/:slug` returns the public link payload or a password gate.

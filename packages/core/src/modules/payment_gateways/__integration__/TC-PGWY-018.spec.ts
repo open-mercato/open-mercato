@@ -29,10 +29,10 @@ test.describe('TC-PGWY-018: Non-existent resource lookups', () => {
     const statusBody = await readJsonSafe<{ error?: string }>(status)
     expect(statusBody?.error, 'status reports transaction not found').toMatch(/not found/i)
 
-    for (const action of ['capture', 'refund']) {
+    for (const action of ['capture', 'refund', 'cancel']) {
       const response = await apiRequest(request, 'POST', `/api/payment_gateways/${action}`, {
         token,
-        data: { transactionId: unknownTransactionId, amount: 1 },
+        data: { transactionId: unknownTransactionId },
       })
       expect(response.status(), `unknown transaction ${action} is not found`).toBe(404)
       expect(await readJsonSafe(response)).toEqual({ error: 'Transaction not found' })

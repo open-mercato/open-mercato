@@ -71,6 +71,7 @@ import {
   readBaseurlAllowlist,
   resolveAllowlistedBaseurl,
   RuntimeBaseurlNotAllowlistedError,
+  StoredAiBaseUrlNotAllowlistedError,
 } from './baseurl-allowlist'
 import {
   intersectAllowlists,
@@ -159,6 +160,8 @@ export interface AiModelFactoryInput {
    * Phase 2 of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`.
    */
   baseUrlOverride?: string
+  /** Reject a selected stored endpoint before dispatch if it is no longer permitted. */
+  rejectDisallowedSavedBaseURL?: boolean
   /**
    * Per-tenant default loaded from `ai_agent_runtime_overrides` by the agent
    * runtime (best-effort, fail-open). Sits at step 3 of the resolution chain
@@ -274,6 +277,8 @@ export interface AiModelResolution {
    * test assertions; never exposed over HTTP (Phase 4a adds the allowlist).
    */
   baseURL?: string
+  /** A preview can report when a selected saved endpoint is blocked. */
+  baseURLBlocked?: true
   /**
    * Populated when the env-driven OM_AI_AVAILABLE_PROVIDERS /
    * OM_AI_AVAILABLE_MODELS_<PROVIDER> allowlist rejected the originally
@@ -776,7 +781,7 @@ function resolveModelBaseURL(
   finalProvider: LlmProvider,
   knownProviderIds: readonly string[],
   env: EnvLookup,
-): string | undefined {
+): Pick<AiModelResolution, 'baseURL' | 'baseURLBlocked'> {
   const runtimeOverridesAllowed = resolveAllowRuntimeOverride(input)
   // --- BaseURL-axis resolution (highest to lowest priority) ---
   // 1. requestOverride.baseURL (HTTP dispatcher) — gated by allowRuntimeOverride
@@ -791,25 +796,30 @@ function resolveModelBaseURL(
     : null
   if (requestBaseUrl) {
     assertRuntimeBaseurlAllowed(requestBaseUrl, readBaseurlAllowlist(env), finalProvider.id, knownProviderIds)
-    return requestBaseUrl
+    return { baseURL: requestBaseUrl }
   }
   const callerBaseUrl = normalizeOverride(input.baseUrlOverride)
-  if (callerBaseUrl) return callerBaseUrl
+  if (callerBaseUrl) return { baseURL: callerBaseUrl }
 
   const tenantBaseUrl = runtimeOverridesAllowed
     ? normalizeOverride(input.tenantOverride?.baseURL ?? undefined)
     : null
   if (tenantBaseUrl) {
     const storedBaseUrl = resolveAllowlistedBaseurl(tenantBaseUrl, readBaseurlAllowlist(env), finalProvider.id, knownProviderIds)
-    if (storedBaseUrl) return storedBaseUrl
+    if (storedBaseUrl) return { baseURL: storedBaseUrl }
+    if (input.rejectDisallowedSavedBaseURL) throw new StoredAiBaseUrlNotAllowlistedError()
     logger.warn('Stored AI runtime baseURL is not allowed by AI_RUNTIME_BASEURL_ALLOWLIST; ignoring it', {
       providerId: finalProvider.id,
       moduleId: input.moduleId,
     })
   }
-  return (input.moduleId ? normalizeOverride(env[moduleBaseUrlEnvVarName(input.moduleId)]) : null)
+  const fallbackBaseURL = (input.moduleId ? normalizeOverride(env[moduleBaseUrlEnvVarName(input.moduleId)]) : null)
     ?? normalizeOverride(input.agentDefaultBaseUrl)
     ?? undefined
+  return {
+    ...(fallbackBaseURL !== undefined ? { baseURL: fallbackBaseURL } : {}),
+    ...(tenantBaseUrl ? { baseURLBlocked: true as const } : {}),
+  }
 }
 
 /**
@@ -866,7 +876,7 @@ function createBaseModelFactory(
       const model = finalProvider.createModel({
         modelId: finalModelId,
         apiKey: finalApiKey,
-        baseURL: resolvedBaseURL,
+        baseURL: resolvedBaseURL.baseURL,
         ...(endUserIdentifier ? { endUserIdentifier } : {}),
       })
       return {
@@ -875,7 +885,7 @@ function createBaseModelFactory(
         providerId: finalProvider.id,
         source: finalSource,
         supportsInputModeration: finalProvider.supportsInputModeration === true,
-        ...(resolvedBaseURL !== undefined ? { baseURL: resolvedBaseURL } : {}),
+        ...resolvedBaseURL,
         ...(providerOptions !== undefined ? { providerOptions } : {}),
         ...(allowlistResult.fallback
           ? {

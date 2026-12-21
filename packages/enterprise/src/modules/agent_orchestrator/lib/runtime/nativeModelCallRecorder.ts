@@ -205,16 +205,26 @@ function pairCallsWithSteps(stepCount: number, calls: NativeModelCallRecord[]): 
   })
 }
 
-export function attachModelCallsToSteps<TStep extends object>(
+export function attachModelCallsToSteps<TStep extends { call?: NativeModelCallRecord }>(
   steps: TStep[],
   calls: NativeModelCallRecord[],
 ): { steps: Array<TStep & { call?: NativeModelCallRecord }>; fallbackCall: NativeModelCallRecord | null } {
-  const pairing = pairCallsWithSteps(steps.length, calls)
+  const unattachedStepIndexes: number[] = []
+  for (let index = 0; index < steps.length; index += 1) {
+    if (steps[index].call === undefined) unattachedStepIndexes.push(index)
+  }
+  const pairing = pairCallsWithSteps(unattachedStepIndexes.length, calls)
   const attachedIndexes = new Set(pairing.filter((callIndex): callIndex is number => callIndex !== null))
+  const callByStepIndex = new Map<number, NativeModelCallRecord>()
+  for (let position = 0; position < unattachedStepIndexes.length; position += 1) {
+    const callIndex = pairing[position]
+    if (callIndex !== null) callByStepIndex.set(unattachedStepIndexes[position], calls[callIndex])
+  }
   return {
     steps: steps.map((step, index) => {
-      const callIndex = pairing[index]
-      return callIndex === null ? step : { ...step, call: calls[callIndex] }
+      if (step.call !== undefined) return step
+      const paired = callByStepIndex.get(index)
+      return paired === undefined ? step : { ...step, call: paired }
     }),
     fallbackCall: calls.find((_call, index) => !attachedIndexes.has(index)) ?? null,
   }

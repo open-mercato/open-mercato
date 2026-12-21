@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": true, "types": ["jest", "node"] },
+  "include": ["src/**/*", "worker/**/*.ts"],
+  "exclude": ["node_modules", "dist"]
+}

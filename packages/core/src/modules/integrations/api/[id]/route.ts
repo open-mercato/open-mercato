@@ -10,7 +10,7 @@ import { isCredentialsEncryptionUnavailableError, type CredentialsService } from
 import { resolveCredentialsStatusFromError, type IntegrationCredentialsStatus } from '../../lib/credentials-status'
 import type { IntegrationStateService } from '../../lib/state-service'
 import type { IntegrationLogService } from '../../lib/log-service'
-import { deriveIntegrationHealthStatus, getEffectiveHealthCheckConfig } from '../../lib/health-service'
+import { deriveIntegrationHealthStatus, getEffectiveHealthCheckConfig, hasHealthCheckCredentials } from '../../lib/health-service'
 import type { OAuthGrantReadStatus } from '../../lib/oauth/descriptor'
 import type { IntegrationOAuthGrantService } from '../../lib/oauth/grant-service'
 import { integrationDetailResponseSchema } from '../openapi'
@@ -130,7 +130,7 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
   const hasHealthCheck = Boolean(healthConfig?.service)
   const healthStatus = deriveIntegrationHealthStatus({
     hasHealthCheck,
-    hasCredentials,
+    hasCredentials: await hasHealthCheckCredentials(container, healthConfig, scope, credentials),
     lastHealthStatus: state.lastHealthStatus,
     lastHealthCheckedAt: state.lastHealthCheckedAt,
   })

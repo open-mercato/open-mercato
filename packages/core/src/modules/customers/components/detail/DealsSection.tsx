@@ -9,6 +9,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { LinkEntityDialog } from '../linking/LinkEntityDialog'
+import { useDealStatusVocabulary } from '../hooks/useDealStatusVocabulary'
 import { createDealLinkAdapter } from '../linking/adapters/dealAdapter'
 import { LoadingMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -27,6 +28,7 @@ import { useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { CustomFieldValuesList } from './CustomFieldValuesList'
 import { useCustomFieldDisplay } from './hooks/useCustomFieldDisplay'
 import { normalizeCustomFieldKey } from './customFieldUtils'
+import { formatCalendarDay } from '../../lib/displayDate'
 
 const DEALS_PAGE_SIZE = 10
 
@@ -327,6 +329,7 @@ export function DealsSection({
   runGuardedMutation,
 }: DealsSectionProps) {
   const tHook = useT()
+  const { vocabulary } = useDealStatusVocabulary()
   const locale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const fallbackTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
@@ -605,6 +608,7 @@ export function DealsSection({
   const dealLinkAdapter = React.useMemo(
     () =>
       createDealLinkAdapter({
+        vocabulary,
         dialogTitle: t('customers.linking.deal.dialogTitle', 'Link deal'),
         dialogSubtitle: t(
           'customers.linking.deal.dialogSubtitle',
@@ -622,7 +626,7 @@ export function DealsSection({
         ),
         contextEntityId: scope?.entityId,
       }),
-    [scope?.entityId, t],
+    [scope?.entityId, t, vocabulary],
   )
 
   const handleLinkConfirm = React.useCallback(
@@ -983,7 +987,7 @@ export function DealsSection({
           <div className="space-y-4">
             {sortedDeals.map((deal) => {
           const valueLabel = formatValueLabel(deal.valueAmount, deal.valueCurrency ?? null, emptyLabel, locale)
-          const expectedLabel = deal.expectedCloseAt ? formatDate(deal.expectedCloseAt, locale) ?? emptyLabel : emptyLabel
+          const expectedLabel = formatCalendarDay(deal.expectedCloseAt, locale) ?? emptyLabel
           const probabilityLabel =
             typeof deal.probability === 'number' ? `${deal.probability}%` : emptyLabel
           const isUnlinkPending = pendingAction?.kind === 'remove' && pendingAction.id === deal.id

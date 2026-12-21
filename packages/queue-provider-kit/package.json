@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/queue-provider-kit",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Provider-neutral queue types, tracing and publication helpers for Open Mercato",
   "license": "MIT",
   "type": "module",
@@ -45,6 +45,10 @@
     "./default-provider": {
       "types": "./src/default-provider.ts",
       "default": "./dist/default-provider.js"
+    },
+    "./failed-retention": {
+      "types": "./src/failed-retention.ts",
+      "default": "./dist/failed-retention.js"
     }
   },
   "scripts": {

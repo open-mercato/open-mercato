@@ -31,6 +31,7 @@ import {
 import { setActiveProvider, resetActiveProvider } from '../provider/registry'
 import { resetTelemetryEnvCache } from '../env'
 import { registerTelemetryLogger } from '../facade/logger-bridge'
+import * as redactModule from '../facade/redact'
 import { withSpan, captureTraceContext, continueTrace, reportError, counter, histogram } from '../index'
 
 const spanExporter = new InMemorySpanExporter()
@@ -522,6 +523,87 @@ describe('OtlpProvider (in-memory exporters)', () => {
       )
     } finally {
       resetTelemetryRuntime()
+    }
+  })
+
+  it('fast-paths empty/undefined metric labels and caches repeated clean label bags without caching secrets', async () => {
+    const redactSpy = jest.spyOn(redactModule, 'redactAttributes')
+    try {
+      // Undefined and empty labels must bypass redactAttributes completely.
+      provider.recordMetric({ kind: 'histogram', name: 'om.test.unlabeled_fast', value: 0.002, unit: 's' })
+      provider.recordMetric({ kind: 'histogram', name: 'om.test.unlabeled_fast', value: 0.004, labels: {}, unit: 's' })
+      expect(redactSpy).not.toHaveBeenCalled()
+
+      // Repeated clean low-cardinality labels redact once and reuse the cached object.
+      for (let i = 0; i < 50; i += 1) {
+        provider.recordMetric({
+          kind: 'counter',
+          name: 'om.test.cached_labels',
+          value: 1,
+          labels: { cache: 'service', outcome: 'hit' },
+          unit: '{lookup}',
+        })
+      }
+      expect(redactSpy).toHaveBeenCalledTimes(1)
+
+      // Number vs string values and delimiter-bearing values keep distinct cache keys.
+      provider.recordMetric({ kind: 'counter', name: 'om.test.typed_labels', value: 1, labels: { code: 200 } })
+      provider.recordMetric({ kind: 'counter', name: 'om.test.typed_labels', value: 2, labels: { code: '200' } })
+      provider.recordMetric({ kind: 'counter', name: 'om.test.typed_labels', value: 3, labels: { a: '1;1:b=s1:x' } })
+      expect(redactSpy).toHaveBeenCalledTimes(4)
+
+      // Secret keys and inline PII values are always redacted and never stored in the label cache.
+      provider.recordMetric({
+        kind: 'counter',
+        name: 'om.test.redacted_labels',
+        value: 1,
+        labels: { authorization: 'Bearer raw-secret', note: 'user@example.com' },
+      })
+      provider.recordMetric({
+        kind: 'counter',
+        name: 'om.test.redacted_labels',
+        value: 1,
+        labels: { authorization: 'Bearer raw-secret', note: 'user@example.com' },
+      })
+      expect(redactSpy).toHaveBeenCalledTimes(6)
+
+      // Gauge and counter instruments with distinct names work through separate per-kind maps.
+      provider.recordMetric({ kind: 'gauge', name: 'om.test.gauge_fast', value: 42, unit: '1' })
+
+      await metricReader.forceFlush()
+      const exportedMetrics = metricExporter
+        .getMetrics()
+        .flatMap((rm) => rm.scopeMetrics.flatMap((sm) => sm.metrics))
+
+      const cachedCounter = exportedMetrics.find((m) => m.descriptor.name === 'om.test.cached_labels')
+      expect(cachedCounter?.dataPoints).toEqual([
+        expect.objectContaining({ attributes: { cache: 'service', outcome: 'hit' }, value: 50 }),
+      ])
+
+      const typedCounter = exportedMetrics.find((m) => m.descriptor.name === 'om.test.typed_labels')
+      expect(typedCounter?.dataPoints.map((dp) => ({ attributes: dp.attributes, value: dp.value }))).toEqual(
+        expect.arrayContaining([
+          { attributes: { code: 200 }, value: 1 },
+          { attributes: { code: '200' }, value: 2 },
+          { attributes: { a: '1;1:b=s1:x' }, value: 3 },
+        ]),
+      )
+
+      const redactedCounter = exportedMetrics.find((m) => m.descriptor.name === 'om.test.redacted_labels')
+      expect(redactedCounter?.dataPoints).toEqual([
+        expect.objectContaining({
+          attributes: { authorization: '[redacted]', note: '[redacted-email]' },
+          value: 2,
+        }),
+      ])
+
+      const unlabeledHist = exportedMetrics.find((m) => m.descriptor.name === 'om.test.unlabeled_fast')
+      expect((unlabeledHist?.dataPoints[0]?.value as Histogram | undefined)?.count).toBe(2)
+
+      const gaugeMetric = exportedMetrics.find((m) => m.descriptor.name === 'om.test.gauge_fast')
+      expect(gaugeMetric?.dataPoints[0]?.value).toBe(42)
+    } finally {
+      redactSpy.mockRestore()
     }
   })
 })

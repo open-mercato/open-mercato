@@ -173,6 +173,7 @@
   "ecommerce.backend.store.domains.failure.dnsLookup": "Zapytanie DNS o rekord {recordType} nie powiodło się",
   "ecommerce.backend.store.domains.failure.httpStatus": "Kontrola TLS zwróciła HTTP {status}",
   "ecommerce.backend.store.domains.failure.noRecords": "Nie znaleziono rekordu CNAME ani A",
+  "ecommerce.backend.store.domains.failure.ownershipUnverified": "Dodaj wymagany rekord TXT potwierdzający własność domeny i spróbuj ponownie",
   "ecommerce.backend.store.domains.failure.proxyUnreachable": "Domena znajduje się za serwerem proxy, który nie przekazuje ruchu do tej platformy",
   "ecommerce.backend.store.domains.failure.tlsFailed": "Kontrola TLS nie powiodła się",
   "ecommerce.backend.store.domains.failure.tlsTimeout": "Upłynął limit czasu kontroli TLS",

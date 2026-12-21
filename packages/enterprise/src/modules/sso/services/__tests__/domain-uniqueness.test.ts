@@ -59,7 +59,7 @@ function createConfigServiceContext(config: SsoConfig) {
     flush: jest.fn().mockImplementation(async () => {
       calls.push('flush')
     }),
-    getConnection: jest.fn().mockReturnValue({ execute: lock }),
+    execute: lock,
   }
   const em = {
     ...txEm,

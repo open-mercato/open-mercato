@@ -18,6 +18,25 @@ import { pendingSignup } from '../lib/pendingSignup'
 
 const INVITATION_TTL_MS = 72 * 60 * 60 * 1000 // 72 hours
 
+const CUSTOMER_INVITATION_OWNERSHIP_CONFLICT_MARKER = Symbol.for('@open-mercato/CustomerInvitationOwnershipConflictError')
+
+export class CustomerInvitationOwnershipConflictError extends Error {
+  readonly [CUSTOMER_INVITATION_OWNERSHIP_CONFLICT_MARKER] = true
+
+  constructor() {
+    super('[internal] Pending invitation cannot be replaced by this portal inviter')
+    this.name = 'CustomerInvitationOwnershipConflictError'
+  }
+}
+
+export function isCustomerInvitationOwnershipConflictError(
+  error: unknown,
+): error is CustomerInvitationOwnershipConflictError {
+  return !!error
+    && typeof error === 'object'
+    && (error as Record<symbol, unknown>)[CUSTOMER_INVITATION_OWNERSHIP_CONFLICT_MARKER] === true
+}
+
 // Use Symbol.for so the marker survives module duplication across bundle
 // boundaries: the accept route and this service are bundled into separate
 // chunks, so `instanceof` between them is false and the 409 mapping would
@@ -122,6 +141,14 @@ export class CustomerInvitationService {
       )
 
       if (existing && !existing.acceptedAt && !existing.cancelledAt && existing.expiresAt.getTime() > Date.now()) {
+        if (options.invitedByCustomerUserId && (
+          !options.customerEntityId
+          || existing.customerEntityId !== options.customerEntityId
+          || !existing.invitedByCustomerUserId
+          || existing.invitedByUserId
+        )) {
+          throw new CustomerInvitationOwnershipConflictError()
+        }
         if (
           existing.personEntityId && options.personEntityId
           && existing.personEntityId.toLowerCase() !== options.personEntityId.toLowerCase()
@@ -251,10 +278,13 @@ export class CustomerInvitationService {
       scope: { tenantId: string; organizationId: string },
       transactionEm?: EntityManager,
     ) => Promise<boolean>,
+    beforeConsume?: (tenantId: string) => Promise<void>,
   ): Promise<{ user: CustomerUser; invitation: CustomerUserInvitation } | null> {
     const invitation = await this.findByToken(token)
     if (!invitation) return null
     if (!(await isCustomerTenantActive(this.em, invitation.tenantId))) return null
+
+    await beforeConsume?.(invitation.tenantId)
 
     const passwordHash = await getPasswordHasher().hash(password)
     try {
@@ -275,7 +305,7 @@ export class CustomerInvitationService {
                 organizationId: invitation.organizationId,
                 deletedAt: null,
               },
-              { lockMode: LockMode.PESSIMISTIC_READ },
+              { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
               scope,
             )
           : []
@@ -310,7 +340,8 @@ export class CustomerInvitationService {
         )
         if (existingActiveUser) {
           if (existingActiveUser.organizationId !== scope.organizationId
-            || !existingActiveUser.isActive || existingActiveUser.emailVerifiedAt || existingActiveUser.lastLoginAt) {
+            || !existingActiveUser.isActive || existingActiveUser.emailVerifiedAt
+            || existingActiveUser.lastLoginAt || existingActiveUser.sessionsRevokedAt) {
             throw new CustomerInvitationEmailConflictError(invitation.email)
           }
           const retired = await transactionEm.nativeUpdate(CustomerUser, {

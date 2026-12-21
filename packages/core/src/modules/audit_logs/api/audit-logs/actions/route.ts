@@ -20,6 +20,7 @@ import { ACTION_LOG_FILTER_TYPES } from '@open-mercato/core/modules/audit_logs/l
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
 import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { createActionLabelLocalizer } from '@open-mercato/core/modules/audit_logs/lib/actionLabel'
 import { applyResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-runner'
 import { getEnrichersForEntity } from '@open-mercato/shared/lib/crud/enricher-registry'
 
@@ -125,6 +126,7 @@ const auditActionItemSchema = z.object({
   parentResourceKind: z.string().nullable().optional(),
   parentResourceId: z.string().nullable().optional(),
   undoToken: z.string().nullable(),
+  strippedAt: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   snapshotBefore: z.unknown().nullable(),
@@ -271,7 +273,7 @@ export async function GET(req: Request) {
     throw err
   }
 
-  const { translate } = await resolveTranslations()
+  const { locale, dict, translate } = await resolveTranslations()
 
   // Redaction is a generic extension point an optional module (e.g. `customers`)
   // registers into (#8887, #8978) — this route never statically imports or names
@@ -291,19 +293,18 @@ export async function GET(req: Request) {
     throw err
   }
 
-  const displayMaps = await loadAuditLogDisplayMaps(em, {
-    userIds: redactedItems.map((entry) => entry.actorUserId).filter((value): value is string => !!value),
-    tenantIds: redactedItems.map((entry) => entry.tenantId).filter((value): value is string => !!value),
-    organizationIds: redactedItems.map((entry) => entry.organizationId).filter((value): value is string => !!value),
-  }, { translate })
+  const displayMaps = await loadAuditLogDisplayMaps(em, redactedItems, { translate })
+  const localizeActionLabel = redactedItems.length > 0
+    ? await createActionLabelLocalizer({ viewerLocale: locale, viewerDict: dict })
+    : (entry: { commandId: string; actionLabel: string | null }) => entry.actionLabel
 
   const items = redactedItems.map((entry) => ({
     id: entry.id,
     commandId: entry.commandId,
-    actionLabel: entry.actionLabel,
-    executionState: entry.executionState,
+    actionLabel: localizeActionLabel({ commandId: entry.commandId, actionLabel: entry.actionLabel }),
+    executionState: entry.executionState === 'redoing' ? 'redone' : entry.executionState,
     actorUserId: entry.actorUserId,
-    actorUserName: entry.actorUserId ? displayMaps.users[entry.actorUserId] ?? null : null,
+    actorUserName: entry.actorUserId ? displayMaps.actors[entry.id] ?? null : null,
     tenantId: entry.tenantId,
     tenantName: entry.tenantId ? displayMaps.tenants[entry.tenantId] ?? null : null,
     organizationId: entry.organizationId,
@@ -313,6 +314,7 @@ export async function GET(req: Request) {
     parentResourceKind: entry.parentResourceKind,
     parentResourceId: entry.parentResourceId,
     undoToken: entry.undoToken,
+    strippedAt: entry.strippedAt ? (entry.strippedAt.toISOString?.() ?? String(entry.strippedAt)) : null,
     createdAt: entry.createdAt?.toISOString?.() ?? entry.createdAt,
     updatedAt: entry.updatedAt?.toISOString?.() ?? entry.updatedAt,
     snapshotBefore: entry.snapshotBefore,

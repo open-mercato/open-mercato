@@ -1,3 +1,4 @@
+import { raw } from '@mikro-orm/core'
 import { sql, type RawBuilder } from 'kysely'
 import { IN_APP_CHANNEL } from './strategies/in-app-delivery-strategy'
 
@@ -15,13 +16,23 @@ import { IN_APP_CHANNEL } from './strategies/in-app-delivery-strategy'
  * `@>` containment operator with a JSON-encoded operand — i.e. `channels @> '["in_app"]'` — so a row
  * with `["in_app","email"]` matches and one with `["push"]` does not. Same operator MikroORM emits for
  * the JSONB `$contains` filters already in production on `staff.role_ids` and `workflows.metadata`.
+ * Visibility also ends at the recorded expiry time when one is present.
  */
-export function inAppVisibleFilter(): { $or: Array<Record<string, unknown>> } {
+export function inAppVisibleFilter(): {
+  $or: Array<Record<string, unknown>>
+  $and: Array<Record<string, unknown>>
+} {
   return {
     $or: [
       { channels: null },
       { channels: { $contains: [IN_APP_CHANNEL] } },
     ],
+    $and: [{
+      $or: [
+        { expiresAt: null },
+        { expiresAt: { $gt: raw('CURRENT_TIMESTAMP') } },
+      ],
+    }],
   }
 }
 
@@ -30,19 +41,21 @@ export function inAppVisibleFilter(): { $or: Array<Record<string, unknown>> } {
  * to gate the live bell SSE emit so a notification suppressed from the in-app channel does not push a
  * real-time badge/inbox update. `null`/`undefined` channels ⇒ visible (legacy / all-channels).
  */
-export function isInAppVisible(channels: string[] | null | undefined): boolean {
-  return channels == null || channels.includes(IN_APP_CHANNEL)
+export function isInAppVisible(channels: string[] | null | undefined, expiresAt?: Date | null): boolean {
+  return (expiresAt == null || expiresAt.getTime() > Date.now()) &&
+    (channels == null || channels.includes(IN_APP_CHANNEL))
 }
 
 /**
  * Raw-SQL counterpart of {@link inAppVisibleFilter} for queries built with Kysely
  * (which cannot consume MikroORM's `$contains` fragment). Emits
  * `(<column> IS NULL OR <column> @> '["in_app"]'::jsonb)` — the exact predicate
- * MikroORM produces — so raw and ORM paths stay in lock-step. `columnRef` MUST be
- * a trusted, code-controlled column identifier (never user input).
+ * MikroORM produces and applies the same expiry predicate. Column references
+ * must be trusted, code-controlled identifiers.
  */
 export function inAppVisibleSql(columnRef = 'channels'): RawBuilder<boolean> {
+  const expiryRef = `${columnRef.slice(0, columnRef.lastIndexOf('.') + 1)}expires_at`
   return sql<boolean>`(${sql.ref(columnRef)} is null or ${sql.ref(columnRef)} @> ${sql.val(
     JSON.stringify([IN_APP_CHANNEL]),
-  )}::jsonb)`
+  )}::jsonb) and (${sql.ref(expiryRef)} is null or ${sql.ref(expiryRef)} > CURRENT_TIMESTAMP)`
 }

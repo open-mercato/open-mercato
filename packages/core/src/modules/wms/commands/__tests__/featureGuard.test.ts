@@ -34,7 +34,14 @@ function createCtx(options: {
   auth?: Record<string, unknown> | null
   rbac?: { userHasAllFeatures: RbacCheck } | null
 }) {
-  const em = { fork: () => em, findOne: jest.fn(async () => null), flush: jest.fn(async () => undefined) }
+  const em = {
+    fork: () => em,
+    findOne: jest.fn(async () => null),
+    flush: jest.fn(async () => undefined),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
+  }
   const resolve = jest.fn((name: string) => {
     if (name === 'em') return em
     if (name === 'dataEngine') return {}

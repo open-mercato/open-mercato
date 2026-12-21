@@ -1,5 +1,7 @@
 import { defineUpgradeAction } from '@open-mercato/shared/modules/upgrade-actions'
 
+const CALL_ENTITY_IDS = new Set(['phone_calls:phone_call', 'phone_calls:phone_call_participant'])
+
 export default defineUpgradeAction({
   id: 'phone_calls.seed-call-encryption-maps',
   version: '0.7.1',
@@ -13,7 +15,8 @@ export default defineUpgradeAction({
       import('../encryption'),
       import('@open-mercato/core/modules/entities/lib/encryption-maps'),
     ])
-    const materializedScopes = await upsertEncryptionMapSpecs(em, tenantId, organizationId ?? null, encryptionMaps)
+    const callMaps = encryptionMaps.filter((map) => CALL_ENTITY_IDS.has(map.entityId))
+    const materializedScopes = await upsertEncryptionMapSpecs(em, tenantId, organizationId ?? null, callMaps)
     const invalidate = async () => {
       const encryptionService = container.resolve('tenantEncryptionService') as Parameters<typeof invalidateEncryptionMapScopes>[0]
       await invalidateEncryptionMapScopes(encryptionService, materializedScopes)
