@@ -2,6 +2,7 @@
 
 import { asValue, createContainer } from 'awilix'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { DefaultOrganizationScopeService } from '../organizationScopeService'
 
 const ORG_A = '00000000-0000-4000-8000-000000000001'
@@ -132,5 +133,70 @@ describe('DefaultOrganizationScopeService.authorizeFeatureRead', () => {
     const scope = await isolatedResolve!({ container, auth, request })
     expect(scope.filterIds).toEqual([ORG_A])
     expect(scope.allowedIds).toEqual([ORG_A])
+  })
+})
+
+describe('DefaultOrganizationScopeService.resolveAuthorizedOrganizationIdForRequest', () => {
+  it('returns the authorized organization selected via cookie', async () => {
+    const { service } = makeService({ allowedOrganizations: [ORG_A, ORG_B] })
+    const organizationId = await service.resolveAuthorizedOrganizationIdForRequest({
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: ORG_A, isSuperAdmin: false },
+      request: new Request('http://internal.local/api/currencies/currencies', {
+        headers: { cookie: `om_selected_org=${ORG_B}` },
+      }),
+      allowAllOrganizations: true,
+    })
+
+    expect(organizationId).toBe(ORG_B)
+  })
+
+  it('throws 403 when organization scope is explicitly empty', async () => {
+    const { service } = makeService({ allowedOrganizations: [] })
+    await expect(
+      service.resolveAuthorizedOrganizationIdForRequest({
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: ORG_A, isSuperAdmin: false },
+        request: new Request('http://internal.local/api/currencies/currencies'),
+        allowAllOrganizations: true,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+  })
+
+  it('throws 422 with a cookie clear header when selected organization is outside scope on GET', async () => {
+    const { service } = makeService({ allowedOrganizations: [ORG_A] })
+    try {
+      await service.resolveAuthorizedOrganizationIdForRequest({
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: ORG_A, isSuperAdmin: false },
+        request: new Request('http://internal.local/api/currencies/currencies', {
+          headers: { cookie: `om_selected_org=${ORG_B}` },
+        }),
+        allowAllOrganizations: true,
+      })
+      throw new Error('Expected resolveAuthorizedOrganizationIdForRequest to reject')
+    } catch (error) {
+      expect(isCrudHttpError(error)).toBe(true)
+      if (!isCrudHttpError(error)) throw error
+      expect(error.status).toBe(422)
+      expect(error.body).toEqual(expect.objectContaining({ code: 'organization_selection_invalid' }))
+      expect(error.headers?.['set-cookie']).toContain('om_selected_org=')
+    }
+  })
+
+  it('preserves superadmin organization and tenant-wide selection when allowAllOrganizations is true', async () => {
+    const { service } = makeService({ allowedOrganizations: null })
+    await expect(
+      service.resolveAuthorizedOrganizationIdForRequest({
+        auth: { sub: 'superadmin-1', tenantId: 'tenant-1', orgId: null, isSuperAdmin: true },
+        request: new Request('http://internal.local/api/currencies/currencies'),
+        allowAllOrganizations: true,
+      }),
+    ).resolves.toBeNull()
+
+    await expect(
+      service.resolveAuthorizedOrganizationIdForRequest({
+        auth: { sub: 'superadmin-1', tenantId: 'tenant-1', orgId: ORG_B, isSuperAdmin: true },
+        request: new Request('http://internal.local/api/currencies/currencies'),
+        allowAllOrganizations: true,
+      }),
+    ).resolves.toBe(ORG_B)
   })
 })
