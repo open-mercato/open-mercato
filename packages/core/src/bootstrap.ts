@@ -5,7 +5,10 @@ import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryptio
 import { createEventBus } from '@open-mercato/events/index'
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { createCacheService } from '@open-mercato/cache'
-import type { CacheStrategy } from '@open-mercato/cache'
+import { readCacheSealingMode } from '@open-mercato/cache/record-sealing'
+import type { CacheSealingIssue, CacheStrategy } from '@open-mercato/cache'
+import { createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/tenant-record-sealer'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
@@ -53,17 +56,87 @@ function isCacheSingletonEnabled(): boolean {
  * Returns null when disabled via the escape hatch or when creation fails, so
  * the caller falls back to a per-request instance.
  */
+const UNSEALED_GLOBAL_CACHE_KEY_PATTERNS = [
+  'domain_routing:*',
+  'sso:scim-admission:*',
+  'module-config:*',
+  'rbac:*',
+  'customer_rbac:*',
+  'org-scope:*',
+  'nav:sidebar:*',
+  'crud:cf-def-index:*',
+  'inbox_ops:rate_limit:*',
+]
+const CACHE_SEALING_LOG_INTERVAL_MS = 60_000
+const cacheSealingLoggedAt = new Map<string, number>()
+let cacheSealingWithoutEncryptionWarned = false
+
+function reportCacheSealingIssue(issue: CacheSealingIssue): void {
+  const labels = { operation: issue.operation, reason: issue.reason, strategy: issue.strategy }
+  try {
+    if (issue.reason === 'unscoped') return
+    const throttleKey = `${issue.operation}:${issue.reason}:${issue.strategy}`
+    const now = Date.now()
+    if (now - (cacheSealingLoggedAt.get(throttleKey) ?? 0) < CACHE_SEALING_LOG_INTERVAL_MS) return
+    cacheSealingLoggedAt.set(throttleKey, now)
+    if (issue.error !== undefined) {
+      getTelemetryRuntime()?.reportError(issue.error, {
+        module: 'cache',
+        code: issue.operation === 'seal' ? 'cache.seal_failed' : 'cache.open_failed',
+        attributes: labels,
+      })
+    }
+    const message = issue.operation === 'seal'
+      ? 'Persistent cache fill skipped because the record could not be sealed'
+      : 'Sealed persistent cache record could not be opened; serving a miss'
+    logger.warn(message, issue.error === undefined ? labels : { ...labels, err: issue.error })
+  } catch {
+    // Observability must never break cache operations.
+  }
+}
+
+function createTenantCacheRecordSealerForApp() {
+  return createTenantCacheRecordSealer(async () => {
+    const { getOrm } = await import('@open-mercato/shared/lib/db/mikro')
+    const orm = await getOrm()
+    return new TenantDataEncryptionService(orm.em, { kms: createKmsService(), defaultEncryptionMaps: [] })
+  })
+}
+
+function warnOnSealingWithoutEncryption(sealingMode: 'read-only' | 'write'): void {
+  if (sealingMode !== 'write' || cacheSealingWithoutEncryptionWarned || isTenantDataEncryptionEnabled()) return
+  cacheSealingWithoutEncryptionWarned = true
+  logger.warn(
+    'CACHE_PERSISTENCE_ENCRYPTION_MODE=write needs TENANT_DATA_ENCRYPTION; tenant cache fills are skipped until it is enabled',
+  )
+}
+
+function createConfiguredCacheService(): CacheStrategy {
+  const sealingMode = readCacheSealingMode()
+  try {
+    if (sealingMode === 'off') return createCacheService()
+    warnOnSealingWithoutEncryption(sealingMode)
+    return createCacheService({
+      recordSealer: createTenantCacheRecordSealerForApp(),
+      onSealingIssue: reportCacheSealingIssue,
+      unsealedGlobalKeyPatterns: UNSEALED_GLOBAL_CACHE_KEY_PATTERNS,
+    })
+  } catch (err) {
+    logger.warn('Cache service initialization failed; falling back to memory strategy', { err })
+    return createCacheService({ strategy: 'memory' })
+  }
+}
+
 export function getCachedCacheService(): CacheStrategy | null {
   if (!isCacheSingletonEnabled()) return null
   let service = (globalThis as any)[CACHE_GLOBAL_KEY] as CacheStrategy | null ?? null
   if (!service) {
+    // Validate sealing mode before swallowing initialization failures so an
+    // invalid CACHE_PERSISTENCE_ENCRYPTION_MODE fails loudly instead of
+    // silently degrading to unsealed memory caching.
+    readCacheSealingMode()
     try {
-      try {
-        service = createCacheService()
-      } catch (err) {
-        logger.warn('Cache service initialization failed; falling back to memory strategy', { err })
-        service = createCacheService({ strategy: 'memory' })
-      }
+      service = createConfiguredCacheService()
       ;(globalThis as any)[CACHE_GLOBAL_KEY] = service
 
       // Register shutdown hook once to close persistent handles (sqlite/redis) on process exit
@@ -114,12 +187,7 @@ export async function bootstrap(container: AwilixContainer) {
   // when the singleton is disabled or fails to build.
   let cache: any = getCachedCacheService()
   if (!cache) {
-    try {
-      cache = createCacheService()
-    } catch (err: any) {
-      logger.warn('Cache service initialization failed; falling back to memory strategy', { err })
-      cache = createCacheService({ strategy: 'memory' })
-    }
+    cache = createConfiguredCacheService()
   }
   container.register({ cache: asValue(cache) })
 

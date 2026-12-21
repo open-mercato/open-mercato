@@ -75,6 +75,18 @@ CACHE_SQLITE_PATH=./.mercato/cache/cache.db
 CACHE_JSON_FILE_PATH=./.mercato/cache/cache.json
 ```
 
+### `CACHE_PERSISTENCE_ENCRYPTION_MODE`
+
+**Values:** `off` (default), `read-only`, `write`
+
+**v0.9 rollout.** Sealing is opt-in. Set the mode explicitly on each application, worker and maintenance process sharing a persistent store, including services managed by Compose.
+
+**Description:** `read-only` accepts sealed and legacy records and writes the legacy format. `write` reads and writes only sealed records for scoped entries with a usable tenant data key. Unscoped entries keep the legacy format only when their logical key is on Core's fixed-prefix allowlist (`domain_routing:*`, `sso:scim-admission:*`, `module-config:*`, `rbac:*`, `customer_rbac:*`, `org-scope:*`, `nav:sidebar:*`, `crud:cf-def-index:*`, `inbox_ops:rate_limit:*`). Note: on v0.9.x, global-scope users without a session tenant (`auth.tenantId === null`, such as superadmins switching tenants via scope parameters) store `nav:sidebar:*` and ambient `rbac:*` entries under the global namespace, so those entries remain unsealed in `write` mode; tenant-scoped users are sealed. Other unscoped entries and unavailable keys produce misses and skip persistent fills. Memory is unaffected. `write` needs `TENANT_DATA_ENCRYPTION`; without it Core logs a startup warning and every tenant fill is skipped.
+
+Sealer errors are reported to the active telemetry runtime as `cache.seal_failed` / `cache.open_failed` and warnings are logged at most once a minute per reason.
+
+Enable `write` on an existing store only after all application, worker and maintenance processes can read and invalidate sealed records. The structural purge after `yarn generate` deletes sealed records it cannot open, so it completes even while keys are unavailable. Follow the [rollout and legacy cleanup procedure](../../upgrade-notes/unreleased/2026-12-22-persistent-cache-sealing-v09.md) before treating the store as protected.
+
 ## Example Configurations
 
 ### Development (In-Memory)

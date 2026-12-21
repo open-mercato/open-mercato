@@ -1,4 +1,11 @@
-import type { CacheStrategy, CacheServiceOptions, CacheGetOptions, CacheSetOptions, CacheValue } from './types'
+import type {
+  CacheGetOptions,
+  CacheRecordSealer,
+  CacheServiceOptions,
+  CacheSetOptions,
+  CacheStrategy,
+  CacheValue,
+} from './types'
 import { createMemoryStrategy } from './strategies/memory'
 import { createRedisStrategy } from './strategies/redis'
 import { createSqliteStrategy } from './strategies/sqlite'
@@ -7,6 +14,7 @@ import { getCurrentCacheTenant } from './tenantContext'
 import { createHash } from 'node:crypto'
 import { CacheDependencyUnavailableError } from './errors'
 import { matchCacheKeyPattern } from './patterns'
+import { openCacheRecord, readCacheSealingMode, sealCacheRecord, type CacheSealingReporter } from './record-sealing'
 
 function normalizeTenantKey(raw: string | null | undefined): string {
   const value = typeof raw === 'string' ? raw.trim() : ''
@@ -41,8 +49,8 @@ function isCacheMetadata(value: CacheValue | null): value is CacheMetadata {
 
 type CacheStrategyName = NonNullable<CacheServiceOptions['strategy']>
 const KNOWN_STRATEGIES: CacheStrategyName[] = ['memory', 'redis', 'sqlite', 'jsonfile']
-const TENANT_META_KEY_PATTERN = 'tenant:*:key:meta:*'
-const TENANT_META_KEY_MARKER = ':key:meta:'
+const SEALED_RECORD_PREFIX = 'sealed:v1:'
+const GLOBAL_KEY_PREFIX = 'tenant:global:key:'
 
 type TenantAwareCacheStrategy = CacheStrategy & {
   deleteByPatternsAcrossScopes(patterns: string[]): Promise<number>
@@ -97,28 +105,160 @@ function buildTagSet(tags: string[] | undefined, prefixes: TenantPrefixes, inclu
   return Array.from(scoped)
 }
 
-function createTenantAwareWrapper(base: CacheStrategy, reportsBoundedCounters: boolean): TenantAwareCacheStrategy {
+type CacheSealingOptions = {
+  sealer?: CacheRecordSealer
+  report?: CacheSealingReporter
+  unsealedGlobalKeyPatterns: string[]
+}
+
+type ScannedCacheRecord = {
+  physicalKey: string
+  key: string
+  expiresAt: number | null
+  unreadable?: boolean
+}
+
+function reportFirstIssue(report: CacheSealingReporter | undefined): CacheSealingReporter | undefined {
+  if (!report) return undefined
+  let reported = false
+  return (issue) => {
+    if (reported) return
+    reported = true
+    report(issue)
+  }
+}
+
+function resolveSealingOptions(options: CacheServiceOptions | undefined, strategy: string): CacheSealingOptions {
+  const onSealingIssue = options?.onSealingIssue
+  return {
+    sealer: options?.recordSealer,
+    unsealedGlobalKeyPatterns: options?.unsealedGlobalKeyPatterns ?? [],
+    report: onSealingIssue
+      ? (issue) => {
+          try {
+            onSealingIssue({ ...issue, strategy })
+          } catch {
+            // A failing sealing hook must never break cache operations.
+          }
+        }
+      : undefined,
+  }
+}
+
+function createTenantAwareWrapper(
+  base: CacheStrategy,
+  reportsBoundedCounters: boolean,
+  persistent: boolean,
+  sealing?: CacheSealingOptions,
+): TenantAwareCacheStrategy {
+  const sealer = sealing?.sealer
+  const report = sealing?.report
+  const unsealedGlobalKeyPatterns = sealing?.unsealedGlobalKeyPatterns ?? []
+  const sealingMode = persistent ? readCacheSealingMode() : 'off'
+  const sealedWrites = sealingMode === 'write'
+  const sealedReads = sealingMode !== 'off'
+
+  function keepsLegacyFormat(key: string, prefixes: TenantPrefixes): boolean {
+    return prefixes.keyPrefix === GLOBAL_KEY_PREFIX
+      && unsealedGlobalKeyPatterns.some((pattern) => matchCacheKeyPattern(key, pattern))
+  }
+
+  function sealedPrefixes(prefixes: TenantPrefixes): TenantPrefixes {
+    return { ...prefixes, keyPrefix: prefixes.keyPrefix + SEALED_RECORD_PREFIX }
+  }
+
   function normalizeDeletionCount(raw: number): number {
     if (!raw) return raw
     if (!Number.isFinite(raw)) return raw
     return Math.ceil(raw / 2)
   }
 
+  async function* scanLayout(keyPrefix: string, sealed: boolean, maintenance: boolean): AsyncGenerator<ScannedCacheRecord> {
+    const prefix = sealed ? keyPrefix + SEALED_RECORD_PREFIX : keyPrefix
+    const physicalPrefix = `${prefix}meta:`
+    for (const physicalKey of await base.keys(`${physicalPrefix}*`)) {
+      if (!maintenance && !physicalKey.startsWith(physicalPrefix)) continue
+      let record = await base.get(physicalKey, { returnExpired: true })
+      if (sealed && record !== null && record !== undefined) {
+        const opened = await openCacheRecord(sealer, physicalKey, record, report)
+        record = opened?.value ?? null
+        if (maintenance && !isCacheMetadata(record)) {
+          yield { physicalKey, key: '', expiresAt: null, unreadable: true }
+          continue
+        }
+      }
+      if (!sealed && typeof record === 'string') {
+        yield { physicalKey, key: record, expiresAt: null }
+        continue
+      }
+      if (isCacheMetadata(record)) {
+        yield { physicalKey, key: record.key, expiresAt: record.expiresAt ?? null }
+      }
+    }
+  }
+
+  async function* scanRecords(keyPrefix: string, maintenance = false): AsyncGenerator<ScannedCacheRecord> {
+    if (!sealedReads && !(maintenance && persistent)) {
+      yield* scanLayout(keyPrefix, false, maintenance)
+      return
+    }
+    const seen = new Set<string>()
+    for await (const entry of scanLayout(keyPrefix, true, maintenance)) {
+      if (!maintenance && !sealedWrites) seen.add(entry.key)
+      yield entry
+    }
+    if (!sealedWrites || maintenance) {
+      for await (const entry of scanLayout(keyPrefix, false, maintenance)) {
+        if (maintenance || !seen.has(entry.key)) yield entry
+      }
+      return
+    }
+    if (keyPrefix !== GLOBAL_KEY_PREFIX || unsealedGlobalKeyPatterns.length === 0) return
+    for await (const entry of scanLayout(keyPrefix, false, false)) {
+      if (unsealedGlobalKeyPatterns.some((pattern) => matchCacheKeyPattern(entry.key, pattern))) yield entry
+    }
+  }
+
+  async function getSealed(key: string, prefixes: TenantPrefixes, options?: CacheGetOptions) {
+    if (!sealedReads || keepsLegacyFormat(key, prefixes)) return undefined
+    const physicalKey = storageKey(key, sealedPrefixes(prefixes))
+    const record = await base.get(physicalKey, options)
+    if (record === null) return sealedWrites ? null : undefined
+    return openCacheRecord(sealer, physicalKey, record, report)
+  }
+
   const get = async (key: string, options?: CacheGetOptions) => {
     const prefixes = resolveTenantPrefixes()
+    const sealed = await getSealed(key, prefixes, options)
+    if (sealed !== undefined) return sealed?.value ?? null
     return base.get(storageKey(key, prefixes), options)
   }
 
   const set = async (key: string, value: CacheValue, options?: CacheSetOptions) => {
     const prefixes = resolveTenantPrefixes()
+    const sealedWrite = sealedWrites && !keepsLegacyFormat(key, prefixes)
+    const activePrefixes = sealedWrite ? sealedPrefixes(prefixes) : prefixes
     const hashedTags = buildTagSet(options?.tags, prefixes, true)
     const ttl = options?.ttl ?? undefined
-    const nextOptions: CacheSetOptions | undefined = options
+    const nextOptions: CacheSetOptions = options
       ? { ...options, tags: hashedTags }
       : { tags: hashedTags }
-    await base.set(storageKey(key, prefixes), value, nextOptions)
+    const physicalKey = storageKey(key, activePrefixes)
+    const physicalMetaKey = metaKey(key, activePrefixes)
     const metaPayload: CacheMetadata = { key, expiresAt: ttl ? Date.now() + ttl : null }
-    await base.set(metaKey(key, prefixes), metaPayload, {
+    if (sealedWrite) {
+      const reportOnce = reportFirstIssue(report)
+      const [sealedValue, sealedMetadata] = await Promise.all([
+        sealCacheRecord(sealer, physicalKey, value, reportOnce),
+        sealCacheRecord(sealer, physicalMetaKey, metaPayload, reportOnce),
+      ])
+      if (!sealedValue || !sealedMetadata) return
+      await base.set(physicalKey, sealedValue, nextOptions)
+      await base.set(physicalMetaKey, sealedMetadata, { ttl, tags: hashedTags })
+      return
+    }
+    await base.set(physicalKey, value, nextOptions)
+    await base.set(physicalMetaKey, metaPayload, {
       ttl,
       tags: hashedTags,
     })
@@ -126,14 +266,19 @@ function createTenantAwareWrapper(base: CacheStrategy, reportsBoundedCounters: b
 
   const has = async (key: string) => {
     const prefixes = resolveTenantPrefixes()
-    return base.has(storageKey(key, prefixes))
+    const sealed = await getSealed(key, prefixes)
+    return sealed === undefined ? base.has(storageKey(key, prefixes)) : sealed !== null
   }
 
   const del = async (key: string) => {
     const prefixes = resolveTenantPrefixes()
-    const primary = await base.delete(storageKey(key, prefixes))
-    await base.delete(metaKey(key, prefixes))
-    return primary
+    const layouts = sealedReads ? [sealedPrefixes(prefixes), prefixes] : [prefixes]
+    let deleted = false
+    for (const activePrefixes of layouts) {
+      if (await base.delete(storageKey(key, activePrefixes))) deleted = true
+      await base.delete(metaKey(key, activePrefixes))
+    }
+    return deleted
   }
 
   const deleteByTags = async (tags: string[]) => {
@@ -152,14 +297,8 @@ function createTenantAwareWrapper(base: CacheStrategy, reportsBoundedCounters: b
 
   const keys = async (pattern?: string) => {
     const prefixes = resolveTenantPrefixes()
-    const metaPattern = `${prefixes.keyPrefix}meta:*`
-    const metaKeys = await base.keys(metaPattern)
     const originals: string[] = []
-    for (const metaKey of metaKeys) {
-      const metaValue = await base.get(metaKey, { returnExpired: true })
-      if (!metaValue) continue
-      const metadata = typeof metaValue === 'string' ? null : (isCacheMetadata(metaValue) ? metaValue : null)
-      const original = typeof metaValue === 'string' ? metaValue : metadata?.key
+    for await (const { key: original } of scanRecords(prefixes.keyPrefix)) {
       if (!original) continue
       if (pattern && !matchCacheKeyPattern(original, pattern)) continue
       originals.push(original)
@@ -171,42 +310,31 @@ function createTenantAwareWrapper(base: CacheStrategy, reportsBoundedCounters: b
     const normalizedPatterns = Array.from(new Set(patterns.map((pattern) => pattern.trim()).filter(Boolean)))
     if (normalizedPatterns.length === 0) return 0
 
-    const metaKeys = await base.keys(TENANT_META_KEY_PATTERN)
     let deleted = 0
-    for (const metadataKey of metaKeys) {
-      const metadataValue = await base.get(metadataKey, { returnExpired: true })
-      if (!metadataValue) continue
-      const metadata = typeof metadataValue === 'string'
-        ? null
-        : (isCacheMetadata(metadataValue) ? metadataValue : null)
-      const originalKey = typeof metadataValue === 'string' ? metadataValue : metadata?.key
-      if (!originalKey || !normalizedPatterns.some((pattern) => matchCacheKeyPattern(originalKey, pattern))) {
-        continue
+    for await (const { physicalKey, key: originalKey, unreadable } of scanRecords('tenant:*:key:', true)) {
+      if (!unreadable) {
+        if (!originalKey || !normalizedPatterns.some((pattern) => matchCacheKeyPattern(originalKey, pattern))) {
+          continue
+        }
       }
 
-      const markerIndex = metadataKey.lastIndexOf(TENANT_META_KEY_MARKER)
+      const markerIndex = physicalKey.lastIndexOf(':meta:')
       if (markerIndex < 0) continue
-      const primaryKey = `${metadataKey.slice(0, markerIndex)}:key:k:${metadataKey.slice(markerIndex + TENANT_META_KEY_MARKER.length)}`
+      const primaryKey = `${physicalKey.slice(0, markerIndex)}:k:${physicalKey.slice(markerIndex + ':meta:'.length)}`
       if (await base.delete(primaryKey)) deleted += 1
-      await base.delete(metadataKey)
+      await base.delete(physicalKey)
     }
     return deleted
   }
 
   const stats = async () => {
     const prefixes = resolveTenantPrefixes()
-    const metaKeys = await base.keys(`${prefixes.keyPrefix}meta:*`)
     let size = 0
     let expired = 0
     const now = Date.now()
-    for (const metaKey of metaKeys) {
-      const metaValue = await base.get(metaKey, { returnExpired: true })
-      if (!metaValue) continue
-      const metadata = typeof metaValue === 'string' ? null : (isCacheMetadata(metaValue) ? metaValue : null)
-      const original = typeof metaValue === 'string' ? metaValue : metadata?.key
+    for await (const { key: original, expiresAt } of scanRecords(prefixes.keyPrefix)) {
       if (!original) continue
       size++
-      const expiresAt = metadata?.expiresAt ?? null
       if (expiresAt !== null && expiresAt <= now) expired++
     }
     // size/expired stay tenant-scoped (derived from this tenant's meta keys).
@@ -251,6 +379,11 @@ function createTenantAwareWrapper(base: CacheStrategy, reportsBoundedCounters: b
 
 function createConfiguredTenantAwareStrategy(options?: CacheServiceOptions): TenantAwareCacheStrategy {
   const strategyType = resolveConfiguredStrategyType(options)
+  const persistent = strategyType !== 'memory'
+  if (persistent) {
+    // Validate sealing mode before opening any persistent backend handle.
+    readCacheSealingMode()
+  }
 
   const envTtl = process.env.CACHE_TTL
   const parsedEnvTtl = envTtl ? Number.parseInt(envTtl, 10) : undefined
@@ -264,7 +397,12 @@ function createConfiguredTenantAwareStrategy(options?: CacheServiceOptions): Ten
   const resilientStrategy = withDependencyFallback(baseStrategy, strategyType, defaultTtl, maxEntries)
   const reportsBoundedCounters = strategyType === 'memory'
 
-  return createTenantAwareWrapper(resilientStrategy, reportsBoundedCounters)
+  return createTenantAwareWrapper(
+    resilientStrategy,
+    reportsBoundedCounters,
+    persistent,
+    persistent ? resolveSealingOptions(options, strategyType) : undefined,
+  )
 }
 
 /**
@@ -276,6 +414,7 @@ function createConfiguredTenantAwareStrategy(options?: CacheServiceOptions): Ten
  * - CACHE_REDIS_URL: Redis connection URL (for redis strategy)
  * - CACHE_SQLITE_PATH: SQLite database file path (for sqlite strategy)
  * - CACHE_JSON_FILE_PATH: JSON file path (for jsonfile strategy)
+ * - CACHE_PERSISTENCE_ENCRYPTION_MODE: 'off' (default), 'read-only', or 'write'
  *
  * @example
  * const cache = createCacheService({ strategy: 'memory', defaultTtl: 60000 })
