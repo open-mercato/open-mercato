@@ -86,6 +86,11 @@ import { E } from '#generated/entities.ids.generated'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CUSTOMER_ENTITY_ID, resolveCompanyCustomFieldRouting } from '../lib/customFieldRouting'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
+import { loadScopedCustomFieldDefs } from '@open-mercato/core/modules/entities/lib/scoped-field-defs'
+import { normalizeCustomFieldOptions } from '@open-mercato/shared/modules/entities/options'
+import { applyRelationshipHealth } from '../lib/relationshipHealth'
+import { resolveCompanyRelationshipHealthBridge } from '../lib/relationshipHealthBridge'
+import { RELATIONSHIP_HEALTH_LEGACY_CF_KEY, normalizeRelationshipHealth } from '../lib/relationshipHealthConstants'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { reviewedCompanyVersion } from './companyLock'
 import { afterCompanyCommit, emitCompanyIdentifierEffects } from './companyCommit'
@@ -293,6 +298,7 @@ type CompanyUpdateSnapshot = {
     source: string | null
     temperature: string | null
     renewalQuarter: string | null
+    relationshipHealth?: string | null
     nextInteractionAt: Date | null
     nextInteractionName: string | null
     nextInteractionRefId: string | null
@@ -346,6 +352,12 @@ type CompanyUpdateResult = {
 
 const companyIdentifierSnapshots = new WeakMap<{ entityId: string }, IdentifierSnapshot[]>()
 const companyTaxChanges = new WeakMap<CompanyUpdateResult, CompanyTaxChange>()
+type CompanyHealthState = { relationshipHealth: string | null; storedMirror: unknown }
+
+const companyHealthSnapshots = new WeakMap<{ entityId: string }, (CompanyHealthState & {
+  entityScoped: boolean
+  after?: CompanyHealthState
+}) | null>()
 
 async function emitActiveIdentifierEffects(
   ctx: CommandRuntimeContext, dataEngine: DataEngine, rows: readonly IdentifierSnapshot[], action: 'created' | 'deleted', undo = false,
@@ -375,19 +387,19 @@ async function loadCompanySnapshot(
   em: EntityManager,
   id: string,
   ctx: CommandRuntimeContext,
-  options: { updateOnly: true },
+  options: { updateOnly: true; healthOnEntity?: boolean },
 ): Promise<CompanyUpdateSnapshot | null>
 async function loadCompanySnapshot(
   em: EntityManager,
   id: string,
   ctx: CommandRuntimeContext,
-  options?: { includeRestoreDetails?: boolean },
+  options?: { includeRestoreDetails?: boolean; healthOnEntity?: boolean },
 ): Promise<CompanySnapshot | null>
 async function loadCompanySnapshot(
   em: EntityManager,
   id: string,
   ctx: CommandRuntimeContext,
-  options: { includeRestoreDetails?: boolean; updateOnly?: boolean } = {},
+  options: { includeRestoreDetails?: boolean; updateOnly?: boolean; healthOnEntity?: boolean } = {},
 ): Promise<CompanySnapshot | CompanyUpdateSnapshot | null> {
   const entity = await findScopedCustomerCommandTarget(em, CustomerEntity, { id, deletedAt: null }, {
     populate: ['companyProfile'],
@@ -422,6 +434,12 @@ async function loadCompanySnapshot(
     tenantId: entity.tenantId,
     organizationId: entity.organizationId,
   })
+  const healthOnEntity = options.healthOnEntity ?? (!options.updateOnly &&
+    (await resolveCompanyCustomFieldRouting(em, entity.tenantId, entity.organizationId)).get(RELATIONSHIP_HEALTH_LEGACY_CF_KEY) === CUSTOMER_ENTITY_ID)
+  if (healthOnEntity) {
+    const values = await loadCustomFieldSnapshot(em, { entityId: CUSTOMER_ENTITY_ID, recordId: entity.id, ...scope })
+    setHealthMirrorSnapshot(custom, values[RELATIONSHIP_HEALTH_LEGACY_CF_KEY])
+  }
   const snapshot = {
     entity: {
       id: entity.id,
@@ -438,6 +456,7 @@ async function loadCompanySnapshot(
       source: entity.source ?? null,
       temperature: entity.temperature ?? null,
       renewalQuarter: entity.renewalQuarter ?? null,
+      relationshipHealth: entity.relationshipHealth ?? null,
       nextInteractionAt: entity.nextInteractionAt ?? null,
       nextInteractionName: entity.nextInteractionName ?? null,
       nextInteractionRefId: entity.nextInteractionRefId ?? null,
@@ -605,6 +624,77 @@ async function loadCompanySnapshot(
   }
 }
 
+function setHealthMirrorSnapshot(custom: Record<string, unknown>, value: unknown) {
+  if (value === undefined) delete custom[RELATIONSHIP_HEALTH_LEGACY_CF_KEY]
+  else custom[RELATIONSHIP_HEALTH_LEGACY_CF_KEY] = value
+}
+
+function applyCommittedHealth<Snapshot extends { entity: { relationshipHealth?: string | null }; custom?: Record<string, unknown> }>(
+  snapshot: Snapshot,
+  after: CompanyHealthState | undefined,
+): Snapshot {
+  if (!after) return snapshot
+  const custom = { ...(snapshot.custom ?? {}) }
+  setHealthMirrorSnapshot(custom, after.storedMirror)
+  return { ...snapshot, entity: { ...snapshot.entity, relationshipHealth: after.relationshipHealth }, custom }
+}
+
+async function captureCompanyHealthAfter(
+  em: EntityManager,
+  entity: CustomerEntity,
+  profileId: string,
+  health: NonNullable<Awaited<ReturnType<typeof prepareCompanyRelationshipHealth>>>,
+): Promise<CompanyHealthState> {
+  const { entityScoped } = health.before
+  const custom = await loadCustomFieldSnapshot(em, {
+    entityId: entityScoped ? CUSTOMER_ENTITY_ID : COMPANY_ENTITY_ID,
+    recordId: entityScoped ? entity.id : profileId,
+    tenantId: entity.tenantId,
+    organizationId: entity.organizationId,
+  })
+  return {
+    relationshipHealth: health.native.write ? normalizeRelationshipHealth(health.native.value) : health.before.relationshipHealth,
+    storedMirror: custom[RELATIONSHIP_HEALTH_LEGACY_CF_KEY],
+  }
+}
+
+async function prepareCompanyRelationshipHealth(
+  em: EntityManager,
+  entity: CustomerEntity,
+  profileId: string | null,
+  nativeValue: string | null | undefined,
+  custom: Record<string, unknown>,
+) {
+  const key = RELATIONSHIP_HEALTH_LEGACY_CF_KEY
+  const legacyPresent = Object.hasOwn(custom, key)
+  if (nativeValue === undefined && !legacyPresent) return
+
+  const { tenantId, organizationId } = entity
+  const routing = await resolveCompanyCustomFieldRouting(em, tenantId, organizationId)
+  const entityId = routing.get(key) ?? COMPANY_ENTITY_ID
+  const entityScoped = entityId === CUSTOMER_ENTITY_ID
+  const scope = { entityId, tenantId, organizationId }
+  const storedMirror = profileId === null ? null : (await loadCustomFieldSnapshot(em, {
+    ...scope, recordId: entityScoped ? entity.id : profileId,
+  }))[key]
+  const definition = nativeValue === undefined ? undefined : (await loadScopedCustomFieldDefs(em, scope)).get(key)
+  const allowedLegacyOptions = definition?.kind === 'select'
+    ? normalizeCustomFieldOptions(definition.configJson?.options).map((option) => option.value)
+    : null
+  const { native, legacy } = resolveCompanyRelationshipHealthBridge({
+    nativePresent: nativeValue !== undefined,
+    nativeValue,
+    legacyPresent,
+    legacyValue: custom[key],
+    storedMirror,
+    legacyDefinitionPresent: definition !== undefined,
+    allowedLegacyOptions,
+  })
+  if (legacy.action === 'drop') delete custom[key]
+  if (legacy.action === 'set') custom[key] = legacy.value
+  return { routing, native, before: { entityScoped, relationshipHealth: entity.relationshipHealth ?? null, storedMirror } }
+}
+
 async function setCompanyCustomFields(
   ctx: CommandRuntimeContext,
   entityId: string,
@@ -613,10 +703,11 @@ async function setCompanyCustomFields(
   tenantId: string,
   values: Record<string, unknown>,
   transactionalEm?: EntityManager,
+  resolvedRouting?: Map<string, string>,
 ) {
   if (!values || !Object.keys(values).length) return
   const em = transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
-  const routing = await resolveCompanyCustomFieldRouting(em, tenantId, organizationId)
+  const routing = resolvedRouting ?? await resolveCompanyCustomFieldRouting(em, tenantId, organizationId)
   const entityScoped: Record<string, unknown> = {}
   const profileScoped: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(values)) {
@@ -767,6 +858,7 @@ async function stageCompanyRestore(ctx: CommandRuntimeContext, em: EntityManager
   const entity = current ? Object.assign(current, entityValues) : em.create(CustomerEntity, {
     ...scope, ...entityValues, id: saved.entity.id, kind: 'company', createdByUserId: saved.entity.createdByUserId ?? null,
   })
+  if (saved.entity.relationshipHealth !== undefined) applyRelationshipHealth(entity, saved.entity.relationshipHealth)
   if (!current) em.persist(entity)
   const existing = current ? await findOneWithDecryption(
     em, CustomerCompanyProfile, { entity, ...scope }, { refresh: true }, scope,
@@ -858,6 +950,8 @@ const createCompanyCommand: CommandHandler<
     let identifiers: IdentifierSnapshot[] = []
     let tokens: string[] = []
     let relationshipTypes: CompanyRelationshipTypeChange = { before: [], after: [], changed: false }
+    let health: Awaited<ReturnType<typeof prepareCompanyRelationshipHealth>>
+    let healthAfter: CompanyHealthState | undefined
     await withAtomicFlush(em, [
       async () => {
         await ctx.beforeTransactionalWrite?.(em, rawInput)
@@ -865,7 +959,9 @@ const createCompanyCommand: CommandHandler<
         if (parsed.relationshipType?.length) {
           tokens = await validateCompanyRelationshipTypes(em, ctx, scope, parsed.relationshipType, [])
         }
+        health = await prepareCompanyRelationshipHealth(em, entity, null, parsed.relationshipHealth, custom)
         await applyCompanyParent(em, profile, { id: null, ...scope }, parsed.parentCompanyId)
+        if (health?.native.write) applyRelationshipHealth(entity, health.native.value)
       },
       () => {
         em.persist(entity)
@@ -878,7 +974,10 @@ const createCompanyCommand: CommandHandler<
       },
       () => {
         identifiers = createdIdentifiers.map(identifierSnapshot)
-        return setCompanyCustomFields(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, custom, em)
+        return setCompanyCustomFields(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, custom, em, health?.routing)
+      },
+      async () => {
+        if (health) healthAfter = await captureCompanyHealthAfter(em, entity, profile.id, health)
       },
     ], { transaction: true })
 
@@ -901,11 +1000,14 @@ const createCompanyCommand: CommandHandler<
 
     const result = { entityId: entity.id, companyId: profile.id, relationshipTypes }
     companyIdentifierSnapshots.set(result, identifiers)
+    companyHealthSnapshots.set(result, health ? { ...health.before, after: healthAfter } : null)
     return result
   },
   captureAfter: async (_input, result, ctx) => {
     const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork()
-    return await loadCompanySnapshot(em, result.entityId, ctx)
+    const health = companyHealthSnapshots.get(result)
+    const snapshot = await loadCompanySnapshot(em, result.entityId, ctx, { healthOnEntity: health === null ? false : health?.entityScoped })
+    return snapshot && applyCommittedHealth(snapshot, health?.after)
   },
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
@@ -957,6 +1059,11 @@ const createCompanyCommand: CommandHandler<
         await requireEntityCleanupAccess(em, entity, ctx, 'customers.companies.manage')
       }
       const profile = await findOneWithDecryption(em, CustomerCompanyProfile, { entity, ...scope }, undefined, scope)
+      if (profile && payload?.after?.custom && Object.hasOwn(payload.after.custom, RELATIONSHIP_HEALTH_LEGACY_CF_KEY)) {
+        await setCompanyCustomFields(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, {
+          [RELATIONSHIP_HEALTH_LEGACY_CF_KEY]: null,
+        }, em)
+      }
       const identifiers = await removeCompanyIdentifiers(em, identifierScope(entity), translate, payload?.identifiers ?? [])
       const labels = await removeEntityLabelAssignments(em, entity)
       await removeEntityChildren(em, entity)
@@ -1090,6 +1197,8 @@ const updateCompanyCommand = {
     let relationshipTypes: CompanyRelationshipTypeChange | undefined
     let relationshipTypesChanged = false
     const changes: { taxChange?: CompanyTaxWrite | null } = {}
+    let health: Awaited<ReturnType<typeof prepareCompanyRelationshipHealth>>
+    let healthAfter: CompanyHealthState | undefined
     await withAtomicFlush(em, [
       async () => {
         const { translate } = await resolveTranslations()
@@ -1117,6 +1226,7 @@ const updateCompanyCommand = {
           tokens = await validateCompanyRelationshipTypes(em, ctx, scope, requested, current)
           relationshipTypesChanged = tokens.length !== current.length || tokens.some((token, index) => token !== current[index].value)
         }
+        health = await prepareCompanyRelationshipHealth(em, record, profile.id, parsed.relationshipHealth, custom)
         if (parsed.taxId !== undefined) {
           changes.taxChange = await writeCompanyTaxId(em, identifierScope(record), profile, parsed.taxId, translate, ctx, replayTaxChange)
         }
@@ -1135,6 +1245,7 @@ const updateCompanyCommand = {
         if (parsed.isActive !== undefined) record.isActive = parsed.isActive
         if (parsed.temperature !== undefined) record.temperature = parsed.temperature ?? null
         if (parsed.renewalQuarter !== undefined) record.renewalQuarter = parsed.renewalQuarter ?? null
+        if (health?.native.write) applyRelationshipHealth(record, health.native.value)
 
         if (parsed.nextInteraction) {
           record.nextInteractionAt = parsed.nextInteraction.at
@@ -1174,7 +1285,10 @@ const updateCompanyCommand = {
       ...(requested === undefined ? [] : [() => {
         relationshipTypes = stageCompanyRelationshipTypeReplacement(em, record, tokens, current)
       }]),
-      () => setCompanyCustomFields(ctx, record.id, profile.id, record.organizationId, record.tenantId, custom, em),
+      () => setCompanyCustomFields(ctx, record.id, profile.id, record.organizationId, record.tenantId, custom, em, health?.routing),
+      async () => {
+        if (health) healthAfter = await captureCompanyHealthAfter(em, record, profile.id, health)
+      },
     ], { transaction: true })
 
     await afterCompanyCommit(ctx, async (dataEngine) => {
@@ -1199,6 +1313,7 @@ const updateCompanyCommand = {
     // Expose the freshly-bumped updatedAt so the CRUD update response can hand it to
     // inline-edit detail pages for sequential-save lock-token refresh (#2055).
     const result = { entityId: record.id, updatedAt: record.updatedAt, ...(relationshipTypes ? { relationshipTypes } : {}) }
+    if (health) companyHealthSnapshots.set(result, { ...health.before, after: healthAfter })
     if (changes.taxChange) {
       const { before, after } = changes.taxChange
       companyTaxChanges.set(result, { before, after })
@@ -1207,7 +1322,9 @@ const updateCompanyCommand = {
   },
   captureAfter: async (_input, result, ctx) => {
     const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork()
-    return await loadCompanySnapshot(em, result.entityId, ctx, { updateOnly: true })
+    const health = companyHealthSnapshots.get(result)
+    const snapshot = await loadCompanySnapshot(em, result.entityId, ctx, { updateOnly: true, healthOnEntity: health?.entityScoped })
+    return snapshot && applyCommittedHealth(snapshot, health?.after)
   },
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
@@ -1220,6 +1337,12 @@ const updateCompanyCommand = {
       ...capturedBefore,
       ...(relationshipTypes && { relationshipTypes: relationshipTypes.before }),
       ...(taxChange && { profile: { ...capturedBefore.profile, taxId: taxChange.before?.value ?? null } }),
+    }
+    const health = companyHealthSnapshots.get(result)
+    if (health) {
+      before.entity = { ...before.entity, relationshipHealth: health.relationshipHealth }
+      before.custom = { ...before.custom }
+      setHealthMirrorSnapshot(before.custom, health.storedMirror)
     }
     const afterSnapshot = capturedAfter && {
       ...capturedAfter,
@@ -1312,6 +1435,7 @@ const updateCompanyCommand = {
         // advance the optimistic-lock version so a stale tab cannot overwrite it (#7033).
         entity.updatedAt = new Date(Math.max(Date.now(), entity.updatedAt.getTime() + 1))
       }
+      if (before.entity.relationshipHealth !== undefined) applyRelationshipHealth(entity, before.entity.relationshipHealth)
 
       if (!profile) {
         profile = em.create(CustomerCompanyProfile, {

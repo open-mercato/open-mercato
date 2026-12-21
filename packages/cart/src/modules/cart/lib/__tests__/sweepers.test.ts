@@ -40,6 +40,7 @@ import {
   releaseStaleCartLocks,
   sweepAbandonedCarts,
   sweepExpiredCarts,
+  sweepExpiredProposals,
   type CartCodeServiceLike,
 } from '../sweepers'
 
@@ -964,7 +965,7 @@ describe('purgeExpiredCarts', () => {
     expect((em.find as jest.Mock).mock.calls.length).toBeGreaterThan(0)
     expect(emitMock).toHaveBeenCalledWith(
       'cart.cart.purged',
-      { cartId: 'old-1', kind: 'basket', proposedToCartId: null },
+      { cartId: 'old-1', tenantId: TENANT, organizationId: ORG, kind: 'basket', proposedToCartId: null },
       { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
@@ -1006,17 +1007,200 @@ describe('purgeExpiredCarts', () => {
     expect(emitMock).toHaveBeenCalledTimes(1)
     expect(emitMock).toHaveBeenCalledWith(
       'cart.cart.purged',
-      { cartId: 'free-to-purge', kind: 'basket', proposedToCartId: null },
+      { cartId: 'free-to-purge', tenantId: TENANT, organizationId: ORG, kind: 'basket', proposedToCartId: null },
       { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 
-  it('never purges a proposal-kind cart through this sweep (kind filter)', async () => {
-    const proposal = makeCart({ id: 'proposal-purge-1', kind: 'proposal', status: 'expired', resolvedAt: RESOLVED_91_DAYS_AGO })
-    const em = makeEm([proposal])
+  it('purges a rejected and an expired proposal 90 days after resolvedAt, with the scoped payload (SWP-04)', async () => {
+    const rejected = makeCart({ id: 'proposal-rejected', kind: 'proposal', status: 'abandoned', proposedToCartId: 'live-basket', resolvedAt: RESOLVED_91_DAYS_AGO })
+    const expired = makeCart({ id: 'proposal-expired', kind: 'proposal', status: 'expired', proposedToCartId: 'live-basket', resolvedAt: RESOLVED_91_DAYS_AGO })
+    const basket = makeCart({ id: 'live-basket' })
+    const em = makeEm([rejected, expired, basket])
+
+    const result = await purgeExpiredCarts(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 2 })
+    for (const cartId of ['proposal-rejected', 'proposal-expired']) {
+      expect(emitMock).toHaveBeenCalledWith(
+        'cart.cart.purged',
+        { cartId, tenantId: TENANT, organizationId: ORG, kind: 'proposal', proposedToCartId: 'live-basket' },
+        { persistent: true, tenantId: TENANT, organizationId: ORG },
+      )
+    }
+  })
+
+  it('keeps an accepted proposal that CartMergeLog still references', async () => {
+    const accepted = makeCart({ id: 'proposal-accepted', kind: 'proposal', status: 'merged', proposedToCartId: 'live-basket', resolvedAt: RESOLVED_91_DAYS_AGO })
+    const em = makeEm([accepted, makeCart({ id: 'live-basket' })], [makeMergeLog({ sourceCartId: 'proposal-accepted', targetCartId: 'live-basket', proposalCartId: 'proposal-accepted' })])
 
     const result = await purgeExpiredCarts(em as never, { tenantId: TENANT }, NOW)
 
     expect(result).toEqual({ transitioned: 0 })
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+  })
+
+  it('skips a basket a remaining proposal still references (restrict FK), then purges it once the proposal is gone', async () => {
+    const basket = makeCart({ id: 'old-basket', status: 'expired', resolvedAt: new Date(RESOLVED_91_DAYS_AGO.getTime() - 1000) })
+    const liveProposal = makeCart({ id: 'proposal-still-live', kind: 'proposal', status: 'expired', proposedToCartId: 'old-basket', resolvedAt: RESOLVED_10_DAYS_AGO })
+    const em = makeEm([basket, liveProposal])
+
+    const first = await purgeExpiredCarts(em as never, { tenantId: TENANT }, NOW)
+
+    expect(first).toEqual({ transitioned: 0 })
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+
+    await em.nativeDelete(Cart, { id: 'proposal-still-live' })
+    em.nativeDelete.mockClear()
+    const second = await purgeExpiredCarts(em as never, { tenantId: TENANT }, NOW)
+
+    expect(second).toEqual({ transitioned: 1 })
+    expect(emitMock).toHaveBeenCalledWith(
+      'cart.cart.purged',
+      { cartId: 'old-basket', tenantId: TENANT, organizationId: ORG, kind: 'basket', proposedToCartId: null },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
+    )
+  })
+
+  it('reads the proposal references of a whole page in one query', async () => {
+    const carts = ['purge-page-a', 'purge-page-b', 'purge-page-c'].map((id) => makeCart({ id, status: 'expired', resolvedAt: RESOLVED_91_DAYS_AGO }))
+    const em = makeEm(carts)
+
+    await purgeExpiredCarts(em as never, { tenantId: TENANT }, NOW)
+
+    const proposalReferenceReads = (em.find as jest.Mock).mock.calls.filter(
+      ([entity, where]) => entity === Cart && where && typeof where === 'object' && 'proposedToCartId' in where,
+    )
+    expect(proposalReferenceReads).toHaveLength(1)
+  })
+})
+
+describe('sweepExpiredProposals', () => {
+  const PAST = new Date(NOW.getTime() - 1000)
+
+  function makeProposal(overrides: Partial<Cart> = {}): Cart {
+    return makeCart({ kind: 'proposal', proposedToCartId: 'target-basket', expiresAt: PAST, ...overrides })
+  }
+
+  it('expires an active proposal past its TTL and emits the full §11 payload, persistent and scoped (SWP-03)', async () => {
+    const proposal = makeProposal({ id: 'proposal-1' })
+    const lines = [
+      makeCartLine({ cartId: 'proposal-1', lineNumber: 2, addedByActorType: 'rep', addedByActorId: 'second-author' }),
+      makeCartLine({ cartId: 'proposal-1', lineNumber: 1, addedByActorType: 'rep', addedByActorId: 'first-author' }),
+      makeCartLine({ cartId: 'proposal-1', lineNumber: 3, origin: 'promotion', addedByActorType: 'system', addedByActorId: null }),
+      makeCartLine({ cartId: 'proposal-1', lineNumber: 0, deletedAt: NOW, addedByActorId: 'deleted-author' }),
+    ]
+    const em = makeEm([proposal], [], lines)
+
+    const result = await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(proposal).toMatchObject({ status: 'expired', resolvedAt: NOW, updatedAt: NOW })
+    expect(emitMock).toHaveBeenCalledWith(
+      'cart.proposal.expired',
+      {
+        proposalCartId: 'proposal-1',
+        targetCartId: 'target-basket',
+        tenantId: TENANT,
+        organizationId: ORG,
+        authoredByActorType: 'rep',
+        authoredByActorId: 'first-author',
+        lineCount: 2,
+      },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
+    )
+  })
+
+  it('leaves proposals before their TTL, already resolved proposals and baskets alone', async () => {
+    const notYet = makeProposal({ id: 'not-yet', expiresAt: new Date(NOW.getTime() + 1000) })
+    const rejected = makeProposal({ id: 'rejected', status: 'abandoned' })
+    const merged = makeProposal({ id: 'merged', status: 'merged' })
+    const basket = makeCart({ id: 'basket', expiresAt: PAST })
+    const em = makeEm([notYet, rejected, merged, basket])
+
+    const result = await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 0 })
+    expect([notYet.status, rejected.status, merged.status, basket.status]).toEqual(['active', 'abandoned', 'merged', 'active'])
+    expect(emitMock).not.toHaveBeenCalled()
+  })
+
+  it('emits only for the proposals this call transitioned (race guard)', async () => {
+    const won = makeProposal({ id: 'won' })
+    const lost = makeProposal({ id: 'lost' })
+    const em = makeEm([won, lost])
+    const nativeUpdate = em.nativeUpdate.getMockImplementation()!
+    em.nativeUpdate.mockImplementationOnce(async (entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+      Object.assign(lost, { status: 'merged', resolvedAt: new Date(NOW.getTime() - 5) })
+      return nativeUpdate(entity, where, data)
+    })
+
+    const result = await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(emitMock).toHaveBeenCalledTimes(1)
+    expect(emitMock.mock.calls[0][1]).toMatchObject({ proposalCartId: 'won' })
+  })
+
+  it('releases the code reservations of each expired proposal before its event, and reads lines and codes once per page', async () => {
+    const proposals = ['page-a', 'page-b'].map((id) => makeProposal({ id }))
+    const applications = [
+      makeCartPromotionApplication({ cartId: 'page-a', codeId: 'code-a' }),
+      makeCartPromotionApplication({ cartId: 'page-b', codeId: 'code-b' }),
+    ]
+    const em = makeEm(proposals, [], [], applications)
+    const codeService = makeCodeService()
+
+    await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+    expect(codeService.releaseCode).toHaveBeenCalledWith(em, 'code-a', 'page-a', { tenantId: TENANT, organizationId: ORG })
+    expect(codeService.releaseCode).toHaveBeenCalledWith(em, 'code-b', 'page-b', { tenantId: TENANT, organizationId: ORG })
+    expect(codeService.releaseCode.mock.invocationCallOrder[0]).toBeLessThan(emitMock.mock.invocationCallOrder[0])
+    expect(findCallsFor(em, CartLine)).toBe(1)
+    expect(findCallsFor(em, CartPromotionApplication)).toBe(1)
+  })
+
+  it('releases nothing without a code service', async () => {
+    const proposal = makeProposal({ id: 'no-service' })
+    const em = makeEm([proposal], [], [], [makeCartPromotionApplication({ cartId: 'no-service', codeId: 'code-1' })])
+
+    const result = await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(findCallsFor(em, CartPromotionApplication)).toBe(0)
+  })
+
+  it('reports a failed line read and still emits with null author fields and lineCount', async () => {
+    const telemetry = withTelemetryReporter()
+    try {
+      const proposal = makeProposal({ id: 'line-read-fails' })
+      const em = makeEm([proposal])
+      const find = em.find.getMockImplementation()!
+      em.find.mockImplementation(async (entity: unknown, where: Record<string, unknown>, options?: Record<string, unknown>) => {
+        if (entity === CartLine) throw new Error('line read failed')
+        return find(entity, where, options as never)
+      })
+
+      const result = await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW)
+
+      expect(result).toEqual({ transitioned: 1 })
+      expect(telemetry.reportError).toHaveBeenCalledWith(expect.any(Error), { module: 'cart', code: 'cart.proposal_author_read_failed' })
+      expect(emitMock).toHaveBeenCalledWith(
+        'cart.proposal.expired',
+        expect.objectContaining({ proposalCartId: 'line-read-fails', authoredByActorType: null, authoredByActorId: null, lineCount: null }),
+        expect.any(Object),
+      )
+    } finally {
+      telemetry.unregister()
+    }
+  })
+
+  it('reports lineCount 0 and null author fields for a proposal with no live customer line', async () => {
+    const proposal = makeProposal({ id: 'empty' })
+    const em = makeEm([proposal])
+
+    await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW)
+
+    expect(emitMock.mock.calls[0][1]).toMatchObject({ authoredByActorType: null, authoredByActorId: null, lineCount: 0 })
   })
 })
