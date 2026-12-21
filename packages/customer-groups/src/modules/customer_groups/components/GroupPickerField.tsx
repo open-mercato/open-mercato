@@ -7,11 +7,13 @@ import { Tag } from '@open-mercato/ui/primitives/tag'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CustomFieldProps } from '@open-mercato/shared/modules/widgets/injection'
 
 const logger = createLogger('customer_groups').child({ component: 'GroupPickerField' })
 
 type RemoteGroup = Record<string, unknown>
+type ResolvedGroupEntry = RemoteGroup | 'unknown'
 
 function pickString(item: RemoteGroup, ...keys: string[]): string {
   for (const key of keys) {
@@ -44,7 +46,7 @@ function mapGroup(item: RemoteGroup, t: TranslateFn): ComboboxOption | null {
   }
 }
 
-async function loadGroups(query: string | undefined, pageSize: string, t: TranslateFn): Promise<ComboboxOption[]> {
+async function loadGroupItems(query: string | undefined, pageSize: string): Promise<RemoteGroup[]> {
   try {
     const params = new URLSearchParams({ pageSize, sortField: 'priority', sortDir: 'asc' })
     const trimmed = (query ?? '').trim()
@@ -54,12 +56,10 @@ async function loadGroups(query: string | undefined, pageSize: string, t: Transl
       undefined,
       { fallback: { items: [] } },
     )
-    const items = Array.isArray(payload.items) ? payload.items : []
-    return items
-      .map((item) => mapGroup(item, t))
-      .filter((option): option is ComboboxOption => option !== null)
+    return Array.isArray(payload.items) ? payload.items : []
   } catch (err) {
     logger.error('customer_groups.groupPicker.load failed', { err })
+    reportTelemetryError(err, { module: 'customer_groups', code: 'customer_groups.group_picker_load_failed' })
     return []
   }
 }
@@ -75,6 +75,7 @@ async function lookupGroup(id: string): Promise<RemoteGroup | null> {
     return items[0] ?? null
   } catch (err) {
     logger.error('customer_groups.groupPicker.lookup failed', { err, id })
+    reportTelemetryError(err, { module: 'customer_groups', code: 'customer_groups.group_picker_lookup_failed' })
     return null
   }
 }
@@ -85,33 +86,85 @@ async function lookupGroup(id: string): Promise<RemoteGroup | null> {
  * picker sourced from `/api/customer_groups/customer-groups`.
  *
  * A stored value that does not resolve to any group is never silently hidden —
- * it renders an explicit "Unknown group (<uuid>)" chip alongside the picker so
- * the gap stays visible (spec §7.3: "it is not hidden").
+ * it renders a translated label in the picker alongside an explicit
+ * "Unknown group (<uuid>)" chip so the gap stays visible (spec §7.3: "it is not hidden")
+ * and can be cleared cleanly.
  */
-export function GroupPickerField({ value, onChange, disabled, clearable }: CustomFieldProps & { clearable?: boolean }) {
+export function GroupPickerField({
+  value,
+  onChange,
+  disabled,
+  clearable = true,
+}: CustomFieldProps & { clearable?: boolean }) {
   const t = useT()
   const labelId = React.useId()
   const currentId = typeof value === 'string' ? value.trim() : ''
-  const [unknownId, setUnknownId] = React.useState<string | null>(null)
-  const [isLoading, setIsLoading] = React.useState(false)
+  const [resolvedGroups, setResolvedGroups] = React.useState<Record<string, ResolvedGroupEntry>>({})
+
+  const resolvedEntry = currentId ? resolvedGroups[currentId] : undefined
+  const isLoading = Boolean(currentId) && resolvedEntry === undefined
+  const resolvedGroup = resolvedEntry && resolvedEntry !== 'unknown' ? resolvedEntry : null
+  const unknownId = resolvedEntry === 'unknown' ? currentId : null
 
   React.useEffect(() => {
+    if (!currentId || resolvedEntry !== undefined) return
     let cancelled = false
-    if (!currentId) {
-      setUnknownId(null)
-      setIsLoading(false)
-      return
-    }
-    setIsLoading(true)
     lookupGroup(currentId).then((group) => {
       if (cancelled) return
-      setUnknownId(group ? null : currentId)
-      setIsLoading(false)
+      setResolvedGroups((prev) => {
+        const nextEntry: ResolvedGroupEntry = group ?? 'unknown'
+        if (prev[currentId] === nextEntry) return prev
+        return { ...prev, [currentId]: nextEntry }
+      })
     })
     return () => {
       cancelled = true
     }
-  }, [currentId])
+  }, [currentId, resolvedEntry])
+
+  const loadSuggestions = React.useCallback(async (query?: string): Promise<ComboboxOption[]> => {
+    const items = await loadGroupItems(query, '20')
+    const options: ComboboxOption[] = []
+    const discovered: Record<string, RemoteGroup> = {}
+    for (const item of items) {
+      const option = mapGroup(item, t)
+      if (!option) continue
+      discovered[option.value] = item
+      options.push(option)
+    }
+    const discoveredEntries = Object.entries(discovered)
+    if (discoveredEntries.length > 0) {
+      setResolvedGroups((prev) => {
+        let changed = false
+        for (const [id] of discoveredEntries) {
+          const existing = prev[id]
+          if (existing === undefined || existing === 'unknown') {
+            changed = true
+            break
+          }
+        }
+        return changed ? { ...prev, ...discovered } : prev
+      })
+    }
+    return options
+  }, [t])
+
+  const unknownGroupLabel = t(
+    'customer_groups.widgets.groupPicker.unknownGroupLabel',
+    'Deleted or unknown group',
+  )
+
+  const seedOptions = React.useMemo<ComboboxOption[] | undefined>(() => {
+    if (!currentId || isLoading) return undefined
+    if (resolvedGroup) {
+      const mapped = mapGroup(resolvedGroup, t)
+      if (mapped) return [mapped]
+    }
+    if (unknownId) {
+      return [{ value: unknownId, label: unknownGroupLabel }]
+    }
+    return undefined
+  }, [currentId, isLoading, resolvedGroup, t, unknownGroupLabel, unknownId])
 
   return (
     <div className="space-y-2" data-crud-field-id="customerGroupId" role="group" aria-labelledby={labelId}>
@@ -119,17 +172,14 @@ export function GroupPickerField({ value, onChange, disabled, clearable }: Custo
         {t('customer_groups.widgets.groupPicker.label', 'Customer group')}
       </Label>
       <ComboboxInput
-        value={currentId}
+        value={isLoading ? '' : currentId}
         onChange={(next) => onChange(next || null)}
         disabled={disabled || isLoading}
         allowCustomValues={false}
         clearable={clearable}
         placeholder={t('customer_groups.widgets.groupPicker.placeholder', 'Search customer groups…')}
-        loadSuggestions={(query) => loadGroups(query, '20', t)}
-        resolveLabel={async (id) => {
-          const group = await lookupGroup(id)
-          return group ? mapGroup(group, t)?.label ?? id : id
-        }}
+        seedOptions={seedOptions}
+        loadSuggestions={loadSuggestions}
       />
       {unknownId ? (
         <Tag variant="error" dot>

@@ -1120,7 +1120,7 @@ function hasExplicitCellRenderer(columnDef: unknown): boolean {
   return Boolean((columnDef as { cell?: unknown } | undefined)?.cell)
 }
 
-function getColumnTruncateConfig(columnId: string, accessorKey?: string, columnMeta?: ColumnTruncateMeta): ColumnTruncateConfig {
+function getColumnTruncateConfig(columnId: string, accessorKey?: string, columnMeta?: ColumnTruncateMeta, booleanLabel = false): ColumnTruncateConfig {
   const key = accessorKey || columnId
   const rawMaxWidth = columnMeta?.maxWidth
   const metaMaxWidth =
@@ -1166,7 +1166,7 @@ function getColumnTruncateConfig(columnId: string, accessorKey?: string, columnM
 
   // Default for other columns
   return {
-    maxWidth: metaMaxWidth || '150px',
+    maxWidth: metaMaxWidth || (booleanLabel ? '250px' : '150px'),
     truncate: typeof columnMeta?.truncate === 'boolean' ? columnMeta.truncate : true,
   }
 }
@@ -4354,7 +4354,7 @@ function DataTableImpl<T extends RowData>({
   const hasToolbar = builtToolbar != null
   const hasToolbarInjection = Boolean(toolbarInjectionSpotId)
   const shouldRenderActionsWrapper = hasActions || hasRefreshButton || shouldReserveActionsSpace || hasExport || hasToolbarInjection
-  const renderToolbarInline = embedded && hasToolbar
+  const renderToolbarInline = (embedded || !hasTitle) && hasToolbar
   const shouldRenderToolbarBelow = hasToolbar && !renderToolbarInline
   const shouldRenderHeader = hasTitle || renderToolbarInline || shouldRenderActionsWrapper || shouldRenderToolbarBelow
   const containerClassName = embedded ? '' : 'rounded-lg border bg-card mx-1 sm:mx-2'
@@ -4866,7 +4866,9 @@ function DataTableImpl<T extends RowData>({
                       // Get truncation configuration for this column
                       const skipTruncation = shouldSkipTruncation(columnId)
                       // Get truncation configuration for this column
-                      const truncateConfig = getColumnTruncateConfig(columnId, accessorKey, columnMeta)
+                      const cellValue = cell.getValue()
+                      const booleanLabel = typeof cellValue === 'boolean'
+                      const truncateConfig = getColumnTruncateConfig(columnId, accessorKey, columnMeta, booleanLabel)
                       const shouldTruncate = truncateConfig.truncate && !skipTruncation
                       const maxWidth = truncateConfig.maxWidth
 
@@ -4874,7 +4876,6 @@ function DataTableImpl<T extends RowData>({
                       // Get raw cell value for tooltip - flexRender returns React elements
                       // that cannot have their text extracted, so we pass the raw value directly
                       // Check for custom tooltip content function in column meta for complex cells
-                      const cellValue = cell.getValue()
                       const metaTooltipContent = columnMeta?.tooltipContent as ((row: unknown) => string | undefined) | undefined
                       let tooltipText: string | undefined
                       if (metaTooltipContent) {
@@ -4900,7 +4901,11 @@ function DataTableImpl<T extends RowData>({
                           value={cellValue}
                         />
                       ) : shouldTruncate ? (
-                        <TruncatedCell maxWidth={effectiveMaxWidth} tooltipContent={tooltipText}>
+                        <TruncatedCell
+                          maxWidth={effectiveMaxWidth}
+                          tooltipContent={tooltipText}
+                          preferRenderedText={booleanLabel && !metaTooltipContent}
+                        >
                           {content}
                         </TruncatedCell>
                       ) : content

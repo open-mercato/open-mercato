@@ -1,3 +1,4 @@
+import { invalidateStaffAuth } from '../lib/staffAuthCache'
 import { EntityManager, type RequiredEntityData } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
@@ -196,6 +197,7 @@ export class AuthService {
 
   async deleteAllUserSessions(userId: string) {
     await this.em.nativeDelete(Session, { user: userId })
+    invalidateStaffAuth(userId)
   }
 
   /** @internal Operator maintenance command. The caller owns the transaction. */

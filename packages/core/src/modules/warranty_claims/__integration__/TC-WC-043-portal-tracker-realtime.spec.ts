@@ -25,7 +25,7 @@ import {
   type WarrantyClaimSettingsResult,
 } from './helpers'
 
-test.describe('TC-WC-038: portal claim tracker receives staff updates', () => {
+test.describe('TC-WC-043: portal claim tracker receives staff updates', () => {
   let staff: APIRequestContext
   let adminToken: string | null = null
   let companyId: string | null = null
@@ -36,7 +36,7 @@ test.describe('TC-WC-038: portal claim tracker receives staff updates', () => {
   let orgSlug: string | null = null
   let portalSession: PortalSession | null = null
   let settingsBefore: WarrantyClaimSettingsResult | null = null
-  const stamp = uniqueLabel('tc-wc-038')
+  const stamp = uniqueLabel('tc-wc-043')
 
   test.beforeAll(async ({ playwright }, testInfo) => {
     staff = await playwright.request.newContext({ baseURL: testInfo.project.use.baseURL })

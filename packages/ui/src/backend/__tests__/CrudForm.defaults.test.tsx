@@ -96,6 +96,58 @@ describe('CrudForm custom field default application', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Edit' })).toBeInTheDocument()
   })
 
+  it('excludes only the hidden custom field definitions from controls and create defaults', async () => {
+    setupMockDefinitions([
+      { key: 'legacy', kind: 'text', label: 'Legacy', defaultValue: 'old', formEditable: true },
+      { key: 'status', kind: 'text', label: 'Status', defaultValue: 'active', formEditable: true },
+    ])
+    const onSubmit = jest.fn()
+    const { container } = renderWithProviders(
+      <CrudForm
+        title="Create"
+        entityId="test:entity"
+        fields={fields}
+        groups={[{ id: 'customFields', kind: 'customFields', hiddenCustomFieldKeys: ['legacy'] }]}
+        initialValues={{ name: 'Test' }}
+        onSubmit={onSubmit}
+      />,
+      { dict },
+    )
+    expect(await screen.findByDisplayValue('active')).toBeInTheDocument()
+    expect(screen.queryByText('Legacy')).not.toBeInTheDocument()
+    expect(container.querySelector('[data-crud-field-id="cf_legacy"]')).toBeNull()
+    fireEvent.submit(container.querySelector('form')!)
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    expect(onSubmit.mock.calls[0][0]).toEqual({ name: 'Test', cf_status: 'active' })
+  })
+
+  it('also excludes hidden required fields and defaults on submit before definitions finish loading', async () => {
+    const definitions = [
+      { key: 'legacy', kind: 'text', label: 'Legacy', required: true, formEditable: true },
+      { key: 'old_status', kind: 'text', defaultValue: 'old', formEditable: true },
+      { key: 'status', kind: 'text', defaultValue: 'active', formEditable: true },
+    ]
+    const pending = Promise.withResolvers<{ fields: CrudField[]; definitions: typeof definitions }>()
+    fetchCustomFieldFormStructureMock.mockReturnValueOnce(pending.promise)
+    fetchCustomFieldDefsMock.mockResolvedValueOnce(definitions)
+    const onSubmit = jest.fn()
+    const { container } = renderWithProviders(
+      <CrudForm
+        entityId="test:entity"
+        fields={fields}
+        groups={[{ id: 'customFields', kind: 'customFields', hiddenCustomFieldKeys: ['legacy', 'old_status'] }]}
+        initialValues={{ name: 'Test' }}
+        onSubmit={onSubmit}
+      />,
+      { dict },
+    )
+    await waitFor(() => expect(fetchCustomFieldFormStructureMock).toHaveBeenCalledTimes(1))
+    fireEvent.submit(container.querySelector('form')!)
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ name: 'Test', cf_status: 'active' }, undefined))
+    expect(fetchCustomFieldDefsMock).toHaveBeenCalledTimes(1)
+    await act(async () => pending.resolve({ fields: [], definitions }))
+  })
+
   it('applies defaultValue to text inputs on create form', async () => {
     setupMockDefinitions([
       { key: 'status', kind: 'text', label: 'Status', defaultValue: 'active', formEditable: true },

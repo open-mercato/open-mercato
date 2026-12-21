@@ -82,6 +82,7 @@
     "@mikro-orm/core": "^7.1.14",
     "@mikro-orm/decorators": "^7.1.14",
     "@open-mercato/core": "workspace:*",
+    "@open-mercato/queue": "workspace:*",
     "zod": "^4.6.6"
   },
   "peerDependencies": {

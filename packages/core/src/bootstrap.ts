@@ -58,6 +58,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import {
   getTelemetryRuntime,
+  hasTelemetryMetricConsumer,
   recordTelemetryMetric,
   registerTelemetryMetricCollector,
   reportTelemetryError,
@@ -127,7 +128,9 @@ function ensureCacheFallbackMetricCollector(state: CacheFallbackTelemetryState):
 export function createCacheTelemetryObserver(): CacheOperationObserver {
   return {
     isEnabled() {
-      return Boolean(getTelemetryRuntime()?.recordMetric)
+      return typeof hasTelemetryMetricConsumer === 'function'
+        ? hasTelemetryMetricConsumer()
+        : Boolean(getTelemetryRuntime()?.recordMetric)
     },
     onOperation(event) {
       recordTelemetryMetric({
@@ -581,15 +584,13 @@ export async function bootstrap(container: AwilixContainer) {
   }
   try {
     const em = container.resolve('em') as EntityManager
-    const cacheService = (() => {
-      try { return container.resolve('cache') as any } catch { return null }
-    })()
-    const tenantEncryptionService = new TenantDataEncryptionService(em, {
-      cache: cacheService,
-      kms: kmsService,
-      defaultEncryptionMaps,
+    container.register({
+      tenantEncryptionService: asScopedService((caller) => new TenantDataEncryptionService(
+        caller.resolve<EntityManager>('em'),
+        { cache: caller.resolve<CacheStrategy>('cache'), kms: kmsService, defaultEncryptionMaps },
+      )),
     })
-    container.register({ tenantEncryptionService: asValue(tenantEncryptionService) })
+    const tenantEncryptionService = container.resolve<TenantDataEncryptionService>('tenantEncryptionService')
     // Register on the static config toggle only — never on KMS health. The
     // subscriber re-checks `service.isEnabled()` (which includes KMS health) on
     // every read/write, so registering while Vault is down is a no-op that
