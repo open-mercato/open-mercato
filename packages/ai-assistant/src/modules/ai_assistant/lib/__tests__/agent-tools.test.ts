@@ -115,9 +115,10 @@ describe('resolveAiAgentTools', () => {
     registerMcpTool(definition, { moduleId: 'customers' })
     seedAgentRegistryForTests([makeAgent({ id: 'customers.nested', moduleId: 'customers', allowedTools: [definition.name] })])
     const result = await resolveAiAgentTools({ agentId: 'customers.nested', authContext: baseAuth })
-    const execute = result.tools.customers__nested_lookup as { execute: (args: unknown, options: { toolCallId: string; messages: unknown[] }) => Promise<unknown> }
+    const execute = result.tools.customers__nested_lookup.execute
+    if (!execute) throw new Error('[internal] Missing nested lookup executor')
     await withModelFactoryOverride(() => { throw new Error('Parent inference override must not reach the tool') }, () =>
-      withToolReplayContext({ mode: 'record', sink: (fixture) => recorded.push(fixture) }, () => execute.execute({}, { toolCallId: 'outer-call', messages: [] })), { isolateTools: true })
+      withToolReplayContext({ mode: 'record', sink: (fixture) => recorded.push(fixture) }, async () => execute({}, { toolCallId: 'outer-call', messages: [], context: {} })), { isolateTools: true })
     expect(recorded).toHaveLength(1)
     expect(recorded[0].toolName).toBe('customers.nested_lookup')
     expect(recorded[0].output).toEqual({ value: 'synthetic-child-output' })
@@ -304,6 +305,12 @@ describe('resolveAiAgentTools', () => {
     seedAgentRegistryForTests([
       makeAgent({ id: 'customers.assistant', moduleId: 'customers', allowedTools: ['search.hybrid_search'] }),
     ])
+    const organizationId = '10000000-0000-4000-8000-000000000001'
+    const loadAcl = jest.fn().mockResolvedValue({
+      isSuperAdmin: baseAuth.isSuperAdmin,
+      features: baseAuth.features,
+      organizations: [organizationId],
+    })
     const viewers: unknown[] = []
     const searchService = {
       search: async (_query: string, options: { viewer?: { auth: unknown } }) => {
@@ -314,6 +321,7 @@ describe('resolveAiAgentTools', () => {
     const searchIndexer = { getEntityConfig: () => undefined, getAllEntityConfigs: () => [] }
     ;(createRequestContainer as jest.Mock).mockResolvedValueOnce({
       resolve: (name: string) => {
+        if (name === 'rbacService') return { loadAcl }
         if (name === 'searchService') return searchService
         if (name === 'searchIndexer') return searchIndexer
         return undefined
@@ -322,12 +330,13 @@ describe('resolveAiAgentTools', () => {
 
     const result = await resolveAiAgentTools({
       agentId: 'customers.assistant',
-      authContext: baseAuth,
+      authContext: { ...baseAuth, organizationId },
       ...(apiKeyId ? { channel: 'mcp' as const, mutationMode: 'approval' as const, apiKeyId } : {}),
     })
     const tool = result.tools.search__hybrid_search as { execute: (args: unknown, options?: unknown) => Promise<unknown> }
     await tool.execute({ q: 'clause' }, { toolCallId: 'call-1', messages: [] })
 
+    expect(loadAcl).toHaveBeenCalledWith(expected.sub, { tenantId: baseAuth.tenantId, organizationId })
     expect(viewers).toHaveLength(1)
     expect(viewers[0]).toMatchObject(expected)
     if (apiKeyId) expect(viewers[0]).not.toHaveProperty('userId')

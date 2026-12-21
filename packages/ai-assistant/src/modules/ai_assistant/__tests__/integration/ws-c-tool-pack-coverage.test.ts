@@ -175,6 +175,11 @@ describe('WS-C integration — tool-pack coverage', () => {
       const ctx = makeCtx({
         container: {
           resolve: (name: string) => {
+            if (name === 'rbacService') {
+              return {
+                loadAcl: async () => ({ isSuperAdmin: false, features: ['ai_assistant.view'], organizations: [ORG_ID] }),
+              }
+            }
             if (name === 'searchService') return { search: searchMock }
             if (name === 'searchIndexer') return searchIndexerMock
             throw new Error(`Unknown registration: ${name}`)
@@ -188,7 +193,7 @@ describe('WS-C integration — tool-pack coverage', () => {
       const [query, options] = searchMock.mock.calls[0] as [string, Record<string, unknown>]
       expect(query).toBe('hello')
       expect(options.tenantId).toBe('tenant-a')
-      expect(options.organizationId).toBe(ORG_ID)
+      expect(options.organizationIds).toEqual([ORG_ID])
       expect(options.limit).toBe(10)
     })
   })
@@ -260,14 +265,15 @@ describe('WS-C integration — tool-pack coverage', () => {
         registerMcpTool(tool as never)
       }
       // Plus an extra tool the agent does NOT whitelist; MUST NOT appear.
-      registerMcpTool({
+      const writeTool: AiToolDefinition<Record<string, never>, unknown> = {
         name: 'catalog.update_product',
         description: 'write tool',
         inputSchema: z.object({}),
         handler: async () => ({}),
         isMutation: true,
         requiredFeatures: ['catalog.products.manage'],
-      })
+      }
+      registerMcpTool(writeTool)
 
       seedAgentRegistryForTests([
         makeAgent({
