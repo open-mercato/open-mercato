@@ -32,6 +32,7 @@ export const privacy: PrivacyModuleDeclaration = {
         'user_roles',
         'sessions',
         'password_resets',
+        'login_tokens',
         'user_sidebar_preferences',
         'sidebar_variants',
         'user_consents',

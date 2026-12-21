@@ -21,6 +21,8 @@ const events = [
   // Authentication events
   { id: 'auth.login.success', label: 'Login Successful', category: 'lifecycle' },
   { id: 'auth.login.failed', label: 'Login Failed', category: 'lifecycle' },
+  { id: 'auth.login_token.issued', label: 'Login Token Issued', entity: 'login_token', category: 'lifecycle' },
+  { id: 'auth.login_token.exchanged', label: 'Login Token Exchanged', entity: 'login_token', category: 'lifecycle' },
   // The logout and password payloads below identify the user by `id` only. They are
   // emitted with `{ persistent: true }`, so the whole payload is serialized into the
   // durable events queue, while `email` is encrypted at rest under the `auth:user`

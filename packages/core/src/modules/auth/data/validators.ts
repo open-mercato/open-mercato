@@ -142,3 +142,14 @@ export type UpdateSidebarVariantInput = z.infer<typeof updateSidebarVariantInput
 export type SidebarVariantRecordResponse = z.infer<typeof sidebarVariantRecordSchema>
 export type UserCreateInput = z.infer<typeof userCreateSchema>
 export type FeatureCheckRequestInput = z.infer<typeof featureCheckRequestSchema>
+
+export const loginTokenIssueSchema = z.object({
+  userId: z.string().uuid(),
+  tenantId: z.string().uuid().optional(),
+  ttlSeconds: z.number().int().min(1).max(3600).optional(),
+  sessionTtlSeconds: z.number().int().min(1).max(60 * 60 * 24).optional(),
+  embedded: z.boolean().optional(),
+  redirect: z.string().trim().min(1).max(2048).optional(),
+}).strict()
+
+export type LoginTokenIssueInput = z.infer<typeof loginTokenIssueSchema>
