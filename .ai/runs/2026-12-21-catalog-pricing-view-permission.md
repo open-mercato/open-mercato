@@ -30,17 +30,19 @@ Non-goals: `VariantPriceInput.tsx`, `variantForm.ts`, `VariantBuilder.tsx`, `pro
 
 ## Progress
 
+PR: #13697
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: ACL, defaults, migration, i18n, and docs
 
-- [ ] 1.1 Add catalog.pricing.view ACL feature, update setup.ts defaults, add Migration20261221120000_catalog.ts, auth i18n, upgrade/compat notes, and API docs
+- [x] 1.1 Add catalog.pricing.view ACL feature, update setup.ts defaults, add Migration20261221120000_catalog.ts, auth i18n, upgrade/compat notes, and API docs — d3cbbd9415
 
 ### Phase 2: API and AI tool enforcement
 
-- [ ] 2.1 Gate GET /api/catalog/prices, redact GET /api/catalog/products per org with fail-closed RBAC, update catalog.list_prices, and add unit tests
+- [x] 2.1 Gate GET /api/catalog/prices, redact GET /api/catalog/products per org with fail-closed RBAC, update catalog.list_prices, and add unit tests — 6e21ac0c38
 
 ### Phase 3: UI enforcement and integration coverage
 
-- [ ] 3.1 Gate /backend/catalog/prices page.meta, ProductsDataTable, ProductVariantsDataTable, and product detail page on catalog.pricing.view with unit tests
-- [ ] 3.2 Add self-contained Playwright integration test TC-CAT-11670-pricing-view-permission.spec.ts covering EN and PL locales with narrow tenant-scoped roles
+- [x] 3.1 Gate /backend/catalog/prices page.meta, ProductsDataTable, ProductVariantsDataTable, and product detail page on catalog.pricing.view with unit tests — 42df56046a, 2c704544fd
+- [x] 3.2 Add self-contained Playwright integration test TC-CAT-11670-pricing-view-permission.spec.ts covering EN and PL locales with narrow tenant-scoped roles — 42df56046a
