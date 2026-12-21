@@ -83,3 +83,16 @@ export function formatTimeRangeLabel(
     return normalizeIntlSpacing(`${formatter.format(start)} – ${formatter.format(end)}`)
   }
 }
+
+/** Locale-independent `HH:mm` in the display timezone, used as a stable guided-tour anchor param. */
+export function formatAnchorClock(instant: Date, timeZone?: string | null): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    ...(timeZone ? { timeZone } : {}),
+  }).formatToParts(instant)
+  const hour = parts.find((part) => part.type === 'hour')?.value ?? '00'
+  const minute = parts.find((part) => part.type === 'minute')?.value ?? '00'
+  return `${hour}:${minute}`
+}

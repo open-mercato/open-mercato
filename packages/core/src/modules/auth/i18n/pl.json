@@ -428,6 +428,7 @@
   "auth.acl.features.sso.config.manage": "Zarządzaj konfiguracją SSO",
   "auth.acl.features.sso.config.view": "Wyświetl konfigurację SSO",
   "auth.acl.features.sso.scim.manage": "Zarządzaj tokenami aprowizacji SCIM",
+  "auth.acl.features.staff.availability.view": "Wyświetlanie dostępności pracowników (wolne/zajęte)",
   "auth.acl.features.staff.leave_requests.manage": "Zarządzaj wnioskami urlopowymi",
   "auth.acl.features.staff.leave_requests.send": "Wysyłaj wnioski urlopowe",
   "auth.acl.features.staff.manage_team": "Zarządzaj pracownikami",

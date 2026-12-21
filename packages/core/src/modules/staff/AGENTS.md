@@ -766,7 +766,8 @@ a working notification on day one without patching core.
 
 ### AI tool pack and agent (EP-49)
 
-[`ai-tools.ts`](./ai-tools.ts) publishes six tools and
+[`ai-tools.ts`](./ai-tools.ts) publishes six time-tracking tools plus the two
+booking tools of `ai-tools/booking-pack.ts`, and
 [`ai-agents.ts`](./ai-agents.ts) one agent, `staff.time_tracking_assistant`
 (`mutationPolicy: 'confirm-required'`).
 
@@ -778,6 +779,8 @@ a working notification on day one without patching core.
 | `staff.summarize_week` | read | `view` | `GET /staff/timesheets/time-entries` |
 | `staff.find_missing_days` | read | `view` | same |
 | `staff.draft_client_report` | read | `reports.view` | `POST /staff/timesheets/reports/preview` |
+| `staff.check_availability` | read, external | `availability.view` | `GET /staff/availability/free-slots` |
+| `staff.book_appointment` | mutation, MCP queue + external (`OM_MCP_MUTATION_MODE=direct` only) | `availability.view` + `customers.interactions.manage` | `POST /customers/interactions` (idempotent id, slot re-checked) |
 
 **A module tool never calls `prepareMutation`.** That function is framework code:
 its only call site is `agent-tools.ts`, which intercepts the model's call,

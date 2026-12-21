@@ -163,6 +163,7 @@
   "staff.audit.timesheets.time_projects.delete": "Delete time project",
   "staff.audit.timesheets.time_projects.update": "Update time project",
   "staff.availability.errors.organizationRequired": "Organization context is required.",
+  "staff.availability.errors.resourceNotFound": "Resource not found",
   "staff.availability.errors.unauthorized": "Unauthorized",
   "staff.availability.errors.updateDateSpecific": "Failed to save date-specific availability.",
   "staff.availability.errors.updateWeekly": "Failed to save weekly availability.",

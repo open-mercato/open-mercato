@@ -163,6 +163,7 @@
   "staff.audit.timesheets.time_projects.delete": "Eliminar proyecto de tiempo",
   "staff.audit.timesheets.time_projects.update": "Actualizar proyecto de tiempo",
   "staff.availability.errors.organizationRequired": "Se requiere el contexto de la organización.",
+  "staff.availability.errors.resourceNotFound": "Recurso no encontrado",
   "staff.availability.errors.unauthorized": "No autorizado",
   "staff.availability.errors.updateDateSpecific": "No se pudo guardar la disponibilidad por fecha.",
   "staff.availability.errors.updateWeekly": "No se pudo guardar la disponibilidad semanal.",

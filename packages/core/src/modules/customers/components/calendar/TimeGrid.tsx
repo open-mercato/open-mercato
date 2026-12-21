@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import { TZDate } from '@date-fns/tz'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { addDays } from 'date-fns/addDays'
@@ -456,7 +457,10 @@ export function TimeGrid({
   }
 
   return (
-    <div className="relative flex flex-col overflow-hidden rounded-lg border border-border bg-card">
+    <div
+      className="relative flex flex-col overflow-hidden rounded-lg border border-border bg-card"
+      {...(days === 1 ? tourAnchorProps('customers.calendar.day-view') : {})}
+    >
       <div
         ref={scrollRef}
         className="overflow-auto overscroll-contain"

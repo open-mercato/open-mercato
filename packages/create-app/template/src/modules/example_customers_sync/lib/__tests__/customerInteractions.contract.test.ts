@@ -50,6 +50,7 @@ describe('example customers sync contract with the customers module', () => {
     expect(Object.keys(ownerReaderAsBridgeContract).sort()).toEqual([
       'findInteractionStatus',
       'findTodoLink',
+      'listBusyIntervals',
       'listTodoLinks',
       'loadInteractionSnapshot',
       'loadInteractionSummaries',

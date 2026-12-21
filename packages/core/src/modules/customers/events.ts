@@ -79,6 +79,10 @@ const events = [
   { id: 'customers.interaction.reverted', label: 'Interaction Reverted', entity: 'interaction', category: 'lifecycle' },
   { id: 'customers.interaction.deleted', label: 'Interaction Deleted', entity: 'interaction', category: 'crud' },
   { id: 'customers.next_interaction.updated', label: 'Next Interaction Updated', entity: 'interaction', category: 'lifecycle' },
+  // Browser-only refresh signal for calendar views. Carries only tenant/organization scope
+  // (no record id, subject or type) so the org-wide SSE audience learns nothing about
+  // private interactions; emitted by subscribers/calendar-changed-broadcast.ts.
+  { id: 'customers.calendar.changed', label: 'Calendar Changed', entity: 'calendar', category: 'system', clientBroadcast: true, broadcastCoalescing: true, excludeFromTriggers: true },
 
   // Entity Roles
   { id: 'customers.entity_role.created', label: 'Entity Role Created', entity: 'entity_role', category: 'crud' },

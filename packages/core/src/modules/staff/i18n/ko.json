@@ -163,6 +163,7 @@
   "staff.audit.timesheets.time_projects.delete": "근무 프로젝트 삭제",
   "staff.audit.timesheets.time_projects.update": "근무 프로젝트 업데이트",
   "staff.availability.errors.organizationRequired": "조직 컨텍스트가 필요합니다.",
+  "staff.availability.errors.resourceNotFound": "리소스를 찾을 수 없습니다",
   "staff.availability.errors.unauthorized": "권한이 없습니다",
   "staff.availability.errors.updateDateSpecific": "날짜별 가용성을 저장하지 못했습니다.",
   "staff.availability.errors.updateWeekly": "주간 가용성을 저장하지 못했습니다.",

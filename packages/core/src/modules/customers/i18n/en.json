@@ -457,6 +457,7 @@
   "customers.calendar.peek.join": "Join",
   "customers.calendar.peek.open": "Open event",
   "customers.calendar.peek.series": "Series",
+  "customers.calendar.peek.source": "Source: {source}",
   "customers.calendar.platform.meet": "Meet",
   "customers.calendar.platform.slack": "Slack",
   "customers.calendar.platform.teams": "Teams",
