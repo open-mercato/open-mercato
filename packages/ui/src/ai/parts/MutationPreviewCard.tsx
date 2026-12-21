@@ -69,9 +69,12 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
     extra?: Record<string, unknown>
   } | null>(null)
 
+  const busy = React.useRef(false)
+  const [cancelling, setCancelling] = React.useState(false)
   const handleConfirm = React.useCallback(async () => {
     if (!pendingActionId) return
-    if (phase !== 'preview') return
+    if (phase !== 'preview' || busy.current) return
+    busy.current = true
     setPhase('confirming')
     setConfirmError(null)
     const result = await confirmPendingAction(pendingActionId, {
@@ -82,6 +85,7 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
       // card to the preview phase so the operator can read the error,
       // edit the proposal upstream, or retry.
       setConfirmError(result.error)
+      busy.current = false
       setPhase('preview')
       await refresh()
       return
@@ -113,14 +117,17 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
   }, [pendingActionId, phase, props.endpoint, refresh, t])
 
   const handleCancel = React.useCallback(async () => {
-    if (!pendingActionId) return
-    const result = await cancelPendingAction(pendingActionId, {
-      endpoint: props.endpoint,
-    })
-    if (!result.ok) {
-      setConfirmError(result.error)
+    if (!pendingActionId || busy.current) return
+    busy.current = true
+    setCancelling(true)
+    try {
+      const result = await cancelPendingAction(pendingActionId, { endpoint: props.endpoint })
+      if (!result.ok) setConfirmError(result.error)
+      await refresh()
+    } finally {
+      busy.current = false
+      setCancelling(false)
     }
-    await refresh()
   }, [pendingActionId, props.endpoint, refresh])
 
   const currentStatus = action?.status ?? null
@@ -144,7 +151,7 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
     onCancel: () => {
       void handleCancel()
     },
-    enabled: phase === 'preview' && !isTerminal,
+    enabled: phase === 'preview' && !isTerminal && !cancelling,
   })
 
   // Terminal — short-circuit into the result card.
@@ -165,6 +172,7 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
   if (phase === 'confirming') {
     return (
       <ConfirmationCard
+        confirming
         componentId="confirmation-card"
         pendingActionId={pendingActionId}
         initialAction={action ?? undefined}
@@ -284,6 +292,7 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
             onClick={() => {
               void handleCancel()
             }}
+            disabled={cancelling}
             data-ai-mutation-preview-cancel
           >
             {t('ai_assistant.chat.mutation_cards.preview.cancel', 'Cancel')}
@@ -294,6 +303,7 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
             onClick={() => {
               void handleConfirm()
             }}
+            disabled={cancelling}
             data-ai-mutation-preview-confirm
           >
             {t('ai_assistant.chat.mutation_cards.preview.confirm', 'Confirm')}

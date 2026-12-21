@@ -49,6 +49,7 @@ export interface ConfirmationCardProps extends AiUiPartProps {
   /** Endpoint override (tests). */
   endpoint?: string
   /** Optional cancel handler override (tests). */
+  confirming?: boolean
   onCancel?: () => Promise<void> | void
 }
 
@@ -79,6 +80,7 @@ export function ConfirmationCard(props: ConfirmationCardProps) {
   )
 
   const canCancel =
+    !props.confirming &&
     !isCancelling &&
     (effectiveStatus === 'pending' || effectiveStatus === 'confirmed' || effectiveStatus == null)
 
