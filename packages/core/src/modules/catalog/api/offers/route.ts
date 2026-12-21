@@ -234,34 +234,52 @@ export async function decorateOffersWithDetails(
       })
       .filter((value): value is string => !!value),
   ))
-  const channelFilterValues = channelIds.length ? [...channelIds, null] : [null]
-  const fallbackTargets: Array<Record<string, unknown>> = []
-  if (productIds.length) fallbackTargets.push({ product: { $in: productIds } })
+  const channelWhere: Record<string, unknown> = channelIds.length
+    ? {
+        $or: [
+          { channelId: { $in: channelIds } },
+          { channelId: null },
+        ],
+      }
+    : { channelId: null }
   const defaultVariantIds = Array.from(variantToProductMap.keys())
-  if (defaultVariantIds.length) fallbackTargets.push({ variant: { $in: defaultVariantIds } })
-  const fallbackEntries = fallbackTargets.length
+  const productFallbackEntries = productIds.length
     ? await findWithDecryption(
         em,
         CatalogProductPrice,
         {
           offer: null,
+          product: { $in: productIds },
           ...scopeWhere,
-          $and: [
-            { $or: fallbackTargets },
-            channelFilterValues.includes(null)
-              ? {
-                  $or: [
-                    { channelId: { $in: channelFilterValues.filter((id): id is string => typeof id === 'string') } },
-                    { channelId: null },
-                  ],
-                }
-              : { channelId: { $in: channelFilterValues } },
-          ],
+          ...channelWhere,
         },
         { populate: ['priceKind'] },
         scope,
       )
     : []
+  const variantFallbackEntries = defaultVariantIds.length
+    ? await findWithDecryption(
+        em,
+        CatalogProductPrice,
+        {
+          offer: null,
+          variant: { $in: defaultVariantIds },
+          ...scopeWhere,
+          ...channelWhere,
+        },
+        { populate: ['priceKind'] },
+        scope,
+      )
+    : []
+  const fallbackEntries: CatalogProductPrice[] = []
+  const seenFallbackIds = new Set<string>()
+  for (const entry of [...productFallbackEntries, ...variantFallbackEntries]) {
+    if (entry.id) {
+      if (seenFallbackIds.has(entry.id)) continue
+      seenFallbackIds.add(entry.id)
+    }
+    fallbackEntries.push(entry)
+  }
   fallbackEntries.forEach((entry) => {
     const entryChannelId = typeof entry.channelId === 'string' && entry.channelId.length
       ? entry.channelId

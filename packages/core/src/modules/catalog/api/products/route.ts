@@ -281,23 +281,44 @@ async function loadProductDecorationReads(
       );
 
     const readPrices = async (variantToProduct: Map<string, string>) => {
+      const productPrices =
+        productIds.length > 0
+          ? await findWithDecryption<CatalogProductPrice>(
+              em,
+              CatalogProductPrice,
+              { product: { $in: productIds }, ...scope },
+              { populate: ["offer", "variant", "product", "priceKind"] },
+              scope,
+            )
+          : [];
       const variantIds = Array.from(variantToProduct.keys());
-      const priceWhere =
-        variantIds.length > 0
-          ? {
-              $or: [
-                { product: { $in: productIds } },
-                { variant: { $in: variantIds } },
-              ],
-            }
-          : { product: { $in: productIds } };
-      return findWithDecryption<CatalogProductPrice>(
+      if (variantIds.length === 0) return productPrices;
+      const variantPrices = await findWithDecryption<CatalogProductPrice>(
         em,
         CatalogProductPrice,
-        { ...priceWhere, ...scope },
+        { variant: { $in: variantIds }, ...scope },
         { populate: ["offer", "variant", "product", "priceKind"] },
         scope,
       );
+      if (productPrices.length === 0) return variantPrices;
+      if (variantPrices.length === 0) return productPrices;
+      const seenIds = new Set<string>();
+      const merged: CatalogProductPrice[] = [];
+      for (const price of productPrices) {
+        if (price.id) {
+          if (seenIds.has(price.id)) continue;
+          seenIds.add(price.id);
+        }
+        merged.push(price);
+      }
+      for (const price of variantPrices) {
+        if (price.id) {
+          if (seenIds.has(price.id)) continue;
+          seenIds.add(price.id);
+        }
+        merged.push(price);
+      }
+      return merged;
     };
 
     const readConversions = async (requestQuantityUnitKey: string | null) => {

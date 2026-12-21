@@ -233,7 +233,11 @@ describe('catalog product-list decoration', () => {
       { organizationId: 'auth-org', tenantId: 'tenant-1' },
     )
     expect(mockFindWithDecryption).toHaveBeenCalledWith(
-      em, CatalogProductPrice, { $or: [productFilter, { variant: { $in: ['variant-1'] } }], ...scope },
+      em, CatalogProductPrice, { ...productFilter, ...scope },
+      { populate: ['offer', 'variant', 'product', 'priceKind'] }, scope,
+    )
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em, CatalogProductPrice, { variant: { $in: ['variant-1'] }, ...scope },
       { populate: ['offer', 'variant', 'product', 'priceKind'] }, scope,
     )
     expect(mockFindWithDecryption).toHaveBeenCalledWith(
@@ -368,5 +372,137 @@ describe('catalog product-list decoration', () => {
     await afterList({ items: [{ title: 'No id' }] }, ctx)
     expect(resolve).not.toHaveBeenCalled()
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  describe('split product/variant price lookups (issue #13707)', () => {
+    const scope = { organizationId: 'selected-org', tenantId: 'tenant-1' }
+    const priceOptions = { populate: ['offer', 'variant', 'product', 'priceKind'] }
+
+    it('queries only by product when products have no variants', async () => {
+      const productOnlyPrice = {
+        id: 'price-product-only',
+        product: { id: 'product-1' },
+        variant: null,
+        currencyCode: 'USD',
+        unitPriceNet: '10',
+      }
+      const { ctx, em, resolvePriceMany } = createRequest()
+      resolvePriceMany.mockResolvedValue([productOnlyPrice])
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+        if (entity === CatalogProductPrice && where.product) return [productOnlyPrice]
+        return []
+      })
+
+      await afterList({ items: [{ id: 'product-1' }] }, ctx)
+
+      const priceCalls = mockFindWithDecryption.mock.calls.filter(([, entity]) => entity === CatalogProductPrice)
+      expect(priceCalls).toHaveLength(1)
+      expect(priceCalls[0]).toEqual([
+        em,
+        CatalogProductPrice,
+        { product: { $in: ['product-1'] }, ...scope },
+        priceOptions,
+        scope,
+      ])
+      expect(priceCalls[0][2]).not.toHaveProperty('$or')
+      expect(resolvePriceMany).toHaveBeenCalledWith([
+        { rows: [productOnlyPrice], context: expect.any(Object) },
+      ])
+    })
+
+    it('maps variant-only prices via a separate indexed variant query without $or', async () => {
+      const variantOnlyPrice = {
+        id: 'price-variant-only',
+        product: null,
+        variant: { id: 'variant-1' },
+        currencyCode: 'USD',
+        unitPriceNet: '12',
+      }
+      const { ctx, em, resolvePriceMany } = createRequest()
+      resolvePriceMany.mockResolvedValue([variantOnlyPrice])
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+        if (entity === CatalogProductVariant) return [{ id: 'variant-1', product: { id: 'product-1' } }]
+        if (entity === CatalogProductPrice && where.variant) return [variantOnlyPrice]
+        return []
+      })
+
+      await afterList({ items: [{ id: 'product-1' }] }, ctx)
+
+      const priceCalls = mockFindWithDecryption.mock.calls.filter(([, entity]) => entity === CatalogProductPrice)
+      expect(priceCalls).toHaveLength(2)
+      expect(priceCalls[0]).toEqual([
+        em,
+        CatalogProductPrice,
+        { product: { $in: ['product-1'] }, ...scope },
+        priceOptions,
+        scope,
+      ])
+      expect(priceCalls[1]).toEqual([
+        em,
+        CatalogProductPrice,
+        { variant: { $in: ['variant-1'] }, ...scope },
+        priceOptions,
+        scope,
+      ])
+      for (const [, , where] of priceCalls) {
+        expect(where).not.toHaveProperty('$or')
+      }
+      expect(resolvePriceMany).toHaveBeenCalledWith([
+        { rows: [variantOnlyPrice], context: expect.any(Object) },
+      ])
+    })
+
+    it('runs product and variant price queries sequentially on em and deduplicates overlapping rows by id', async () => {
+      const productOnlyPrice = {
+        id: 'price-p',
+        product: { id: 'product-1' },
+        variant: null,
+        currencyCode: 'USD',
+        unitPriceNet: '20',
+      }
+      const overlappingPrice = {
+        id: 'price-pv',
+        product: { id: 'product-1' },
+        variant: { id: 'variant-1' },
+        currencyCode: 'USD',
+        unitPriceNet: '15',
+      }
+      const variantOnlyPrice = {
+        id: 'price-v',
+        product: null,
+        variant: { id: 'variant-1' },
+        currencyCode: 'USD',
+        unitPriceNet: '18',
+      }
+      const { ctx, em, resolvePriceMany } = createRequest()
+      resolvePriceMany.mockResolvedValue([overlappingPrice])
+      let activePriceReads = 0
+      let peakPriceReads = 0
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+        if (entity === CatalogProductVariant) return [{ id: 'variant-1', product: { id: 'product-1' } }]
+        if (entity === CatalogProductPrice) {
+          peakPriceReads = Math.max(peakPriceReads, ++activePriceReads)
+          await afterIoTurn()
+          activePriceReads--
+          if (where.product) return [productOnlyPrice, overlappingPrice]
+          if (where.variant) return [overlappingPrice, variantOnlyPrice]
+        }
+        return []
+      })
+
+      await afterList({ items: [{ id: 'product-1' }] }, ctx)
+
+      expect(peakPriceReads).toBe(1)
+      const priceCalls = mockFindWithDecryption.mock.calls.filter(([, entity]) => entity === CatalogProductPrice)
+      expect(priceCalls).toHaveLength(2)
+      expect(priceCalls[0][0]).toBe(em)
+      expect(priceCalls[1][0]).toBe(em)
+      expect(resolvePriceMany).toHaveBeenCalledWith([
+        {
+          rows: [productOnlyPrice, overlappingPrice, variantOnlyPrice],
+          context: expect.any(Object),
+        },
+      ])
+    })
   })
 })
