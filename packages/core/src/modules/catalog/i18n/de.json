@@ -186,6 +186,8 @@
   "catalog.priceKinds.table.promotionYes": "Ja",
   "catalog.priceKinds.table.title": "Titel",
   "catalog.priceKinds.title": "Preisarten",
+  "catalog.prices.errors.undoRemoved": "Dieser Preis wurde bereits entfernt, daher kann die Aktion nicht rückgängig gemacht werden.",
+  "catalog.prices.errors.undoStale": "Dieser Preis wurde seit der Aktion, die Sie rückgängig machen möchten, geändert. Das Rückgängigmachen wurde abgelehnt.",
   "catalog.prices.flash.created": "Preisregel erstellt",
   "catalog.prices.flash.deleted": "Preisregel gelöscht",
   "catalog.prices.flash.updated": "Preisregel aktualisiert",

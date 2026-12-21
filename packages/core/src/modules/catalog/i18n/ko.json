@@ -186,6 +186,8 @@
   "catalog.priceKinds.table.promotionYes": "예",
   "catalog.priceKinds.table.title": "제목",
   "catalog.priceKinds.title": "가격 종류",
+  "catalog.prices.errors.undoRemoved": "이 가격이 이미 삭제되어 작업을 실행 취소할 수 없습니다.",
+  "catalog.prices.errors.undoStale": "실행 취소하려는 작업 이후에 이 가격이 변경되어 실행 취소가 거부되었습니다.",
   "catalog.prices.flash.created": "가격 규칙이 생성되었습니다",
   "catalog.prices.flash.deleted": "가격 규칙이 삭제되었습니다",
   "catalog.prices.flash.updated": "가격 규칙이 업데이트되었습니다",

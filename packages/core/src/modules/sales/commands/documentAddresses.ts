@@ -1,5 +1,7 @@
 // @ts-nocheck
 
+import { isDeepStrictEqual } from 'node:util'
+import { LockMode } from '@mikro-orm/core'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -148,6 +150,12 @@ async function requireDocument(
     throw notFound('sales.document.not_found')
   }
   return doc
+}
+
+async function throwAddressUndoStale(kind: DocumentAddressSnapshot['documentKind']): Promise<never> {
+  const { translate } = await resolveTranslations()
+  const key = kind === 'order' ? 'sales.documents.errors.undoStaleOrder' : 'sales.documents.errors.undoStaleQuote'
+  throw new CrudHttpError(409, { error: translate(key) })
 }
 
 async function assertAddressEditable(
@@ -320,12 +328,33 @@ const updateDocumentAddress: CommandHandler<DocumentAddressUpdateInput, { id: st
     if (!before) return
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const entity =
-      (await findOneWithDecryption(em, SalesDocumentAddress, { id: before.id }, {}, { tenantId: before.tenantId, organizationId: before.organizationId })) ??
-      em.create(SalesDocumentAddress, { id: before.id } as Partial<SalesDocumentAddress>)
-    applyDocumentAddressSnapshot(em, entity, before)
-    await em.persist(entity).flush()
+    const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
+    const rootEm = (ctx.container.resolve('em') as EntityManager).fork()
+    await rootEm.transactional(async (em) => {
+      const documentEntity = before.documentKind === 'order' ? SalesOrder : SalesQuote
+      const parent = await findOneWithDecryption(
+        em,
+        documentEntity,
+        { id: before.documentId, deletedAt: null, ...scope },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        scope,
+      )
+      if (!parent) return throwAddressUndoStale(before.documentKind)
+
+      const entity = await findOneWithDecryption(
+        em,
+        SalesDocumentAddress,
+        { id: before.id, documentId: before.documentId, documentKind: before.documentKind, deletedAt: null, ...scope },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        scope,
+      )
+      if (!entity || (payload?.after && !isDeepStrictEqual(snapshotDocumentAddress(entity), payload.after))) {
+        return throwAddressUndoStale(before.documentKind)
+      }
+
+      applyDocumentAddressSnapshot(em, entity, before)
+      await em.persist(entity).flush()
+    })
     await emitDocumentAddressIndexSideEffects(ctx, 'updated', before)
   },
 }
