@@ -35,7 +35,10 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({ CrudForm: ({ fields }: { fields: Array<{ id: string; seedOptions?: Array<{ value: string; label?: string }> }> }) => (
-  <output>{fields.find((field) => field.id === 'workflowId')?.seedOptions?.map((option) => option.label ?? option.value).join('|')}</output>
+  <>
+    <output>{fields.find((field) => field.id === 'workflowId')?.seedOptions?.map((option) => option.label ?? option.value).join('|')}</output>
+    <div data-testid="agent-options">{fields.find((field) => field.id === 'agentId')?.seedOptions?.map((option) => option.label ?? option.value).join('|')}</div>
+  </>
 ) }))
 jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({ useAppEvent: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
@@ -45,6 +48,11 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
 const view = 'agent_orchestrator.processes.view'
 const manage = 'agent_orchestrator.processes.manage'
 const run = 'agent_orchestrator.processes.run'
+const agentsView = 'agent_orchestrator.agents.view'
+const workflowsView = 'workflows.definitions.view'
+const AGENTS_CATALOG_URL = '/api/agent_orchestrator/agents'
+const WORKFLOWS_CATALOG_URL = '/api/workflows/definitions?limit=100&kind=workflow&enabled=true&lifecycle=published'
+const FEATURES_CATALOG_URL = '/api/agent_orchestrator/features'
 const definition = {
   id: 'test-process',
   name: 'Test process',
@@ -102,7 +110,7 @@ it.each([
 })
 
 it('loads workflow choices from the definitions data shape, deduplicates versions, and refreshes across org switches', async () => {
-  jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: [view, manage] })
+  jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: [view, manage, workflowsView] })
   const original = jest.mocked(apiCall).getMockImplementation()!
   let switched = false
   let resolveOrgB: ((value: Awaited<ReturnType<typeof apiCall>>) => void) | null = null
@@ -142,6 +150,75 @@ it('loads workflow choices from the definitions data shape, deduplicates version
     } as Awaited<ReturnType<typeof apiCall>>)
   })
   expect(await screen.findByText('Org B Workflow (workflow-b)')).toBeTruthy()
+})
+
+it.each([manage, 'agent_orchestrator.processes.*'])(
+  'skips unauthorized agent and workflow catalog requests for %s without view grants',
+  async (manageFeature) => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: [view, manageFeature] })
+    renderWithProviders(<ProcessDefinitionsPage />)
+
+    await screen.findByText(definition.name)
+    const calledPaths = jest.mocked(apiCall).mock.calls.map(([path]) => path)
+    expect(calledPaths).toContain(FEATURES_CATALOG_URL)
+    expect(calledPaths).not.toContain(AGENTS_CATALOG_URL)
+    expect(calledPaths).not.toContain(WORKFLOWS_CATALOG_URL)
+  },
+)
+
+it('fetches only the permitted optional catalog when only agents.view is granted', async () => {
+  jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: [view, manage, agentsView] })
+  const original = jest.mocked(apiCall).getMockImplementation()!
+  jest.mocked(apiCall).mockImplementation(async (path, init, options) => {
+    if (path === AGENTS_CATALOG_URL) {
+      return {
+        ok: true,
+        status: 200,
+        result: { items: [{ id: 'agent-alpha', label: 'Agent Alpha' }] },
+      } as Awaited<ReturnType<typeof apiCall>>
+    }
+    return original(path, init, options)
+  })
+  renderWithProviders(<ProcessDefinitionsPage />)
+
+  await screen.findByText(definition.name)
+  const calledPaths = jest.mocked(apiCall).mock.calls.map(([path]) => path)
+  expect(calledPaths).toContain(AGENTS_CATALOG_URL)
+  expect(calledPaths).not.toContain(WORKFLOWS_CATALOG_URL)
+
+  fireEvent.click(screen.getByRole('button', { name: `${translations}.actions.new` }))
+  expect((await screen.findByTestId('agent-options')).textContent).toBe('Agent Alpha')
+})
+
+it('contains rejected optional catalog fetches without unhandled rejections', async () => {
+  jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: ['*'] })
+  const original = jest.mocked(apiCall).getMockImplementation()!
+  jest.mocked(apiCall).mockImplementation(async (path, init, options) => {
+    if (path === AGENTS_CATALOG_URL || path === WORKFLOWS_CATALOG_URL || path === FEATURES_CATALOG_URL) {
+      throw new Error('Access denied')
+    }
+    return original(path, init, options)
+  })
+  const unhandled = jest.fn()
+  window.addEventListener('unhandledrejection', unhandled)
+  try {
+    renderWithProviders(<ProcessDefinitionsPage />)
+    await screen.findByText(definition.name)
+    await act(async () => {})
+    expect(unhandled).not.toHaveBeenCalled()
+    expect(jest.mocked(apiCall)).toHaveBeenCalledWith(
+      AGENTS_CATALOG_URL,
+      { headers: { 'x-om-forbidden-redirect': '0' } },
+      { fallback: { items: [] } },
+    )
+    expect(jest.mocked(apiCall)).toHaveBeenCalledWith(
+      WORKFLOWS_CATALOG_URL,
+      { headers: { 'x-om-forbidden-redirect': '0' } },
+      { fallback: { data: [] } },
+    )
+  } finally {
+    window.removeEventListener('unhandledrejection', unhandled)
+  }
 })
 
 it.each([manage, 'agent_orchestrator.processes.*', '*'])(
