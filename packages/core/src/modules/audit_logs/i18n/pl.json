@@ -79,11 +79,20 @@
   "audit_logs.common.refreshing": "Odświeżanie…",
   "audit_logs.error.entry_not_found": "Nie znaleziono tego wpisu audytu lub nie masz do niego dostępu",
   "audit_logs.error.history_stripped": "Historia cofania dla tej akcji została usunięta.",
+  "audit_logs.error.invalid_undo_token": "Nieprawidłowy token cofania",
   "audit_logs.error.load": "Nie udało się załadować logów",
   "audit_logs.error.redo": "Nie udało się przywrócić działania",
   "audit_logs.error.redo_failed": "Nie udało się przywrócić operacji",
   "audit_logs.error.undo": "Nie udało się cofnąć działania",
   "audit_logs.error.undo_failed": "Nie udało się cofnąć operacji",
+<<<<<<< ours
+=======
+  "audit_logs.error.undo_token_unavailable": "Token cofania jest niedostępny",
+  "audit_logs.export.comma": "CSV (przecinek)",
+  "audit_logs.export.description": "Do 1000 działań zgodnych z filtrem Tylko możliwe do cofnięcia. Wybierz średnik, gdy arkusz używa średnika jako separatora listy.",
+  "audit_logs.export.invalid_delimiter": "Wybierz przecinek lub średnik jako separator CSV.",
+  "audit_logs.export.semicolon": "CSV (średnik — regionalny Excel)",
+>>>>>>> theirs
   "audit_logs.filters.undoable_only": "Tylko do cofnięcia",
   "audit_logs.hint.view_self_only": "Wyświetlane są tylko Twoje zmiany. Skontaktuj się z administratorem, aby uzyskać szerszy dostęp.",
   "audit_logs.nav.title": "Logi audytu",

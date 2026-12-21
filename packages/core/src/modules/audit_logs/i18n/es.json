@@ -79,11 +79,20 @@
   "audit_logs.common.refreshing": "Actualizando…",
   "audit_logs.error.entry_not_found": "No se encontró esta entrada de auditoría o está fuera de su acceso",
   "audit_logs.error.history_stripped": "El historial de deshacer ha sido eliminado para esta acción.",
+  "audit_logs.error.invalid_undo_token": "Token de deshacer no válido",
   "audit_logs.error.load": "No se pudieron cargar los registros",
   "audit_logs.error.redo": "No se pudo rehacer la acción",
   "audit_logs.error.redo_failed": "No se pudo rehacer la acción",
   "audit_logs.error.undo": "No se pudo deshacer la acción",
   "audit_logs.error.undo_failed": "No se pudo deshacer la acción",
+<<<<<<< ours
+=======
+  "audit_logs.error.undo_token_unavailable": "Token de deshacer no disponible",
+  "audit_logs.export.comma": "CSV (coma)",
+  "audit_logs.export.description": "Hasta 1000 acciones según el filtro Solo reversibles. Elija punto y coma si su hoja de cálculo usa ese separador de listas.",
+  "audit_logs.export.invalid_delimiter": "Elija coma o punto y coma como separador CSV.",
+  "audit_logs.export.semicolon": "CSV (punto y coma — Excel regional)",
+>>>>>>> theirs
   "audit_logs.filters.undoable_only": "Solo deshacibles",
   "audit_logs.hint.view_self_only": "Solo se muestran sus propios cambios. Contacte a un administrador para un acceso más amplio.",
   "audit_logs.nav.title": "Registros de auditoría",

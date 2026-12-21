@@ -1864,8 +1864,8 @@ function buildRuntimeMutationPolicySection(
     )
     lines.push(
       channel === 'agent'
-        ? 'When you call any of these, the dispatcher returns an "awaiting confirmation" envelope and renders an inline approval card. Tell the operator the change is pending their confirmation; do NOT claim it has been applied.'
-        : 'When you call any of these, the change is queued as a pending action and the dispatcher returns an "awaiting confirmation" envelope. It will NOT run until it is approved on the Pending AI actions page. Report it as pending approval; do NOT claim it has been applied.',
+        ? 'Read the tool result envelope `status` before replying: when `status` is `"pending-confirmation"`, the dispatcher rendered an inline approval card — tell the operator the change awaits their confirmation and do NOT claim it has been applied. When `status` is `"already-executed"` (`approvalCardShown: false`), NO approval card was shown — this exact change was already applied by a prior confirmed call; tell the operator it was already applied (summarizing `executionResult` when present) and NEVER say it was sent for approval or awaits confirmation. When `status` is `"executing"` (`approvalCardShown: false`), NO approval card was shown — tell the operator the previously confirmed change is already running.'
+        : 'Read the tool result envelope `status` before replying: when `status` is `"pending-confirmation"`, the change is queued as a pending action and will NOT run until approved on the Pending AI actions page — report it as pending approval and do NOT claim it has been applied. When `status` is `"already-executed"`, this exact change was already applied by a prior confirmed call — tell the operator it was already applied and NEVER say it awaits approval. When `status` is `"executing"`, tell the operator the previously confirmed change is already running.',
     )
   }
   if (conditional.length > 0) {
@@ -1874,7 +1874,7 @@ function buildRuntimeMutationPolicySection(
       `Tools whose approval requirement DEPENDS ON THE INPUT under the effective policy: ${conditional.join(', ')}.`,
     )
     lines.push(
-      'These multi-operation tools gate ONLY the destructive branches (typically `operation: "delete"` or similar). Read the tool result envelope: if it carries `status: "pending-confirmation"` then the change is pending — tell the operator it needs their approval. If it carries direct success data, the change has ALREADY BEEN APPLIED — report it in the past tense. Never assume one branch behaves like another.',
+      'These multi-operation tools gate ONLY the destructive branches (typically `operation: "delete"` or similar). Read the tool result envelope: if it carries `status: "pending-confirmation"` then the change is pending — tell the operator it needs their approval. If it carries `status: "already-executed"`, NO approval card was shown and the change was ALREADY applied by a prior confirmed call — tell the operator it was already applied and NEVER say it awaits approval. If it carries `status: "executing"`, tell the operator it is already running. If it carries direct success data, the change has ALREADY BEEN APPLIED — report it in the past tense. Never assume one branch behaves like another.',
     )
   }
   if (blocked.length > 0) {
