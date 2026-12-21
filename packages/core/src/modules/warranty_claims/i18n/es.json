@@ -1026,6 +1026,8 @@
   "warranty_claims.timeline.creditMemoOrphaned": "Nota de crédito creada pero falló la vinculación — se requiere revisión manual",
   "warranty_claims.timeline.replacementOrderCreated": "Pedido de reemplazo creado a partir de este reclamo",
   "warranty_claims.timeline.replacementOrderOrphaned": "Pedido de reemplazo creado pero falló la vinculación — se requiere revisión manual",
+  "warranty_claims.timeline.returnDeliveryAmbiguous": "No se aplicó el envío de devolución entregado ({trackingNumber}): varias reclamaciones comparten este número de seguimiento ({claimNumbers})",
+  "warranty_claims.timeline.returnDeliveryNotApplied": "No se aplicó el envío de devolución entregado ({trackingNumber}): el estado de la reclamación era {status} cuando llegó el envío",
   "warranty_claims.timeline.salesReturnCreated": "Devolución de venta creada a partir de esta reclamación",
   "warranty_claims.timeline.salesReturnOrphaned": "Devolución de venta creada pero el vínculo falló: se requiere revisión manual",
   "warranty_claims.timeline.slaPaused": "SLA pausado",

@@ -1,4 +1,14 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import {
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  type CompiledQuery,
+  type DatabaseConnection,
+  type Driver,
+  type QueryResult,
+} from 'kysely'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { WarrantyClaim } from '../data/entities'
@@ -6,6 +16,8 @@ import type { TransitionClaimInput } from '../data/validators'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
+const OTHER_TENANT_ID = '99999999-9999-4999-8999-999999999999'
+const OTHER_ORG_ID = '88888888-8888-4888-8888-888888888888'
 const SHIPMENT_ID = '33333333-3333-4333-8333-333333333333'
 const CLAIM_ID = '44444444-4444-4444-8444-444444444444'
 const CLAIM_TWO_ID = '55555555-5555-4555-8555-555555555555'
@@ -14,11 +26,12 @@ const SYSTEM_NOTE = 'warranty_claims.timeline.autoReceivedFromTracking'
 const SYSTEM_USER_ID = '00000000-0000-0000-0000-000000000000'
 
 const mockLoggerDebug = jest.fn<void, [string, Record<string, unknown>?]>()
+const mockLoggerInfo = jest.fn<void, [string, Record<string, unknown>?]>()
 const mockLoggerWarn = jest.fn<void, [string, Record<string, unknown>?]>()
 const mockLoggerError = jest.fn<void, [string, Record<string, unknown>?]>()
 const mockLogger = {
   debug: mockLoggerDebug,
-  info: jest.fn<void, [string, Record<string, unknown>?]>(),
+  info: mockLoggerInfo,
   warn: mockLoggerWarn,
   error: mockLoggerError,
   child: jest.fn(),
@@ -31,9 +44,20 @@ jest.mock('@open-mercato/shared/lib/logger', () => ({
 
 let mockTransitionClaim: WarrantyClaim | null = null
 let mockTimelineEvents: Array<Record<string, unknown>> = []
+let mockLoadedClaimsById: Record<string, WarrantyClaim | null> = {}
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: async () => mockTransitionClaim,
+  findOneWithDecryption: async (
+    _em: unknown,
+    _entity: unknown,
+    where: Record<string, unknown>,
+  ) => {
+    const id = typeof where.id === 'string' ? where.id : null
+    if (id && Object.prototype.hasOwnProperty.call(mockLoadedClaimsById, id)) {
+      return mockLoadedClaimsById[id]
+    }
+    return mockTransitionClaim
+  },
   findWithDecryption: async () => [],
 }))
 
@@ -70,31 +94,52 @@ jest.mock('../events', () => ({
 }))
 
 import handle, { metadata } from '../subscribers/return-shipment-tracking'
+import handleAwaiting, { metadata as awaitingMetadata } from '../subscribers/return-awaiting-reconciliation'
 import { transitionClaimCommand } from '../commands/claims'
 import { transitionClaimInputSchema } from '../data/validators'
+import {
+  PRE_AWAITING_RETURN_STATUSES,
+  RETURN_DELIVERY_AMBIGUOUS_ACTION,
+  RETURN_DELIVERY_NOT_APPLIED_ACTION,
+  buildNormalizedTrackingMatchSql,
+  normalizeReturnTrackingNumber,
+  type ReturnTrackingDb,
+} from '../lib/returnTracking'
 
 type ShipmentRow = {
+  id?: string
   tracking_number: string | null
+  unified_status?: string | null
 }
 
 type ClaimRow = {
   id: string
   claim_number: string
+  status?: string
+  return_tracking_number?: string | null
   updated_at: Date | null
 }
 
-type QueryCall = {
-  table: string
-  selects: unknown[]
-  wheres: Array<[string, string, unknown]>
-  limit: number | null
+type CapturedQuery = {
+  sql: string
+  parameters: readonly unknown[]
 }
 
 type SubscriberDbOptions = {
   shipmentRow?: ShipmentRow | null
   claims?: ClaimRow[]
+  preAwaitingClaims?: ClaimRow[]
+  singleClaimRow?: ClaimRow | null
+  competingClaims?: ClaimRow[]
+  existingEvents?: Array<{
+    claimId: string
+    action: string
+    shipmentId: string
+  }>
   shipmentError?: unknown
   claimError?: unknown
+  preAwaitingClaimError?: unknown
+  competingClaimError?: unknown
 }
 
 type CommandExecuteResult = Promise<{ result: { claimId: string }; logEntry: null }>
@@ -112,49 +157,142 @@ function makePayload(overrides: Record<string, unknown> = {}): Record<string, un
   }
 }
 
-function makeSubscriberDatabase(options: SubscriberDbOptions = {}) {
-  const calls: QueryCall[] = []
-  const shipmentRow = options.shipmentRow === undefined
-    ? { tracking_number: TRACKING_NUMBER }
-    : options.shipmentRow
-  const claims = options.claims ?? [{ id: CLAIM_ID, claim_number: 'WTY-000001', updated_at: new Date() }]
-  const db = {
-    selectFrom: (table: string) => {
-      const call: QueryCall = { table, selects: [], wheres: [], limit: null }
-      calls.push(call)
-      const builder = {
-        select: (selection: unknown) => {
-          call.selects.push(selection)
-          return builder
-        },
-        where: (column: string, operator: string, value: unknown) => {
-          call.wheres.push([column, operator, value])
-          return builder
-        },
-        limit: (value: number) => {
-          call.limit = value
-          return builder
-        },
-        executeTakeFirst: async () => {
-          if (table !== 'carrier_shipments') throw new Error(`Unexpected executeTakeFirst table: ${table}`)
-          if (options.shipmentError) throw options.shipmentError
-          return shipmentRow ?? undefined
-        },
-        execute: async () => {
-          if (table !== 'warranty_claims') throw new Error(`Unexpected execute table: ${table}`)
-          if (options.claimError) throw options.claimError
-          return claims.slice(0, call.limit ?? claims.length)
-        },
-      }
-      return builder
+function makeStatusChangedPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: CLAIM_ID,
+    claimId: CLAIM_ID,
+    fromStatus: 'approved',
+    toStatus: 'awaiting_return',
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+    ...overrides,
+  }
+}
+
+function createCapturingKysely(
+  onQuery: (compiled: CompiledQuery) => QueryResult<unknown>,
+): Kysely<ReturnTrackingDb> {
+  const connection: DatabaseConnection = {
+    executeQuery: async <R>(compiledQuery: CompiledQuery) => onQuery(compiledQuery) as QueryResult<R>,
+    streamQuery: async function* <R>() {
+      yield undefined as unknown as QueryResult<R>
     },
   }
-  return { db, calls }
+  const driver: Driver = {
+    init: async () => undefined,
+    acquireConnection: async () => connection,
+    beginTransaction: async () => undefined,
+    commitTransaction: async () => undefined,
+    rollbackTransaction: async () => undefined,
+    releaseConnection: async () => undefined,
+    destroy: async () => undefined,
+  }
+  return new Kysely<ReturnTrackingDb>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => driver,
+      createIntrospector: (db) => new PostgresIntrospector(db),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    },
+  })
 }
 
 function makeSubscriberContext(options: SubscriberDbOptions = {}) {
-  const { db, calls } = makeSubscriberDatabase(options)
-  const fork = { getKysely: () => db }
+  const queries: CapturedQuery[] = []
+  const persistedEvents: Array<Record<string, unknown>> = []
+  const shipmentRow = options.shipmentRow === undefined
+    ? { id: SHIPMENT_ID, tracking_number: TRACKING_NUMBER, unified_status: 'delivered' }
+    : options.shipmentRow
+  const defaultClaims: ClaimRow[] = [
+    {
+      id: CLAIM_ID,
+      claim_number: 'WTY-000001',
+      status: 'awaiting_return',
+      return_tracking_number: TRACKING_NUMBER,
+      updated_at: new Date(),
+    },
+  ]
+  const awaitingClaims = options.claims ?? defaultClaims
+  const preAwaitingClaims = options.preAwaitingClaims ?? []
+  const competingClaims = options.competingClaims ?? awaitingClaims
+  const singleClaimRow = options.singleClaimRow === undefined ? awaitingClaims[0] ?? null : options.singleClaimRow
+  const existingEvents = [...(options.existingEvents ?? [])]
+
+  const db = createCapturingKysely((compiled) => {
+    queries.push({ sql: compiled.sql, parameters: compiled.parameters })
+    const querySql = compiled.sql
+
+    if (querySql.includes('from "carrier_shipments"')) {
+      if (options.shipmentError) throw options.shipmentError
+      return { rows: shipmentRow ? [shipmentRow] : [] }
+    }
+
+    if (querySql.includes('from "warranty_claim_events"')) {
+      const claimId = String(compiled.parameters[0])
+      const action = String(compiled.parameters[4])
+      const shipmentId = String(compiled.parameters[5])
+      const found = existingEvents.some(
+        (evt) => evt.claimId === claimId && evt.action === action && evt.shipmentId === shipmentId,
+      )
+      return { rows: found ? [{ id: 'existing-evt' }] : [] }
+    }
+
+    if (querySql.includes('from "warranty_claims"')) {
+      if (querySql.includes('where "id" = $1')) {
+        if (options.claimError) throw options.claimError
+        return { rows: singleClaimRow ? [singleClaimRow] : [] }
+      }
+      if (
+        PRE_AWAITING_RETURN_STATUSES.every((status) => compiled.parameters.includes(status))
+      ) {
+        if (options.preAwaitingClaimError) throw options.preAwaitingClaimError
+        return { rows: preAwaitingClaims }
+      }
+      if (compiled.parameters.includes('inspecting') && compiled.parameters.includes('closed')) {
+        if (options.competingClaimError) throw options.competingClaimError
+        return { rows: competingClaims }
+      }
+      if (options.claimError) throw options.claimError
+      return { rows: awaitingClaims }
+    }
+
+    throw new Error(`Unexpected query: ${querySql}`)
+  })
+
+  for (const row of [...awaitingClaims, ...preAwaitingClaims, ...competingClaims, ...(singleClaimRow ? [singleClaimRow] : [])]) {
+    mockLoadedClaimsById[row.id] = {
+      id: row.id,
+      claimNumber: row.claim_number,
+      status: row.status ?? 'awaiting_return',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      updatedAt: row.updated_at ?? new Date(),
+      deletedAt: null,
+    } as WarrantyClaim
+  }
+
+  const tx = {
+    getKysely: () => db,
+    create: (_entity: unknown, data: Record<string, unknown>) => data,
+    persist: (entity: unknown) => {
+      const record = toRecord(entity)
+      persistedEvents.push(record)
+      const payload = toRecord(record.payload)
+      const claimObj = toRecord(record.claim)
+      const claimId = typeof claimObj.id === 'string' ? claimObj.id : ''
+      if (typeof payload.action === 'string' && typeof payload.shipmentId === 'string') {
+        existingEvents.push({
+          claimId,
+          action: payload.action,
+          shipmentId: payload.shipmentId,
+        })
+      }
+    },
+  }
+  const fork = {
+    getKysely: () => db,
+    transactional: async <T>(fn: (transactionEm: typeof tx) => Promise<T>): Promise<T> => fn(tx),
+  }
   const em = { fork: () => fork } as unknown as EntityManager
   const execute = jest.fn<CommandExecuteResult, CommandExecuteArgs>(async (_commandId, command) => ({
     result: { claimId: command.input.id },
@@ -170,7 +308,7 @@ function makeSubscriberContext(options: SubscriberDbOptions = {}) {
       throw new Error(`Unexpected dependency: ${name}`)
     },
   }
-  return { calls, context, execute }
+  return { queries, persistedEvents, context, execute }
 }
 
 function toRecord(value: unknown): Record<string, unknown> {
@@ -232,10 +370,35 @@ function makeSystemActorTransitionContext(): CommandRuntimeContext {
 
 beforeEach(() => {
   mockLoggerDebug.mockReset()
+  mockLoggerInfo.mockReset()
   mockLoggerWarn.mockReset()
   mockLoggerError.mockReset()
   mockTransitionClaim = null
   mockTimelineEvents = []
+  mockLoadedClaimsById = {}
+})
+
+describe('return tracking normalization helpers', () => {
+  test('removes all whitespace and uppercases tracking numbers', () => {
+    expect(normalizeReturnTrackingNumber('mockmv7hcafnknqo')).toBe('MOCKMV7HCAFNKNQO')
+    expect(normalizeReturnTrackingNumber('  mock mv7h\tcafn\nknqo  ')).toBe('MOCKMV7HCAFNKNQO')
+    expect(normalizeReturnTrackingNumber('   ')).toBeNull()
+    expect(normalizeReturnTrackingNumber(null)).toBeNull()
+    expect(normalizeReturnTrackingNumber(undefined)).toBeNull()
+  })
+
+  test('compiles normalized tracking SQL using upper(regexp_replace(...))', () => {
+    const db = createCapturingKysely(() => ({ rows: [] }))
+    const compiled = db
+      .selectFrom('warranty_claims')
+      .select('id')
+      .where('return_tracking_number', 'is not', null)
+      .where(buildNormalizedTrackingMatchSql('return_tracking_number', 'MOCKMV7H'))
+      .compile()
+
+    expect(compiled.sql).toContain('upper(regexp_replace("return_tracking_number", \'\\s+\', \'\', \'g\')) = $1')
+    expect(compiled.parameters).toEqual(['MOCKMV7H'])
+  })
 })
 
 describe('warranty claim return-shipment tracking subscriber', () => {
@@ -248,22 +411,25 @@ describe('warranty claim return-shipment tracking subscriber', () => {
   })
 
   test('ignores missing or mismatched payload scope and uses trusted subscriber scope', async () => {
-    const { calls, context, execute } = makeSubscriberContext()
+    const { queries, context, execute } = makeSubscriberContext()
 
-    await handle(makePayload({ tenantId: undefined, organizationId: 'payload-org' }), context)
+    await handle(makePayload({ tenantId: OTHER_TENANT_ID, organizationId: OTHER_ORG_ID }), context)
 
-    expect(calls).toHaveLength(2)
-    expect(calls[0].wheres).toContainEqual(['tenant_id', '=', TENANT_ID])
-    expect(calls[0].wheres).toContainEqual(['organization_id', '=', ORG_ID])
+    expect(queries).toHaveLength(2)
+    expect(queries[0].parameters).toEqual([SHIPMENT_ID, TENANT_ID, ORG_ID])
+    expect(queries[1].parameters).toContain(TENANT_ID)
+    expect(queries[1].parameters).toContain(ORG_ID)
+    expect(queries[1].parameters).not.toContain(OTHER_TENANT_ID)
+    expect(queries[1].parameters).not.toContain(OTHER_ORG_ID)
     expect(execute).toHaveBeenCalledTimes(1)
   })
 
   test('skips when trusted subscriber scope is incomplete', async () => {
-    const { calls, context, execute } = makeSubscriberContext()
+    const { queries, context, execute } = makeSubscriberContext()
 
     await handle(makePayload(), { ...context, tenantId: null })
 
-    expect(calls).toHaveLength(0)
+    expect(queries).toHaveLength(0)
     expect(execute).not.toHaveBeenCalled()
     expect(mockLoggerDebug).toHaveBeenCalledWith(
       expect.stringContaining('skipped incomplete delivered payload'),
@@ -271,36 +437,16 @@ describe('warranty claim return-shipment tracking subscriber', () => {
     )
   })
 
-  test('dispatches a received transition with the tracking system note for one matching claim', async () => {
-    const { calls, context, execute } = makeSubscriberContext()
+  test('matches lowercase and inner-spaced tracking numbers and dispatches received transition', async () => {
+    const { queries, context, execute } = makeSubscriberContext({
+      shipmentRow: { id: SHIPMENT_ID, tracking_number: '  mock mv7h cafnknqo  ' },
+    })
 
     await handle(makePayload(), context)
 
-    expect(calls).toEqual([
-      {
-        table: 'carrier_shipments',
-        selects: ['tracking_number'],
-        wheres: [
-          ['id', '=', SHIPMENT_ID],
-          ['tenant_id', '=', TENANT_ID],
-          ['organization_id', '=', ORG_ID],
-          ['deleted_at', 'is', null],
-        ],
-        limit: null,
-      },
-      {
-        table: 'warranty_claims',
-        selects: [['id', 'claim_number', 'updated_at']],
-        wheres: [
-          ['tenant_id', '=', TENANT_ID],
-          ['organization_id', '=', ORG_ID],
-          ['deleted_at', 'is', null],
-          ['status', '=', 'awaiting_return'],
-          ['return_tracking_number', '=', TRACKING_NUMBER],
-        ],
-        limit: 2,
-      },
-    ])
+    expect(queries[1].sql).toContain('upper(regexp_replace("return_tracking_number", \'\\s+\', \'\', \'g\')) = $')
+    expect(queries[1].sql).toContain('"return_tracking_number" is not null')
+    expect(queries[1].parameters).toEqual([TENANT_ID, ORG_ID, 'awaiting_return', 'MOCKMV7HCAFNKNQO', 100])
     expect(execute).toHaveBeenCalledWith('warranty_claims.claim.transition', {
       input: {
         id: CLAIM_ID,
@@ -322,13 +468,14 @@ describe('warranty claim return-shipment tracking subscriber', () => {
     })
   })
 
-  test('warns and skips when multiple claims match the tracking number', async () => {
+  test('warns, skips, and records deduplicated ambiguous timeline events when multiple claims match', async () => {
     const claims = [
-      { id: CLAIM_ID, claim_number: 'WTY-000001', updated_at: new Date() },
-      { id: CLAIM_TWO_ID, claim_number: 'WTY-000002', updated_at: new Date() },
+      { id: CLAIM_ID, claim_number: 'WTY-000001', status: 'awaiting_return', updated_at: new Date() },
+      { id: CLAIM_TWO_ID, claim_number: 'WTY-000002', status: 'awaiting_return', updated_at: new Date() },
     ]
-    const { context, execute } = makeSubscriberContext({ claims })
+    const { context, execute, persistedEvents } = makeSubscriberContext({ claims })
 
+    await handle(makePayload(), context)
     await handle(makePayload(), context)
 
     expect(execute).not.toHaveBeenCalled()
@@ -336,14 +483,65 @@ describe('warranty claim return-shipment tracking subscriber', () => {
       expect.stringContaining('multiple claims matched'),
       expect.objectContaining({ claimNumbers: ['WTY-000001', 'WTY-000002'] }),
     )
+    expect(persistedEvents).toHaveLength(2)
+    expect(persistedEvents[0]).toMatchObject({
+      kind: 'system',
+      visibility: 'internal',
+      actorUserId: null,
+      payload: {
+        action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
+        shipmentId: SHIPMENT_ID,
+        trackingNumber: TRACKING_NUMBER,
+        claimNumbers: ['WTY-000001', 'WTY-000002'],
+      },
+    })
+    expect(persistedEvents[1]).toMatchObject({
+      kind: 'system',
+      visibility: 'internal',
+      actorUserId: null,
+      payload: {
+        action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
+        shipmentId: SHIPMENT_ID,
+        trackingNumber: TRACKING_NUMBER,
+        claimNumbers: ['WTY-000001', 'WTY-000002'],
+      },
+    })
+  })
+
+  test('records a deduplicated internal note on pre-awaiting claims when delivered too early', async () => {
+    const preAwaitingClaims = [
+      { id: CLAIM_ID, claim_number: 'WTY-000001', status: 'approved', updated_at: new Date() },
+    ]
+    const { context, execute, persistedEvents } = makeSubscriberContext({
+      claims: [],
+      preAwaitingClaims,
+    })
+
+    await handle(makePayload(), context)
+    await handle(makePayload(), context)
+
+    expect(execute).not.toHaveBeenCalled()
+    expect(persistedEvents).toHaveLength(1)
+    expect(persistedEvents[0]).toMatchObject({
+      kind: 'system',
+      visibility: 'internal',
+      actorUserId: null,
+      payload: {
+        action: RETURN_DELIVERY_NOT_APPLIED_ACTION,
+        shipmentId: SHIPMENT_ID,
+        trackingNumber: TRACKING_NUMBER,
+        claimStatus: 'approved',
+      },
+    })
   })
 
   test('skips when no claim matches the tracking number', async () => {
-    const { context, execute } = makeSubscriberContext({ claims: [] })
+    const { context, execute, persistedEvents } = makeSubscriberContext({ claims: [], preAwaitingClaims: [] })
 
     await handle(makePayload(), context)
 
     expect(execute).not.toHaveBeenCalled()
+    expect(persistedEvents).toHaveLength(0)
   })
 
   test('skips when the shipment row is missing', async () => {
@@ -386,6 +584,163 @@ describe('warranty claim return-shipment tracking subscriber', () => {
     await expect(handle(makePayload(), context)).resolves.toBeUndefined()
 
     expect(mockLoggerError).not.toHaveBeenCalled()
+  })
+})
+
+describe('warranty claim return-awaiting reconciliation subscriber', () => {
+  test('declares the persistent status-changed subscription', () => {
+    expect(awaitingMetadata).toEqual({
+      event: 'warranty_claims.claim.status_changed',
+      persistent: true,
+      id: 'warranty_claims:return-awaiting-reconciliation',
+    })
+  })
+
+  test('ignores status transitions other than awaiting_return', async () => {
+    const { queries, context, execute } = makeSubscriberContext()
+
+    await handleAwaiting(makeStatusChangedPayload({ toStatus: 'approved' }), context)
+
+    expect(queries).toHaveLength(0)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  test('fails closed when trusted scope is missing and ignores hostile payload scope', async () => {
+    const { queries, context, execute } = makeSubscriberContext()
+
+    await handleAwaiting(
+      makeStatusChangedPayload({ tenantId: OTHER_TENANT_ID, organizationId: OTHER_ORG_ID }),
+      { ...context, tenantId: null },
+    )
+
+    expect(queries).toHaveLength(0)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  test('auto-receives a claim moved to awaiting_return after a matching normalized shipment was delivered', async () => {
+    const { queries, context, execute } = makeSubscriberContext({
+      singleClaimRow: {
+        id: CLAIM_ID,
+        claim_number: 'WTY-000001',
+        status: 'awaiting_return',
+        return_tracking_number: ' mock mv7h cafnknqo ',
+        updated_at: new Date(),
+      },
+      shipmentRow: {
+        id: SHIPMENT_ID,
+        tracking_number: 'MOCKMV7HCAFNKNQO',
+        unified_status: 'delivered',
+      },
+      competingClaims: [
+        {
+          id: CLAIM_ID,
+          claim_number: 'WTY-000001',
+          status: 'awaiting_return',
+          return_tracking_number: ' mock mv7h cafnknqo ',
+          updated_at: new Date(),
+        },
+      ],
+    })
+
+    await handleAwaiting(
+      makeStatusChangedPayload({ tenantId: OTHER_TENANT_ID, organizationId: OTHER_ORG_ID }),
+      context,
+    )
+
+    expect(queries[0].parameters).toEqual([CLAIM_ID, TENANT_ID, ORG_ID])
+    expect(queries[1].sql).toContain('"unified_status" = $')
+    expect(queries[1].sql).toContain('upper(regexp_replace("tracking_number", \'\\s+\', \'\', \'g\')) = $')
+    expect(queries[1].sql).toContain('desc nulls last')
+    expect(queries[1].parameters).toEqual([TENANT_ID, ORG_ID, 'delivered', 'MOCKMV7HCAFNKNQO', 1])
+    expect(execute).toHaveBeenCalledWith('warranty_claims.claim.transition', {
+      input: {
+        id: CLAIM_ID,
+        toStatus: 'received',
+        systemNote: SYSTEM_NOTE,
+      },
+      ctx: expect.objectContaining({
+        auth: null,
+        selectedOrganizationId: ORG_ID,
+        organizationIds: [ORG_ID],
+        systemActor: true,
+      }),
+    })
+  })
+
+  test('skips without error when no delivered shipment matches', async () => {
+    const { context, execute, persistedEvents } = makeSubscriberContext({ shipmentRow: null })
+
+    await handleAwaiting(makeStatusChangedPayload(), context)
+
+    expect(execute).not.toHaveBeenCalled()
+    expect(persistedEvents).toHaveLength(0)
+  })
+
+  test('skips without throwing when carrier_shipments table is missing', async () => {
+    const missingTable = Object.assign(new Error('relation "carrier_shipments" does not exist'), { code: '42P01' })
+    const { context, execute } = makeSubscriberContext({ shipmentError: missingTable })
+
+    await expect(handleAwaiting(makeStatusChangedPayload(), context)).resolves.toBeUndefined()
+
+    expect(execute).not.toHaveBeenCalled()
+    expect(mockLoggerError).not.toHaveBeenCalled()
+  })
+
+  test('warns, skips, and records ambiguous event when another claim already holds or received the tracking number', async () => {
+    const { context, execute, persistedEvents } = makeSubscriberContext({
+      singleClaimRow: {
+        id: CLAIM_ID,
+        claim_number: 'WTY-000001',
+        status: 'awaiting_return',
+        return_tracking_number: TRACKING_NUMBER,
+        updated_at: new Date(),
+      },
+      competingClaims: [
+        { id: CLAIM_TWO_ID, claim_number: 'WTY-000002', status: 'received', updated_at: new Date() },
+        { id: CLAIM_ID, claim_number: 'WTY-000001', status: 'awaiting_return', updated_at: new Date() },
+      ],
+    })
+
+    await handleAwaiting(makeStatusChangedPayload(), context)
+
+    expect(execute).not.toHaveBeenCalled()
+    expect(mockLoggerWarn).toHaveBeenCalledWith(
+      expect.stringContaining('matched multiple warranty claims'),
+      expect.objectContaining({
+        claimNumbers: ['WTY-000001', 'WTY-000002'],
+        otherStatuses: ['received'],
+      }),
+    )
+    expect(persistedEvents).toHaveLength(1)
+    expect(persistedEvents[0]).toMatchObject({
+      kind: 'system',
+      visibility: 'internal',
+      actorUserId: null,
+      payload: {
+        action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
+        shipmentId: SHIPMENT_ID,
+        trackingNumber: TRACKING_NUMBER,
+        claimNumbers: ['WTY-000001', 'WTY-000002'],
+      },
+    })
+  })
+
+  test('swallows an invalid-transition race cleanly', async () => {
+    const { context, execute } = makeSubscriberContext()
+    execute.mockRejectedValueOnce(new CrudHttpError(400, {
+      error: 'warranty_claims.errors.invalidTransition',
+    }))
+
+    await expect(handleAwaiting(makeStatusChangedPayload(), context)).resolves.toBeUndefined()
+    expect(mockLoggerError).not.toHaveBeenCalled()
+  })
+
+  test('rethrows database errors during competing-claim check for persistent retry', async () => {
+    const dbError = new Error('transient db failure')
+    const { context, execute } = makeSubscriberContext({ competingClaimError: dbError })
+
+    await expect(handleAwaiting(makeStatusChangedPayload(), context)).rejects.toBe(dbError)
+    expect(execute).not.toHaveBeenCalled()
   })
 })
 

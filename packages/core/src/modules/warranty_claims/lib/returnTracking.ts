@@ -1,0 +1,249 @@
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AwilixContainer } from 'awilix'
+import { sql, type RawBuilder } from 'kysely'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { appendClaimEvent, loadScopedClaim, type WarrantyClaimScope } from '../commands/shared'
+import type { TransitionClaimInput } from '../data/validators'
+
+const logger = createLogger('warranty_claims')
+
+export const AUTO_RECEIVED_SYSTEM_NOTE = 'warranty_claims.timeline.autoReceivedFromTracking'
+export const RETURN_DELIVERY_AMBIGUOUS_ACTION = 'return_delivery_ambiguous'
+export const RETURN_DELIVERY_NOT_APPLIED_ACTION = 'return_delivery_not_applied'
+export const MAX_RETURN_TRACKING_MATCHES = 100
+
+export const PRE_AWAITING_RETURN_STATUSES = [
+  'draft',
+  'submitted',
+  'in_review',
+  'info_requested',
+  'approved',
+] as const
+
+export const RECEIVED_OR_LATER_STATUSES = [
+  'received',
+  'inspecting',
+  'resolved',
+  'closed',
+] as const
+
+export const COMPETING_RETURN_CLAIM_STATUSES = [
+  'awaiting_return',
+  ...RECEIVED_OR_LATER_STATUSES,
+] as const
+
+export type ResolverContainer = {
+  resolve: <T = unknown>(name: string) => T
+}
+
+export type SubscriberContext = ResolverContainer & {
+  container?: ResolverContainer
+  tenantId?: string | null
+  organizationId?: string | null
+}
+
+export type ReturnTrackingDb = {
+  carrier_shipments: {
+    id: string
+    tracking_number: string | null
+    unified_status: string | null
+    last_webhook_at: Date | null
+    created_at: Date | null
+    updated_at: Date | null
+    tenant_id: string | null
+    organization_id: string | null
+    deleted_at: Date | null
+  }
+  warranty_claims: {
+    id: string
+    claim_number: string
+    updated_at: Date | null
+    created_at: Date | null
+    status: string
+    return_tracking_number: string | null
+    tenant_id: string
+    organization_id: string
+    deleted_at: Date | null
+  }
+  warranty_claim_events: {
+    id: string
+    claim_id: string
+    kind: string
+    payload: Record<string, unknown> | null
+    tenant_id: string
+    organization_id: string
+  }
+}
+
+export function toRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {}
+}
+
+export function readString(record: Record<string, unknown>, key: string): string | null {
+  const value = record[key]
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+}
+
+export function resolveContainer(ctx: SubscriberContext): ResolverContainer {
+  return ctx.container ?? { resolve: ctx.resolve }
+}
+
+/**
+ * Normalizes a carrier or claim return tracking number for matching by removing
+ * all whitespace characters and uppercasing. Stored display values stay intact.
+ */
+export function normalizeReturnTrackingNumber(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const normalized = value.replace(/\s+/g, '').toUpperCase()
+  return normalized.length > 0 ? normalized : null
+}
+
+export function buildNormalizedTrackingMatchSql(
+  columnName: 'return_tracking_number' | 'tracking_number',
+  normalizedTracking: string,
+): RawBuilder<boolean> {
+  return sql<boolean>`upper(regexp_replace(${sql.ref(columnName)}, '\\s+', '', 'g')) = ${normalizedTracking}`
+}
+
+export function isMissingReferenceTableError(error: unknown): boolean {
+  const candidate = toRecord(error)
+  return candidate.code === '42P01'
+    || (typeof candidate.message === 'string' && /relation "[^"]*" does not exist/.test(candidate.message))
+}
+
+export function isInvalidTransitionError(error: unknown): boolean {
+  if (isCrudHttpError(error)) {
+    return error.status === 400 && error.body.error === 'warranty_claims.errors.invalidTransition'
+  }
+  const candidate = toRecord(error)
+  const body = toRecord(candidate.body)
+  return candidate.status === 400 && body.error === 'warranty_claims.errors.invalidTransition'
+}
+
+export type ReturnDeliveryEventAction =
+  | typeof RETURN_DELIVERY_AMBIGUOUS_ACTION
+  | typeof RETURN_DELIVERY_NOT_APPLIED_ACTION
+
+export async function recordReturnDeliveryEvent(
+  container: ResolverContainer,
+  input: {
+    claimId: string
+    scope: WarrantyClaimScope
+    action: ReturnDeliveryEventAction
+    shipmentId: string
+    trackingNumber: string
+    claimNumbers?: string[]
+    claimStatus?: string
+    logPrefix: string
+  },
+): Promise<boolean> {
+  const em = container.resolve<EntityManager>('em').fork()
+  const { claimId, scope, action, shipmentId, trackingNumber, claimNumbers, claimStatus, logPrefix } = input
+
+  return em.transactional(async (tx) => {
+    const claim = await loadScopedClaim(tx, claimId, scope, {
+      lockMode: LockMode.PESSIMISTIC_WRITE,
+    })
+    if (!claim) {
+      logger.debug(`${logPrefix} skipped delivery timeline note for missing claim`, {
+        claimId,
+        shipmentId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      return false
+    }
+
+    const txDb = tx.getKysely<ReturnTrackingDb>()
+    const existing = await txDb
+      .selectFrom('warranty_claim_events')
+      .select('id')
+      .where('claim_id', '=', claim.id)
+      .where('tenant_id', '=', scope.tenantId)
+      .where('organization_id', '=', scope.organizationId)
+      .where('kind', '=', 'system')
+      .where(sql<boolean>`payload->>'action' = ${action}`)
+      .where(sql<boolean>`payload->>'shipmentId' = ${shipmentId}`)
+      .limit(1)
+      .executeTakeFirst()
+
+    if (existing) {
+      return false
+    }
+
+    appendClaimEvent(tx, claim, 'system', {
+      visibility: 'internal',
+      payload: {
+        action,
+        shipmentId,
+        trackingNumber,
+        ...(claimNumbers ? { claimNumbers } : {}),
+        ...(claimStatus ? { claimStatus } : {}),
+      },
+      actorUserId: null,
+    })
+    return true
+  })
+}
+
+export async function executeAutoReceiveTransition(
+  container: ResolverContainer,
+  input: {
+    claimId: string
+    shipmentId: string
+    scope: WarrantyClaimScope
+    logPrefix: string
+  },
+): Promise<boolean> {
+  const { claimId, shipmentId, scope, logPrefix } = input
+  const commandCtx: CommandRuntimeContext = {
+    container: container as unknown as AwilixContainer,
+    auth: null,
+    organizationScope: {
+      selectedId: scope.organizationId,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: scope.tenantId,
+    },
+    selectedOrganizationId: scope.organizationId,
+    organizationIds: [scope.organizationId],
+    systemActor: true,
+  }
+  const commandInput: TransitionClaimInput = {
+    id: claimId,
+    toStatus: 'received',
+    systemNote: AUTO_RECEIVED_SYSTEM_NOTE,
+  }
+
+  try {
+    const commandBus = container.resolve<CommandBus>('commandBus')
+    await commandBus.execute<TransitionClaimInput, { claimId: string }>(
+      'warranty_claims.claim.transition',
+      { input: commandInput, ctx: commandCtx },
+    )
+    return true
+  } catch (error) {
+    if (isInvalidTransitionError(error)) {
+      logger.debug(`${logPrefix} claim no longer accepts received transition`, {
+        claimId,
+        shipmentId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      return false
+    }
+    logger.error(`${logPrefix} failed to transition matching warranty claim`, {
+      err: error,
+      claimId,
+      shipmentId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    throw error
+  }
+}

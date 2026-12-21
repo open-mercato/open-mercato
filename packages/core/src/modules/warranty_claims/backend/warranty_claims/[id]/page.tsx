@@ -456,6 +456,25 @@ function formatTimelineBody(event: ClaimEvent, t: TranslateFn, userNames: Record
   if (event.kind === 'system' && action === 'credit_memo_created') return t('warranty_claims.timeline.creditMemoCreated')
   if (event.kind === 'system' && action === 'credit_memo_orphaned') return t('warranty_claims.timeline.creditMemoOrphaned')
   if (event.kind === 'system' && action === 'undo_credit_memo_created') return t('warranty_claims.timeline.undoCreditMemoCreated')
+  if (event.kind === 'system' && action === 'return_delivery_ambiguous') {
+    const trackingNumber = payload ? toStringOrNull(payload.trackingNumber) : null
+    const claimNumbers = Array.isArray(payload?.claimNumbers)
+      ? payload.claimNumbers.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).join(', ')
+      : ''
+    return t('warranty_claims.timeline.returnDeliveryAmbiguous', {
+      trackingNumber: trackingNumber ?? '',
+      claimNumbers,
+    })
+  }
+  if (event.kind === 'system' && action === 'return_delivery_not_applied') {
+    const trackingNumber = payload ? toStringOrNull(payload.trackingNumber) : null
+    const claimStatus = payload ? toStringOrNull(payload.claimStatus) : null
+    const statusLabel = claimStatus ? t(`warranty_claims.status.${claimStatus}`, claimStatus) : ''
+    return t('warranty_claims.timeline.returnDeliveryNotApplied', {
+      trackingNumber: trackingNumber ?? '',
+      status: statusLabel,
+    })
+  }
   if (event.kind === 'assignment') {
     const assigneeUserId = payload ? toStringOrNull(payload.assigneeUserId) : null
     if (!assigneeUserId) return t('warranty_claims.timeline.unassigned')
