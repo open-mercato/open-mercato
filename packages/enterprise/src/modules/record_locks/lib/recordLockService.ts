@@ -33,6 +33,7 @@ import {
   type RecordLockStrategy,
 } from './config'
 import { isRecordValue, valuesEqual } from './conflictValues'
+import { canReadRecordLockTarget, createRecordAccess, type RecordLockReadAccessFactory } from './recordReadAccess'
 
 const ACTIVE_LOCK_STATUS: RecordLockStatus = 'active'
 const ACTIVE_SCOPE_UNIQUE_CONSTRAINTS = new Set([
@@ -193,6 +194,7 @@ export type RecordLockServiceDeps = {
   moduleConfigService?: ModuleConfigService | null
   actionLogService?: ActionLogService | null
   rbacService?: RbacService | null
+  resolveRecordAccess?: RecordLockReadAccessFactory
 }
 
 export type ParsedRecordLockHeaders = Partial<RecordLockMutationHeaders>
@@ -416,11 +418,18 @@ export class RecordLockService {
 
   private readonly rbacService: RbacService | null
 
+  private readonly resolveRecordAccess: RecordLockReadAccessFactory
+
   constructor(deps: RecordLockServiceDeps) {
     this.em = deps.em
     this.moduleConfigService = deps.moduleConfigService ?? null
     this.actionLogService = deps.actionLogService ?? null
     this.rbacService = deps.rbacService ?? null
+    this.resolveRecordAccess = deps.resolveRecordAccess ?? (() => createRecordAccess())
+  }
+
+  canReadTarget(input: RecordLockScope & RecordLockResource): Promise<boolean> {
+    return canReadRecordLockTarget(this.em, this.rbacService, input, this.resolveRecordAccess)
   }
 
   async getSettings(): Promise<RecordLockSettings> {
