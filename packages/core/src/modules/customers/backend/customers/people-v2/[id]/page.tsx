@@ -742,7 +742,6 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                     return (
                       <TasksSection
                         entityId={personId}
-                        initialTasks={[]}
                         useLegacyReadEndpoint={!canViewInteractions}
                         readOnly={!canManageInteractions}
                         useCanonicalInteractions={useCanonicalInteractions}
