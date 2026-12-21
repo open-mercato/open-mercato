@@ -16,10 +16,11 @@ const dealStatusVocabularyResponseSchema = z.object({
 export const dealStatusVocabularyQueryKey = (scopeVersion: number) =>
   ['customers', 'settings', 'deal-status-vocabulary', `scope:${scopeVersion}`] as const
 
-export function useDealStatusVocabulary() {
+export function useDealStatusVocabulary({ enabled = true }: { enabled?: boolean } = {}) {
   const scopeVersion = useOrganizationScopeVersion()
   const query = useQuery({
     queryKey: dealStatusVocabularyQueryKey(scopeVersion),
+    enabled,
     staleTime: 60_000,
     placeholderData: undefined,
     queryFn: async ({ signal }) => {

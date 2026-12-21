@@ -3,6 +3,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CustomerEmailConversationShare, CustomerInteraction } from '../data/entities'
+import type { SharedChannelRelation } from './visibilityFilter'
 
 const logger = createLogger('customers')
 
@@ -268,6 +269,29 @@ export async function canShareConversation(
  * predicate bounded and truncation is logged rather than silent.
  */
 export const SHARED_CHANNEL_ARM_MAX = 500
+
+export function resolveSharedChannelRelation(em: EntityManager): SharedChannelRelation | null {
+  const meta = em.getMetadata().getByClassName('CommunicationChannel', false)
+  if (!meta) return null
+  const requiredName = (value: string | undefined) => {
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new Error('[internal] communication channel metadata is missing an expected property')
+    }
+    return value
+  }
+  const column = (name: keyof SharedChannelRelation['columns']) => requiredName(meta.properties?.[name]?.fieldNames?.[0])
+  return {
+    table: requiredName(meta.tableName),
+    columns: {
+      id: column('id'),
+      tenantId: column('tenantId'),
+      organizationId: column('organizationId'),
+      visibility: column('visibility'),
+      deletedAt: column('deletedAt'),
+      userId: column('userId'),
+    },
+  }
+}
 
 /**
  * Ids of channels marked as shared team mailboxes in this scope.

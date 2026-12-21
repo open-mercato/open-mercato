@@ -14,6 +14,7 @@ import type {
   AuditHistoryOrganizationScope,
 } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
+import { canonicalizeResourceTag } from '@open-mercato/shared/lib/crud/cache'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { defaultLocale } from '@open-mercato/shared/lib/i18n/config'
@@ -1149,12 +1150,28 @@ export class RecordLockService {
     }
 
     const parsedHeaders = this.normalizeMutationHeaders(input.headers)
+    const canonicalHeaderKind = parsedHeaders.resourceKind ? canonicalizeResourceTag(parsedHeaders.resourceKind) : null
+    const aliasInput: RecordLockMutationValidationInput =
+      parsedHeaders.resourceKind
+      && parsedHeaders.resourceKind !== input.resourceKind
+      && canonicalHeaderKind !== null
+      && canonicalHeaderKind === canonicalizeResourceTag(input.resourceKind)
+        ? { ...input, resourceKind: parsedHeaders.resourceKind }
+        : input
     const keepMineResolution = parsedHeaders.resolution === 'accept_mine' || parsedHeaders.resolution === 'merged'
       ? parsedHeaders.resolution
       : null
     const hasKeepMineIntent = keepMineResolution !== null
     const now = new Date()
-    const activeLocks = await this.findActiveLocks(input, now)
+    let activeLocks = await this.findActiveLocks(input, now)
+    let lockScope: RecordLockMutationValidationInput = input
+    if (!activeLocks.length && aliasInput !== input) {
+      const aliasLocks = await this.findActiveLocks(aliasInput, now)
+      if (aliasLocks.length) {
+        activeLocks = aliasLocks
+        lockScope = aliasInput
+      }
+    }
     const ownedActiveLock = activeLocks.find((lock) => lock.lockedByUserId === input.userId) ?? null
     const competingLock = activeLocks.find((lock) => lock.lockedByUserId !== input.userId) ?? null
     const shouldReleaseOnSuccess = Boolean(
@@ -1197,9 +1214,12 @@ export class RecordLockService {
       }
     }
 
-    const existingConflict = parsedHeaders.conflictId
+    let existingConflict = parsedHeaders.conflictId
       ? await this.findConflictById(parsedHeaders.conflictId, input)
       : null
+    if (!existingConflict && parsedHeaders.conflictId && aliasInput !== input) {
+      existingConflict = await this.findConflictById(parsedHeaders.conflictId, aliasInput)
+    }
 
     if (existingConflict) {
       const canResolveExistingConflict = existingConflict.status === 'pending'
@@ -1247,7 +1267,13 @@ export class RecordLockService {
 
     const baseActionLogId = parsedHeaders.baseLogId ?? ownedActiveLock?.baseActionLogId ?? null
     const requiresHistory = !existingConflict && Boolean(baseActionLogId || ownedActiveLock)
-    const latest = await this.findLatestActionLogForGuard(input, requiresHistory)
+    let latest = await this.findLatestActionLogForGuard(input, requiresHistory && aliasInput === input)
+    let auditScope: RecordLockMutationValidationInput = input
+    if (!latest && aliasInput !== input) {
+      latest = await this.findLatestActionLogForGuard(aliasInput, requiresHistory)
+      if (latest) auditScope = aliasInput
+    }
+    const conflictScope = auditScope !== input ? auditScope : lockScope
     if (!existingConflict) {
       const hasConflictingBaseLog = Boolean(
         latest?.id
@@ -1268,7 +1294,7 @@ export class RecordLockService {
       if (isConflictingWrite) {
         if (keepMineResolution && canOverrideIncoming) {
           const autoResolvedConflict = await this.createConflict({
-            scope: input,
+            scope: conflictScope,
             baseActionLogId,
             incomingActionLogId: latest?.id ?? null,
             conflictActorUserId: input.userId,
@@ -1288,7 +1314,7 @@ export class RecordLockService {
         }
 
         const conflict = await this.createConflict({
-          scope: input,
+          scope: conflictScope,
           baseActionLogId,
           incomingActionLogId: latest?.id ?? null,
           conflictActorUserId: input.userId,
