@@ -2097,4 +2097,107 @@ describe('TimeEntryDialog — project mode (#6989)', () => {
       'The project and the customer follow from the task — you do not pick them separately.',
     )
   })
+
+  it('shows the entry author instead of the viewer when editing another staff member entry', async () => {
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        staff_member_id: '88888888-8888-4888-8888-888888888888',
+        staffMemberName: 'Priya Nair',
+        date: '2026-07-20',
+        duration_minutes: 60,
+        description: 'Priya entry',
+        task_id: null,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    renderDialog({ entryId: ENTRY_ID })
+
+    await waitFor(() =>
+      expect(screen.getByTestId('entry-dialog-creator').textContent).toContain('Priya Nair'),
+    )
+    expect(screen.getByTestId('entry-dialog-creator').textContent).not.toContain('Anna Nowak')
+  })
+
+  it('falls back to unknown author instead of the viewer when another member name is unavailable', async () => {
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        staff_member_id: '88888888-8888-4888-8888-888888888888',
+        staffMemberName: null,
+        date: '2026-07-20',
+        duration_minutes: 60,
+        description: 'Missing author name',
+        task_id: null,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    renderDialog({ entryId: ENTRY_ID })
+
+    await waitFor(() =>
+      expect(screen.getByTestId('entry-dialog-creator').textContent).toBe(
+        'The entry author is assigned automatically and is not editable.',
+      ),
+    )
+    expect(screen.getByTestId('entry-dialog-creator').textContent).not.toContain('Anna Nowak')
+  })
+
+  it('shows the viewer when editing their own entry without staffMemberName', async () => {
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        staff_member_id: SELF_ID,
+        date: '2026-07-20',
+        duration_minutes: 60,
+        description: 'Own entry',
+        task_id: null,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    renderDialog({ entryId: ENTRY_ID })
+
+    await waitFor(() =>
+      expect(screen.getByTestId('entry-dialog-creator').textContent).toContain('Anna Nowak'),
+    )
+  })
+
+  it('saves an edited taskless timer entry without requiring a task', async () => {
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        staff_member_id: SELF_ID,
+        date: '2026-07-20',
+        duration_minutes: 1,
+        description: 'Project-only timer entry',
+        task_id: null,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    renderDialog({ entryId: ENTRY_ID })
+
+    await waitFor(() => expect(projectSelect().value).toBe(PROJECT_ID))
+    fireEvent.change(durationInput(), { target: { value: '45m' } })
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalled())
+    expect(lastWriteBody()).toEqual(
+      expect.objectContaining({ id: ENTRY_ID, timeProjectId: PROJECT_ID, durationMinutes: 45 }),
+    )
+  })
 })

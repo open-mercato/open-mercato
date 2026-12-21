@@ -1,16 +1,20 @@
 import { expect, test } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { config as loadEnv } from 'dotenv';
 import { fileURLToPath } from 'node:url';
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures';
 import {
   createOrganizationFixture,
   deleteOrganizationIfExists,
 } from '@open-mercato/core/helpers/integration/authFixtures';
 import { inspectTenantEncryptionSecret } from '@open-mercato/shared/lib/encryption/keyPolicy';
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes';
 
 /**
  * TC-CUSTOMERS-SEED-001: `mercato customers seed-examples` stays idempotent when tenant
@@ -160,4 +164,81 @@ test.describe('customers seed-examples idempotency under encryption', () => {
       await deleteOrganizationIfExists(request, token, organizationId);
     }
   });
+});
+
+test('seed-perf validates tenant ownership and resumes an encrypted dataset without adding rows', async ({ request }) => {
+  test.slow();
+  const token = await getAuthToken(request, 'admin');
+  const { tenantId, userId } = getTokenScope(token);
+  expect(tenantId).toBeTruthy();
+  expect(userId).toBeTruthy();
+
+  const suffix = randomUUID();
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'tc-customers-seed-perf-'));
+  const output = path.join(directory, 'output');
+  const ownersFile = path.join(directory, 'owners.json');
+  const foreignTenantId = randomUUID();
+  const foreignUserId = randomUUID();
+  let organizationId: string | null = null;
+
+  try {
+    organizationId = await createOrganizationFixture(request, token, { name: `Perf seed ${suffix}`, tenantId });
+    const seedArgs = [
+      'customers', 'seed-perf', '--tier', 'XS', '--scale', '0.005', '--batch', '4',
+      '--anchor', '2026-11-26', '--owners-file', ownersFile, '--out-dir', output,
+    ];
+    const readRows = () => withClient(async (client) => (await client.query<{
+      id: string;
+      display_name: string;
+      owner_user_id: string;
+    }>(
+      'select id, display_name, owner_user_id from customer_entities where tenant_id = $1 and organization_id = $2 order by id',
+      [tenantId, organizationId],
+    )).rows);
+    const runRejected = (args: string[]) => spawnSync(process.execPath, [cliBin, ...args], {
+      cwd: appDir, encoding: 'utf8', env: cliEnv, timeout: 15_000,
+    });
+
+    await withClient(async (client) => {
+      await client.query('insert into tenants (id, name, created_at, updated_at) values ($1, $2, now(), now())', [foreignTenantId, `Perf seed control ${suffix}`]);
+      await client.query(
+        'insert into users (id, tenant_id, email, created_at) values ($1, $2, $3, now())',
+        [foreignUserId, foreignTenantId, `perf-seed-${suffix}@example.test`],
+      );
+    });
+
+    await writeFile(ownersFile, JSON.stringify({ owners: [{ userId: foreignUserId }] }));
+    const rejectedOwner = runRejected([...seedArgs, '--tenant', tenantId, '--org', organizationId]);
+    expect(rejectedOwner.status).toBe(2);
+    expect(rejectedOwner.stderr).toContain('Every owner must be an existing user of the selected tenant');
+    const rejectedScope = runRejected([...seedArgs, '--tenant', foreignTenantId, '--org', organizationId]);
+    expect(rejectedScope.status).not.toBe(0);
+    expect(rejectedScope.stderr).toMatch(/organization must.*belong|Database CLI tenant binding is unavailable/i);
+    expect(await readRows()).toEqual([]);
+
+    await writeFile(ownersFile, JSON.stringify({ owners: [{ userId }] }));
+    activateEncryptionMaps(tenantId, organizationId);
+    const validArgs = [...seedArgs, '--tenant', tenantId, '--org', organizationId];
+    expect(runMercato(validArgs)).toContain('verification passed');
+    const seeded = await readRows();
+    expect(seeded).toHaveLength(10);
+    expect(seeded.every((row) => row.owner_user_id === userId && isEncryptedPayloadShape(row.display_name))).toBe(true);
+    const manifest = JSON.parse(await readFile(path.join(output, 'manifest.json'), 'utf8')) as unknown;
+    expect(manifest).toMatchObject({ tenantId, organizationId, counts: { customer_entities: 10 } });
+
+    expect(runMercato([...validArgs, '--resume'])).toContain('resuming at entity 10/10');
+    expect(await readRows()).toEqual(seeded);
+  } finally {
+    try {
+      if (organizationId) {
+        await deleteOrganizationIfExists(request, token, organizationId);
+      }
+      await withClient(async (client) => {
+        await client.query('delete from users where id = $1 and tenant_id = $2', [foreignUserId, foreignTenantId]);
+        await client.query('delete from tenants where id = $1', [foreignTenantId]);
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
 });

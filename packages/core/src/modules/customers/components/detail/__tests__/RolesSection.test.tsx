@@ -5,12 +5,15 @@ import * as React from 'react'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { RolesSection } from '../RolesSection'
 
 const readApiResultOrThrowMock = jest.fn()
 const apiCallOrThrowMock = jest.fn()
 const apiCallMock = jest.fn()
 const reportErrorMock = jest.fn()
+const scopedHeadersLog: Array<Record<string, string>> = []
 let mockGrantedFeatures: string[]
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -21,6 +24,14 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
   apiCallOrThrow: (...args: unknown[]) => apiCallOrThrowMock(...args),
   readApiResultOrThrow: (...args: unknown[]) => readApiResultOrThrowMock(...args),
+  withScopedApiRequestHeaders: async (headers: Record<string, string>, run: () => Promise<unknown>) => {
+    scopedHeadersLog.push(headers)
+    return run()
+  },
+}))
+
+jest.mock('@open-mercato/ui/backend/conflicts', () => ({
+  surfaceRecordConflict: jest.fn(() => false),
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
@@ -107,6 +118,9 @@ describe('RolesSection', () => {
   beforeEach(() => {
     mockGrantedFeatures = ['customers.roles.view', 'customers.people.view', 'customers.roles.manage', 'customers.settings.manage']
     reportErrorMock.mockReset()
+    scopedHeadersLog.length = 0
+    jest.mocked(surfaceRecordConflict).mockReset()
+    jest.mocked(surfaceRecordConflict).mockReturnValue(false)
     jest.mocked(flash).mockClear()
     apiCallOrThrowMock.mockReset()
     apiCallOrThrowMock.mockResolvedValue({})
@@ -538,5 +552,58 @@ describe('RolesSection', () => {
     })
     expect(screen.getByText('create-mode')).toBeInTheDocument()
     expect(rolesFetches).toBe(1)
+  })
+
+  it('sends the dialog-open updatedAt snapshot on reassign and surfaces 409 conflicts via the conflict bar while refreshing (#8869)', async () => {
+    const initialVersion = '2026-12-01T10:00:00.000Z'
+    const refreshedVersion = '2026-12-01T10:00:05.000Z'
+    let rolesFetches = 0
+    readApiResultOrThrowMock.mockImplementation(async (path: string) => {
+      if (path === '/api/customers/companies/company-1/roles') {
+        rolesFetches += 1
+        return {
+          items: [
+            rolesFetches === 1
+              ? { id: 'role-1', roleType: 'account_manager', userId: 'user-1', userName: 'Priya Nair', updatedAt: initialVersion }
+              : { id: 'role-1', roleType: 'account_manager', userId: 'user-3', userName: 'Marta Lopez', updatedAt: refreshedVersion },
+          ],
+        }
+      }
+      if (path === '/api/customers/dictionaries/person-company-roles') {
+        return { items: [{ id: 'rt-1', value: 'account_manager', label: 'Account manager' }] }
+      }
+      return { items: [] }
+    })
+    const conflict = Object.assign(new Error('record_modified'), {
+      status: 409,
+      body: {
+        error: 'record_modified',
+        code: 'optimistic_lock_conflict',
+        currentUpdatedAt: refreshedVersion,
+        expectedUpdatedAt: initialVersion,
+      },
+    })
+    apiCallOrThrowMock.mockRejectedValueOnce(conflict)
+    jest.mocked(surfaceRecordConflict).mockReturnValueOnce(true)
+
+    renderWithProviders(<RolesSection entityType="company" entityId="company-1" entityName="Acme" />)
+
+    fireEvent.click(await screen.findByText('change-role-1'))
+    fireEvent.click(await screen.findByText('reassign-role-1'))
+
+    await waitFor(() => {
+      expect(scopedHeadersLog).toContainEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: initialVersion })
+    })
+    await waitFor(() => {
+      expect(surfaceRecordConflict).toHaveBeenCalledWith(
+        conflict,
+        expect.any(Function),
+        expect.objectContaining({ onRefresh: expect.any(Function) }),
+      )
+    })
+    expect(await screen.findByText('Marta Lopez')).toBeInTheDocument()
+    expect(screen.queryByText('reassign-role-1')).not.toBeInTheDocument()
+    expect(flash).not.toHaveBeenCalled()
+    expect(rolesFetches).toBe(2)
   })
 })
