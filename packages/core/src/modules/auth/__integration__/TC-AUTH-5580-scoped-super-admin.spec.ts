@@ -84,7 +84,7 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
         `/api/directory/organizations?view=options&tenantId=${randomUUID()}`,
         { token: userToken },
       )
-      expect(foreignTenantOrgs.status(), 'org-restricted super-admin must not query another tenant').toBe(400)
+      expect(foreignTenantOrgs.status(), 'org-restricted super-admin must not query another tenant').toBe(403)
 
       const userOrgBList = await apiRequestWithSelectedOrg(
         request,
@@ -221,7 +221,7 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
         }
       }
       if (cleanupErrors.length > 0) {
-        throw cleanupErrors[0]
+        throw new AggregateError(cleanupErrors, 'TC-AUTH-5580 cleanup failed')
       }
     }
   })

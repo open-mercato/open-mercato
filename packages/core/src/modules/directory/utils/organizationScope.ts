@@ -355,7 +355,7 @@ export async function resolveOrganizationScope({
     acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: contextOrgId })
   } catch (err) {
     logger.error('Failed to resolve ACL for organization scope', { err, userId: auth.sub, tenantId })
-    reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_acl_failed', attributes: { userId: auth.sub, tenantId } })
+    reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_acl_failed' })
     const failedScope: OrganizationScope = {
       selectedId: null,
       filterIds: [],
@@ -373,7 +373,7 @@ export async function resolveOrganizationScope({
       acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: actorOrgId })
     } catch (err) {
       logger.error('Failed to resolve ACL for clamped organization scope', { err, userId: auth.sub, tenantId })
-      reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_clamped_acl_failed', attributes: { userId: auth.sub, tenantId } })
+      reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_clamped_acl_failed' })
       const failedScope: OrganizationScope = {
         selectedId: null,
         filterIds: [],
