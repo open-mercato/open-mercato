@@ -201,6 +201,7 @@ export function ActivitiesSection({
   const [serverSearchTerm, setServerSearchTerm] = React.useState('')
   const [sortMode, setSortMode] = React.useState<HistorySortMode>('recent')
   const [loadFailed, setLoadFailed] = React.useState(false)
+  const [loadedRefreshKey, setLoadedRefreshKey] = React.useState(refreshKey)
   const [activities, setActivities] = React.useState<InteractionSummary[]>([])
   const [loading, setLoading] = React.useState(false)
   const [hasMore, setHasMore] = React.useState(false)
@@ -322,6 +323,7 @@ export function ActivitiesSection({
       const canonicalHasMore = browsedPages.hasMore || Boolean(searchedPages?.hasMore)
 
       if (useCanonicalInteractions || !canViewLegacyActivities) {
+        setLoadedRefreshKey(refreshKey)
         setActivities(sortHistoryActivities(canonicalItems, sortMode))
         setHasMore(canonicalHasMore)
         return
@@ -374,6 +376,7 @@ export function ActivitiesSection({
           merged.push(item)
         }
       }
+      setLoadedRefreshKey(refreshKey)
       setActivities(sortHistoryActivities(merged, sortMode))
       setHasMore(canonicalHasMore || legacyTotalPages > loadedPages)
     } catch (error) {
@@ -573,7 +576,7 @@ export function ActivitiesSection({
         <>
           <ActivityTimeline
             activities={visibleActivities}
-            onEdit={onEditActivity}
+            onEdit={loadedRefreshKey === refreshKey ? onEditActivity : undefined}
             onMarkDone={readOnly || !canMarkDone ? undefined : handleMarkDone}
             onDelete={readOnly ? undefined : deleteActivity}
             canDelete={canDeleteActivity}
