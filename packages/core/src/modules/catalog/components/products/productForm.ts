@@ -5,6 +5,8 @@ import { formatLocaleNumberInput, parseLocaleNumber } from "@open-mercato/shared
 import type { ReferenceUnitCode } from "@open-mercato/shared/lib/units/unitCodes";
 import {
   CATALOG_CONFIGURABLE_PRODUCT_TYPES,
+  CATALOG_SKU_MAX_LENGTH,
+  CATALOG_SKU_PATTERN,
   type CatalogProductOptionSchema,
   type CatalogProductType,
 } from "../../data/types";
@@ -220,11 +222,8 @@ export const productFormSchema = z
     sku: z
       .string()
       .trim()
-      .regex(
-        /^[A-Za-z0-9\-_\.]*$/,
-        "catalog.products.validation.skuFormat",
-      )
-      .max(191)
+      .regex(CATALOG_SKU_PATTERN, "catalog.products.validation.skuFormat")
+      .max(CATALOG_SKU_MAX_LENGTH)
       .optional(),
     productType: z.string().optional(),
     description: z.string().optional(),

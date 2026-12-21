@@ -611,7 +611,7 @@ export function createPostgresReadService(
     db: SearchTokenDbExecutor,
     input: LogicalTokenLookupInput,
   ): Promise<SearchTokenLookupResult> => {
-    const { entityType, tokens, legacyHashes, fields, scope, maxCrossTenantScopes, keyDeps } = input
+    const { entityType, tokens, legacyHashes, fields, scope, maxCrossTenantScopes, keyDeps, readScopedIds } = input
     if (isExplicitEmptyOrganizationScope(scope)) {
       return { matched: true, ids: [] }
     }
@@ -621,6 +621,12 @@ export function createPostgresReadService(
 
     const scopedFields = (fields ?? []).filter((field) => typeof field === 'string' && field.length > 0)
     const orgIds = resolveOrganizationIds(scope)
+    const readIds = async (statement: Parameters<NonNullable<typeof readScopedIds>>[1], readRows: () => Promise<Array<{ entity_id?: unknown }>>) => {
+      const readDirectly = async () => (await readRows())
+        .map((row) => row.entity_id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      return readScopedIds ? readScopedIds(db, statement, 'entity_id', readDirectly) : readDirectly()
+    }
 
     const ids = await deps.withStorageModeRetry(db as unknown as SearchTokenProbeExecutor, async (mode) => {
       if (mode !== 'compact_v2') {
@@ -654,14 +660,10 @@ export function createPostgresReadService(
           builder = builder.where('organization_id', 'in', orgIds)
         }
 
-        const rows = (await builder
+        const query = builder
           .groupBy('entity_id')
           .having(sql<boolean>`count(distinct token_hash) >= ${legacyHashes.length}`)
-          .execute()) as Array<{ entity_id?: unknown }>
-
-        return rows
-          .map((row) => (typeof row.entity_id === 'string' ? row.entity_id : null))
-          .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        return readIds(query, () => query.execute())
       }
 
       const entityTypeId = await deps.lookupEntityTypeId(db, entityType)
@@ -719,10 +721,7 @@ export function createPostgresReadService(
             having ${buildCompactMultiWordHavingSql(sql.ref('st.token_hash'), hashesByWord, isMultiKey)}
           `
 
-      const result = await querySql.execute(db)
-      return result.rows
-        .map((row) => (typeof row.entity_id === 'string' ? row.entity_id : null))
-        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      return readIds(querySql, async () => (await querySql.execute(db)).rows)
     })
 
     return { matched: true, ids }
@@ -746,6 +745,7 @@ export function createPostgresReadService(
         scope,
         maxCrossTenantScopes,
         keyDeps,
+        ...(input.readScopedIds ? { readScopedIds: input.readScopedIds } : {}),
       })
     }
 
