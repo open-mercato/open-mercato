@@ -207,6 +207,7 @@ describe('LastOperationBanner', () => {
     jest.mocked(useLastOperation).mockImplementation(store.useLastOperation)
     jest.mocked(dismissOperation).mockImplementation(store.dismissOperation)
     jest.useFakeTimers()
+    store.setOperationOwner('user', { tenantId: 'tenant', organizationId: 'org' })
     store.clearAllOperations()
     const entry = { ...mockOperation, resourceKind: null, resourceId: null, executedAt: new Date().toISOString() }
     store.pushOperation({ ...entry, id: 'displayed', undoToken: 'displayed-token' })
@@ -253,6 +254,7 @@ describe('LastOperationBanner', () => {
     jest.mocked(useLastOperation).mockImplementation(store.useLastOperation)
     jest.mocked(dismissOperation).mockImplementation(store.dismissOperation)
     jest.useFakeTimers()
+    store.setOperationOwner('user', { tenantId: 'tenant', organizationId: 'org' })
     store.clearAllOperations()
     const entry = { ...mockOperation, resourceKind: null, resourceId: null, executedAt: new Date().toISOString() }
     store.pushOperation({ ...entry, id: 'older', undoToken: 'older-token' })
