@@ -16,7 +16,6 @@ import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/h
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withNextRuntime } from '@open-mercato/core/helpers/integration/nextRuntime'
 import type { createRequestContainer as CreateRequestContainerFn } from '@open-mercato/shared/lib/di/container'
-import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import {
   buildBusinessRulePayload,
   cleanupBusinessRulesUser,
@@ -118,7 +117,6 @@ async function dispatchCompanyUpdatedEvent(
           event: 'customers.company.updated',
           payload: { id: input.companyId, displayName: input.displayName },
           options: { tenantId: input.tenantId, organizationId: input.organizationId },
-          scopeProvenance: eventScopeProvenanceVersion,
           targetSubscriberIds: ['business_rules:crud-rule-trigger'],
         },
         createdAt: new Date().toISOString(),
@@ -128,7 +126,6 @@ async function dispatchCompanyUpdatedEvent(
         attemptNumber: 1,
         queueName: 'events',
         resolve: container.resolve.bind(container),
-        container,
       },
     )
   } finally {

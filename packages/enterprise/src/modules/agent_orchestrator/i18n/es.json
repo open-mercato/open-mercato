@@ -275,6 +275,7 @@
   "agent_orchestrator.audit.traceCapturePolicy.update": "Actualizar la política de captura de trazas",
   "agent_orchestrator.caseload.actions.approveAria": "Aprobar propuesta",
   "agent_orchestrator.caseload.actions.rejectAria": "Rechazar propuesta",
+  "agent_orchestrator.caseload.agentNameUnavailable": "Nombre del agente no disponible",
   "agent_orchestrator.caseload.bulk.clear": "Limpiar",
   "agent_orchestrator.caseload.bulk.needsOption": "{count} necesitan que se elija una opción antes de aprobarse.",
   "agent_orchestrator.caseload.bulk.selectAll": "Seleccionar todo",
@@ -1966,6 +1967,5 @@
   "agent_orchestrator.webSearch.activity.stage.reading": "Leyendo páginas",
   "agent_orchestrator.webSearch.activity.title": "Búsqueda web",
   "agent_orchestrator.workInbox.disposition.title": "Propuesta del agente para revisar: {agent}",
-  "notifications.categories.agent_orchestrator": "Agentes de IA",
-  "agent_orchestrator.caseload.agentNameUnavailable": "Nombre del agente no disponible"
+  "notifications.categories.agent_orchestrator": "Agentes de IA"
 }

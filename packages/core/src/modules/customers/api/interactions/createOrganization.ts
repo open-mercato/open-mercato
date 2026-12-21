@@ -20,14 +20,14 @@ async function canManageInteractionsInOrganization(
   if (ctx.auth?.isSuperAdmin === true) return true
   if (ctx.selectedOrganizationId && ctx.selectedOrganizationId === organizationId) return true
   const actorSub = typeof ctx.auth?.sub === 'string' && ctx.auth.sub.trim().length > 0 ? ctx.auth.sub : null
-  if (!actorSub) return true
+  if (!actorSub) return false
   let rbac: RbacService | null = null
   try {
     rbac = (ctx.container.resolve('rbacService') as RbacService | undefined) ?? null
   } catch {
     rbac = null
   }
-  if (!rbac || typeof rbac.userHasAllFeatures !== 'function') return true
+  if (!rbac || typeof rbac.userHasAllFeatures !== 'function') return false
   return rbac.userHasAllFeatures(actorSub, ['customers.interactions.manage'], { tenantId, organizationId })
 }
 

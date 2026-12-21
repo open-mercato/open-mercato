@@ -209,6 +209,8 @@
   "search.settings.reindexErrorLabel": "La reindexación falló",
   "search.settings.reindexInProgress": "Reindexación en progreso",
   "search.settings.reindexInProgressDetails": "Hay una operación de reindexación en curso. Por favor, espere.",
+  "search.settings.reindexQueuedLabel": "Reindexación iniciada ({{count}} trabajos en cola)",
+  "search.settings.reindexSuccessCountLabel": "{{label}}: {{count}} documentos indexados",
   "search.settings.reindexSuccessLabel": "Reindexación completada",
   "search.settings.status.configured": "Búsqueda vectorial configurada",
   "search.settings.status.notConfigured": "Búsqueda vectorial no configurada",
@@ -254,7 +256,5 @@
   "search.table.sources": "Fuentes",
   "search.table.stats.results": "Resultados",
   "search.table.stats.sources": "Fuentes",
-  "search.table.title": "Resultados de búsqueda",
-  "search.settings.reindexQueuedLabel": "Reindexación iniciada ({{count}} trabajos en cola)",
-  "search.settings.reindexSuccessCountLabel": "{{label}}: {{count}} documentos indexados"
+  "search.table.title": "Resultados de búsqueda"
 }

@@ -56,8 +56,8 @@ describe('resolveInteractionCreateOrganization (#11959)', () => {
     const result = await resolveInteractionCreateOrganization(
       { dealId: DEAL_ID, interactionType: 'task', title: 'Child org task' },
       {
-        auth: { tenantId: TENANT_ID, isSuperAdmin: false },
-        container: { resolve: () => em },
+        auth: { sub: 'user-1', tenantId: TENANT_ID, isSuperAdmin: false },
+        container: { resolve: (key) => key === 'rbacService' ? { userHasAllFeatures: jest.fn().mockResolvedValue(true) } : em },
         organizationScope: { allowedIds: [PARENT_ORG_ID, CHILD_ORG_ID], filterIds: [PARENT_ORG_ID, CHILD_ORG_ID] },
         selectedOrganizationId: PARENT_ORG_ID,
       },
@@ -125,6 +125,26 @@ describe('resolveInteractionCreateOrganization (#11959)', () => {
       expect.objectContaining({ organizationId: { $in: [PARENT_ORG_ID] } }),
       { fields: ['id', 'organizationId'] },
     )
+  })
+
+  it.each([
+    { sub: null, hasRbac: true },
+    { sub: 'user-1', hasRbac: false },
+  ])('does not infer a child organization without verified access (%o)', async ({ sub, hasRbac }) => {
+    const em = { fork: () => ({ findOne: jest.fn().mockResolvedValue({ id: DEAL_ID, organizationId: CHILD_ORG_ID }) }) }
+    const result = await resolveInteractionCreateOrganization({ dealId: DEAL_ID }, {
+      auth: { sub, tenantId: TENANT_ID },
+      container: {
+        resolve: (key) => {
+          if (key === 'em') return em
+          if (!hasRbac) throw new Error('[internal] RBAC unavailable')
+          return { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
+        },
+      },
+      organizationScope: { filterIds: [PARENT_ORG_ID, CHILD_ORG_ID] },
+      selectedOrganizationId: PARENT_ORG_ID,
+    })
+    expect(result.organizationId).toBeUndefined()
   })
 
   it('refuses to route write to descendant organization when actor lacks customers.interactions.manage there', async () => {

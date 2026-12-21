@@ -275,6 +275,7 @@
   "agent_orchestrator.audit.traceCapturePolicy.update": "Aktualizacja zasad przechwytywania śladów",
   "agent_orchestrator.caseload.actions.approveAria": "Zatwierdź propozycję",
   "agent_orchestrator.caseload.actions.rejectAria": "Odrzuć propozycję",
+  "agent_orchestrator.caseload.agentNameUnavailable": "Nazwa agenta niedostępna",
   "agent_orchestrator.caseload.bulk.clear": "Wyczyść",
   "agent_orchestrator.caseload.bulk.needsOption": "Wymaga wyboru wariantu przed zatwierdzeniem: {count}.",
   "agent_orchestrator.caseload.bulk.selectAll": "Zaznacz wszystko",
@@ -1966,6 +1967,5 @@
   "agent_orchestrator.webSearch.activity.stage.reading": "Czytanie stron",
   "agent_orchestrator.webSearch.activity.title": "Wyszukiwanie w sieci",
   "agent_orchestrator.workInbox.disposition.title": "Propozycja agenta do przejrzenia: {agent}",
-  "notifications.categories.agent_orchestrator": "Agenci AI",
-  "agent_orchestrator.caseload.agentNameUnavailable": "Nazwa agenta niedostępna"
+  "notifications.categories.agent_orchestrator": "Agenci AI"
 }
