@@ -702,6 +702,8 @@ describe('staff.timesheets.reports.close (US-G3)', () => {
 
     const payload = broadcastPayload('staff.timesheets.time_report.closed')
     expect(payload).toMatchObject({ id: REPORT_ID, tenantId: TENANT_ID, reference: 'RAP-2026-0042' })
+    const closeCall = mockEmitStaffEvent.mock.calls.find(([id]) => id === 'staff.timesheets.time_report.closed')
+    expect(closeCall?.[2]).toEqual({ tenantId: TENANT_ID, organizationId: ORG_ID })
     expect(payload).not.toHaveProperty('customerId')
     expect(payload).not.toHaveProperty('totalAmount')
     expect(JSON.stringify(payload)).not.toContain(CUSTOMER_ID)
