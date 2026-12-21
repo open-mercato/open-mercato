@@ -44,8 +44,8 @@ Convert three nullable composite indexes on `catalog_price_history_entries` (`ca
 
 ### Phase 1: Schema, migration, and snapshot
 
-- [ ] 1.1 Update CatalogPriceHistoryEntry partial index decorators
-- [ ] 1.2 Add forward migration and update catalog snapshot
+- [x] 1.1 Update CatalogPriceHistoryEntry partial index decorators — 964bafe2ecc
+- [x] 1.2 Add forward migration and update catalog snapshot — f9210094686
 
 ### Phase 2: Tests and verification
 
