@@ -2013,16 +2013,25 @@ function DefaultTimeEntryDialog({
 
         <Alert status="information" data-testid="entry-dialog-creator">
           <AlertDescription>
-            {selfQuery.data?.displayName
-              ? t(
-                  'staff.time_tracking.entryDialog.creator',
-                  'Entry author: {name} — assigned automatically and not editable.',
-                  { name: selfQuery.data.displayName },
-                )
-              : t(
-                  'staff.time_tracking.entryDialog.creatorUnknown',
-                  'The entry author is assigned automatically and is not editable.',
-                )}
+            {(() => {
+              const selfDisplayName = selfQuery.data?.displayName?.trim() || null
+              const authorDisplayName = isEdit
+                ? entry?.staffMemberName?.trim() ||
+                  (entry?.staffMemberId && selfQuery.data?.id && entry.staffMemberId === selfQuery.data.id
+                    ? selfDisplayName
+                    : null)
+                : selfDisplayName
+              return authorDisplayName
+                ? t(
+                    'staff.time_tracking.entryDialog.creator',
+                    'Entry author: {name} — assigned automatically and not editable.',
+                    { name: authorDisplayName },
+                  )
+                : t(
+                    'staff.time_tracking.entryDialog.creatorUnknown',
+                    'The entry author is assigned automatically and is not editable.',
+                  )
+            })()}
           </AlertDescription>
         </Alert>
 
