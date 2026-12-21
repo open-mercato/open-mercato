@@ -1,15 +1,10 @@
-import crypto from 'node:crypto'
-import { encryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 
 export const ENCRYPTED_CREDENTIALS_BLOB_KEY = '__om_encrypted_credentials_blob_v1'
 
-const AES_GCM_IV_BYTES = 12
-const AES_GCM_TAG_BYTES = 16
-const AES_KEY_BYTES = 32
 const MAX_JSON_BYTES = 1024 * 1024
 const MAX_JSON_DEPTH = 64
 const MAX_JSON_NODES = 10000
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
 
 export type CredentialRotationResult =
   | { kind: 'unhandled' | 'unchanged' | 'unreadable' | 'preview' }
@@ -21,24 +16,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function decryptStrictUtf8(payload: string, keyBase64: string | undefined): string | null {
   if (!keyBase64 || !isEncryptedPayloadShape(payload)) return null
-  const parts = payload.split(':')
-  if (parts.length !== 4 || parts[3] !== 'v1') return null
-  const [ivB64, ciphertextB64, tagB64] = parts as [string, string, string, string]
-  const dek = Buffer.from(keyBase64, 'base64')
-  const iv = Buffer.from(ivB64, 'base64')
-  const ciphertext = Buffer.from(ciphertextB64, 'base64')
-  const tag = Buffer.from(tagB64, 'base64')
-  if (dek.length !== AES_KEY_BYTES || iv.length !== AES_GCM_IV_BYTES || tag.length !== AES_GCM_TAG_BYTES) {
-    return null
-  }
-  try {
-    const decipher = crypto.createDecipheriv('aes-256-gcm', dek, iv, { authTagLength: AES_GCM_TAG_BYTES })
-    decipher.setAuthTag(tag)
-    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()])
-    return utf8Decoder.decode(decrypted)
-  } catch {
-    return null
-  }
+  return decryptWithAesGcm(payload, keyBase64, { requireValidUtf8: true })
 }
 
 /** Bounded JSON decoding for rotation: numeric tokens must not pass through IEEE-754. */

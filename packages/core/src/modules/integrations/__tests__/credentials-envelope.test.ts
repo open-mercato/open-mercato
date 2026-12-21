@@ -145,6 +145,22 @@ describe('rotateIntegrationCredentialEnvelope', () => {
     expect(getTarget).not.toHaveBeenCalled()
   })
 
+  it('rejects invalid UTF-8 inside otherwise parseable inner and outer JSON before writes', async () => {
+    const getTarget = jest.fn(async () => current)
+    const invalidInner = encryptBytes(Buffer.concat([Buffer.from('{"secret":"'), Buffer.from([0xff]), Buffer.from('"}')]), previous)
+    const wrapper = JSON.stringify({ [ENCRYPTED_CREDENTIALS_BLOB_KEY]: invalidInner })
+    await expect(rotateIntegrationCredentialEnvelope(wrapper, current, previous, getTarget))
+      .resolves.toEqual({ kind: 'unreadable' })
+
+    const validWrapper = sealCredentials(previous, null)
+    const invalidOuter = encryptBytes(Buffer.concat([
+      Buffer.from(validWrapper.slice(0, -1) + ',"meta":"'), Buffer.from([0xff]), Buffer.from('"}'),
+    ]), previous)
+    await expect(rotateIntegrationCredentialEnvelope(invalidOuter, current, previous, getTarget))
+      .resolves.toEqual({ kind: 'unhandled' })
+    expect(getTarget).not.toHaveBeenCalled()
+  })
+
   it('returns unhandled for plain JSON without wrapper key and for unopenable outer ciphertext', async () => {
     const getTarget = jest.fn(async () => current)
 
