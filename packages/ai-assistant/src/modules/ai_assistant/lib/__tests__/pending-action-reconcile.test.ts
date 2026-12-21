@@ -302,6 +302,29 @@ describe('executePendingActionReconcile', () => {
     )
   })
 
+  it('populates a non-empty fallback message when not_applied omits a reason', async () => {
+    const row = makeRow()
+    const { repo } = makeRepoStub(row)
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+
+    const result = await executePendingActionReconcile({
+      action: row,
+      ctx,
+      outcome: 'not_applied',
+      auditVerified: true,
+      repo,
+      emitEvent,
+      now: staleNow,
+      staleAfterSeconds: 1800,
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('expected ok')
+    expect(result.executionResult.error?.code).toBe(PENDING_ACTION_RECONCILED_NOT_APPLIED_CODE)
+    expect(result.executionResult.error?.message).toBe('Reconciled as not applied')
+    expect(result.executionResult.reconciliation?.reason).toBeUndefined()
+  })
+
   it('reconciles a stale executing row as applied into terminal confirmed with recordId', async () => {
     const row = makeRow()
     const { repo, setStatus } = makeRepoStub(row)

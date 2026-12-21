@@ -18,6 +18,7 @@
  * real handler completion wins cleanly and is never overwritten.
  */
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AiPendingActionRepository } from '../data/repositories/AiPendingActionRepository'
@@ -279,6 +280,15 @@ export async function executePendingActionReconcile(
   }
 
   const nextStatus = outcome === 'applied' ? 'confirmed' : 'failed'
+  const notAppliedMessage =
+    outcome === 'not_applied'
+      ? (trimmedReason.length > 0
+          ? trimmedReason
+          : (await resolveTranslations()).translate(
+              'ai_assistant.pendingActions.detail.reconciledNotApplied',
+              'Reconciled as not applied',
+            ))
+      : ''
   const executionResult: AiPendingActionExecutionResult =
     outcome === 'applied'
       ? {
@@ -289,8 +299,7 @@ export async function executePendingActionReconcile(
       : {
           error: {
             code: PENDING_ACTION_RECONCILED_NOT_APPLIED_CODE,
-            // Left empty when no reason is supplied so the client supplies localized copy.
-            message: trimmedReason,
+            message: notAppliedMessage,
           },
           reconciliation,
         }

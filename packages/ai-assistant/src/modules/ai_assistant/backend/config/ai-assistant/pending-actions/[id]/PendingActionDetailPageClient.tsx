@@ -254,12 +254,17 @@ export function ReconcilePendingActionDialog({
 
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault()
+        submit()
+        return
+      }
       if (event.key === 'Escape') {
         event.preventDefault()
         onOpenChange(false)
       }
     },
-    [onOpenChange],
+    [onOpenChange, submit],
   )
 
   return (

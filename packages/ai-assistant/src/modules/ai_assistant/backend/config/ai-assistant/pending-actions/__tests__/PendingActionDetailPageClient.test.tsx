@@ -467,6 +467,67 @@ describe('PendingActionDetailPageClient', () => {
     expect(screen.getByText(/1680s/)).toBeTruthy()
   })
 
+  it('submits reconciliation via Cmd/Ctrl+Enter only after audit verification is checked', async () => {
+    let action = makeAction({
+      status: 'executing',
+      resolvedAt: '2026-10-22T10:01:00.000Z',
+      reconciliation: {
+        eligible: true,
+        stale: true,
+        startedAt: '2026-10-22T10:01:00.000Z',
+        staleAfterSeconds: 1800,
+        ageSeconds: 2400,
+        retryAfterSeconds: 0,
+        correlationId: 'corr-kb-1',
+        canReconcile: true,
+      },
+    })
+    respondWith((url) => {
+      if (url.endsWith('/reconcile')) {
+        action = makeAction({
+          status: 'confirmed',
+          executionResult: {
+            recordId: 'prod-42',
+            reconciliation: {
+              outcome: 'applied',
+              auditVerified: true,
+              reconciledByUserId: 'approver-1',
+              reconciledAt: '2026-10-22T10:41:00.000Z',
+            },
+          },
+        })
+        return { ok: true, status: 200, result: { ok: true, pendingAction: action } }
+      }
+      return { ok: true, status: 200, result: action }
+    })
+    renderWithProviders(<PendingActionDetailPageClient id={ACTION_ID} />, { dict })
+
+    fireEvent.click(await screen.findByText(dict['ai_assistant.pendingActions.actions.reconcile']))
+    fireEvent.click(await screen.findByText(dict['ai_assistant.pendingActions.reconcileDialog.outcomeApplied']))
+    const recordIdInput = screen.getByLabelText(dict['ai_assistant.pendingActions.reconcileDialog.recordIdLabel'])
+    fireEvent.change(recordIdInput, { target: { value: 'prod-42' } })
+
+    await act(async () => {
+      fireEvent.keyDown(recordIdInput, { key: 'Enter', ctrlKey: true })
+    })
+    expect(postedCalls()).toHaveLength(0)
+
+    fireEvent.click(screen.getByLabelText(dict['ai_assistant.pendingActions.reconcileDialog.auditVerifiedLabel']))
+    await act(async () => {
+      fireEvent.keyDown(recordIdInput, { key: 'Enter', metaKey: true })
+    })
+
+    await waitFor(() => expect(postedCalls()).toHaveLength(1))
+    const [url, init] = postedCalls()[0] as [string, RequestInit]
+    expect(url).toBe(`${DETAIL_URL}/reconcile`)
+    expect(JSON.parse(String(init.body))).toEqual({
+      outcome: 'applied',
+      auditVerified: true,
+      recordId: 'prod-42',
+    })
+    expect(await screen.findByText(dict['ai_assistant.pendingActions.detail.reconciledApplied'])).toBeTruthy()
+  })
+
   it('renders the not-found state on 404', async () => {
     respondWith(() => ({ ok: false, status: 404, result: { error: 'nope', code: 'pending_action_not_found' } }))
     renderWithProviders(<PendingActionDetailPageClient id={ACTION_ID} />, { dict })
