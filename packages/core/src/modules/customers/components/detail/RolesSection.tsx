@@ -5,7 +5,9 @@ import Link from 'next/link'
 import { Plus, Settings, UserCheck } from 'lucide-react'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { apiCall, apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
@@ -286,20 +288,28 @@ function RolesSectionContent({
 
   const handleDialogReassign = React.useCallback(async (assignmentId: string, userId: string) => {
     const fallbackMessage = t('customers.roles.updateFailed', 'Failed to update role assignment.')
+    const expectedUpdatedAt = editingAssignment?.id === assignmentId ? editingAssignment.updatedAt : undefined
     try {
       await runMutationWithContext(
         () =>
-          // optimistic-lock-exempt: role assignment add/remove
-          apiCallOrThrow(`/api/customers/${basePath}/${entityId}/roles?roleId=${assignmentId}`, {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ userId }),
-          }),
+          withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(expectedUpdatedAt),
+            () =>
+              apiCallOrThrow(`/api/customers/${basePath}/${entityId}/roles?roleId=${assignmentId}`, {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ userId }),
+              }),
+          ),
         { roleId: assignmentId, userId },
       )
     } catch (error) {
       logger.error('customers.roles.update failed', { err: error })
       reportRoleError(error, 'customers.role_reassign_failed')
+      if (surfaceRecordConflict(error, t, { onRefresh: () => { void loadRoles() } })) {
+        await loadRoles()
+        return
+      }
       flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
       if (isStaleRoleMutationError(error)) {
         await loadRoles()
@@ -309,7 +319,7 @@ function RolesSectionContent({
     }
     flash(t('customers.roles.reassigned', 'Assignee changed'), 'success')
     await loadRoles()
-  }, [basePath, entityId, loadRoles, runMutationWithContext, t])
+  }, [basePath, editingAssignment, entityId, loadRoles, runMutationWithContext, t])
 
   const getRoleTypeLabel = React.useCallback(
     (value: string) => roleTypes.find((roleType) => roleType.value === value)?.label ?? value,
@@ -336,7 +346,12 @@ function RolesSectionContent({
   }, [displayRoles, getRoleTypeLabel, roleTypes])
 
   const displayEditingAssignment = editingAssignment && (
-    displayRoles.find((role) => role.id === editingAssignment.id && role.userId === editingAssignment.userId)
+    displayRoles.find(
+      (role) =>
+        role.id === editingAssignment.id
+        && role.userId === editingAssignment.userId
+        && (role.updatedAt ?? null) === (editingAssignment.updatedAt ?? null),
+    )
     ?? editingAssignment
   )
 
