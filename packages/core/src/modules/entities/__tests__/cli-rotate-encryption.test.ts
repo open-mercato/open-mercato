@@ -9,6 +9,9 @@ registerEntityIds({
   audit_logs: {
     access_log: 'audit_logs:access_log',
   },
+  integrations: {
+    integration_credentials: 'integrations:integration_credentials',
+  },
 } as any)
 
 const execute = jest.fn()
@@ -220,7 +223,7 @@ describe('entities rotate-encryption-key CLI', () => {
     ).rejects.toThrow('could not be rotated')
 
     // The unopenable field must not reach the encrypt path at all.
-    expect(encryptEntityPayload.mock.calls[0][1]).not.toHaveProperty('resource_id')
+    expect(encryptEntityPayload).not.toHaveBeenCalled()
     // Only the select ran — no UPDATE re-wrapped the ciphertext.
     expect(execute).toHaveBeenCalledTimes(1)
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('opens under neither the previous nor the current tenant key'))
@@ -590,6 +593,78 @@ describe('entities rotate-encryption-key CLI', () => {
     await expect(rotate.run(['--tenant', 'tenant-1', '--org', 'org-1'])).rejects.toThrow('changed concurrently')
     expect(execute.mock.calls[1][0]).toContain('IS NOT DISTINCT FROM ?')
     expect(execute.mock.calls[1][1]).toContain('plain-value')
+  })
+
+  it('refuses rotation before custom document or row writes when encrypted integration credentials lack an active scoped map', async () => {
+    const rotate = cli.find((entry) => entry.command === 'rotate-encryption-key')!
+    getAllMetadata.mockReturnValue([
+      accessLogMetadata,
+      {
+        className: 'IntegrationCredentials',
+        name: 'IntegrationCredentials',
+        tableName: 'integration_credentials',
+        primaryKeys: ['id'],
+        properties: {
+          id: { name: 'id', fieldNames: ['id'], columnTypes: ['uuid'], type: 'uuid' },
+          tenantId: { name: 'tenantId', fieldNames: ['tenant_id'], columnTypes: ['uuid'], type: 'uuid' },
+          organizationId: { name: 'organizationId', fieldNames: ['organization_id'], columnTypes: ['uuid'], type: 'uuid' },
+          credentials: { name: 'credentials', fieldNames: ['credentials'], columnTypes: ['json'], type: 'json' },
+        },
+      },
+    ])
+    find.mockImplementation(async (entity: unknown) => entity === EncryptionMap ? [] : [])
+    execute.mockResolvedValueOnce([{ '?column?': 1 }])
+
+    await expect(
+      rotate.run(['--allow-unsafe-old-key', '--old-key', 'old-secret', '--tenant', 'tenant-1', '--org', 'org-1']),
+    ).rejects.toThrow('lack an active, scoped encryption map')
+
+    expect(find.mock.calls.map((call) => call[0])).not.toContain(CustomFieldDef)
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute.mock.calls[0][0]).toContain('integration_credentials')
+    expect(execute.mock.calls[0][0]).toContain('map.is_active = true')
+    expect(execute.mock.calls[0][0]).toContain('map.deleted_at IS NULL')
+  })
+
+  it('ignores inactive encryption maps and scopes tenant-wide maps to --org', async () => {
+    const rotate = cli.find((entry) => entry.command === 'rotate-encryption-key')!
+    find.mockImplementation(async (entity: unknown) => {
+      if (entity === EncryptionMap) {
+        return [
+          {
+            id: 'map-inactive',
+            entityId: 'audit_logs:access_log',
+            tenantId: 'tenant-1',
+            organizationId: 'org-1',
+            fieldsJson: [{ field: 'resource_id' }],
+            isActive: false,
+            deletedAt: null,
+          },
+          {
+            id: 'map-tenant-wide',
+            entityId: 'audit_logs:access_log',
+            tenantId: 'tenant-1',
+            organizationId: null,
+            fieldsJson: [{ field: 'resource_id' }],
+            isActive: true,
+            deletedAt: null,
+          },
+        ]
+      }
+      if (entity === Organization) {
+        return [
+          { id: 'org-1', tenantId: 'tenant-1' },
+          { id: 'org-2', tenantId: 'tenant-1' },
+        ]
+      }
+      return []
+    })
+    execute.mockResolvedValueOnce([])
+
+    await rotate.run(['--tenant', 'tenant-1', '--org', 'org-1'])
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute.mock.calls[0][1]).toEqual(['tenant-1', 'org-1'])
   })
 
 })

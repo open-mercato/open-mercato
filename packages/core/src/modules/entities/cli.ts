@@ -34,6 +34,10 @@ import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { rotateCustomEntityDocuments } from './lib/rotate-custom-entity-documents'
 import { rehashLookupColumns } from './lib/rehash-lookup-columns'
+import {
+  ENCRYPTED_CREDENTIALS_BLOB_KEY,
+  rotateIntegrationCredentialEnvelope,
+} from '../integrations/lib/credentials-envelope'
 import { Organization } from '../directory/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import crypto from 'node:crypto'
@@ -594,6 +598,72 @@ async function updateEncryptionColumns(
   }
 }
 
+const INTEGRATION_CREDENTIALS_ENTITY_ID = 'integrations:integration_credentials'
+const ROTATION_ENVELOPE_REGEX = '^[A-Za-z0-9+/]{16}:[A-Za-z0-9+/=]*:[A-Za-z0-9+/]{22}==:v1$'
+
+async function findIntegrationCredentialMapGaps(
+  connection: { execute: (query: string, parameters: unknown[]) => Promise<unknown> },
+  metaByEntityId: ReturnType<typeof buildEntityMetaRegistry>,
+  tenantId: string | null,
+  organizationId: string | null,
+): Promise<string[]> {
+  const meta = metaByEntityId.get(INTEGRATION_CREDENTIALS_ENTITY_ID)
+  if (!meta?.tableName) return []
+  const credentialsCol = resolveProperty(meta, 'credentials').columnName
+  if (
+    !credentialsCol
+    || !resolveProperty(meta, 'tenant_id').columnName
+    || !resolveProperty(meta, 'organization_id').columnName
+  ) {
+    return []
+  }
+  const quoteId = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`
+  const table = meta.schema ? `${quoteId(meta.schema)}.${quoteId(meta.tableName)}` : quoteId(meta.tableName)
+  const column = quoteId(credentialsCol)
+  const candidates = await connection.execute(
+    `SELECT 1 FROM ${table} AS candidate
+      WHERE candidate.tenant_id IS NOT NULL
+        AND (?::text IS NULL OR lower(candidate.tenant_id::text) = lower(?::text))
+        AND (?::text IS NULL OR lower(candidate.organization_id::text) = lower(?::text))
+        AND (
+          btrim(btrim(candidate.${column}::text), '"') ~ ?
+          OR (
+            jsonb_typeof(candidate.${column}::jsonb) = 'object'
+            AND candidate.${column}::jsonb ->> ? ~ ?
+          )
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM encryption_maps AS map
+          WHERE map.entity_id = ?
+            AND lower(map.tenant_id::text) = lower(candidate.tenant_id::text)
+            AND (map.organization_id IS NULL OR lower(map.organization_id::text) = lower(candidate.organization_id::text))
+            AND map.deleted_at IS NULL
+            AND map.is_active = true
+            AND jsonb_typeof(map.fields_json) = 'array'
+            AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(map.fields_json) rule
+              WHERE rule->>'field' = ?
+            )
+        )
+      LIMIT 1`,
+    [
+      tenantId,
+      tenantId,
+      organizationId,
+      organizationId,
+      ROTATION_ENVELOPE_REGEX,
+      ENCRYPTED_CREDENTIALS_BLOB_KEY,
+      ROTATION_ENVELOPE_REGEX,
+      INTEGRATION_CREDENTIALS_ENTITY_ID,
+      credentialsCol,
+    ],
+  )
+  if (!Array.isArray(candidates)) {
+    throw new Error('[internal] Invalid encryption map coverage result')
+  }
+  return candidates.length ? [`${INTEGRATION_CREDENTIALS_ENTITY_ID}.${credentialsCol}`] : []
+}
+
 const rotateEncryptionKey: ModuleCli = {
   command: 'rotate-encryption-key',
   async run(rest) {
@@ -658,10 +728,11 @@ const rotateEncryptionKey: ModuleCli = {
 
     const where: any = { deletedAt: null }
     if (tenantIdArg) where.tenantId = tenantIdArg
-    if (organizationIdArg) where.organizationId = organizationIdArg
+    if (organizationIdArg) where.$or = [{ organizationId: organizationIdArg }, { organizationId: null }]
     const allMaps = await em.find(EncryptionMap, where)
     const systemScopedEntityIds = await getSystemScopedEntityIds()
     const maps = allMaps.filter((map: EncryptionMap) => {
+      if (map.isActive === false) return false
       if (!systemScopedEntityIds.has(String(map.entityId))) return true
       console.warn(
         `Skipping ${map.entityId}: system-scoped entity. Its ciphertext is sealed under a system key and cannot be rotated with a tenant key — use "mercato entities backfill-system-encryption" instead.`,
@@ -669,6 +740,20 @@ const rotateEncryptionKey: ModuleCli = {
       return false
     })
     const resolvedMaps = resolveMapsOrFail(maps, metaByEntityId)
+    if (rotate) {
+      const unmappedCredentials = await findIntegrationCredentialMapGaps(
+        conn,
+        metaByEntityId,
+        tenantIdArg,
+        organizationIdArg,
+      )
+      if (unmappedCredentials.length) {
+        failCli(
+          `Stored encrypted integration credentials lack an active, scoped encryption map (${unmappedCredentials.join(', ')}). `
+            + 'Restore the map before rotating. No rows were changed.',
+        )
+      }
+    }
     const customDocuments = await rotateCustomEntityDocuments(em, {
       encryptionService,
       oldKms,
@@ -738,16 +823,54 @@ const rotateEncryptionKey: ModuleCli = {
       if (!list.length) return 0
       const dekAvailable = dryRun ? await hasExistingDek(scope.tenantId) : true
       // The scope pins one tenant, so the current DEK is the same for every row here.
-      const currentDek = rotate && oldKms ? await encryptionService.getDek(scope.tenantId) : null
+      const currentDek = rotate && oldKms && dekAvailable ? await encryptionService.getDek(scope.tenantId) : null
+      if (rotate && oldKms && !oldDekCache.has(scope.tenantId)) {
+        oldDekCache.set(scope.tenantId, await oldKms.getTenantDek(scope.tenantId))
+      }
+      const oldDek = rotate && oldKms ? oldDekCache.get(scope.tenantId) ?? null : null
       let updated = 0
       for (const originalRow of list) {
         const row = decodeEncryptionRow(originalRow, columns)
         const payload: Record<string, unknown> = {}
+        const updates: Record<string, unknown> = {}
+        let wouldRotateCredentials = false
         for (const rule of fields) {
           const resolved = resolveProperty(meta, rule.field)
           const col = resolved?.columnName
           if (!col) continue
           const rawValue = row[col]
+          const originalValue = originalRow[col]
+          if (
+            rotate
+            && oldKms
+            && entityId === INTEGRATION_CREDENTIALS_ENTITY_ID
+            && col === 'credentials'
+            && !rule.hashField
+          ) {
+            const result = await rotateIntegrationCredentialEnvelope(
+              columns.get(col) && typeof rawValue === 'object' ? originalValue : rawValue,
+              currentDek?.key,
+              oldDek?.key,
+              dryRun ? undefined : async () => {
+                const targetDek = await encryptionService.getDek(scope.tenantId)
+                if (!targetDek?.key) {
+                  failCli(`No target data-encryption key available for tenant ${scope.tenantId}. No integration credentials were rotated.`)
+                }
+                return targetDek.key
+              },
+            )
+            if (result.kind === 'rotated') {
+              updates[col] = formatValueForColumn(resolved?.prop, result.ciphertext)
+            } else if (result.kind === 'unreadable') {
+              unrecoverableRows.push({ entityId, field: `${rule.field} (inner blob)`, rowId: row[pk] })
+              console.warn(
+                `Skipping the inner credential blob in ${entityId}.${rule.field} for row ${row[pk]}: the envelope could not be opened and validated with the previous or current tenant key.`,
+              )
+            } else if (result.kind === 'preview') {
+              wouldRotateCredentials = true
+            }
+            if (result.kind !== 'unhandled') continue
+          }
           // Rotate mode only touches values that look like an envelope (candidates to
           // re-key); encrypt mode only touches values that do not (plaintext to seal).
           // A shape-valid envelope encountered in encrypt mode is either already
@@ -757,7 +880,6 @@ const rotateEncryptionKey: ModuleCli = {
           if (isEncryptedPayloadShape(rawValue) ? !rotate : rotate) {
             continue
           }
-          const originalValue = originalRow[col]
           const isStructuredJson = Boolean(columns.get(col)) && rawValue !== null && typeof rawValue === 'object'
           payload[rule.field] = isStructuredJson && typeof originalValue === 'string' ? originalValue.trim() : rawValue
           if (rule.hashField) {
@@ -766,15 +888,10 @@ const rotateEncryptionKey: ModuleCli = {
             if (hashCol) payload[rule.hashField] = row[hashCol]
           }
         }
-        if (rotate && !Object.keys(payload).length) {
+        if (rotate && !Object.keys(payload).length && !Object.keys(updates).length && !wouldRotateCredentials) {
           continue
         }
         if (rotate && oldKms) {
-          let oldDek = oldDekCache.get(scope.tenantId) ?? null
-          if (!oldDekCache.has(scope.tenantId)) {
-            oldDek = await oldKms.getTenantDek(scope.tenantId)
-            oldDekCache.set(scope.tenantId, oldDek)
-          }
           for (const rule of fields) {
             const value = payload[rule.field]
             if (typeof value !== 'string' || !isEncryptedPayloadShape(value)) continue
@@ -808,37 +925,38 @@ const rotateEncryptionKey: ModuleCli = {
             if (value === null || value === undefined) return false
             return rotate ? isEncryptedPayloadShape(value) : !isEncryptedPayloadShape(value)
           })
-          if (wouldChange) updated += 1
+          if (wouldChange || wouldRotateCredentials) updated += 1
           continue
         }
-        const encrypted = await encryptionService.encryptEntityPayload(
-          entityId,
-          payload,
-          scope.tenantId,
-          scope.organizationId,
-          { createMissingDek: !dryRun },
-        )
-        const updates: Record<string, unknown> = {}
-        for (const rule of fields) {
-          const resolved = resolveProperty(meta, rule.field)
-          const col = resolved?.columnName
-          if (!col) continue
-          const nextValue = (encrypted as any)[rule.field]
-          if (nextValue !== undefined && nextValue !== row[col]) {
-            if (!rotate && isEncryptedPayloadShape(row[col])) continue
-            updates[col] = formatValueForColumn(resolved?.prop, nextValue)
-          }
-          if (rule.hashField) {
-            const resolvedHash = resolveProperty(meta, rule.hashField)
-            const hashCol = resolvedHash?.columnName
-            const hashValue = (encrypted as any)[rule.hashField]
-            if (hashCol && hashValue !== undefined && hashValue !== row[hashCol]) {
-              updates[hashCol] = formatValueForColumn(resolvedHash?.prop, hashValue)
+        if (Object.keys(payload).length > 0) {
+          const encrypted = await encryptionService.encryptEntityPayload(
+            entityId,
+            payload,
+            scope.tenantId,
+            scope.organizationId,
+            { createMissingDek: !dryRun },
+          )
+          for (const rule of fields) {
+            const resolved = resolveProperty(meta, rule.field)
+            const col = resolved?.columnName
+            if (!col) continue
+            const nextValue = (encrypted as any)[rule.field]
+            if (nextValue !== undefined && nextValue !== row[col]) {
+              if (!rotate && isEncryptedPayloadShape(row[col])) continue
+              updates[col] = formatValueForColumn(resolved?.prop, nextValue)
+            }
+            if (rule.hashField) {
+              const resolvedHash = resolveProperty(meta, rule.hashField)
+              const hashCol = resolvedHash?.columnName
+              const hashValue = (encrypted as any)[rule.hashField]
+              if (hashCol && hashValue !== undefined && hashValue !== row[hashCol]) {
+                updates[hashCol] = formatValueForColumn(resolvedHash?.prop, hashValue)
+              }
             }
           }
         }
-        if (!Object.keys(updates).length) continue
-        if (!dryRun) {
+        if (!Object.keys(updates).length && !wouldRotateCredentials) continue
+        if (!dryRun && Object.keys(updates).length > 0) {
           await updateEncryptionColumns(conn, qualifiedTable, pk, originalRow, columns, updates, scope)
         }
         updated += 1
@@ -849,7 +967,7 @@ const rotateEncryptionKey: ModuleCli = {
     let total = 0
     for (const { map, mapMeta } of resolvedMaps) {
       const { entityId, meta, fields, tenantId } = mapMeta
-      const scopes = await resolveScopes(tenantId, map.organizationId ? String(map.organizationId) : null)
+      const scopes = await resolveScopes(tenantId, organizationIdArg ?? (map.organizationId ? String(map.organizationId) : null))
       for (const scope of scopes) {
         const updated = await processScope(entityId, meta, fields, scope)
         if (updated > 0) {
