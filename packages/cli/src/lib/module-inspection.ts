@@ -34,23 +34,37 @@ function inspectFiles(manifest: Record<string, unknown>, packageName: string, fi
   return { moduleIds, ...(typeof manifest.version === 'string' ? { version: manifest.version } : {}) }
 }
 
-// GNU tar and bsdtar match member operands as globs; a bracket class keeps `[id]`, `*` and `?` literal in both.
-function archiveMember(relativePath: string): string {
-  return `package/${relativePath}`.replace(/[*?[]/g, '[$&]')
+type TarFlavor = 'gnu' | 'bsd' | 'other'
+
+function detectTarFlavor(): TarFlavor {
+  let version = ''
+  try {
+    version = execFileSync('tar', ['--version'], { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {
+    return 'other'
+  }
+  return /\bGNU tar\b/.test(version) ? 'gnu' : /\bbsdtar\b|\blibarchive\b/.test(version) ? 'bsd' : 'other'
 }
 
-// TAR_OPTIONS=--no-wildcards (GNU tar) would make the bracket classes literal again.
-function tarEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env }
-  delete env.TAR_OPTIONS
-  return env
+// Member operands with `[`, `*` or `?` are matched differently by each tar: bsdtar always treats them as globs,
+// GNU tar does so only with --wildcards (the default in some distributions, e.g. Fedora), BusyBox matches them literally.
+// The matching mode is therefore pinned on the command line instead of relying on the tar default or TAR_OPTIONS.
+function memberArgs(archive: string, relativePath: string, flavor: () => TarFlavor): string[] {
+  const member = `package/${relativePath}`
+  if (!/[*?[]/.test(member)) return ['-xOf', archive, member]
+  switch (flavor()) {
+    case 'gnu': return ['-xOf', archive, '--no-wildcards', member]
+    case 'bsd': return ['-xOf', archive, member.replace(/[*?[]/g, '[$&]')]
+    default: return ['-xOf', archive, member]
+  }
 }
 
 function inspectArchive(archive: string, packageName: string, requiredModuleIds: readonly string[]): ArtifactInspection {
-  const env = tarEnv()
-  const manifest = record(JSON.parse(execFileSync('tar', ['-xOf', archive, archiveMember('package.json')], { encoding: 'utf8', timeout: 15_000, env })))
-  const files = execFileSync('tar', ['-tf', archive], { encoding: 'utf8', timeout: 15_000, maxBuffer: 16 * 1024 * 1024, env }).split('\n').filter((file) => file.startsWith('package/')).map((file) => file.slice('package/'.length))
-  return inspectFiles(manifest, packageName, files, requiredModuleIds, (relativePath) => execFileSync('tar', ['-xOf', archive, archiveMember(relativePath)], { encoding: 'utf8', timeout: 15_000, maxBuffer: 1024 * 1024, env }))
+  let detected: TarFlavor | undefined
+  const flavor = () => (detected ??= detectTarFlavor())
+  const manifest = record(JSON.parse(execFileSync('tar', memberArgs(archive, 'package.json', flavor), { encoding: 'utf8', timeout: 15_000 })))
+  const files = execFileSync('tar', ['-tf', archive], { encoding: 'utf8', timeout: 15_000, maxBuffer: 16 * 1024 * 1024 }).split('\n').filter((file) => file.startsWith('package/')).map((file) => file.slice('package/'.length))
+  return inspectFiles(manifest, packageName, files, requiredModuleIds, (relativePath) => execFileSync('tar', memberArgs(archive, relativePath, flavor), { encoding: 'utf8', timeout: 15_000, maxBuffer: 1024 * 1024 }))
 }
 
 function packageFiles(packageRoot: string, relativeDir = ''): string[] {
