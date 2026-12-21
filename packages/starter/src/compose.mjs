@@ -37,8 +37,9 @@ export function composeArgs(repoRoot, extraArgs, composeFile = INFRA_COMPOSE_FIL
   return ['compose', '--project-directory', repoRoot, '-f', path.join(repoRoot, composeFile), ...extraArgs]
 }
 
-export function runCompose(repoRoot, extraArgs, { composeFile, stdio = 'inherit' } = {}) {
+export function runCompose(repoRoot, extraArgs, { composeFile, stdio = 'inherit', env = process.env } = {}) {
   const result = spawnSync('docker', composeArgs(repoRoot, extraArgs, composeFile), {
+    env,
     cwd: repoRoot,
     stdio,
     encoding: 'utf8',

@@ -1,6 +1,7 @@
 import {
   createLinkSchema,
   createTemplateSchema,
+  publicSubmitSchema,
   updateLinkSchema,
   updateTemplateSchema,
 } from '../validators'
