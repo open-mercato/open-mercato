@@ -154,6 +154,129 @@ describe('DatePicker primitive', () => {
     expect(todayCell?.textContent).toBe('14')
   })
 
+  describe('Today action with minDate/maxDate', () => {
+    it('disables Today and keeps Clear usable when today is before minDate', async () => {
+      const onChange = jest.fn()
+      renderWithI18n(
+        <DatePicker
+          value={new Date(2030, 1, 20)}
+          onChange={onChange}
+          footer="today-clear"
+          today={new Date(2030, 1, 14, 12, 0)}
+          minDate={new Date(2030, 1, 15, 0, 0)}
+        />,
+      )
+      await openPopover()
+      const todayButton = screen.getByRole('button', { name: 'Today' })
+      expect(todayButton).toBeDisabled()
+      await act(async () => {
+        fireEvent.click(todayButton)
+      })
+      expect(onChange).not.toHaveBeenCalled()
+      const clearButton = screen.getByRole('button', { name: 'Clear' })
+      expect(clearButton).toBeEnabled()
+      await act(async () => {
+        fireEvent.click(clearButton)
+      })
+      expect(onChange).toHaveBeenCalledWith(null)
+    })
+
+    it('disables Today when today is after maxDate', async () => {
+      const onChange = jest.fn()
+      renderWithI18n(
+        <DatePicker
+          value={new Date(2030, 1, 10)}
+          onChange={onChange}
+          footer="today-clear"
+          today={new Date(2030, 1, 14, 0, 0)}
+          maxDate={new Date(2030, 1, 13, 23, 59)}
+        />,
+      )
+      await openPopover()
+      const todayButton = screen.getByRole('button', { name: 'Today' })
+      expect(todayButton).toBeDisabled()
+      await act(async () => {
+        fireEvent.click(todayButton)
+      })
+      expect(onChange).not.toHaveBeenCalled()
+    })
+
+    it('enables Today on the exact minDate calendar day regardless of time of day', async () => {
+      const onChange = jest.fn()
+      renderWithI18n(
+        <DatePicker
+          value={null}
+          onChange={onChange}
+          footer="today-clear"
+          today={new Date(2030, 1, 14, 0, 0)}
+          minDate={new Date(2030, 1, 14, 23, 59)}
+        />,
+      )
+      await openPopover()
+      const todayButton = screen.getByRole('button', { name: 'Today' })
+      expect(todayButton).toBeEnabled()
+      await act(async () => {
+        fireEvent.click(todayButton)
+      })
+      const committed = onChange.mock.calls[0][0] as Date
+      expect([committed.getFullYear(), committed.getMonth(), committed.getDate()]).toEqual([2030, 1, 14])
+      expect([committed.getHours(), committed.getMinutes()]).toEqual([0, 0])
+    })
+
+    it('enables Today on the exact maxDate calendar day regardless of time of day', async () => {
+      const onChange = jest.fn()
+      renderWithI18n(
+        <DatePicker
+          value={null}
+          onChange={onChange}
+          footer="today-clear"
+          today={new Date(2030, 1, 14, 23, 59)}
+          maxDate={new Date(2030, 1, 14, 0, 0)}
+        />,
+      )
+      await openPopover()
+      const todayButton = screen.getByRole('button', { name: 'Today' })
+      expect(todayButton).toBeEnabled()
+      await act(async () => {
+        fireEvent.click(todayButton)
+      })
+      const committed = onChange.mock.calls[0][0] as Date
+      expect([committed.getFullYear(), committed.getMonth(), committed.getDate()]).toEqual([2030, 1, 14])
+      expect([committed.getHours(), committed.getMinutes()]).toEqual([0, 0])
+    })
+
+    it('disables Today with default browser clock when minDate is in the future or maxDate is in the past', async () => {
+      const { unmount } = renderWithI18n(
+        <DatePicker value={null} onChange={() => {}} footer="today-clear" minDate={new Date(2099, 0, 1)} />,
+      )
+      await openPopover()
+      expect(screen.getByRole('button', { name: 'Today' })).toBeDisabled()
+      unmount()
+
+      renderWithI18n(
+        <DatePicker value={null} onChange={() => {}} footer="today-clear" maxDate={new Date(2000, 0, 1)} />,
+      )
+      await openPopover()
+      expect(screen.getByRole('button', { name: 'Today' })).toBeDisabled()
+    })
+
+    it('disables Today with withTime when the supplied today day is out of range', async () => {
+      const onChange = jest.fn()
+      renderWithI18n(
+        <DatePicker
+          value={null}
+          onChange={onChange}
+          footer="today-clear"
+          withTime
+          today={new Date(2030, 1, 14, 17, 45)}
+          maxDate={new Date(2030, 1, 13, 23, 59)}
+        />,
+      )
+      await openPopover()
+      expect(screen.getByRole('button', { name: 'Today' })).toBeDisabled()
+    })
+  })
+
   it('commits null when Clear is clicked', async () => {
     const onChange = jest.fn()
     renderWithI18n(

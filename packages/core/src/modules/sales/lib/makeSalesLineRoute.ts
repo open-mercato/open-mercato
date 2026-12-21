@@ -10,7 +10,7 @@ import {
 } from '@open-mercato/shared/lib/crud/custom-fields'
 import {
   canonicalizeUnitCode,
-  REFERENCE_UNIT_CODES,
+  isValidReferenceUnitCode,
 } from '@open-mercato/shared/lib/units/unitCodes'
 import {
   createPagedListResponseSchema,
@@ -112,7 +112,14 @@ const uomSnapshotOpenApiSchema = z
     unitPriceReference: z
       .object({
         enabled: z.boolean(),
-        referenceUnitCode: z.enum(REFERENCE_UNIT_CODES).nullable(),
+        referenceUnitCode: z
+          .string()
+          .trim()
+          .min(1)
+          .max(50)
+          .transform((value) => canonicalizeUnitCode(value) ?? value.toLowerCase())
+          .refine((value) => isValidReferenceUnitCode(value))
+          .nullable(),
         baseQuantity: z.string().nullable(),
         grossPerReference: z.string().nullable().optional(),
         netPerReference: z.string().nullable().optional(),

@@ -304,7 +304,7 @@ function toTrustedBuyerFields(
 // brand-new cart has nothing to sum, so every amount is zero; optional fields
 // (`shippingNetAmount`, `paidTotalAmount`, etc.) are omitted rather than zeroed, matching how
 // `salesCalculationService` itself only populates them when applicable.
-const EMPTY_CART_TOTALS: SalesDocumentAmounts = {
+export const EMPTY_CART_TOTALS: SalesDocumentAmounts = {
   subtotalNetAmount: 0,
   subtotalGrossAmount: 0,
   discountTotalAmount: 0,
@@ -721,11 +721,21 @@ function isReadRepriceYield(error: unknown): boolean {
   return code === 'cart_not_active' || code === 'cart_locked'
 }
 
+function isContextDriftTrigger(trigger: CartRepriceTriggerReason): boolean {
+  return (
+    trigger === 'buyer_context_changed'
+    || trigger === 'currency_changed'
+    || trigger === 'locale_changed'
+  )
+}
+
 /**
- * Maps a detected §5.2 trigger onto `cart.reprice`'s own input shape — only the fields the
- * specific trigger actually changed travel along (buyer identity for trigger 2, currency
- * for trigger 3's currency half, locale for trigger 3's locale half); trigger 4 (staleness)
- * carries no field update at all, just the re-price itself.
+ * Maps a detected §5.2 trigger onto `cart.reprice`'s own input shape. For any storefront
+ * context-drift trigger (triggers 2/3), derives ALL supported changed fields between the
+ * persisted cart and the trusted fresh route context (buyer identity, currencyCode, and
+ * locale) so a combined drift — such as a currency or locale change that also alters
+ * `buyerDigest` — is persisted atomically in the first reprice while disclosing one
+ * primary `trigger` reason. Trigger 4 (staleness) carries no field update at all.
  */
 function buildCartRepriceInputForTrigger(
   cart: Cart,
@@ -739,20 +749,24 @@ function buildCartRepriceInputForTrigger(
     trigger: reason,
     routeContext: freshContext,
   }
-  if (reason === 'buyer_context_changed') {
-    return {
-      ...base,
-      buyerDigest: freshContext.buyerDigest,
-      customerId: freshContext.customerId,
-      customerIds: freshContext.customerIds,
-      customerUserId: freshContext.customerUserId,
-      customerGroupIds: freshContext.customerGroupIds,
-      priceKindId: freshContext.priceKindId,
-    }
+  if (!isContextDriftTrigger(reason)) return base
+
+  const delta: CartRepriceInput = { ...base }
+  if (reason === 'buyer_context_changed' || cart.buyerDigest !== freshContext.buyerDigest) {
+    delta.buyerDigest = freshContext.buyerDigest
+    delta.customerId = freshContext.customerId
+    delta.customerIds = freshContext.customerIds
+    delta.customerUserId = freshContext.customerUserId
+    delta.customerGroupIds = freshContext.customerGroupIds
+    delta.priceKindId = freshContext.priceKindId
   }
-  if (reason === 'currency_changed') return { ...base, currencyCode: freshContext.currencyCode }
-  if (reason === 'locale_changed') return { ...base, locale: freshContext.locale }
-  return base
+  if (reason === 'currency_changed' || cart.currencyCode !== freshContext.currencyCode) {
+    delta.currencyCode = freshContext.currencyCode
+  }
+  if (reason === 'locale_changed' || cart.locale !== freshContext.locale) {
+    delta.locale = freshContext.locale
+  }
+  return delta
 }
 
 // ---------------------------------------------------------------------------
@@ -765,16 +779,16 @@ export type CartRepriceInput = {
   tenantId: string
   organizationId: string
   trigger: CartRepriceTriggerReason
-  /** Present only when `trigger === 'buyer_context_changed'`. */
+  /** Present on context-drift triggers (or `admin_reprice`) when buyer context changed. */
   buyerDigest?: string
   customerId?: string | null
   customerIds?: string[] | null
   customerUserId?: string | null
   customerGroupIds?: string[]
   priceKindId?: string | null
-  /** Present only when `trigger === 'currency_changed'`. */
+  /** Present on context-drift triggers when `currencyCode` changed. */
   currencyCode?: string
-  /** Present only when `trigger === 'locale_changed'`. */
+  /** Present on context-drift triggers when `locale` changed. */
   locale?: string
   /**
    * (Step 7.1) The route-edge-resolved context, when the caller has one on hand —
@@ -814,7 +828,10 @@ export type CartRepriceResult = {
  * uniform unknown-cart `404`, and nothing is written.
  */
 function assertBuyerIdentityChangeAllowed(cart: Cart, input: CartRepriceInput): void {
-  if (input.trigger !== 'buyer_context_changed') return
+  const updatingBuyerIdentity =
+    input.trigger === 'buyer_context_changed'
+    || (isContextDriftTrigger(input.trigger) && (input.buyerDigest !== undefined || input.customerUserId !== undefined))
+  if (!updatingBuyerIdentity) return
   const storedCustomerUserId = cart.customerUserId ?? null
   if (storedCustomerUserId !== null && storedCustomerUserId !== (input.customerUserId ?? null)) {
     throw notFound('[internal] cart not found')
@@ -825,25 +842,35 @@ function assertBuyerIdentityChangeAllowed(cart: Cart, input: CartRepriceInput): 
  * `admin_reprice` (§10.2) writes only the identity fields the stored-buyer refresh returned, so a
  * partial or absent refresh never clears a stored field. It never writes `customerUserId` (§8.4:
  * an identified basket is never re-identified), `taxMode` or `currencyCode`.
+ *
+ * Context-drift triggers (`buyer_context_changed`, `currency_changed`, `locale_changed`) apply
+ * every changed context field present on `input` in one transaction so a currency or locale
+ * change that also updates `buyerDigest` synchronizes `currencyCode`, `locale`, and buyer
+ * identity together on the first reprice.
  */
 function applyCartRepriceTriggerFields(cart: Cart, input: CartRepriceInput): void {
-  if (input.trigger === 'buyer_context_changed') {
-    if (input.buyerDigest !== undefined) cart.buyerDigest = input.buyerDigest
-    cart.customerId = input.customerId ?? null
-    cart.customerIds = input.customerIds ?? null
-    cart.customerUserId = input.customerUserId ?? null
-    cart.customerGroupIds = input.customerGroupIds ?? []
-    cart.priceKindId = input.priceKindId ?? null
+  if (isContextDriftTrigger(input.trigger)) {
+    const hasBuyerUpdate = input.trigger === 'buyer_context_changed' || input.buyerDigest !== undefined
+    if (hasBuyerUpdate) {
+      if (input.buyerDigest !== undefined) cart.buyerDigest = input.buyerDigest
+      cart.customerId = input.customerId ?? null
+      cart.customerIds = input.customerIds ?? null
+      cart.customerUserId = input.customerUserId ?? null
+      cart.customerGroupIds = input.customerGroupIds ?? []
+      cart.priceKindId = input.priceKindId ?? null
+    }
+    if (input.currencyCode) {
+      cart.currencyCode = input.currencyCode
+    }
+    if (input.locale) {
+      cart.locale = input.locale
+    }
   } else if (input.trigger === 'admin_reprice') {
     if (input.buyerDigest !== undefined) cart.buyerDigest = input.buyerDigest
     if (input.customerId !== undefined) cart.customerId = input.customerId
     if (input.customerIds !== undefined) cart.customerIds = input.customerIds
     if (input.customerGroupIds !== undefined) cart.customerGroupIds = input.customerGroupIds
     if (input.priceKindId !== undefined) cart.priceKindId = input.priceKindId
-  } else if (input.trigger === 'currency_changed' && input.currencyCode) {
-    cart.currencyCode = input.currencyCode
-  } else if (input.trigger === 'locale_changed' && input.locale) {
-    cart.locale = input.locale
   }
 }
 
@@ -926,6 +953,7 @@ export function prepareCartReprice(args: {
   // context (§9, D-R4-22) before `cart.lock` ever checks for a still-flagged line.
   const runWholeCartRevisibilityPass =
     (input.trigger === 'buyer_context_changed' ||
+      (isContextDriftTrigger(input.trigger) && input.buyerDigest !== undefined) ||
       input.trigger === 'merge' ||
       input.trigger === 'lock' ||
       input.trigger === 'admin_reprice') &&
@@ -988,7 +1016,7 @@ export function prepareCartReprice(args: {
   // totals phase closes over the SAME array reference and filters/maps it at its own
   // execution time (after `promotionsPhase` has already run), so it always sees the
   // current set without a second DB round trip.
-  const totalsPhase = buildRecomputeCartTotalsPhase(container, cart, lines, now, changes, adjustments, currencyDecimalPlaces)
+  const totalsPhase = buildRecomputeCartTotalsPhase(container, cart, lines, now, changes, adjustments, currencyDecimalPlaces, em)
 
 
   const emitSideEffects = async (): Promise<void> => {
@@ -1158,7 +1186,6 @@ const repriceCartCommand: CommandHandler<CartRepriceInput, CartRepriceResult> = 
       throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
     }
 
-    const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
     const locked: { plan?: CartRepricePlan } = {}
 
     // §8.1 (rev 10.7, slice CA0b): the status, the lines and the totals this reprice writes
@@ -1173,6 +1200,19 @@ const repriceCartCommand: CommandHandler<CartRepriceInput, CartRepriceResult> = 
           await em.refresh(cart)
           assertBuyerIdentityChangeAllowed(cart, input)
           assertCartActiveUnderLock(cart, { allowAbandoned })
+          // Resolve precision against the effective currency this reprice applies
+          // (not the pre-transition stored currency) so currency switches such as
+          // EUR (2 dp) -> JPY (0 dp) calculate line prices, promotions, and totals
+          // at the destination currency's precision in the same transaction.
+          const effectiveCurrencyCode =
+            isContextDriftTrigger(input.trigger) && input.currencyCode
+              ? input.currencyCode
+              : cart.currencyCode
+          const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, {
+            currencyCode: effectiveCurrencyCode,
+            tenantId: cart.tenantId,
+            organizationId: cart.organizationId,
+          })
           const lines = await loadCartRepriceLines(em, cart)
           const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input, now: new Date(), currencyDecimalPlaces })
           locked.plan = plan

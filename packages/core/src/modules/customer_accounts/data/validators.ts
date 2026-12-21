@@ -121,6 +121,10 @@ export const adminUpdateUserSchema = z.object({
   roleIds: z.array(z.string().uuid()).optional(),
 })
 
+export const adminRecordSchema = z.object({ id: z.string().uuid() })
+export const adminUserUpdateCommandSchema = adminUpdateUserSchema.extend(adminRecordSchema.shape)
+export const adminRoleUpdateCommandSchema = updateRoleSchema.extend(adminRecordSchema.shape)
+
 export const adminResetPasswordSchema = z.object({
   newPassword: passwordField,
 })

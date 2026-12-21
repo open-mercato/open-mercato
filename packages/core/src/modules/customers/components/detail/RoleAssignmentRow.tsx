@@ -14,6 +14,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { fetchAssignableStaffMembers } from './assignableStaff'
+import { isStaleRoleMutationError, resolveRoleMutationErrorMessage } from './roleMutationError'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
@@ -90,6 +91,7 @@ export function RoleAssignmentRow({
   const handleUserChange = React.useCallback(async (userId: string | null) => {
     if (!userId || userId === role.userId) return
     const basePath = entityType === 'company' ? 'companies' : 'people'
+    const fallbackMessage = t('customers.roles.updateFailed', 'Failed to update role assignment.')
     try {
       await runMutationWithContext(
         () =>
@@ -105,8 +107,11 @@ export function RoleAssignmentRow({
       onUpdated()
     } catch (error) {
       logger.error('customers.roles.update failed', { err: error })
-      flash(t('customers.roles.updateFailed', 'Failed to update role assignment.'), 'error')
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
       setChangingUser(false)
+      if (isStaleRoleMutationError(error)) {
+        onUpdated()
+      }
     }
   }, [entityId, entityType, onUpdated, role.id, role.userId, runMutationWithContext, t])
 
@@ -119,6 +124,7 @@ export function RoleAssignmentRow({
 
     setRemoving(true)
     const basePath = entityType === 'company' ? 'companies' : 'people'
+    const fallbackMessage = t('customers.roles.removeFailed', 'Failed to remove role assignment.')
     try {
       await runMutationWithContext(
         () =>
@@ -131,7 +137,10 @@ export function RoleAssignmentRow({
       onRemoved()
     } catch (error) {
       logger.error('customers.roles.remove failed', { err: error })
-      flash(t('customers.roles.removeFailed', 'Failed to remove role assignment.'), 'error')
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
+      if (isStaleRoleMutationError(error)) {
+        onRemoved()
+      }
     } finally {
       setRemoving(false)
     }
