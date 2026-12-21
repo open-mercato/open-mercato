@@ -10,7 +10,8 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { User } from '../../data/entities'
+import { PasswordReset, Session, User } from '../../data/entities'
+import { PROFILE_PASSWORD_PROOF } from '../../lib/profilePasswordProof'
 
 const USER_ID = '523e4567-e89b-12d3-a456-426614174901'
 const ADMIN_ID = '523e4567-e89b-12d3-a456-426614174902'
@@ -44,16 +45,18 @@ function buildHarness() {
   const em = {
     find: async () => [],
     begin: async () => undefined,
-    commit: async () => undefined,
-    rollback: async () => undefined,
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
     remove: () => undefined,
     persist: () => undefined,
     flush: async () => undefined,
-    nativeDelete: async () => 0,
+    nativeDelete: jest.fn(async () => 0),
     create: (_entity: unknown, data: unknown) => data,
-    findOne: async (entity: unknown) => (entity === User
+    findOne: async (entity: unknown, where: Record<string, unknown>) => (entity === User && !where?.$or
       ? {
           id: USER_ID,
+          email: 'ada@example.com',
+          passwordHash: 'stored-hash',
           organizationId: 'org-1',
           tenantId: 'tenant-1',
           deletedAt: null,
@@ -169,5 +172,44 @@ describe('auth.users.update — auth.password.changed event', () => {
     await expect(
       getUpdateHandler().execute({ id: USER_ID, password: 'New-Passw0rd!' }, buildContext(USER_ID)),
     ).resolves.toBeDefined()
+  })
+})
+
+describe('auth.users.update — email session revocation and proof recheck', () => {
+  beforeEach(() => jest.clearAllMocks())
+
+  it('deletes all sessions and unused password resets in the same transaction when the email really changes', async () => {
+    const ctx = buildContext(USER_ID)
+    const em = ctx.container.resolve('em') as EntityManager
+    await getUpdateHandler().execute({ id: USER_ID, email: 'changed@example.com' }, ctx)
+    expect(em.nativeDelete).toHaveBeenCalledWith(Session, { user: USER_ID })
+    expect(em.nativeDelete).toHaveBeenCalledWith(PasswordReset, { user: USER_ID, usedAt: null })
+    expect(jest.mocked(em.nativeDelete).mock.invocationCallOrder[0]).toBeLessThan(jest.mocked(em.commit).mock.invocationCallOrder[0])
+  })
+
+  it('preserves sessions for ordinary edits and unchanged email', async () => {
+    const ctx = buildContext(USER_ID)
+    const em = ctx.container.resolve('em') as EntityManager
+    await getUpdateHandler().execute({ id: USER_ID, name: 'Ada Lovelace' }, ctx)
+    await getUpdateHandler().execute({ id: USER_ID, email: 'ada@example.com' }, ctx)
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+  })
+
+  it('rolls the transaction back if session revocation fails', async () => {
+    const ctx = buildContext(USER_ID)
+    const em = ctx.container.resolve('em') as EntityManager
+    jest.mocked(em.nativeDelete).mockRejectedValueOnce(new Error('revocation unavailable'))
+    await expect(getUpdateHandler().execute({ id: USER_ID, email: 'changed@example.com' }, ctx)).rejects.toThrow('revocation unavailable')
+    expect(em.rollback).toHaveBeenCalled()
+    expect(em.commit).not.toHaveBeenCalled()
+  })
+
+  it('rejects a stale profile password proof under the row lock', async () => {
+    const ctx = buildContext(USER_ID) as CommandRuntimeContext & { [PROFILE_PASSWORD_PROOF]?: { userId: string; passwordHash: string } }
+    ctx[PROFILE_PASSWORD_PROOF] = { userId: USER_ID, passwordHash: 'stale-hash' }
+    const em = ctx.container.resolve('em') as EntityManager
+    await expect(getUpdateHandler().execute({ id: USER_ID, email: 'changed@example.com' }, ctx)).rejects.toMatchObject({ status: 400 })
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+    expect(em.rollback).toHaveBeenCalled()
   })
 })
