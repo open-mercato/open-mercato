@@ -27,6 +27,7 @@ import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/h
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   SalesOrder,
+  SalesOrderLine,
   SalesQuote,
   SalesShipment,
   SalesShipmentItem,
@@ -799,6 +800,55 @@ describe('sales.orders.lines.upsert_many', () => {
     } else {
       expect(caught).toBeUndefined()
       expect(world.order).toMatchObject({ comments: 'New instructions', expectedDeliveryAt })
+    }
+  })
+
+  it.each([false, true])('applies named Inbox lines through the registry (second line shipped: %s)', async (shipped) => {
+    const { inboxActions } = await import('../../inbox-actions')
+    const definition = inboxActions.find((item) => item.type === 'update_order')
+    if (!definition) throw new Error('Missing Inbox order update handler')
+    const world = makeWorld(2)
+    if (shipped) {
+      world.shipments.push({ id: 'shipment-1', deletedAt: null })
+      world.shipmentItems.push({
+        id: 'shipment-item-1', shipment: { id: 'shipment-1' }, orderLine: world.lines[1].id, quantity: '1',
+      })
+    }
+    const { em, ctx } = makeHarness(world)
+    const container = createContainer()
+    container.register({
+      SalesOrder: asValue(SalesOrder),
+      SalesOrderLine: asValue(SalesOrderLine),
+      commandBus: asValue({
+        async execute(id: string, { input }: { input: unknown }) {
+          const handler = commandRegistry.get(id)
+          if (!handler) throw new Error('Unregistered Sales command')
+          return { result: await handler.execute(input as never, ctx as never) }
+        },
+      }),
+    })
+    const result = definition.execute({
+      id: 'inbox-1', proposalId: 'proposal-1',
+      payload: {
+        orderId: ORDER_ID, noteAdditions: ['Buyer change'],
+        quantityChanges: [
+          { lineItemName: 'Line 1', newQuantity: '4' },
+          { lineItemName: 'Line 2', newQuantity: shipped ? '0' : '5' },
+        ],
+      },
+    }, {
+      tenantId: TENANT_ID, organizationId: ORG_ID, userId: 'user-1', container, em,
+      executeCommand: jest.fn(), resolveEntityClass: () => null,
+    })
+    if (shipped) {
+      await expect(result).rejects.toMatchObject({ status: 409 })
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(world.order.comments).toBeUndefined()
+      expect(world.lines.map((line) => Number(line.quantity))).toEqual([1, 1])
+    } else {
+      await expect(result).resolves.toMatchObject({ createdEntityId: ORDER_ID })
+      expect(world.order.comments).toBe('Buyer change')
+      expect(world.lines.map((line) => Number(line.quantity))).toEqual([4, 5])
     }
   })
 

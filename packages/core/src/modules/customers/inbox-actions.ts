@@ -16,6 +16,7 @@ import {
   ExecutionError,
   executeCommand,
   resolveEntityClass,
+  resolveProposalCompanyId,
   resolveCustomerEntityIdByEmail,
   resolveContactIdByNameAndType,
 } from '../inbox_ops/lib/executionHelpers'
@@ -151,7 +152,8 @@ async function executeCreateContactAction(
   // in the execution engine, and company creation is an integral part of contact setup.
   let companyEntityId: string | null = null
   if (payload.companyName) {
-    companyEntityId = await resolveOrCreateCompany(hCtx, payload.companyName)
+    companyEntityId = await resolveProposalCompanyId(hCtx, action.proposalId, payload.companyName)
+      ?? await resolveOrCreateCompany(hCtx, payload.companyName)
   }
 
   const personInput: Record<string, unknown> = {

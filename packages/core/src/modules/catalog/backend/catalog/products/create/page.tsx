@@ -2,7 +2,7 @@
 
 import { useCatalogCommercialLookups } from "@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups";
 import { ErrorMessage } from "@open-mercato/ui/backend/detail";
-import { InboxActionHandoff, type InboxFormDraft } from "@open-mercato/core/modules/inbox_ops/components/InboxActionHandoff";
+import { InboxActionHandoff, type InboxFormDraft } from "@open-mercato/core/helpers/inbox/InboxActionHandoff";
 import * as React from "react";
 import { extensionPoints } from "@open-mercato/core/modules/catalog/extension-points";
 import { useRouter } from "next/navigation";
@@ -266,6 +266,7 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
     if (inboxDraft?.payload) {
       const p = inboxDraft.payload;
       if (typeof p.title === "string" && p.title.trim()) initial.title = p.title.trim();
+      if (typeof p.sku === "string" && p.sku.trim()) initial.sku = p.sku.trim();
       if (typeof p.description === "string" && p.description.trim()) initial.description = p.description.trim();
     }
     initialValuesRef.current = initial;
@@ -831,17 +832,16 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
                 );
               }
               if (inboxDraft) {
-                router.push(
-                  `/backend/inbox-ops/proposals/${encodeURIComponent(inboxDraft.proposalId)}`,
-                );
+                router.push(inboxDraft.proposalHref);
               } else {
                 router.push(`/backend/catalog/products/${productId}`);
               }
             } catch (err) {
-              await cleanupFailedProduct(
+              const rolledBack = await cleanupFailedProduct(
                 cleanupState.productId,
                 cleanupState.variantIds,
               );
+              await inboxDraft?.createFailed(err, rolledBack);
               throw err;
             }
           }}
@@ -854,7 +854,7 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
 async function cleanupFailedProduct(
   productId: string | null,
   variantIds: string[],
-): Promise<void> {
+): Promise<boolean | undefined> {
   if (!productId && variantIds.length === 0) return;
   if (variantIds.length) {
     const variantDeletes = variantIds.map((variantId) =>
@@ -865,9 +865,10 @@ async function cleanupFailedProduct(
     await Promise.allSettled(variantDeletes);
   }
   if (productId) {
-    await apiCall(`/api/catalog/products?id=${encodeURIComponent(productId)}`, {
+    const result = await apiCall(`/api/catalog/products?id=${encodeURIComponent(productId)}`, {
       method: "DELETE",
     }).catch(() => null);
+    return result?.ok === true;
   }
 }
 

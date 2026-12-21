@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { InboxActionHandoff, type InboxFormDraft } from '../InboxActionHandoff'
+import { InboxActionHandoff, type InboxFormDraft } from '@open-mercato/core/helpers/inbox/InboxActionHandoff'
 import { ReplyReview } from '../proposals/ReplyReview'
 import type { ActionDetail } from '../proposals/types'
 
@@ -53,10 +53,13 @@ it('loads the URL action on navigation and stops a save after a competing review
   mockParams.set('fromInboxAction', 'two')
   view.rerender(<InboxActionHandoff kind="quote">{renderForm}</InboxActionHandoff>)
   await screen.findByText('Second')
+  mockApi.mockResolvedValueOnce({ ok: true, result: { ok: true, resumed: false } })
   await draft.beforeCreate()
-  mockApi.mockResolvedValueOnce(response({ ...second, status: 'executed' }))
-  await expect(draft.beforeCreate()).rejects.toThrow('This action has changed')
-  mockApi.mockResolvedValueOnce(response({ ...second, updatedAt: '2026-01-15T12:01:00.000Z' }))
+  expect(mockApi.mock.calls[2][0]).toBe('/api/inbox_ops/proposals/p/actions/two/complete')
+  expect(JSON.parse(mockApi.mock.calls[2][1].body)).toMatchObject({
+    operation: 'reserve', expectedUpdatedAt: second.updatedAt, reservationId: expect.any(String),
+  })
+  mockApi.mockResolvedValueOnce({ ok: false, status: 409 })
   await expect(draft.beforeCreate()).rejects.toThrow('This action has changed')
 })
 
@@ -69,22 +72,44 @@ it('never creates an unrelated record if the source is missing or of another kin
 
 it.each(['quote', 'product'] as const)('retries only the link for a %s after a 500 and reload', async (kind) => {
   const source = response({ ...action, actionType: `create_${kind}` })
-  mockApi.mockResolvedValueOnce(source).mockResolvedValueOnce({ ok: false, status: 500 })
+  mockApi.mockResolvedValueOnce(source)
+    .mockResolvedValueOnce({ ok: true, result: { ok: true, resumed: false } })
+    .mockResolvedValueOnce({ ok: false, status: 500 })
   const view = render(<InboxActionHandoff kind={kind}>{renderForm}</InboxActionHandoff>)
   await screen.findByText('First')
+  await draft.beforeCreate()
   await React.act(async () => { expect(await draft.complete('saved-id')).toBe(false) })
   await screen.findByText(/saved-id/)
   view.unmount()
-  mockApi.mockResolvedValueOnce(source).mockResolvedValueOnce({ ok: true, result: { ok: true } })
+  const saved = { ...action, actionType: `create_${kind}`, status: 'executed', createdEntityId: 'saved-id', executionError: 'pending', updatedAt: '2026-03-01T10:00:00.000Z' }
+  mockApi.mockResolvedValueOnce(response(saved)).mockResolvedValueOnce({ ok: true, result: { ok: true } })
   render(<InboxActionHandoff kind={kind}>{renderForm}</InboxActionHandoff>)
   fireEvent.click(await screen.findByText('Retry linking'))
   await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/backend/inbox-ops/proposals/p'))
-  expect(mockApi.mock.calls[1]).toEqual(mockApi.mock.calls[3])
-  expect(JSON.parse(mockApi.mock.calls[3][1].body)).toMatchObject({
+  expect(mockApi.mock.calls[2]).toEqual(mockApi.mock.calls[4])
+  expect(JSON.parse(mockApi.mock.calls[4][1].body)).toMatchObject({
+    reservationId: JSON.parse(mockApi.mock.calls[1][1].body).reservationId,
     createdEntityId: 'saved-id', expectedUpdatedAt: action.updatedAt,
     createdEntityType: kind === 'product' ? 'catalog_product' : 'sales_quote',
   })
   expect(sessionStorage.length).toBe(0)
+})
+
+it('releases a refused write but never repeats an uncertain product creation', async () => {
+  const product = { ...action, actionType: 'create_product' }
+  mockApi.mockResolvedValueOnce(response(product))
+    .mockResolvedValueOnce({ ok: true, result: { ok: true } })
+    .mockResolvedValueOnce({ ok: true, result: { ok: true } })
+    .mockResolvedValueOnce({ ok: true, result: { ok: true, resumed: true } })
+  render(<InboxActionHandoff kind="product">{renderForm}</InboxActionHandoff>)
+  await screen.findByText('First')
+  await draft.beforeCreate()
+  await draft.createFailed({ status: 422 })
+  const request = (n: number) => JSON.parse(mockApi.mock.calls[n][1].body)
+  expect(request(2)).toEqual({ ...request(1), operation: 'release' })
+  await React.act(async () => { await expect(draft.beforeCreate()).rejects.toThrow() })
+  await screen.findByText(/Check Catalog/)
+  expect(screen.queryByText('First')).toBeNull()
 })
 
 it('shows final reply content, suppresses another send and flags stale delivery claims', () => {

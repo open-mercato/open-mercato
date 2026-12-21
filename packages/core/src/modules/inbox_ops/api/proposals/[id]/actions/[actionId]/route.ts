@@ -70,6 +70,14 @@ export async function PATCH(req: Request) {
 
       const mergePayload = (payload: Record<string, unknown>) => {
         const merged = { ...action.payload as Record<string, unknown>, ...payload }
+        if (action.actionType === 'create_order' || action.actionType === 'create_quote') {
+          if (merged.customerEmail === '') delete merged.customerEmail
+          if (merged.customerEmail !== action.payload.customerEmail || merged.customerName !== action.payload.customerName) {
+            delete merged.customerEntityId
+            delete merged.billingAddressId
+            delete merged.shippingAddressId
+          }
+        }
         return action.actionType === 'create_contact' || action.actionType === 'link_contact'
           ? normalizeContactTypeFields(merged)
           : merged

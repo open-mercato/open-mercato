@@ -127,6 +127,10 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
       status: 'pending',
       payload: {
         customerName: 'Old Name',
+        customerEmail: 'old@example.test',
+        customerEntityId: '11111111-1111-4111-8111-111111111111',
+        shippingAddressId: '22222222-2222-4222-8222-222222222222',
+        billingAddressId: '33333333-3333-4333-8333-333333333333',
         currencyCode: 'USD',
         channelId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d',
         lineItems: [{ productName: 'Widget', quantity: '10' }],
@@ -142,12 +146,15 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
       .mockResolvedValueOnce(action)
       .mockResolvedValueOnce(proposal)
 
-    const response = await PATCH(makeRequest({ payload: { customerName: 'New Name' } }))
+    const response = await PATCH(makeRequest({ payload: { customerName: 'New Name', customerEmail: '' } }))
     const payload = await response.json()
 
     expect(response.status).toBe(200)
     expect(payload.ok).toBe(true)
     expect(mockRevalidateOrder).toHaveBeenCalledWith(mockTransactionEm, action, expect.anything(), mockContainer, { edited: true })
+    for (const key of ['customerEmail', 'customerEntityId', 'shippingAddressId', 'billingAddressId']) {
+      expect(action.payload).not.toHaveProperty(key)
+    }
     expect(action.payload).toEqual(
       expect.objectContaining({ customerName: 'New Name', currencyCode: 'USD' }),
     )

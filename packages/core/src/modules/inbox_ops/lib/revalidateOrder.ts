@@ -1,7 +1,7 @@
 import type { EntityClass } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InboxDiscrepancy, type InboxProposalAction } from '../data/entities'
 import type { ExtractionOutput } from '../data/validators'
 import { matchContacts, type CustomerEntityLike } from './contactMatcher'
@@ -34,13 +34,17 @@ export async function detectDuplicateOrders(
 ) {
   const issues: Issues = []
   if (!salesOrderClass) return issues
-  for (const { payload, index, actionType } of orders) {
-    if (actionType !== 'create_order' || typeof payload.customerReference !== 'string') continue
-    const customerReference = payload.customerReference.trim()
-    if (!customerReference) continue
-    const existing = await findOneWithDecryption(em, salesOrderClass, {
-      ...scope, customerReference, deletedAt: null,
-    }, undefined, scope)
+  const references = orders.flatMap(({ payload, index, actionType }) => {
+    const ref = typeof payload.customerReference === 'string' ? payload.customerReference.trim() : ''
+    return actionType === 'create_order' && ref ? [{ index, customerReference: ref }] : []
+  })
+  if (!references.length) return issues
+  const rows = await findWithDecryption(em, salesOrderClass, {
+    ...scope, customerReference: { $in: [...new Set(references.map((r) => r.customerReference))] }, deletedAt: null,
+  }, undefined, scope)
+  const byReference = new Map(rows.map((order) => [order.customerReference, order]))
+  for (const { index, customerReference } of references) {
+    const existing = byReference.get(customerReference)
     if (existing) issues.push({
       type: 'duplicate_order', severity: 'error', actionIndex: index,
       description: 'inbox_ops.discrepancy.desc.duplicate_order_reference',

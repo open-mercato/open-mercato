@@ -454,8 +454,33 @@ export function normalizeDictionaryToken(value: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Product discrepancy resolution (used by catalog inbox action handler)
+// Proposal dependencies
 // ---------------------------------------------------------------------------
+
+// The action's approved result is authoritative even when the company is
+// outside the recent CRM sample or shares a display name with another record.
+export async function resolveProposalCompanyId(
+  ctx: ExecutionHelperContext, proposalId: string, companyName: string,
+): Promise<string | null> {
+  const { InboxProposalAction } = await import('../data/entities')
+  const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+  const contacts = await findWithDecryption(ctx.em, InboxProposalAction, {
+    ...scope, proposalId, actionType: 'create_contact', deletedAt: null,
+  }, { refresh: true }, scope)
+  const name = companyName.trim().toLowerCase()
+  const companies = contacts.filter(({ payload }) =>
+    typeof payload.type === 'string' && payload.type.toLowerCase() === 'company'
+    && typeof payload.name === 'string' && payload.name.trim().toLowerCase() === name
+    && (payload.email || payload.phone),
+  )
+  if (!companies.length) return null
+  const [company] = companies
+  if (companies.length !== 1 || company.status !== 'executed'
+    || company.createdEntityType !== 'customer_company' || !company.createdEntityId) {
+    throw new ExecutionError('Confirm the company action before creating this person.', 409)
+  }
+  return company.createdEntityId
+}
 
 export async function resolveProductDiscrepanciesInProposal(
   em: EntityManager,

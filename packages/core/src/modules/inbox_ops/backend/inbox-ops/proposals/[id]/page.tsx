@@ -30,6 +30,7 @@ import type { ProposalDetail, ActionDetail, DiscrepancyDetail, EmailDetail } fro
 import { ActionCard, ConfidenceBadge, useActionTypeLabels, useDiscrepancyDescriptions } from '../../../../components/proposals/ActionCard'
 import { CategoryBadge, CATEGORY_CONFIG, ALL_CATEGORIES, useCategoryLabels } from '../../../../components/proposals/CategoryBadge'
 import { getActionBlockReason } from '../../../../lib/actionEligibility'
+import { useExecutionMessage } from '../../../../components/proposals/useExecutionMessage'
 import { ReplyReview } from '../../../../components/proposals/ReplyReview'
 import { EditActionDialog } from '../../../../components/proposals/EditActionDialog'
 
@@ -167,6 +168,7 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
     contextId: 'inbox-ops-proposal-detail',
   })
   const actionTypeLabels = useActionTypeLabels()
+  const executionMessage = useExecutionMessage()
   const resolveDiscrepancyDescription = useDiscrepancyDescriptions()
   const [editingAction, setEditingAction] = React.useState<ActionDetail | null>(null)
   const [sendingReplyId, setSendingReplyId] = React.useState<string | null>(null)
@@ -178,6 +180,12 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
   const handleEditAction = React.useCallback((action: ActionDetail) => {
     const source = new URLSearchParams({ fromInboxProposal: action.proposalId, fromInboxAction: action.id })
     if (action.actionType === 'create_order' || action.actionType === 'create_quote') {
+      // Sales can only reserve an eligible action. Correct discrepancies on
+      // the proposal first so that saving re-runs matching and validation.
+      if (action.status !== 'processing' && getActionBlockReason(action, discrepancies)) {
+        setEditingAction(action)
+        return
+      }
       const kind = action.actionType === 'create_order' ? 'order' : 'quote'
       router.push(`/backend/sales/documents/create?kind=${kind}&${source}`)
       return
@@ -187,7 +195,7 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
       return
     }
     setEditingAction(action)
-  }, [router])
+  }, [router, discrepancies])
 
   const handleTranslate = React.useCallback(async () => {
     if (!proposalId) return
@@ -257,21 +265,27 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
 
   const handleAcceptAction = React.useCallback(async (actionId: string) => {
     setIsProcessing(true)
-    const result = await runMutation({
-      operation: () => apiCall<{ ok: boolean; error?: string }>(
-        `/api/inbox_ops/proposals/${proposalId}/actions/${actionId}/accept`,
-        { method: 'POST' },
-      ),
-      context: {},
-    })
-    if (result?.ok && result.result?.ok) {
-      flash(t('inbox_ops.flash.action_executed', 'Action executed'), 'success')
+    try {
+      const result = await runMutation({
+        operation: () => apiCall<{ ok: boolean; error?: string; warning?: string }>(
+          `/api/inbox_ops/proposals/${proposalId}/actions/${actionId}/accept`,
+          { method: 'POST' },
+        ),
+        context: {},
+      })
+      if (result?.ok && result.result?.ok) {
+        if (result.result.warning) flash(executionMessage(result.result.warning), 'warning')
+        else flash(t('inbox_ops.flash.action_executed', 'Action executed'), 'success')
+      } else {
+        flash(executionMessage(result?.result?.error), 'error')
+      }
+    } catch {
+      flash(t('inbox_ops.flash.action_execute_failed', 'Failed to execute action'), 'error')
+    } finally {
       await loadData()
-    } else {
-      flash(result?.result?.error || t('inbox_ops.flash.action_execute_failed', 'Failed to execute action'), 'error')
+      setIsProcessing(false)
     }
-    setIsProcessing(false)
-  }, [proposalId, loadData, t, runMutation])
+  }, [proposalId, loadData, t, runMutation, executionMessage])
 
   const handleRejectAction = React.useCallback(async (actionId: string) => {
     setIsProcessing(true)
@@ -289,7 +303,7 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
       flash(t('inbox_ops.flash.action_reject_failed', 'Failed to reject action'), 'error')
     }
     setIsProcessing(false)
-  }, [proposalId, loadData, runMutation])
+  }, [proposalId, loadData, runMutation, t])
 
   const handleAcceptAll = React.useCallback(async () => {
     const pendingActions = actions.filter((a) => a.status === 'pending')
@@ -371,7 +385,7 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
       await loadData()
     }
     setIsProcessing(false)
-  }, [email, loadData, runMutation])
+  }, [email, loadData, runMutation, t])
 
   const handleSendReply = React.useCallback(async (actionId: string) => {
     setSendingReplyId(actionId)
@@ -386,7 +400,7 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
       if (result?.ok && result.result?.ok) {
         flash(t('inbox_ops.reply.sent_success', 'Reply sent successfully'), 'success')
       } else {
-        flash(result?.result?.error || t('inbox_ops.flash.send_reply_failed', 'Failed to send reply'), 'error')
+        flash(executionMessage(result?.result?.error, t('inbox_ops.flash.send_reply_failed', 'Failed to send reply')), 'error')
       }
     } catch {
       flash(t('inbox_ops.flash.send_reply_failed', 'Failed to send reply'), 'error')
@@ -394,7 +408,7 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
       await loadData()
       setSendingReplyId(null)
     }
-  }, [proposalId, t, loadData, runMutation])
+  }, [proposalId, t, loadData, runMutation, executionMessage])
 
   if (isLoading) {
     return (

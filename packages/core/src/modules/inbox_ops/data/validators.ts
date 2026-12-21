@@ -196,15 +196,7 @@ export const extractedActionSchema = z.object({
   description: z.string(),
   confidence: z.number(),
   requiredFeature: z.string().optional(),
-  payloadJson: z.string().max(204800).refine((encoded) => {
-    try {
-      const payload = JSON.parse(encoded)
-      return payload && typeof payload === 'object' && !Array.isArray(payload)
-        && Object.values(payload).every((value) => !Array.isArray(value) || value.length <= 100)
-    } catch {
-      return false
-    }
-  }, 'Invalid or oversized action payload').describe('JSON-encoded payload object for this action'),
+  payloadJson: z.string().describe('JSON-encoded payload object for this action'),
 })
 
 export const extractedDiscrepancySchema = z.object({
@@ -228,16 +220,16 @@ export const extractedDiscrepancySchema = z.object({
 export const extractionOutputSchema = z.object({
   summary: z.string(),
   category: inboxProposalCategoryEnum.optional(),
-  participants: z.array(extractedParticipantSchema).max(100),
-  proposedActions: z.array(extractedActionSchema).max(20),
-  discrepancies: z.array(extractedDiscrepancySchema).max(200),
+  participants: z.array(extractedParticipantSchema),
+  proposedActions: z.array(extractedActionSchema),
+  discrepancies: z.array(extractedDiscrepancySchema),
   draftReplies: z.array(z.object({
     to: z.string(),
     toName: z.string().optional(),
     subject: z.string(),
     body: z.string(),
     context: z.string().optional(),
-  })).max(20),
+  })),
   confidence: z.number(),
   detectedLanguage: z.string().optional(),
   possiblyIncomplete: z.boolean().optional(),

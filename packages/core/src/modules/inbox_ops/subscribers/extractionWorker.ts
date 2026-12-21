@@ -6,7 +6,8 @@ import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InboxEmail, InboxProposal, InboxProposalAction, InboxDiscrepancy, InboxSettings } from '../data/entities'
 import type { ExtractedParticipant, InboxDiscrepancyType } from '../data/entities'
-import { extractionOutputSchema } from '../data/validators'
+import type { ExtractionOutput } from '../data/validators'
+import { boundedExtractionSchema } from '../lib/extractionLimits'
 import { matchContacts } from '../lib/contactMatcher'
 import { buildExtractionSystemPrompt, buildExtractionUserPrompt } from '../lib/extractionPrompt'
 import { REQUIRED_FEATURES_MAP } from '../lib/constants'
@@ -14,7 +15,7 @@ import { fetchCatalogProductsForExtraction } from '../lib/catalogLookup'
 import { findCatalogCandidates, normalized } from '../lib/productMatching'
 import { productProposals, orderLines } from '../lib/productProposals'
 import { detectDuplicateOrders, enrichmentIssues } from '../lib/revalidateOrder'
-import { enrichOrderPayload } from '../lib/payloadEnrichment'
+import { createOrderEnricher } from '../lib/payloadEnrichment'
 import { validatePrices, type CatalogPricingServiceLike } from '../lib/priceValidator'
 import { extractParticipantsFromThread } from '../lib/emailParser'
 import { runExtractionWithConfiguredProvider } from '../lib/llmProvider'
@@ -188,7 +189,7 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
     const systemPrompt = await buildExtractionSystemPrompt(contactMatches.filter((m) => !m.nameOnly), catalogProducts, undefined, workingLanguage)
     const userPrompt = buildExtractionUserPrompt(truncatedText)
 
-    let extractionResult: ReturnType<typeof extractionOutputSchema.parse>
+    let extractionResult: ExtractionOutput
     let tokensUsed = 0
     let modelUsed = ''
 
@@ -201,7 +202,7 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
         modelOverride: process.env.INBOX_OPS_LLM_MODEL,
         timeoutMs,
       })
-      extractionResult = extraction.object
+      extractionResult = boundedExtractionSchema.parse(extraction.object)
       tokensUsed = extraction.totalTokens
       modelUsed = extraction.modelWithProvider
     } catch (llmError) {
@@ -285,13 +286,14 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
     const enrichmentDiscrepancies: DiscrepancyInput[] = []
     const catalogCandidates = [...catalog.values()]
     const prepared = new Map<object, Record<string, unknown>>()
+    const enrich = createOrderEnricher({
+      em, scope, contactMatches, catalogProducts: catalogCandidates,
+      senderEmail: forwarded ? '' : email.forwardedByAddress,
+      salesChannelClass: entityClasses.salesChannel,
+      customerAddressClass: entityClasses.customerAddress,
+    })
     for (const order of orderActions) {
-      const { payload, warnings, conflicts } = await enrichOrderPayload(order.payload, {
-        em, scope, contactMatches, catalogProducts: catalogCandidates,
-        senderEmail: forwarded ? '' : email.forwardedByAddress,
-        salesChannelClass: entityClasses.salesChannel,
-        customerAddressClass: entityClasses.customerAddress,
-      })
+      const { payload, warnings, conflicts } = await enrich(order.payload)
       order.payload = payload
       order.conflicts = conflicts
       prepared.set(order.source, payload)
@@ -357,9 +359,8 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
       email.toAddress,
     )
 
-    // Step 6f: Deduplicate — remove company create_contact actions when a person
-    // action with the same companyName already exists (person creation auto-creates
-    // the company, so the separate company action would be redundant).
+    // Keep an explicit company ahead of its people so they can link to its
+    // approved ID. A redundant name-only company can be created with the person.
     const combinedProposedActions = deduplicateCompanyActions([
       ...autoContactActions, ...autoLinkActions, ...products, ...sources.filter((action) => action.actionType !== 'create_product'),
     ])
@@ -807,19 +808,21 @@ function deduplicateCompanyActions<T extends { actionType: string; payloadJson: 
   for (const action of actions) {
     if (action.actionType !== 'create_contact') continue
     const payload = safeParsePayloadJson(action.payloadJson)
-    if (payload.type === 'person' && typeof payload.companyName === 'string' && payload.companyName.trim()) {
-      personCompanyNames.add(payload.companyName.trim().toLowerCase())
+    if (normalized(payload.type) === 'person' && normalized(payload.companyName)) {
+      personCompanyNames.add(normalized(payload.companyName))
     }
   }
   if (personCompanyNames.size === 0) return actions
 
-  return actions.filter((action) => {
+  const prerequisites: T[] = []
+  const remaining = actions.filter((action) => {
     if (action.actionType !== 'create_contact') return true
     const payload = safeParsePayloadJson(action.payloadJson)
-    if (payload.type !== 'company' || payload.email || payload.phone) return true
-    const companyName = typeof payload.name === 'string' ? payload.name.trim().toLowerCase() : ''
-    return !companyName || !personCompanyNames.has(companyName)
+    if (normalized(payload.type) !== 'company' || !personCompanyNames.has(normalized(payload.name))) return true
+    if (payload.email || payload.phone) prerequisites.push(action)
+    return false
   })
+  return [...prerequisites, ...remaining]
 }
 
 function findPartialNameMatch(name: string, map: Map<string, string>): string | undefined {

@@ -21,6 +21,8 @@ import {
 } from 'lucide-react'
 import type { ActionDetail, DiscrepancyDetail } from './types'
 import { hasContactNameIssue } from '../../lib/contactValidation'
+import { getActionBlockReason } from '../../lib/actionEligibility'
+import { useExecutionMessage } from './useExecutionMessage'
 
 export { hasContactNameIssue }
 
@@ -263,6 +265,8 @@ export function ActionCard({
   const Icon = ACTION_TYPE_ICONS[action.actionType] || Package
   const label = actionTypeLabels[action.actionType] || action.actionType
   const resolveActionDescription = useActionDescriptionResolver()
+  const executionMessage = useExecutionMessage()
+  const blocked = Boolean(getActionBlockReason(action, discrepancies))
 
   const actionDiscrepancies = discrepancies.filter((d) => d.actionId === action.id && !d.resolved)
   const hasBlockingDiscrepancies = actionDiscrepancies.some((d) => d.severity === 'error')
@@ -278,7 +282,7 @@ export function ActionCard({
         <p className="text-sm text-muted-foreground">{displayDescription}</p>
         {action.executionError && (
           <div className="mt-2 space-y-2">
-            <p className="text-xs text-status-warning-text">{action.executionError}</p>
+            <p className="text-xs text-status-warning-text">{executionMessage(action.executionError)}</p>
             <Button type="button" size="sm" variant="outline" onClick={() => onRetry(action.id)}>
               {t('inbox_ops.action.retry_link', 'Retry linking')}
             </Button>
@@ -318,7 +322,7 @@ export function ActionCard({
         </div>
         <p className="text-sm text-muted-foreground">{displayDescription}</p>
         {action.executionError && (
-          <p className="text-xs text-status-error-text mt-1">{action.executionError}</p>
+          <p className="text-xs text-status-error-text mt-1">{executionMessage(action.executionError)}</p>
         )}
         <div className="mt-3 flex items-center gap-2">
           <Button
@@ -326,6 +330,7 @@ export function ActionCard({
             size="sm"
             className="h-11 md:h-9"
             onClick={() => onRetry(action.id)}
+            disabled={blocked}
           >
             <RefreshCw className="h-4 w-4 mr-1" />
             {t('inbox_ops.action.retry', 'Retry')}
@@ -357,7 +362,8 @@ export function ActionCard({
 
   if (action.status !== 'pending') {
     const isProcessing = action.status === 'processing'
-    const canResume = isProcessing && (action.actionType === 'create_order' || action.actionType === 'create_quote') &&
+    const external = isProcessing && Boolean(action.metadata?.externalReservation)
+    const canResume = isProcessing && !external && (action.actionType === 'create_order' || action.actionType === 'create_quote') &&
       action.updatedAt && Date.parse(action.updatedAt) < Date.now() - 15 * 60_000
     const statusLabel = action.status === 'accepted'
       ? t('inbox_ops.status.accepted', 'Accepted')
@@ -376,6 +382,11 @@ export function ActionCard({
           <span className="text-xs text-muted-foreground">{statusLabel}</span>
         </div>
         <p className="text-sm text-muted-foreground">{displayDescription}</p>
+        {external && (
+          <Button type="button" size="sm" variant="outline" onClick={() => onEdit(action)}>
+            {t('inbox_ops.action.resume', 'Resume review')}
+          </Button>
+        )}
         {canResume && (
           <Button type="button" size="sm" variant="outline" onClick={() => onRetry(action.id)}>
             {t('inbox_ops.action.retry', 'Retry')}
@@ -451,7 +462,7 @@ export function ActionCard({
             size="sm"
             className="h-11 md:h-9"
             onClick={() => onAccept(action.id)}
-            disabled={hasBlockingDiscrepancies || hasNameIssue}
+            disabled={blocked}
           >
             <CheckCircle className="h-4 w-4 mr-1" />
             {t('inbox_ops.action.accept', 'Accept')}

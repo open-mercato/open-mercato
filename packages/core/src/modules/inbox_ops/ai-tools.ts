@@ -373,7 +373,7 @@ Returns on error: error message with appropriate detail.`,
 
     if (!result.success) {
       if (result.statusCode === 409) {
-        return { error: 'Action already processed', status: 'accepted' }
+        return { error: 'Action no longer available for approval', status: 'conflict' }
       }
       if (result.statusCode === 403) {
         return {

@@ -40,4 +40,13 @@ test('TC-INBOX-019: partial execution refreshes the proposal and a sent draft ca
   await expect(page.getByText('Reviewed reply body')).toBeVisible()
   await expect(page.getByText('Reply sent successfully')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Send Reply' })).toHaveCount(0)
+  let reloaded = false
+  await page.route(`**${endpoint}/actions/${drafts[1].id}/accept`, (route) => {
+    drafts[1].description = 'Updated after retry'
+    reloaded = true
+    return route.fulfill({ status: 503, json: { error: 'Action committed. Retry to finish reconciliation.' } })
+  })
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(page.getByText('Updated after retry')).toBeVisible()
+  expect(reloaded).toBe(true)
 })

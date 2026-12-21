@@ -263,6 +263,55 @@ function DraftReplyPayloadEditor({
   )
 }
 
+function OrderReviewEditor({ payload, updateField }: {
+  payload: Record<string, unknown>
+  updateField: (key: string, value: unknown) => void
+}) {
+  const t = useT()
+  const lines: Record<string, unknown>[] = Array.isArray(payload.lineItems) ? payload.lineItems : []
+  const fields = [
+    ['customerName', t('inbox_ops.preview.customer', 'Customer')],
+    ['customerEmail', t('inbox_ops.edit_dialog.email', 'Email')],
+    ['customerReference', t('inbox_ops.edit_dialog.customer_reference', 'Customer reference')],
+    ['currencyCode', t('inbox_ops.edit_dialog.currency', 'Currency code')],
+  ]
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        {fields.map(([field, label]) => (
+          <div key={field}>
+            <Label htmlFor={`review-${field}`}>{label}</Label>
+            <Input id={`review-${field}`} value={String(payload[field] ?? '')}
+              onChange={(event) => updateField(field, event.target.value)} />
+          </div>
+        ))}
+      </div>
+      {lines.map((line, index) => (
+        <div key={index} className="grid gap-3 sm:grid-cols-3">
+          {[
+            ['productName', t('inbox_ops.preview.product', 'Product')],
+            ['sku', t('inbox_ops.preview.sku', 'SKU')],
+            ['unitPrice', t('inbox_ops.preview.price', 'Price')],
+          ].map(([field, label]) => (
+            <div key={field}>
+              <Label htmlFor={`review-${field}-${index}`}>{label} {index + 1}</Label>
+              <Input id={`review-${field}-${index}`} value={String(line[field] ?? '')} onChange={(event) => {
+                const next = { ...line, [field]: event.target.value || undefined }
+                if (field !== 'unitPrice') {
+                  delete next.productId
+                  delete next.variantId
+                  delete next.catalogPrice
+                }
+                updateField('lineItems', lines.map((item, i) => i === index ? next : item))
+              }} />
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function UpdateOrderPayloadEditor({
   payload,
   updateField,
@@ -529,6 +578,9 @@ export function EditActionDialog({
         <div className="space-y-4 overflow-y-auto max-h-[60vh] py-2">
           {hasTypedEditor && !jsonMode && (
             <>
+              {(action.actionType === 'create_order' || action.actionType === 'create_quote') && (
+                <OrderReviewEditor payload={payload} updateField={updateField} />
+              )}
               {action.actionType === 'update_order' && (
                 <UpdateOrderPayloadEditor payload={payload} updateField={updateField} />
               )}

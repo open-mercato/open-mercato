@@ -103,6 +103,7 @@ const MockSalesChannel = class {} as any
 const MockCatalogProduct = class {} as any
 const MockCatalogProductPrice = class {} as any
 const MockCustomerEntity = class {} as any
+const MockCustomerAddress = class {}
 
 const mockCtx = {
   resolve: jest.fn((token: string) => {
@@ -113,6 +114,7 @@ const mockCtx = {
     if (token === 'CatalogProductVariant') return undefined
     if (token === 'CatalogProductPrice') return MockCatalogProductPrice
     if (token === 'CustomerEntity') return MockCustomerEntity
+    if (token === 'CustomerAddress') return MockCustomerAddress
     throw new Error(`Unknown DI token: ${token}`)
   }),
 }
@@ -417,7 +419,8 @@ describe('extractionWorker', () => {
     async function run(proposedActions: ReturnType<typeof extracted>[], other = {}, headers = {}) {
       mockNativeUpdate.mockResolvedValue(1)
       const email = makeEmail({ forwardedByAddress: 'staff@example.com', ...headers })
-      mockFindOneWithDecryption.mockResolvedValueOnce(email).mockResolvedValueOnce(null).mockResolvedValue({ id: 'channel' })
+      mockFindOneWithDecryption.mockResolvedValueOnce(email).mockResolvedValueOnce(null)
+        .mockImplementation(async (_manager, entity) => ({ id: entity === MockCustomerAddress ? 'address' : 'channel' }))
       mockRunExtraction.mockResolvedValueOnce({
         object: makeExtractionResult({ participants: [], proposedActions, ...other }), totalTokens: 50, modelWithProvider: 'test',
       })
@@ -425,6 +428,54 @@ describe('extractionWorker', () => {
       expect(email.status).toBe('processed')
       return rows(InboxProposalAction)
     }
+
+    it.each([
+      ['action count', Array(21).fill(extracted('create_order', basic))],
+      ['line count', [extracted('create_order', { ...basic, lineItems: Array(101).fill(basic.lineItems[0]) })]],
+      ['payload encoding', [{ ...extracted('create_order', basic), payloadJson: 'opaque' }]],
+    ] as const)('rejects invalid provider %s before starting enrichment', async (_label, proposedActions) => {
+      mockNativeUpdate.mockResolvedValue(1)
+      const email = makeEmail()
+      mockFindOneWithDecryption.mockResolvedValueOnce(email)
+      mockRunExtraction.mockResolvedValueOnce({ object: makeExtractionResult({ proposedActions }) })
+      await handle(basePayload, mockCtx)
+      expect(email.status).toBe('failed')
+      expect(rows(InboxProposalAction)).toEqual([])
+      expect(mockValidatePrices).not.toHaveBeenCalled()
+    })
+
+    it.each([1, 20])('uses one channel, address and order-reference query for %i orders', async (size) => {
+      mockMatchContacts.mockResolvedValueOnce([{
+        participant: { name: basic.customerName, email: basic.customerEmail },
+        match: { contactId: 'buyer', contactType: 'person', confidence: 1, contactName: basic.customerName },
+      }])
+      mockFindWithDecryption.mockImplementation(async (_manager, entity) => entity === MockSalesOrder
+        ? [{ id: 'existing', orderNumber: 'SO-1', customerReference: 'PO-1' }] : [])
+      const actions = await run(Array.from({ length: size }, (_, i) =>
+        extracted('create_order', { ...basic, customerReference: i % 2 ? 'PO-2' : ' PO-1 ' }),
+      ))
+      const orders = actions.filter((a) => a.actionType === 'create_order')
+      expect(orders).toHaveLength(size)
+      expect(orders.every((a) => a.payload.billingAddressId === 'address' && a.payload.channelId === 'channel')).toBe(true)
+      for (const entity of [MockSalesChannel, MockCustomerAddress]) {
+        expect(mockFindOneWithDecryption.mock.calls.filter(([, cls]) => cls === entity)).toHaveLength(1)
+      }
+      const lookups = mockFindWithDecryption.mock.calls.filter(([, cls]) => cls === MockSalesOrder)
+      expect(lookups).toHaveLength(1)
+      expect(lookups[0][2]).toEqual({
+        tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null,
+        customerReference: { $in: size === 1 ? ['PO-1'] : ['PO-1', 'PO-2'] },
+      })
+      const duplicates = rows(InboxDiscrepancy).filter((issue) => issue.type === 'duplicate_order')
+      expect(duplicates.map((d) => d.actionId)).toEqual(orders.filter((_, i) => i % 2 === 0).map((a) => a.id))
+    })
+
+    it.each([false, true])('puts a detailed company before its people, person first in model=%s', async (personFirst) => {
+      const company = extracted('create_contact', { type: 'company', name: 'Acme', email: 'sales@acme.com', phone: '12345' })
+      const person = extracted('create_contact', { type: 'person', name: 'Ann Lee', companyName: 'ACME' })
+      const actions = await run(personFirst ? [person, company] : [company, person])
+      expect(actions.map(({ payload }) => payload)).toEqual([JSON.parse(company.payloadJson), JSON.parse(person.payloadJson)])
+    })
 
     it('validates the final forwarded order with its actual buyer, product and channel', async () => {
       mockMatchContacts.mockResolvedValueOnce(['staff', 'buyer'].map((name) => ({
@@ -529,11 +580,11 @@ describe('extractionWorker', () => {
 
       // Channel enrichment precedes validation of the saved order.
       mockFindOneWithDecryption.mockResolvedValueOnce(null)
-      mockFindOneWithDecryption.mockResolvedValueOnce({
+      mockFindWithDecryption.mockResolvedValueOnce([]).mockResolvedValueOnce([{
         id: 'existing-order-1',
         orderNumber: 'ORD-500',
         customerReference: 'PO-2026-001',
-      })
+      }])
 
       await handle(basePayload, mockCtx as any)
 

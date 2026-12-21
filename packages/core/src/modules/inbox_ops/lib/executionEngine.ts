@@ -81,7 +81,7 @@ interface TypeExecutionResult {
 }
 
 const RECONCILING = 'Finalizing the committed action.'
-const RETRY_RECONCILIATION = 'Action committed. Retry to finish reconciliation.'
+export const RETRY_RECONCILIATION = 'Action committed. Retry to finish reconciliation.'
 const SALES_CLAIM_TIMEOUT_MS = 15 * 60_000
 
 export const ACTION_EXECUTABLE_STATUSES: InboxActionStatus[] = ['pending', 'failed']
@@ -330,39 +330,32 @@ export async function tryRejectAction(
   return true
 }
 
-export async function rejectProposal(
+export async function tryRejectProposal(
   proposalId: string,
   ctx: ExecutionContext,
-): Promise<void> {
+): Promise<boolean> {
   const em = ctx.em.fork()
-  const rejectedAt = new Date()
-
-  await em.nativeUpdate(
-    InboxProposalAction,
-    {
-      proposalId,
-      status: { $in: ACTION_EXECUTABLE_STATUSES },
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      deletedAt: null,
-    },
-    {
-      status: 'rejected',
-      executedAt: rejectedAt,
-      executedByUserId: ctx.userId,
-    },
-  )
-
-  await em.nativeUpdate(
-    InboxDiscrepancy,
-    {
-      proposalId,
-      resolved: false,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-    },
-    { resolved: true },
-  )
+  const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+  const rejected = await em.transactional(async (transaction) => {
+    if (!await lockActiveProposal(transaction, proposalId, scope)) return false
+    const processing = await findWithDecryption(
+      transaction, InboxProposalAction,
+      { ...scope, proposalId, status: 'processing', deletedAt: null }, { limit: 1 }, scope,
+    )
+    if (processing.length) return false
+    await transaction.nativeUpdate(
+      InboxProposalAction,
+      { proposalId, ...scope, status: { $in: ACTION_EXECUTABLE_STATUSES }, deletedAt: null },
+      { status: 'rejected', executedAt: new Date(), executedByUserId: ctx.userId },
+    )
+    await transaction.nativeUpdate(
+      InboxDiscrepancy,
+      { proposalId, ...scope, resolved: false, deletedAt: null },
+      { resolved: true },
+    )
+    return true
+  })
+  if (!rejected) return false
 
   await recalculateProposalStatus(em, proposalId, { tenantId: ctx.tenantId, organizationId: ctx.organizationId }, ctx.userId, true)
 
@@ -373,6 +366,11 @@ export async function rejectProposal(
       organizationId: ctx.organizationId,
     }, organizationEventScope(ctx))
   }
+  return true
+}
+
+export async function rejectProposal(proposalId: string, ctx: ExecutionContext): Promise<void> {
+  await tryRejectProposal(proposalId, ctx)
 }
 
 export async function acceptAllActions(
@@ -542,7 +540,7 @@ async function resolveUnknownContactDiscrepanciesInProposal(
   }
 }
 
-async function ensureUserCanExecuteAction(action: InboxProposalAction, ctx: ExecutionContext): Promise<string[]> {
+export async function ensureUserCanExecuteAction(action: InboxProposalAction, ctx: ExecutionContext): Promise<string[]> {
   const requiredFeatures = getRequiredFeaturesForAction(action)
   if (requiredFeatures.length === 0 || requiredFeatures.some((feature) => !feature || feature.trim().length === 0)) {
     throw new ExecutionError(
@@ -612,6 +610,15 @@ async function claimActionForExecution(
     return claimed ? 'executed' : null
   }
   if (action.status === 'processing' && isDocument) {
+    // A linked form owns the reservation until it supplies a receipt or releases
+    // after a definite refusal. Its draft timestamp is not an execution lease.
+    const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+    const current = await findOneWithDecryption(
+      em, InboxProposalAction,
+      { id: action.id, proposalId: action.proposalId, ...scope, status: 'processing', deletedAt: null },
+      { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE }, scope,
+    )
+    if (!current || current.metadata?.externalReservation) return null
     const claimed = await em.nativeUpdate(InboxProposalAction, {
       id: action.id, proposalId: action.proposalId, tenantId: ctx.tenantId, organizationId: ctx.organizationId,
       deletedAt: null, status: 'processing', updatedAt: { $lt: staleBefore },

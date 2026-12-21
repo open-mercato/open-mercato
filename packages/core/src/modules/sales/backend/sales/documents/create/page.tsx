@@ -1,6 +1,6 @@
 "use client"
 
-import { InboxActionHandoff, type InboxFormDraft } from '@open-mercato/core/modules/inbox_ops/components/InboxActionHandoff'
+import { InboxActionHandoff, type InboxFormDraft } from '@open-mercato/core/helpers/inbox/InboxActionHandoff'
 import * as React from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -24,6 +24,7 @@ function CreateDocument({ initialKind, inboxDraft }: { initialKind?: 'order' | '
     return {
       creationKey: `inbox-ops:${inboxDraft.actionId}`,
       beforeCreate: inboxDraft.beforeCreate,
+      createFailed: inboxDraft.createFailed,
       customerEntityId: typeof p.customerEntityId === 'string' ? p.customerEntityId : undefined,
       currencyCode: typeof p.currencyCode === 'string' ? p.currencyCode : undefined,
       channelId: typeof p.channelId === 'string' ? p.channelId : undefined,

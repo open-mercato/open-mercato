@@ -42,9 +42,40 @@ export interface EnrichmentResult {
   conflicts: Map<number, string[]>
 }
 
-export async function enrichOrderPayload(
-  payload: Record<string, unknown>,
-  ctx: EnrichmentContext,
+function memoizeLookup<T>(lookup: (key: string) => Promise<T>) {
+  const reads = new Map<string, Promise<T>>()
+  return (key: string) => {
+    let result = reads.get(key)
+    if (!result) {
+      result = lookup(key)
+      reads.set(key, result)
+    }
+    return result
+  }
+}
+
+// Keep reads local to a single extraction and its tenant/organization scope.
+export function createOrderEnricher(ctx: EnrichmentContext) {
+  const { em, salesChannelClass, customerAddressClass, scope } = ctx
+  const channel = memoizeLookup(async (id) => salesChannelClass && findOneWithDecryption(
+    em, salesChannelClass, { ...scope, deletedAt: null, ...(id && { id }) },
+    id ? undefined : { orderBy: { name: 'ASC' } }, scope,
+  ))
+  const address = memoizeLookup(async (entity) => customerAddressClass && findOneWithDecryption(
+    em, customerAddressClass, { ...scope, entity },
+    { orderBy: { isPrimary: 'DESC', createdAt: 'DESC' } }, scope,
+  ))
+  return (payload: Record<string, unknown>) => enrich(payload, ctx, channel, address)
+}
+
+export function enrichOrderPayload(payload: Record<string, unknown>, ctx: EnrichmentContext): Promise<EnrichmentResult> {
+  return createOrderEnricher(ctx)(payload)
+}
+
+async function enrich(
+  payload: Record<string, unknown>, ctx: EnrichmentContext,
+  readChannel: (id: string) => Promise<SalesChannelLike | null | undefined>,
+  readAddress: (id: string) => Promise<CustomerAddressLike | null | undefined>,
 ): Promise<EnrichmentResult> {
   const enriched = { ...payload }
   const warnings: string[] = []
@@ -52,21 +83,7 @@ export async function enrichOrderPayload(
   // 1. Resolve channelId if missing
   if (ctx.salesChannelClass) {
     try {
-      const channelWhere: Record<string, unknown> = {
-        tenantId: ctx.scope.tenantId,
-        organizationId: ctx.scope.organizationId,
-        deletedAt: null,
-      }
-      if (enriched.channelId) {
-        channelWhere.id = enriched.channelId
-      }
-      const channel = await findOneWithDecryption(
-        ctx.em,
-        ctx.salesChannelClass,
-        channelWhere,
-        enriched.channelId ? undefined : { orderBy: { name: 'ASC' } },
-        ctx.scope,
-      )
+      const channel = await readChannel(String(enriched.channelId ?? ''))
       if (channel) {
         if (!enriched.channelId) enriched.channelId = channel.id
       } else {
@@ -112,17 +129,7 @@ export async function enrichOrderPayload(
   const customerEntityId = typeof enriched.customerEntityId === 'string' ? enriched.customerEntityId : null
   if (customerEntityId && !enriched.billingAddress && !enriched.shippingAddress && ctx.customerAddressClass) {
     try {
-      const primaryAddress = await findOneWithDecryption(
-        ctx.em,
-        ctx.customerAddressClass,
-        {
-          entity: customerEntityId,
-          tenantId: ctx.scope.tenantId,
-          organizationId: ctx.scope.organizationId,
-        },
-        { orderBy: { isPrimary: 'DESC', createdAt: 'DESC' } },
-        ctx.scope,
-      )
+      const primaryAddress = await readAddress(customerEntityId)
       if (primaryAddress) {
         enriched.billingAddressId = primaryAddress.id
         enriched.shippingAddressId = primaryAddress.id

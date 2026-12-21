@@ -141,6 +141,7 @@ export type SalesDocumentFormValues = {
 type InboxPreFill = {
   creationKey?: string
   beforeCreate?: () => Promise<void>
+  createFailed?: (error: unknown) => Promise<void>
   customerEntityId?: string
   currencyCode?: string
   channelId?: string
@@ -1548,6 +1549,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
       rendersOwnError: true,
       component: ({ value, error, values, setValue }) => values && (values.documentKind === 'order' || linkedToInbox) ? (
         <SalesOrderDraftLines
+          helpText={values.documentKind === 'quote' ? t('inbox_ops.quote.review_lines', 'Review the lines before creating the quote.') : undefined}
           currencyCode={typeof values.currencyCode === 'string' ? values.currencyCode : defaultCurrency}
           customerId={typeof values.customerEntityId === 'string' ? values.customerEntityId : null}
           channelId={typeof values.channelId === 'string' ? values.channelId : null}
@@ -1778,8 +1780,8 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         throw createCrudFormError(t('entities.customFields.errors.validation', 'Please fix validation errors'), invalidAddressInputs)
       }
 
+      await inboxPreFill?.beforeCreate?.()
       try {
-        await inboxPreFill?.beforeCreate?.()
         let shippingId = payload.shippingAddressId as string | undefined
         let billingId = payload.billingAddressId as string | undefined
         if (customersEnabled && base.customerEntityId && shippingSnapshot && base.saveShippingAddress) {
@@ -1835,6 +1837,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         flash(t('sales.documents.form.success', 'Sales document created.'), 'success')
         await onCreated({ id: newId, kind: documentKind })
       } catch (err) {
+        await inboxPreFill?.createFailed?.(err)
         const { fieldErrors } = normalizeCrudServerError(err)
         if (fieldErrors) {
           const generic = getAddressCustomFieldErrors(addressCustomFields.target, err)

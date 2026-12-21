@@ -9,6 +9,7 @@ import {
   getRequiredFeature,
   reconcileCompletedAction,
   tryRejectAction,
+  tryRejectProposal,
 } from '../executionEngine'
 import type { InboxActionType, InboxProposalAction } from '../../data/entities'
 import { REQUIRED_FEATURES_MAP } from '../constants'
@@ -237,6 +238,18 @@ describe('executionEngine', () => {
       expect(mockEventBus.emit).toHaveBeenCalledTimes(2)
     })
 
+    it('does not steal a stale linked-form reservation or reject the proposal', async () => {
+      const em = createMockEm()
+      const action = makeAction({ status: 'processing', actionType: 'create_quote', updatedAt: new Date(0) })
+      const reserved = { ...action, metadata: { externalReservation: { userId: 'reviewer' } } }
+      mockLockProposal.mockResolvedValueOnce({ id: action.proposalId }).mockResolvedValueOnce(reserved)
+      expect(await executeAction(action, makeCtx(em))).toMatchObject({ statusCode: 409 })
+      mockFindWithDecryption.mockResolvedValueOnce([reserved])
+      expect(await tryRejectProposal(action.proposalId, makeCtx(em))).toBe(false)
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    })
+
     it('replays a stale Sales claim with the original creation key', async () => {
       const em = createMockEm()
       em.nativeUpdate.mockResolvedValue(1)
@@ -442,7 +455,7 @@ describe('executionEngine', () => {
     it('honors explicit dismissal even when extraction suggested no actions', async () => {
       const em = createMockEm()
       const proposal = { id: 'p-1', status: 'pending' }
-      mockLockProposal.mockResolvedValueOnce(proposal)
+      mockLockProposal.mockResolvedValue(proposal)
       await rejectProposal(proposal.id, makeCtx(em))
       expect(proposal).toMatchObject({ status: 'rejected', reviewedAt: expect.any(Date) })
     })
@@ -1661,6 +1674,48 @@ describe('executionEngine', () => {
   })
 
   describe('executeAction — create_contact person with company (#898)', () => {
+    it('links people to the approved company ID without creating a second name-only company', async () => {
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      const person = makeAction({
+        id: 'person', actionType: 'create_contact', payload: { type: 'person', name: 'Ann Lee', companyName: 'ACME' },
+      })
+      const company = makeAction({
+        id: 'company', actionType: 'create_contact', status: 'processing',
+        payload: { type: 'company', name: 'Acme', email: 'sales@acme.com', phone: '12345' },
+      })
+      mockFindOneWithDecryption.mockImplementation(async (_manager, entity, where) => {
+        if (entity.name !== 'InboxProposalAction') return null
+        return where.id === company.id ? company : { ...person, status: 'processing' }
+      })
+      mockFindWithDecryption.mockImplementation(async (_manager, _entity, where) => {
+        if (where.actionType === 'create_contact') return [company, person]
+        return []
+      })
+      mockCommandBus.execute.mockImplementation(async (id) => ({
+        result: { entityId: id === 'customers.companies.create' ? 'approved-company' : 'person-id' },
+      }))
+      expect(await executeAction({ ...company, status: 'pending' }, makeCtx(em))).toMatchObject({ success: true })
+      expect(await executeAction(person, makeCtx(em))).toMatchObject({ success: true })
+      expect(mockCommandBus.execute.mock.calls.map(([id]) => id)).toEqual(['customers.companies.create', 'customers.people.create'])
+      expect(mockCommandBus.execute.mock.calls[0][1].input).toMatchObject({ primaryEmail: 'sales@acme.com', primaryPhone: '12345' })
+      expect(mockCommandBus.execute.mock.calls[1][1].input.companyEntityId).toBe('approved-company')
+    })
+
+    it('does not silently create a name-only company if its explicit action is pending', async () => {
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      const person = makeAction({
+        id: 'person', actionType: 'create_contact', payload: { type: 'person', name: 'Ann Lee', companyName: 'Acme' },
+      })
+      mockFindOneWithDecryption.mockResolvedValueOnce({ ...person, status: 'processing' })
+      mockFindWithDecryption.mockResolvedValueOnce([makeAction({
+        id: 'company', actionType: 'create_contact', payload: { type: 'company', name: 'Acme', phone: '12345' },
+      })])
+      expect(await executeAction(person, makeCtx(em))).toMatchObject({ success: false, statusCode: 409 })
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    })
+
     it('creates company and person with companyEntityId when companyName is provided', async () => {
       const em = createMockEm()
       em.nativeUpdate.mockResolvedValue(1)
@@ -1747,6 +1802,7 @@ describe('executionEngine', () => {
       // resolveOrCreateCompany finds existing company via findWithDecryption
       mockFindWithDecryption
         .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]) // no explicit company action
         .mockResolvedValueOnce([{ id: 'existing-company', displayName: 'VitaMed Sp. z o.o.', kind: 'company' }])
 
       mockCommandBus.execute
