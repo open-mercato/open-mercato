@@ -1941,12 +1941,13 @@ async function runInit(parts: string[]): Promise<number> {
     // Step 1: Run generators directly (no process spawn)
     console.log('🔧 Preparing modules (registry, entities, DI)...')
     const { createResolver } = await import('./lib/resolver')
-    const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateStorageProviders, generateSearchTokenProviders, generateFulltextProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
+    const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModuleInstrumentation, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateStorageProviders, generateSearchTokenProviders, generateFulltextProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
     const resolver = createResolver()
     await generateEntityIds({ resolver, quiet: true })
     await generateModuleRegistries({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModulePackageSources({ resolver, quiet: true })
     await generateWebResearchAdapters({ resolver, quiet: true })
     await generateCacheProviders({ resolver, quiet: true })
@@ -2809,6 +2810,15 @@ function buildGenerateCliModule(): Module {
           const { generateModuleDi } = await import('./lib/generators')
           const resolver = createResolver()
           await generateModuleDi({ resolver, quiet: args.includes('--quiet') })
+        },
+      },
+      {
+        command: 'instrumentation',
+        run: async (args: string[]) => {
+          const { createResolver } = await import('./lib/resolver')
+          const { generateModuleInstrumentation } = await import('./lib/generators')
+          const resolver = createResolver()
+          await generateModuleInstrumentation({ resolver, quiet: args.includes('--quiet') })
         },
       },
     ],
