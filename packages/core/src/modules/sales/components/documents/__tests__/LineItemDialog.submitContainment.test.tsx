@@ -48,9 +48,17 @@ jest.mock('@open-mercato/ui/primitives/select', () => ({
   SelectItem: ({ children }: ChildrenProps) => <div>{children}</div>,
 }))
 
+const mockInnerSubmit = jest.fn()
+
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   CrudForm: () => (
-    <form data-testid="inner-line-form" onSubmit={(event) => event.preventDefault()}>
+    <form
+      data-testid="inner-line-form"
+      onSubmit={(event) => {
+        event.preventDefault()
+        mockInnerSubmit()
+      }}
+    >
       <button type="submit">Add item</button>
     </form>
   ),
@@ -87,6 +95,10 @@ jest.mock('@open-mercato/core/modules/dictionaries/components/dictionaryAppearan
 import { LineItemDialog } from '../LineItemDialog'
 
 describe('LineItemDialog submit containment (#9178)', () => {
+  beforeEach(() => {
+    mockInnerSubmit.mockClear()
+  })
+
   it('stops inner form submit events from bubbling to an enclosing document form', () => {
     const outerSubmit = jest.fn((event: React.FormEvent<HTMLFormElement>) => {
       event.preventDefault()
@@ -97,7 +109,6 @@ describe('LineItemDialog submit containment (#9178)', () => {
         <LineItemDialog
           open
           kind="order"
-          documentId={null}
           currencyCode="PLN"
           organizationId="org-1"
           tenantId="tenant-1"
@@ -108,6 +119,7 @@ describe('LineItemDialog submit containment (#9178)', () => {
     )
 
     fireEvent.submit(screen.getByTestId('inner-line-form'))
+    expect(mockInnerSubmit).toHaveBeenCalledTimes(1)
     expect(outerSubmit).not.toHaveBeenCalled()
   })
 })
