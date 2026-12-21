@@ -1,4 +1,4 @@
-import { Document } from '../data/entities'
+import { Document, DocumentContent } from '../data/entities'
 import { verifyCollabTokenV2 } from '../lib/collabToken'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -60,7 +60,7 @@ let features: string[]
 
 const em = {
   find: jest.fn(async () => []),
-  findOne: jest.fn(async (entity: unknown) => entity === Document ? {
+  findOne: jest.fn(async (entity: unknown) => entity === DocumentContent ? { collaborationGeneration: 3 } : entity === Document ? {
     id: DOCUMENT_ID,
     tenantId: TENANT_ID,
     organizationId: ORGANIZATION_ID,
@@ -120,6 +120,20 @@ function context() {
 }
 
 describe('collaboration token route capabilities', () => {
+  it('pins the scoped content generation in the original socket URL while retaining endpoint parameters', async () => {
+    process.env.NEXT_PUBLIC_DOCUMENTS_COLLAB_URL = 'wss://collab.example.test/editor?region=one'
+    const response = await GET(request(), context())
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      url: 'wss://collab.example.test/editor?region=one&collaborationGeneration=3',
+    })
+    expect(em.findOne).toHaveBeenCalledWith(
+      DocumentContent,
+      expect.objectContaining({ documentId: DOCUMENT_ID, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }),
+      expect.objectContaining({ fields: ['collaborationGeneration'] }),
+    )
+  })
+
   it('keeps owner tier but signs read-only when documents.edit is absent', async () => {
     const response = await GET(request(), context())
     const body = await response.json() as Record<string, unknown>

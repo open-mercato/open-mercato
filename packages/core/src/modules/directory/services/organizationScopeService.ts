@@ -8,7 +8,6 @@ import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featurePolicy'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
-  resolveAuthorizedOrganizationIdForRequest,
   resolveFeatureCheckContext,
   resolveOrganizationScope,
   resolveOrganizationScopeForRequest,
@@ -87,19 +86,6 @@ export class DefaultOrganizationScopeService implements OrganizationScopeService
       request: input.request,
       selectedId: input.selectedId,
       tenantId: input.tenantId,
-    })
-  }
-
-  resolveAuthorizedOrganizationIdForRequest(input: {
-    auth: AuthContext | null | undefined
-    request: OrganizationScopeRequest
-    allowAllOrganizations?: boolean
-  }) {
-    return resolveAuthorizedOrganizationIdForRequest({
-      container: this.container,
-      auth: input.auth,
-      request: input.request,
-      allowAllOrganizations: input.allowAllOrganizations,
     })
   }
 

@@ -128,14 +128,4 @@ export interface OrganizationScopeService {
     selectedId?: string | null
     tenantId?: string | null
   }): Promise<OrganizationScope>
-  /**
-   * Optional additive capability that resolves the caller's authorized single
-   * organization for a request and enforces empty-scope (403) / rejected
-   * selection (422 + cookie clear) guards via CrudHttpError.
-   */
-  resolveAuthorizedOrganizationIdForRequest?(input: {
-    auth: AuthContext | null | undefined
-    request: OrganizationScopeRequest
-    allowAllOrganizations?: boolean
-  }): Promise<string | null>
 }
