@@ -1468,6 +1468,8 @@
   "ui.splitter.handle.ariaLabel": "Bereichsgröße ändern",
   "ui.stepIndicator.goToStep.ariaLabel": "Zu Schritt wechseln: {label}",
   "ui.stepIndicator.progress.ariaLabel": "Schrittfortschritt",
+  "ui.tagInput.maxTagsPlaceholder": "Limit erreicht ({max})",
+  "ui.tagInput.maxTagsReached": "Maximale Anzahl an Tags erreicht ({max})",
   "ui.timePicker.applyButton": "Anwenden",
   "ui.timePicker.cancelButton": "Abbrechen",
   "ui.timePicker.clearButton": "Löschen",

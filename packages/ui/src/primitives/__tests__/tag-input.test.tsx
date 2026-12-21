@@ -5,7 +5,13 @@
 import * as React from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { TagInput } from '../tag-input'
+import enCatalog from '../../../../../apps/mercato/src/i18n/en.json'
+import plCatalog from '../../../../../apps/mercato/src/i18n/pl.json'
+import deCatalog from '../../../../../apps/mercato/src/i18n/de.json'
+import esCatalog from '../../../../../apps/mercato/src/i18n/es.json'
+import koCatalog from '../../../../../apps/mercato/src/i18n/ko.json'
 
 function Harness({
   initial,
@@ -81,12 +87,151 @@ describe('TagInput primitive', () => {
   })
 
   it('blocks further additions when maxTags is reached', () => {
-    render(<Harness initial={['a', 'b']} maxTags={2} aria-label="tags" />)
+    render(<Harness initial={['a', 'b']} maxTags={2} placeholder="Add tag..." aria-label="tags" />)
     const input = getInput()
     expect(input).toBeDisabled()
+    expect(input).toHaveAttribute('placeholder', 'Limit reached (2)')
+    expect(screen.getByRole('status')).toHaveTextContent('Maximum of 2 tags reached')
     fireEvent.change(input, { target: { value: 'c' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(screen.queryByText('c')).not.toBeInTheDocument()
+  })
+
+  it('keeps overflow tags and shows a limit alert when pasting past maxTags with a trailing comma (#9554)', () => {
+    const initial = Array.from({ length: 8 }, (_, index) => `existing${index + 1}@example.com`)
+    render(<Harness initial={initial} maxTags={10} placeholder="Add an e-mail" aria-label="CC" />)
+    const input = getInput()
+    input.focus()
+
+    fireEvent.change(input, {
+      target: {
+        value: 'extra1@example.com, extra2@example.com, extra3@example.com, extra4@example.com,',
+      },
+    })
+
+    expect(screen.getByText('extra1@example.com')).toBeInTheDocument()
+    expect(screen.getByText('extra2@example.com')).toBeInTheDocument()
+    expect(screen.queryByText('extra3@example.com')).not.toBeInTheDocument()
+    expect(screen.queryByText('extra4@example.com')).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(10)
+    expect(input).toBeDisabled()
+    expect(input).toHaveValue('extra3@example.com, extra4@example.com')
+    expect(input).toHaveAttribute('placeholder', 'Limit reached (10)')
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('Maximum of 10 tags reached')
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(input).toHaveAttribute('aria-describedby', alert.id)
+    expect(screen.getByRole('button', { name: 'Remove extra2@example.com' })).toHaveFocus()
+
+    const removeExisting = screen.getByRole('button', { name: 'Remove existing1@example.com' })
+    removeExisting.focus()
+    fireEvent.click(removeExisting)
+    expect(input).toBeEnabled()
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue('extra3@example.com, extra4@example.com')
+    expect(input).toHaveAttribute('placeholder', 'Add an e-mail')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  it('keeps overflow trailing tag and shows a limit alert when pasting past maxTags without a trailing comma (#9554)', () => {
+    const initial = Array.from({ length: 8 }, (_, index) => `existing${index + 1}@example.com`)
+    render(<Harness initial={initial} maxTags={10} placeholder="Add an e-mail" aria-label="CC" />)
+    const input = getInput()
+
+    fireEvent.change(input, {
+      target: { value: 'extra1@example.com, extra2@example.com, extra3@example.com' },
+    })
+
+    expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(10)
+    expect(input).toBeDisabled()
+    expect(input).toHaveValue('extra3@example.com')
+    expect(screen.getByRole('alert')).toHaveTextContent('Maximum of 10 tags reached')
+  })
+
+  it('keeps all middle and trailing overflow tags when pasting without a trailing comma (#9554)', () => {
+    const initial = Array.from({ length: 8 }, (_, index) => `existing${index + 1}@example.com`)
+    render(<Harness initial={initial} maxTags={10} separator={/[,;]/} aria-label="CC" />)
+    const input = getInput()
+
+    fireEvent.change(input, {
+      target: { value: 'extra1@example.com; extra2@example.com; extra3@example.com; extra4@example.com' },
+    })
+
+    expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(10)
+    expect(input).toHaveValue('extra3@example.com; extra4@example.com')
+    expect(screen.getByRole('alert')).toHaveTextContent('Maximum of 10 tags reached')
+  })
+
+  it('shows limit status and placeholder without an alert on exact fit, and ignores blank or duplicate tails', () => {
+    render(<Harness initial={['a', 'b']} maxTags={3} placeholder="Add tag" aria-label="tags" />)
+    const input = getInput()
+
+    fireEvent.change(input, { target: { value: 'c, , b,' } })
+
+    expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(3)
+    expect(input).toBeDisabled()
+    expect(input).toHaveValue('')
+    expect(input).toHaveAttribute('placeholder', 'Limit reached (3)')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    const status = screen.getByRole('status')
+    expect(status).toHaveTextContent('Maximum of 3 tags reached')
+    expect(input).toHaveAttribute('aria-describedby', status.id)
+  })
+
+  it('skips duplicate trailing tag at maxTags without raising a limit alert', () => {
+    render(<Harness initial={['a', 'b']} maxTags={3} aria-label="tags" />)
+    const input = getInput()
+
+    fireEvent.change(input, { target: { value: 'c, a' } })
+
+    expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(3)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Maximum of 3 tags reached')
+  })
+
+  it('supports custom maxTagsMessage and maxTagsPlaceholder overrides', () => {
+    render(
+      <Harness
+        initial={['a@x.com']}
+        maxTags={2}
+        maxTagsMessage="Up to 2 addresses allowed"
+        maxTagsPlaceholder="Maximum 2 addresses"
+        aria-label="CC"
+      />,
+    )
+    const input = getInput()
+    fireEvent.change(input, { target: { value: 'b@x.com, c@x.com,' } })
+
+    expect(input).toBeDisabled()
+    expect(input).toHaveValue('c@x.com')
+    expect(input).toHaveAttribute('placeholder', 'Maximum 2 addresses')
+    expect(screen.getByRole('alert')).toHaveTextContent('Up to 2 addresses allowed')
+  })
+
+  it.each([
+    ['en', enCatalog, 'Maximum of 10 tags reached', 'Limit reached (10)'],
+    ['pl', plCatalog, 'Osiągnięto limit tagów (10)', 'Osiągnięto limit (10)'],
+    ['de', deCatalog, 'Maximale Anzahl an Tags erreicht (10)', 'Limit erreicht (10)'],
+    ['es', esCatalog, 'Se alcanzó el límite de etiquetas (10)', 'Límite alcanzado (10)'],
+    ['ko', koCatalog, '최대 태그 수(10)에 도달했습니다', '한도 도달 (10)'],
+  ] as const)('localizes maxTags copy for %s locale', (locale, dict, expectedMessage, expectedPlaceholder) => {
+    render(
+      <I18nProvider locale={locale} dict={dict}>
+        <Harness initial={Array.from({ length: 10 }, (_, i) => `t${i}`)} maxTags={10} aria-label="tags" />
+      </I18nProvider>,
+    )
+    expect(getInput()).toHaveAttribute('placeholder', expectedPlaceholder)
+    expect(screen.getByRole('status')).toHaveTextContent(expectedMessage)
+  })
+
+  it('retains typed text and shows a limit alert when Enter is triggered while already at maxTags', () => {
+    render(<Harness initial={['a', 'b']} maxTags={2} aria-label="tags" />)
+    const input = getInput()
+    fireEvent.change(input, { target: { value: 'overflow' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(input).toHaveValue('overflow')
+    expect(screen.getByRole('alert')).toHaveTextContent('Maximum of 2 tags reached')
   })
 
   it('moves focus to the last remove button at the limit and back to the input after removal', () => {
@@ -329,6 +474,25 @@ describe('TagInput primitive', () => {
         <TagInput aria-label="tags" value={[]} onChange={() => {}} inputValue="" onInputValueChange={(t) => reported.push(t)} />,
       )
       expect(input.value).toBe('')
+    })
+
+    it('syncs overflow text with controlled inputValue and retains it when a tag is removed (#9554)', () => {
+      render(<ControlledHarness />)
+      const input = getInput()
+      const paste = Array.from({ length: 12 }, (_, index) => `p${index}@example.test`).join(', ') + ','
+      fireEvent.change(input, { target: { value: paste } })
+
+      expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(10)
+      expect(input).toBeDisabled()
+      expect(input).toHaveValue('p10@example.test, p11@example.test')
+      expect(screen.getByTestId('pending')).toHaveTextContent('p10@example.test, p11@example.test')
+      expect(screen.getByRole('alert')).toHaveTextContent('Maximum of 10 tags reached')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Remove p0@example.test' }))
+      expect(input).toBeEnabled()
+      expect(input).toHaveValue('p10@example.test, p11@example.test')
+      expect(screen.getByTestId('pending')).toHaveTextContent('p10@example.test, p11@example.test')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })
 
     it('removes two tags clicked back-to-back before the parent commits the first removal', () => {
