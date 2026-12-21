@@ -17,6 +17,20 @@ type NotificationMutationContext = {
   retryLastMutation: () => Promise<boolean>
 }
 
+type RestoreNotificationResponse = {
+  ok?: boolean
+  status?: NotificationDto['status']
+  actionTaken?: string | null
+  readAt?: string | null
+  actionedAt?: string | null
+}
+
+function isRestorableNotificationStatus(
+  value: unknown,
+): value is 'unread' | 'read' | 'actioned' {
+  return value === 'unread' || value === 'read' || value === 'actioned'
+}
+
 export type NotificationDismissUndoState = {
   notification: NotificationDto
   previousStatus: 'read' | 'unread'
@@ -42,6 +56,8 @@ export function useNotificationActions(
 ): NotificationActionsResult {
   const markAsReadRef = React.useRef<(id: string) => Promise<void>>(async () => {})
   const dismissRef = React.useRef<(id: string) => Promise<void>>(async () => {})
+  const notificationsRef = React.useRef<NotificationDto[]>(notifications)
+  notificationsRef.current = notifications
   const [dismissUndo, setDismissUndo] = React.useState<NotificationDismissUndoState>(null)
   const dismissUndoTimerRef = React.useRef<number | null>(null)
 
@@ -85,21 +101,47 @@ export function useNotificationActions(
     })
 
     if (result.ok) {
+      const current = notificationsRef.current.find((n) => n.id === id)
       setNotifications((prev) =>
         prev.map((n) =>
           n.id === id ? { ...n, status: 'actioned', actionTaken: actionId } : n,
         ),
       )
-      setUnreadCount((prev) => Math.max(0, prev - 1))
+      setDismissUndo((prev) =>
+        prev && prev.notification.id === id
+          ? {
+              ...prev,
+              notification: {
+                ...prev.notification,
+                status: 'actioned',
+                actionTaken: actionId,
+              },
+            }
+          : prev,
+      )
+      if (current?.status === 'unread') {
+        setUnreadCount((prev) => Math.max(0, prev - 1))
+      }
     } else if (
       result.status === 409 &&
       result.result?.code === NOTIFICATION_ACTION_ALREADY_EXECUTED_ERROR_CODE
     ) {
-      const notification = notifications.find((n) => n.id === id)
+      const current = notificationsRef.current.find((n) => n.id === id)
       setNotifications((prev) =>
         prev.map((n) => (n.id === id ? { ...n, status: 'actioned' } : n)),
       )
-      if (notification?.status === 'unread') {
+      setDismissUndo((prev) =>
+        prev && prev.notification.id === id
+          ? {
+              ...prev,
+              notification: {
+                ...prev.notification,
+                status: 'actioned',
+              },
+            }
+          : prev,
+      )
+      if (current?.status === 'unread') {
         setUnreadCount((prev) => Math.max(0, prev - 1))
       }
     } else {
@@ -114,7 +156,7 @@ export function useNotificationActions(
     }
 
     return { href: result.result?.href }
-  }, [notifications, runMutation, retryLastMutation, setNotifications, setUnreadCount, t])
+  }, [runMutation, retryLastMutation, setNotifications, setUnreadCount, t])
 
   const dismiss = React.useCallback(
     async (id: string) => {
@@ -148,27 +190,45 @@ export function useNotificationActions(
 
   const undoDismiss = React.useCallback(async () => {
     if (!dismissUndo) return
-    await runMutation({
+    const restoreCall = await runMutation({
       operation: () =>
-        apiCallOrThrow(`/api/notifications/${dismissUndo.notification.id}/restore`, {
-          method: 'PUT',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ status: dismissUndo.previousStatus }),
-        }),
+        apiCallOrThrow<RestoreNotificationResponse>(
+          `/api/notifications/${dismissUndo.notification.id}/restore`,
+          {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ status: dismissUndo.previousStatus }),
+          },
+        ),
       context: { formId: NOTIFICATION_ACTIONS_CONTEXT_ID, resourceKind: 'notification', retryLastMutation },
       mutationPayload: { id: dismissUndo.notification.id, status: dismissUndo.previousStatus },
     })
+
+    const serverPayload = restoreCall?.result
+    const restoredStatus: 'unread' | 'read' | 'actioned' =
+      isRestorableNotificationStatus(serverPayload?.status)
+        ? serverPayload.status
+        : dismissUndo.notification.status === 'actioned'
+          ? 'actioned'
+          : dismissUndo.previousStatus
+    const restoredActionTaken =
+      serverPayload?.actionTaken !== undefined
+        ? serverPayload.actionTaken
+        : dismissUndo.notification.actionTaken
+    const restoredReadAt =
+      serverPayload?.readAt !== undefined
+        ? serverPayload.readAt
+        : restoredStatus === 'unread'
+          ? null
+          : dismissUndo.notification.readAt ?? new Date().toISOString()
 
     setNotifications((prev) => {
       const next = [
         {
           ...dismissUndo.notification,
-          status:
-            dismissUndo.notification.status === 'actioned' ? 'actioned' : dismissUndo.previousStatus,
-          readAt:
-            dismissUndo.previousStatus === 'unread'
-              ? null
-              : dismissUndo.notification.readAt ?? new Date().toISOString(),
+          status: restoredStatus,
+          actionTaken: restoredActionTaken,
+          readAt: restoredReadAt,
         },
         ...prev.filter((n) => n.id !== dismissUndo.notification.id),
       ]
@@ -177,7 +237,7 @@ export function useNotificationActions(
       )
     })
 
-    if (dismissUndo.previousStatus === 'unread') {
+    if (restoredStatus === 'unread') {
       setUnreadCount((prev) => prev + 1)
     }
 

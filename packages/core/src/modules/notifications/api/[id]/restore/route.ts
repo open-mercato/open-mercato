@@ -36,7 +36,23 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
   )
   if (!guarded.ok) return guarded.response
 
-  return Response.json({ ok: true })
+  const restored = guarded.result
+  const toIsoOrNull = (value: Date | string | null | undefined): string | null => {
+    if (!value) return null
+    return value instanceof Date ? value.toISOString() : String(value)
+  }
+
+  return Response.json({
+    ok: true,
+    ...(restored
+      ? {
+          status: restored.status,
+          actionTaken: restored.actionTaken ?? null,
+          readAt: toIsoOrNull(restored.readAt),
+          actionedAt: toIsoOrNull(restored.actionedAt),
+        }
+      : {}),
+  })
 }
 
 export const openApi = {
@@ -65,7 +81,13 @@ export const openApi = {
         description: 'Notification restored',
         content: {
           'application/json': {
-            schema: z.object({ ok: z.boolean() }),
+            schema: z.object({
+              ok: z.boolean(),
+              status: z.enum(['unread', 'read', 'actioned', 'dismissed']).optional(),
+              actionTaken: z.string().nullable().optional(),
+              readAt: z.string().nullable().optional(),
+              actionedAt: z.string().nullable().optional(),
+            }),
           },
         },
       },

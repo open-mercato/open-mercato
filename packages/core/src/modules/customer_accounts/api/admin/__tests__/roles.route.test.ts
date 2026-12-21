@@ -1,4 +1,6 @@
 /** @jest-environment node */
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import '@open-mercato/core/modules/customer_accounts/commands'
 import { CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
 
 const mockGetAuth = jest.fn()
@@ -17,6 +19,7 @@ const mockEm = {
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
+    if (token === 'commandBus') return new CommandBus()
     if (token === 'rbacService') return mockRbac
     if (token === 'em') return mockEm
     return null
@@ -168,7 +171,7 @@ describe('admin /api/customer_accounts/admin/roles — GET organization filter (
 
     expect((await POST(request)).status).toBe(201)
     expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith(adminId, ['customer_accounts.roles.manage'], { tenantId, organizationId: targetOrgId })
-    expect(mockEm.findOne).toHaveBeenCalledWith(CustomerRole, { tenantId, slug: 'reviewer', deletedAt: null })
+    expect(mockEm.findOne).toHaveBeenCalledWith(CustomerRole, { tenantId, slug: 'reviewer', deletedAt: null }, undefined)
     expect(mockEm.create).toHaveBeenCalledWith(CustomerRole, expect.objectContaining({ tenantId, organizationId: targetOrgId }))
   })
 })

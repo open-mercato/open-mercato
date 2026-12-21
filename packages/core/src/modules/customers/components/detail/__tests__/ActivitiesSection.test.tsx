@@ -3,7 +3,7 @@
  */
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
-import { clearAllOperations, markUndoSuccess, pushOperation } from '@open-mercato/ui/backend/operations/store'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 import { ActivitiesSection as CustomerActivitiesSection } from '../ActivitiesSection'
 
 const activityTimelineMock = jest.fn(() => null)
@@ -99,6 +99,7 @@ describe('Customer ActivitiesSection wrapper', () => {
     activityTimelineMock.mockClear()
     activityTimelineFiltersMock.mockClear()
     act(() => {
+      setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
       clearAllOperations()
     })
     readApiResultOrThrowMock.mockReset()
@@ -508,6 +509,32 @@ describe('Customer ActivitiesSection wrapper', () => {
 
       expect(runGuardedMutation).toHaveBeenCalledTimes(1)
       expect(onDataRefresh).not.toHaveBeenCalled()
+    })
+
+    it('refreshes the list and its siblings when the conflict UI later retries a rejected completion', async () => {
+      let replayOnSuccess: (() => void | Promise<void>) | undefined
+      const runGuardedMutation = jest.fn(async (
+        _operation: () => Promise<unknown>,
+        _payload?: Record<string, unknown>,
+        onSuccess?: () => void | Promise<void>,
+      ) => {
+        replayOnSuccess = onSuccess
+        throw new Error('[internal] blocked by a mutation guard')
+      })
+      const onDataRefresh = jest.fn(async () => undefined)
+      await renderSection({ runGuardedMutation, onDataRefresh })
+      await act(async () => {
+        await latestOnMarkDone()('activity-1')
+      })
+      expect(onDataRefresh).not.toHaveBeenCalled()
+      readApiResultOrThrowMock.mockClear()
+
+      await act(async () => {
+        await replayOnSuccess?.()
+      })
+
+      expect(readApiResultOrThrowMock).toHaveBeenCalled()
+      expect(onDataRefresh).toHaveBeenCalledTimes(1)
     })
 
     it('keeps the completed state when the parent refresh fails', async () => {

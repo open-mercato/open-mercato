@@ -404,10 +404,14 @@ granted to platform-operator/superadmin roles only and NOT bundled with the read
 on top of the feature — i.e. the feature lets you inspect payloads, being superadmin lets
 you inspect *beyond your own tenant*.
 
-**Bounding & audit.** `X` is server-clamped (e.g. ≤ 100, default 20). Every inspector call
-writes an **audit record** (actor id, tenant, queue, requested state, returned count,
-whether cross-tenant breadth was used) so payload access is traceable. The Tier 1 dashboard
-never triggers this path.
+**Bounding & audit.** `X` is server-clamped (≤ 100, default 20). Each inspection writes an
+actor-scoped audit summary with the queue, requested state, returned count, and whether
+cross-tenant breadth was used. The summary records job IDs only for its own tenant and
+selected organization, or all returned IDs when the actor's audit scope is global. For
+other owning scopes, a separate access-log entry records just that owner's returned job IDs
+and scope. It contains no operator identity, request inputs, or queue payload. The inspector
+returns payloads only after the access-log service confirms the audit writes. Tier 1 never
+triggers these writes.
 
 If a strategy does not implement `getRecentJobs`, the Job Inspector is disabled for that
 queue and the UI shows "payload inspection unavailable for this strategy".
@@ -754,6 +758,10 @@ yarn i18n:check-hardcoded
 
 ## Changelog
 
+- **2026-12-19** — Recent jobs can be opened from a queue card and inspected with attempts
+  and timing details (#7973). Recognized events with verified producer scope resolve their
+  nested tenant ownership (#7965). Tenant and organization auditors can see their returned
+  job IDs through scoped access-log entries (#7972), covered by `TC-CONF-7972`.
 - **2026-10-26** — Review/QA fixes ([#7545](https://github.com/open-mercato/open-mercato/pull/7545)):
   Tier 1 exposes a stable `errorCode` instead of raw failure text and per-queue errors are stable
   codes; async completed jobs are retained (bounded, `COMPLETED_RETENTION_COUNT`) with their payload
