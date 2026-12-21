@@ -2140,6 +2140,7 @@ const assignClaimCommand: CommandHandler<AssignClaimInput, { claimId: string }> 
 const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetReturnLabelResult> = {
   id: 'warranty_claims.claim.set_return_label',
   isUndoable: true,
+  redo: ({ input, ctx }) => setReturnLabelCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimSetReturnLabelSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -2519,6 +2520,7 @@ async function dispatchSalesReturnDelete(
 const createSalesReturnCommand: CommandHandler<ClaimCreateSalesReturnInput, ClaimCreateSalesReturnResult> = {
   id: 'warranty_claims.claim.create_sales_return',
   isUndoable: true,
+  redo: ({ input, ctx }) => createSalesReturnCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateSalesReturnSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -2859,6 +2861,7 @@ async function dispatchCreditMemoDelete(
 const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimCreateCreditMemoResult> = {
   id: 'warranty_claims.claim.create_credit_memo',
   isUndoable: true,
+  redo: ({ input, ctx }) => createCreditMemoCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateCreditMemoSchema, rawInput)
     const scope = resolveScope(ctx, input)

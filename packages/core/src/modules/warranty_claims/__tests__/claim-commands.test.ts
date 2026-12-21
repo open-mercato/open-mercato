@@ -2159,6 +2159,113 @@ describe('warranty claim commands', () => {
   })
 })
 
+describe('warranty_claims.claim.set_return_label redo version handling', () => {
+  const staleUpdatedAt = '2026-07-01T00:00:00.000Z'
+  const labelInput = {
+    id: CLAIM_ID,
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+    labelUrl: 'https://labels.example.test/return.pdf',
+    trackingNumber: 'TRK-8013',
+    carrier: 'TestCarrier',
+    updatedAt: staleUpdatedAt,
+  }
+
+  beforeEach(() => {
+    const actual = jest.requireActual<typeof import('@open-mercato/shared/lib/crud/optimistic-lock-command')>(
+      '@open-mercato/shared/lib/crud/optimistic-lock-command',
+    )
+    enforceWithGuardsMock.mockImplementation(async (_container, input) => {
+      actual.enforceCommandOptimisticLock({
+        ...input,
+        envValue: 'all',
+      } as Parameters<typeof actual.enforceCommandOptimisticLock>[0])
+    })
+  })
+
+  test('reapplies stored input after undo without replaying its expired body version', async () => {
+    const { ctx } = makeContext()
+    const claim = makeClaim('approved', { updatedAt: new Date(staleUpdatedAt) })
+    mockClaims.push(claim)
+
+    const prepared = await setReturnLabelCommand.prepare!(labelInput, ctx)
+    const result = await setReturnLabelCommand.execute(labelInput, ctx)
+    expect(claim.returnLabelUrl).toBe(labelInput.labelUrl)
+    expect(claim.returnTrackingNumber).toBe(labelInput.trackingNumber)
+    expect(claim.returnCarrier).toBe(labelInput.carrier)
+
+    const logEntry = {
+      snapshotBefore: prepared?.before,
+      snapshotAfter: await setReturnLabelCommand.captureAfter!(labelInput, result, ctx),
+    }
+
+    await setReturnLabelCommand.undo!({ input: labelInput, ctx, logEntry })
+    expect(claim.returnLabelUrl).toBeNull()
+    expect(claim.returnTrackingNumber).toBeNull()
+    expect(claim.returnCarrier).toBeNull()
+    expect(claim.updatedAt?.toISOString()).not.toBe(staleUpdatedAt)
+    await expect(setReturnLabelCommand.execute(labelInput, ctx)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict' },
+    })
+
+    const redone = await setReturnLabelCommand.redo!({ input: labelInput, ctx, logEntry })
+    expect(redone).toMatchObject({
+      claimId: CLAIM_ID,
+      labelUrl: labelInput.labelUrl,
+      trackingNumber: labelInput.trackingNumber,
+      carrier: labelInput.carrier,
+    })
+    expect(claim.returnLabelUrl).toBe(labelInput.labelUrl)
+    expect(claim.returnTrackingNumber).toBe(labelInput.trackingNumber)
+    expect(claim.returnCarrier).toBe(labelInput.carrier)
+    expect(claim.tenantId).toBe(TENANT_ID)
+    expect(claim.organizationId).toBe(ORG_ID)
+  })
+
+  test('accepts a current version supplied on the redo request', async () => {
+    const { ctx } = makeContext()
+    const claim = makeClaim('approved', { updatedAt: new Date('2026-10-13T10:00:00.000Z') })
+    mockClaims.push(claim)
+    ctx.request = new Request('http://localhost/api/audit_logs/audit-logs/actions/redo', {
+      method: 'POST',
+      headers: { 'x-om-ext-optimistic-lock-expected-updated-at': claim.updatedAt!.toISOString() },
+    })
+
+    await setReturnLabelCommand.redo!({ input: labelInput, ctx, logEntry: {} })
+    expect(claim.returnTrackingNumber).toBe(labelInput.trackingNumber)
+  })
+
+  test('rejects a stale redo request header before writing', async () => {
+    const { ctx } = makeContext()
+    const claim = makeClaim('approved', { updatedAt: new Date('2026-10-13T10:00:00.000Z') })
+    mockClaims.push(claim)
+    ctx.request = new Request('http://localhost/api/audit_logs/audit-logs/actions/redo', {
+      method: 'POST',
+      headers: { 'x-om-ext-optimistic-lock-expected-updated-at': staleUpdatedAt },
+    })
+    const before = { ...claim }
+
+    await expect(setReturnLabelCommand.redo!({ input: labelInput, ctx, logEntry: {} })).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict' },
+    })
+    expect(claim).toEqual(before)
+  })
+
+  test('does not replay a claim outside the caller organization', async () => {
+    const { ctx } = makeContext()
+    const claim = makeClaim('approved', { organizationId: '99999999-9999-4999-8999-999999999999' })
+    mockClaims.push(claim)
+    const before = { ...claim }
+
+    await expect(setReturnLabelCommand.redo!({ input: labelInput, ctx, logEntry: {} })).rejects.toMatchObject({
+      status: 404,
+    })
+    expect(claim).toEqual(before)
+  })
+})
+
 function lineReplayScenario<TInput extends { id: string; updatedAt?: string | Date | null }>(
   command: CommandHandler<TInput, { lineId: string; claimId: string }>,
   input: TInput,
