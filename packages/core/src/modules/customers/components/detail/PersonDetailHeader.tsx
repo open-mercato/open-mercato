@@ -22,6 +22,7 @@ import { formatFallbackLabel } from './utils'
 import { RELATIONSHIP_HEALTH_ROUTE_KIND } from '../../lib/relationshipHealthConstants'
 import { RelationshipHealthBadge } from './RelationshipHealthLegacyAlert'
 import { CreatedByFact } from './CreatedByFact'
+import { LastContactedFact } from './LastContactedFact'
 
 const HEADER_ICON_BUTTON_CLASS = 'size-8 rounded-md'
 
@@ -199,6 +200,7 @@ export function PersonDetailHeader({
                 </HeaderFact>
               ) : null}
               <CreatedByFact createdByUserId={createdByUserId} createdByName={createdByName} />
+              <LastContactedFact variant="header" value={person.lastContactedAt} />
             </dl>
 
             <div className="flex flex-wrap items-center gap-2">

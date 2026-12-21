@@ -18,6 +18,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import {
   ActivitiesSection,
 } from '../../../../components/detail/ActivitiesSection'
+import { useInteractionUndoRefresh } from '../../../../components/detail/hooks/useInteractionUndoRefresh'
 import {
   NotesSection,
   type CommentSummary,
@@ -68,6 +69,7 @@ type PersonOverview = {
     lifecycleStage?: string | null
     relationshipHealth?: string | null
     source?: string | null
+    lastContactedAt?: string | null
     nextInteractionAt?: string | null
     nextInteractionName?: string | null
     nextInteractionRefId?: string | null
@@ -202,10 +204,15 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
     [data, id, mutationContextId, personId, retryLastMutation],
   )
   const runMutationWithContext = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
       return runMutation({
         operation,
         mutationPayload,
+        onSuccess,
         context: injectionContext,
       })
     },
@@ -321,6 +328,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
   React.useEffect(() => {
     loadData().catch(() => {})
   }, [loadData])
+  useInteractionUndoRefresh(activeTab === 'activities' ? undefined : loadData, 'customers.people.detail')
 
   const savePerson = React.useCallback(
     async (patch: Record<string, unknown>, apply: (prev: PersonOverview) => PersonOverview) => {
@@ -886,6 +894,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
                     dealOptions={dealSelectOptions}
                     defaultEntityId={personId ?? undefined}
                     runGuardedMutation={runMutationWithContext}
+                    onDataRefresh={loadData}
                     addActionLabel={t('customers.people.detail.activities.add')}
                     emptyState={{
                       title: t('customers.people.detail.emptyState.activities.title'),

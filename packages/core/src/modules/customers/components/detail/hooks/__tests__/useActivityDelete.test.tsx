@@ -109,7 +109,11 @@ describe('useActivityDelete', () => {
       await result.current.deleteActivity(activity)
     })
 
-    expect(runMutation).toHaveBeenCalledWith(expect.any(Function), { id: 'interaction-1', operation: 'deleteActivity' })
+    expect(runMutation).toHaveBeenCalledWith(
+      expect.any(Function),
+      { id: 'interaction-1', operation: 'deleteActivity' },
+      expect.any(Function),
+    )
     expect(scopedHeadersMock).toHaveBeenCalledWith(
       expect.objectContaining({ 'x-om-ext-optimistic-lock-expected-updated-at': '2026-07-10T08:30:00.000Z' }),
     )
@@ -118,6 +122,51 @@ describe('useActivityDelete', () => {
       expect.objectContaining({ method: 'DELETE', body: JSON.stringify({ id: 'interaction-1' }) }),
     )
     expect(flashMock).toHaveBeenCalledWith('Activity deleted', 'success')
+    expect(onAfterDelete).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes after a rejected delete that the conflict UI later retries successfully', async () => {
+    let replayOnSuccess: (() => void | Promise<void>) | undefined
+    const runMutation = jest.fn(async <T,>(
+      _operation: () => Promise<T>,
+      _payload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
+      replayOnSuccess = onSuccess
+      throw new Error('[internal] blocked by a mutation guard')
+    })
+    const onAfterDelete = jest.fn()
+    const { result } = renderHook(() => useActivityDelete({ runMutation, onAfterDelete }))
+
+    await act(async () => {
+      await result.current.deleteActivity(activity)
+    })
+    expect(onAfterDelete).not.toHaveBeenCalled()
+
+    await act(async () => {
+      await replayOnSuccess?.()
+    })
+
+    expect(onAfterDelete).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes once after a direct delete when the runner also reports success', async () => {
+    const runMutation = jest.fn(async <T,>(
+      operation: () => Promise<T>,
+      _payload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
+      const value = await operation()
+      await onSuccess?.()
+      return value
+    })
+    const onAfterDelete = jest.fn()
+    const { result } = renderHook(() => useActivityDelete({ runMutation, onAfterDelete }))
+
+    await act(async () => {
+      await result.current.deleteActivity(activity)
+    })
+
     expect(onAfterDelete).toHaveBeenCalledTimes(1)
   })
 

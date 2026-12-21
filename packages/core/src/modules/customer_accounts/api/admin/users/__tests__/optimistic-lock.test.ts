@@ -5,7 +5,7 @@ import '@open-mercato/core/modules/customer_accounts/commands'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
-import { PUT, DELETE } from '../[id]'
+import { GET, PUT, DELETE } from '../[id]'
 
 const TENANT_ID = '123e4567-e89b-12d3-a456-426614174001'
 const USER_ID = '123e4567-e89b-12d3-a456-426614174070'
@@ -134,6 +134,61 @@ describe('customer_accounts admin user optimistic locking', () => {
     expect(res.status).toBe(409)
     const body = await res.json()
     expect(body.code).toBe('optimistic_lock_conflict')
+  })
+
+  it('GET exposes the creation timestamp as updatedAt for a legacy unedited user', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: 'org-1',
+      email: 'legacy@example.com',
+      displayName: 'Legacy User',
+      isActive: true,
+      createdAt: new Date(CURRENT_VERSION),
+      updatedAt: null,
+    })
+
+    const res = await GET(request('GET', null), params)
+    expect(res.status).toBe(200)
+    expect((await res.json()).updatedAt).toBe(CURRENT_VERSION)
+  })
+
+  it.each([
+    ['PUT', () => PUT(request('PUT', STALE_VERSION, { displayName: 'Stale' }), params)],
+    ['DELETE', () => DELETE(request('DELETE', STALE_VERSION), params)],
+  ])('%s rejects a stale creation-time version before the first edit when updatedAt is null', async (_method, invoke) => {
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: USER_ID,
+      email: 'legacy@example.com',
+      createdAt: new Date(CURRENT_VERSION),
+      updatedAt: null,
+    })
+
+    const res = await invoke()
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body.code).toBe('optimistic_lock_conflict')
+    expect(body.currentUpdatedAt).toBe(CURRENT_VERSION)
+    expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+    expect(mockCustomerUserService.softDelete).not.toHaveBeenCalled()
+  })
+
+  it('PUT accepts a matching legacy creation version and advances updatedAt monotonically', async () => {
+    const createdAt = new Date(CURRENT_VERSION)
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: USER_ID,
+      email: 'legacy@example.com',
+      createdAt,
+      updatedAt: null,
+    })
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(createdAt.getTime())
+    try {
+      const res = await PUT(request('PUT', CURRENT_VERSION, { displayName: 'Fresh' }), params)
+      expect(res.status).toBe(200)
+      expect((await res.json()).updatedAt).toBe(new Date(createdAt.getTime() + 1).toISOString())
+    } finally {
+      clock.mockRestore()
+    }
   })
 })
 
