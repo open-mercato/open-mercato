@@ -180,6 +180,7 @@ test.describe('TC-AUTH-067: logout revokes the refresh session without a valid a
         return response.status();
       });
       expect(await profileStatus(), 'access JWT works before logout').toBe(200);
+      expect(await profileStatus(), 'repeat the authenticated read before revoking the warm session (#2978)').toBe(200);
       await withCredentialIsolatedRequest(async (isolated) => {
         const response = await isolated.post('/api/auth/logout', {
           headers: { authorization: `Bearer ${credentials.token}` },
