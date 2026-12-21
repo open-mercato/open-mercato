@@ -30,6 +30,7 @@ const attentionItemSchema = z.object({
   severity: z.enum(['high', 'medium', 'low']),
   count: z.number(),
   href: z.string(),
+  updatedAt: z.string().datetime().nullable().optional(),
 })
 
 const attentionResponseSchema = z.object({
@@ -81,6 +82,7 @@ export async function GET(req: Request) {
         state: state.state,
         snoozedUntil: state.snoozedUntil ?? null,
         countAtState: state.countAtState,
+        updatedAt: state.updatedAt ?? state.createdAt,
       })),
     })
     return NextResponse.json(result)

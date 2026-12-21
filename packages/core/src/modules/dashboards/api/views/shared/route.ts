@@ -1,3 +1,4 @@
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveDashboardOrganization } from '../../../lib/layoutScope'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -141,7 +142,7 @@ export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return await dashboardsErrorResponse('api.errors.unauthorized', 'Unauthorized', 401)
 
-  const body = await req.json().catch(() => null)
+  const body = await readJsonSafe(req, null)
   const parsed = dashboardViewHideSchema.safeParse(body)
   if (!parsed.success) {
     return await dashboardsErrorResponse('api.errors.invalidPayload', 'Invalid request payload', 400, { issues: parsed.error.issues })

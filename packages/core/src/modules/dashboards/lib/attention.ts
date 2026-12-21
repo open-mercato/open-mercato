@@ -9,6 +9,7 @@ export type AttentionStateRecord = {
   state: 'snoozed' | 'dismissed'
   snoozedUntil: Date | null
   countAtState: number
+  updatedAt?: Date | null
 }
 
 export type AttentionItem = {
@@ -18,6 +19,7 @@ export type AttentionItem = {
   severity: AnalyticsAttentionSeverity
   count: number
   href: string
+  updatedAt?: string | null
 }
 
 export type AttentionResult = {
@@ -90,6 +92,7 @@ export async function evaluateAttention(deps: EvaluateAttentionDeps): Promise<At
       severity: rule.severity,
       count,
       href: rule.href,
+      updatedAt: statesByRule.get(rule.id)?.updatedAt?.toISOString() ?? null,
     }))
     .sort((left, right) => SEVERITY_RANK[right.severity] - SEVERITY_RANK[left.severity] || right.count - left.count)
   return { items, hiddenCount: visible.length - items.length }

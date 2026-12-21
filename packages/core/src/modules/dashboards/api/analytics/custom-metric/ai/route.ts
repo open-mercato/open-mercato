@@ -104,11 +104,13 @@ function inferVisualization(prompt: string): CustomMetricAiConfig['visualization
 
 function inferGranularity(prompt: string): CustomMetricAiConfig['granularity'] | null {
   const normalized = normalizePromptText(prompt)
-  if (/\b(day|daily|days|dzien|dziennie|dnia|dni)\b/.test(normalized)) return 'day'
-  if (/\b(week|weekly|weeks|tydzien|tygodnia|tygodnie|tygodniowo)\b/.test(normalized)) return 'week'
-  if (/\b(month|monthly|months|miesiac|miesiaca|miesiecy|miesiecznie)\b/.test(normalized)) return 'month'
-  if (/\b(quarter|quarterly|quarters|kwartal|kwartalu|kwartalnie)\b/.test(normalized)) return 'quarter'
-  if (/\b(year|yearly|years|rok|roku|lata|rocznie)\b/.test(normalized)) return 'year'
+  const grouping = '(?:by|per|each|every|wg|wedlug|po|na|kazdego)'
+  const matches = (unit: string, frequency: string) => new RegExp(`\\b(?:${grouping}\\s+(?:${unit})|${frequency})\\b`).test(normalized)
+  if (matches('day|days|dzien|dnia|dni|dniach', 'daily|dziennie')) return 'day'
+  if (matches('week|weeks|tydzien|tygodnia|tygodnie|tygodniach', 'weekly|tygodniowo')) return 'week'
+  if (matches('month|months|miesiac|miesiaca|miesiecy|miesiacach', 'monthly|miesiecznie')) return 'month'
+  if (matches('quarter|quarters|kwartal|kwartalu|kwartalach', 'quarterly|kwartalnie')) return 'quarter'
+  if (matches('year|years|rok|roku|lata|latach', 'yearly|rocznie')) return 'year'
   return null
 }
 
@@ -221,7 +223,9 @@ function pickCategoricalGroup(prompt: string, entity: CatalogEntity): string | n
   const match = groupable.find((field) => {
     const label = normalizePromptText(field.label)
     const stem = field.field.replace(/(Id|EntityId|Snapshot)$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
-    return (label.length >= 4 && prompt.includes(label.slice(0, Math.max(4, label.length - 2)))) || (stem.length >= 4 && prompt.includes(stem))
+    const hasPrefix = (term: string) => prompt.split(term).slice(0, -1).some((prefix) => !prefix || /[^a-z0-9]$/.test(prefix))
+    return (label.length >= 4 && hasPrefix(label.slice(0, Math.max(4, label.length - 2))))
+      || (stem.length >= 4 && hasPrefix(stem))
   })
   return match?.field ?? null
 }

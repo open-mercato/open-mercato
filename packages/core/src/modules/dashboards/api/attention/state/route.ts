@@ -1,3 +1,7 @@
+import { assertOptimisticLock, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -27,7 +31,7 @@ export async function POST(req: Request) {
   const tenantId = auth.tenantId ?? null
   if (!tenantId) return await dashboardsErrorResponse('dashboards.errors.tenant_required', 'Tenant context is required', 400)
 
-  const body = await req.json().catch(() => null)
+  const body = await readJsonSafe(req, null)
   const parsed = dashboardAttentionStateSchema.safeParse(body)
   if (!parsed.success) {
     return await dashboardsErrorResponse('api.errors.invalidPayload', 'Invalid request payload', 400, { issues: parsed.error.issues })
@@ -67,41 +71,55 @@ export async function POST(req: Request) {
     return await dashboardsErrorResponse('dashboards.errors.attention_rule_not_found', 'Unknown attention rule', 404)
   }
 
-  const existing = await findOneWithDecryption(
-    em,
-    DashboardAttentionState,
-    { userId, ruleId: parsed.data.ruleId, tenantId, organizationId },
-    {},
-    { tenantId, organizationId },
-  )
-
-  if (parsed.data.action === 'restore') {
-    if (existing) em.remove(existing)
-  } else {
-    const row = existing ?? em.create(DashboardAttentionState, {
-      userId,
-      ruleId: parsed.data.ruleId,
-      tenantId,
-      organizationId,
-      state: parsed.data.action === 'snooze' ? 'snoozed' : 'dismissed',
-      countAtState: 0,
-      createdAt: new Date(),
+  let updatedAt: string | null
+  try {
+    updatedAt = await em.transactional(async (transaction) => {
+      const scope = { userId, ruleId: parsed.data.ruleId, tenantId, organizationId }
+      await transaction.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+        JSON.stringify([RESOURCE_KIND, tenantId, organizationId, userId, parsed.data.ruleId]),
+      ])
+      const existing = await findOneWithDecryption(transaction, DashboardAttentionState, scope,
+        { refresh: true }, { tenantId, organizationId })
+      assertOptimisticLock({
+        resourceKind: RESOURCE_KIND,
+        resourceId: parsed.data.ruleId,
+        expected: readOptimisticLockExpected(req),
+        current: existing?.updatedAt ?? existing?.createdAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+      })
+      if (parsed.data.action === 'restore') {
+        if (existing) transaction.remove(existing)
+        await transaction.flush()
+        return null
+      }
+      const previousVersion = existing?.updatedAt ?? existing?.createdAt
+      const version = new Date(Math.max(Date.now(), previousVersion ? previousVersion.getTime() + 1 : 0))
+      const row = existing ?? transaction.create(DashboardAttentionState, {
+        ...scope,
+        state: parsed.data.action === 'snooze' ? 'snoozed' : 'dismissed',
+        countAtState: 0,
+        createdAt: version,
+      })
+      row.updatedAt = version
+      if (parsed.data.action === 'snooze') {
+        row.state = 'snoozed'
+        row.snoozedUntil = new Date(Date.now() + parsed.data.hours * 3_600_000)
+      } else {
+        row.state = 'dismissed'
+        row.snoozedUntil = null
+        row.countAtState = parsed.data.count
+      }
+      transaction.persist(row)
+      await transaction.flush()
+      return version.toISOString()
     })
-    if (parsed.data.action === 'snooze') {
-      row.state = 'snoozed'
-      row.snoozedUntil = new Date(Date.now() + parsed.data.hours * 3_600_000)
-    } else {
-      row.state = 'dismissed'
-      row.snoozedUntil = null
-      row.countAtState = parsed.data.count
-    }
-    em.persist(row)
+  } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    throw error
   }
-  await em.flush()
 
   await guardResult.runAfterSuccess()
 
-  return NextResponse.json({ ok: true })
+  return NextResponse.json({ ok: true, updatedAt })
 }
 
 const attentionStatePostDoc: OpenApiMethodDoc = {
@@ -110,12 +128,13 @@ const attentionStatePostDoc: OpenApiMethodDoc = {
     'Stores the caller-private state of one attention rule. Snoozed items return after the given hours; dismissed items return when the count grows past the dismissed value.',
   tags: [dashboardsTag],
   requestBody: { contentType: 'application/json', schema: dashboardAttentionStateSchema },
-  responses: [{ status: 200, description: 'State stored.', schema: z.object({ ok: z.literal(true) }) }],
+  responses: [{ status: 200, description: 'State stored.', schema: z.object({ ok: z.literal(true), updatedAt: z.string().datetime().nullable() }) }],
   errors: [
     { status: 400, description: 'Invalid payload', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Missing dashboards.view feature', schema: dashboardsErrorSchema },
     { status: 404, description: 'Unknown attention rule', schema: dashboardsErrorSchema },
+    { status: 409, description: 'Attention state changed; refresh before retrying', schema: dashboardsErrorSchema },
   ],
 }
 

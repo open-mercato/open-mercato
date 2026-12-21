@@ -1,12 +1,15 @@
 "use client"
 
+import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+
 import * as React from 'react'
 import Link from 'next/link'
 import { AlarmClock, AlertTriangle, ArrowRight, CircleAlert, EyeOff, Info, type LucideIcon } from 'lucide-react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -84,12 +87,12 @@ const AttentionWidgetClient: React.FC<DashboardWidgetComponentProps<Record<strin
     try {
       await runMutation({
         operation: async () => {
-          const call = await apiCall('/api/dashboards/attention/state', {
+          const call = await withScopedApiRequestHeaders(buildUpsertOptimisticLockHeader(item.updatedAt), () => apiCall('/api/dashboards/attention/state', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(payload),
-          })
-          if (!call.ok) throw new Error(`[internal] Failed to update attention state (${call.status})`)
+          }))
+          if (!call.ok) throw Object.assign(new Error(`[internal] Failed to update attention state (${call.status})`), { status: call.status, body: call.result })
           return call
         },
         context: { formId: MUTATION_CONTEXT_ID, resourceKind: 'dashboards.attentionStates', resourceId: item.id, retryLastMutation },
@@ -100,12 +103,13 @@ const AttentionWidgetClient: React.FC<DashboardWidgetComponentProps<Record<strin
         : current)
       flash(message, 'info')
     } catch (err) {
+      if (surfaceRecordConflict(err, t, { onRefresh: () => { void refresh() } })) return
       logger.error('Failed to update attention state', { err })
       flash(t('dashboards.widgets.attention.updateError', 'Could not update this item'), 'error')
     } finally {
       setPendingId(null)
     }
-  }, [retryLastMutation, runMutation, t])
+  }, [refresh, retryLastMutation, runMutation, t])
 
   if (loading && !data) {
     return (

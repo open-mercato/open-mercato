@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
@@ -15,7 +16,7 @@ const rbacService = {
   getGrantedFeatures: jest.fn(async () => []),
   getEffectiveFeatures: jest.fn(async () => []),
 }
-const em = { fork: () => em, persist: jest.fn(), remove: jest.fn(), create: jest.fn((_entity: unknown, data: unknown) => data), flush: jest.fn() }
+const em = { fork: () => em, transactional: async (operation: (transaction: EntityManager) => Promise<unknown>) => operation(em as unknown as EntityManager), execute: jest.fn(), persist: jest.fn(), remove: jest.fn(), create: jest.fn((_entity: unknown, data: unknown) => data), flush: jest.fn() }
 const services: Record<string, unknown> = {
   em,
   rbacService,

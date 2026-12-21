@@ -130,3 +130,12 @@ describe('evaluateAttention authorization', () => {
     expect(fetchCount.mock.calls[0][0].filters).toContainEqual(narrowed)
   })
 })
+
+test('attention items expose the stored version, including an expired snooze', async () => {
+  const result = await evaluateAttention({
+    rules: [unpaid], canRead: async () => true, fetchCount: counts({ 'sales:orders': 4 }), now: NOW,
+    states: [{ ruleId: unpaid.id, state: 'snoozed', countAtState: 0,
+      snoozedUntil: new Date(NOW.getTime() - 1), updatedAt: NOW }],
+  })
+  expect(result.items[0].updatedAt).toBe(NOW.toISOString())
+})

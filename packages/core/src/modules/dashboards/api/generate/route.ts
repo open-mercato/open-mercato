@@ -1,3 +1,4 @@
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { streamText } from 'ai'
@@ -99,7 +100,7 @@ export async function POST(req: Request) {
   const tenantId = auth.tenantId ?? null
   if (!tenantId) return await dashboardsErrorResponse('dashboards.errors.tenant_required', 'Tenant context is required', 400)
 
-  const body = await req.json().catch(() => null)
+  const body = await readJsonSafe(req, null)
   const parsed = generateRequestSchema.safeParse(body)
   if (!parsed.success) {
     return await dashboardsErrorResponse('api.errors.invalidPayload', 'Invalid request payload', 400, { issues: parsed.error.issues })

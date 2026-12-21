@@ -106,6 +106,17 @@ describe('custom metric AI route helpers', () => {
     expect(result?.visualization).toBe('bar')
   })
 
+  test.each(['Total revenue for the last 7 days', 'Przychód za ostatnie 7 dni'])('keeps a date-window-only request as a KPI: %s', (prompt) => {
+    expect(sanitizeAiConfig(baseConfig, catalog, prompt)).toMatchObject({
+      visualization: 'kpi', groupByField: null, granularity: null,
+      dateRangeMode: 'custom', dateRangePreset: 'last_7_days',
+    })
+    expect(buildHeuristicConfig(prompt, catalog)).toMatchObject({
+      visualization: 'kpi', groupByField: null, granularity: null,
+      dateRangeMode: 'custom', dateRangePreset: 'last_7_days',
+    })
+  })
+
   test('schema rejects an out-of-range limit and an unknown visualization', () => {
     expect(customMetricAiConfigSchema.safeParse({ ...baseConfig, limit: 99 }).success).toBe(false)
     expect(customMetricAiConfigSchema.safeParse({ ...baseConfig, visualization: 'pie' }).success).toBe(false)
