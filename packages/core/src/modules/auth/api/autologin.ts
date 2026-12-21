@@ -2,6 +2,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -41,6 +42,7 @@ async function requiresMfaChallenge(
     return admission.status === 'challenge'
   } catch (error) {
     logger.warn('MFA admission failed during autologin; falling back to login', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.autologin_mfa_admission_failed' })
     return true
   }
 }

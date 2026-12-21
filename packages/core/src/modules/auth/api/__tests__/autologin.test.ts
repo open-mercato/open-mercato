@@ -48,6 +48,12 @@ jest.mock('@open-mercato/core/modules/auth/events', () => ({
   emitAuthEvent: jest.fn(async () => undefined),
 }))
 
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 const getAuthFromRequestMock = getAuthFromRequest as jest.MockedFunction<typeof getAuthFromRequest>
 
 function autologinRequest(path = '/api/auth/autologin') {
@@ -225,6 +231,10 @@ describe('GET /api/auth/autologin', () => {
     expect(res.headers.get('location')).toContain('/login')
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.any(Error),
+      { module: 'auth', code: 'auth.autologin_mfa_admission_failed' },
+    )
   })
 
   test('AC-3: signs the visitor in when the MFA admission does not require a challenge', async () => {
