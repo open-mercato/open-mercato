@@ -43,6 +43,7 @@ import {
   type McpAuditOutcome,
 } from './mcp-audit'
 import { isLoopbackHost, resolveMcpHost } from './mcp-host-resolution'
+import { reportAiAssistantError } from './report-ai-assistant-error'
 import { createMcpSdkRefusalAudit } from './mcp-sdk-refusal-audit'
 import type { McpToolContext, McpToolDefinition } from './types'
 import type { SearchService } from '@open-mercato/search/service'
@@ -523,18 +524,11 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
     try {
       requestAuth = await authenticateMcpRequest(apiKey, createPerRequestAuthContainer(container))
     } catch (error) {
-      if (shuttingDown || res.destroyed) {
+      if (res.destroyed) {
         res.destroy()
         return
       }
       if (error instanceof ApiKeyVerificationRateLimitError) {
-        logTransportAuthRejection({
-          reason: 'throttled',
-          keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
-          remoteAddress,
-          correlationId,
-          mcpServer: 'dev',
-        })
         res.writeHead(429, {
           'Content-Type': 'application/json',
           'Retry-After': String(Math.ceil(error.retryAfterMs / 1000)),
@@ -556,7 +550,7 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
       return
     }
 
-    if (shuttingDown || res.destroyed) {
+    if (res.destroyed) {
       res.destroy()
       return
     }
@@ -573,13 +567,6 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
         )
         return
       }
-      logTransportAuthRejection({
-        reason: 'invalid_or_expired',
-        keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
-        remoteAddress,
-        correlationId,
-        mcpServer: 'dev',
-      })
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'Invalid or expired API key' }))
       return
@@ -592,17 +579,13 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
     }
 
     try {
-<<<<<<< HEAD
       // Create stateless transport
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: req.method === 'POST',
       })
 
-      // Create server with pre-authenticated context (no session tokens needed)
-=======
       // Create server with the fresh per-request context (no session tokens needed)
->>>>>>> 562efc129c (fix(ai-assistant): re-authenticate MCP dev server requests per request (#2670) (#13581))
       const runnableTools = await filterRunnableAgentTools(
         Array.from(getToolRegistry().getTools().values()),
         toolContext.container

@@ -13,7 +13,6 @@ const WRONG_SAME_LENGTH_API_KEY = 'omk_12345678.0123456789abcdef0123456789abcdef
 const mockRegisteredTools = new Map<string, McpToolDefinition>()
 const mockAuthenticateMcpRequest = jest.fn<Promise<McpAuthResult>, [string, unknown]>()
 const mockExecuteTool = jest.fn<Promise<ToolExecutionResult>, [string, unknown, McpToolContext, unknown?]>()
-const mockLogTransportAuthRejection = jest.fn<boolean, [unknown]>(() => true)
 const mockReportAiAssistantError = jest.fn()
 let mockForkSeq = 0
 const mockBaseEmFork = jest.fn((options?: { clear?: boolean }) => ({ forked: true, options, seq: ++mockForkSeq }))
@@ -56,13 +55,6 @@ jest.mock('../auth', () => {
   return {
     ...actual,
     authenticateMcpRequest: (key: string, container: unknown) => mockAuthenticateMcpRequest(key, container),
-  }
-})
-jest.mock('../mcp-audit', () => {
-  const actual = jest.requireActual<typeof import('../mcp-audit')>('../mcp-audit')
-  return {
-    ...actual,
-    logTransportAuthRejection: (input: unknown) => mockLogTransportAuthRejection(input),
   }
 })
 jest.mock('../report-ai-assistant-error', () => ({
@@ -142,7 +134,6 @@ describe('MCP development server per-request authentication (#2670)', () => {
     mockRegisteredTools.clear()
     mockAuthenticateMcpRequest.mockReset()
     mockExecuteTool.mockReset()
-    mockLogTransportAuthRejection.mockClear()
     mockReportAiAssistantError.mockClear()
     mockAccessLogEntries.length = 0
     mockForkSeq = 0
@@ -256,13 +247,6 @@ describe('MCP development server per-request authentication (#2670)', () => {
     expect(second.json).toEqual({ error: 'Invalid or expired API key' })
     expect(mockExecuteTool).not.toHaveBeenCalled()
     expect(mockAuthenticateMcpRequest).toHaveBeenCalledTimes(3)
-    expect(mockLogTransportAuthRejection).toHaveBeenCalledWith(
-      expect.objectContaining({
-        reason: 'invalid_or_expired',
-        keyPrefix: 'omk_12345678',
-        mcpServer: 'dev',
-      }),
-    )
   })
 
   it('applies role downgrade and isSuperAdmin true -> false immediately without restart', async () => {
@@ -368,13 +352,6 @@ describe('MCP development server per-request authentication (#2670)', () => {
     expect(response.status).toBe(429)
     expect(response.headers.get('retry-after')).toBe('2')
     expect(response.headers.get('x-om-api-key-verification-throttled')).toBe('1')
-    expect(mockLogTransportAuthRejection).toHaveBeenCalledWith(
-      expect.objectContaining({
-        reason: 'throttled',
-        keyPrefix: 'omk_12345678',
-        mcpServer: 'dev',
-      }),
-    )
     expect(mockExecuteTool).not.toHaveBeenCalled()
   })
 
@@ -385,17 +362,11 @@ describe('MCP development server per-request authentication (#2670)', () => {
 
     const missing = await mcpPost(port, { method: 'tools/list' }, {})
     expect(missing.status).toBe(401)
-    expect(mockLogTransportAuthRejection).toHaveBeenCalledWith(
-      expect.objectContaining({ reason: 'api_key_missing', keyPrefix: null, mcpServer: 'dev' }),
-    )
     expect(mockAuthenticateMcpRequest).toHaveBeenCalledTimes(1)
 
     const mismatch = await mcpPost(port, { method: 'tools/list' }, { 'x-api-key': WRONG_SAME_LENGTH_API_KEY })
     expect(mismatch.status).toBe(401)
     expect(timingSafeEqual).toHaveBeenCalledTimes(1)
-    expect(mockLogTransportAuthRejection).toHaveBeenCalledWith(
-      expect.objectContaining({ reason: 'invalid_or_expired', keyPrefix: 'omk_12345678', mcpServer: 'dev' }),
-    )
     expect(mockAuthenticateMcpRequest).toHaveBeenCalledTimes(1)
 
     const shortKey = await mcpPost(port, { method: 'tools/list' }, { 'x-api-key': 'omk_short' })
