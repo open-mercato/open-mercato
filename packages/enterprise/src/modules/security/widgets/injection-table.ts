@@ -14,6 +14,12 @@ export const injectionTable: ModuleInjectionTable = {
       priority: 100,
     },
   ],
+  'menu:topbar:profile-dropdown': [
+    {
+      widgetId: 'security.injection.profile-dropdown-security-item',
+      priority: 500,
+    },
+  ],
 }
 
 export default injectionTable
