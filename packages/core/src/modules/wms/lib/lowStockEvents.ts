@@ -93,4 +93,3 @@ export async function emitLowStockEventSafely(
     getTelemetryRuntime()?.reportError(err, { module: 'wms', code: 'wms.low_stock_check_failed' })
   }
 }
-
