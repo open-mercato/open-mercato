@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { parseBooleanWithDefault } from '../boolean'
 import { getRequestScopeContainer } from '../di/request-scope'
 import { resolveTranslations } from '../i18n/server'
-import { reportTelemetryError } from '../telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '../telemetry/runtime'
 import { readRateLimitEnabled } from './config'
 import type { RateLimitConfig } from './types'
 import type { RateLimiterService } from './service'
@@ -58,12 +58,14 @@ function resolveRateLimiterFromContainer(container: RateLimiterContainer): RateL
   }
 }
 
+export const DEFAULT_TEST_RATE_LIMIT_OPT_IN_ENV = 'OM_TEST_IP_RATE_LIMIT_MODE'
+
 /**
  * Resolve `rateLimiterService` without importing `@open-mercato/core/bootstrap`.
  *
  * Precedence:
- * 1. Explicit `options.rateLimiterService` (including explicit `null`)
- * 2. Explicit `options.container` (strictly scoped to that container — never leaks from global state)
+ * 1. Explicit `options.rateLimiterService` (including explicit `null` to treat as absent)
+ * 2. Explicit non-null `options.container` (strictly scoped to that container — never leaks from global state; `container: null` falls through to ambient resolution)
  * 3. Current request-scope DI container (`getRequestScopeContainer()`)
  * 4. Cached global singleton (`globalThis.__openMercatoRateLimiterService__`)
  * 5. Registered lazy resolver (`setRateLimiterResolver`)
@@ -102,11 +104,15 @@ export function resolveRateLimiterService(
  * Returns `true` when `OM_INTEGRATION_TEST` is truthy, `OM_TEST_MODE === '1'`,
  * `env[optInEnvVar] === 'opt-in'`, and the request does not include
  * `x-om-test-rate-limit: on`.
+ *
+ * Defaults to `OM_TEST_IP_RATE_LIMIT_MODE` (distinct from `OM_TEST_RATE_LIMIT_MODE`,
+ * which `readRateLimitEnabled()` uses to enable/disable the limiter globally in
+ * integration tests).
  */
 export function shouldBypassRateLimitInTestMode(
   req: Request,
   env: Record<string, string | undefined> = process.env,
-  optInEnvVar: string = 'OM_TEST_RATE_LIMIT_MODE',
+  optInEnvVar: string = DEFAULT_TEST_RATE_LIMIT_OPT_IN_ENV,
 ): boolean {
   if (env.NODE_ENV === 'production') return false
   if (!parseBooleanWithDefault(env.OM_INTEGRATION_TEST, false)) return false
@@ -153,7 +159,7 @@ export type EnforceIpRateLimitOptions = {
   fallbackKey?: string
   /** Optional prefix prepended as `${keyPrefix}:${resolvedKey}`. */
   keyPrefix?: string
-  /** Env var checked for `'opt-in'` under integration test mode (default `'OM_TEST_RATE_LIMIT_MODE'`). */
+  /** Env var checked for `'opt-in'` under integration test mode (default `'OM_TEST_IP_RATE_LIMIT_MODE'`). */
   testModeEnvVar?: string
   /** Optional telemetry module name for sanitized failure reporting. */
   telemetryModule?: string
@@ -192,15 +198,32 @@ export async function enforceIpRateLimit(
   }
 
   let unavailableMessage = options.unavailableMessage ?? RATE_LIMIT_UNAVAILABLE_FALLBACK
+  let unavailableResolved = Boolean(options.unavailableMessage)
+  const reportFailure = (error: unknown) => {
+    if (!options.telemetryModule || !options.telemetryCode) return
+    try {
+      const payload = failClosed ? new Error('[internal] Rate limiter unavailable') : error
+      const attrs = { module: options.telemetryModule, code: options.telemetryCode }
+      if (typeof reportTelemetryError === 'function') {
+        reportTelemetryError(payload, attrs)
+      } else if (typeof getTelemetryRuntime === 'function') {
+        getTelemetryRuntime()?.reportError(payload, attrs)
+      }
+    } catch {
+      // Telemetry must never disrupt rate-limit decisions.
+    }
+  }
   try {
     const rateLimiterService = resolveRateLimiterService(options)
     if (!rateLimiterService) {
       if (!failClosed) return null
-      if (!options.unavailableMessage) {
+      if (!unavailableResolved) {
         const missingTranslations = await resolveTranslations().catch(() => null)
         unavailableMessage = missingTranslations?.translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
           ?? RATE_LIMIT_UNAVAILABLE_FALLBACK
+        unavailableResolved = true
       }
+      reportFailure(new Error('[internal] Rate limiter service missing'))
       return rateLimitUnavailableResponse(unavailableMessage)
     }
 
@@ -218,7 +241,7 @@ export async function enforceIpRateLimit(
 
     const resolvedKey = options.keyPrefix ? `${options.keyPrefix}:${rawKey}` : rawKey
     const needsErrorTranslation = options.errorMessage === undefined
-    const needsUnavailableTranslation = failClosed && !options.unavailableMessage
+    const needsUnavailableTranslation = failClosed && !unavailableResolved
     const translations = needsErrorTranslation || needsUnavailableTranslation
       ? await resolveTranslations().catch(() => null)
       : null
@@ -228,23 +251,28 @@ export async function enforceIpRateLimit(
     if (needsUnavailableTranslation) {
       unavailableMessage = translations?.translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
         ?? RATE_LIMIT_UNAVAILABLE_FALLBACK
+      unavailableResolved = true
     }
 
-    return await checkRateLimit(
+    const response = await checkRateLimit(
       rateLimiterService,
       config,
       resolvedKey,
       errorMessage,
       failClosed ? { failClosed: true, unavailableMessage } : undefined,
     )
-  } catch (error) {
-    if (options.telemetryModule && options.telemetryCode) {
-      reportTelemetryError(
-        failClosed ? new Error('[internal] Rate limiter unavailable') : error,
-        { module: options.telemetryModule, code: options.telemetryCode },
-      )
+    if (failClosed && response?.status === 503) {
+      reportFailure(new Error('[internal] Rate limiter degraded'))
     }
+    return response
+  } catch (error) {
+    reportFailure(error)
     if (failClosed) {
+      if (!unavailableResolved) {
+        const fallbackTranslations = await resolveTranslations().catch(() => null)
+        unavailableMessage = fallbackTranslations?.translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
+          ?? RATE_LIMIT_UNAVAILABLE_FALLBACK
+      }
       return rateLimitUnavailableResponse(unavailableMessage)
     }
     return null

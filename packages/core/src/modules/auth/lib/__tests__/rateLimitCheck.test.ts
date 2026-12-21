@@ -18,7 +18,7 @@ jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
   checkRateLimit: (...args: unknown[]) => mockCheckRateLimit(...args),
   getClientIp: (...args: unknown[]) => mockGetClientIp(...args),
   resolveRateLimiterService: (opts?: { rateLimiterService?: unknown }) => opts?.rateLimiterService ?? null,
-  shouldBypassRateLimitInTestMode: (req: Request, env: Record<string, string | undefined> = process.env, optInEnvVar = 'OM_TEST_RATE_LIMIT_MODE') => {
+  shouldBypassRateLimitInTestMode: (req: Request, env: Record<string, string | undefined> = process.env, optInEnvVar = 'OM_TEST_IP_RATE_LIMIT_MODE') => {
     if (env.NODE_ENV === 'production') return false
     if (env.OM_INTEGRATION_TEST !== 'true' && env.OM_INTEGRATION_TEST !== '1') return false
     if (env.OM_TEST_MODE !== '1') return false

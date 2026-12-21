@@ -9,6 +9,7 @@ export {
   resolveRateLimiterService,
   setRateLimiterResolver,
   shouldBypassRateLimitInTestMode,
+  DEFAULT_TEST_RATE_LIMIT_OPT_IN_ENV,
   TEST_RATE_LIMIT_HEADER,
   RATE_LIMIT_ERROR_KEY,
   RATE_LIMIT_ERROR_FALLBACK,

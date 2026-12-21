@@ -60,6 +60,10 @@ describe('GET /api/directory/organizations/lookup', () => {
     resolveByHostname.mockResolvedValue(null)
   })
 
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>)[RL_GLOBAL_KEY]
+  })
+
   it('scopes the lookup to the organization and tenant mapped to an active custom domain', async () => {
     resolveByHostname.mockResolvedValue({ tenantId, organizationId, status: 'active' })
 

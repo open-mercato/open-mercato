@@ -57,6 +57,7 @@ describe('enforceIpRateLimit', () => {
     delete process.env.OM_INTEGRATION_TEST
     delete process.env.OM_TEST_MODE
     delete process.env.OM_TEST_RATE_LIMIT_MODE
+    delete process.env.OM_TEST_IP_RATE_LIMIT_MODE
     delete process.env.OM_TEST_AUTH_RATE_LIMIT_MODE
     delete (globalThis as Record<string, unknown>)[RL_GLOBAL_KEY]
     setRateLimiterResolver(null)
@@ -331,22 +332,23 @@ describe('enforceIpRateLimit', () => {
         NODE_ENV: 'production',
         OM_INTEGRATION_TEST: 'true',
         OM_TEST_MODE: '1',
-        OM_TEST_RATE_LIMIT_MODE: 'opt-in',
+        OM_TEST_IP_RATE_LIMIT_MODE: 'opt-in',
       })).toBe(false)
     })
 
-    it('bypasses in opt-in integration mode without x-om-test-rate-limit: on and enforces with it', async () => {
+    it('bypasses in opt-in integration mode without x-om-test-rate-limit: on and enforces failClosed with it', async () => {
       process.env.NODE_ENV = 'test'
       process.env.OM_INTEGRATION_TEST = 'true'
       process.env.OM_TEST_MODE = '1'
-      process.env.OM_TEST_RATE_LIMIT_MODE = 'opt-in'
+      process.env.OM_TEST_RATE_LIMIT_MODE = 'enabled'
+      process.env.OM_TEST_IP_RATE_LIMIT_MODE = 'opt-in'
       service = createService()
       const consumeSpy = jest.spyOn(service, 'consume')
 
       const bypassed = await enforceIpRateLimit(
         makeRequest({ 'x-forwarded-for': '203.0.113.10' }),
         limitConfig,
-        { rateLimiterService: service },
+        { rateLimiterService: service, failClosed: true },
       )
       expect(bypassed).toBeNull()
       expect(consumeSpy).not.toHaveBeenCalled()
@@ -354,7 +356,7 @@ describe('enforceIpRateLimit', () => {
       const enforced = await enforceIpRateLimit(
         makeRequest({ 'x-forwarded-for': '203.0.113.10', [TEST_RATE_LIMIT_HEADER]: 'on' }),
         limitConfig,
-        { rateLimiterService: service },
+        { rateLimiterService: service, failClosed: true },
       )
       expect(enforced).toBeNull()
       expect(consumeSpy).toHaveBeenCalledTimes(1)
@@ -380,6 +382,67 @@ describe('enforceIpRateLimit', () => {
         },
         'OM_TEST_AUTH_RATE_LIMIT_MODE',
       )).toBe(true)
+    })
+
+    it('supports keyPrefix, custom messages, container without hasRegistration, and reports failClosed missing/degraded/throwing telemetry with localized 503', async () => {
+      service = createService()
+      const consumeSpy = jest.spyOn(service, 'consume')
+      await enforceIpRateLimit(
+        makeRequest({ 'x-forwarded-for': '203.0.113.42' }),
+        limitConfig,
+        {
+          container: { resolve: (name: string) => (name === 'rateLimiterService' ? service : null) },
+          keyPrefix: 'custom',
+          errorMessage: 'Custom 429',
+        },
+      )
+      expect(consumeSpy).toHaveBeenCalledWith('custom:203.0.113.42', limitConfig)
+
+      const missing = await enforceIpRateLimit(
+        makeRequest({ 'x-forwarded-for': '203.0.113.42' }),
+        limitConfig,
+        { failClosed: true, telemetryModule: 'sales', telemetryCode: 'sales.rl_unavailable' },
+      )
+      expect(missing?.status).toBe(503)
+      expect(await missing?.json()).toEqual({ error: 'Translated unavailable' })
+      expect(reportTelemetryError).toHaveBeenCalledTimes(1)
+
+      jest.spyOn(service, 'consume').mockResolvedValueOnce({
+        allowed: true, remainingPoints: 2, msBeforeNext: 0, consumedPoints: 0, degraded: true,
+      })
+      const degraded = await enforceIpRateLimit(
+        makeRequest({ 'x-forwarded-for': '203.0.113.42' }),
+        limitConfig,
+        { rateLimiterService: service, failClosed: true, unavailableMessage: 'Custom 503', telemetryModule: 'sales', telemetryCode: 'sales.rl_unavailable' },
+      )
+      expect(degraded?.status).toBe(503)
+      expect(await degraded?.json()).toEqual({ error: 'Custom 503' })
+      expect(reportTelemetryError).toHaveBeenCalledTimes(2)
+
+      const keyThrow = await enforceIpRateLimit(
+        makeRequest({ 'x-forwarded-for': '203.0.113.42' }),
+        limitConfig,
+        {
+          rateLimiterService: service,
+          failClosed: true,
+          key: () => { throw new Error('key boom') },
+          telemetryModule: 'sales',
+          telemetryCode: 'sales.rl_unavailable',
+        },
+      )
+      expect(keyThrow?.status).toBe(503)
+      expect(await keyThrow?.json()).toEqual({ error: 'Translated unavailable' })
+      expect(reportTelemetryError).toHaveBeenCalledTimes(3)
+
+      setRateLimiterResolver(() => { throw new Error('resolver boom') })
+      const resolverThrow = await enforceIpRateLimit(
+        makeRequest({ 'x-forwarded-for': '203.0.113.42' }),
+        limitConfig,
+        { failClosed: true, telemetryModule: 'sales', telemetryCode: 'sales.rl_unavailable' },
+      )
+      expect(resolverThrow?.status).toBe(503)
+      expect(await resolverThrow?.json()).toEqual({ error: 'Translated unavailable' })
+      expect(reportTelemetryError).toHaveBeenCalledTimes(4)
     })
   })
 })

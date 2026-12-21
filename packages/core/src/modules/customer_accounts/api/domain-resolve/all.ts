@@ -60,6 +60,8 @@ export async function GET(req: Request) {
   // limiter is unavailable.
   const rateLimitError = await enforceIpRateLimit(req, domainResolveAllIpRateLimitConfig, {
     fallbackKey: RATE_LIMIT_FALLBACK_KEY,
+    telemetryModule: 'customer_accounts',
+    telemetryCode: 'customer_accounts.domain_resolve_rate_limit_failed',
   })
   if (rateLimitError) {
     logger.warn('Rate-limited', {

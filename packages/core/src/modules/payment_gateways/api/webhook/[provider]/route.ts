@@ -324,6 +324,8 @@ async function checkProviderWebhookRateLimit(
     container,
     key: (clientIp) => `${providerKey}:${clientIp ?? 'unknown'}`,
     errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'payment_gateways',
+    telemetryCode: 'payment_gateways.webhook_rate_limit_failed',
   })
 }
 

@@ -37,7 +37,10 @@ const orgLookupIpRateLimitConfig = readEndpointRateLimitConfig('DIRECTORY_ORG_LO
 export async function GET(req: Request) {
   // Consume the limit before validation or DB work, so junk input cannot bypass it.
   // Fails open by default so a limiter outage cannot break the portal bootstrap.
-  const rateLimitResponse = await enforceIpRateLimit(req, orgLookupIpRateLimitConfig)
+  const rateLimitResponse = await enforceIpRateLimit(req, orgLookupIpRateLimitConfig, {
+    telemetryModule: 'directory',
+    telemetryCode: 'directory.org_lookup_rate_limit_failed',
+  })
   if (rateLimitResponse) return rateLimitResponse
 
   const url = new URL(req.url)

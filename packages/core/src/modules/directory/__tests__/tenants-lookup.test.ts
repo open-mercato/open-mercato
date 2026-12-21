@@ -101,6 +101,11 @@ describe('GET /api/directory/tenants/lookup', () => {
     expect(enforceIpRateLimit).toHaveBeenCalledWith(
       expect.any(Request),
       expect.objectContaining({ points: 60, duration: 60, keyPrefix: 'directory-tenant-lookup' }),
+      expect.objectContaining({
+        telemetryModule: 'directory',
+        telemetryCode: 'directory.tenant_lookup_rate_limit_failed',
+      }),
     )
+    expect(enforceIpRateLimit.mock.calls[0]?.[2]).not.toHaveProperty('failClosed', true)
   })
 })

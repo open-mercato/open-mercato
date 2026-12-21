@@ -85,6 +85,8 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       container,
       errorMessage: translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
       key: (clientIp) => (clientIp ? `${params.endpointId}:ip:${clientIp}` : `${params.endpointId}:global`),
+      telemetryModule: 'webhooks',
+      telemetryCode: 'webhooks.inbound_rate_limit_failed',
     },
   )
   if (rateLimitResponse) return rateLimitResponse

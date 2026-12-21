@@ -35,6 +35,7 @@ import {
 import { QuoteAcceptedAdminEmail } from '../../../emails/QuoteAcceptedAdminEmail'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
 
@@ -72,6 +73,10 @@ export async function POST(req: Request) {
       try {
         rateLimiterService = resolveRateLimiterService()
       } catch {
+        reportTelemetryError(new Error('[internal] Rate limiter unavailable'), {
+          module: 'sales',
+          code: 'sales.quotes_accept_rate_limit_unavailable',
+        })
         return rateLimitUnavailableResponse(
           translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
         )
@@ -84,6 +89,8 @@ export async function POST(req: Request) {
       rateLimiterService,
       failClosed: true,
       errorMessage: rateLimitErrorMessage,
+      telemetryModule: 'sales',
+      telemetryCode: 'sales.quotes_accept_rate_limit_unavailable',
       key: (ip) => {
         if (!ip) return null
         checkedClientIp = true
@@ -137,6 +144,8 @@ export async function POST(req: Request) {
           failClosed: true,
           key,
           errorMessage: rateLimitErrorMessage,
+          telemetryModule: 'sales',
+          telemetryCode: 'sales.quotes_accept_rate_limit_unavailable',
         })
         if (rateLimitResponse) return { response: rateLimitResponse }
       }

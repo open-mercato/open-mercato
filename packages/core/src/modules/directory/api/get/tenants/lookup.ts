@@ -37,7 +37,10 @@ const tenantLookupIpRateLimitConfig = readEndpointRateLimitConfig('DIRECTORY_TEN
 export async function GET(req: Request) {
   // Consume the limit before validation or DB work, so junk input cannot bypass it.
   // Fails open by default so a limiter outage cannot break the login bootstrap.
-  const rateLimitResponse = await enforceIpRateLimit(req, tenantLookupIpRateLimitConfig)
+  const rateLimitResponse = await enforceIpRateLimit(req, tenantLookupIpRateLimitConfig, {
+    telemetryModule: 'directory',
+    telemetryCode: 'directory.tenant_lookup_rate_limit_failed',
+  })
   if (rateLimitResponse) return rateLimitResponse
 
   const url = new URL(req.url)

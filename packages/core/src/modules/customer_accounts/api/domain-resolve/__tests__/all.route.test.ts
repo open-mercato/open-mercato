@@ -53,10 +53,15 @@ describe('GET /api/customer_accounts/domain-resolve/all', () => {
     }))
 
     expect(res.status).toBe(429)
+    expect(res.headers.get('X-Open-Mercato-Origin')).toBe('1')
     expect(mockEnforceIpRateLimit).toHaveBeenCalledWith(
       expect.any(Request),
       expect.objectContaining({ points: 30, duration: 60, keyPrefix: 'domain-resolve-all' }),
-      { fallbackKey: 'global' },
+      {
+        fallbackKey: 'global',
+        telemetryModule: 'customer_accounts',
+        telemetryCode: 'customer_accounts.domain_resolve_rate_limit_failed',
+      },
     )
     expect(mockResolveAll).not.toHaveBeenCalled()
   })
