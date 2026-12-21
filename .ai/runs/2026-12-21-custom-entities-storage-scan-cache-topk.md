@@ -45,8 +45,8 @@ Eliminate per-row field-descriptor reconstruction, per-row tenant DEK lookups, a
 
 ### Phase 1: Optimize `custom_entities_storage` encrypted scan in `HybridQueryEngine`
 
-- [ ] 1.1 Cache per-scope field descriptors and scan-local DEK with rotation retry in `decryptRow`
-- [ ] 1.2 Replace `sortRowsInMemory` slice with `selectSortedPage` in `scanPlaintext`
+- [x] 1.1 Cache per-scope field descriptors and scan-local DEK with rotation retry in `decryptRow` — 09b2fed46a0
+- [x] 1.2 Replace `sortRowsInMemory` slice with `selectSortedPage` in `scanPlaintext` — 0545ea4ea2a
 
 ### Phase 2: Unit tests and validation
 
