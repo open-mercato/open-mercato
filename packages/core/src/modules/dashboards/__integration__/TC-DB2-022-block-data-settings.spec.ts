@@ -133,14 +133,17 @@ test.describe('TC-DB2-022: block data settings', () => {
       await expect(card.locator('[data-slot=tile-date]')).toHaveText('Expected close date', { timeout: 60_000 })
       await expect(card.locator('[data-slot=block-filter-count]'), 'the block shows that it has its own filter').toContainText('1')
 
-      // The legacy renderer must send the same filtered query for the saved block.
-      const legacyBatch = page.waitForRequest((request) => {
+      // Observe only the legacy page. A late v2 request must not satisfy this assertion.
+      const legacyPage = await page.context().newPage()
+      type DealsBatch = { requests: Array<{ request: { entityType: string } }> }
+      const legacyBatch = legacyPage.waitForRequest((request) => {
         if (request.method() !== 'POST' || !request.url().includes('/api/dashboards/widgets/data/batch')) return false
-        const batch = request.postDataJSON() as { requests: Array<{ request: { entityType: string } }> }
+        const batch = request.postDataJSON() as DealsBatch
         return batch.requests.some(({ request }) => request.entityType === 'customers:deals')
       })
-      await page.goto('/backend/dashboard/legacy', { waitUntil: 'domcontentloaded' })
-      const payload = (await legacyBatch).postDataJSON() as { requests: Array<{ request: { entityType: string } }> }
+      await legacyPage.goto('/backend/dashboard/legacy', { waitUntil: 'domcontentloaded' })
+      const payload = (await legacyBatch).postDataJSON() as DealsBatch
+      await legacyPage.close()
       expect(payload.requests.find(({ request }) => request.entityType === 'customers:deals')?.request).toMatchObject({
         fieldFilters: [{ filterId: 'status', operator: 'in', values: ['open'] }],
         dateRange: { field: 'expectedCloseAt' },
