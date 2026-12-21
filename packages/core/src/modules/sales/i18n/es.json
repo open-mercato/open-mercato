@@ -862,6 +862,8 @@
   "sales.documents.detail.updatedMessage": "Documento actualizado.",
   "sales.documents.empty.adjustments.description": "Agrega descuentos, tarifas o impuestos para ajustar los totales.",
   "sales.documents.empty.adjustments.title": "Aún no hay ajustes.",
+  "sales.documents.errors.creation_key_conflict": "Esta clave de creación ya se usó para otro tipo de documento.",
+  "sales.documents.errors.creation_key_retired": "Esta clave de creación pertenece a un documento que se eliminó o retiró y no se puede volver a usar.",
   "sales.documents.errors.forbidden": "No tienes acceso para generar números.",
   "sales.documents.errors.guard_blocked": "Operación bloqueada por una política",
   "sales.documents.errors.number_edit_forbidden": "El número de documento no se puede editar.",

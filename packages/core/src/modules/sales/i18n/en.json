@@ -862,6 +862,8 @@
   "sales.documents.detail.updatedMessage": "Document updated.",
   "sales.documents.empty.adjustments.description": "Add discounts, fees, or taxes to refine totals.",
   "sales.documents.empty.adjustments.title": "No adjustments yet.",
+  "sales.documents.errors.creation_key_conflict": "This creation key was already used for a different kind of document.",
+  "sales.documents.errors.creation_key_retired": "This creation key belongs to a document that was removed or retired and cannot be used again.",
   "sales.documents.errors.forbidden": "You do not have access to generate numbers.",
   "sales.documents.errors.guard_blocked": "Operation blocked by guard",
   "sales.documents.errors.number_edit_forbidden": "Document number cannot be edited.",

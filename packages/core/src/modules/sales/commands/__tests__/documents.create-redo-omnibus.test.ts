@@ -229,6 +229,102 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
   beforeAll(async () => { await import('../documents') })
   beforeEach(() => { jest.clearAllMocks(); registerCommandInterceptors([]) })
 
+  it('reserves a durable scoped key in the create transaction and answers retries without new writes or effects', async () => {
+    const { bus, ctx, em, logs, actionLogService } = harness()
+    const generator = ctx.container.resolve<{ generate(): Promise<{ number: string }> }>('salesDocumentNumberGenerator')
+    const generate = jest.spyOn(generator, 'generate')
+    const keyedInput = { ...input, creationKey: 'inbox-ops:accepted-action' }
+    const created = await bus.execute(commandId, { input: keyedInput, ctx })
+    const document = em.rows.get(documentEntity)?.[0]
+    expect(document).toBeDefined()
+    expect(em.rows.get('SalesDocumentCreationKey')).toEqual([expect.objectContaining({
+      tenantId, organizationId, creationKey: keyedInput.creationKey, documentKind: kind,
+      documentId: document?.id, state: 'created',
+    })])
+    expect(em.trace[0]).toBe('begin')
+    expect(em.trace.at(-1)).toBe('commit')
+    const persist = jest.spyOn(em, 'persist')
+    const flush = jest.spyOn(em, 'flush')
+    jest.clearAllMocks()
+
+    const repeated = await bus.execute(commandId, { input: { ...keyedInput, comment: 'different payload' }, ctx })
+
+    expect(repeated.result).toEqual({ [`${kind}Id`]: document?.id, duplicate: true })
+    expect(created.result).toEqual({ [`${kind}Id`]: document?.id })
+    expect(generate).not.toHaveBeenCalled()
+    expect(persist).not.toHaveBeenCalled()
+    expect(flush).not.toHaveBeenCalled()
+    expect(emitCrudSideEffects).not.toHaveBeenCalled()
+    expect((ctx.container.resolve('eventBus') as { emitEvent: jest.Mock }).emitEvent).not.toHaveBeenCalled()
+    expect(actionLogService.log).not.toHaveBeenCalled()
+    expect(logs).toHaveLength(1)
+    expect(em.rows.get(documentEntity)).toHaveLength(1)
+  })
+
+  it('keeps an undone key reserved and restores its original owner on redo', async () => {
+    const { bus, ctx, em, logs } = harness()
+    const generator = ctx.container.resolve<{ generate(): Promise<{ number: string }> }>('salesDocumentNumberGenerator')
+    const generate = jest.spyOn(generator, 'generate')
+    const keyedInput = { ...input, creationKey: 'undo-replay-key' }
+    const created = await bus.execute(commandId, { input: keyedInput, ctx })
+    const original = em.rows.get(documentEntity)?.[0]
+    await bus.undo(logs[0].undoToken, ctx)
+    expect(em.rows.get(documentEntity)).toEqual([])
+    expect(em.rows.get('SalesDocumentCreationKey')).toEqual([expect.objectContaining({ documentId: original?.id, state: 'removed' })])
+    await expect(bus.execute(commandId, { input: keyedInput, ctx })).rejects.toMatchObject({
+      status: 409, body: { code: 'document_creation_key_retired' },
+    })
+
+    const redone = await bus.execute(commandId, { input: keyedInput, ctx, redoLogEntry: logs[0] })
+
+    expect(redone.result).toEqual(created.result)
+    expect(em.rows.get(documentEntity)).toEqual([expect.objectContaining({ id: original?.id })])
+    expect(em.rows.get('SalesDocumentCreationKey')).toEqual([expect.objectContaining({ documentId: original?.id, state: 'created' })])
+    expect(generate).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not disclose or reuse a key in another tenant or organization', async () => {
+    const { bus, ctx, em } = harness()
+    const keyedInput = { ...input, creationKey: 'same-opaque-key' }
+    await bus.execute(commandId, { input: keyedInput, ctx })
+    const foreignScope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const foreignCtx = { ...ctx, selectedOrganizationId: foreignScope.organizationId, organizationIds: [foreignScope.organizationId] }
+
+    const distinct = await bus.execute(commandId, { input: { ...keyedInput, ...foreignScope }, ctx: foreignCtx })
+
+    expect(distinct.result).not.toHaveProperty('duplicate')
+    const entries = em.rows.get('SalesDocumentCreationKey') ?? []
+    expect(entries).toHaveLength(2)
+    expect(entries[0]).toMatchObject({ tenantId, organizationId, creationKey: keyedInput.creationKey })
+    expect(entries[1]).toMatchObject({ ...foreignScope, creationKey: keyedInput.creationKey })
+    expect(entries[0].documentId).not.toBe(entries[1].documentId)
+  })
+
+  it('refuses reuse for another document kind before allocating or writing', async () => {
+    const { bus, ctx, em } = harness()
+    const keyedInput = { ...input, creationKey: 'one-kind-only' }
+    await bus.execute(commandId, { input: keyedInput, ctx })
+    const generator = ctx.container.resolve<{ generate(): Promise<{ number: string }> }>('salesDocumentNumberGenerator')
+    const generate = jest.spyOn(generator, 'generate')
+    const persist = jest.spyOn(em, 'persist')
+    jest.clearAllMocks()
+
+    await expect(bus.execute(`sales.${kind === 'order' ? 'quotes' : 'orders'}.create`, { input: keyedInput, ctx }))
+      .rejects.toMatchObject({ status: 409, body: { code: 'document_creation_key_conflict' } })
+
+    expect(generate).not.toHaveBeenCalled()
+    expect(persist).not.toHaveBeenCalled()
+    expect(em.rows.get('SalesDocumentCreationKey')).toHaveLength(1)
+  })
+
+  it.each([undefined, null])('preserves ordinary creation without a key (%s)', async (creationKey) => {
+    const { bus, ctx, em } = harness()
+    const created = await bus.execute(commandId, { input: { ...input, creationKey }, ctx })
+    expect(created.result).not.toHaveProperty('duplicate')
+    expect(em.rows.get(documentEntity)).toHaveLength(1)
+    expect(em.rows.get('SalesDocumentCreationKey')).toBeUndefined()
+  })
+
   async function expectReplayRefused(test: ReturnType<typeof harness>, replayInput: unknown, message?: string) {
     const { bus, ctx, em, logs, service, actionLogService } = test
     const writes = (['create', 'persist', 'nativeUpdate', 'nativeDelete', 'remove', 'flush', 'begin', 'commit', 'rollback', 'transactional'] as const)

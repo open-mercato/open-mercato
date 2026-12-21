@@ -1853,6 +1853,51 @@ export class SalesPayment {
   allocations = new Collection<SalesPaymentAllocation>(this)
 }
 
+export type SalesDocumentCreationKeyKind = 'order' | 'quote'
+
+export type SalesDocumentCreationKeyState = 'created' | 'removed' | 'retired'
+
+// Reserves a document creation key for life. Rows are never deleted: removing the
+// document sets state 'removed' and keeps document_id. Plain uuid columns, because
+// orders and quotes are hard-deleted while the ledger outlives them.
+@Entity({ tableName: 'sales_document_creation_keys' })
+@Unique({ name: 'sales_document_creation_keys_scope_key_unique', properties: ['tenantId', 'organizationId', 'creationKey'] })
+@Index({
+  name: 'sales_document_creation_keys_document_unique',
+  expression:
+    'create unique index "sales_document_creation_keys_document_unique" on "sales_document_creation_keys" ("document_kind", "document_id") where "document_id" is not null',
+})
+export class SalesDocumentCreationKey {
+  [OptionalProps]?: 'documentId' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'creation_key', type: 'text' })
+  creationKey!: string
+
+  @Property({ name: 'document_kind', type: 'text' })
+  documentKind!: SalesDocumentCreationKeyKind
+
+  @Property({ name: 'document_id', type: 'uuid', nullable: true })
+  documentId?: string | null
+
+  @Property({ name: 'state', type: 'text' })
+  state!: SalesDocumentCreationKeyState
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
 @Entity({ tableName: 'sales_payment_allocations' })
 @Index({ name: 'sales_payment_allocations_scope_idx', properties: ['payment', 'organizationId', 'tenantId'] })
 @Index({ name: 'sales_payment_allocations_order_idx', properties: ['order'] })

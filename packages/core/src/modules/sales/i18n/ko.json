@@ -862,6 +862,8 @@
   "sales.documents.detail.updatedMessage": "문서가 업데이트되었습니다.",
   "sales.documents.empty.adjustments.description": "할인, 수수료 또는 세금을 추가해 합계를 조정하세요.",
   "sales.documents.empty.adjustments.title": "아직 조정 내역이 없습니다.",
+  "sales.documents.errors.creation_key_conflict": "이 생성 키는 이미 다른 종류의 문서에 사용되었습니다.",
+  "sales.documents.errors.creation_key_retired": "이 생성 키는 삭제되었거나 폐기된 문서에 속하므로 다시 사용할 수 없습니다.",
   "sales.documents.errors.forbidden": "번호를 생성할 권한이 없습니다.",
   "sales.documents.errors.guard_blocked": "정책에 의해 차단된 작업입니다.",
   "sales.documents.errors.number_edit_forbidden": "문서 번호는 수정할 수 없습니다.",

@@ -862,6 +862,8 @@
   "sales.documents.detail.updatedMessage": "Dokument aktualisiert.",
   "sales.documents.empty.adjustments.description": "Fügen Sie Rabatte, Gebühren oder Steuern hinzu, um die Summen anzupassen.",
   "sales.documents.empty.adjustments.title": "Noch keine Anpassungen.",
+  "sales.documents.errors.creation_key_conflict": "Dieser Erstellungsschlüssel wurde bereits für eine andere Dokumentart verwendet.",
+  "sales.documents.errors.creation_key_retired": "Dieser Erstellungsschlüssel gehört zu einem Dokument, das entfernt oder stillgelegt wurde, und kann nicht erneut verwendet werden.",
   "sales.documents.errors.forbidden": "Sie haben keinen Zugriff zum Generieren von Nummern.",
   "sales.documents.errors.guard_blocked": "Vorgang durch eine Richtlinie blockiert",
   "sales.documents.errors.number_edit_forbidden": "Dokumentennummer kann nicht bearbeitet werden.",
