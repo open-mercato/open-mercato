@@ -7,6 +7,7 @@ import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/mo
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
   isCarrierShipmentNotFoundError,
@@ -113,7 +114,15 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: translate('shipping_carriers.errors.shipmentNotFound', 'Shipment not found') }, { status: 404 })
     }
     if (error instanceof AdvisoryLockUnavailableError) {
+      const code = error.reason === 'commit_unknown'
+        ? 'shipping_carriers.cancel_lock_commit_unknown'
+        : 'shipping_carriers.cancel_lock_transient_db'
       logger.error('Cancel lock unavailable', { routeId: 'cancel.post', reason: error.reason, err: error })
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'shipping_carriers',
+        code,
+        attributes: { routeId: 'cancel.post', reason: error.reason },
+      })
       const { translate } = await resolveTranslations()
       if (error.reason === 'commit_unknown') {
         return NextResponse.json({ error: translate('api.errors.internal', 'Internal server error') }, { status: 500 })

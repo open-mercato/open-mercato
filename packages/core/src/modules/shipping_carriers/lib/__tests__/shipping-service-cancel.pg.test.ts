@@ -235,22 +235,22 @@ postgresSuite('shipment cancellation versus delivery against PostgreSQL (#7402)'
     const { shipment, adapter, input, read } = await setup()
     const started = deferred()
     const response = deferred()
-    let tryLockCalls = 0
+    const callersWhoTriedLock = new Set<number>()
     adapter.cancelShipment.mockImplementation(async () => {
       started.resolve()
       await response.promise
       return { status: 'cancelled' }
     })
 
-    const services = Array.from({ length: 4 }, () => createShippingCarrierService({
-      em: makeCountingEm(orm.em.fork(), () => { tryLockCalls += 1 }),
+    const services = Array.from({ length: 4 }, (_, index) => createShippingCarrierService({
+      em: makeCountingEm(orm.em.fork(), () => { callersWhoTriedLock.add(index) }),
       integrationCredentialsService: { resolve: jest.fn().mockResolvedValue({}) } as unknown as CredentialsService,
     }))
     const requests = services.map((service) => service.cancelShipment(input))
     const settledPromise = Promise.allSettled(requests)
 
     await started.promise
-    await waitUntil(() => tryLockCalls >= 4)
+    await waitUntil(() => callersWhoTriedLock.size === 4)
     expect(adapter.cancelShipment).toHaveBeenCalledTimes(1)
     expect(emitShippingEvent).not.toHaveBeenCalled()
 
@@ -411,7 +411,7 @@ postgresSuite('shipment cancellation versus delivery against PostgreSQL (#7402)'
 
     let error: unknown
     try {
-      await lockHeld.promise
+      await Promise.race([lockHeld.promise, blocker])
       error = await service.cancelShipment(input).then(() => null, (caught: unknown) => caught)
     } finally {
       releaseLock.resolve()

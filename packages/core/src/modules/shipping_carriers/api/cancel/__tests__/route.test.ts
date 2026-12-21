@@ -15,6 +15,8 @@ const shipmentId = '44444444-4444-4444-8444-444444444444'
 const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const cancelShipmentMock = jest.fn()
 const translateMock = jest.fn((_key: string, fallback: string) => fallback)
+const reportErrorMock = jest.fn()
+const loggerErrorMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({
@@ -38,6 +40,20 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({ translate: translateMock, t: translateMock })),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({
+    error: (...args: unknown[]) => loggerErrorMock(...args),
+    warn: jest.fn(),
+    info: jest.fn(),
+    debug: jest.fn(),
+    child: function child() { return this },
+  }),
 }))
 
 function createMockRequest(body: unknown): Request {
@@ -213,9 +229,11 @@ describe('shipping carrier cancel route', () => {
   })
 
   it('returns 503 for transient_db advisory lock failure without reporting an upstream error', async () => {
-    cancelShipmentMock.mockRejectedValueOnce(
-      new AdvisoryLockUnavailableError('transient_db', `shipping_carriers:cancel:${tenantId}:${organizationId}:${shipmentId}`),
+    const lockError = new AdvisoryLockUnavailableError(
+      'transient_db',
+      `shipping_carriers:cancel:${tenantId}:${organizationId}:${shipmentId}`,
     )
+    cancelShipmentMock.mockRejectedValueOnce(lockError)
 
     const response = await POST(createMockRequest(validCancelPayload))
 
@@ -227,13 +245,24 @@ describe('shipping carrier cancel route', () => {
       'api.errors.serviceUnavailable',
       'Service temporarily unavailable. Please try again in a moment.',
     )
+    expect(loggerErrorMock).toHaveBeenCalledWith(
+      'Cancel lock unavailable',
+      { routeId: 'cancel.post', reason: 'transient_db', err: lockError },
+    )
+    expect(reportErrorMock).toHaveBeenCalledWith(lockError, {
+      module: 'shipping_carriers',
+      code: 'shipping_carriers.cancel_lock_transient_db',
+      attributes: { routeId: 'cancel.post', reason: 'transient_db' },
+    })
     expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
   it('returns 500 for commit_unknown advisory lock failure without reporting an upstream error', async () => {
-    cancelShipmentMock.mockRejectedValueOnce(
-      new AdvisoryLockUnavailableError('commit_unknown', `shipping_carriers:cancel:${tenantId}:${organizationId}:${shipmentId}`),
+    const lockError = new AdvisoryLockUnavailableError(
+      'commit_unknown',
+      `shipping_carriers:cancel:${tenantId}:${organizationId}:${shipmentId}`,
     )
+    cancelShipmentMock.mockRejectedValueOnce(lockError)
 
     const response = await POST(createMockRequest(validCancelPayload))
 
@@ -242,6 +271,15 @@ describe('shipping carrier cancel route', () => {
       error: 'Internal server error',
     })
     expect(translateMock).toHaveBeenCalledWith('api.errors.internal', 'Internal server error')
+    expect(loggerErrorMock).toHaveBeenCalledWith(
+      'Cancel lock unavailable',
+      { routeId: 'cancel.post', reason: 'commit_unknown', err: lockError },
+    )
+    expect(reportErrorMock).toHaveBeenCalledWith(lockError, {
+      module: 'shipping_carriers',
+      code: 'shipping_carriers.cancel_lock_commit_unknown',
+      attributes: { routeId: 'cancel.post', reason: 'commit_unknown' },
+    })
     expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 })
