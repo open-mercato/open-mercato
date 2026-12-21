@@ -562,6 +562,11 @@ export function resolveTemplateFlags(options: Options): TemplateArg | null {
       '--experimental-hooks-validator is not supported with --template. Run `yarn mercato agentic:init --experimental-hooks-validator` inside the app instead.',
     )
   }
+  if (options.ci !== undefined) {
+    throw new Error(
+      '--ci is not supported with --template. App templates manage their own CI workflows.',
+    )
+  }
 
   return parseTemplateArg(options.template)
 }
@@ -1010,6 +1015,6 @@ if (isEntrypoint) {
     }
     const message = error instanceof Error ? error.message : String(error)
     console.error(pc.red('Error creating app:'), message)
-    process.exit(1)
+    process.exitCode = 1
   })
 }

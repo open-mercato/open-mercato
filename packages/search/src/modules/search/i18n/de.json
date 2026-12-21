@@ -213,6 +213,8 @@
   "search.settings.reindexErrorLabel": "Neuindizierung fehlgeschlagen",
   "search.settings.reindexInProgress": "Neuindizierung läuft",
   "search.settings.reindexInProgressDetails": "Eine Neuindizierung läuft. Bitte warten Sie.",
+  "search.settings.reindexQueuedLabel": "Neuindizierung gestartet ({{count}} Aufträge in der Warteschlange)",
+  "search.settings.reindexSuccessCountLabel": "{{label}}: {{count}} Dokumente indiziert",
   "search.settings.reindexSuccessLabel": "Neuindizierung abgeschlossen",
   "search.settings.status.configured": "Vektorsuche konfiguriert",
   "search.settings.status.notConfigured": "Vektorsuche nicht konfiguriert",
