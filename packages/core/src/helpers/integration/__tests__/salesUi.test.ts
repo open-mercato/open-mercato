@@ -6,21 +6,29 @@ jest.mock('@playwright/test', () => ({
   expect: (locator: {
     waitFor: (options: { state: string; timeout: number }) => Promise<void>
     isEnabled: () => Promise<boolean>
+    inputValue: () => Promise<string>
   }) => ({
     toBeVisible: ({ timeout = 15_000 }: { timeout?: number } = {}) => locator.waitFor({ state: 'visible', timeout }),
     toBeHidden: ({ timeout }: { timeout: number }) => locator.waitFor({ state: 'hidden', timeout }),
     toBeEnabled: async () => {
       if (!(await locator.isEnabled())) throw new Error('[internal] Button is disabled')
     },
+    toHaveValue: async (value: string) => {
+      expect(await locator.inputValue()).toBe(value)
+    },
   }),
 }))
 
-type LocatorKind = 'items' | 'open' | 'dialog' | 'custom' | 'loading' | 'input' | 'submit' | 'row'
+type LocatorKind = 'items' | 'open' | 'dialog' | 'form' | 'custom' | 'loading' | 'input' | 'submit' | 'row'
 type TestLocator = {
   first: () => TestLocator
   isVisible: () => Promise<boolean>
   isEnabled: () => Promise<boolean>
-  fill: () => Promise<void>
+  fill: (value: string) => Promise<void>
+  inputValue: () => Promise<string>
+  locator: (selector: string) => TestLocator
+  page: () => { waitForTimeout: (ms: number) => Promise<void> }
+  scrollIntoViewIfNeeded: () => Promise<void>
   click: () => Promise<void>
   waitFor: (options: { state: string; timeout: number }) => Promise<void>
   getByRole: (role: string, options: { name: string | RegExp }) => TestLocator
@@ -29,16 +37,31 @@ type TestLocator = {
 }
 
 function delayedLinePage(saveDelay: number | null, loading = false) {
-  const state = { loading, dialogOpen: false, pending: false, rowVisible: false, submissions: 0 }
+  const state = { loading, formBusy: false, dialogOpen: false, pending: false, rowVisible: false, submissions: 0, customSelected: false }
   const locator = (kind: LocatorKind): TestLocator => {
-    const visible = () => kind === 'loading' ? state.loading : kind === 'dialog' ? state.dialogOpen : kind === 'row' ? state.rowVisible : true
+    let value = ''
+    const visible = () => {
+      if (kind === 'form') return state.dialogOpen && !state.formBusy
+      if (kind === 'loading') return state.loading
+      if (kind === 'dialog') return state.dialogOpen
+      if (kind === 'row') return state.rowVisible
+      return true
+    }
     const target = {
       first: () => target,
       isVisible: async () => visible(),
       isEnabled: async () => kind !== 'submit' || !state.pending,
-      fill: async () => {},
+      fill: async (next: string) => { value = next },
+      inputValue: async () => value,
+      locator: (selector: string) => {
+        expect(selector).toBe('form:not([aria-busy="true"])')
+        return locator('form')
+      },
+      page: () => ({ waitForTimeout: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) }),
+      scrollIntoViewIfNeeded: async () => {},
       click: async () => {
         if (kind === 'open') state.dialogOpen = true
+        if (kind === 'custom') state.customSelected = true
         if (kind !== 'submit') return
         if (state.pending) throw new Error('[internal] A successful save is already pending')
         state.submissions += 1
@@ -87,9 +110,14 @@ describe('addCustomLine', () => {
 
   it('waits for line fields to finish loading before submitting once without a tax class', async () => {
     const { page, state } = delayedLinePage(100, true)
+    state.formBusy = true
     const outcome = addCustomLine(page, { name: 'Pending fields', quantity: 1, unitPriceGross: 60 })
 
     await jest.advanceTimersByTimeAsync(500)
+    expect(state.customSelected).toBe(false)
+    state.formBusy = false
+    await jest.advanceTimersByTimeAsync(500)
+    expect(state.customSelected).toBe(true)
     expect(state.submissions).toBe(0)
     state.loading = false
     await jest.runAllTimersAsync()
