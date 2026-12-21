@@ -36,6 +36,8 @@ function buildCommandContext(
   if (!scope.tenantId || !scope.organizationId || !scope.userId) {
     throw new Error('[internal] Catalog bulk delete requires tenant, organization and user scope')
   }
+  const isApiKey = scope.userId.startsWith('api_key:')
+  const keyId = isApiKey ? scope.userId.slice('api_key:'.length) : undefined
   return {
     container,
     auth: {
@@ -43,6 +45,7 @@ function buildCommandContext(
       tenantId: scope.tenantId,
       orgId: scope.organizationId,
       isSuperAdmin: false,
+      ...(isApiKey && keyId ? { isApiKey: true, keyId } : {}),
     },
     organizationScope: {
       selectedId: scope.organizationId,
