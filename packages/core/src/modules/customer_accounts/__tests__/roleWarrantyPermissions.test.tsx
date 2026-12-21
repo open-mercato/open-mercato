@@ -43,7 +43,11 @@ jest.mock('@open-mercato/ui/primitives/checkbox', () => ({
 }))
 jest.mock('@open-mercato/ui/primitives/button', () => ({ Button: () => null }))
 jest.mock('@open-mercato/ui/primitives/spinner', () => ({ Spinner: () => null }))
-jest.mock('@open-mercato/ui/backend/detail', () => ({ RecordNotFoundState: () => null, ErrorMessage: () => null, LoadingMessage: () => null }))
+jest.mock('@open-mercato/ui/backend/detail', () => ({
+  RecordNotFoundState: () => null,
+  ErrorMessage: () => null,
+  LoadingMessage: () => null,
+}))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({ raiseCrudError: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/utils/optimisticLock', () => ({ buildOptimisticLockHeader: () => ({}) }))
@@ -61,7 +65,12 @@ describe('customer role warranty permissions', () => {
       isDefault: false, isSystem: false, customerAssignable: false,
       features: ['portal.orders.view', 'portal.custom.existing'],
     })
-    mockApiCall.mockResolvedValue({ ok: true, result: { updatedAt: '2026-11-16T00:00:00Z' } })
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url === '/api/customer_accounts/admin/portal-features') {
+        return { ok: true, result: { items: [] } }
+      }
+      return { ok: true, result: { updatedAt: '2026-11-16T00:00:00Z' } }
+    })
   })
 
   it('allows granting warranty permissions without discarding existing grants', async () => {
