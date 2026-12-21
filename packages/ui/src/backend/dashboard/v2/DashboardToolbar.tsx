@@ -146,7 +146,14 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
 
   if (!content) return null
   return (
-    <div className="pointer-events-none sticky bottom-6 z-30 flex justify-center" data-slot="dashboard-toolbar">
+    <div
+      className={cn(
+        'pointer-events-none z-30 flex justify-center',
+        // Keep the single Brief action below the cards on phones so it cannot cover their charts.
+        mode === 'brief' ? 'sm:sticky sm:bottom-6' : 'sticky bottom-6',
+      )}
+      data-slot="dashboard-toolbar"
+    >
       <div
         role="toolbar"
         aria-label={t('dashboard.v2.toolbar.label')}

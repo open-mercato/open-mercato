@@ -972,6 +972,22 @@ describe('DashboardScreenV2', () => {
     expect(await listed()).toEqual(['Brief', 'Pipeline review', 'CRM'])
   })
 
+  it('keeps the Brief default action below mobile charts and available until selected', () => {
+    const onSetDefault = jest.fn()
+    const { rerender } = renderWithProviders(
+      <DashboardToolbar mode="brief" isDefault={false} onSetDefault={onSetDefault} />,
+      { dict },
+    )
+    const dock = screen.getByRole('toolbar').closest('[data-slot="dashboard-toolbar"]')
+    expect(dock).not.toHaveClass('sticky')
+    expect(dock).toHaveClass('sm:sticky')
+    fireEvent.click(screen.getByRole('button', { name: 'Open by default' }))
+    expect(onSetDefault).toHaveBeenCalledTimes(1)
+
+    rerender(<DashboardToolbar mode="brief" isDefault onSetDefault={onSetDefault} />)
+    expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
+  })
+
   it('offers view tools in the toolbar and editing tools while a draft is open', () => {
     const onStartEditing = jest.fn()
     const { rerender } = renderWithProviders(
