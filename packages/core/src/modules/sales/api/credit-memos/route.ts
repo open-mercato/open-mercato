@@ -4,8 +4,8 @@ import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fi
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SalesCreditMemo } from '../../data/entities'
 import { creditMemoCreateSchema, creditMemoUpdateSchema } from '../../data/validators'
-import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { withScopedPayload } from '../utils'
+import { billingListFilterSchema, buildBillingListFilters, enrichCreditMemoListResponse } from '../../lib/billingDocuments'
 import { withExactInvoiceInput } from '../../lib/exactAmountFields'
 import {
   createPagedListResponseSchema,
@@ -26,11 +26,12 @@ const listSchema = z
     invoiceId: z.string().uuid().optional(),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
+    ...billingListFilterSchema,
   })
   .passthrough()
 
 const routeMetadata = {
-  GET: { requireAuth: true, requireFeatures: ['sales.credit_memos.manage'] },
+  GET: { requireAuth: true, requireFeatures: ['sales.credit_memos.view'], legacyRequireFeatures: [['sales.credit_memos.manage']] },
   POST: { requireAuth: true, requireFeatures: ['sales.credit_memos.manage'] },
   PUT: { requireAuth: true, requireFeatures: ['sales.credit_memos.manage'] },
   DELETE: { requireAuth: true, requireFeatures: ['sales.credit_memos.manage'] },
@@ -78,21 +79,16 @@ const crud = makeCrudRoute({
       grandTotalGrossAmount: 'grand_total_gross_amount',
       createdAt: 'created_at',
     },
-    buildFilters: async (query: z.infer<typeof listSchema>) => {
-      const filters: Record<string, unknown> = {}
+    buildFilters: async (query: z.infer<typeof listSchema>, ctx) => {
+      const filters = await buildBillingListFilters(query, ctx, ['credit_memo_number', 'status', 'reason'])
       if (query.id) filters.id = { $eq: query.id }
       if (query.orderId) filters.order_id = { $eq: query.orderId }
       if (query.invoiceId) filters.invoice_id = { $eq: query.invoiceId }
-      if (query.search) {
-        const term = `%${escapeLikePattern(query.search.trim())}%`
-        filters.$or = [
-          { credit_memo_number: { $ilike: term } },
-          { status: { $ilike: term } },
-          { reason: { $ilike: term } },
-        ]
-      }
       return filters
     },
+  },
+  hooks: {
+    afterList: (payload, ctx) => enrichCreditMemoListResponse(payload, ctx),
   },
   actions: {
     create: {
