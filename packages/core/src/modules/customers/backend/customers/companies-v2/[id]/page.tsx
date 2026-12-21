@@ -718,6 +718,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             open={scheduleDialogOpen}
             onClose={() => { setScheduleDialogOpen(false); setScheduleEditData(null) }}
             entityId={companyId}
+            organizationId={data.company.organizationId ?? null}
             entityName={companyName}
             entityType="company"
             onActivityCreated={() => { void handleActivityCreated() }}
