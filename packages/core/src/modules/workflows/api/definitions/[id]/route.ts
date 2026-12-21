@@ -118,9 +118,10 @@ export async function GET(
       auth,
     )
     if (!tenantScope.allowed) {
+      const { translate } = await resolveTranslations()
       return NextResponse.json(
-        { error: 'Workflow definition not found' },
-        { status: 404 }
+        { error: translate('workflows.errors.definitionNotFound', 'Workflow definition not found') },
+        { status: 404 },
       )
     }
 
@@ -139,9 +140,10 @@ export async function GET(
           data: serializeCodeWorkflowDefinition(codeDef, `code:${codeDef.workflowId}`),
         })
       }
+      const { translate } = await resolveTranslations()
       return NextResponse.json(
-        { error: 'Workflow definition not found' },
-        { status: 404 }
+        { error: translate('workflows.errors.definitionNotFound', 'Workflow definition not found') },
+        { status: 404 },
       )
     }
 

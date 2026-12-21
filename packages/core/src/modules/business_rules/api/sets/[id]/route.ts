@@ -7,6 +7,7 @@ import { RuleSet, RuleSetMember } from '../../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const paramsSchema = z.object({
   id: z.string().uuid('Invalid rule set id'),
@@ -67,13 +68,21 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     auth,
   )
   if (!tenantScope.allowed) {
-    return NextResponse.json({ error: 'Rule set not found' }, { status: 404 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('business_rules.errors.setNotFound', 'Rule set not found') },
+      { status: 404 },
+    )
   }
 
   const ruleSet = await em.findOne(RuleSet, tenantScope.where)
 
   if (!ruleSet) {
-    return NextResponse.json({ error: 'Rule set not found' }, { status: 404 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('business_rules.errors.setNotFound', 'Rule set not found') },
+      { status: 404 },
+    )
   }
 
   // Fetch members of this rule set

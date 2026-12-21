@@ -26,6 +26,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { dealReopenFeatures, isDealClosedForReopen } from '../../../lib/dealReopen'
 import { resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
@@ -390,7 +391,8 @@ export async function GET(request: Request, context: { params?: Record<string, u
 
   const tenantScope = resolveDetailTenantScope({ id: parsedParams.data.id, deletedAt: null }, auth)
   if (!tenantScope.allowed) {
-    return notFound('Deal not found')
+    const { translate } = await resolveTranslations()
+    return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
   }
 
   const deal = await findOneWithDecryption(

@@ -7,6 +7,7 @@ import { BusinessRule } from '../../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ruleTypeSchema } from '../../../data/validators'
 import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const paramsSchema = z.object({
   id: z.string().uuid(),
@@ -64,13 +65,21 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     auth,
   )
   if (!tenantScope.allowed) {
-    return NextResponse.json({ error: 'Rule not found' }, { status: 404 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('business_rules.errors.notFound', 'Rule not found') },
+      { status: 404 },
+    )
   }
 
   const rule = await em.findOne(BusinessRule, tenantScope.where)
 
   if (!rule) {
-    return NextResponse.json({ error: 'Rule not found' }, { status: 404 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('business_rules.errors.notFound', 'Rule not found') },
+      { status: 404 },
+    )
   }
 
   return NextResponse.json({

@@ -8,6 +8,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { executionResultSchema } from '../../../data/validators'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { extractLogEventType } from '../../../lib/execution-log'
 
 const paramsSchema = z.object({
@@ -72,7 +73,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
 
   const tenantScope = resolveDetailTenantScope(baseFilters, auth)
   if (!tenantScope.allowed) {
-    return NextResponse.json({ error: 'Log entry not found' }, { status: 404 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('business_rules.logs.errors.entryNotFound', 'Log entry not found') },
+      { status: 404 },
+    )
   }
 
   const log = await findOneWithDecryption(
@@ -86,7 +91,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   )
 
   if (!log) {
-    return NextResponse.json({ error: 'Log entry not found' }, { status: 404 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('business_rules.logs.errors.entryNotFound', 'Log entry not found') },
+      { status: 404 },
+    )
   }
 
   const response = {
