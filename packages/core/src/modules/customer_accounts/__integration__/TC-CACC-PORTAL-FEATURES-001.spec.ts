@@ -20,7 +20,7 @@ const catalogSchema = z.object({
 
 test.describe('TC-CACC-PORTAL-FEATURES-001: portal role editor lists module-declared portal features', () => {
   test('the catalog lists portal features granted by other modules and needs customer_accounts.roles.manage', async ({ request }) => {
-    const anonymous = await apiRequest(request, 'GET', PORTAL_FEATURES_API)
+    const anonymous = await request.get(PORTAL_FEATURES_API)
     expect(anonymous.status()).toBe(401)
 
     const adminToken = await getAuthToken(request, 'admin')
