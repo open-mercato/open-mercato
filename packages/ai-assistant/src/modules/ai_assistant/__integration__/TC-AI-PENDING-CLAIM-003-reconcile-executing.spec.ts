@@ -104,7 +104,12 @@ test('stale executing actions can be reconciled after audit verification without
       staleAfterSeconds: 1800,
     })
     expect(reconciledNotApplied.ok).toBe(true)
-    expect(await repo().getById(executingRow.id, approverScope)).toMatchObject({
+    expect(await repo().getById(executingRow.id, approverScope)).toBeNull()
+    expect(await repo().getByIdForApprover(
+      executingRow.id,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      { userId: approverId, canApproveAny: true },
+    )).toMatchObject({
       status: 'failed',
       resolvedByUserId: approverId,
       executionResult: {
@@ -152,7 +157,12 @@ test('stale executing actions can be reconciled after audit verification without
       staleAfterSeconds: 1800,
     })
     expect(reconciledApplied.ok).toBe(true)
-    expect(await repo().getById(appliedExecuting.id, approverScope)).toMatchObject({
+    const appliedAfter = await repo().getByIdForApprover(
+      appliedExecuting.id,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      { userId: approverId, canApproveAny: true },
+    )
+    expect(appliedAfter).toMatchObject({
       status: 'confirmed',
       executionResult: {
         recordId: 'rec-42',
@@ -166,7 +176,7 @@ test('stale executing actions can be reconciled after audit verification without
 
     // Re-running reconcile on an already reconciled row fails closed.
     expect(await executePendingActionReconcile({
-      action: (await repo().getById(appliedExecuting.id, approverScope))!,
+      action: appliedAfter!,
       ctx: { tenantId: scope.tenantId, organizationId: scope.organizationId, userId: approverId, container },
       outcome: 'not_applied',
       auditVerified: true,
@@ -216,7 +226,11 @@ test('stale executing actions can be reconciled after audit verification without
       },
     })
     await started.promise
-    const liveExecuting = (await repo().getById(lateRow.id, approverScope))!
+    const liveExecuting = (await repo().getByIdForApprover(
+      lateRow.id,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      { userId: approverId, canApproveAny: true },
+    ))!
     const reconciledLate = await executePendingActionReconcile({
       action: liveExecuting,
       ctx: { tenantId: scope.tenantId, organizationId: scope.organizationId, userId: approverId, container },
@@ -233,7 +247,11 @@ test('stale executing actions can be reconciled after audit verification without
     const lateResult = await execution
     expect(lateResult.ok).toBe(false)
     expect(lateEvents).toHaveLength(0)
-    expect(await repo().getById(lateRow.id, approverScope)).toMatchObject({
+    expect(await repo().getByIdForApprover(
+      lateRow.id,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      { userId: approverId, canApproveAny: true },
+    )).toMatchObject({
       status: 'failed',
       executionResult: {
         error: { code: 'reconciled_not_applied', message: 'Reconciled before late completion' },
