@@ -4314,8 +4314,8 @@ export function buildEphemeralAppBuildEnvironment(environment: NodeJS.ProcessEnv
 }
 
 // `c8 report` holds every process's raw V8 coverage in memory at once, and each extra app server a
-// spec starts adds about 200 MB. Shard 15 outgrew Node's ~4 GB default heap (#11703).
-const COVERAGE_REPORT_HEAP_OPTION = '--max-old-space-size=8192'
+// spec starts adds about 200 MB. Shard 15 outgrew Node's ~4 GB default heap (#11703), then 8 GB.
+const COVERAGE_REPORT_HEAP_OPTION = '--max-old-space-size=12288'
 
 export function buildCoverageReportEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return {

@@ -2024,7 +2024,7 @@ describe('buildCoverageReportEnvironment', () => {
   it('gives the coverage report an 8 GB heap', () => {
     expect(buildCoverageReportEnvironment({ NODE_ENV: 'test' })).toEqual({
       NODE_ENV: 'test',
-      NODE_OPTIONS: '--max-old-space-size=8192',
+      NODE_OPTIONS: '--max-old-space-size=12288',
     })
   })
 
@@ -2032,7 +2032,7 @@ describe('buildCoverageReportEnvironment', () => {
     const environment = { NODE_ENV: 'test', NODE_OPTIONS: '--enable-source-maps --max-old-space-size=4096' } as const
 
     expect(buildCoverageReportEnvironment(environment).NODE_OPTIONS).toBe(
-      '--enable-source-maps --max-old-space-size=4096 --max-old-space-size=8192',
+      '--enable-source-maps --max-old-space-size=4096 --max-old-space-size=12288',
     )
     expect(environment.NODE_OPTIONS).toBe('--enable-source-maps --max-old-space-size=4096')
   })
