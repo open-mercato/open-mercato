@@ -39,23 +39,6 @@ jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
 }))
 
-jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: ({ data, actions, emptyState, searchPlaceholder, onSearchChange }: {
-    data: { id: string; summary: string }[]
-    actions: React.ReactNode
-    emptyState?: React.ReactNode
-    searchPlaceholder: string
-    onSearchChange: (value: string) => void
-  }) => (
-    <div>
-      {actions}
-      {emptyState}
-      <input placeholder={searchPlaceholder} onChange={(event) => onSearchChange(event.target.value)} />
-      {data.map(({ id, summary }) => <span key={id}>{summary}</span>)}
-    </div>
-  ),
-}))
-
 function okResult<T>(result: T): ApiResult<T> {
   return { ok: true, result }
 }
@@ -88,7 +71,7 @@ describe('InboxOpsProposalsPage scope reload', () => {
       if (url.endsWith('/settings')) return new Promise(() => {})
       if (url.endsWith('/counts')) throw new Error('Counts unavailable')
       if (url.includes('search=next')) {
-        return okResult({ items: [{ id: '2', summary: 'Latest proposal', status: 'pending', confidence: '1' }], total: 1 })
+        return okResult({ items: [{ id: '2', summary: 'Latest proposal', status: 'pending', confidence: '1', createdAt: '2026-01-05T12:00:00Z' }], total: 1 })
       }
       if (url.startsWith('/api/inbox_ops/proposals?')) {
         oldSignal = init?.signal ?? undefined
@@ -99,7 +82,8 @@ describe('InboxOpsProposalsPage scope reload', () => {
     renderWithProviders(<InboxOpsProposalsPage />)
     const input = await screen.findByPlaceholderText('Search proposals...')
     fireEvent.change(input, { target: { value: 'next' } })
-    await screen.findByText('Latest proposal')
+    // FilterBar applies search after a one-second debounce.
+    await screen.findByText('Latest proposal', {}, { timeout: 4000 })
     expect(oldSignal?.aborted).toBe(true)
     await act(async () => {
       resolveInitial(okResult({ items: [{ id: '1', summary: 'Old proposal' }], total: 1 }))
