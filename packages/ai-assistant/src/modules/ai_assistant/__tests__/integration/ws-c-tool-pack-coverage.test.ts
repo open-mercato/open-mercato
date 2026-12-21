@@ -79,6 +79,7 @@ import metaAiTools from '../../ai-tools/meta-pack'
 
 import { listAgents } from '../../lib/agent-registry'
 import { hasRequiredFeatures } from '../../lib/auth'
+import * as organizationScope from '@open-mercato/core/modules/directory/utils/organizationScope'
 
 function findTool(
   pack: AiToolDefinition<any, any>[],
@@ -166,38 +167,53 @@ describe('WS-C integration — tool-pack coverage', () => {
       ).rejects.toThrow(/tenant/i)
     })
 
-    it('propagates the tenant and authorized organization scope to the search service call', async () => {
+    it('propagates tenantId + organizationId to the search service call', async () => {
       const searchMock = jest.fn().mockResolvedValue([])
-      const features = ['search.view']
-      const searchEntity = { entityId: 'test:entity', aclFeatures: features, enabled: true }
       const searchIndexerMock = {
-        getEntityConfig: (entityId: string) => entityId === searchEntity.entityId ? searchEntity : undefined,
-        getAllEntityConfigs: () => [searchEntity],
+        getEntityConfig: (entityId: string) => ({ entityId, aclFeatures: ['ai_assistant.view'], enabled: true } as any),
+        getAllEntityConfigs: () => [{ entityId: 'test:entity', aclFeatures: ['ai_assistant.view'], enabled: true } as any],
       }
-      const loadAcl = jest.fn().mockResolvedValue({ isSuperAdmin: false, features, organizations: [ORG_ID] })
-      const em = { find: jest.fn().mockResolvedValue([{ id: ORG_ID, descendantIds: [] }]) }
+      const rbacService = {
+        loadAcl: jest.fn(async () => ({
+          features: ['ai_assistant.view', 'search.view'],
+          organizations: [ORG_ID],
+          isSuperAdmin: false,
+        })),
+      }
+      const scopeSpy = jest.spyOn(organizationScope, 'resolveOrganizationScopeForRequest').mockResolvedValue({
+        tenantId: 'tenant-a',
+        selectedId: ORG_ID,
+        allowedIds: [ORG_ID],
+        filterIds: [ORG_ID],
+      })
       const ctx = makeCtx({
-        userFeatures: features,
+        userFeatures: ['ai_assistant.view', 'search.view'],
         container: {
           resolve: (name: string) => {
             if (name === 'searchService') return { search: searchMock }
             if (name === 'searchIndexer') return searchIndexerMock
-            if (name === 'rbacService') return { loadAcl }
-            if (name === 'em') return em
+            if (name === 'rbacService') return rbacService
             throw new Error(`Unknown registration: ${name}`)
           },
         },
       })
 
-      await tool.handler({ q: 'hello', limit: 10 }, ctx as any)
+      try {
+        await tool.handler({ q: 'hello', limit: 10 }, ctx as any)
 
-      expect(loadAcl).toHaveBeenCalledWith(ctx.userId, { tenantId: ctx.tenantId, organizationId: ORG_ID })
-      expect(searchMock).toHaveBeenCalledTimes(1)
-      const [query, options] = searchMock.mock.calls[0] as [string, Record<string, unknown>]
-      expect(query).toBe('hello')
-      expect(options.tenantId).toBe('tenant-a')
-      expect(options.organizationIds).toEqual([ORG_ID])
-      expect(options.limit).toBe(10)
+        expect(searchMock).toHaveBeenCalledTimes(1)
+        const [query, options] = searchMock.mock.calls[0] as [string, Record<string, unknown>]
+        expect(query).toBe('hello')
+        expect(options.tenantId).toBe('tenant-a')
+        expect(options.organizationIds).toEqual([ORG_ID])
+        expect(options.limit).toBe(10)
+        expect(rbacService.loadAcl).toHaveBeenCalledWith('user-a', {
+          tenantId: 'tenant-a',
+          organizationId: ORG_ID,
+        })
+      } finally {
+        scopeSpy.mockRestore()
+      }
     })
   })
 

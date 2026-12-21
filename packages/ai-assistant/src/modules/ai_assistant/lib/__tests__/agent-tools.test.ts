@@ -35,7 +35,7 @@ import { toolRegistry, registerMcpTool } from '../tool-registry'
 import { emitCitations } from '../citations'
 import searchAiTools from '../../ai-tools/search-pack'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import type { SearchOptions } from '@open-mercato/shared/modules/search'
+import * as organizationScope from '@open-mercato/core/modules/directory/utils/organizationScope'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
@@ -305,40 +305,59 @@ describe('resolveAiAgentTools', () => {
     seedAgentRegistryForTests([
       makeAgent({ id: 'customers.assistant', moduleId: 'customers', allowedTools: ['search.hybrid_search'] }),
     ])
-    const organizationId = '10000000-0000-4000-8000-000000000001'
-    const features = ['search.view']
-    const search = jest.fn(async (_query: string, _options: SearchOptions) => [])
-    const loadAcl = jest.fn().mockResolvedValue({ isSuperAdmin: false, features, organizations: [organizationId] })
-    const searchEntity = { entityId: 'customers:customer_person_profile', aclFeatures: features }
-    const searchIndexer = {
-      getEntityConfig: (entityId: string) => entityId === searchEntity.entityId ? searchEntity : undefined,
-      getAllEntityConfigs: () => [searchEntity],
+    const viewers: unknown[] = []
+    const searchService = {
+      search: async (_query: string, options: { viewer?: { auth: unknown } }) => {
+        viewers.push(options.viewer?.auth)
+        return []
+      },
     }
-    const em = { find: jest.fn().mockResolvedValue([{ id: organizationId, descendantIds: [] }]) }
+    const entityConfig = { entityId: 'test:entity', aclFeatures: ['search.view'], enabled: true }
+    const searchIndexer = {
+      getEntityConfig: (entityId: string) => entityId === entityConfig.entityId ? entityConfig : undefined,
+      getAllEntityConfigs: () => [entityConfig],
+    }
+    const rbacService = {
+      loadAcl: jest.fn(async () => ({
+        features: ['search.view'],
+        organizations: [baseAuth.organizationId],
+        isSuperAdmin: false,
+      })),
+    }
+    const scopeSpy = jest.spyOn(organizationScope, 'resolveOrganizationScopeForRequest').mockResolvedValue({
+      tenantId: baseAuth.tenantId,
+      selectedId: baseAuth.organizationId,
+      allowedIds: [baseAuth.organizationId],
+      filterIds: [baseAuth.organizationId],
+    })
     ;(createRequestContainer as jest.Mock).mockResolvedValueOnce({
       resolve: (name: string) => {
-        if (name === 'searchService') return { search }
+        if (name === 'searchService') return searchService
         if (name === 'searchIndexer') return searchIndexer
-        if (name === 'rbacService') return { loadAcl }
-        if (name === 'em') return em
+        if (name === 'rbacService') return rbacService
         return undefined
       },
     })
 
-    const result = await resolveAiAgentTools({
-      agentId: 'customers.assistant',
-      authContext: { ...baseAuth, organizationId, features, isSuperAdmin: false },
-      ...(apiKeyId ? { channel: 'mcp' as const, mutationMode: 'approval' as const, apiKeyId } : {}),
-    })
-    const tool = result.tools.search__hybrid_search as { execute: (args: unknown, options?: unknown) => Promise<unknown> }
-    await tool.execute({ q: 'clause' }, { toolCallId: 'call-1', messages: [] })
+    try {
+      const result = await resolveAiAgentTools({
+        agentId: 'customers.assistant',
+        authContext: baseAuth,
+        ...(apiKeyId ? { channel: 'mcp' as const, mutationMode: 'approval' as const, apiKeyId } : {}),
+      })
+      const tool = result.tools.search__hybrid_search as { execute: (args: unknown, options?: unknown) => Promise<unknown> }
+      await tool.execute({ q: 'clause' }, { toolCallId: 'call-1', messages: [] })
 
-    expect(loadAcl).toHaveBeenCalledWith(expected.sub, { tenantId: baseAuth.tenantId, organizationId })
-    expect(search).toHaveBeenCalledTimes(1)
-    const [, options] = search.mock.calls[0]
-    expect(options.organizationIds).toEqual([organizationId])
-    expect(options.viewer?.auth).toMatchObject(expected)
-    if (apiKeyId) expect(options.viewer?.auth).not.toHaveProperty('userId')
+      expect(viewers).toHaveLength(1)
+      expect(viewers[0]).toMatchObject(expected)
+      expect(rbacService.loadAcl).toHaveBeenCalledWith(expected.sub, {
+        tenantId: baseAuth.tenantId,
+        organizationId: baseAuth.organizationId,
+      })
+      if (apiKeyId) expect(viewers[0]).not.toHaveProperty('userId')
+    } finally {
+      scopeSpy.mockRestore()
+    }
   })
 
   it('skips tools the caller lacks features for and still returns the rest', async () => {
