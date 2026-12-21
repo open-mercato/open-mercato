@@ -65,12 +65,12 @@ describe('customer role warranty permissions', () => {
       isDefault: false, isSystem: false, customerAssignable: false,
       features: ['portal.orders.view', 'portal.custom.existing'],
     })
-    mockApiCall.mockImplementation(async (url: string) => ({
-      ok: true,
-      result: url === '/api/customer_accounts/admin/portal-features'
-        ? { items: [] }
-        : { updatedAt: '2026-11-16T00:00:00Z' },
-    }))
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url === '/api/customer_accounts/admin/portal-features') {
+        return { ok: true, result: { items: [] } }
+      }
+      return { ok: true, result: { updatedAt: '2026-11-16T00:00:00Z' } }
+    })
   })
 
   it('allows granting warranty permissions without discarding existing grants', async () => {
