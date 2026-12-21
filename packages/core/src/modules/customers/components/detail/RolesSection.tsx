@@ -5,7 +5,9 @@ import Link from 'next/link'
 import { Plus, Settings, UserCheck } from 'lucide-react'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { apiCall, apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
@@ -15,6 +17,7 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import type { DictionaryEntryOption } from '@open-mercato/core/modules/dictionaries/lib/clientEntries'
 import { RoleAssignmentRow, type RoleAssignment } from './RoleAssignmentRow'
 import { AssignRoleDialog } from './AssignRoleDialog'
+import { isStaleRoleMutationError, resolveRoleMutationErrorMessage } from './roleMutationError'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -119,6 +122,9 @@ function RolesSectionContent({
   const [initialRoleType, setInitialRoleType] = React.useState<string | null>(null)
   const [editingAssignment, setEditingAssignment] = React.useState<RoleAssignment | null>(null)
   const rolesRequest = React.useRef<AbortController | null>(null)
+  const sectionRef = React.useRef<HTMLDivElement>(null)
+  const lastDialogTriggerRef = React.useRef<HTMLElement | null>(null)
+  const lastDialogRoleTypeRef = React.useRef<string | null>(null)
   const hasConfiguredRoleTypes = roleTypes.length > 0
 
   const basePath = entityType === 'company' ? 'companies' : 'people'
@@ -255,6 +261,7 @@ function RolesSectionContent({
   )
 
   const handleDialogAssign = React.useCallback(async (roleType: string, userId: string) => {
+    const fallbackMessage = t('customers.roles.assignError', 'Failed to assign role')
     try {
       await runMutationWithContext(
         () =>
@@ -268,7 +275,11 @@ function RolesSectionContent({
     } catch (error) {
       logger.error('customers.roles.assign failed', { err: error })
       reportRoleError(error, 'customers.role_assign_failed')
-      flash(t('customers.roles.assignError', 'Failed to assign role'), 'error')
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
+      if (isStaleRoleMutationError(error)) {
+        await loadRoles()
+        return
+      }
       throw error
     }
     flash(t('customers.roles.assigned', 'Role assigned'), 'success')
@@ -276,26 +287,39 @@ function RolesSectionContent({
   }, [basePath, entityId, loadRoles, runMutationWithContext, t])
 
   const handleDialogReassign = React.useCallback(async (assignmentId: string, userId: string) => {
+    const fallbackMessage = t('customers.roles.updateFailed', 'Failed to update role assignment.')
+    const expectedUpdatedAt = editingAssignment?.id === assignmentId ? editingAssignment.updatedAt : undefined
     try {
       await runMutationWithContext(
         () =>
-          // optimistic-lock-exempt: role assignment add/remove
-          apiCallOrThrow(`/api/customers/${basePath}/${entityId}/roles?roleId=${assignmentId}`, {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ userId }),
-          }),
+          withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(expectedUpdatedAt),
+            () =>
+              apiCallOrThrow(`/api/customers/${basePath}/${entityId}/roles?roleId=${assignmentId}`, {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ userId }),
+              }),
+          ),
         { roleId: assignmentId, userId },
       )
     } catch (error) {
       logger.error('customers.roles.update failed', { err: error })
       reportRoleError(error, 'customers.role_reassign_failed')
-      flash(t('customers.roles.updateFailed', 'Failed to update role assignment.'), 'error')
+      if (surfaceRecordConflict(error, t, { onRefresh: () => { void loadRoles() } })) {
+        await loadRoles()
+        return
+      }
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
+      if (isStaleRoleMutationError(error)) {
+        await loadRoles()
+        return
+      }
       throw error
     }
     flash(t('customers.roles.reassigned', 'Assignee changed'), 'success')
     await loadRoles()
-  }, [basePath, entityId, loadRoles, runMutationWithContext, t])
+  }, [basePath, editingAssignment, entityId, loadRoles, runMutationWithContext, t])
 
   const getRoleTypeLabel = React.useCallback(
     (value: string) => roleTypes.find((roleType) => roleType.value === value)?.label ?? value,
@@ -322,12 +346,19 @@ function RolesSectionContent({
   }, [displayRoles, getRoleTypeLabel, roleTypes])
 
   const displayEditingAssignment = editingAssignment && (
-    displayRoles.find((role) => role.id === editingAssignment.id && role.userId === editingAssignment.userId)
+    displayRoles.find(
+      (role) =>
+        role.id === editingAssignment.id
+        && role.userId === editingAssignment.userId
+        && (role.updatedAt ?? null) === (editingAssignment.updatedAt ?? null),
+    )
     ?? editingAssignment
   )
 
   const openDialog = React.useCallback((roleType?: string | null) => {
     if (!canManageRoles || !hasConfiguredRoleTypes) return
+    lastDialogTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    lastDialogRoleTypeRef.current = roleType ?? null
     setEditingAssignment(null)
     setInitialRoleType(roleType ?? null)
     setDialogOpen(true)
@@ -335,10 +366,36 @@ function RolesSectionContent({
 
   const openReassignDialog = React.useCallback((assignment: RoleAssignment) => {
     if (!canManageRoles) return
+    lastDialogTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    lastDialogRoleTypeRef.current = assignment.roleType
     setEditingAssignment(assignment)
     setInitialRoleType(assignment.roleType)
     setDialogOpen(true)
   }, [canManageRoles])
+
+  const restoreDialogFocus = React.useCallback((): boolean => {
+    const trigger = lastDialogTriggerRef.current
+    if (trigger?.isConnected) {
+      trigger.focus()
+      return true
+    }
+    const roleType = lastDialogRoleTypeRef.current
+    if (roleType && sectionRef.current) {
+      const card = Array.from(sectionRef.current.querySelectorAll<HTMLElement>('[data-role-card]'))
+        .find((el) => el.dataset.roleCard === roleType)
+      const focusable = card?.querySelector<HTMLElement>('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')
+      if (focusable) {
+        focusable.focus()
+        return true
+      }
+    }
+    const fallbackButton = sectionRef.current?.querySelector<HTMLElement>('button:not([disabled])')
+    if (fallbackButton) {
+      fallbackButton.focus()
+      return true
+    }
+    return false
+  }, [])
 
   if (loading) {
     return (
@@ -360,7 +417,7 @@ function RolesSectionContent({
       : t('customers.roles.groupTitle.person', 'My roles with {{name}}', { name: resolvedEntityName })
 
   return (
-    <div className="space-y-4">
+    <div ref={sectionRef} className="space-y-4">
       <div className="space-y-1">
         <div className="text-sm font-semibold">{groupTitle}</div>
         <p className="text-xs text-muted-foreground">
@@ -378,19 +435,20 @@ function RolesSectionContent({
           {cards.map((entry) => {
             const assignment = entry.role
             return assignment ? (
-              <RoleAssignmentRow
-                key={assignment.id}
-                role={assignment}
-                roleTypeLabel={entry.roleTypeLabel}
-                runMutationWithContext={runMutationWithContext}
-                entityType={entityType}
-                entityId={entityId}
-                onRemoved={loadRoles}
-                onUpdated={loadRoles}
-                onChangeUser={canManageRoles ? () => openReassignDialog(assignment) : undefined}
-              />
+              <div key={assignment.id} data-role-card={entry.roleType} className="min-w-0">
+                <RoleAssignmentRow
+                  role={assignment}
+                  roleTypeLabel={entry.roleTypeLabel}
+                  runMutationWithContext={runMutationWithContext}
+                  entityType={entityType}
+                  entityId={entityId}
+                  onRemoved={loadRoles}
+                  onUpdated={loadRoles}
+                  onChangeUser={canManageRoles ? () => openReassignDialog(assignment) : undefined}
+                />
+              </div>
             ) : (
-              <div key={entry.roleType} className="flex h-full min-w-0 flex-col rounded-xl border border-dashed bg-muted/20 p-4">
+              <div key={entry.roleType} data-role-card={entry.roleType} className="flex h-full min-w-0 flex-col rounded-xl border border-dashed bg-muted/20 p-4">
                 <div className="break-words text-overline font-semibold uppercase tracking-[0.08em] text-muted-foreground">
                   {entry.roleTypeLabel}
                 </div>
@@ -497,6 +555,7 @@ function RolesSectionContent({
         existingAssignments={roles}
         initialRoleType={initialRoleType}
         canManageRoleTypes={canManageRoleTypes}
+        onRestoreFocus={restoreDialogFocus}
       />
     </div>
   )

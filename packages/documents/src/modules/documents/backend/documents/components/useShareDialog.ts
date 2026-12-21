@@ -31,6 +31,8 @@ type ShareMutationContext = {
 export function useShareDialog({ documentId, open, canManage }: UseShareDialogInput) {
   const t = useT()
   const [shares, setShares] = React.useState<ShareRow[]>([])
+  const [nextCursor, setNextCursor] = React.useState<string | null>(null)
+  const [truncated, setTruncated] = React.useState(false)
   const [isLoading, setIsLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [principalType, setPrincipalType] = React.useState<DocumentSharePrincipalType>('user')
@@ -42,19 +44,11 @@ export function useShareDialog({ documentId, open, canManage }: UseShareDialogIn
   const shareMutationsInFlight = React.useRef(new Set<string>())
   const loadSequence = React.useRef(0)
   const activeLoad = React.useRef<AbortController | null>(null)
-  const activeDialogContext = React.useRef({ documentId, open, generation: 0 })
-  if (activeDialogContext.current.documentId !== documentId || activeDialogContext.current.open !== open) {
-    activeDialogContext.current = {
-      documentId,
-      open,
-      generation: activeDialogContext.current.generation + 1,
-    }
-  }
-  const dialogContextGeneration = activeDialogContext.current.generation
+  const dialogContext = React.useMemo(() => ({ documentId, open }), [documentId, open])
+  const activeDialogContext = React.useRef<typeof dialogContext | null>(null)
   const isActiveDialogContext = React.useCallback(() => (
-    activeDialogContext.current.generation === dialogContextGeneration
-      && activeDialogContext.current.open
-  ), [dialogContextGeneration])
+    dialogContext.open && activeDialogContext.current === dialogContext
+  ), [dialogContext])
   const mutationContextId = `documents-share-dialog:${documentId}`
   const { runMutation, retryLastMutation } = useGuardedMutation<ShareMutationContext>({
     contextId: mutationContextId,
@@ -68,7 +62,7 @@ export function useShareDialog({ documentId, open, canManage }: UseShareDialogIn
     retryLastMutation,
   }), [mutationContextId, retryLastMutation])
 
-  const loadShares = React.useCallback(async () => {
+  const loadShares = React.useCallback(async (cursor?: string) => {
     if (!isActiveDialogContext()) return
     const loadId = ++loadSequence.current
     const controller = new AbortController()
@@ -79,10 +73,15 @@ export function useShareDialog({ documentId, open, canManage }: UseShareDialogIn
       && !controller.signal.aborted
     setIsLoading(true)
     setError(null)
+    if (!cursor) {
+      setShares([])
+      setNextCursor(null)
+      setTruncated(false)
+    }
     const fallback: SharesResponse = { items: [] }
     try {
       const call = await apiCall<SharesResponse>(
-        `/api/documents/${encodeURIComponent(documentId)}/shares`,
+        `/api/documents/${encodeURIComponent(documentId)}/shares${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
         { signal: controller.signal },
         { fallback },
       )
@@ -91,7 +90,11 @@ export function useShareDialog({ documentId, open, canManage }: UseShareDialogIn
         setError(t('documents.share.dialog.error.load'))
         return
       }
-      setShares(readShareItems(call.result ?? fallback, t('documents.share.removedPrincipal')))
+      const payload = call.result ?? fallback
+      const items = readShareItems(payload, t('documents.share.removedPrincipal'))
+      setShares((current) => cursor ? [...current, ...items] : items)
+      setTruncated(payload.truncated === true)
+      setNextCursor(typeof payload.nextCursor === 'string' && payload.nextCursor !== cursor ? payload.nextCursor : null)
     } catch (caught) {
       if (isCurrent()) {
         setError(caught instanceof Error ? caught.message : t('documents.share.dialog.error.load'))
@@ -102,14 +105,25 @@ export function useShareDialog({ documentId, open, canManage }: UseShareDialogIn
     }
   }, [documentId, isActiveDialogContext, t])
 
+  React.useLayoutEffect(() => {
+    activeDialogContext.current = dialogContext
+    setPrincipalType('user')
+    setPrincipalId('')
+    setPermission('viewer')
+    submitInFlight.current = false
+    setIsSubmitting(false)
+    shareMutationsInFlight.current.clear()
+    setPendingShareIds(new Set())
+    setIsLoading(false)
+    setError(null)
+    setShares([])
+    setNextCursor(null)
+    setTruncated(false)
+    return () => { activeDialogContext.current = null }
+  }, [dialogContext])
+
   React.useEffect(() => {
-    if (!open) {
-      loadSequence.current += 1
-      activeLoad.current?.abort()
-      activeLoad.current = null
-      setIsLoading(false)
-      return
-    }
+    if (!open) return
     void loadShares()
     return () => {
       loadSequence.current += 1
@@ -142,6 +156,7 @@ export function useShareDialog({ documentId, open, canManage }: UseShareDialogIn
     setIsSubmitting(true)
     try {
       await runMutation({
+        isCurrent: isActiveDialogContext,
         operation: async () => {
           await apiCallOrThrow(
             `/api/documents/${encodeURIComponent(documentId)}/shares`,
@@ -166,8 +181,10 @@ export function useShareDialog({ documentId, open, canManage }: UseShareDialogIn
       if (!isActiveDialogContext()) return
       flash(caught instanceof Error ? caught.message : t('documents.share.dialog.error.add'), 'error')
     } finally {
-      submitInFlight.current = false
-      setIsSubmitting(false)
+      if (isActiveDialogContext()) {
+        submitInFlight.current = false
+        setIsSubmitting(false)
+      }
     }
   }, [canManage, documentId, isActiveDialogContext, loadShares, mutationContext, permission, principalId, principalType, runMutation, t])
 
@@ -177,10 +194,11 @@ export function useShareDialog({ documentId, open, canManage }: UseShareDialogIn
   ) => {
     if (!canManage || share.permission === nextPermission || !isActiveDialogContext() || !beginShareMutation(share.id)) return
     try {
-      await runMutation({
+      const updated = await runMutation({
+        isCurrent: isActiveDialogContext,
         operation: () => withScopedApiRequestHeaders(
           buildOptimisticLockHeader(share.updatedAt),
-          () => apiCallOrThrow(
+          () => apiCallOrThrow<{ updatedAt: string }>(
             `/api/documents/${encodeURIComponent(documentId)}/shares`,
             {
               method: 'PUT',
@@ -194,10 +212,14 @@ export function useShareDialog({ documentId, open, canManage }: UseShareDialogIn
         mutationPayload: { id: share.id, permission: nextPermission },
       })
       if (!isActiveDialogContext()) return
-      setShares((current) => current.map((row) => (
-        row.id === share.id ? { ...row, permission: nextPermission } : row
-      )))
-      await loadShares()
+      const updatedAt = updated.result?.updatedAt
+      if (updatedAt) {
+        setShares((current) => current.map((row) => (
+          row.id === share.id ? { ...row, permission: nextPermission, updatedAt } : row
+        )))
+      } else {
+        await loadShares()
+      }
       if (!isActiveDialogContext()) return
       flash(t('documents.share.dialog.success.update'), 'success')
     } catch (caught) {
@@ -206,7 +228,7 @@ export function useShareDialog({ documentId, open, canManage }: UseShareDialogIn
         flash(caught instanceof Error ? caught.message : t('documents.share.dialog.error.update'), 'error')
       }
     } finally {
-      finishShareMutation(share.id)
+      if (isActiveDialogContext()) finishShareMutation(share.id)
     }
   }, [beginShareMutation, canManage, documentId, finishShareMutation, isActiveDialogContext, loadShares, mutationContext, runMutation, t])
 
@@ -214,6 +236,7 @@ export function useShareDialog({ documentId, open, canManage }: UseShareDialogIn
     if (!canManage || !isActiveDialogContext() || !beginShareMutation(share.id)) return
     try {
       await runMutation({
+        isCurrent: isActiveDialogContext,
         operation: () => withScopedApiRequestHeaders(
           buildOptimisticLockHeader(share.updatedAt),
           () => apiCallOrThrow(
@@ -238,7 +261,7 @@ export function useShareDialog({ documentId, open, canManage }: UseShareDialogIn
         flash(caught instanceof Error ? caught.message : t('documents.share.dialog.error.remove'), 'error')
       }
     } finally {
-      finishShareMutation(share.id)
+      if (isActiveDialogContext()) finishShareMutation(share.id)
     }
   }, [beginShareMutation, canManage, documentId, finishShareMutation, isActiveDialogContext, loadShares, mutationContext, runMutation, t])
 
@@ -249,6 +272,8 @@ export function useShareDialog({ documentId, open, canManage }: UseShareDialogIn
 
   return {
     shares,
+    truncated,
+    loadMore: nextCursor ? () => loadShares(nextCursor) : undefined,
     isLoading,
     error,
     principalType,
