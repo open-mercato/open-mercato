@@ -47,7 +47,7 @@ async function saveVariant(page: Page, locale: 'en' | 'pl'): Promise<void> {
   const saved = page.waitForResponse((response) => response.url().includes(VARIANTS_PATH) && response.request().method() === 'PUT')
   await page.getByRole('button', { name: locale === 'pl' ? 'Zapisz zmiany' : 'Save changes', exact: true }).last().click()
   expect((await saved).status()).toBe(200)
-  await expect(page).toHaveURL(/\/backend\/catalog\/products\/[^/]+(?:[?#].*)?$/)
+  await expect(page).toHaveURL(/\/backend\/catalog\/products\/[^/]+(?:[?#].*)?$/, { timeout: 20_000 })
 }
 
 for (const locale of ['pl', 'en'] as const) {
@@ -122,17 +122,21 @@ for (const locale of ['pl', 'en'] as const) {
     })
 
     test.afterAll(async ({ request }) => {
-      if (actor) {
-        if (variantId) {
-          const remaining = await listVariantPrices(request, actor.token, variantId)
-          for (const row of remaining) await deleteGeneralEntityIfExists(request, actor.token, PRICES_PATH, row.id)
+      try {
+        if (actor) {
+          if (variantId) {
+            const response = await apiRequest(request, 'GET', `${PRICES_PATH}?variantId=${encodeURIComponent(variantId)}&pageSize=100`, { token: actor.token })
+            const remaining = response.ok() ? await readJsonSafe<{ items?: PriceRow[] }>(response) : null
+            for (const row of remaining?.items ?? []) await deleteGeneralEntityIfExists(request, actor.token, PRICES_PATH, row.id)
+          }
+          for (const id of priceIds) await deleteGeneralEntityIfExists(request, actor.token, PRICES_PATH, id)
+          await deleteGeneralEntityIfExists(request, actor.token, VARIANTS_PATH, variantId)
+          await deleteGeneralEntityIfExists(request, actor.token, PRODUCTS_PATH, productId)
+          for (const id of priceKindIds) await deleteGeneralEntityIfExists(request, actor.token, PRICE_KINDS_PATH, id)
         }
-        for (const id of priceIds) await deleteGeneralEntityIfExists(request, actor.token, PRICES_PATH, id)
-        await deleteGeneralEntityIfExists(request, actor.token, VARIANTS_PATH, variantId)
-        await deleteGeneralEntityIfExists(request, actor.token, PRODUCTS_PATH, productId)
-        for (const id of priceKindIds) await deleteGeneralEntityIfExists(request, actor.token, PRICE_KINDS_PATH, id)
+      } finally {
+        await cleanupOmnibusTenantActor(request, adminToken, actor)
       }
-      await cleanupOmnibusTenantActor(request, adminToken, actor)
     })
 
     test.beforeEach(async ({ page, baseURL }) => {
@@ -190,11 +194,15 @@ for (const locale of ['pl', 'en'] as const) {
       expect(byKind.get(priceKindIds[0])?.unit_price_gross ?? byKind.get(priceKindIds[0])?.unitPriceGross).toBe('245.5')
       expect(byKind.get(priceKindIds[1])).toBeUndefined()
       expect(byKind.get(priceKindIds[2])?.unit_price_net ?? byKind.get(priceKindIds[2])?.unitPriceNet).toBe('246.5')
+      expect(byKind.get(priceKindIds[3])).toBeUndefined()
+      expect(byKind.get(priceKindIds[4])?.unit_price_net ?? byKind.get(priceKindIds[4])?.unitPriceNet).toBe('246')
       expect(byKind.get(priceKindIds[5])?.unit_price_net ?? byKind.get(priceKindIds[5])?.unitPriceNet).toBe(HIGH_PRECISION_PRICE)
 
       await page.goto(variantUrl, { waitUntil: 'domcontentloaded' })
       await expect(plnSavedInput).toHaveValue(`245${sep}50`, { timeout: 20_000 })
+      await expect(plnEmptyInput).toHaveValue('')
       await expect(jpyFractionInput).toHaveValue(`246${sep}5`)
+      await expect(kwdEmptyInput).toHaveValue('')
       await expect(kwdSavedInput).toHaveValue(`246${sep}000`)
       await expect(preciseInput).toHaveValue(HIGH_PRECISION_PRICE.replace('.', sep))
     })
