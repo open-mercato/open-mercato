@@ -79,13 +79,14 @@ const OPT_IN_MOVED_CORE_PACKAGES: Record<string, string> = {
   ecommerce: '@open-mercato/ecommerce',
   promotions: '@open-mercato/promotions',
   cart: '@open-mercato/cart',
+  inbox_ops: '@open-mercato/inbox-ops',
   assisted_selling: '@open-mercato/assisted-selling',
   ledger: '@open-mercato/ledger',
   sales_invoices_gl_posting: '@open-mercato/ledger',
   journal_entry_line_dimensions: '@open-mercato/ledger',
 }
 
-test('opt-in eCommerce registrations do not install their inactive packages', () => {
+test('opt-in module registrations do not install their inactive packages', () => {
   const manifest = JSON.parse(fs.readFileSync(
     path.join(REPO_ROOT, 'packages/create-app/template/package.json.template'),
     'utf8',
