@@ -54,7 +54,14 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     resolve: (token: string) => {
       const services: Record<string, unknown> = {
         em: {},
-        rbacService: { userHasAllFeatures: mockUserHasAllFeatures },
+        rbacService: {
+          userHasAllFeatures: mockUserHasAllFeatures,
+          // Association grants do not imply permission to read interactions.
+          loadOrganizationAcls: async () => new Map([
+            [firstOrganizationId, { features: ['customers.people.view'], isSuperAdmin: false }],
+            [secondOrganizationId, { features: ['customers.companies.view'], isSuperAdmin: false }],
+          ]),
+        },
         queryEngine: { query: mockQuery },
         cache: mockCache,
       }
