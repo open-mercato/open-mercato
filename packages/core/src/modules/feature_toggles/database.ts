@@ -7,9 +7,9 @@ export const databaseDeclarations: DatabaseModuleDeclarations = {
       table: 'feature_toggle_audit_logs',
       tenantColumn: null,
       tenantType: null,
-      tenantNullable: true,
-      classification: 'deferred',
-      reason: 'Legacy audit log table created by feature_toggles migrations without a MikroORM entity.',
+      tenantNullable: null,
+      classification: 'global',
+      reason: 'Legacy audit log table created by feature_toggles migrations without a MikroORM entity or direct tenant column.',
     },
   ],
 }
