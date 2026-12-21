@@ -79,6 +79,7 @@ describe('deliver-outbound-message suppression enforcement', () => {
       },
       find: jest.fn(async () => []),
       flush: jest.fn(async () => {}),
+      execute: jest.fn(async () => [{ id: LINK_ID }]),
       persist: jest.fn(),
       create: jest.fn((_e: unknown, data: Record<string, unknown>) => data),
     }

@@ -1,7 +1,7 @@
 "use client"
 import * as React from 'react'
 import Link from 'next/link'
-import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -198,15 +198,16 @@ export default function AvailabilityPoliciesListPage() {
 
   return (
     <Page>
+      <PageHeader
+        title={t('availability.policies.list.title')}
+        actions={canManage ? (
+          <Button asChild>
+            <Link href="/backend/availability/policies/create">{t('availability.policies.list.actions.create')}</Link>
+          </Button>
+        ) : undefined}
+      />
       <PageBody>
         <DataTable
-          title={t('availability.policies.list.title')}
-          titleHeadingLevel={1}
-          actions={canManage ? (
-            <Button asChild>
-              <Link href="/backend/availability/policies/create">{t('availability.policies.list.actions.create')}</Link>
-            </Button>
-          ) : undefined}
           columns={columns}
           data={rows}
           filters={filters}

@@ -17,7 +17,9 @@ jest.mock('kysely', () => {
   const actual = jest.requireActual('kysely')
   return {
     ...actual,
-    sql: Object.assign(() => ({ execute: (...args: unknown[]) => mockExecute(...args) }), actual.sql),
+    sql: Object.assign((_strings: TemplateStringsArray, ...bindings: unknown[]) => ({
+      execute: () => mockExecute(...bindings),
+    }), actual.sql),
   }
 })
 
@@ -68,6 +70,29 @@ describe('customers record access fixture provider', () => {
     expect(await fieldHook.projectRows(RECORD_ACCESS_FIXTURE_ENTITY_ID, principal(), rows)).toBe(rows)
     await expect(fieldHook.validateQuery(RECORD_ACCESS_FIXTURE_ENTITY_ID, principal(), emptyUse({ sort: ['value_amount'] })))
       .resolves.toBeUndefined()
+  })
+
+  it.each([
+    ['RAF-INTERACTIONS-viewer', 'RAF-INTERACTIONS-%', 'customers:customer_interaction', RECORD_ACCESS_FIXTURE_ENTITY_ID, 'author_user_id'],
+    ['RAF-GOVERNED-viewer', 'RAF-GOVERNED-%', RECORD_ACCESS_FIXTURE_ENTITY_ID, 'customers:customer_interaction', 'owner_user_id'],
+  ])('applies only the matching policy to %s', async (role, pattern, governed, other, column) => {
+    mockExecute.mockImplementation(async (_userId: string, _tenantId: string, like: string) => ({
+      rows: role.startsWith(like.slice(0, -1)) ? [{ found: 1 }] : [],
+    }))
+    const { queryHook, fieldHook } = createRecordAccessFixtureHooks(() => fakeEm)
+    expect(queryHook.governs(governed)).toBe(true)
+    expect(await queryHook.decide(governed, principal())).toMatchObject({
+      kind: 'terms',
+      terms: [{
+        op: 'or',
+        terms: [{ op: 'isNull', column }, { op: 'eq', column, value: USER_ID }],
+      }],
+    })
+    expect(mockExecute).toHaveBeenCalledWith(USER_ID, TENANT_ID, pattern)
+    expect(await queryHook.decide(other, principal())).toEqual({ kind: 'unrestricted' })
+    const rows = [{ value_amount: '10.00' }]
+    expect(await fieldHook.projectRows(other, principal(), rows)).toBe(rows)
+    await expect(fieldHook.validateQuery(other, principal(), emptyUse({ filter: ['value_amount'] }))).resolves.toBeUndefined()
   })
 
   it('scopes rows, masks and rejects the value field for governed principals', async () => {
