@@ -15,6 +15,7 @@ import { LockMode } from '@mikro-orm/core'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { sanitizeRichTextHtml } from '@open-mercato/shared/lib/html/sanitizeRichText'
 import { E } from '#generated/entities.ids.generated'
 import {
   SalesCreditMemo,
@@ -106,7 +107,7 @@ const sanitizeMock = jest.fn(async (_em: unknown, opts: { values: Record<string,
   Object.fromEntries(
     Object.entries(opts.values).map(([key, value]) => [
       key,
-      typeof value === 'string' ? value.replace(/<script>.*?<\/script>/g, '') : value,
+      typeof value === 'string' ? sanitizeRichTextHtml(value) : value,
     ]),
   ),
 )
@@ -477,7 +478,7 @@ describe('sales invoice write path (#7336)', () => {
           organizationId: ORG_ID,
           tenantId: TENANT_ID,
           currencyCode: 'EUR',
-          customFields: { xero_company_id: 'company-1', note: 'ok<script>x</script>' },
+          customFields: { xero_company_id: 'company-1', note: 'ok<SCRIPT>x</SCRIPT>' },
           lines: [{ quantity: 1, currencyCode: 'EUR', totalNetAmount: 100, totalGrossAmount: 123 }],
         } as never,
         ctx,
