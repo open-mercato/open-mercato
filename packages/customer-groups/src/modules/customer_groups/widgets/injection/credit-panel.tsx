@@ -7,6 +7,7 @@ import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
@@ -35,7 +36,7 @@ import {
 
 type AccountsState =
   | { status: 'loading' }
-  | { status: 'ready'; accounts: CreditAccountRow[] }
+  | { status: 'ready'; customerId: string; accounts: CreditAccountRow[] }
   | { status: 'forbidden' }
   | { status: 'error' }
 
@@ -248,7 +249,7 @@ export function CreditPanelWidget({ context }: InjectionWidgetComponentProps<unk
         settle({ status: 'error' })
         return
       }
-      settle({ status: 'ready', accounts: mapCreditAccountRows(res.result.items) })
+      settle({ status: 'ready', customerId, accounts: mapCreditAccountRows(res.result.items) })
     } catch {
       settle({ status: 'error' })
     }
@@ -338,6 +339,13 @@ export function CreditPanelWidget({ context }: InjectionWidgetComponentProps<unk
           </AlertDescription>
         </Alert>
       )}
+      {state.status === 'ready' && state.customerId === owner.customerId ? (
+        <InjectionSpot
+          key={state.customerId}
+          spotId="detail:customer_groups.credit:sections"
+          context={{ customerId: state.customerId }}
+        />
+      ) : null}
       {canManage ? (
         <>
           <CreateCreditAccountDialog open={createOpen} customerId={owner.customerId} onClose={closeCreate} onSaved={reloadAccounts} />
