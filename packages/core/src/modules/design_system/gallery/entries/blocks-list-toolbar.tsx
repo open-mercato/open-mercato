@@ -6,6 +6,7 @@ import { ListToolbar } from '@open-mercato/ui/blocks/list-toolbar'
 import { listToolbarFixtures } from '@open-mercato/ui/blocks/list-toolbar/fixtures'
 import { listToolbarPropsSchema, type ListToolbarProps } from '@open-mercato/ui/blocks/contracts/list-toolbar'
 import type { GalleryEntry } from '../types'
+import { useLocalizeBlockExample } from '../demos/localize-block-example'
 
 const SAMPLE_ROWS = [
   'Northwind Supplies renewal',
@@ -49,13 +50,14 @@ function ListToolbarExample({ fixture }: { fixture: ListToolbarProps }) {
 }
 
 function StickyListToolbarExample() {
+  const localize = useLocalizeBlockExample()
   return (
     <div className="h-72 overflow-y-auto rounded-md border border-border bg-background px-4 pb-4">
-      <ListToolbarExample fixture={listToolbarFixtures.sticky} />
+      <ListToolbarExample fixture={localize(listToolbarFixtures.sticky)} />
       <ul className="divide-y divide-border">
         {SAMPLE_ROWS.map((row) => (
           <li key={row} className="py-3 text-sm text-foreground">
-            {row}
+            {localize(row)}
           </li>
         ))}
       </ul>
@@ -74,8 +76,9 @@ const FILTER_BAR_CONTROLS: FilterBarControl[] = [
 type FilterOptionsProps = { control: FilterBarControl; value: string | undefined; onPick: (value: string) => void }
 
 function FilterOptions({ control, value, onPick }: FilterOptionsProps) {
+  const localize = useLocalizeBlockExample()
   return (
-    <div role="group" aria-label={control.label} className="flex flex-col gap-1">
+    <div role="group" aria-label={localize(control.label)} className="flex flex-col gap-1">
       {control.options.map((option) => (
         <Button
           key={option}
@@ -86,7 +89,7 @@ function FilterOptions({ control, value, onPick }: FilterOptionsProps) {
           className="h-10 justify-start font-normal md:h-8"
           onClick={() => onPick(option)}
         >
-          {option}
+          {localize(option)}
         </Button>
       ))}
     </div>
@@ -96,12 +99,13 @@ function FilterOptions({ control, value, onPick }: FilterOptionsProps) {
 type FilterBarButtonProps = { control: FilterBarControl; value: string | undefined; onPick: (value: string) => void }
 
 function FilterBarButton({ control, value, onPick }: FilterBarButtonProps) {
+  const localize = useLocalizeBlockExample()
   const [open, setOpen] = React.useState(false)
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button type="button" size="sm" variant="outline" className="h-10 font-normal md:h-8">
-          {control.label}
+          {localize(control.label)}
           <ChevronDown aria-hidden="true" className="size-4 text-muted-foreground" />
         </Button>
       </PopoverTrigger>
@@ -122,19 +126,20 @@ function FilterBarButton({ control, value, onPick }: FilterBarButtonProps) {
 type ChipEditor = { id: string; anchor: HTMLElement | null }
 
 function FilterBarListToolbarExample() {
+  const localize = useLocalizeBlockExample()
   const [searchValue, setSearchValue] = React.useState('')
   const [values, setValues] = React.useState<Record<string, string>>({ stage: 'Negotiation', owner: 'Maria Lindqvist' })
   const [editor, setEditor] = React.useState<ChipEditor | null>(null)
   const pick = (id: string, value: string) => setValues((current) => ({ ...current, [id]: value }))
   const chips = FILTER_BAR_CONTROLS.filter((control) => values[control.id] !== undefined).map((control) => ({
     id: control.id,
-    label: `${control.label}: ${values[control.id]}`,
+    label: `${localize(control.label)}: ${localize(values[control.id])}`,
   }))
   const editedControl = FILTER_BAR_CONTROLS.find((control) => control.id === editor?.id)
   return (
     <>
       <ListToolbar
-        search={{ value: searchValue, placeholder: 'Search deals' }}
+        search={{ value: searchValue, placeholder: localize('Search deals') }}
         onSearchChange={setSearchValue}
         filterBar={FILTER_BAR_CONTROLS.map((control) => (
           <FilterBarButton
@@ -150,7 +155,7 @@ function FilterBarListToolbarExample() {
           setValues((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)))
         }
         onClearAll={() => setValues({})}
-        resultSummary="128 results"
+        resultSummary={localize('128 results')}
       />
       <Popover open={editor !== null && editedControl !== undefined} onOpenChange={(open) => (open ? undefined : setEditor(null))}>
         <PopoverAnchor virtualRef={{ current: editor?.anchor ?? null }} />

@@ -88,4 +88,26 @@ describe('FilterBarRow', () => {
     fireEvent.click(scrollRight)
     expect(scrollBy).toHaveBeenCalledWith({ left: 180, behavior: 'smooth' })
   })
+
+  it('pins the optional clear-filters action outside the scrolling group', () => {
+    const onClear = jest.fn()
+    render(
+      <FilterBarRow
+        leadingChips={<ChipButton label="Status" value="Open" active />}
+        chips={[{ id: 'owner', label: 'Owner', value: 'Any' }]}
+        sortNode={<ChipButton label="Sort" value="Updated" />}
+        clearAction={<button type="button" onClick={onClear}>Clear filters</button>}
+        onChipClick={jest.fn()}
+      />,
+    )
+
+    const group = screen.getByRole('group', { name: 'Filter' })
+    const clearBtn = screen.getByRole('button', { name: 'Clear filters' })
+
+    expect(group.contains(clearBtn)).toBe(false)
+    expect(clearBtn.parentElement?.className).toContain('shrink-0')
+
+    fireEvent.click(clearBtn)
+    expect(onClear).toHaveBeenCalledTimes(1)
+  })
 })

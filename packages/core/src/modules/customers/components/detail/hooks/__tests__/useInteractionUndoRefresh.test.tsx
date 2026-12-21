@@ -7,6 +7,7 @@ import {
   markRedoConsumed,
   markUndoSuccess,
   pushOperation,
+  setOperationOwner,
 } from '@open-mercato/ui/backend/operations/store'
 import { useInteractionUndoRefresh } from '../useInteractionUndoRefresh'
 
@@ -32,6 +33,7 @@ describe('useInteractionUndoRefresh', () => {
   beforeEach(() => {
     reportErrorMock.mockClear()
     act(() => {
+      setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
       clearAllOperations()
     })
   })
