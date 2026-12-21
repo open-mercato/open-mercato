@@ -26,6 +26,7 @@ import { CrudForm, type CrudField, type CrudFormGroup, type CrudFormGroupCompone
 import { ComboboxInput, type ComboboxOption } from '@open-mercato/ui/backend/inputs'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { RecordNotFoundState } from '@open-mercato/ui/backend/detail'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { SwitchableMarkdownInput } from '@open-mercato/ui/backend/inputs'
 import {
   mergeCheckoutLegalDocumentDefaults,
@@ -1822,11 +1823,16 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
                 customFields: collectCustomFieldValues(values),
               }
               const endpoint = `/api/checkout/${mode === 'link' ? 'links' : 'templates'}${recordId ? `/${encodeURIComponent(recordId)}` : ''}`
-              let response: { id?: string; slug?: string; ok?: boolean }
+              type RoundedAmountNotice = {
+                from: string
+                to: string
+                currencyCode: string | null
+              }
+              let response: { id?: string; slug?: string; ok?: boolean; roundedAmounts?: RoundedAmountNotice[] }
               try {
                 response = await withScopedApiRequestHeaders(
                   recordId ? buildOptimisticLockHeader(readString(initialValues?.updatedAt) || null) : {},
-                  () => readApiResultOrThrow<{ id?: string; slug?: string; ok?: boolean }>(endpoint, {
+                  () => readApiResultOrThrow<{ id?: string; slug?: string; ok?: boolean; roundedAmounts?: RoundedAmountNotice[] }>(endpoint, {
                     method: recordId ? 'PUT' : 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload),
@@ -1840,6 +1846,19 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
                 }
                 throw error
               }
+              const roundedChanges = Array.isArray(response?.roundedAmounts) && response.roundedAmounts.length > 0
+                ? response.roundedAmounts
+                    .map((entry) => {
+                      const fromText = formatLocaleDecimalInput(entry.from, locale)
+                      const toText = formatLocaleDecimalInput(entry.to, locale)
+                      const suffix = entry.currencyCode ? ` ${entry.currencyCode}` : ''
+                      return `${fromText} → ${toText}${suffix}`
+                    })
+                    .join(', ')
+                : null
+              const savedFlash = roundedChanges
+                ? t('checkout.common.flash.savedWithRounding', { changes: roundedChanges })
+                : null
               const targetId = recordId ?? (typeof response?.id === 'string' ? response.id : null)
               const logoAttachmentId = readString(values.logoAttachmentId)
               if (
@@ -1860,6 +1879,9 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
                 })
               }
               if (shouldOpenPreview) {
+                if (savedFlash) {
+                  flash(savedFlash, 'warning')
+                }
                 if (mode === 'link') {
                   const savedSlug = typeof response?.slug === 'string' && response.slug.trim().length > 0
                     ? response.slug.trim()
@@ -1876,6 +1898,12 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
                   )
                   return
                 }
+              }
+              if (savedFlash) {
+                window.location.href = mode === 'link'
+                  ? `/backend/checkout/pay-links?flash=${encodeURIComponent(savedFlash)}&type=warning`
+                  : `/backend/checkout/templates?flash=${encodeURIComponent(savedFlash)}&type=warning`
+                return
               }
               window.location.href = mode === 'link'
                 ? `/backend/checkout/pay-links?flash=${encodeURIComponent(

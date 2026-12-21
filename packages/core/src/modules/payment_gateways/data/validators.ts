@@ -8,7 +8,19 @@ import { decimalToNumber, isDecimalInput, toDecimal } from '@open-mercato/shared
  */
 const positiveAmountSchema = z
   .union([z.number(), z.string()])
-  .refine((value) => isDecimalInput(value) && toDecimal(value).gt(0) && decimalToNumber(value) > 0, { message: 'payment_gateways.errors.amountMustBePositive' })
+  .superRefine((value, ctx) => {
+    if (!isDecimalInput(value)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'payment_gateways.errors.amountInvalid' })
+      return
+    }
+    if (!toDecimal(value).gt(0)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'payment_gateways.errors.amountMustBePositive' })
+      return
+    }
+    if (!(decimalToNumber(value) > 0)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'payment_gateways.errors.amountInvalid' })
+    }
+  })
   .transform((value) => decimalToNumber(value))
 
 const unifiedPaymentStatusSchema = z.enum([
