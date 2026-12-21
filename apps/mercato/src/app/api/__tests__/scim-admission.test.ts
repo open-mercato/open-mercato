@@ -62,7 +62,7 @@ jest.mock('@open-mercato/cache', () => ({
 jest.mock('@open-mercato/shared/lib/modules/resource-usage', () => ({
   withModuleResourceUsage: (_options: unknown, run: () => Promise<Response>) => run(),
 }))
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: () => null }))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: () => null, recordTelemetryHttpDuration: jest.fn() }))
 jest.mock('@open-mercato/shared/modules/events', () => ({
   getGlobalEventBus: () => ({ emit: async () => undefined }),
 }))

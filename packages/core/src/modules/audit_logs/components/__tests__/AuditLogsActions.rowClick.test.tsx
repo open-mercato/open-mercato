@@ -479,4 +479,28 @@ describe('AuditLogsActions row controls', () => {
     fireEvent.click(await screen.findByText('Stripped done action'))
     expect(await screen.findByTestId('action-log-details-dialog')).toHaveTextContent('log-done-stripped')
   })
+
+  it('renders translated key-valued actionLabel in the action cell and undo tooltip (#11909)', async () => {
+    renderWithProviders(
+      <AuditLogsActions
+        items={[{
+          ...baseItem,
+          commandId: 'workflows.tasks.complete',
+          actionLabel: 'workflows.tasks.complete',
+          snapshotAfter: { name: 'Task A' },
+        }]}
+        onRefresh={jest.fn()}
+      />,
+      {
+        locale: 'pl',
+        dict: {
+          ...polish,
+          'workflows.tasks.complete': 'Zakończ zadanie',
+        },
+      },
+    )
+
+    expect(await screen.findByText('Zakończ zadanie')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cofnij: Zakończ zadanie · Task A' })).toBeInTheDocument()
+  })
 })

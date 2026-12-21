@@ -14,6 +14,13 @@ export type SearchTokenDictionaryKind = 'entity_type' | 'field'
 export type SearchTokenDbExecutor = Kysely<any> | Transaction<any>
 export type SearchTokenProbeExecutor = Partial<QueryExecutorProvider> & { isTransaction?: boolean }
 
+type ScopedIdRead = (
+  executor: QueryExecutorProvider,
+  statement: OperationNodeSource,
+  column: string,
+  readDirectly: () => Promise<string[]>,
+) => Promise<string[]>
+
 export type SearchTokenKeyMaterial = {
   key: Buffer
   keyVersion: number
@@ -208,6 +215,7 @@ export interface LogicalTokenLookupInput {
   scope?: SearchTokenScope
   maxCrossTenantScopes: number
   keyDeps?: SearchTokenKeyDeps
+  readScopedIds?: ScopedIdRead
 }
 
 export interface LogicalCrossSourceSpec {
@@ -229,6 +237,7 @@ export interface LogicalCrossSourceLookupInput {
   scope?: SearchTokenScope
   maxCrossTenantScopes: number
   keyDeps?: SearchTokenKeyDeps
+  readScopedIds?: ScopedIdRead
 }
 
 export interface LogicalRankedParentSourceArm {

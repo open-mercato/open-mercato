@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript-js'
 import { databaseDeclarationsPlugin } from './generators/database-declarations'
+import { parsedSourceHasNamedExport } from './generators/source-exports'
 import {
   MODULE_CODE_EXTENSIONS,
   SCAN_CONFIGS,
@@ -203,7 +204,7 @@ function pageFingerprint(parsed: ts.SourceFile): string | null {
     || (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamedExports(statement.exportClause)
       && statement.exportClause.elements.some((element) => element.name.text === 'default')),
   )
-  return `page:default:${hasDefault}`
+  return `page:default:${hasDefault}:generateMetadata:${parsedSourceHasNamedExport(parsed, 'generateMetadata')}`
 }
 
 const SUPERVISOR_OVERRIDE_CALLS = ['applyWorkerOverrides', 'applyCliOverrides']
