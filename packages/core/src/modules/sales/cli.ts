@@ -6,6 +6,7 @@ import { backfillDealLossReasonDictionary, seedSalesAdjustmentKinds, seedSalesSt
 import { seedSalesTaxRates } from './lib/seeds'
 import { ensureExamplePaymentMethods, ensureExampleShippingMethods } from './seed/examples-data'
 import { seedSalesExamples } from './seed/examples'
+import { runPerfSeed } from './lib/perfSeed/run'
 
 function parseArgs(rest: string[]) {
   return parseModuleCliOptions(rest, { flagValue: undefined })
@@ -211,7 +212,19 @@ const seedExamplesCommand: ModuleCli = {
   },
 }
 
-export default [
+const seedPerfCommand: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
+  command: 'seed-perf',
+  async run(rest) {
+    process.exitCode = await runPerfSeed(rest, {
+      createContainer: () => createRequestContainer(),
+      writeLine: (line) => console.log(line),
+      writeError: (line) => console.error(line),
+    })
+  },
+}
+
+const salesCliCommands: ModuleCli[] = [
   seedTaxRatesCommand,
   seedStatusesCommand,
   seedAdjustmentKindsCommand,
@@ -219,4 +232,7 @@ export default [
   seedShippingMethodsCommand,
   seedPaymentMethodsCommand,
   seedExamplesCommand,
+  seedPerfCommand,
 ]
+
+export default salesCliCommands
