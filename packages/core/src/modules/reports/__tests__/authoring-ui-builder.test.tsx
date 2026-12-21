@@ -12,6 +12,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
   apiCallOrThrow: (...args: unknown[]) => apiCallOrThrowMock(...args),
   readApiResultOrThrow: jest.fn(),
+  withScopedApiRequestHeaders: (_headers: unknown, operation: () => Promise<unknown>) => operation(),
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({

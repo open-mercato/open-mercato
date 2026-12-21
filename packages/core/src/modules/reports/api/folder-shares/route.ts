@@ -98,6 +98,7 @@ export async function GET(req: Request) {
     permission: s.permission,
     grantedByUserId: s.grantedByUserId,
     createdAt: s.createdAt?.toISOString() ?? null,
+    updatedAt: s.updatedAt?.toISOString() ?? null,
   }))
   return NextResponse.json({
     items,

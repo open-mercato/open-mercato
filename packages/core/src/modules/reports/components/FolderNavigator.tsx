@@ -24,6 +24,7 @@ export type FolderRow = {
   position: number
   permission: 'view' | 'edit'
   canShare?: boolean
+  updatedAt?: string | null
 }
 
 export type FolderGroupKey = 'mine' | 'public' | 'shared'

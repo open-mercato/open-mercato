@@ -19,7 +19,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@open-mercato/ui/primitives/dialog'
-import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -32,6 +34,7 @@ type ShareRow = {
   principalType: PrincipalType
   principalId: string
   permission: Permission
+  updatedAt?: string | null
 }
 
 type PrincipalsResponse = {
@@ -145,10 +148,11 @@ export function ShareFolderDialog({ open, onOpenChange, folder, onChanged }: Sha
     if (!folder) return
     try {
       await runMutation({
-        operation: () => apiCallOrThrow(`/api/reports/folder-shares?id=${encodeURIComponent(share.id)}`, {
-          method: 'DELETE',
-          headers: { 'content-type': 'application/json' },
-        }),
+        operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(share.updatedAt), () =>
+          apiCallOrThrow(`/api/reports/folder-shares?id=${encodeURIComponent(share.id)}`, {
+            method: 'DELETE',
+            headers: { 'content-type': 'application/json' },
+          })),
         context: { formId: 'reports.folders.share', resourceKind: 'reports.folder_share', resourceId: share.id },
         mutationPayload: { id: share.id },
       })
@@ -156,6 +160,7 @@ export function ShareFolderDialog({ open, onOpenChange, folder, onChanged }: Sha
       setReloadToken((token) => token + 1)
       onChanged?.()
     } catch (err) {
+      if (surfaceRecordConflict(err, t, { onRefresh: () => setReloadToken((token) => token + 1) })) return
       const message = err instanceof Error && err.message ? err.message : t('reports.list.folders.share.removeError', 'Failed to remove access.')
       flash(message, 'error')
     }

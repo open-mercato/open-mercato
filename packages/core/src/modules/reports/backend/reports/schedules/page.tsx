@@ -7,7 +7,9 @@ import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
-import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -36,6 +38,7 @@ type ScheduleRow = {
   failureCount: number
   condition?: { measure: string; op: string; value: number; compareTo?: string } | null
   conditionMeasureLabel?: string | null
+  updatedAt?: string | null
 }
 
 type SchedulesResponse = { items?: ScheduleRow[]; total?: number; page?: number; totalPages?: number }
@@ -103,12 +106,14 @@ export default function SchedulesListPage() {
 
   const handleToggleEnabled = React.useCallback(async (schedule: ScheduleRow) => {
     try {
-      const call = await apiCall<{ error?: string; code?: string }>('/api/reports/schedules', {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: schedule.id, enabled: !schedule.enabled }),
-      })
+      const call = await withScopedApiRequestHeaders(buildOptimisticLockHeader(schedule.updatedAt), () =>
+        apiCall<{ error?: string; code?: string }>('/api/reports/schedules', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: schedule.id, enabled: !schedule.enabled }),
+        }))
       if (!call.ok) {
+        if (surfaceRecordConflict({ status: call.status, body: call.result }, t, { onRefresh: handleRefresh })) return
         const code = call.result?.code
         const message = code && ENABLE_ERROR_CODES[code]
           ? t(`reports.schedules.list.errors.${code}`, ENABLE_ERROR_CODES[code])
@@ -136,15 +141,17 @@ export default function SchedulesListPage() {
     })
     if (!confirmed) return
     try {
-      await apiCallOrThrow(`/api/reports/schedules?id=${encodeURIComponent(schedule.id)}`, {
-        method: 'DELETE',
-        headers: { 'content-type': 'application/json' },
-      })
+      await withScopedApiRequestHeaders(buildOptimisticLockHeader(schedule.updatedAt), () =>
+        apiCallOrThrow(`/api/reports/schedules?id=${encodeURIComponent(schedule.id)}`, {
+          method: 'DELETE',
+          headers: { 'content-type': 'application/json' },
+        }))
       setRows((prev) => prev.filter((row) => row.id !== schedule.id))
       setTotal((prev) => Math.max(prev - 1, 0))
       flash(t('reports.schedules.list.deleteSuccess', 'Schedule deleted.'), 'success')
       handleRefresh()
     } catch (err) {
+      if (surfaceRecordConflict(err, t, { onRefresh: handleRefresh })) return
       const message = err instanceof Error ? err.message : t('reports.schedules.list.deleteError', 'Failed to delete schedule.')
       flash(message, 'error')
     }

@@ -8,7 +8,9 @@ import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { RowActions, type RowActionItem } from '@open-mercato/ui/backend/RowActions'
-import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -200,15 +202,17 @@ export default function ReportsListPage() {
       })
       if (!confirmed) return
       try {
-        await apiCallOrThrow(`/api/reports/reports?id=${encodeURIComponent(report.id)}`, {
-          method: 'DELETE',
-          headers: { 'content-type': 'application/json' },
-        })
+        await withScopedApiRequestHeaders(buildOptimisticLockHeader(report.updatedAt), () =>
+          apiCallOrThrow(`/api/reports/reports?id=${encodeURIComponent(report.id)}`, {
+            method: 'DELETE',
+            headers: { 'content-type': 'application/json' },
+          }))
         setRows((prev) => prev.filter((row) => row.id !== report.id))
         setTotal((prev) => Math.max(prev - 1, 0))
         flash(t('reports.list.deleteSuccess', 'Report deleted.'), 'success')
         handleRefresh()
       } catch (err) {
+        if (surfaceRecordConflict(err, t, { onRefresh: handleRefresh })) return
         const message = err instanceof Error ? err.message : t('reports.list.deleteError', 'Failed to delete report.')
         flash(message, 'error')
       }
@@ -222,12 +226,14 @@ export default function ReportsListPage() {
 
   const renameFolder = React.useCallback(async (name: string) => {
     if (!renameTarget) return
-    const call = await apiCall('/api/reports/folders', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: renameTarget.id, name }),
-    })
+    const call = await withScopedApiRequestHeaders(buildOptimisticLockHeader(renameTarget.updatedAt), () =>
+      apiCall('/api/reports/folders', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: renameTarget.id, name }),
+      }))
     if (!call.ok) {
+      if (surfaceRecordConflict({ status: call.status, body: call.result }, t, { onRefresh: handleRefresh })) throw new Error('rename failed')
       flash(errorMessage(call.result, t('reports.list.folders.rename.error', 'Failed to rename folder.')), 'error')
       throw new Error('rename failed')
     }
@@ -237,12 +243,14 @@ export default function ReportsListPage() {
 
   const moveFolder = React.useCallback(async (parentFolderId: string | null) => {
     if (!moveFolderTarget) return
-    const call = await apiCall('/api/reports/folders', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: moveFolderTarget.id, parentFolderId }),
-    })
+    const call = await withScopedApiRequestHeaders(buildOptimisticLockHeader(moveFolderTarget.updatedAt), () =>
+      apiCall('/api/reports/folders', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: moveFolderTarget.id, parentFolderId }),
+      }))
     if (!call.ok) {
+      if (surfaceRecordConflict({ status: call.status, body: call.result }, t, { onRefresh: handleRefresh })) throw new Error('move failed')
       flash(errorMessage(call.result, t('reports.list.folders.move.error', 'Failed to move folder.')), 'error')
       throw new Error('move failed')
     }
@@ -252,12 +260,14 @@ export default function ReportsListPage() {
 
   const moveReport = React.useCallback(async (folderId: string | null) => {
     if (!moveReportTarget || !folderId) return
-    const call = await apiCall('/api/reports/reports', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: moveReportTarget.id, folderId }),
-    })
+    const call = await withScopedApiRequestHeaders(buildOptimisticLockHeader(moveReportTarget.updatedAt), () =>
+      apiCall('/api/reports/reports', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: moveReportTarget.id, folderId }),
+      }))
     if (!call.ok) {
+      if (surfaceRecordConflict({ status: call.status, body: call.result }, t, { onRefresh: handleRefresh })) throw new Error('move failed')
       flash(errorMessage(call.result, t('reports.list.move.error', 'Failed to move report.')), 'error')
       throw new Error('move failed')
     }
@@ -273,10 +283,11 @@ export default function ReportsListPage() {
     })
     if (!confirmed) return
     const remove = (withSchedules: boolean) =>
-      apiCall<FolderDeleteConflict & { error?: string }>(
-        `/api/reports/folders?id=${encodeURIComponent(folder.id)}${withSchedules ? '&withSchedules=true' : ''}`,
-        { method: 'DELETE' },
-      )
+      withScopedApiRequestHeaders(buildOptimisticLockHeader(folder.updatedAt), () =>
+        apiCall<FolderDeleteConflict & { error?: string }>(
+          `/api/reports/folders?id=${encodeURIComponent(folder.id)}${withSchedules ? '&withSchedules=true' : ''}`,
+          { method: 'DELETE' },
+        ))
     let call = await remove(false)
     if (call.status === 409 && call.result?.code === 'folder_has_active_schedules') {
       const alsoConfirmed = await confirm({
@@ -293,6 +304,7 @@ export default function ReportsListPage() {
       call = await remove(true)
     }
     if (!call.ok) {
+      if (surfaceRecordConflict({ status: call.status, body: call.result }, t, { onRefresh: handleRefresh })) return
       flash(errorMessage(call.result, t('reports.list.folders.delete.error', 'Failed to delete folder.')), 'error')
       return
     }

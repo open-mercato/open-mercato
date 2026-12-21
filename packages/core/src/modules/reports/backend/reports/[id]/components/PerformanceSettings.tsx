@@ -2,7 +2,9 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -35,6 +37,10 @@ export type PerformanceSettingsProps = {
   reportType: string
   canEdit: boolean
   canMaterialize: boolean
+  /** Version of the report row, sent with the cache duration save. */
+  reportUpdatedAt?: string | null
+  /** Called after a save that changed the report row, so the editor picks up its new version. */
+  onReportSaved?: () => void
 }
 
 const STATUS_VARIANT: Record<MaterializationEntry['status'], 'success' | 'warning' | 'info' | 'error'> = {
@@ -51,7 +57,7 @@ function formatTime(value: string | null): string | null {
 }
 
 /** Report settings: result-cache TTL and materialised (precomputed) results. */
-export function PerformanceSettings({ reportId, reportType, canEdit, canMaterialize }: PerformanceSettingsProps) {
+export function PerformanceSettings({ reportId, reportType, canEdit, canMaterialize, reportUpdatedAt, onReportSaved }: PerformanceSettingsProps) {
   const t = useT()
   const { runMutation } = useGuardedMutation<Record<string, unknown>>({ contextId: 'reports.report.performance' })
   const [state, setState] = React.useState<MaterializationState | null>(null)
@@ -93,23 +99,27 @@ export function PerformanceSettings({ reportId, reportType, canEdit, canMaterial
     try {
       const payload = { id: reportId, cacheTtlSeconds: minutes === null ? null : Math.round(minutes) * 60 }
       const call = await runMutation({
-        // optimistic-lock-exempt: a single performance setting, not a concurrent edit of the definition
-        operation: () => apiCall('/api/reports/reports', {
-          method: 'PUT',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(payload),
-        }),
+        operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(reportUpdatedAt), () =>
+          apiCall('/api/reports/reports', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          })),
         mutationPayload: payload,
         context: { operation: 'update', actionId: 'reports-cache-ttl', reportId },
       })
-      if (!call.ok) throw new Error(t('reports.performance.saveFailed', 'Could not save the performance settings.'))
+      if (!call.ok) {
+        if (surfaceRecordConflict({ status: call.status, body: call.result }, t)) return
+        throw new Error(t('reports.performance.saveFailed', 'Could not save the performance settings.'))
+      }
       flash(t('reports.performance.saved', 'Performance settings saved.'), 'success')
+      onReportSaved?.()
     } catch (err) {
       flash(err instanceof Error ? err.message : t('reports.performance.saveFailed', 'Could not save the performance settings.'), 'error')
     } finally {
       setSaving(false)
     }
-  }, [reportId, runMutation, t, ttlMinutes])
+  }, [onReportSaved, reportId, reportUpdatedAt, runMutation, t, ttlMinutes])
 
   const saveMaterialization = React.useCallback(async () => {
     const interval = Number(intervalMinutes)

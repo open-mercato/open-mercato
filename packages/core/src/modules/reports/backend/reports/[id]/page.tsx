@@ -9,7 +9,9 @@ import { Input } from '@open-mercato/ui/primitives/input'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Switch } from '@open-mercato/ui/primitives/switch'
-import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -986,6 +988,14 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     applyDefinition((prev) => withExtra(prev, 'conditionalFormats', setConditionalFormat(prev.conditionalFormats, key, rules)))
   }, [applyDefinition])
 
+  /** Picks up the `updatedAt` a save produced, so the next save sends a current optimistic lock. */
+  const syncUpdatedAt = React.useCallback(async (id: string) => {
+    const call = await apiCall<{ items?: ReportDetail[] }>(`/api/reports/reports?${new URLSearchParams({ id, pageSize: '1' }).toString()}`, undefined, { fallback: { items: [] } })
+    const found = call.ok && Array.isArray(call.result?.items) ? call.result!.items![0] : undefined
+    if (!found) return
+    setReport((prev) => (prev && prev.id === found.id ? { ...prev, version: found.version, updatedAt: found.updatedAt } : prev))
+  }, [])
+
   const handleSave = React.useCallback(async () => {
     if (!report || !canEdit) return
     // A filter bound to an undeclared parameter is dropped at run time and would widen the report.
@@ -996,19 +1006,20 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     }
     setIsSaving(true)
     try {
-      await apiCallOrThrow('/api/reports/reports', {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          id: report.id,
-          name: name.trim() || report.name,
-          description: description.trim() ? description.trim() : null,
-          // Formats of columns removed from the report would fail validation.
-          definition: pruneConditionalFormats(definition as unknown as OutputColumnsSource),
-          parameters,
-          version: report.version,
-        }),
-      })
+      await withScopedApiRequestHeaders(buildOptimisticLockHeader(report.updatedAt), () =>
+        apiCallOrThrow('/api/reports/reports', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            id: report.id,
+            name: name.trim() || report.name,
+            description: description.trim() ? description.trim() : null,
+            // Formats of columns removed from the report would fail validation.
+            definition: pruneConditionalFormats(definition as unknown as OutputColumnsSource),
+            parameters,
+            version: report.version,
+          }),
+        }))
       flash(t('reports.detail.success.save', 'Report saved.'), 'success')
       setIsDirty(false)
       setReport((prev) => prev
@@ -1022,13 +1033,15 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
             version: prev.version + 1,
           }
         : prev)
+      await syncUpdatedAt(report.id)
     } catch (err) {
+      if (surfaceRecordConflict(err, t)) return
       const message = err instanceof Error ? err.message : t('reports.detail.error.save', 'Failed to save report.')
       flash(message, 'error')
     } finally {
       setIsSaving(false)
     }
-  }, [canEdit, definition, description, name, parameters, report, t])
+  }, [canEdit, definition, description, name, parameters, report, syncUpdatedAt, t])
 
   const [saveAsOpen, setSaveAsOpen] = React.useState(false)
   /** "Save as…" stores the draft as it is now, unsaved changes included. */
@@ -1335,13 +1348,15 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     })
     if (!confirmed) return
     try {
-      await apiCallOrThrow(`/api/reports/reports?id=${encodeURIComponent(report.id)}`, {
-        method: 'DELETE',
-        headers: { 'content-type': 'application/json' },
-      })
+      await withScopedApiRequestHeaders(buildOptimisticLockHeader(report.updatedAt), () =>
+        apiCallOrThrow(`/api/reports/reports?id=${encodeURIComponent(report.id)}`, {
+          method: 'DELETE',
+          headers: { 'content-type': 'application/json' },
+        }))
       flash(t('reports.detail.success.delete', 'Report deleted.'), 'success')
       router.push('/backend/reports')
     } catch (err) {
+      if (surfaceRecordConflict(err, t)) return
       const message = err instanceof Error ? err.message : t('reports.detail.error.delete', 'Failed to delete report.')
       flash(message, 'error')
     }
@@ -1749,6 +1764,8 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
           reportId={report.id}
           reportType={report.type}
           canMaterialize={reportsFeatures.canMaterialize}
+          reportUpdatedAt={report.updatedAt}
+          onReportSaved={() => { void syncUpdatedAt(report.id) }}
           t={t}
         />
         {ConfirmDialogElement}
@@ -1952,6 +1969,8 @@ type SettingsDialogProps = {
   reportId: string
   reportType: string
   canMaterialize: boolean
+  reportUpdatedAt: string | null
+  onReportSaved: () => void
   t: ReturnType<typeof useT>
 }
 
@@ -1969,6 +1988,8 @@ function SettingsDialog({
   reportId,
   reportType,
   canMaterialize,
+  reportUpdatedAt,
+  onReportSaved,
   t,
 }: SettingsDialogProps) {
   return (
@@ -2005,7 +2026,7 @@ function SettingsDialog({
           {open ? (
             <div className="border-t border-border pt-4">
               <h3 className="mb-3 text-overline text-muted-foreground">{t('reports.performance.title', 'Performance')}</h3>
-              <PerformanceSettings reportId={reportId} reportType={reportType} canEdit={canEdit} canMaterialize={canMaterialize} />
+              <PerformanceSettings reportId={reportId} reportType={reportType} canEdit={canEdit} canMaterialize={canMaterialize} reportUpdatedAt={reportUpdatedAt} onReportSaved={onReportSaved} />
             </div>
           ) : null}
         </div>

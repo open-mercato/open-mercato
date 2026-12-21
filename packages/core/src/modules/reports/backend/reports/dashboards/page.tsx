@@ -8,7 +8,9 @@ import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { RowActions, type RowActionItem } from '@open-mercato/ui/backend/RowActions'
-import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -126,15 +128,17 @@ export default function DashboardsListPage() {
       })
       if (!confirmed) return
       try {
-        await apiCallOrThrow(`/api/reports/dashboards?id=${encodeURIComponent(dashboard.id)}`, {
-          method: 'DELETE',
-          headers: { 'content-type': 'application/json' },
-        })
+        await withScopedApiRequestHeaders(buildOptimisticLockHeader(dashboard.updatedAt), () =>
+          apiCallOrThrow(`/api/reports/dashboards?id=${encodeURIComponent(dashboard.id)}`, {
+            method: 'DELETE',
+            headers: { 'content-type': 'application/json' },
+          }))
         setRows((prev) => prev.filter((row) => row.id !== dashboard.id))
         setTotal((prev) => Math.max(prev - 1, 0))
         flash(t('reports.dashboards.list.deleteSuccess', 'Dashboard deleted.'), 'success')
         handleRefresh()
       } catch (err) {
+        if (surfaceRecordConflict(err, t, { onRefresh: handleRefresh })) return
         const message = err instanceof Error ? err.message : t('reports.dashboards.list.deleteError', 'Failed to delete dashboard.')
         flash(message, 'error')
       }
@@ -144,12 +148,14 @@ export default function DashboardsListPage() {
 
   const moveDashboard = React.useCallback(async (folderId: string | null) => {
     if (!moveTarget || !folderId) return
-    const call = await apiCall<{ error?: unknown }>('/api/reports/dashboards', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: moveTarget.id, folderId }),
-    })
+    const call = await withScopedApiRequestHeaders(buildOptimisticLockHeader(moveTarget.updatedAt), () =>
+      apiCall<{ error?: unknown }>('/api/reports/dashboards', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: moveTarget.id, folderId }),
+      }))
     if (!call.ok) {
+      if (surfaceRecordConflict({ status: call.status, body: call.result }, t, { onRefresh: handleRefresh })) throw new Error('move failed')
       const error = call.result?.error
       flash(typeof error === 'string' && error.trim() ? error : t('reports.dashboards.list.move.error', 'Failed to move dashboard.'), 'error')
       throw new Error('move failed')
