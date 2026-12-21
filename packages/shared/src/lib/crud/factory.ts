@@ -329,7 +329,12 @@ export type ListConfig<TList> = {
    */
   tiebreakSortField?: string
   buildFilters?: (query: TList, ctx: CrudCtx) => Where<any> | Promise<Where<any>>
-  transformItem?: (item: any) => any
+  /**
+   * Synchronous per-row projection. Receives the request context as a second argument, in the
+   * same shape `hooks.afterList` gets (`{ ...ctx, query }`), so a row can be shaped by the
+   * caller's auth, scope or query. One-argument callbacks keep working unchanged.
+   */
+  transformItem?: (item: any, ctx: CrudCtx & { query: TList }) => any
   allowCsv?: boolean
   /** Permit an explicit `withDeleted` query flag. Defaults to false. */
   allowWithDeleted?: boolean
@@ -2914,6 +2919,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const queryProfiler = profiler.child('query_engine', { entity: queryEntity })
         const res = await qe.query(opts.list.entityId as any, { ...queryOpts, profiler: queryProfiler })
 
+        const transformCtx = { ...ctx, query: validated as TList }
         const resolveExportTranslationOverlay = () => {
           if (!opts.list?.entityId || !request) return null
           try {
@@ -2941,7 +2947,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
             ? captureCustomFieldRecordScopes(batchRawItems, cfOrgField, cfTenantField)
             : undefined
           const stripped = stripScopeOnlyColumns(batchRawItems, scopeOnlyColumns)
-          let transformed = stripped.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
+          let transformed = stripped.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i, transformCtx) : i))
           transformed = await decorateItemsWithCustomFields(
             transformed,
             ctx,
