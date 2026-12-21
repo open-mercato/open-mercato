@@ -4,7 +4,8 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { Attachment, AttachmentPartition } from '../../../data/entities'
+import { Attachment } from '../../../data/entities'
+import { canUseAttachmentPartition, resolveAttachmentPartition } from '../../../lib/partitionScope'
 import {
   mergeAttachmentMetadata,
   normalizeAttachmentAssignments,
@@ -94,9 +95,10 @@ export async function GET(req: NextRequest, ctx: RouteContext) {
     return NextResponse.json({ error: 'Attachment not found' }, { status: 404 })
   }
   const metadata = readAttachmentMetadata(record.storageMetadata)
-  const partition = record.partitionCode
-    ? await em.findOne(AttachmentPartition, { code: record.partitionCode })
+  const rawPartition = record.partitionCode
+    ? await resolveAttachmentPartition(em, record.partitionCode, record)
     : null
+  const partition = rawPartition && canUseAttachmentPartition(rawPartition, record) ? rawPartition : null
   const customFieldValues = await loadCustomFieldValues({
     em,
     entityId: E.attachments.attachment,

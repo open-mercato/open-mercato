@@ -4,7 +4,8 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { Attachment, AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
+import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { canUseAttachmentPartition, resolveAttachmentPartition } from '@open-mercato/core/modules/attachments/lib/partitionScope'
 import {
   buildThumbnailCacheKey,
   readThumbnailCache,
@@ -78,8 +79,8 @@ export async function GET(
   if (!canRenderInlineAttachment(attachment.mimeType)) {
     return NextResponse.json({ error: 'Unsupported media type' }, { status: 400 })
   }
-  const partition = await em.findOne(AttachmentPartition, { code: attachment.partitionCode })
-  if (!partition) {
+  const partition = await resolveAttachmentPartition(em, attachment.partitionCode, attachment)
+  if (!partition || !canUseAttachmentPartition(partition, attachment)) {
     return NextResponse.json({ error: 'Partition misconfigured' }, { status: 500 })
   }
   if (scopedAuth && !isSuperAdminAuth(scopedAuth) && !partition.isPublic &&

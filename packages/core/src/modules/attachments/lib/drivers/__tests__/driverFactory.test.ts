@@ -107,5 +107,83 @@ describe('StorageDriverFactory', () => {
       const driver = await factory.resolveForPartition('s3-partition')
       expect(driver).toBeInstanceOf(FakeExternalDriver)
     })
+
+    it('passes tenant/organization scope filter to em.findOne', async () => {
+      factory.registerDriver('fake', (config) => new FakeExternalDriver(config))
+      mockFindOne.mockResolvedValueOnce({
+        storageDriver: 'fake',
+        configJson: { bucket: 'tenant-a-bucket' },
+        tenantId: 'tenant-a',
+        organizationId: 'org-a',
+      })
+      const driver = await factory.resolveForPartition('tenant-a-docs', {
+        tenantId: 'tenant-a',
+        organizationId: 'org-a',
+      })
+      expect(driver).toBeInstanceOf(FakeExternalDriver)
+      expect(mockFindOne).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          code: 'tenant-a-docs',
+          $or: [
+            { tenantId: null, organizationId: null },
+            { tenantId: 'tenant-a', organizationId: null },
+            { tenantId: 'tenant-a', organizationId: 'org-a' },
+          ],
+        },
+        expect.objectContaining({ orderBy: expect.any(Object) }),
+      )
+    })
+
+    it('returns LocalStorageDriver without invoking external factory when scoped lookup returns null', async () => {
+      const external = jest.fn((config: Record<string, unknown>) => new FakeExternalDriver(config))
+      const enhancer = jest.fn(async (config: Record<string, unknown>) => config)
+      factory.registerDriver('fake', external)
+      factory.registerCredentialEnhancer('fake', enhancer)
+      mockFindOne.mockResolvedValueOnce(null)
+
+      const driver = await factory.resolveForPartition('foreign-bucket', {
+        tenantId: 'tenant-a',
+        organizationId: 'org-a',
+      })
+      expect(driver).toBeInstanceOf(LocalStorageDriver)
+      expect(enhancer).not.toHaveBeenCalled()
+      expect(external).not.toHaveBeenCalled()
+    })
+
+    it('refuses a foreign-tenant partition without invoking external driver or enhancer', async () => {
+      const external = jest.fn((config: Record<string, unknown>) => new FakeExternalDriver(config))
+      const enhancer = jest.fn(async (config: Record<string, unknown>) => config)
+      factory.registerDriver('fake', external)
+      factory.registerCredentialEnhancer('fake', enhancer)
+      mockFindOne.mockResolvedValueOnce({
+        storageDriver: 'fake',
+        configJson: { bucket: 'tenant-b-bucket' },
+        tenantId: 'tenant-b',
+        organizationId: 'org-b',
+      })
+
+      await expect(
+        factory.resolveForPartition('tenant-b-docs', { tenantId: 'tenant-a', organizationId: 'org-a' }),
+      ).rejects.toThrow(/not accessible for the requested scope/i)
+      expect(enhancer).not.toHaveBeenCalled()
+      expect(external).not.toHaveBeenCalled()
+    })
+
+    it('refuses an organization-owned partition outside the caller organization scope', async () => {
+      const external = jest.fn((config: Record<string, unknown>) => new FakeExternalDriver(config))
+      factory.registerDriver('fake', external)
+      mockFindOne.mockResolvedValueOnce({
+        storageDriver: 'fake',
+        configJson: { bucket: 'org-a-bucket' },
+        tenantId: 'tenant-a',
+        organizationId: 'org-a',
+      })
+
+      await expect(
+        factory.resolveForPartition('documents', { tenantId: 'tenant-a', organizationId: 'org-b' }),
+      ).rejects.toThrow(/not accessible for the requested scope/i)
+      expect(external).not.toHaveBeenCalled()
+    })
   })
 })
