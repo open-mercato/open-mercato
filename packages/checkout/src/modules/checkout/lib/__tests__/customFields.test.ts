@@ -7,6 +7,9 @@ import { loadEntityFieldsetConfigs } from '@open-mercato/core/modules/entities/l
 import { CHECKOUT_LINK_CUSTOM_FIELDS, CHECKOUT_LINK_FIELDSETS, resolveCheckoutPublicCustomFields } from '../customFields'
 import polishCheckout from '../../i18n/pl.json'
 import englishCheckout from '../../i18n/en.json'
+import spanishCheckout from '../../i18n/es.json'
+import germanCheckout from '../../i18n/de.json'
+import koreanCheckout from '../../i18n/ko.json'
 
 jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
   decorateRecordWithCustomFields: jest.fn(),
@@ -101,40 +104,54 @@ describe('resolveCheckoutPublicCustomFields', () => {
   })
 })
 
-describe('service-package translations', () => {
-  it('translates all existing seeded service-package labels, sections and help text into Polish', () => {
-    const fieldset = CHECKOUT_LINK_FIELDSETS.find((entry) => entry.code === 'service_package')
-    expect(fieldset).toBeDefined()
-    if (!fieldset) throw new Error('[internal] Missing service-package fieldset')
-    const fields = CHECKOUT_LINK_CUSTOM_FIELDS.filter((field) =>
-      field.fieldset === 'service_package' || field.fieldsets?.includes('service_package'),
-    )
-    const entries = [
-      ['fieldsets.service_package.label', fieldset.label],
-      ['fieldsets.service_package.description', fieldset.description],
-      ...(fieldset.groups ?? []).flatMap((group) => [
-        [`fieldsets.service_package.groups.${group.code}.title`, group.title],
-        [`fieldsets.service_package.groups.${group.code}.hint`, group.hint],
-      ]),
-      ...fields.flatMap((field) => [
-        [`fields.${field.key}.label`, field.label],
-        [`fields.${field.key}.description`, field.description],
-        [`fields.${field.key}.group.title`, field.group?.title],
-        [`fields.${field.key}.group.hint`, field.group?.hint],
-      ]),
-    ]
-    const dictionary: Record<string, string> = polishCheckout
-    const defaults: Record<string, string> = englishCheckout
-    expect(fields.map((field) => field.key)).toEqual([
-      'service_deliverables', 'delivery_timeline', 'session_format', 'support_contact',
-    ])
-    for (const [path, text] of entries) {
-      if (typeof text !== 'string') continue
-      const key = `checkout.customFields.${path}`
-      expect(defaults[key]).toBe(text)
-      expect(dictionary[key]).toEqual(expect.any(String))
-      expect(dictionary[key]).not.toBe(text)
-      expect(dictionary).not.toHaveProperty(text)
-    }
-  })
+describe('seeded fieldset translations', () => {
+  const expectedKeysByFieldset: Record<string, string[]> = {
+    service_package: ['service_deliverables', 'delivery_timeline', 'session_format', 'support_contact'],
+    donation_campaign: ['impact_summary', 'donation_usage', 'tax_receipt_note', 'support_contact'],
+    event_ticket: ['event_date', 'event_location', 'ticket_includes', 'support_contact'],
+  }
+  const localizedDictionaries: Array<[string, Record<string, string>]> = [
+    ['pl', polishCheckout],
+    ['es', spanishCheckout],
+    ['de', germanCheckout],
+    ['ko', koreanCheckout],
+  ]
+
+  it.each(Object.entries(expectedKeysByFieldset))(
+    'translates all seeded %s labels, sections and help text across non-English locales',
+    (fieldsetCode, expectedFieldKeys) => {
+      const fieldset = CHECKOUT_LINK_FIELDSETS.find((entry) => entry.code === fieldsetCode)
+      expect(fieldset).toBeDefined()
+      if (!fieldset) throw new Error(`[internal] Missing ${fieldsetCode} fieldset`)
+      const fields = CHECKOUT_LINK_CUSTOM_FIELDS.filter((field) =>
+        field.fieldset === fieldsetCode || field.fieldsets?.includes(fieldsetCode),
+      )
+      expect(fields.map((field) => field.key)).toEqual(expectedFieldKeys)
+      const entries = [
+        [`fieldsets.${fieldsetCode}.label`, fieldset.label],
+        [`fieldsets.${fieldsetCode}.description`, fieldset.description],
+        ...(fieldset.groups ?? []).flatMap((group) => [
+          [`fieldsets.${fieldsetCode}.groups.${group.code}.title`, group.title],
+          [`fieldsets.${fieldsetCode}.groups.${group.code}.hint`, group.hint],
+        ]),
+        ...fields.flatMap((field) => [
+          [`fields.${field.key}.label`, field.label],
+          [`fields.${field.key}.description`, field.description],
+          [`fields.${field.key}.group.title`, field.group?.title],
+          [`fields.${field.key}.group.hint`, field.group?.hint],
+        ]),
+      ]
+      const defaults: Record<string, string> = englishCheckout
+      for (const [path, text] of entries) {
+        if (typeof text !== 'string') continue
+        const key = `checkout.customFields.${path}`
+        expect(defaults[key]).toBe(text)
+        for (const [locale, dictionary] of localizedDictionaries) {
+          expect(dictionary[key], `${locale}:${key}`).toEqual(expect.any(String))
+          expect(dictionary[key], `${locale}:${key}`).not.toBe(text)
+          expect(dictionary, `${locale} raw key ${text}`).not.toHaveProperty(text)
+        }
+      }
+    },
+  )
 })
