@@ -181,4 +181,21 @@ describe('Date locale settings page permissions and errors', () => {
     const options = within(await screen.findByRole('listbox'))
     expect(options.getByRole('option', { name: /31 gru 2026/ })).toBeInTheDocument()
   })
+
+  it('saves a space-typed time zone directly on Ctrl+Enter without clicking an option', async () => {
+    grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
+    jest.mocked(updateCrud).mockClear().mockResolvedValue({ ok: true, result: {} } as Awaited<ReturnType<typeof updateCrud>>)
+    renderWithProviders(<DateLocaleSettingsPage />)
+
+    const picker = await screen.findByRole('combobox', { name: 'Time zone' })
+    fireEvent.focus(picker)
+    fireEvent.change(picker, { target: { value: 'America/New York' } })
+    fireEvent.keyDown(picker, { key: 'Enter', ctrlKey: true })
+
+    await waitFor(() => expect(updateCrud).toHaveBeenCalledWith(
+      'configs/date-locale',
+      expect.objectContaining({ timeZone: 'America/New_York' }),
+      expect.any(Object),
+    ))
+  })
 })

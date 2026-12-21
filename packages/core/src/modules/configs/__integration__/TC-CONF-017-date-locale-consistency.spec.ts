@@ -22,7 +22,10 @@ test.describe('TC-CONF-017: Date & time settings and profile time zone consisten
     test.setTimeout(120_000)
     const token = await getAuthToken(request, 'admin')
     const originalResponse = await apiRequest(request, 'GET', SETTINGS_PATH, { token })
-    const original = (await originalResponse.json()) as { settings: Record<string, unknown> }
+    const original = (await originalResponse.json()) as {
+      settings: Record<string, unknown>
+      envDefaults?: { timeZone?: string | null }
+    }
 
     try {
       const saved = await apiRequest(request, 'PUT', SETTINGS_PATH, {
@@ -34,7 +37,9 @@ test.describe('TC-CONF-017: Date & time settings and profile time zone consisten
       await login(page, 'admin')
       await page.goto('/backend/config/date-locale')
 
-      await expect(page.getByText(/no deployment default/)).toBeVisible()
+      if (!original.envDefaults?.timeZone) {
+        await expect(page.getByText(/no deployment default/)).toBeVisible()
+      }
       await expect(page.getByText(/nothing configured/)).toHaveCount(0)
 
       const dateFormatTrigger = page.getByRole('combobox', { name: /Date format/ })

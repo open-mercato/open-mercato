@@ -80,6 +80,7 @@ export default function DateLocaleSettingsPage() {
 
   const [data, setData] = React.useState<DateLocaleResponse | null>(null)
   const [loadError, setLoadError] = React.useState<string | null>(null)
+  const draftTimeZoneRef = React.useRef<HTMLInputElement | null>(null)
 
   const load = React.useCallback(async () => {
     setLoadError(null)
@@ -87,6 +88,7 @@ export default function DateLocaleSettingsPage() {
       const payload = await readApiResultOrThrow<DateLocaleResponse>(`/api/${API_PATH}`, undefined, {
         errorMessage: t('configs.dateLocale.errors.load', 'Failed to load date and time settings.'),
       })
+      draftTimeZoneRef.current = null
       setData(payload)
     } catch {
       setLoadError(t('configs.dateLocale.errors.load', 'Failed to load date and time settings.'))
@@ -133,6 +135,11 @@ export default function DateLocaleSettingsPage() {
     },
     [data, sourceLabel, t],
   )
+
+  const timeZoneOptions = React.useMemo(() => [
+    { value: DATE_LOCALE_AUTO, label: t('configs.dateLocale.options.autoTimeZone', "Automatic (each viewer's device)") },
+    ...listSupportedTimeZones(data?.settings.timeZone).map((zone) => ({ value: zone, label: zone })),
+  ], [data?.settings.timeZone, t])
 
   const fields = React.useMemo<CrudField[]>(() => {
     const autoOption = { value: DATE_LOCALE_AUTO, label: t('configs.dateLocale.options.auto', 'Automatic') }
@@ -198,10 +205,7 @@ export default function DateLocaleSettingsPage() {
         type: 'combobox',
         label: t('configs.dateLocale.fields.timeZone', 'Time zone'),
         description: inheritedHint('timeZone'),
-        options: [
-          { value: DATE_LOCALE_AUTO, label: t('configs.dateLocale.options.autoTimeZone', "Automatic (each viewer's device)") },
-          ...listSupportedTimeZones(data?.settings.timeZone).map((zone) => ({ value: zone, label: zone })),
-        ],
+        options: timeZoneOptions,
         allowCustomValues: false,
         disabled: !canManage,
         layout: 'half',
@@ -229,7 +233,7 @@ export default function DateLocaleSettingsPage() {
       },
       ...patternFields,
     ]
-  }, [canManage, data, inheritedHint, locale, t])
+  }, [canManage, data, inheritedHint, locale, t, timeZoneOptions])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => [
     {
@@ -283,8 +287,26 @@ export default function DateLocaleSettingsPage() {
 
   const handleSubmit = React.useCallback(async (values: DateLocaleFormValues) => {
     if (!canManage) return
+    const normalizeZone = (raw: string) => raw.toLowerCase().replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()
+    const rawDraft = draftTimeZoneRef.current?.value
+    const nextValues = { ...values }
+    if (typeof rawDraft === 'string') {
+      const normalized = normalizeZone(rawDraft)
+      if (!normalized) {
+        nextValues.timeZone = DATE_LOCALE_AUTO
+      } else {
+        const matched = timeZoneOptions.find(
+          (option) => option.value === rawDraft.trim() || normalizeZone(option.label) === normalized,
+        )
+        if (!matched) {
+          const message = t('configs.dateLocale.errors.timeZone', 'Choose a time zone from the list, for example Europe/Warsaw.')
+          throw createCrudFormError(message, { timeZone: message })
+        }
+        nextValues.timeZone = matched.value
+      }
+    }
     try {
-      await updateCrud(API_PATH, buildDateLocalePayload(values), {
+      await updateCrud(API_PATH, buildDateLocalePayload(nextValues), {
         errorMessage: t('configs.dateLocale.errors.save', 'Failed to save date and time settings.'),
       })
     } catch (error) {
@@ -293,10 +315,17 @@ export default function DateLocaleSettingsPage() {
       if (!fieldErrors) throw error
       throw createCrudFormError(failure.message, fieldErrors, { status: failure.status, details: failure.details })
     }
+    draftTimeZoneRef.current = null
     flash(t('configs.dateLocale.flash.saved', 'Date and time settings saved.'), 'success')
     await load()
     router.refresh()
-  }, [canManage, load, router, t])
+  }, [canManage, load, router, t, timeZoneOptions])
+
+  const handleChangeCapture = React.useCallback((event: React.FormEvent<HTMLDivElement>) => {
+    if (event.target instanceof HTMLInputElement && event.target.getAttribute('role') === 'combobox') {
+      draftTimeZoneRef.current = event.target
+    }
+  }, [])
 
   const handleKeyDownCapture = React.useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     if (!canManage || event.defaultPrevented || event.nativeEvent.isComposing) return
@@ -315,7 +344,7 @@ export default function DateLocaleSettingsPage() {
         ) : !data || !initialValues ? (
           <LoadingMessage label={t('configs.dateLocale.loading', 'Loading date and time settings…')} />
         ) : (
-          <div className="space-y-4" onKeyDownCapture={handleKeyDownCapture}>
+          <div className="space-y-4" onChangeCapture={handleChangeCapture} onKeyDownCapture={handleKeyDownCapture}>
             {!canManage ? <FormHeader title={t('configs.dateLocale.title', 'Date & time')} /> : null}
             {canManage ? null : (
               <Alert status="information">
