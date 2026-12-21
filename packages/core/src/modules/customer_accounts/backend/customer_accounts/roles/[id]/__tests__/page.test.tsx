@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import CustomerRoleDetailPage from '../page'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -165,6 +165,11 @@ describe('customer role detail page portal permissions', () => {
         items: [
           { id: 'portal.orders.view', title: 'View orders (declared)', module: 'sales' },
           { id: 'portal.time_reports.view', title: 'portal.time_reports.view', module: 'staff' },
+          {
+            id: 'customer_groups.portal.approvals.view',
+            title: 'View purchase approvals',
+            module: 'customer_groups',
+          },
         ],
       },
       response: {} as Response,
@@ -175,10 +180,17 @@ describe('customer role detail page portal permissions', () => {
     const PermissionsEditor = permissionsEditorOf(props)
     renderWithProviders(<PermissionsEditor values={{ features: ['portal.time_reports.view'] }} setValue={jest.fn()} errors={{}} />)
 
+    const orders = within(screen.getByRole('group', { name: 'Orders' }))
+    const selectOrders = orders.getByRole('checkbox', { name: 'Select all' }) as HTMLButtonElement
+    expect(screen.getByText('Loading additional portal permissions…')).toBeTruthy()
+    expect(selectOrders.disabled).toBe(true)
+
     expect(await screen.findByText('Time reports')).toBeTruthy()
+    expect(selectOrders.disabled).toBe(false)
     expect(screen.getByText('portal.time_reports.view')).toBeTruthy()
     expect(screen.getByText('View orders')).toBeTruthy()
     expect(screen.queryByText('View orders (declared)')).toBeNull()
+    expect(within(screen.getByRole('group', { name: 'Customer groups' })).getByText('View purchase approvals')).toBeTruthy()
     expect(apiCall).toHaveBeenCalledWith('/api/customer_accounts/admin/portal-features')
   })
 
@@ -196,7 +208,7 @@ describe('customer role detail page portal permissions', () => {
     const PermissionsEditor = permissionsEditorOf(props)
     renderWithProviders(<PermissionsEditor values={{ features: [] }} setValue={jest.fn()} errors={{}} />)
 
-    await waitFor(() => expect(apiCall).toHaveBeenCalledWith('/api/customer_accounts/admin/portal-features'))
+    expect((await screen.findByRole('alert')).textContent).toContain('Built-in permissions are still available.')
     expect(screen.getByText('View orders')).toBeTruthy()
     expect(screen.queryByText('Time reports')).toBeNull()
   })

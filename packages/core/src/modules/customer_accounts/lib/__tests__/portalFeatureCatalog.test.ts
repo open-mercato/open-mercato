@@ -59,6 +59,23 @@ describe('collectDeclaredPortalFeatures', () => {
     ])
   })
 
+  it('keeps ACL titles for module-prefixed customer grants without adding the module’s staff grants', () => {
+    const items = collectDeclaredPortalFeatures([
+      moduleWith({
+        id: 'customer_groups',
+        features: [
+          { id: 'customer_groups.approvals.view', title: 'View purchase approvals', module: 'customer_groups' },
+          { id: 'customer_groups.portal.approvals.view', title: 'View purchase approvals (portal)', module: 'customer_groups' },
+        ],
+        setup: { defaultCustomerRoleFeatures: { buyer: ['customer_groups.portal.approvals.view'] } },
+      }),
+    ])
+
+    expect(items).toEqual([
+      { id: 'customer_groups.portal.approvals.view', title: 'View purchase approvals (portal)', module: 'customer_groups' },
+    ])
+  })
+
   it('skips wildcard ACL features and a malformed defaultCustomerRoleFeatures declaration', () => {
     const items = collectDeclaredPortalFeatures([
       moduleWith({

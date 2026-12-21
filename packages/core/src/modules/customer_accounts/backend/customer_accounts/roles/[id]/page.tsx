@@ -14,7 +14,8 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { RecordNotFoundState, ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 
 type RoleDetail = {
   id: string
@@ -62,7 +63,10 @@ type DeclaredPortalFeature = {
   title: string
 }
 
-type PortalFeatureGroup = { id: string; labelKey: string; fallback: string; features: string[] }
+type PortalFeatureCatalog = {
+  status: 'loading' | 'ready' | 'unavailable'
+  items: DeclaredPortalFeature[]
+}
 
 const PORTAL_FEATURES_API = '/api/customer_accounts/admin/portal-features'
 
@@ -78,38 +82,31 @@ function toPortalFeatureOption(feature: DeclaredPortalFeature): PortalFeatureOpt
 }
 
 function mergePortalFeatures(declared: DeclaredPortalFeature[]): PortalFeatureOption[] {
-  const known = new Set(PORTAL_FEATURES.map((feature) => feature.id))
-  const extra = declared.filter((feature) => !known.has(feature.id)).map(toPortalFeatureOption)
-  return [...PORTAL_FEATURES, ...extra]
+  const options = new Map(PORTAL_FEATURES.map((feature) => [feature.id, feature]))
+  for (const feature of declared) {
+    if (!options.has(feature.id)) options.set(feature.id, toPortalFeatureOption(feature))
+  }
+  return Array.from(options.values())
 }
 
-function buildFeatureGroups(features: PortalFeatureOption[]): PortalFeatureGroup[] {
-  const groups = new Map<string, string[]>()
+function buildFeatureGroups(features: PortalFeatureOption[]): Map<string, PortalFeatureOption[]> {
+  const groups = new Map<string, PortalFeatureOption[]>()
   for (const feature of features) {
-    const parts = feature.id.split('.')
-    const groupKey = parts.length >= 2 ? `${parts[0]}.${parts[1]}` : parts[0]
-    const existing = groups.get(groupKey)
+    const [namespace, area] = feature.id.split('.')
+    const scope = namespace === 'portal' ? area || namespace : namespace
+    const existing = groups.get(scope)
     if (existing) {
-      existing.push(feature.id)
+      existing.push(feature)
     } else {
-      groups.set(groupKey, [feature.id])
+      groups.set(scope, [feature])
     }
   }
-  return Array.from(groups.entries()).map(([groupId, groupFeatures]) => {
-    const scope = groupId.split('.').slice(1).join('')
-    const fallback = scope.replace(/_/g, ' ').replace(/^\w/, (ch) => ch.toUpperCase())
-    return {
-      id: groupId,
-      labelKey: `customer_accounts.admin.portalFeatures.groups.${scope}`,
-      fallback,
-      features: groupFeatures,
-    }
-  })
+  return groups
 }
 
-function readDeclaredPortalFeatures(result: unknown): DeclaredPortalFeature[] {
+function readDeclaredPortalFeatures(result: unknown): DeclaredPortalFeature[] | null {
   const items = (result as { items?: unknown } | null)?.items
-  if (!Array.isArray(items)) return []
+  if (!Array.isArray(items)) return null
   return items.flatMap((item) => {
     const id = (item as { id?: unknown } | null)?.id
     const title = (item as { title?: unknown } | null)?.title
@@ -118,20 +115,29 @@ function readDeclaredPortalFeatures(result: unknown): DeclaredPortalFeature[] {
   })
 }
 
-function useDeclaredPortalFeatures(): DeclaredPortalFeature[] {
-  const [declared, setDeclared] = React.useState<DeclaredPortalFeature[]>([])
+function useDeclaredPortalFeatures(): PortalFeatureCatalog {
+  const [catalog, setCatalog] = React.useState<PortalFeatureCatalog>({ status: 'loading', items: [] })
   React.useEffect(() => {
     let cancelled = false
     async function load() {
-      const call = await apiCall(PORTAL_FEATURES_API)
-      if (!cancelled && call?.ok) setDeclared(readDeclaredPortalFeatures(call.result))
+      try {
+        const call = await apiCall(PORTAL_FEATURES_API)
+        if (cancelled) return
+        const items = call.ok ? readDeclaredPortalFeatures(call.result) : null
+        setCatalog(items === null ? { status: 'unavailable', items: [] } : { status: 'ready', items })
+      } catch (error) {
+        if (cancelled) return
+        setCatalog({ status: 'unavailable', items: [] })
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'customer_accounts',
+          code: 'customer_accounts.portal_feature_catalog_load_failed',
+        })
+      }
     }
-    load().catch(() => {
-      if (!cancelled) setDeclared([])
-    })
+    void load()
     return () => { cancelled = true }
   }, [])
-  return declared
+  return catalog
 }
 
 function PortalPermissionsEditor({ values, setValue }: CrudFormGroupComponentProps) {
@@ -140,9 +146,11 @@ function PortalPermissionsEditor({ values, setValue }: CrudFormGroupComponentPro
     () => Array.isArray(values.features) ? values.features as string[] : [],
     [values.features],
   )
-  const declared = useDeclaredPortalFeatures()
-  const portalFeatures = React.useMemo(() => mergePortalFeatures(declared), [declared])
-  const featureGroups = React.useMemo(() => buildFeatureGroups(portalFeatures), [portalFeatures])
+  const catalog = useDeclaredPortalFeatures()
+  const featureGroups = React.useMemo(
+    () => Array.from(buildFeatureGroups(mergePortalFeatures(catalog.items))),
+    [catalog.items],
+  )
 
   const handleFeatureToggle = React.useCallback((featureId: string) => {
     const next = features.includes(featureId)
@@ -167,35 +175,49 @@ function PortalPermissionsEditor({ values, setValue }: CrudFormGroupComponentPro
 
   return (
     <div className="grid gap-4 sm:grid-cols-2">
-      {featureGroups.map((group) => {
-        const groupFeatures = group.features
-        const allSelected = groupFeatures.every((featureId) => features.includes(featureId))
-        const someSelected = groupFeatures.some((featureId) => features.includes(featureId))
+      {catalog.status === 'loading' && (
+        <LoadingMessage
+          className="col-span-full"
+          label={t('customer_accounts.admin.portalFeatures.loading', 'Loading additional portal permissions…')}
+        />
+      )}
+      {catalog.status === 'unavailable' && (
+        <ErrorMessage
+          className="col-span-full"
+          label={t('customer_accounts.admin.portalFeatures.unavailable', 'Additional portal permissions could not be loaded. Built-in permissions are still available.')}
+        />
+      )}
+      {featureGroups.map(([scope, options]) => {
+        const fallback = scope.replace(/_/g, ' ').replace(/^\w/, (character) => character.toUpperCase())
+        const groupLabel = t(`customer_accounts.admin.portalFeatures.groups.${scope}`, fallback)
+        const groupIds = options.map((option) => option.id)
+        const allSelected = groupIds.every((featureId) => features.includes(featureId))
+        const someSelected = groupIds.some((featureId) => features.includes(featureId))
         return (
-          <div key={group.id} className="rounded-lg border">
-            <div className="flex items-center justify-between border-b px-4 py-3">
-              <span className="text-sm font-semibold">{t(group.labelKey, group.fallback)}</span>
+          <div key={scope} role="group" aria-label={groupLabel} className="min-w-0 rounded-lg border">
+            <div className="flex items-center justify-between gap-2 border-b px-4 py-3">
+              <span className="min-w-0 break-words text-sm font-semibold">{groupLabel}</span>
               <label className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Checkbox
                   checked={allSelected ? true : (someSelected ? 'indeterminate' : false)}
-                  onCheckedChange={() => handleGroupToggle(groupFeatures)}
+                  disabled={catalog.status === 'loading'}
+                  onCheckedChange={() => handleGroupToggle(groupIds)}
                 />
                 {t('customer_accounts.admin.roleDetail.selectAll', 'Select all')}
               </label>
             </div>
             <div className="divide-y">
-              {groupFeatures.map((featureId) => {
-                const feature = portalFeatures.find((portalFeature) => portalFeature.id === featureId)
-                const description = feature ? t(feature.descriptionKey, feature.descriptionFallback) : ''
+              {options.map((feature) => {
+                const description = t(feature.descriptionKey, feature.descriptionFallback)
                 return (
-                  <label key={featureId} className="flex items-start gap-3 px-4 py-3 cursor-pointer hover:bg-muted/50 transition-colors">
+                  <label key={feature.id} className="flex items-start gap-3 px-4 py-3 cursor-pointer hover:bg-muted/50 transition-colors">
                     <Checkbox
-                      checked={features.includes(featureId)}
-                      onCheckedChange={() => handleFeatureToggle(featureId)}
+                      checked={features.includes(feature.id)}
+                      onCheckedChange={() => handleFeatureToggle(feature.id)}
                       className="mt-0.5"
                     />
-                    <div className="space-y-0.5">
-                      <div className="text-sm font-medium">{feature ? t(feature.labelKey, feature.fallback) : featureId}</div>
+                    <div className="min-w-0 space-y-0.5 break-words">
+                      <div className="text-sm font-medium">{t(feature.labelKey, feature.fallback)}</div>
                       {description && (
                         <div className="text-xs text-muted-foreground">{description}</div>
                       )}

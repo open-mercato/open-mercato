@@ -20,6 +20,9 @@ const catalogSchema = z.object({
 
 test.describe('TC-CACC-PORTAL-FEATURES-001: portal role editor lists module-declared portal features', () => {
   test('the catalog lists portal features granted by other modules and needs customer_accounts.roles.manage', async ({ request }) => {
+    const anonymous = await apiRequest(request, 'GET', PORTAL_FEATURES_API)
+    expect(anonymous.status()).toBe(401)
+
     const adminToken = await getAuthToken(request, 'admin')
     const response = await apiRequest(request, 'GET', PORTAL_FEATURES_API, { token: adminToken })
     expect(response.status()).toBe(200)
@@ -32,18 +35,36 @@ test.describe('TC-CACC-PORTAL-FEATURES-001: portal role editor lists module-decl
     expect(forbidden.status()).toBe(403)
   })
 
-  test('the role edit page shows a declared portal feature that is not in the built-in list', async ({ page }) => {
+  test('the role edit page saves and revokes a module-declared feature', async ({ page }) => {
     const token = await getAuthToken(page.request, 'admin')
     let roleId: string | null = null
     try {
       roleId = (await createCustomerRoleFixture(page.request, token)).id
 
       await login(page, 'admin')
-      await page.goto(`/backend/customer_accounts/roles/${roleId}`)
+      const roleDetail = `/backend/customer_accounts/roles/${roleId}`
+      await page.goto(roleDetail)
 
       await expect(page.getByText('Time reports', { exact: true })).toBeVisible({ timeout: 15_000 })
-      await expect(page.getByText('View time reports', { exact: true })).toBeVisible()
       await expect(page.getByText('View profile', { exact: true })).toBeVisible()
+      await expect(page.getByText('Manage account', { exact: true })).toBeVisible()
+      await expect(page.getByText('View catalog', { exact: true })).toBeVisible()
+
+      const timeReports = page.getByRole('checkbox', { name: /^View time reports/ })
+      const save = page.getByRole('button', { name: 'Save', exact: true })
+      await expect(timeReports).not.toBeChecked()
+      await timeReports.check()
+      await save.click()
+      await expect(page).toHaveURL(/\/backend\/customer_accounts\/roles$/)
+
+      await page.goto(roleDetail)
+      await expect(timeReports).toBeChecked()
+      await timeReports.uncheck()
+      await save.click()
+      await expect(page).toHaveURL(/\/backend\/customer_accounts\/roles$/)
+
+      await page.goto(roleDetail)
+      await expect(timeReports).not.toBeChecked()
     } finally {
       await deleteCustomerRoleFixture(page.request, token, roleId)
     }

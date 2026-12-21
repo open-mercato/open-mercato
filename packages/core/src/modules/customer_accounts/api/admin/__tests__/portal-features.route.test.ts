@@ -1,11 +1,11 @@
 /** @jest-environment node */
 import { GET, metadata } from '@open-mercato/core/modules/customer_accounts/api/admin/portal-features'
 
-jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+jest.mock('@open-mercato/shared/lib/modules/registry', () => ({
   getModules: jest.fn(),
 }))
 
-import { getModules } from '@open-mercato/shared/lib/i18n/server'
+import { getModules } from '@open-mercato/shared/lib/modules/registry'
 
 const mockGetModules = getModules as jest.Mock
 

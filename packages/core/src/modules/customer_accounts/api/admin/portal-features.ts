@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
-import { getModules } from '@open-mercato/shared/lib/i18n/server'
+import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { collectDeclaredPortalFeatures } from '@open-mercato/core/modules/customer_accounts/lib/portalFeatureCatalog'
 
 export const metadata = {
@@ -9,7 +9,7 @@ export const metadata = {
 }
 
 export async function GET() {
-  return NextResponse.json({ items: collectDeclaredPortalFeatures(getModules() ?? []) })
+  return NextResponse.json({ items: collectDeclaredPortalFeatures(getModules()) })
 }
 
 const portalFeatureSchema = z.object({
