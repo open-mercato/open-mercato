@@ -15,6 +15,7 @@ import {
   idNamespace,
   orderIdForIndex,
   parseAnchorDate,
+  quoteIdForIndex,
   resolveOrderCount,
   resolveQuoteCount,
   type GeneratedOrderBatch,
@@ -369,10 +370,12 @@ async function runDatabaseSeed(input: {
       )
       return SEED_PERF_EXIT.usage
     }
-    if (decision.kind === 'fresh' && baseline.orders > 0) {
+    if (decision.kind === 'fresh' && (baseline.orders > 0 || baseline.quotes > 0)) {
       const firstOrderId = orderIdForIndex({ profile, seed: options.seed, scope }, 0)
-      const existingRows = await selectRowsByIds(db, 'sales_orders', scope, [firstOrderId])
-      if (existingRows.length) {
+      const existingOrders = baseline.orders > 0 ? await selectRowsByIds(db, 'sales_orders', scope, [firstOrderId]) : []
+      const firstQuoteId = quoteIdForIndex({ profile, seed: options.seed, scope }, 0)
+      const existingQuotes = baseline.quotes > 0 ? await selectRowsByIds(db, 'sales_quotes', scope, [firstQuoteId]) : []
+      if (existingOrders.length || existingQuotes.length) {
         deps.writeError(
           '[sales:seed-perf] This profile and seed already have rows in the selected scope. Resume their original checkpoint or choose another seed.',
         )

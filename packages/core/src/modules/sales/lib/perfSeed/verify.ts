@@ -405,11 +405,27 @@ export async function verifySeed(input: {
   if (channels.length !== channelIds.length) {
     failures.push(`sales_channels: expected ${channelIds.length} decrypted channels, found ${channels.length}`)
   }
+  const channelSpecByCode = new Map(ctx.profile.channels.map((spec) => [spec.code, spec]))
+  const channelExpectedRows: SqlRow[] = ctx.refs.channels.flatMap((channel) => {
+    const spec = channelSpecByCode.get(channel.code)
+    if (!spec) return []
+    return [{
+      id: channel.id,
+      contact_email: spec.contactEmail,
+      contact_phone: spec.contactPhone,
+      address_line1: spec.addressLine1,
+      city: spec.city,
+      region: spec.region,
+      postal_code: spec.postalCode,
+      country: spec.country,
+    }]
+  })
 
   await assertCiphertextAtRest(db, em, service, ctx, 'sales_orders', orderRows, failures)
   await assertCiphertextAtRest(db, em, service, ctx, 'sales_quotes', quoteRows, failures)
   await assertCiphertextAtRest(db, em, service, ctx, 'sales_document_addresses', addressRows, failures)
   await assertCiphertextAtRest(db, em, service, ctx, 'sales_notes', noteRows, failures)
+  await assertCiphertextAtRest(db, em, service, ctx, 'sales_channels', channelExpectedRows, failures)
 
   const checkedRows =
     orderRows.length

@@ -168,6 +168,15 @@ describe('sales perfSeed generator', () => {
     expect(batch.rows.sales_credit_memos.length).toBeGreaterThan(0)
     expect(batch.rows.sales_document_addresses.length).toBe(300)
 
+    // Returned fulfilled orders must have refunded payments reconciled to 0.00 outstanding
+    const returnedOrderIds = new Set(batch.rows.sales_returns.map((row) => String(row.order_id)))
+    for (const order of batch.rows.sales_orders) {
+      if (returnedOrderIds.has(String(order.id))) {
+        expect(Number(order.refunded_total_amount)).toBeGreaterThan(0)
+        expect(order.outstanding_amount).toBe('0.00')
+      }
+    }
+
     const orderById = new Map(batch.rows.sales_orders.map((row) => [String(row.id), row]))
     for (const shipment of batch.rows.sales_shipments) {
       const order = orderById.get(String(shipment.order_id))!

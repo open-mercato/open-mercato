@@ -868,6 +868,7 @@ export function buildOrderBatch(ctx: GeneratorContext, start: number, end: numbe
       }
     }
 
+    const preReturnGrandTotalGross = runningGross
     // Optional Return (subset of fulfilled orders)
     const returnedByLine = new Map<string, number>()
     let hasReturn = false
@@ -941,6 +942,7 @@ export function buildOrderBatch(ctx: GeneratorContext, start: number, end: numbe
 
     const grandTotalNet = runningNet
     const grandTotalGross = runningGross
+    const paymentTargetGross = hasReturn ? preReturnGrandTotalGross : grandTotalGross
 
     // Optional Invoice (eligible non-draft, non-canceled orders)
     const invoicedByLine = new Map<string, number>()
@@ -959,18 +961,18 @@ export function buildOrderBatch(ctx: GeneratorContext, start: number, end: numbe
       || plan.status === 'in_fulfillment'
       || (plan.status === 'confirmed' && rng.chance(0.75))
 
-    if (shouldHavePayment && Number(moneyToFixed(grandTotalGross)) > 0) {
+    if (shouldHavePayment && Number(moneyToFixed(paymentTargetGross)) > 0) {
       const fullyPaid = plan.status === 'fulfilled' || rng.chance(0.7)
-      const splitIntoTwo = fullyPaid && rng.chance(0.2) && Number(moneyToFixed(grandTotalGross)) >= 20
+      const splitIntoTwo = fullyPaid && !hasReturn && rng.chance(0.2) && Number(moneyToFixed(paymentTargetGross)) >= 20
       const paymentParts: Money[] = splitIntoTwo
         ? (() => {
-            const first = roundMoney(multiplyMoney(grandTotalGross, '0.5'), ROUND_TWO)
-            const second = subtractMoney(grandTotalGross, first)
+            const first = roundMoney(multiplyMoney(paymentTargetGross, '0.5'), ROUND_TWO)
+            const second = subtractMoney(paymentTargetGross, first)
             return [first, second]
           })()
         : fullyPaid
-          ? [grandTotalGross]
-          : [roundMoney(multiplyMoney(grandTotalGross, '0.4'), ROUND_TWO)]
+          ? [paymentTargetGross]
+          : [roundMoney(multiplyMoney(paymentTargetGross, '0.4'), ROUND_TWO)]
 
       for (let payIdx = 0; payIdx < paymentParts.length; payIdx += 1) {
         const payAmount = paymentParts[payIdx]

@@ -100,6 +100,7 @@ describe('sales perfSeed verify', () => {
         customer_snapshot: 'iv:cipher:tag:v1',
         body: 'iv:cipher:tag:v1',
         name: 'iv:cipher:tag:v1',
+        contact_email: 'iv:cipher:tag:v1',
       })),
     )
 
@@ -213,6 +214,7 @@ describe('sales perfSeed verify', () => {
         if (entityId === 'sales:sales_quote') return ['comments', 'customer_snapshot']
         if (entityId === 'sales:sales_note') return ['body']
         if (entityId === 'sales:sales_document_address') return ['name']
+        if (entityId === 'sales:sales_channel') return ['contact_email']
         return []
       }),
     } as unknown as TenantDataEncryptionService

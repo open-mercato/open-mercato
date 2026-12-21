@@ -58,15 +58,16 @@ export async function validatePerfSeedScope(
   )
   if (!organization) return 'The organization must be active and belong to the selected tenant.'
 
-  if (owners.length > 0) {
+  const uniqueOwners = Array.from(new Set(owners))
+  if (uniqueOwners.length > 0) {
     const users = await findWithDecryption(
       em,
       User,
-      { id: { $in: [...owners] }, tenantId: scope.tenantId, deletedAt: null },
+      { id: { $in: uniqueOwners }, tenantId: scope.tenantId, deletedAt: null },
       { fields: ['id'] },
       scope,
     )
-    if (users.length !== owners.length) {
+    if (users.length !== uniqueOwners.length) {
       return 'Every owner must be an existing user of the selected tenant.'
     }
   }
