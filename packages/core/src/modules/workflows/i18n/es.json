@@ -1701,6 +1701,7 @@
   "workflows.steps.types.WAIT_FOR_TIMER": "Esperar temporizador",
   "workflows.tasks.actions.claim": "Reclamar tarea",
   "workflows.tasks.actions.complete": "Completar tarea",
+  "workflows.tasks.actions.openToComplete": "Abrir para completar",
   "workflows.tasks.actions.reassign": "Reasignar",
   "workflows.tasks.actions.unclaim": "Liberar tarea",
   "workflows.tasks.actions.viewDetails": "Ver detalles",

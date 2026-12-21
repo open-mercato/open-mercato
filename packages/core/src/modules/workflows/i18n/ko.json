@@ -1701,6 +1701,7 @@
   "workflows.steps.types.WAIT_FOR_TIMER": "타이머 대기",
   "workflows.tasks.actions.claim": "작업 가져오기",
   "workflows.tasks.actions.complete": "작업 완료",
+  "workflows.tasks.actions.openToComplete": "열어서 완료하기",
   "workflows.tasks.actions.reassign": "Reassign",
   "workflows.tasks.actions.unclaim": "Release Task",
   "workflows.tasks.actions.viewDetails": "상세보기",

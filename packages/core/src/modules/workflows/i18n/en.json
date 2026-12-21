@@ -1701,6 +1701,7 @@
   "workflows.steps.types.WAIT_FOR_TIMER": "Wait for Timer",
   "workflows.tasks.actions.claim": "Claim Task",
   "workflows.tasks.actions.complete": "Complete Task",
+  "workflows.tasks.actions.openToComplete": "Open to complete",
   "workflows.tasks.actions.reassign": "Reassign",
   "workflows.tasks.actions.unclaim": "Release Task",
   "workflows.tasks.actions.viewDetails": "View Details",
