@@ -5719,7 +5719,13 @@ const FieldControl = React.memo(function FieldControlImpl({
     (nextValue: unknown) => setValue(field.id, nextValue),
     [setValue, field.id]
   )
-  const setFormValue = React.useCallback(
+  const isCustomFieldId = field.id.startsWith('cf_') || field.id.startsWith('cf:')
+  const numberFieldSetValue = React.useCallback(
+    (nextValue: number | string | undefined) =>
+      setValue(field.id, nextValue === undefined && isCustomFieldId ? null : nextValue),
+    [setValue, field.id, isCustomFieldId],
+  )
+  const setFormValue =React.useCallback(
     (targetId: string, nextValue: unknown) => setValue(targetId, nextValue),
     [setValue],
   )
@@ -5956,7 +5962,7 @@ const FieldControl = React.memo(function FieldControlImpl({
           id={controlId}
           value={typeof value === 'number' || typeof value === 'string' ? value : null}
           placeholder={placeholder}
-          onChange={fieldSetValue}
+          onChange={numberFieldSetValue}
           autoFocus={autoFocusField}
           onSubmit={onSubmitRequest}
           exact={field.type === 'decimal'}
