@@ -10,7 +10,7 @@ import { createQueue } from '@open-mercato/queue'
 import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
-import { createDealFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
+import { createCompanyFixture, createDealFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getRecordLockSettings, saveRecordLockSettings } from './helpers/recordLocks'
@@ -19,6 +19,7 @@ export const integrationMeta = { dependsOnModules: ['record_locks', 'customers',
 
 const unavailableReason = isolatedAppInstanceUnavailableReason()
 test.skip(Boolean(unavailableReason), unavailableReason ?? '')
+test.describe.configure({ mode: 'serial' })
 
 let instance: IsolatedAppInstance
 let queueDir: string
@@ -153,6 +154,190 @@ test('canonical row policy gates lock APIs and reauthorizes an already queued de
       await withClient((client) => client.query('delete from notifications where tenant_id=$1 and source_entity_id=any($2::uuid[])', [tenantId, [marker, fieldMarker]]))
       await deleteEntityIfExists(request, adminToken, '/api/customers/deals', hiddenId)
       await deleteEntityIfExists(request, adminToken, '/api/customers/deals', visibleId)
+      await deleteUserIfExists(request, superToken, userId)
+      await deleteRoleIfExists(request, superToken, roleId)
+    } finally {
+      await saveRecordLockSettings(request, superToken, previousSettings)
+    }
+  }
+})
+
+test('conflict and incoming-changes notifications project dotted changesJson keys when a field hook is registered', async ({ request }) => {
+  expect(process.env.DATABASE_URL, 'Use only the managed native environment').toBeTruthy()
+  const adminToken = await getAuthToken(request, 'admin')
+  const superToken = await getAuthToken(request, 'superadmin')
+  const { tenantId, organizationId } = getTokenScope(adminToken)
+  const previousSettings = await getRecordLockSettings(request, superToken)
+  const marker = randomUUID()
+  const password = `QaLock!${randomUUID()}`
+  const email = `qa-lock-dotted-${marker}@example.test`
+  let roleId: string | null = null
+  let userId: string | null = null
+  let token: string | null = null
+  let companyId: string | null = null
+  let dealId: string | null = null
+  let companyLockToken: string | null = null
+  let dealLockToken: string | null = null
+  const notificationSourceIds: string[] = []
+  const fixtureRequest = (authToken: string, method: string, route: string, data?: unknown) => request.fetch(`${instance.baseUrl}${route}`, {
+    method, headers: { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' }, data,
+  })
+  const runner = createRequire(path.join(resolveAppRoot(), 'package.json')).resolve('@open-mercato/core/helpers/integration/queue-runner')
+  const drain = () => execFileSync(process.execPath, [runner], {
+    timeout: 30_000, encoding: 'utf8', cwd: resolveAppRoot(),
+    env: { ...process.env, OM_INTEGRATION_APP_ROOT: resolveAppRoot(), OM_INTEGRATION_QUEUE_NAME: 'events',
+      OM_INTEGRATION_QUEUE_JOB_LIMIT: '100', QUEUE_BASE_DIR: queueDir, OM_ENABLE_TEST_RECORD_ACCESS_FIXTURE: '1',
+      AUTO_SPAWN_WORKERS: 'false', OM_AUTO_SPAWN_WORKERS: 'false' },
+  })
+  try {
+    await saveRecordLockSettings(request, superToken, {
+      ...previousSettings,
+      enabled: true,
+      strategy: 'optimistic',
+      notifyOnConflict: true,
+      enabledResources: ['*'],
+    })
+    roleId = await createRoleFixture(request, superToken, { tenantId, name: `RAF-GOVERNED-lock-dotted-${marker}` })
+    await setRoleAclFeatures(request, superToken, {
+      roleId,
+      organizations: [organizationId],
+      features: ['record_locks.view', 'customers.companies.view', 'customers.deals.view', 'notifications.view'],
+    })
+    userId = await createUserFixture(request, superToken, { email, password, organizationId, roles: [roleId] })
+    token = await getAuthToken(request, email, password)
+    companyId = await createCompanyFixture(request, adminToken, `Lock Dotted Company ${marker}`)
+    dealId = await createDealFixture(request, adminToken, { title: `Lock Dotted Deal ${marker}`, valueAmount: 500 })
+
+    // 1. Company conflict: action_logs.changesJson uses dotted `entity.description` and `profile.domain`
+    const companyAcquire = await fixtureRequest(token, 'POST', '/api/record_locks/acquire', {
+      resourceKind: 'customers.company',
+      resourceId: companyId,
+    })
+    expect(companyAcquire.status()).toBe(200)
+    const companyAcquireBody = await readJsonSafe<{ lock?: { token?: string }; latestActionLogId?: string }>(companyAcquire)
+    companyLockToken = companyAcquireBody?.lock?.token ?? null
+    const companyBaseLogId = companyAcquireBody?.latestActionLogId ?? null
+    expect(companyLockToken).toBeTruthy()
+    expect(companyBaseLogId).toBeTruthy()
+
+    const companyUpdate = await fixtureRequest(adminToken, 'PUT', '/api/customers/companies', {
+      id: companyId,
+      description: `Updated description ${marker}`,
+      domain: `dotted-${marker.slice(0, 8)}.example.test`,
+    })
+    expect(companyUpdate.status()).toBe(200)
+
+    const companyValidate = await fixtureRequest(token, 'POST', '/api/record_locks/validate', {
+      resourceKind: 'customers.company',
+      resourceId: companyId,
+      token: companyLockToken,
+      baseLogId: companyBaseLogId,
+    })
+    expect(companyValidate.status()).toBe(409)
+    const companyConflict = await readJsonSafe<{ code?: string; conflict?: { id?: string; incomingActionLogId?: string } }>(companyValidate)
+    expect(companyConflict?.code).toBe('record_lock_conflict')
+    const companyConflictId = companyConflict?.conflict?.id ?? null
+    expect(companyConflictId).toBeTruthy()
+    notificationSourceIds.push(companyConflictId!)
+    if (companyConflict?.conflict?.incomingActionLogId) notificationSourceIds.push(companyConflict.conflict.incomingActionLogId)
+
+    await expect.poll(async () => {
+      drain()
+      return withClient(async (client) => {
+        const result = await client.query<{ body_variables: { changedFields?: string } }>(
+          'select body_variables from notifications where tenant_id=$1 and source_entity_id=$2 and recipient_user_id=$3',
+          [tenantId, companyConflictId, userId],
+        )
+        return result.rows[0]?.body_variables?.changedFields ?? null
+      })
+    }, { timeout: 45_000, message: 'Company conflict notification lists dotted entity + profile fields' }).toEqual(
+      expect.stringMatching(/(?=.*Description)(?=.*Domain)/),
+    )
+
+    // 2. Deal conflict + incoming changes: action_logs.changesJson uses dotted `deal.title` and `deal.valueAmount`
+    const dealAcquire = await fixtureRequest(token, 'POST', '/api/record_locks/acquire', {
+      resourceKind: 'customers.deal',
+      resourceId: dealId,
+    })
+    expect(dealAcquire.status()).toBe(200)
+    const dealAcquireBody = await readJsonSafe<{ lock?: { token?: string }; latestActionLogId?: string }>(dealAcquire)
+    dealLockToken = dealAcquireBody?.lock?.token ?? null
+    const dealBaseLogId = dealAcquireBody?.latestActionLogId ?? null
+    expect(dealLockToken).toBeTruthy()
+    expect(dealBaseLogId).toBeTruthy()
+
+    const updatedDealTitle = `Lock Dotted Deal Updated ${marker}`
+    const dealUpdate = await fixtureRequest(adminToken, 'PUT', '/api/customers/deals', {
+      id: dealId,
+      title: updatedDealTitle,
+      valueAmount: 750,
+    })
+    expect(dealUpdate.status()).toBe(200)
+
+    const dealValidate = await fixtureRequest(token, 'POST', '/api/record_locks/validate', {
+      resourceKind: 'customers.deal',
+      resourceId: dealId,
+      token: dealLockToken,
+      baseLogId: dealBaseLogId,
+    })
+    expect(dealValidate.status()).toBe(409)
+    const dealConflict = await readJsonSafe<{ code?: string; conflict?: { id?: string; incomingActionLogId?: string } }>(dealValidate)
+    expect(dealConflict?.code).toBe('record_lock_conflict')
+    const dealConflictId = dealConflict?.conflict?.id ?? null
+    const dealIncomingActionLogId = dealConflict?.conflict?.incomingActionLogId ?? null
+    expect(dealConflictId).toBeTruthy()
+    expect(dealIncomingActionLogId).toBeTruthy()
+    notificationSourceIds.push(dealConflictId!, dealIncomingActionLogId!)
+
+    await expect.poll(async () => {
+      drain()
+      return withClient(async (client) => {
+        const result = await client.query<{ body_variables: { changedFields?: string } }>(
+          'select body_variables from notifications where tenant_id=$1 and source_entity_id=$2 and recipient_user_id=$3',
+          [tenantId, dealConflictId, userId],
+        )
+        return result.rows[0]?.body_variables?.changedFields ?? null
+      })
+    }, { timeout: 45_000, message: 'Deal conflict notification projects dotted deal.* fields' }).toEqual(
+      expect.stringMatching(/(?=.*Title)(?=.*Value Amount)/),
+    )
+
+    await expect.poll(async () => {
+      drain()
+      return withClient(async (client) => {
+        const result = await client.query<{ body_variables: { changedRowsJson?: string } }>(
+          'select body_variables from notifications where tenant_id=$1 and source_entity_id=$2 and recipient_user_id=$3',
+          [tenantId, dealIncomingActionLogId, userId],
+        )
+        const raw = result.rows[0]?.body_variables?.changedRowsJson
+        return raw ? JSON.parse(raw) : null
+      })
+    }, { timeout: 45_000, message: 'Deal incoming-changes notification keeps Title and masks Value Amount for governed recipient' }).toEqual(
+      expect.arrayContaining([
+        { field: 'Title', current: updatedDealTitle, incoming: '-' },
+        { field: 'Value Amount', current: '••••', incoming: '-' },
+      ]),
+    )
+  } finally {
+    try {
+      if (instance && token && companyId && companyLockToken) {
+        await fixtureRequest(token, 'POST', '/api/record_locks/release', {
+          resourceKind: 'customers.company', resourceId: companyId, token: companyLockToken, reason: 'cancelled',
+        })
+      }
+      if (instance && token && dealId && dealLockToken) {
+        await fixtureRequest(token, 'POST', '/api/record_locks/release', {
+          resourceKind: 'customers.deal', resourceId: dealId, token: dealLockToken, reason: 'cancelled',
+        })
+      }
+      if (notificationSourceIds.length) {
+        await withClient((client) => client.query(
+          'delete from notifications where tenant_id=$1 and source_entity_id=any($2::uuid[])',
+          [tenantId, notificationSourceIds],
+        ))
+      }
+      await deleteEntityIfExists(request, adminToken, '/api/customers/deals', dealId)
+      await deleteEntityIfExists(request, adminToken, '/api/customers/companies', companyId)
       await deleteUserIfExists(request, superToken, userId)
       await deleteRoleIfExists(request, superToken, roleId)
     } finally {
