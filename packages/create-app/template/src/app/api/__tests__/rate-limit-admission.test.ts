@@ -46,6 +46,7 @@ jest.mock('@open-mercato/shared/lib/modules/resource-usage', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => null,
+  recordTelemetryHttpDuration: jest.fn(),
   reportTelemetryError: jest.fn(),
 }))
 jest.mock('@open-mercato/shared/modules/events', () => ({
