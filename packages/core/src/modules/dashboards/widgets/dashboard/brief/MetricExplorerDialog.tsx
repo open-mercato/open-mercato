@@ -281,7 +281,9 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, recor
   const formatAverage = metricKey === 'revenue' || metricKey === 'aov'
     ? formatValue
     : (value: number) => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(value)
-  const completeValues = values.slice(0, buckets?.completeCount ?? 0)
+  const completeStart = buckets?.completeStartIndex ?? 0
+  const completeEnd = completeStart + (buckets?.completeCount ?? 0)
+  const completeValues = values.slice(completeStart, completeEnd)
   const hasSeries = completeValues.length > 1
   const granularity = buckets?.granularity ?? getKpiAutoGranularity(range)
   // The arithmetic mean of the complete buckets; the band's centre line can be a different statistic.
@@ -305,7 +307,7 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, recor
       key: 'peak',
       label: t('dashboards.explorer.facts.peak'),
       value: hasPeak ? completeValues[peakIndex] : null,
-      note: hasPeak ? pointLabels[peakIndex] : undefined,
+      note: hasPeak ? pointLabels[completeStart + peakIndex] : undefined,
     },
   ]
   const truncated = breakdown?.metadata.truncated === true
@@ -448,7 +450,7 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, recor
                       <Sparkline
                         values={values}
                         band={signal?.band}
-                        completeCount={buckets?.completeCount}
+                        completeCount={completeEnd}
                         highlightIndexes={signal?.highlightIndexes}
                         pointLabels={pointLabels}
                         formatValue={formatValue}
@@ -474,7 +476,7 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, recor
                   </li>
                 ) : null}
                 {signal?.highlightIndexes?.length ? <li className="flex items-center gap-2"><span className="size-2.5 rounded-full bg-chart-1" aria-hidden="true" />{t('dashboards.widgets.brief.detail.legendSignal')}</li> : null}
-                {buckets && buckets.completeCount < values.length ? (
+                {completeEnd < values.length ? (
                   <li className="flex items-center gap-2"><span className="w-5 border-t-2 border-dotted border-chart-1" aria-hidden="true" />{t('dashboards.widgets.brief.detail.legendInProgress')}</li>
                 ) : null}
               </ul>

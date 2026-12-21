@@ -588,6 +588,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   }, [pendingScrollId, layout])
 
   const handleDateRangeChange = React.useCallback((next: DashboardGlobalDateRange) => {
+    if (layoutBusyRef.current) return
     if (viewingShared) {
       setSharedDateRange(next)
       setRefreshToken((value) => value + 1)
@@ -604,6 +605,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   // Filters of an own view are stored with the view, like its date range, so everyone it is shared
   // with opens it the same way. On a view shared by someone else the change is the viewer's own.
   const handleViewFiltersChange = React.useCallback((next: DashboardViewFilter[]) => {
+    if (layoutBusyRef.current) return
     if (viewingShared) {
       const nextPersonal = normalizePersonalViewFilters({ ...personalFiltersRef.current, [sharedViewKey(viewingShared)]: next }) ?? {}
       personalFiltersRef.current = nextPersonal
@@ -615,6 +617,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   }, [applyViewFilters, canConfigure, queueLayoutSave, viewingShared])
 
   const handleResetSharedFilters = React.useCallback(() => {
+    if (layoutBusyRef.current) return
     if (!viewingShared) return
     const key = sharedViewKey(viewingShared)
     const nextPersonal = Object.fromEntries(Object.entries(personalFiltersRef.current).filter(([viewKey]) => viewKey !== key))
@@ -630,6 +633,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   }, [])
 
   const handleResetLayout = React.useCallback(() => {
+    if (layoutBusyRef.current) return
     if (!canConfigure) return
     const allowed = new Set(allowedWidgetIds)
     const next = catalog.filter((meta) => meta.defaultEnabled && (!allowed.size || allowed.has(meta.id))).map((meta, index) => ({ id: generateId(), widgetId: meta.id, order: index, priority: index, size: meta.defaultSize ?? DEFAULT_SIZE, settings: meta.defaultSettings ?? null }))
@@ -665,6 +669,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   }, [updateLayout])
 
   const handleStartEditing = React.useCallback(() => {
+    if (layoutBusyRef.current) return
     if (!canConfigure || viewingShared) return
     draftBaselineRef.current = layoutRef.current
     historyRef.current = emptyLayoutHistory()
@@ -705,6 +710,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   }, [])
 
   const handleAddFromHeader = React.useCallback(() => {
+    if (layoutBusyRef.current) return
     if (!editing) handleStartEditing()
     setAddOpen(true)
   }, [editing, handleStartEditing])
@@ -732,6 +738,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   }, [isDraftDirty, queueLayoutSave, resetEditingSession, t])
 
   const handleApplyComposition = React.useCallback((result: ComposeResult) => {
+    if (layoutBusyRef.current) return
     if (!canConfigure || viewingShared) return
     setComposeOpen(false)
     if (!editingRef.current) handleStartEditing()
@@ -841,6 +848,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   }, [applyViewFilters])
 
   const handleSelectBrief = React.useCallback(() => {
+    if (layoutBusyRef.current) return
     if (editingRef.current) return
     setViewingShared(null)
     setSettingsId(null)
@@ -849,6 +857,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   }, [])
 
   const handleSetHomeDefault = React.useCallback((target: string) => {
+    if (layoutBusyRef.current) return
     if (!canConfigure) return
     const next = target === DASHBOARD_HOME_BRIEF || presetsRef.current.some((preset) => preset.id === target) ? target : null
     homeDefaultRef.current = next
@@ -857,6 +866,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   }, [canConfigure, queueLayoutSave])
 
   const handleSelectPreset = React.useCallback((id: string) => {
+    if (layoutBusyRef.current) return
     if (editingRef.current) return
     setViewingShared(null)
     setHomeMode('grid')
@@ -971,11 +981,12 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
     const preset: DashboardPreset = { id, name, items: layoutRef.current, preferences: { dateRange: dateRangeRef.current } }
     // The draft replaced the open view's tiles on screen only; that view keeps what it had before the draft.
     const baseline = draftBaselineRef.current
-    const base = presetsRef.current.map((entry) => entry.id === activePresetIdRef.current && baseline ? { ...entry, items: baseline, preferences: { ...entry.preferences, filters: viewFiltersRef.current } } : entry)
+    const base = presetsRef.current.map((entry) => entry.id === activePresetIdRef.current && baseline ? { ...entry, items: baseline, preferences: { ...entry.preferences, dateRange: dateRangeRef.current, filters: viewFiltersRef.current } } : entry)
     void saveNewView(preset, base, t('dashboard.v2.compose.savedAsView', { name }))
   }, [canConfigure, composed, saveNewView, t])
 
   const handleDeletePreset = React.useCallback(async (id: string) => {
+    if (layoutBusyRef.current) return
     if (!canConfigure || editingRef.current) return
     const target = presetsRef.current.find((preset) => preset.id === id)
     if (!target) return
@@ -1039,6 +1050,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   React.useEffect(() => { loadOwnSharesRef.current = loadOwnShares }, [loadOwnShares])
 
   const handleSelectShared = React.useCallback((view: SharedDashboardView) => {
+    if (layoutBusyRef.current) return
     if (editingRef.current) return
     setViewingShared(view)
     setSettingsId(null)
@@ -1057,6 +1069,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   }, [handleSelectShared, loading, sharedViews])
 
   const handleExitShared = React.useCallback(() => {
+    if (layoutBusyRef.current) return
     setViewingShared(null)
     setSharedDateRange(null)
     setRefreshToken((value) => value + 1)
@@ -1145,7 +1158,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   )
 
   if (loading) return <SkeletonGrid />
-  if (error && layout.length === 0 && !editing) return <ErrorMessage label={error} action={<Button type="button" variant="outline" onClick={() => { void load() }}>{t('dashboard.v2.refreshAll')}</Button>} />
+  if (error && !loadedRef.current) return <ErrorMessage label={error} action={<Button type="button" variant="outline" onClick={() => { void load() }}>{t('dashboard.v2.refreshAll')}</Button>} />
 
   const canUndo = historyRef.current.past.length > 0
   const canRedo = historyRef.current.future.length > 0
@@ -1158,7 +1171,7 @@ function ScopedDashboardScreen({ scopeVersion }: { scopeVersion: number }) {
   return (
     <DashboardCatalogProvider value={catalogContextValue}>
     <div className="flex flex-col gap-8" inert={layoutBusy} aria-busy={layoutBusy}>
-      <DashboardHeader dateRange={shownDateRange} canConfigure={canConfigure && !viewingShared} editing={editing} editingName={activePresetName} presets={presets} activePresetId={activePresetId} maxPresets={MAX_DASHBOARD_PRESETS} sharedViews={sharedViews} ownShares={ownShares} canShareOrganization={canShareOrganization} activeSharedKey={viewingShared ? sharedViewKey(viewingShared) : null} onSelectPreset={handleSelectPreset} onSelectShared={handleSelectShared} onCreateView={handleCreateView} onDateRangeChange={handleDateRangeChange} onRefreshAll={() => setRefreshToken((value) => value + 1)} homeMode={effectiveHomeMode} briefAvailable={!!briefMeta} onSelectBrief={briefMeta && !editing ? handleSelectBrief : undefined} homeDefault={homeDefault} toolsVisible={toolsVisible} onToggleTools={canConfigure && !viewingShared && !pageMeta ? toggleTools : undefined} filterRow={pageMeta || editing || (viewDimensions.length === 0 && effectiveViewFilters.length === 0) ? null : <ViewFilterRow dimensions={viewDimensions} value={effectiveViewFilters} onChange={handleViewFiltersChange} onReset={hasPersonalSet ? handleResetSharedFilters : undefined} />} />
+      <DashboardHeader busy={layoutBusy} dateRange={shownDateRange} canConfigure={canConfigure && !viewingShared} editing={editing} editingName={activePresetName} presets={presets} activePresetId={activePresetId} maxPresets={MAX_DASHBOARD_PRESETS} sharedViews={sharedViews} ownShares={ownShares} canShareOrganization={canShareOrganization} activeSharedKey={viewingShared ? sharedViewKey(viewingShared) : null} onSelectPreset={handleSelectPreset} onSelectShared={handleSelectShared} onCreateView={handleCreateView} onDateRangeChange={handleDateRangeChange} onRefreshAll={() => setRefreshToken((value) => value + 1)} homeMode={effectiveHomeMode} briefAvailable={!!briefMeta} onSelectBrief={briefMeta && !editing ? handleSelectBrief : undefined} homeDefault={homeDefault} toolsVisible={toolsVisible} onToggleTools={canConfigure && !viewingShared && !pageMeta ? toggleTools : undefined} filterRow={pageMeta || editing || (viewDimensions.length === 0 && effectiveViewFilters.length === 0) ? null : <ViewFilterRow dimensions={viewDimensions} value={effectiveViewFilters} onChange={handleViewFiltersChange} onReset={hasPersonalSet ? handleResetSharedFilters : undefined} />} />
       {editing ? null : <h1 className="sr-only">{pageHeading}</h1>}
       {!error && degraded && (
         <Alert status="warning">

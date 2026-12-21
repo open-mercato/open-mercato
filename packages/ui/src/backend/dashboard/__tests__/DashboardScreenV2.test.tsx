@@ -456,7 +456,10 @@ describe('DashboardScreenV2', () => {
   it('keeps a composed draft for retry if saving it as a new view fails', async () => {
     const view = { name: 'Pipeline', summary: 'Pending orders', items: [{ layout: { ...layoutResponse.layout.items[0], id: 'composed' }, rationale: null }] }
     ;(apiCall as jest.Mock).mockImplementation(async (url: string, init?: RequestInit) => {
-      if (init?.method === 'PUT') return { ok: false, status: 500, result: {} }
+      if (init?.method === 'PUT') {
+        const payload = JSON.parse(String(init.body))
+        return payload.presets.length === 1 ? { ok: true, status: 200, result: {} } : { ok: false, status: 500, result: {} }
+      }
       if (url.startsWith('/api/dashboards/compose')) return { ok: true, status: 200, result: { view, source: 'heuristic', repairs: [] } }
       return { ok: true, status: 200, result: layoutResponse }
     })
@@ -469,6 +472,8 @@ describe('DashboardScreenV2', () => {
       'dashboard.v2.compose.apply': 'Apply view',
       'dashboard.v2.compose.saveAsView': 'Save as view',
     } })
+    fireEvent.click(await screen.findByTitle('2026-06-01 - 2026-06-30'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Last 30 days' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Compose' }))
     fireEvent.change(await screen.findByRole('textbox', { name: 'Dashboard goal' }), { target: { value: 'Show my pending orders' } })
     fireEvent.click(screen.getByRole('button', { name: 'Generate' }))
@@ -477,6 +482,10 @@ describe('DashboardScreenV2', () => {
     expect(await screen.findByText('Save failed')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save as view' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+    const writes = (apiCall as jest.Mock).mock.calls.filter(([, init]) => init?.method === 'PUT')
+    expect(JSON.parse(writes.at(-1)[1].body).presets[0]).toMatchObject({
+      items: [{ id: 'item-1' }], preferences: { dateRange: { preset: 'last_30_days' } },
+    })
   })
 
   it('blocks undo and cancel until a pending save finishes', async () => {
@@ -500,21 +509,41 @@ describe('DashboardScreenV2', () => {
     expect(screen.queryByText('Widget Foo')).not.toBeInTheDocument()
   })
 
-  it('does not publish an organization view if the layout save failed and retains the name for retry', async () => {
-    ;(apiCall as jest.Mock).mockImplementation(async (url: string, init?: RequestInit) => {
-      if (init?.method === 'PUT') return { ok: false, status: 500, result: {} }
-      if (url.startsWith('/api/dashboards/views/shares')) return { ok: true, status: 200, result: { views: {}, canShareEveryone: true } }
-      return { ok: true, status: 200, result: layoutResponse }
-    })
+  it('blocks date changes in the shell header while creating a view', async () => {
+    let finish!: (value: unknown) => void
+    const pending = new Promise((resolve) => { finish = resolve })
+    ;(apiCall as jest.Mock).mockImplementation(async (_url: string, init?: RequestInit) =>
+      init?.method === 'PUT' ? pending : { ok: true, status: 200, result: layoutResponse })
     ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({ metadata: { id: 'foo', title: 'Widget Foo' }, Widget: () => null })
     renderWithProviders(<DashboardScreenV2 />, { dict })
     await screen.findByText('Widget Foo')
     fireEvent.click(screen.getByRole('button', { name: 'New view' }))
     fireEvent.change(await screen.findByRole('textbox', { name: 'New view' }), { target: { value: 'Our view' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    const dateButton = screen.getByTitle('2026-06-01 - 2026-06-30')
+    expect(dateButton.closest('header')).toHaveAttribute('inert')
+    // jsdom can still deliver synthetic clicks on an inert header. The handler also guards the queue.
+    fireEvent.click(dateButton)
+    fireEvent.click(await screen.findByRole('button', { name: 'Last 30 days' }))
+    await act(async () => { finish({ ok: true, status: 200, result: { ok: true } }) })
+    expect((apiCall as jest.Mock).mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1)
+    expect(await screen.findByRole('button', { name: 'Views: Our view' })).toBeEnabled()
+  })
+
+  it.each([true, false])('keeps the name for retry and skips sharing if creation fails (empty grid %s)', async (empty) => {
+    ;(apiCall as jest.Mock).mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') return { ok: false, status: 500, result: {} }
+      if (url.startsWith('/api/dashboards/views/shares')) return { ok: true, status: 200, result: { views: {}, canShareEveryone: true } }
+      return { ok: true, status: 200, result: empty ? { ...layoutResponse, layout: { ...layoutResponse.layout, items: [] } } : layoutResponse }
+    })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({ metadata: { id: 'foo', title: 'Widget Foo' }, Widget: () => null })
+    renderWithProviders(<DashboardScreenV2 />, { dict })
+    fireEvent.click(await screen.findByRole('button', { name: 'New view' }))
+    fireEvent.change(await screen.findByRole('textbox', { name: 'New view' }), { target: { value: 'Our view' } })
     fireEvent.click(await screen.findByText('Organization'))
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     expect(await screen.findByText('Save failed')).toBeInTheDocument()
-    expect(screen.getByText('Widget Foo')).toBeInTheDocument()
+    if (!empty) expect(screen.getByText('Widget Foo')).toBeInTheDocument()
     const writes = (apiCall as jest.Mock).mock.calls.filter(([, init]) => init?.method === 'PUT')
     expect(writes.map(([url]) => url)).toEqual(['/api/dashboards/layout'])
     fireEvent.click(screen.getByRole('button', { name: 'New view' }))

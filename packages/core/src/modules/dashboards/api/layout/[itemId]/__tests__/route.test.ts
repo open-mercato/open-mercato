@@ -80,10 +80,23 @@ describe('dashboards layout item route mutation guard', () => {
     expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
+  it('rejects a stale legacy write under the layout lock without changing the saved item', async () => {
+    const layout = { layoutJson: [{ id: layoutItemId, widgetId: 'sales-summary', size: 'md' }], updatedAt: new Date('2026-07-07T01:00:00Z') }
+    em.findOne.mockResolvedValue(layout)
+    const request = buildRequest()
+    request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', '2026-07-06T01:00:00.000Z')
+    const response = await PATCH(request, { params: { itemId: layoutItemId } })
+    expect(response.status).toBe(409)
+    expect(layout.layoutJson[0].size).toBe('md')
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
+  })
+
   it('runs the after-success hook after a successful write', async () => {
     const response = await PATCH(buildRequest(), { params: { itemId: layoutItemId } })
 
     expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ ok: true, updatedAt: expect.any(String) })
     expect(em.flush).toHaveBeenCalled()
     expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'dashboards.layout', resourceId: layoutItemId, operation: 'update' }),

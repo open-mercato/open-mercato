@@ -5,9 +5,11 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { getDashboardWidgets, loadDashboardWidgetModule } from '../widgetRegistry'
-import type { DashboardWidgetModule } from '@open-mercato/shared/modules/dashboard/widgets'
+import type { DashboardLayoutItem as LayoutItem, DashboardWidgetModule, DashboardWidgetSize } from '@open-mercato/shared/modules/dashboard/widgets'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { GripVertical, Plus, RefreshCw, Settings2, Trash2, X, Loader2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -17,17 +19,6 @@ import { WidgetDataBatchProvider } from '../widgetData'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('ui').child({ component: 'DashboardScreenLegacy' })
-
-type DashboardWidgetSize = 'sm' | 'md' | 'lg' | 'full'
-
-type LayoutItem = {
-  id: string
-  widgetId: string
-  order: number
-  priority?: number
-  size?: DashboardWidgetSize
-  settings?: unknown
-}
 
 type WidgetMeta = {
   id: string
@@ -53,6 +44,7 @@ type LayoutContext = {
 }
 
 type LayoutResponse = {
+  updatedAt?: string | null
   layout: { items: LayoutItem[] }
   widgets: WidgetMeta[]
   allowedWidgetIds: string[]
@@ -97,10 +89,15 @@ function generateId(): string {
 }
 
 export function DashboardScreenLegacy() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedLegacyDashboard key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function ScopedLegacyDashboard({ scopeVersion }: { scopeVersion: number }) {
   const t = useT()
   const tRef = React.useRef(t)
   tRef.current = t
-  const organizationScopeVersion = useOrganizationScopeVersion()
+  const versionRef = React.useRef<string | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [degraded, setDegraded] = React.useState(false)
@@ -142,6 +139,7 @@ export function DashboardScreenLegacy() {
         !hadPendingLayoutMutationAtStart
         && layoutRevisionAtStart === layoutRevisionRef.current
       ) {
+        versionRef.current = data.updatedAt ?? null
         setLayout(normalizedLayout)
       }
       setWidgetCatalog(data.widgets ?? [])
@@ -174,7 +172,7 @@ export function DashboardScreenLegacy() {
 
   React.useEffect(() => {
     load()
-  }, [load, organizationScopeVersion])
+  }, [load])
 
   const metaById = React.useMemo(() => {
     const map = new Map<string, WidgetMeta>()
@@ -222,61 +220,48 @@ export function DashboardScreenLegacy() {
     return meta.description
   }, [t])
 
-  const queueLayoutSave = React.useCallback((items: LayoutItem[]) => {
-    const layoutRevision = ++layoutRevisionRef.current
-    pendingLayoutRevisionsRef.current.add(layoutRevision)
+  // Serialize item edits and whole-layout changes. Each request carries the
+  // version returned by the preceding write in this organization.
+  const queueSave = React.useCallback((path: string, method: 'PUT' | 'PATCH', payload: unknown) => {
+    const revision = ++layoutRevisionRef.current
+    pendingLayoutRevisionsRef.current.add(revision)
     saveQueueRef.current = saveQueueRef.current.then(async () => {
       adjustSaving(1)
       try {
-        const payload = {
-          items: items.map((item, index) => ({
-            id: item.id,
-            widgetId: item.widgetId,
-            order: index,
-            priority: index,
-            size: item.size ?? DEFAULT_SIZE,
-            settings: item.settings ?? null,
-          })),
-        }
-        const call = await apiCall('/api/dashboards/layout', {
-          method: 'PUT',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(payload),
-        })
+        if (scopeVersion !== getCurrentOrganizationScopeVersion()) return
+        const call = await withScopedApiRequestHeaders(buildOptimisticLockHeader(versionRef.current), () =>
+          apiCall<{ updatedAt?: string }>(path, {
+            method,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          }),
+        )
+        if (scopeVersion !== getCurrentOrganizationScopeVersion()) return
         if (!call.ok) throw new Error(`Failed with status ${call.status}`)
+        if (call.result?.updatedAt) versionRef.current = call.result.updatedAt
         setError(null)
       } catch (err) {
+        if (scopeVersion !== getCurrentOrganizationScopeVersion()) return
         logger.error('Failed to save layout', { err })
         setError(t('dashboard.saveError'))
       } finally {
-        pendingLayoutRevisionsRef.current.delete(layoutRevision)
+        pendingLayoutRevisionsRef.current.delete(revision)
         adjustSaving(-1)
       }
     })
-  }, [adjustSaving, t])
+  }, [adjustSaving, scopeVersion, t])
 
-  const patchWidgetSettings = React.useCallback(async (
-    itemId: string,
-    nextSettings: unknown,
-    layoutRevision: number,
-  ) => {
-    adjustSaving(1)
-    try {
-      const call = await apiCall(`/api/dashboards/layout/${encodeURIComponent(itemId)}`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ settings: nextSettings }),
-      })
-      if (!call.ok) throw new Error(`Failed with status ${call.status}`)
-      setError(null)
-    } catch (err) {
-      logger.error('Failed to update widget settings', { err })
-      setError(t('dashboard.saveError'))
-    } finally {
-      pendingLayoutRevisionsRef.current.delete(layoutRevision)
-      adjustSaving(-1)
-    }
-  }, [adjustSaving, t])
+  const queueLayoutSave = React.useCallback((items: LayoutItem[]) => {
+    queueSave('/api/dashboards/layout', 'PUT', {
+      items: items.map((item, index) => ({
+        ...item,
+        order: index,
+        priority: index,
+        size: item.size ?? DEFAULT_SIZE,
+        settings: item.settings ?? null,
+      })),
+    })
+  }, [queueSave])
 
   const handleAddWidget = React.useCallback((widgetId: string) => {
     const meta = metaById.get(widgetId)
@@ -328,11 +313,9 @@ export function DashboardScreenLegacy() {
   }, [queueLayoutSave])
 
   const handleSettingsChange = React.useCallback((itemId: string, nextSettings: unknown) => {
-    const layoutRevision = ++layoutRevisionRef.current
-    pendingLayoutRevisionsRef.current.add(layoutRevision)
     setLayout((prev) => prev.map((item) => (item.id === itemId ? { ...item, settings: nextSettings } : item)))
-    void patchWidgetSettings(itemId, nextSettings, layoutRevision)
-  }, [patchWidgetSettings])
+    queueSave(`/api/dashboards/layout/${encodeURIComponent(itemId)}`, 'PATCH', { settings: nextSettings })
+  }, [queueSave])
 
   const toggleEditing = React.useCallback(() => {
     if (!canConfigure) return

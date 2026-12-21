@@ -10,6 +10,8 @@ import { dashboardLayoutItemPatchSchema } from '@open-mercato/core/modules/dashb
 import { resolveDashboardOrganization } from '@open-mercato/core/modules/dashboards/lib/layoutScope'
 import { normalizeLayoutState, serializeLayoutStateForStoredShape } from '@open-mercato/core/modules/dashboards/lib/layoutState'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { assertOptimisticLock, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
@@ -101,7 +103,8 @@ export async function PATCH(req: Request, ctx: { params?: { itemId?: string } })
   }
 
   // Serialize legacy item edits with full-layout saves so both work from the latest saved views.
-  const error = await em.transactional(async (tem) => {
+  const expected = readOptimisticLockExpected(req)
+  const outcome = await em.transactional(async (tem) => {
     const layout = await tem.findOne(DashboardLayout, {
       userId: scope.userId,
       tenantId: scope.tenantId,
@@ -110,6 +113,18 @@ export async function PATCH(req: Request, ctx: { params?: { itemId?: string } })
     }, { lockMode: LockMode.PESSIMISTIC_WRITE })
     if (!layout) {
       return NextResponse.json({ error: 'Layout not found' }, { status: 404 })
+    }
+
+    try {
+      assertOptimisticLock({
+        resourceKind: RESOURCE_KIND,
+        resourceId: scope.userId,
+        expected,
+        current: layout.updatedAt ?? layout.createdAt ?? null,
+      })
+    } catch (error) {
+      if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+      throw error
     }
 
     const layoutState = normalizeLayoutState(layout.layoutJson)
@@ -129,13 +144,13 @@ export async function PATCH(req: Request, ctx: { params?: { itemId?: string } })
     layout.layoutJson = serializeLayoutStateForStoredShape(layout.layoutJson, { ...layoutState, items })
     layout.updatedAt = new Date()
     await tem.flush()
-    return null
+    return layout.updatedAt.toISOString()
   })
-  if (error) return error
+  if (outcome instanceof Response) return outcome
 
   await guardResult.runAfterSuccess()
 
-  return NextResponse.json({ ok: true })
+  return NextResponse.json({ ok: true, updatedAt: outcome })
 }
 
 const layoutItemParamsSchema = z.object({
@@ -152,13 +167,14 @@ const layoutItemPatchDoc: OpenApiMethodDoc = {
     description: 'Payload containing the new size or settings for the widget.',
   },
   responses: [
-    { status: 200, description: 'Layout item updated.', schema: dashboardsOkSchema },
+    { status: 200, description: 'Layout item updated.', schema: dashboardsOkSchema.safeExtend({ updatedAt: z.string() }) },
   ],
   errors: [
     { status: 400, description: 'Invalid payload or missing item id', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Missing dashboards.configure feature', schema: dashboardsErrorSchema },
     { status: 404, description: 'Item not found', schema: dashboardsErrorSchema },
+    { status: 409, description: 'The layout changed since it was loaded.', schema: dashboardsErrorSchema },
   ],
 }
 

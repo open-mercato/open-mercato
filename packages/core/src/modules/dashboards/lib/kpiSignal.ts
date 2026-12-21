@@ -16,6 +16,8 @@ export function isKpiSignalMode(value: unknown): value is KpiSignalMode {
 
 export type KpiSeriesBuckets = {
   values: number[]
+  /** Offset into values when the first displayed period starts before the selected range. */
+  completeStartIndex: number
   completeCount: number
 }
 
@@ -92,9 +94,8 @@ export function resolveSeriesWindow(request: WidgetDataRequest, { weekStartsOn, 
 }
 
 /**
- * Lays the grouped series onto every bucket of the requested window so gaps count as zero
- * (or are skipped for averages), and reports how many leading buckets are complete — the
- * bucket containing `now` is still filling up and must not be judged against the limits.
+ * Keep clipped buckets for charts and exports. Only periods wholly inside the requested
+ * window and finished before today contribute to facts and process limits.
  */
 export function buildSeriesBuckets(
   response: Pick<WidgetDataResponse, 'data'>,
@@ -119,19 +120,27 @@ export function buildSeriesBuckets(
     const next = nextBucket(cursor, window.granularity)
     const key = toIsoDay(cursor)
     const value = byBucket.get(key)
-    const isComplete = next <= today && next.getTime() - DAY_MS <= window.to.getTime()
     if (value !== undefined || options.fillMissing) {
       starts.push(cursor)
       values.push(value ?? 0)
-      if (isComplete) completeCount = values.length
+      if (cursor >= window.from && next <= today && next.getTime() - DAY_MS <= window.to.getTime()) completeCount++
     }
     cursor = next
   }
-  return { starts, values, completeCount }
+  // An average with no observations in the clipped first period has no leading point to skip.
+  const completeStartIndex = starts[0] && starts[0] < window.from ? 1 : 0
+  return { starts, values, completeStartIndex, completeCount }
 }
 
 export function analyzeKpiSeries(buckets: KpiSeriesBuckets): ProcessBehaviorResult {
-  return analyzeProcessBehavior(buckets.values.slice(0, buckets.completeCount))
+  const { values, completeStartIndex, completeCount } = buckets
+  const result = analyzeProcessBehavior(values.slice(completeStartIndex, completeStartIndex + completeCount))
+  if (!completeStartIndex) return result
+  return {
+    ...result,
+    outsideIndexes: result.outsideIndexes.map((index) => index + completeStartIndex),
+    signalIndexes: result.signalIndexes.map((index) => index + completeStartIndex),
+  }
 }
 
 type Translate = (key: string, fallback: string, params?: Record<string, string | number>) => string
@@ -153,7 +162,8 @@ export function toKpiSignal(
     { lower: formatValue(result.lower), upper: formatValue(result.upper), centre: formatValue(result.centre), count: buckets.completeCount },
   )
   const highlightIndexes = Array.from(new Set([...result.outsideIndexes, ...result.signalIndexes])).sort((left, right) => left - right)
-  const base = { band, completeCount: buckets.completeCount, highlightIndexes }
+  // Sparkline needs the position at which the dotted tail begins, including the leading point.
+  const base = { band, completeCount: buckets.completeStartIndex + buckets.completeCount, highlightIndexes }
   if (result.status === 'routine') {
     return {
       ...base,

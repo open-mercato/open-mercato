@@ -97,7 +97,8 @@ describe('computeInsights', () => {
       ...createProviderDeps(),
     }
     const scope = { tenantId: 'tenant-1' }
-    const range = { ...RANGE, from: '2026-04-06', to: '2026-06-27' }
+    // Sunday through Saturday covers twelve full Sunday weeks and eleven full Monday weeks.
+    const range = { ...RANGE, from: '2026-04-05', to: '2026-06-27' }
     const monday = await computeInsights(deps, scope, range)
     const sunday = await computeInsights({ ...deps, weekStartsOn: 0 }, scope, range)
     const repeated = await computeInsights({ ...deps, weekStartsOn: 0 }, scope, range)

@@ -66,8 +66,15 @@ async function loadScopeLayout(em: EntityManager, scope: LayoutScope, options?: 
     organizationId: scope.organizationId,
     deletedAt: null,
   }
-  if (options?.lock) return await em.findOne(DashboardLayout, where, { lockMode: LockMode.PESSIMISTIC_WRITE })
-  return await em.findOne(DashboardLayout, where)
+  if (!options?.lock) return await em.findOne(DashboardLayout, where)
+  const lock = { lockMode: LockMode.PESSIMISTIC_WRITE } as const
+  const row = await em.findOne(DashboardLayout, where, lock)
+  if (row || (scope.tenantId && scope.organizationId)) return row
+  // PostgreSQL permits duplicate NULLs in the layout's composite unique key.
+  // For a first visit in an all-organizations scope, serialize creation on the owner.
+  await findOneWithDecryption(em, User, { id: scope.userId, deletedAt: null },
+    { ...lock, fields: ['id'] }, { tenantId: scope.tenantId, organizationId: scope.organizationId })
+  return await em.findOne(DashboardLayout, where, lock)
 }
 
 type SavedLayoutOutcome = {
@@ -143,106 +150,127 @@ export async function GET(req: Request) {
   // legitimately empty on a healthy registry is still pruned and seeded as before.
   const hasRegisteredWidgets = widgets.length > 0
 
-  let layout = await loadScopeLayout(em, scope)
-  const layoutState: DashboardLayoutState = layout ? normalizeLayoutState(layout.layoutJson) : { items: [] }
   const allowedIdSet = new Set(allowedIds)
-  // Drop widgets the caller may no longer see from saved presets too (reindexed), so a
-  // preset can never resurrect a forbidden widget when switched to.
-  const presets = layoutState.presets?.map((preset) => ({
-    ...preset,
-    items: preset.items
-      .filter((item) => allowedIdSet.has(item.widgetId))
-      .map((item, index) => ({ ...item, order: index, priority: index })),
-  }))
-  const activePresetId = presets?.some((preset) => preset.id === layoutState.activePresetId) ? layoutState.activePresetId : undefined
-  const homeDefault = resolveHomeDefault(layoutState.homeDefault, presets)
-  let state: DashboardLayoutState = {
-    items: layoutState.items,
-    ...(layoutState.preferences ? { preferences: layoutState.preferences } : {}),
-    ...(presets ? { presets } : {}),
-    ...(activePresetId ? { activePresetId } : {}),
-    ...(homeDefault ? { homeDefault } : {}),
-    ...(layoutState.starterViews ? { starterViews: layoutState.starterViews } : {}),
-  }
-  let hasChanged = false
+  const prepareLayout = async (layout: DashboardLayout | null) => {
+    const layoutState: DashboardLayoutState = layout ? normalizeLayoutState(layout.layoutJson) : { items: [] }
+    // Drop widgets the caller may no longer see from saved presets too (reindexed), so a
+    // preset can never resurrect a forbidden widget when switched to.
+    const presets = !hasRegisteredWidgets && !auth.isApiKey ? layoutState.presets : layoutState.presets?.map((preset) => ({
+      ...preset,
+      items: preset.items
+        .filter((item) => allowedIdSet.has(item.widgetId))
+        .map((item, index) => ({ ...item, order: index, priority: index })),
+    }))
+    const activePresetId = presets?.some((preset) => preset.id === layoutState.activePresetId) ? layoutState.activePresetId : undefined
+    const homeDefault = resolveHomeDefault(layoutState.homeDefault, presets)
+    let state: DashboardLayoutState = {
+      items: layoutState.items,
+      ...(layoutState.preferences ? { preferences: layoutState.preferences } : {}),
+      ...(presets ? { presets } : {}),
+      ...(activePresetId ? { activePresetId } : {}),
+      ...(homeDefault ? { homeDefault } : {}),
+      ...(layoutState.starterViews ? { starterViews: layoutState.starterViews } : {}),
+    }
+    let hasChanged = false
 
-  // A starter view a module ships is offered once per layout, to a caller who can see it: a new
-  // layout starts with it, a layout the user never changed gets it in front, any other layout is
-  // only marked. With several pending views the first one opens; all of them count as offered.
-  const viewAccess = { allowedWidgetIds: allowedIdSet, grantedFeatures: effectiveFeatures }
-  const pendingViews = hasRegisteredWidgets && !auth.isApiKey
-    ? listStarterViews().filter((view) => !state.starterViews?.includes(view.id) && canSeeStarterView(view, viewAccess))
-    : []
-  const pendingViewIds = pendingViews.map((view) => view.id)
-  const translate = pendingViews.length > 0 ? (await resolveTranslations()).translate : null
-  const starterView = translate ? buildStarterView(pendingViews[0], viewAccess, translate) : null
+    // A starter view a module ships is offered once per layout, to a caller who can see it: a new
+    // layout starts with it, a layout the user never changed gets it in front, any other layout is
+    // only marked. With several pending views the first one opens; all of them count as offered.
+    const viewAccess = { allowedWidgetIds: allowedIdSet, grantedFeatures: effectiveFeatures }
+    const pendingViews = hasRegisteredWidgets && !auth.isApiKey
+      ? listStarterViews().filter((view) => !state.starterViews?.includes(view.id) && canSeeStarterView(view, viewAccess))
+      : []
+    const pendingViewIds = pendingViews.map((view) => view.id)
+    const translate = pendingViews.length > 0 ? (await resolveTranslations()).translate : null
+    const starterView = translate ? buildStarterView(pendingViews[0], viewAccess, translate) : null
 
-  if (!layout) {
-    if (starterView) {
-      state = applyStarterView(state, starterView, pendingViewIds, '')
-    } else {
-      const defaults = allowedWidgets.filter((widget) => widget.metadata.defaultEnabled)
-      state = {
-        items: defaults.map((widget, index) => ({
-          id: randomUUID(),
-          widgetId: widget.metadata.id,
-          order: index,
-          priority: index,
-          size: widget.metadata.defaultSize ?? DEFAULT_SIZE,
-          settings: widget.metadata.defaultSettings ?? undefined,
-        })),
+    if (!layout) {
+      if (starterView) {
+        state = applyStarterView(state, starterView, pendingViewIds, '')
+      } else {
+        const defaults = allowedWidgets.filter((widget) => widget.metadata.defaultEnabled)
+        state = {
+          items: defaults.map((widget, index) => ({
+            id: randomUUID(),
+            widgetId: widget.metadata.id,
+            order: index,
+            priority: index,
+            size: widget.metadata.defaultSize ?? DEFAULT_SIZE,
+            settings: widget.metadata.defaultSettings ?? undefined,
+          })),
+        }
+      }
+      hasChanged = hasRegisteredWidgets && !auth.isApiKey
+    } else if (hasRegisteredWidgets || auth.isApiKey) {
+      const originalItems = layoutState.items
+      let items = state.items
+      const filtered = items.filter((item) => allowedIds.includes(item.widgetId))
+      if (filtered.length !== items.length) {
+        hasChanged = true
+        items = filtered
+      }
+      items = items.map((item, index) => (item.order !== index || item.priority !== index ? { ...item, order: index, priority: index } : item))
+      if (haveLayoutItemsChanged(originalItems, items)) {
+        hasChanged = true
+      }
+      state = { ...state, items }
+      if (starterView && translate) {
+        const untouched = isUntouchedLayout(state, widgets.map((widget) => ({
+          id: widget.metadata.id,
+          defaultEnabled: !!widget.metadata.defaultEnabled,
+          defaultSize: widget.metadata.defaultSize ?? null,
+          defaultSettings: widget.metadata.defaultSettings ?? null,
+        })))
+        state = untouched
+          ? applyStarterView(state, starterView, pendingViewIds, translate('dashboards.defaultViews.previousName', 'My dashboard'))
+          : markStarterViewsConsidered(state, pendingViewIds)
+        hasChanged = true
       }
     }
-    if (hasRegisteredWidgets && !auth.isApiKey) {
-      const now = new Date()
-      layout = em.create(DashboardLayout, {
-        userId: scope.userId,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        layoutJson: serializeLayoutStateForStoredShape([], state),
-        createdAt: now,
-        updatedAt: now,
-      })
-      em.persist(layout)
-      hasChanged = true
-    }
-  } else if (hasRegisteredWidgets || auth.isApiKey) {
-    const existingLayout = layout
-    const originalItems = layoutState.items
-    let items = state.items
-    const filtered = items.filter((item) => allowedIds.includes(item.widgetId))
-    if (filtered.length !== items.length) {
-      hasChanged = true
-      items = filtered
-    }
-    items = items.map((item, index) => (item.order !== index || item.priority !== index ? { ...item, order: index, priority: index } : item))
-    if (haveLayoutItemsChanged(originalItems, items)) {
-      hasChanged = true
-    }
-    state = { ...state, items }
-    if (starterView && translate) {
-      const untouched = isUntouchedLayout(state, widgets.map((widget) => ({
-        id: widget.metadata.id,
-        defaultEnabled: !!widget.metadata.defaultEnabled,
-        defaultSize: widget.metadata.defaultSize ?? null,
-        defaultSettings: widget.metadata.defaultSettings ?? null,
-      })))
-      state = untouched
-        ? applyStarterView(state, starterView, pendingViewIds, translate('dashboards.defaultViews.previousName', 'My dashboard'))
-        : markStarterViewsConsidered(state, pendingViewIds)
-      hasChanged = true
-    }
-    if (!auth.isApiKey) {
-      existingLayout.layoutJson = serializeLayoutStateForStoredShape(existingLayout.layoutJson, state)
-    }
-    layout = existingLayout
+    return { state, hasChanged }
   }
 
-  if (hasChanged && !auth.isApiKey) {
-    await em.flush()
+  // The common case is read-only. Only initialization, pruning and new starter
+  // views need a lock. Derive those changes again from the locked row so that a
+  // concurrent save cannot be overwritten by the original GET snapshot.
+  let layout = await loadScopeLayout(em, scope)
+  const initial = await prepareLayout(layout)
+  let state = initial.state
+  if (initial.hasChanged && !auth.isApiKey) {
+    try {
+      const current = await em.transactional(async (tem) => {
+        let row = await loadScopeLayout(tem, scope, { lock: true })
+        const prepared = !row && !layout ? initial : await prepareLayout(row)
+        if (!prepared.hasChanged) return { layout: row, state: prepared.state }
+        const now = new Date()
+        if (!row) {
+          row = tem.create(DashboardLayout, {
+            ...scope,
+            layoutJson: serializeLayoutStateForStoredShape([], prepared.state),
+            createdAt: now,
+            updatedAt: now,
+          })
+          tem.persist(row)
+        } else {
+          row.layoutJson = serializeLayoutStateForStoredShape(row.layoutJson, prepared.state)
+          row.updatedAt = now
+        }
+        await tem.flush()
+        return { layout: row, state: prepared.state }
+      }, { clear: true })
+      layout = current.layout
+      state = current.state
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error
+      // Two first visits may both see no row. Read the winner outside the failed transaction.
+      const winner = await loadScopeLayout(em.fork({ clear: true }), scope)
+      if (!winner) throw error
+      layout = winner
+      state = (await prepareLayout(winner)).state
+    }
   }
 
-  const canConfigure = authorizeFeatures(['dashboards.configure'], {
+  const canConfigure = hasRegisteredWidgets && authorizeFeatures(['dashboards.configure'], {
     grantedFeatures: effectiveFeatures,
   })
 

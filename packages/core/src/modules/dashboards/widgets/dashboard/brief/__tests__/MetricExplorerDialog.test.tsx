@@ -14,6 +14,10 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/logger', () => ({ createLogger: () => ({ child: () => ({ error: jest.fn() }) }) }))
 jest.mock('@open-mercato/ui/backend/dashboard/widgetData', () => ({ useWidgetData: () => mockFetch }))
+jest.mock('@open-mercato/ui/primitives/date-locale-settings', () => ({
+  ...jest.requireActual('@open-mercato/ui/primitives/date-locale-settings'),
+  useWeekStartsOn: () => 1,
+}))
 jest.mock('@open-mercato/shared/lib/crud/exporters', () => ({
   serializeExport: (data: PreparedExport) => mockExport(data),
 }))
@@ -21,7 +25,9 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() })
 jest.mock('@open-mercato/ui/backend/charts', () => ({
   BreakdownList: jest.requireActual('@open-mercato/ui/backend/charts/BreakdownList').BreakdownList,
   relativeChange: () => null,
-  KpiCard: ({ title, value }: { title: string; value: number | null }) => <span data-testid={title}>{value}</span>,
+  KpiCard: ({ title, value, comparisonLabel }: { title: string; value: number | null; comparisonLabel?: string }) => (
+    <span data-testid={title} data-note={comparisonLabel}>{value}</span>
+  ),
   Sparkline: ({ pointLabels }: { pointLabels: string[] }) => <span data-testid="chart">{pointLabels.join(',')}</span>,
 }))
 
@@ -47,6 +53,27 @@ describe('MetricExplorerDialog', () => {
   afterEach(() => {
     jest.restoreAllMocks()
     jest.useRealTimers()
+  })
+
+  it('keeps the clipped first week on the chart and CSV without skewing the average or peak date', async () => {
+    mockFetch.mockResolvedValue(response([
+      { groupKey: '2026-08-31', value: 1000 },
+      { groupKey: '2026-09-07', value: 4 },
+      { groupKey: '2026-09-14', value: 9 },
+      { groupKey: '2026-09-21', value: 6 },
+      { groupKey: '2026-09-28', value: 5 },
+    ], 1024))
+    render(<MetricExplorerDialog {...props} range={{ ...range, from: '2026-09-02', to: '2026-10-04' }} />)
+    expect(await screen.findByTestId('chart')).toHaveTextContent('31 Aug,7 Sept,14 Sept,21 Sept,28 Sept')
+    expect(screen.getByTestId('dashboards.explorer.facts.average')).toHaveTextContent(/^6$/)
+    const peak = screen.getByTestId('dashboards.explorer.facts.peak')
+    expect(peak).toHaveTextContent(/^9$/)
+    expect(peak).toHaveAttribute('data-note', '14 Sept')
+    expect(screen.queryByText('dashboards.widgets.brief.detail.legendInProgress')).toBeNull()
+    fireEvent.click(exportButton())
+    const rows = mockExport.mock.calls[0][0].rows
+    expect(rows).toHaveLength(5)
+    expect(rows[0]).toEqual({ date: '2026-08-31', value: 1000 })
   })
 
   it('exports observed AOV dates and excludes the unfinished day from facts on short series', async () => {

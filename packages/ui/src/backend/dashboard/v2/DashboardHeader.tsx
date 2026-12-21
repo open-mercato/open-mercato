@@ -32,6 +32,7 @@ export type NewViewAudience = 'private' | 'organization'
 type CreateView = (name: string, audience?: NewViewAudience) => void | Promise<boolean | void>
 
 export type DashboardHeaderProps = {
+  busy?: boolean
   dateRange: DashboardGlobalDateRange
   canConfigure: boolean
   editing: boolean
@@ -88,6 +89,7 @@ export function DashboardHeader({
   toolsVisible = true,
   onToggleTools,
   filterRow,
+  busy = false,
 }: DashboardHeaderProps) {
   const t = useT()
   const slot = useAppShellSubheaderSlot()
@@ -97,7 +99,7 @@ export function DashboardHeader({
 
   if (editing) {
     return place(
-      <header className={barClass}>
+      <header className={barClass} inert={busy} aria-busy={busy}>
         <div className="flex min-w-0 items-center gap-3">
           <h1 className="truncate text-lg tracking-tight text-foreground">
             {editingName
@@ -114,7 +116,7 @@ export function DashboardHeader({
   const activePreset = !briefActive && !activeSharedKey ? presets.find((preset) => preset.id === activePresetId) ?? null : null
   return place(
     <>
-    <header className={barClass}>
+    <header className={barClass} inert={busy} aria-busy={busy}>
       <ViewTabs
         briefAvailable={briefAvailable && !!onSelectBrief}
         briefActive={briefActive}
@@ -146,7 +148,7 @@ export function DashboardHeader({
       </div>
     </header>
     {filterRow ? (
-      <div className={slot ? FILTER_ROW_DOCKED_CLASS : FILTER_ROW_INLINE_CLASS} data-slot="view-filter-row">{filterRow}</div>
+      <div className={slot ? FILTER_ROW_DOCKED_CLASS : FILTER_ROW_INLINE_CLASS} data-slot="view-filter-row" inert={busy}>{filterRow}</div>
     ) : null}
     </>
   )

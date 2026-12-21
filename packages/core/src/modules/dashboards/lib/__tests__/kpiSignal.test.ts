@@ -73,14 +73,26 @@ describe('buildSeriesBuckets', () => {
     expect(buckets.completeCount).toBe(4)
   })
 
-  it('aligns weekly buckets to Monday', () => {
+  it('keeps the first Monday bucket but omits its partial week from the complete count', () => {
     const buckets = buildSeriesBuckets(
       response([['2026-10-05T00:00:00.000Z', 4], ['2026-10-12T00:00:00.000Z', 6]]),
       { from: new Date('2026-10-01T00:00:00.000Z'), to: new Date('2026-10-18T00:00:00.000Z'), granularity: 'week' },
       { fillMissing: true, now: new Date('2026-10-25T00:00:00.000Z') },
     )
     expect(buckets.values).toEqual([0, 4, 6])
-    expect(buckets.completeCount).toBe(3)
+    expect(buckets.completeStartIndex).toBe(1)
+    expect(buckets.completeCount).toBe(2)
+  })
+
+  it('keeps the first observed average when the partial opening month is absent', () => {
+    const buckets = buildSeriesBuckets(
+      response([['2026-07-01', 10], ['2026-08-01', 20], ['2026-09-01', 30]]),
+      { from: new Date('2026-06-15'), to: new Date('2026-09-12'), granularity: 'month' },
+      { fillMissing: false, now: new Date('2026-10-25T00:00:00.000Z') },
+    )
+    expect(buckets.values).toEqual([10, 20, 30])
+    expect(buckets.completeStartIndex).toBe(0)
+    expect(buckets.completeCount).toBe(2)
   })
 })
 
@@ -99,8 +111,25 @@ describe('resolveKpiSignal', () => {
     })
     expect(resolved?.values).toEqual([4, 6])
     expect(resolved?.starts.map((start) => start.toISOString().slice(0, 10))).toEqual(['2026-10-11', '2026-10-18'])
-    expect(resolved?.completeCount).toBe(1)
+    expect(resolved?.completeStartIndex).toBe(1)
+    expect(resolved?.completeCount).toBe(0)
     expect(resolved?.signal).toBeUndefined()
+  })
+
+  it('excludes clipped weeks from the signal while keeping the original highlight and dotted tail positions', () => {
+    const request: WidgetDataRequest = {
+      ...dailyRequest,
+      groupBy: { field: 'placedAt', granularity: 'week' },
+      dateRange: { field: 'placedAt', from: '2026-07-14', to: '2026-10-15' },
+    }
+    const weeks = [900, 10, 12, 9, 11, 10, 13, 9, 11, 12, 10, 11, 60, 800]
+    const points = weeks.map((value, index): [string, number] => [new Date(Date.UTC(2026, 6, 13 + index * 7)).toISOString(), value])
+    const resolved = resolveKpiSignal(response(points), request, { fillMissing: true, t, formatValue: format, now })
+    expect(resolved?.values).toEqual(weeks)
+    expect(resolved?.completeCount).toBe(12)
+    expect(resolved?.signal?.description).toContain('from 12 complete periods')
+    expect(resolved?.signal?.highlightIndexes).toEqual([12])
+    expect(resolved?.signal?.completeCount).toBe(13)
   })
 
   it('preserves actual observation dates and real zero averages, skipping absent and null values', () => {

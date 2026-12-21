@@ -49,7 +49,9 @@ test.describe('TC-DASH-028: concurrent dashboard layout saves', () => {
     const stamp = Date.now()
 
     try {
-      const { updatedAt: version } = await readLayout(request, token)
+      const [first, second] = await Promise.all([readLayout(request, token), readLayout(request, token)])
+      expect(second.updatedAt).toBe(first.updatedAt)
+      const version = first.updatedAt
       const names = [`QA TC-DASH-028 first ${stamp}`, `QA TC-DASH-028 second ${stamp}`]
       const responses = await Promise.all(names.map((name) => apiRequest(request, 'PUT', LAYOUT, {
         token,
@@ -68,7 +70,9 @@ test.describe('TC-DASH-028: concurrent dashboard layout saves', () => {
 
       const itemId = stored.layout.items?.[0]?.id
       if (!itemId) throw new Error('The saved view must have an orders widget')
-      const patch = await apiRequest(request, 'PATCH', `${LAYOUT}/${itemId}`, { token, data: { size: 'lg' } })
+      const patch = await apiRequest(request, 'PATCH', `${LAYOUT}/${itemId}`, {
+        token, data: { size: 'lg' }, headers: { [LOCK_HEADER]: stored.updatedAt },
+      })
       expect(patch.status()).toBe(200)
       const patched = await readLayout(request, token)
       expect(patched.layout.items?.[0]?.size).toBe('lg')
@@ -76,6 +80,12 @@ test.describe('TC-DASH-028: concurrent dashboard layout saves', () => {
       expect(patched.layout.activePresetId).toBe(presetId)
       expect(patched.layout.presets).toEqual(stored.layout.presets)
       expect(patched.updatedAt).not.toBe(stored.updatedAt)
+      expect(await readJsonSafe<{ updatedAt: string }>(patch)).toMatchObject({ updatedAt: patched.updatedAt })
+
+      const stalePatch = await apiRequest(request, 'PATCH', `${LAYOUT}/${itemId}`, {
+        token, data: { size: 'sm' }, headers: { [LOCK_HEADER]: stored.updatedAt }, retryTransport: false,
+      })
+      expect(stalePatch.status()).toBe(409)
 
       const stale = await apiRequest(request, 'PUT', LAYOUT, {
         token,

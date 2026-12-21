@@ -13,6 +13,10 @@ jest.setTimeout(20000)
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
+  withScopedApiRequestHeaders: (headers: Record<string, string>, operation: () => Promise<unknown>) => {
+    mockHeaders.push(headers)
+    return operation()
+  },
 }))
 
 jest.mock('../widgetRegistry', () => ({
@@ -20,7 +24,13 @@ jest.mock('../widgetRegistry', () => ({
   loadDashboardWidgetModule: jest.fn(),
 }))
 
+const mockHeaders: Array<Record<string, string>> = []
 let mockOrganizationScopeVersion = 0
+
+jest.mock('@open-mercato/shared/lib/frontend/organizationEvents', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/frontend/organizationEvents'),
+  getCurrentOrganizationScopeVersion: () => mockOrganizationScopeVersion,
+}))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => mockOrganizationScopeVersion,
@@ -119,6 +129,7 @@ function MockWidget() {
 describe('DashboardScreen', () => {
   beforeEach(() => {
     jest.resetAllMocks()
+    mockHeaders.length = 0
     mockOrganizationScopeVersion = 0
     ;(getDashboardWidgets as jest.Mock).mockReturnValue([{ key: 'foo.loader', loader: jest.fn() }])
     ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({
@@ -177,7 +188,25 @@ describe('DashboardScreen', () => {
     })
   })
 
-  it('does not replace optimistic layout changes with a reload started while saves are pending', async () => {
+  it('sends the loaded version and preserves v2 metadata through a legacy whole-layout save', async () => {
+    const item = { ...widgetResponse.layout.items[0], height: 'lg', accent: 'info', query: { entityType: 'sales:orders', dateField: 'placedAt' } }
+    const version = '2026-07-07T01:00:00.000Z'
+    const updated = '2026-07-07T02:00:00.000Z'
+    ;(apiCall as jest.Mock).mockImplementation(async (_url: string, options?: RequestInit) => options?.method
+      ? successfulApiCall({ updatedAt: updated })
+      : successfulApiCall({ ...widgetResponse, updatedAt: version, layout: { items: [item] }, widgets: [...widgetResponse.widgets, secondWidget], allowedWidgetIds: ['foo', 'bar'] }))
+    renderWithProviders(<DashboardScreenLegacy />, { dict })
+    fireEvent.click(await screen.findByRole('button', { name: 'Customize' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Widget Bar' }))
+    await waitFor(() => expect(mockHeaders).toHaveLength(1))
+    expect(mockHeaders[0]).toEqual({ 'x-om-ext-optimistic-lock-expected-updated-at': version })
+    const [, options] = (apiCall as jest.Mock).mock.calls.find(([, request]) => request?.method === 'PUT')
+    expect(JSON.parse(options.body).items[0]).toMatchObject(item)
+    fireEvent.click(screen.getAllByRole('button', { name: 'dashboard.widget.remove' })[0])
+    await waitFor(() => expect(mockHeaders[1]).toEqual({ 'x-om-ext-optimistic-lock-expected-updated-at': updated }))
+  })
+
+  it('drops queued writes and optimistic changes when switching organizations during a save', async () => {
     const firstSave = deferred<unknown>()
     const staleReload = deferred<unknown>()
     let getCount = 0
@@ -224,12 +253,13 @@ describe('DashboardScreen', () => {
     })
 
     expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
-    expect(screen.getByText('Widget Bar')).toBeInTheDocument()
+    expect(screen.queryByText('Widget Bar')).not.toBeInTheDocument()
 
     await act(async () => {
       firstSave.resolve(successfulApiCall(null))
     })
-    await waitFor(() => expect(putCount).toBe(2))
+    expect(putCount).toBe(1)
+    expect(screen.queryByText('Widget Bar')).not.toBeInTheDocument()
   })
 
   it('shows an error when the layout request fails', async () => {
