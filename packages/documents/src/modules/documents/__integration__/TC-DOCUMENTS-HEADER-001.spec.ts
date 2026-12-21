@@ -22,10 +22,12 @@ const LOCALE_COPY = {
   en: {
     title: 'Document',
     backToList: 'Back to documents',
+    unarchive: 'Unarchive',
   },
   pl: {
     title: 'Dokument',
     backToList: 'Wróć do dokumentów',
+    unarchive: 'Przywróć z archiwum',
   },
 } as const
 
@@ -59,15 +61,17 @@ async function deleteDocumentIfExists(
 async function assertNoHeaderOverlap(page: Page, expectedTitle: string, expectedBack: string, context: string): Promise<void> {
   const heading = page.getByRole('heading', { level: 1, name: expectedTitle, exact: true })
   const backLink = page.getByRole('link', { name: expectedBack, exact: true })
-  await expect(heading, context).toBeVisible()
-  await expect(backLink, context).toBeVisible()
+  await expect(heading, context).toBeVisible({ timeout: 30_000 })
+  await expect(backLink, context).toBeVisible({ timeout: 30_000 })
+  await expect(backLink, `${context}: back link href`).toHaveAttribute('href', '/backend/documents')
   await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
 
   const geometry = await page.evaluate(({ title, back }) => {
     const h1 = [...document.querySelectorAll('h1')].find((node) => node.textContent?.trim() === title)
     const link = [...document.querySelectorAll('a')].find((node) => node.textContent?.trim() === back)
+    const header = document.querySelector('[data-slot="page-header"]')
     const actionsContainer = document.querySelector('[data-slot="page-header-actions"]')
-    if (!h1 || !link || !actionsContainer) return null
+    if (!h1 || !link || !header || !actionsContainer) return null
 
     const range = document.createRange()
     range.selectNodeContents(h1)
@@ -89,21 +93,26 @@ async function assertNoHeaderOverlap(page: Page, expectedTitle: string, expected
       .filter((rect) => rect.width > 0 && rect.height > 0)
 
     return {
+      backInsideHeader: header.contains(link),
       backInsideActions: actionsContainer.contains(link),
       h1: { left: h1Rect.left, top: h1Rect.top, right: h1Rect.right, bottom: h1Rect.bottom, width: h1Rect.width, height: h1Rect.height },
       link: { left: linkRect.left, top: linkRect.top, right: linkRect.right, bottom: linkRect.bottom, width: linkRect.width, height: linkRect.height },
       actions: actionRects,
+      headerScrollWidth: header.scrollWidth,
+      headerClientWidth: header.clientWidth,
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
     }
   }, { title: expectedTitle, back: expectedBack })
 
   expect(geometry, `${context}: header elements must exist`).not.toBeNull()
+  expect(geometry!.backInsideHeader, `${context}: back link must stay outside page-header`).toBe(false)
   expect(geometry!.backInsideActions, `${context}: back link must stay outside page-header-actions`).toBe(false)
   expect(rectsOverlap(geometry!.h1, geometry!.link), `${context}: heading overlaps back link`).toBe(false)
   for (const action of geometry!.actions) {
     expect(rectsOverlap(geometry!.h1, action), `${context}: heading overlaps action "${action.label}"`).toBe(false)
   }
+  expect(geometry!.headerScrollWidth, `${context}: horizontal header overflow`).toBeLessThanOrEqual(geometry!.headerClientWidth + 1)
   expect(geometry!.scrollWidth, `${context}: horizontal page overflow`).toBeLessThanOrEqual(geometry!.innerWidth + 1)
 }
 
@@ -127,7 +136,7 @@ test.describe('TC-DOCUMENTS-HEADER-001: document detail header layout without ov
         const updatedAt = expectId(createdBody?.updatedAt, 'created document updatedAt')
 
         await setAuthSessionCookies(page, token, { locale })
-        await page.goto(`/backend/documents/${encodeURIComponent(documentId)}`)
+        await page.goto(`/backend/documents/${encodeURIComponent(documentId)}`, { waitUntil: 'domcontentloaded' })
 
         for (const viewport of VIEWPORTS) {
           await page.setViewportSize(viewport)
@@ -143,7 +152,11 @@ test.describe('TC-DOCUMENTS-HEADER-001: document detail header layout without ov
         })
         expect(archiveResponse.status(), 'archive document for longer button label').toBe(200)
 
-        await page.reload()
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await expect(
+          page.locator('[data-slot="page-header-actions"]').getByRole('button', { name: copy.unarchive, exact: true }),
+          `${locale} archived unarchive button must be rendered`,
+        ).toBeVisible({ timeout: 30_000 })
         for (const viewport of VIEWPORTS) {
           await page.setViewportSize(viewport)
           await assertNoHeaderOverlap(page, copy.title, copy.backToList, `${locale} archived ${viewport.width}x${viewport.height}`)
