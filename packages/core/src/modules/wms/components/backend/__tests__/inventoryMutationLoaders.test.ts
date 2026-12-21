@@ -17,6 +17,7 @@ import {
   loadLotOptionsForBalanceLocation,
   loadPutawayTargetLocationOptions,
   loadStagingLocationOptions,
+  lookupLotIdByNumber,
   resolveAssigneeLabel,
   resolveCatalogVariantLabel,
 } from '../inventoryMutationLoaders'
@@ -740,5 +741,56 @@ describe('hasStagingLocations', () => {
     mockApiCall.mockResolvedValue({ ok: false, result: null } as any)
 
     await expect(hasStagingLocations('wh-1')).rejects.toBeInstanceOf(BalanceLookupError)
+  })
+})
+
+describe('lookupLotIdByNumber', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  function pagedResult(
+    items: Array<Record<string, unknown>>,
+    totalPages: number,
+  ): ApiCallResult {
+    return { ok: true, status: 200, result: { items, totalPages } } as unknown as ApiCallResult
+  }
+
+  it('keeps paging until it finds the lot whose number matches exactly', async () => {
+    mockApiCall
+      .mockResolvedValueOnce(pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 2))
+      .mockResolvedValueOnce(pagedResult([{ id: 'lot-1', lot_number: 'l1' }], 2))
+
+    await expect(lookupLotIdByNumber('variant-1', ' L1 ')).resolves.toEqual({
+      status: 'found',
+      lotId: 'lot-1',
+    })
+    expect(mockApiCall).toHaveBeenCalledTimes(2)
+    const secondUrl = String(mockApiCall.mock.calls[1][0])
+    expect(secondUrl).toContain('page=2')
+    expect(secondUrl).toContain('catalogVariantId=variant-1')
+    expect(secondUrl).toContain('search=L1')
+  })
+
+  it('reports not_found after the last page has no exact match', async () => {
+    mockApiCall.mockResolvedValueOnce(pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 1))
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({ status: 'not_found' })
+    expect(mockApiCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a failed request separately from a missing lot', async () => {
+    const response = new Response(null, { status: 500 })
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      result: null,
+      response,
+    } as unknown as ApiCallResult)
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({
+      status: 'failed',
+      response,
+    })
   })
 })
