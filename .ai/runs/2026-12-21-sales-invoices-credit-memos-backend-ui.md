@@ -46,10 +46,10 @@ Let staff find and open invoices and credit memos in the backend, with a read-on
 
 ### Phase 1: Read
 
-- [ ] 1.1 ACL view features, grants and upgrade note
-- [ ] 1.2 Read gates on list routes and notes
-- [ ] 1.3 Search result links to detail pages
-- [ ] 1.4 List route filters and credited amount
+- [x] 1.1 ACL view features, grants and upgrade note — d13ccd690a
+- [x] 1.2 Read gates on list routes and notes — c6b7abeca3
+- [x] 1.3 Search result links to detail pages — 9fc650919d
+- [x] 1.4 List route filters and credited amount — c6b7abeca3
 - [ ] 1.5 Invoice and credit memo detail routes
 - [ ] 1.6 List pages and sidebar
 - [ ] 1.7 Detail pages
