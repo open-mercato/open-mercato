@@ -614,6 +614,41 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
     expect(state.reservations[0].status).toBe('active')
   }, 30_000)
 
+  it('preserves replay and release after warehouse deactivation while refusing a new reservation', async () => {
+    const fixture = await seedFixture('10')
+    const input = buildReserveInput(fixture, 4)
+    const ctx = buildContext(fixture)
+    const reserve = (reservationInput: typeof input) => activeOrm().em.fork().transactional((trx) =>
+      service.reserveInTransaction(trx as EntityManager, ctx, reservationInput),
+    )
+    const existing = await reserve(input)
+
+    const em = activeOrm().em.fork()
+    const warehouse = await em.findOneOrFail(Warehouse, { id: fixture.warehouseId })
+    warehouse.isActive = false
+    await em.flush()
+
+    await expect(reserve(input)).resolves.toMatchObject({
+      reservationId: existing.reservationId,
+      idempotentReplay: true,
+      touchedBalances: [],
+    })
+    await expect(reserve(buildReserveInput(fixture, 3)))
+      .rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
+    const beforeRelease = await readState(fixture)
+    expect(beforeRelease.quantityReserved).toBe(4)
+    expect(beforeRelease.reservations.map(({ id, status }) => ({ id, status })))
+      .toEqual([{ id: existing.reservationId, status: 'active' }])
+
+    await em.transactional((trx) => service.releaseInTransaction(
+      trx as EntityManager, ctx, buildReleaseInput(fixture, existing.reservationId, 'manual release'),
+    ))
+    const afterRelease = await readState(fixture)
+    expect(afterRelease.quantityReserved).toBe(0)
+    expect(afterRelease.reservations.map(({ id, status }) => ({ id, status })))
+      .toEqual([{ id: existing.reservationId, status: 'released' }])
+  })
+
   it('replays the winning row from the savepoint when a row rewritten to the same active key commits after the pre-check, leaving no balance change behind', async () => {
     const fixture = await seedFixture('10')
     const input = buildReserveInput(fixture, 4)
@@ -944,6 +979,32 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
     }
     return fixture
   }
+
+  it('plans checkout reservations using stock at active warehouses', async () => {
+    const fixture = await seedTwoWarehouseConversionFixture()
+    const em = activeOrm().em.fork()
+    const warehouse = await em.findOneOrFail(Warehouse, { id: fixture.warehouseId })
+    warehouse.isActive = false
+    warehouse.isPrimary = false
+    await em.flush()
+
+    const scope = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+    const result = await em.transactional((trx) => service.reserveLinesForCheckout(trx as EntityManager, buildContext(fixture), {
+      scope,
+      lines: [{ key: 'line-1', catalogProductId: fixture.catalogProductId, catalogVariantId: fixture.catalogVariantId, quantity: 3, mode: 'exact' }],
+      sourceType: 'checkout',
+      sourceId: randomUUID(),
+      holdId: randomUUID(),
+    }))
+
+    expect(result).toMatchObject({
+      ok: true,
+      lines: [{ key: 'line-1', sellable: 5, heldQuantity: 3 }],
+    })
+    const state = await readState(fixture)
+    expect(state.quantityReserved).toBe(0)
+    expect(state.reservations.map((reservation) => reservation.warehouse.id)).toEqual([fixture.warehouseBId])
+  })
 
   it('never holds more than the order needs when a standalone conversion races the order reserve across two warehouses', async () => {
     for (let iteration = 0; iteration < 6; iteration += 1) {

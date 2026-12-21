@@ -10,6 +10,7 @@ const warnedComponents = new Set<string>()
 export type DetailGuardedMutationRunner = <T,>(
   operation: () => Promise<T>,
   mutationPayload?: Record<string, unknown>,
+  onSuccess?: () => void | Promise<void>,
 ) => Promise<T>
 
 type UseDetailGuardedMutationOptions = {
@@ -56,7 +57,7 @@ export function useDetailGuardedMutation({
   }, [componentName, contextId, resourceKind, runGuardedMutation])
 
   const fallbackRunner = React.useCallback<DetailGuardedMutationRunner>(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>, onSuccess?: () => void | Promise<void>): Promise<T> => {
       const resolvedResourceId =
         (typeof resourceId === 'string' && resourceId.length > 0 ? resourceId : undefined) ??
         (typeof mutationPayload?.id === 'string' ? mutationPayload.id : undefined) ??
@@ -70,6 +71,7 @@ export function useDetailGuardedMutation({
           retryLastMutation,
         },
         mutationPayload,
+        onSuccess,
       })
     },
     [contextId, resourceId, resourceKind, retryLastMutation, runMutation],
