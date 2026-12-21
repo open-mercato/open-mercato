@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+import { LockMode } from '@mikro-orm/core'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { buildChanges, requireId, parseWithCustomFields, setCustomFieldsIfAny, emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
@@ -356,6 +358,56 @@ function numericStringToNumber(value: string | null | undefined): number | null 
   return Number.isFinite(numeric) ? numeric : null
 }
 
+async function throwPriceUndoError(key: 'undoRemoved' | 'undoStale'): Promise<never> {
+  const { translate } = await resolveTranslations()
+  const code = `catalog.prices.errors.${key}`
+  throw new CrudHttpError(409, { error: translate(code), code })
+}
+
+function toPriceContent(snapshot: PriceSnapshot): Record<string, unknown> {
+  const { createdAt: _createdAt, updatedAt: _updatedAt, custom, ...content } = snapshot
+  return {
+    ...content,
+    custom: custom && Object.keys(custom).length ? custom : null,
+  }
+}
+
+function priceSnapshotsMatch(current: PriceSnapshot, expected: PriceSnapshot): boolean {
+  const currentContent = toPriceContent(current)
+  const expectedContent = toPriceContent(expected)
+  for (const key of ['unitPriceNet', 'unitPriceGross', 'taxRate', 'taxAmount'] as const) {
+    const left = currentContent[key] as string | null
+    const right = expectedContent[key] as string | null
+    if (left !== right && left != null && right != null) {
+      const leftDecimal = parseDecimal(left)
+      const rightDecimal = parseDecimal(right)
+      if (leftDecimal && rightDecimal && decimalsEqual(leftDecimal, rightDecimal)) {
+        currentContent[key] = right
+      }
+    }
+  }
+  return isDeepStrictEqual(currentContent, expectedContent)
+}
+
+async function lockPriceForUndo(
+  em: EntityManager,
+  expected: PriceSnapshot,
+): Promise<CatalogProductPrice> {
+  const scope = { tenantId: expected.tenantId, organizationId: expected.organizationId }
+  // Lock only the price row (no populate) so PostgreSQL never applies FOR UPDATE to nullable outer joins.
+  const record = await em.findOne(
+    CatalogProductPrice,
+    { id: expected.id, ...scope },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+  )
+  if (!record) return throwPriceUndoError('undoRemoved')
+  const current = await loadPriceSnapshot(em, expected.id, scope)
+  if (!current || !priceSnapshotsMatch(current, expected)) {
+    return throwPriceUndoError('undoStale')
+  }
+  return record
+}
+
 const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> = {
   id: 'catalog.prices.create',
   async execute(rawInput, ctx) {
@@ -520,13 +572,14 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
     const payload = extractUndoPayload<PriceUndoPayload>(logEntry)
     const after = payload?.after
     if (!after) return
+    ensureTenantScope(ctx, after.tenantId)
+    ensureOrganizationScope(ctx, after.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(CatalogProductPrice, { id: after.id })
-    if (!record) return
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
-    em.remove(record)
-    await em.flush()
+    await em.transactional(async (tx) => {
+      const record = await lockPriceForUndo(tx, after)
+      tx.remove(record)
+      await tx.flush()
+    })
     await capturePriceHistoryEntry(em, after, 'undo', {
       metadata: { undoneCommand: 'catalog.prices.create' },
       cache: resolveOmnibusCache(ctx.container),
@@ -867,43 +920,27 @@ const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> 
     const before = payload?.before
     if (!before) return
     const after = payload?.after
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let record = await em.findOne(CatalogProductPrice, { id: before.id })
-    if (!record) {
-      const { variant, product, offer } = await resolveSnapshotAssociations(em, before)
-      record = em.create(CatalogProductPrice, {
-        id: before.id,
-        variant,
-        product,
-        offer,
-        organizationId: before.organizationId,
-        tenantId: before.tenantId,
-        currencyCode: before.currencyCode,
-        priceKind: em.getReference(CatalogPriceKind, before.priceKindId),
-        kind: before.priceKindCode || before.kind,
-        minQuantity: before.minQuantity,
-        maxQuantity: before.maxQuantity ?? null,
-        unitPriceNet: before.unitPriceNet ?? null,
-        unitPriceGross: before.unitPriceGross ?? null,
-        taxRate: before.taxRate ?? null,
-        taxAmount: before.taxAmount ?? null,
-        channelId: before.channelId ?? null,
-        userId: before.userId ?? null,
-        userGroupId: before.userGroupId ?? null,
-        customerId: before.customerId ?? null,
-        customerGroupId: before.customerGroupId ?? null,
-        metadata: before.metadata ? cloneJson(before.metadata) : null,
-        startsAt: before.startsAt ? new Date(before.startsAt) : null,
-        endsAt: before.endsAt ? new Date(before.endsAt) : null,
-        createdAt: new Date(before.createdAt),
-        updatedAt: new Date(before.updatedAt),
-      })
-      em.persist(record)
-    }
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
-    applyPriceSnapshot(em, record, before)
-    await em.flush()
+    if (
+      after &&
+      (after.id !== before.id || after.tenantId !== before.tenantId || after.organizationId !== before.organizationId)
+    ) {
+      await throwPriceUndoError('undoStale')
+    }
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await em.transactional(async (tx) => {
+      const record = after
+        ? await lockPriceForUndo(tx, after)
+        : await tx.findOne(
+            CatalogProductPrice,
+            { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId },
+            { lockMode: LockMode.PESSIMISTIC_WRITE },
+          )
+      if (!record) return throwPriceUndoError('undoRemoved')
+      applyPriceSnapshot(tx, record, before)
+      await tx.flush()
+    })
     await capturePriceHistoryEntry(em, before, 'undo', {
       metadata: { undoneCommand: 'catalog.prices.update' },
       cache: resolveOmnibusCache(ctx.container),

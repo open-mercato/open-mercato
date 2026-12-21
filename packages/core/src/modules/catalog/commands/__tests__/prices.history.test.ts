@@ -173,6 +173,7 @@ function buildHarness(options: { existingPrice?: Row | null; historyFlushError?:
     flush: jest.fn().mockResolvedValue(undefined),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
   }
+  commandEm.transactional = jest.fn(async (run) => run(commandEm))
   const rootEm = { fork: jest.fn(() => commandEm) }
   const taxCalculationService = {
     calculateUnitAmounts: jest.fn(async ({ amount }: { amount: number }) => ({
@@ -296,7 +297,9 @@ describe('catalog price commands record omnibus price history', () => {
   })
 
   it('records an undo entry when a create is undone', async () => {
-    const harness = buildHarness({ existingPrice: buildPriceRecord() })
+    const existingPrice = buildPriceRecord()
+    findOneWithDecryption.mockResolvedValue(existingPrice)
+    const harness = buildHarness({ existingPrice })
     await commandById('catalog.prices.create').undo({
       logEntry: undoLog({ after: buildSnapshot() }),
       ctx: harness.ctx,
@@ -311,7 +314,9 @@ describe('catalog price commands record omnibus price history', () => {
   })
 
   it('records an undo entry with the restored values when an update is undone', async () => {
-    const harness = buildHarness({ existingPrice: buildPriceRecord({ unitPriceGross: '80.0000' }) })
+    const existingPrice = buildPriceRecord({ unitPriceGross: '80.0000' })
+    findOneWithDecryption.mockResolvedValue(existingPrice)
+    const harness = buildHarness({ existingPrice })
     await commandById('catalog.prices.update').undo({
       logEntry: undoLog({
         before: buildSnapshot({ unitPriceGross: '100.0000' }),
@@ -448,7 +453,9 @@ describe('catalog price commands record omnibus price history', () => {
   })
 
   it('closes the public history when an undo restores a customer-specific price', async () => {
-    const harness = buildHarness({ existingPrice: buildPriceRecord() })
+    const existingPrice = buildPriceRecord()
+    findOneWithDecryption.mockResolvedValue(existingPrice)
+    const harness = buildHarness({ existingPrice })
     await commandById('catalog.prices.update').undo({
       logEntry: undoLog({
         before: buildSnapshot({ customerGroupId: '99999999-9999-4999-8999-999999999992' }),
@@ -473,7 +480,9 @@ describe('catalog price commands record omnibus price history', () => {
   })
 
   it('invalidates both the restored and the undone scope when an update is undone', async () => {
-    const harness = buildHarness({ existingPrice: buildPriceRecord() })
+    const existingPrice = buildPriceRecord({ product: OTHER_PRODUCT })
+    findOneWithDecryption.mockResolvedValue(existingPrice)
+    const harness = buildHarness({ existingPrice })
     await commandById('catalog.prices.update').undo({
       logEntry: undoLog({
         before: buildSnapshot({ productId: FAKE_PRODUCT.id }),
