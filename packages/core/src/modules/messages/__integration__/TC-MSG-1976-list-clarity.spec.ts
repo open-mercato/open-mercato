@@ -1,0 +1,196 @@
+import { expect, test, type Page } from '@playwright/test'
+import { login } from '@open-mercato/core/helpers/integration/auth'
+import {
+  composeInternalMessage,
+  composeMessageWithToken,
+  deleteMessageIfExists,
+  getRoleTokens,
+  searchMessages,
+} from './helpers'
+
+/**
+ * TC-MSG-1976-list-clarity: Real-browser coverage for issue #1976.
+ * Verifies:
+ *  - The `All` folder shows a translated explanation of why bulk actions are unavailable
+ *    and hides row selection checkboxes, while other folders keep bulk selection and hide the notice.
+ *  - Draft rows display translated draft status (with matching title and accessible name that does
+ *    not claim the draft was sent) instead of a dangling `—` placeholder in both Drafts and All.
+ *  - Sent rows continue to display a timestamp and `messages.openMessageDetailedA11y`.
+ *  - Both EN and PL locales render cleanly, including mobile (375px) viewport containment.
+ */
+
+type LocaleCopy = {
+  folderSelector: string
+  folders: { inbox: string; sent: string; drafts: string; archived: string; all: string }
+  allNotice: string
+  draftStatus: string
+  draftAriaPrefix: string
+  sentAriaWord: RegExp
+}
+
+const LOCALE_COPY: Record<'en' | 'pl', LocaleCopy> = {
+  en: {
+    folderSelector: 'Folder:',
+    folders: {
+      inbox: 'Inbox',
+      sent: 'Sent',
+      drafts: 'Drafts',
+      archived: 'Archived',
+      all: 'All',
+    },
+    allNotice:
+      'Bulk actions are unavailable in All because it mixes sent, received, and draft messages. Switch to Inbox, Archived, Sent, or Drafts to select messages in bulk.',
+    draftStatus: 'Draft',
+    draftAriaPrefix: 'Open draft ',
+    sentAriaWord: /\bsent\b/i,
+  },
+  pl: {
+    folderSelector: 'Folder:',
+    folders: {
+      inbox: 'Odebrane',
+      sent: 'Wysłane',
+      drafts: 'Szkice',
+      archived: 'Archiwum',
+      all: 'Wszystkie',
+    },
+    allNotice:
+      'Akcje zbiorcze są niedostępne w folderze Wszystkie, ponieważ łączy on wiadomości wysłane, odebrane i szkice. Przejdź do folderu Odebrane, Archiwum, Wysłane lub Szkice, aby zaznaczać wiadomości zbiorczo.',
+    draftStatus: 'Szkic',
+    draftAriaPrefix: 'Otwórz szkic ',
+    sentAriaWord: /wysłan/i,
+  },
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+async function setLocale(page: Page, locale: 'en' | 'pl'): Promise<boolean> {
+  const response = await page.request.post('/api/auth/locale', { data: { locale } })
+  if (response.status() === 409) return false
+  expect(response.ok(), `POST /api/auth/locale should accept "${locale}": ${response.status()}`).toBeTruthy()
+  return true
+}
+
+async function switchFolder(page: Page, selectorPrefix: string, folderLabel: string): Promise<void> {
+  const listResponsePromise = page
+    .waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        /\/api\/messages(?:\?|$)/.test(response.url()) &&
+        response.ok(),
+      { timeout: 10_000 },
+    )
+    .catch(() => null)
+  await page.getByRole('button', { name: new RegExp(escapeRegex(selectorPrefix), 'i') }).click()
+  await page.getByRole('menuitemradio', { name: new RegExp(`^${escapeRegex(folderLabel)}$`, 'i') }).click()
+  await listResponsePromise
+  await page.waitForTimeout(200)
+}
+
+test.describe('TC-MSG-1976-list-clarity: Messages All-folder notice and draft status display', () => {
+  for (const locale of ['en', 'pl'] as const) {
+    test(`verifies All-folder explanation and draft metadata in ${locale}`, async ({ page, request }) => {
+      test.setTimeout(150_000)
+
+      const copy = LOCALE_COPY[locale]
+      const prefix = `QA TC-MSG-1976 ${locale} ${Date.now()}`
+      const draftSubject = `${prefix} draft`
+      const sentSubject = `${prefix} sent`
+      let adminToken: string | null = null
+      let draftId: string | null = null
+      let sentId: string | null = null
+      let localeSwitched = false
+
+      try {
+        const tokens = await getRoleTokens(request)
+        adminToken = tokens.adminToken
+
+        draftId = await composeMessageWithToken(request, adminToken, {
+          recipients: [],
+          subject: draftSubject,
+          body: 'Draft body without sentAt',
+          isDraft: true,
+        })
+
+        const sent = await composeInternalMessage(request, {
+          subject: sentSubject,
+          body: 'Sent message body',
+          senderRole: 'admin',
+          recipientRole: 'employee',
+        })
+        sentId = sent.messageId
+
+        await login(page, 'admin')
+        localeSwitched = await setLocale(page, locale)
+        if (!localeSwitched) {
+          test.skip(true, 'Locale is pinned via OM_FORCE_LOCALE in this environment')
+          return
+        }
+
+        await page.goto('/backend/messages', { waitUntil: 'domcontentloaded' })
+        await searchMessages(page, prefix)
+
+        // Inbox: notice hidden.
+        const notice = page.getByRole('status').filter({ hasText: copy.allNotice })
+        await expect(notice).toHaveCount(0)
+
+        // All: notice visible, bulk selection checkboxes absent, draft row shows translated status instead of dash.
+        await switchFolder(page, copy.folderSelector, copy.folders.all)
+        await expect(notice).toBeVisible()
+        await expect(page.locator('tbody input[type="checkbox"], tbody [role="checkbox"]')).toHaveCount(0)
+
+        const draftRowAll = page.locator('tbody tr').filter({ hasText: draftSubject })
+        await expect(draftRowAll).toBeVisible()
+        await expect(draftRowAll.getByText(copy.draftStatus, { exact: true })).toHaveAttribute('title', copy.draftStatus)
+        await expect(draftRowAll.getByText('—', { exact: true })).toHaveCount(0)
+        const draftButtonAll = draftRowAll.locator('[role="button"]').first()
+        const draftAriaAll = (await draftButtonAll.getAttribute('aria-label')) ?? ''
+        expect(draftAriaAll).toContain(copy.draftAriaPrefix)
+        expect(draftAriaAll).not.toMatch(copy.sentAriaWord)
+        expect(draftAriaAll).not.toContain('—')
+
+        // Sent row in All still keeps a sent timestamp and sent aria-label.
+        const sentRowAll = page.locator('tbody tr').filter({ hasText: sentSubject })
+        await expect(sentRowAll).toBeVisible()
+        await expect(sentRowAll.getByText(copy.draftStatus, { exact: true })).toHaveCount(0)
+        const sentAriaAll = (await sentRowAll.locator('[role="button"]').first().getAttribute('aria-label')) ?? ''
+        expect(sentAriaAll).toMatch(copy.sentAriaWord)
+
+        // Mobile viewport containment in All folder.
+        await page.setViewportSize({ width: 375, height: 812 })
+        await expect(notice).toBeVisible()
+        await expect
+          .poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+          .toBeLessThanOrEqual(1)
+        await page.setViewportSize({ width: 1280, height: 800 })
+
+        // Drafts: notice hidden, bulk selection checkbox present, draft status shown instead of dash.
+        await switchFolder(page, copy.folderSelector, copy.folders.drafts)
+        await expect(notice).toHaveCount(0)
+        const draftRow = page.locator('tbody tr').filter({ hasText: draftSubject })
+        await expect(draftRow).toBeVisible()
+        await expect(draftRow.locator('input[type="checkbox"], [role="checkbox"]').first()).toBeVisible()
+        await expect(draftRow.getByText(copy.draftStatus, { exact: true })).toHaveAttribute('title', copy.draftStatus)
+        await expect(draftRow.getByText('—', { exact: true })).toHaveCount(0)
+
+        // Sent: notice hidden, bulk selection checkbox present.
+        await switchFolder(page, copy.folderSelector, copy.folders.sent)
+        await expect(notice).toHaveCount(0)
+        const sentRow = page.locator('tbody tr').filter({ hasText: sentSubject })
+        await expect(sentRow).toBeVisible()
+        await expect(sentRow.locator('input[type="checkbox"], [role="checkbox"]').first()).toBeVisible()
+
+        // Archived: notice hidden.
+        await switchFolder(page, copy.folderSelector, copy.folders.archived)
+        await expect(notice).toHaveCount(0)
+      } finally {
+        await deleteMessageIfExists(request, adminToken, draftId)
+        await deleteMessageIfExists(request, adminToken, sentId)
+        if (localeSwitched) {
+          await page.request.post('/api/auth/locale', { data: { locale: 'en' } }).catch(() => {})
+        }
+      }
+    })
+  }
+})

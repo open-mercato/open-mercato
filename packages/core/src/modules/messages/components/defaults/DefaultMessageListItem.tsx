@@ -56,9 +56,24 @@ export function DefaultMessageListItem({ message, onClick }: MessageListItemProp
   const senderLabel = message.senderName?.trim() || t('messages.list.noRecipient', '(No recipient)')
   const subject = message.subject.trim() || t('messages.list.noSubject', '(No subject)')
   const unknownDate = t('messages.unknownDate', 'Unknown date')
-  const notSentYet = '—'
-  const absoluteSentAt = message.isDraft ? notSentYet : formatDateTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
-  const sentAtLabel = message.isDraft ? notSentYet : formatSentTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
+  const draftStatusLabel = t('messages.status.draft', 'Draft')
+  const absoluteSentAt = message.isDraft
+    ? null
+    : formatDateTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
+  const sentAtLabel = message.isDraft
+    ? draftStatusLabel
+    : formatSentTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
+  const ariaLabel = message.isDraft
+    ? t('messages.openDraftDetailedA11y', 'Open draft {subject}, {sender}, {status}', {
+        subject,
+        sender: senderLabel,
+        status: draftStatusLabel,
+      })
+    : t('messages.openMessageDetailedA11y', 'Open message {subject} from {sender}, sent {sentAt}', {
+        subject,
+        sender: senderLabel,
+        sentAt: absoluteSentAt ?? unknownDate,
+      })
   const bodyPreview = truncateWords(message.body || '', 16)
 
   return (
@@ -69,11 +84,7 @@ export function DefaultMessageListItem({ message, onClick }: MessageListItemProp
       )}
       role="button"
       tabIndex={0}
-      aria-label={t('messages.openMessageDetailedA11y', 'Open message {subject} from {sender}, sent {sentAt}', {
-        subject,
-        sender: senderLabel,
-        sentAt: absoluteSentAt,
-      })}
+      aria-label={ariaLabel}
       onClick={onClick}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
@@ -109,8 +120,8 @@ export function DefaultMessageListItem({ message, onClick }: MessageListItemProp
         </div>
 
         <span
-          className={cn('flex-shrink-0 text-xs', message.unread ? 'font-semibold text-foreground' : 'font-normal text-muted-foreground')}
-          title={absoluteSentAt}
+          className={cn('flex-shrink-0 whitespace-nowrap text-xs', message.unread ? 'font-semibold text-foreground' : 'font-normal text-muted-foreground')}
+          title={message.isDraft ? draftStatusLabel : (absoluteSentAt ?? unknownDate)}
         >
           {sentAtLabel}
         </span>
