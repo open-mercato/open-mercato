@@ -77,7 +77,7 @@ jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', ()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
-  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: (error: unknown, context: unknown) => mockReportError(error, context),
 }))
 
 const TEST_TENANT_ID = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
@@ -215,7 +215,7 @@ describe('sales.orders.create — deprecated payment ledger input (#4695)', () =
     expect(mockReportError).toHaveBeenCalledWith(failure, {
       module: 'sales',
       code: 'sales.order_created_notification_failed',
-      attributes: { commandId: 'sales.orders.create', orderId },
+      attributes: { orderId },
     })
   })
 

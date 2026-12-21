@@ -104,7 +104,6 @@ function postSalesRoute(path: string, data: object, token?: string) {
   })
 }
 
-
 type JsonRecord = Record<string, unknown>
 
 async function readJson(response: APIResponse): Promise<JsonRecord> {
@@ -572,14 +571,16 @@ test.describe('TC-SALES-ATOMIC-VERIFY: atomic-write backward-compat & data safet
             expect(capture.events).toEqual([])
             const persisted = await withClient(async (client) => ({
               quotes: (await client.query<{ status: string }>(
-                'select status from sales_quotes where id = $1 and tenant_id = $2', [quoteId, scope.tenantId],
+                'select status from sales_quotes where id = $1 and tenant_id = $2 and organization_id = $3',
+                [quoteId, scope.tenantId, scope.organizationId],
               )).rows,
               orders: (await client.query(
-                'select id from sales_orders where id = $1 and tenant_id = $2', [quoteId, scope.tenantId],
+                'select id from sales_orders where id = $1 and tenant_id = $2 and organization_id = $3',
+                [quoteId, scope.tenantId, scope.organizationId],
               )).rowCount,
               notifications: (await client.query(
-                'select id from notifications where source_entity_id = $1 and tenant_id = $2 and type = $3',
-                [quoteId, scope.tenantId, 'sales.order.created'],
+                'select id from notifications where source_entity_id = $1 and tenant_id = $2 and organization_id = $3 and type = $4',
+                [quoteId, scope.tenantId, scope.organizationId, 'sales.order.created'],
               )).rowCount,
             }))
             expect(persisted).toEqual({ quotes: [{ status: 'sent' }], orders: 0, notifications: 0 })
@@ -595,8 +596,8 @@ test.describe('TC-SALES-ATOMIC-VERIFY: atomic-write backward-compat & data safet
         await deleteSalesEntityIfExists(request, token, '/api/sales/orders', quoteId)
         await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
         await withClient((client) => client.query(
-          'delete from notifications where source_entity_id = $1 and tenant_id = $2 and type = $3',
-          [quoteId, scope.tenantId, 'sales.order.created'],
+          'delete from notifications where source_entity_id = $1 and tenant_id = $2 and organization_id = $3 and type = $4',
+          [quoteId, scope.tenantId, scope.organizationId, 'sales.order.created'],
         ))
       }
     })

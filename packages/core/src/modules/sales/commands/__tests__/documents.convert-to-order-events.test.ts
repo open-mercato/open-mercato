@@ -1,12 +1,10 @@
 /** @jest-environment node */
 
 import { asValue, createContainer, InjectionMode } from 'awilix'
+import { EventManager, type TransactionEventArgs } from '@mikro-orm/core'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
-import {
-  beginTransactionLifetime,
-  completeTransactionLifetime,
-} from '@open-mercato/shared/lib/commands/transaction-lifetime'
+import { transactionCommitSubscriber } from '@open-mercato/shared/lib/db/afterCommit'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SalesOrder, SalesQuote } from '@open-mercato/core/modules/sales/data/entities'
@@ -27,7 +25,7 @@ const mockReportError = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
-  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: (error: unknown, context: unknown) => mockReportError(error, context),
 }))
 
 jest.mock('#generated/entities.ids.generated', () => ({
@@ -105,8 +103,13 @@ function setup(options: { existingOrder?: boolean; callerTransaction?: boolean }
   const quote = buildQuote()
   const timeline: string[] = []
   const marked: MarkedChange[] = []
+  const transaction = {} as NonNullable<TransactionEventArgs['transaction']>
+  const eventManager = new EventManager([transactionCommitSubscriber])
   const em = {
     fork: jest.fn(),
+    getContext: jest.fn(),
+    getEventManager: () => eventManager,
+    getTransactionContext: () => transaction,
     transactional: jest.fn(async (callback: (trx: unknown) => Promise<unknown>) => {
       timeline.push('transaction:begin')
       const result = await callback(em)
@@ -122,6 +125,7 @@ function setup(options: { existingOrder?: boolean; callerTransaction?: boolean }
     flush: jest.fn(async () => undefined),
   }
   em.fork.mockReturnValue(em)
+  em.getContext.mockReturnValue(em)
 
   mockedFindOneWithDecryption.mockImplementation(async (_em, entity, where) => {
     if (entity === SalesQuote) return readWhereId(where) === quote.id ? quote : null
@@ -161,7 +165,11 @@ function setup(options: { existingOrder?: boolean; callerTransaction?: boolean }
       : {}),
   }
 
-  return { ctx, em, marked, timeline, dataEngine }
+  const transactionEvent = {
+    em: em as unknown as TransactionEventArgs['em'],
+    transaction,
+  }
+  return { ctx, em, marked, timeline, dataEngine, eventManager, transactionEvent }
 }
 
 function orderCreatedChanges(marked: MarkedChange[]) {
@@ -240,31 +248,28 @@ describe('sales.quotes.convert_to_order — sales.order.created side effect (#64
     expect(mockReportError).toHaveBeenCalledWith(failure, {
       module: 'sales',
       code: 'sales.order_created_notification_failed',
-      attributes: { commandId: 'sales.quotes.convert_to_order', orderId: ORDER_ID },
+      attributes: { orderId: ORDER_ID },
     })
     expect(orderCreatedChanges(marked)).toHaveLength(1)
   })
 
-  test('rejects an untracked caller transaction before mutating or staging effects', async () => {
-    const { ctx, em, marked, dataEngine } = setup({ callerTransaction: true })
+  test('reindexes a converted order on redo without repeating its creation event or notification', async () => {
+    const { ctx, marked } = setup()
 
-    await expect(
-      getHandler().execute({ quoteId: QUOTE_ID, orderId: ORDER_ID }, ctx),
-    ).rejects.toThrow('Quote conversion requires an active transaction lifetime')
+    await expect(getHandler().redo!({
+      input: { quoteId: QUOTE_ID, orderId: ORDER_ID }, ctx, logEntry: {},
+    })).resolves.toEqual({ orderId: ORDER_ID })
 
-    expect(em.persist).not.toHaveBeenCalled()
-    expect(em.nativeDelete).not.toHaveBeenCalled()
-    expect(em.remove).not.toHaveBeenCalled()
-    expect(em.flush).not.toHaveBeenCalled()
+    expect(marked).toContainEqual(expect.objectContaining({
+      indexer: { entityType: 'sales.sales_order' },
+      identifiers: expect.objectContaining({ id: ORDER_ID }),
+    }))
     expect(orderCreatedChanges(marked)).toHaveLength(0)
-    expect(dataEngine.flushOrmEntityChanges).not.toHaveBeenCalled()
     expect(mockCreateForFeature).not.toHaveBeenCalled()
   })
 
   test('defers the mark, flush and notification until the caller transaction commits (quote acceptance)', async () => {
-    const { ctx, em, marked, timeline, dataEngine } = setup({ callerTransaction: true })
-    const transactionEm = em as unknown as Parameters<typeof beginTransactionLifetime>[0]
-    const lifetime = beginTransactionLifetime(transactionEm)
+    const { ctx, marked, timeline, dataEngine, eventManager, transactionEvent } = setup({ callerTransaction: true })
 
     await getHandler().execute({ quoteId: QUOTE_ID, orderId: ORDER_ID }, ctx)
 
@@ -273,7 +278,7 @@ describe('sales.quotes.convert_to_order — sales.order.created side effect (#64
     expect(mockCreateForFeature).not.toHaveBeenCalled()
 
     timeline.push('caller:commit')
-    await completeTransactionLifetime(transactionEm, lifetime, 'committed')
+    await eventManager.dispatchEvent('afterTransactionCommit', transactionEvent)
 
     expect(orderCreatedChanges(marked)).toHaveLength(1)
     expect(orderCreatedChanges(marked)[0].identifiers.id).toBe(ORDER_ID)
@@ -284,12 +289,11 @@ describe('sales.quotes.convert_to_order — sales.order.created side effect (#64
   })
 
   test('emits nothing when the caller transaction rolls back (quote acceptance)', async () => {
-    const { ctx, em, marked, dataEngine } = setup({ callerTransaction: true })
-    const transactionEm = em as unknown as Parameters<typeof beginTransactionLifetime>[0]
-    const lifetime = beginTransactionLifetime(transactionEm)
+    const { ctx, marked, dataEngine, eventManager, transactionEvent } = setup({ callerTransaction: true })
 
     await getHandler().execute({ quoteId: QUOTE_ID, orderId: ORDER_ID }, ctx)
-    await completeTransactionLifetime(transactionEm, lifetime, 'rolled_back')
+    await eventManager.dispatchEvent('afterTransactionRollback', transactionEvent)
+    await eventManager.dispatchEvent('afterTransactionCommit', transactionEvent)
 
     expect(marked).toHaveLength(0)
     expect(dataEngine.flushOrmEntityChanges).not.toHaveBeenCalled()

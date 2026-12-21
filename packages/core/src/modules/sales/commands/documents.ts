@@ -8463,12 +8463,14 @@ const quoteConvertToOrderSchema = z.object({
   orderNumber: z.string().trim().max(191).optional(),
 });
 
-async function queueConvertedOrderIndex(
+async function queueConvertedOrderSideEffects(
   ctx: CommandRuntimeContext,
   action: "created" | "deleted",
   order: SalesOrder,
+  announceCreation = false,
 ): Promise<DataEngine> {
   const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
+  if (announceCreation) await notifyStaffOfCreatedOrder(ctx, order);
   await emitCrudSideEffects({
     dataEngine,
     action,
@@ -8479,14 +8481,14 @@ async function queueConvertedOrderIndex(
       tenantId: order.tenantId,
     },
     indexer: { entityType: E.sales.sales_order },
+    ...(announceCreation ? { events: orderCrudEvents, actorUserId: ctx.auth?.sub ?? null } : {}),
   });
   return dataEngine;
 }
 
-const convertQuoteToOrderCommand: CommandHandler<
-  { body?: Record<string, unknown>; query?: Record<string, unknown> },
-  { orderId: string }
-> = {
+type ConvertQuoteToOrderInput = { body?: Record<string, unknown>; query?: Record<string, unknown> };
+
+const convertQuoteToOrderCommand = {
   id: "sales.quotes.convert_to_order",
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
@@ -8507,7 +8509,11 @@ const convertQuoteToOrderCommand: CommandHandler<
       );
     return snapshot ? { before: snapshot } : {};
   },
-  async execute(rawInput, ctx) {
+  async execute(
+    rawInput: ConvertQuoteToOrderInput,
+    ctx: CommandRuntimeContext,
+    replayingConversion = false,
+  ): Promise<{ orderId: string }> {
     const payload = quoteConvertToOrderSchema.parse(rawInput ?? {});
     // When the caller supplies an existing transactional EntityManager, reuse it
     // (and its row locks) so the quote status flip and the order materialization
@@ -8921,7 +8927,7 @@ const convertQuoteToOrderCommand: CommandHandler<
     if (callerEm) {
       const { result, order } = await runConversion(callerEm);
       await deferAfterTransactionCommit(callerEm, async () => {
-        const dataEngine = await queueConvertedOrderIndex(ctx, "created", order);
+        const dataEngine = await queueConvertedOrderSideEffects(ctx, "created", order, !replayingConversion);
         await flushCrudSideEffects(dataEngine, ctx.bulkImport);
       });
       await deferAfterTransactionCommit(callerEm, () => emitOrderLifecycleEventsForTransition({ order, previousStatus: null }));
@@ -8930,9 +8936,12 @@ const convertQuoteToOrderCommand: CommandHandler<
     const { result, order } = typeof transactionalEm.transactional === "function"
       ? await transactionalEm.transactional(runConversion)
       : await runConversion(rootEm);
-    await queueConvertedOrderIndex(ctx, "created", order);
+    await queueConvertedOrderSideEffects(ctx, "created", order, !replayingConversion);
     await emitOrderLifecycleEventsForTransition({ order, previousStatus: null });
     return result;
+  },
+  redo({ input, ctx }) {
+    return convertQuoteToOrderCommand.execute(input, ctx, true);
   },
   captureAfter: async (_input, result, ctx) => {
     const locked = lockedOrderGraphSnapshots.get(result);
@@ -9028,14 +9037,14 @@ const convertQuoteToOrderCommand: CommandHandler<
       );
       if (removedOrder) {
         await emitOrderDeletedEvent(removedOrder);
-        await queueConvertedOrderIndex(ctx, "deleted", removedOrder);
+        await queueConvertedOrderSideEffects(ctx, "deleted", removedOrder);
       }
       return;
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     await em.transactional((tx) => revertConversion(tx, false));
   },
-};
+} satisfies CommandHandler<ConvertQuoteToOrderInput, { orderId: string }>;
 
 // Nested rather than spread flat: a line payload already has a `totalNetAmount`
 // that means the line's, not the document's.
