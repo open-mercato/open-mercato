@@ -42,6 +42,8 @@ export type RecurrenceDetail = {
   periods: RecurringPeriodRow[]
   outstanding: RecurringMoney
   canCancel: boolean
+  canViewInvoices?: boolean
+  canViewCreditMemos?: boolean
   defaultCancelSettlement?: SalesRecurringCancelSettlement
   schedulerAvailable: boolean
   scheduleActive: boolean

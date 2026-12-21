@@ -7,6 +7,7 @@ import { SalesCreditMemo, SalesInvoice } from '../../../../data/entities'
 import { loadCancellationState, resolveDefaultCancelSettlement } from '../../../../lib/recurringCancellation'
 import { snapshotOrderRecurrence, toRecurrenceResponse } from '../../../../lib/recurrenceStore'
 import { resolveRecurringSchedulerStatus } from '../../../../lib/recurringSchedule'
+import { canReadBillingDocuments } from '../../../../lib/billingDocumentDetail'
 import {
   recurringRouteError,
   resolveRecurringOrderRoute,
@@ -25,7 +26,8 @@ export async function GET(req: Request, handlerContext: RecurringRouteHandlerCon
     const state = await loadCancellationState(em, scope, order.id)
     const invoiceIds = state.ledger.map((period) => period.invoiceId).filter((id): id is string => id !== null)
     const creditMemoIds = state.ledger.map((period) => period.creditMemoId).filter((id): id is string => id !== null)
-    const [invoices, creditMemos, schedulerStatus, canCancel, defaultCancelSettlement] = await Promise.all([
+    const checkFeatures = (features: string[]) => rbac.userHasAllFeatures(auth.sub, features, scope)
+    const [invoices, creditMemos, schedulerStatus, canCancel, defaultCancelSettlement, canViewInvoices, canViewCreditMemos] = await Promise.all([
       invoiceIds.length
         ? findWithDecryption(em, SalesInvoice, { id: { $in: invoiceIds }, ...scope }, { fields: ['id', 'invoiceNumber', 'outstandingAmount', 'deletedAt'] }, scope)
         : Promise.resolve([]),
@@ -33,8 +35,10 @@ export async function GET(req: Request, handlerContext: RecurringRouteHandlerCon
         ? findWithDecryption(em, SalesCreditMemo, { id: { $in: creditMemoIds }, ...scope }, { fields: ['id', 'creditMemoNumber'] }, scope)
         : Promise.resolve([]),
       resolveRecurringSchedulerStatus(container),
-      rbac.userHasAllFeatures(auth.sub, CANCEL_FEATURES, scope),
+      checkFeatures(CANCEL_FEATURES),
       resolveDefaultCancelSettlement(em, scope),
+      canReadBillingDocuments('invoice', checkFeatures),
+      canReadBillingDocuments('credit_memo', checkFeatures),
     ])
     const invoiceById = new Map(invoices.map((invoice) => [invoice.id, invoice]))
     const creditMemoNumbers = new Map(creditMemos.map((memo) => [memo.id, memo.creditMemoNumber]))
@@ -63,6 +67,8 @@ export async function GET(req: Request, handlerContext: RecurringRouteHandlerCon
       })),
       outstanding: { amount: decimalToString(outstanding), currencyCode: order.currencyCode },
       canCancel,
+      canViewInvoices,
+      canViewCreditMemos,
       defaultCancelSettlement,
       ...schedulerStatus,
     })
@@ -102,6 +108,8 @@ export const recurringOrderDetailSchema = z.object({
   })),
   outstanding: moneySchema,
   canCancel: z.boolean(),
+  canViewInvoices: z.boolean(),
+  canViewCreditMemos: z.boolean(),
   defaultCancelSettlement: z.enum(['prorate', 'credit_full', 'keep']),
   schedulerAvailable: z.boolean(),
   scheduleActive: z.boolean(),

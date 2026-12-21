@@ -160,6 +160,33 @@ describe('recurring billing section — billing details and cancellation', () =>
     expect(callsTo('/api/sales/orders/order-1/recurrence')).toHaveLength(1)
   })
 
+  it('renders period numbers as plain text without the view flags', async () => {
+    renderOrder()
+
+    await screen.findByTestId('sales-recurrence-periods')
+    expect(screen.queryByTestId('sales-recurrence-period-0-invoice')).toBeNull()
+    expect(screen.queryByTestId('sales-recurrence-period-1-credit-memo')).toBeNull()
+  })
+
+  it('links period invoices and credit memos to their pages with the view flags', async () => {
+    route({ detail: () => ({ ok: true, status: 200, result: buildDetail({ canViewInvoices: true, canViewCreditMemos: true }) }) })
+    renderOrder()
+
+    expect(await screen.findByTestId('sales-recurrence-period-0-invoice')).toHaveAttribute('href', '/backend/sales/invoices/inv-1')
+    expect(screen.getByTestId('sales-recurrence-period-1-credit-memo')).toHaveAttribute('href', '/backend/sales/credit-memos/cm-1')
+    expect(screen.getByTestId('sales-recurrence-period-1-credit-memo')).toHaveTextContent('Credited by CM-1')
+    expect(screen.queryByTestId('sales-recurrence-period-2-invoice')).toBeNull()
+  })
+
+  it('links only the documents the user can view', async () => {
+    route({ detail: () => ({ ok: true, status: 200, result: buildDetail({ canViewInvoices: true, canViewCreditMemos: false }) }) })
+    renderOrder()
+
+    expect(await screen.findByTestId('sales-recurrence-period-1-invoice')).toBeInTheDocument()
+    expect(screen.queryByTestId('sales-recurrence-period-1-credit-memo')).toBeNull()
+    expect(screen.getByTestId('sales-recurrence-period-1')).toHaveTextContent('Credited by CM-1')
+  })
+
   it('does not request recurring details for quotes', () => {
     renderWithProviders(<RecurrenceSectionWidget context={{ kind: 'quote' }} data={order} />, { dict: {} })
     expect(callsTo('/recurrence')).toHaveLength(0)

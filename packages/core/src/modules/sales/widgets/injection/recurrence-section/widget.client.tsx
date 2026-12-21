@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import Link from 'next/link'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
@@ -28,6 +29,7 @@ import {
   type RecurrenceValue,
 } from '../../../components/documents/RecurrenceFields'
 import { CancelRecurrenceDialog } from './CancelRecurrenceDialog'
+import { billingDocumentHref } from '../../../components/billing/billingDocumentRows'
 import {
   formatPeriodRange,
   isLiveRecurrenceStatus,
@@ -313,6 +315,8 @@ export default function RecurrenceSectionWidget({
           {detail ? (
             <RecurringPeriodsList
               periods={detail.periods}
+              canViewInvoices={detail.canViewInvoices === true}
+              canViewCreditMemos={detail.canViewCreditMemos === true}
               showAll={showAllPeriods}
               onToggleShowAll={() => setShowAllPeriods((value) => !value)}
             />
@@ -417,10 +421,14 @@ export default function RecurrenceSectionWidget({
 
 function RecurringPeriodsList({
   periods,
+  canViewInvoices,
+  canViewCreditMemos,
   showAll,
   onToggleShowAll,
 }: {
   periods: RecurringPeriodRow[]
+  canViewInvoices: boolean
+  canViewCreditMemos: boolean
   showAll: boolean
   onToggleShowAll: () => void
 }) {
@@ -449,19 +457,39 @@ function RecurringPeriodsList({
                   {billed === 'skipped' ? (
                     <StatusBadge variant="neutral">{t('sales.recurring.periods.skipped', 'Skipped')}</StatusBadge>
                   ) : (
-                    <span className="font-medium">
-                      {period.invoiceNumber ?? t('sales.recurring.periods.invoiceFallback', 'the issued invoice')}
-                    </span>
+                    canViewInvoices && period.invoiceId && period.invoiceNumber ? (
+                      <Link
+                        href={billingDocumentHref('invoice', period.invoiceId)}
+                        className="font-medium hover:underline"
+                        data-testid={`sales-recurrence-period-${period.periodIndex}-invoice`}
+                      >
+                        {period.invoiceNumber}
+                      </Link>
+                    ) : (
+                      <span className="font-medium">
+                        {period.invoiceNumber ?? t('sales.recurring.periods.invoiceFallback', 'the issued invoice')}
+                      </span>
+                    )
                   )}
                   {billed === 'prorated' ? (
                     <StatusBadge variant="info">{t('sales.recurring.periods.prorated', 'Prorated')}</StatusBadge>
                   ) : null}
                   {period.creditMemoId ? (
-                    <span className="text-muted-foreground">
-                      {t('sales.recurring.periods.credited', 'Credited by {number}', {
-                        number: period.creditMemoNumber ?? t('sales.recurring.periods.creditMemoFallback', 'a credit memo'),
-                      })}
-                    </span>
+                    canViewCreditMemos && period.creditMemoNumber ? (
+                      <Link
+                        href={billingDocumentHref('credit_memo', period.creditMemoId)}
+                        className="text-muted-foreground hover:underline"
+                        data-testid={`sales-recurrence-period-${period.periodIndex}-credit-memo`}
+                      >
+                        {t('sales.recurring.periods.credited', 'Credited by {number}', { number: period.creditMemoNumber })}
+                      </Link>
+                    ) : (
+                      <span className="text-muted-foreground">
+                        {t('sales.recurring.periods.credited', 'Credited by {number}', {
+                          number: period.creditMemoNumber ?? t('sales.recurring.periods.creditMemoFallback', 'a credit memo'),
+                        })}
+                      </span>
+                    )
                   ) : null}
                 </span>
               </li>

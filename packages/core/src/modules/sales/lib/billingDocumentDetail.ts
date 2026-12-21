@@ -103,6 +103,14 @@ type ResolvedRoute = {
   canManage: boolean
 }
 
+export function canReadBillingDocuments(
+  kind: BillingDocumentKind,
+  checkAll: (features: string[]) => boolean | Promise<boolean>,
+): Promise<boolean> {
+  const features = READ_FEATURES[kind]
+  return checkFeatureSetsWithLegacy([features.view], [[features.manage]], checkAll)
+}
+
 async function resolveBillingDocumentRoute<T extends SalesInvoice | SalesCreditMemo>(
   req: Request,
   handlerContext: BillingRouteHandlerContext,
@@ -133,12 +141,11 @@ async function resolveBillingDocumentRoute<T extends SalesInvoice | SalesCreditM
   if (!(await recordAccess.canRead(entityId, document.id))) throw missing()
   const scope = { tenantId: document.tenantId, organizationId: document.organizationId }
   const rbac = container.resolve('rbacService') as RbacService
-  const features = READ_FEATURES[kind]
   const userId = auth.sub
   const check = (required: string[]) => rbac.userHasAllFeatures(userId, required, scope)
   const [canRead, canManage] = await Promise.all([
-    checkFeatureSetsWithLegacy([features.view], [[features.manage]], check),
-    check([features.manage]),
+    canReadBillingDocuments(kind, check),
+    check([READ_FEATURES[kind].manage]),
   ])
   if (!canRead) throw missing()
   return { em, scope, canManage, document }
