@@ -149,10 +149,10 @@ test('does not leak columns from a system entity onto a custom entity sharing th
   const combos = await screen.findAllByRole('combobox')
   fireEvent.click(combos[1])
 
-  await waitFor(() => {
-    expect(screen.queryByRole('option', { name: 'Primary Phone' })).toBeNull()
-    expect(screen.queryByRole('option', { name: 'Display Name' })).toBeNull()
-  })
+  await screen.findByRole('listbox')
+  expect(combos[1].getAttribute('aria-expanded')).toBe('true')
+  expect(screen.queryByRole('option', { name: 'Primary Phone' })).toBeNull()
+  expect(screen.queryByRole('option', { name: 'Display Name' })).toBeNull()
   expect(mockWarn).not.toHaveBeenCalled()
 })
 
@@ -165,15 +165,41 @@ test('ignores prototype property names and omitted entityFieldsById safely', asy
     return { entityId: protoEntityId, fields: [], isActive: true, updatedAt: null }
   })
 
-  renderManager()
+  renderManager({
+    entityFieldsById: {
+      'customers:customer_entity': ['display_name', 'primary_phone'],
+    },
+  })
   await waitForEmptyMapLoaded(protoEntityId)
   fireEvent.click(screen.getByRole('button', { name: 'Add field' }))
   await screen.findByRole('table')
   const combos = await screen.findAllByRole('combobox')
   fireEvent.click(combos[1])
 
-  await waitFor(() => {
-    expect(screen.queryByRole('option')).toBeNull()
+  await screen.findByRole('listbox')
+  expect(combos[1].getAttribute('aria-expanded')).toBe('true')
+  expect(screen.queryByRole('option')).toBeNull()
+  expect(mockWarn).not.toHaveBeenCalled()
+})
+
+test('handles omitted entityFieldsById safely', async () => {
+  const entityId = 'custom_org:empty_props'
+  mockRead.mockImplementation(async (url: string) => {
+    if (url === '/api/entities/entities') {
+      return { items: [{ entityId, source: 'custom', label: 'Empty Props' }] }
+    }
+    return { entityId, fields: [], isActive: true, updatedAt: null }
   })
+
+  renderManager()
+  await waitForEmptyMapLoaded(entityId)
+  fireEvent.click(screen.getByRole('button', { name: 'Add field' }))
+  await screen.findByRole('table')
+  const combos = await screen.findAllByRole('combobox')
+  fireEvent.click(combos[1])
+
+  await screen.findByRole('listbox')
+  expect(combos[1].getAttribute('aria-expanded')).toBe('true')
+  expect(screen.queryByRole('option')).toBeNull()
   expect(mockWarn).not.toHaveBeenCalled()
 })

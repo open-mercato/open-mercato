@@ -172,6 +172,7 @@ test.describe('TC-ENTITIES-015: encryption settings Add field picker offers enti
       await expect(page.getByText('Encryption map saved')).toBeVisible()
 
       const savedMap = await readOrgMap(request, scopedToken, CUSTOMER_ENTITY_ID)
+      expect(savedMap.fields).toHaveLength(2)
       expect(savedMap.fields).toEqual(
         expect.arrayContaining([
           { field: 'display_name', hashField: null },

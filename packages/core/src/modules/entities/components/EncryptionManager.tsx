@@ -87,15 +87,6 @@ function areFieldRowsEqual(a: EncryptionFieldRow[], b: EncryptionFieldRow[]): bo
   })
 }
 
-function areFieldOptionsEqual(a: FieldOption[], b: FieldOption[]): boolean {
-  if (a === b) return true
-  if (a.length !== b.length) return false
-  return a.every((option, idx) => {
-    const other = b[idx]
-    return !!other && option.value === other.value && option.label === other.label
-  })
-}
-
 function buildRowId(): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
   return `row-${Math.random().toString(36).slice(2)}`
@@ -107,8 +98,28 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
   const [selectedEntityId, setSelectedEntityId] = React.useState('')
   const [fields, setFields] = React.useState<EncryptionFieldRow[]>([])
   const [isActive, setIsActive] = React.useState(true)
-  const [baseFieldOptions, setBaseFieldOptions] = React.useState<FieldOption[]>([])
   const [hasUserEdited, setHasUserEdited] = React.useState(false)
+  const baseFieldOptions = React.useMemo<FieldOption[]>(() => {
+    if (!selectedEntityId) return []
+    const rawFields = Object.prototype.hasOwnProperty.call(entityFieldsById, selectedEntityId)
+      ? entityFieldsById[selectedEntityId]
+      : undefined
+    if (!rawFields?.length) return []
+
+    const options: FieldOption[] = []
+    for (const raw of rawFields) {
+      if (typeof raw !== 'string' || !raw.trim()) continue
+      const value = raw.trim()
+      if (options.some((opt) => opt.value === value)) continue
+      const label = value
+        .split('_')
+        .map((segment) => (segment ? `${segment[0].toUpperCase()}${segment.slice(1)}` : ''))
+        .join(' ')
+        .trim() || value
+      options.push({ value, label })
+    }
+    return options
+  }, [entityFieldsById, selectedEntityId])
   const { data: rawFieldDefs, isLoading: loadingFieldDefs } = useCustomFieldDefs(selectedEntityId ? [selectedEntityId] : [], {
     enabled: !!selectedEntityId,
   })
@@ -163,35 +174,6 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
       setSelectedEntityId(first.entityId)
     }
   }, [entities, selectedEntityId])
-
-  React.useEffect(() => {
-    if (!selectedEntityId) {
-      setBaseFieldOptions((prev) => (prev.length ? [] : prev))
-      return
-    }
-
-    const rawFields = Object.prototype.hasOwnProperty.call(entityFieldsById, selectedEntityId)
-      ? entityFieldsById[selectedEntityId]
-      : undefined
-    if (!rawFields?.length) {
-      setBaseFieldOptions((prev) => (prev.length ? [] : prev))
-      return
-    }
-
-    const options: FieldOption[] = []
-    for (const raw of rawFields) {
-      if (typeof raw !== 'string' || !raw.trim()) continue
-      const value = raw.trim()
-      if (options.some((opt) => opt.value === value)) continue
-      const label = value
-        .split('_')
-        .map((segment) => (segment ? `${segment[0].toUpperCase()}${segment.slice(1)}` : ''))
-        .join(' ')
-        .trim() || value
-      options.push({ value, label })
-    }
-    setBaseFieldOptions((prev) => (areFieldOptionsEqual(prev, options) ? prev : options))
-  }, [entityFieldsById, selectedEntityId])
 
   const {
     data: map,
