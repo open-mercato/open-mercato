@@ -486,4 +486,16 @@ describe('warranty_claims.claim.create_sales_return redo version handling', () =
     await createSalesReturnCommand.redo?.({ input, ctx: currentCtx, logEntry: {} } as never)
     expect(claim.salesReturnId).toBe(CREATED_RETURN_ID)
   })
+
+  it('does not replay a claim outside the caller organization', async () => {
+    const claim = seedClaim({ organizationId: '33333333-3333-4333-8333-333333333333' })
+    seedLine()
+    const input = { id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: staleUpdatedAt }
+
+    await expect(createSalesReturnCommand.redo?.({ input, ctx: makeCtx(), logEntry: {} } as never)).rejects.toMatchObject({
+      status: 404,
+    })
+    expect(claim.salesReturnId).toBeNull()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
 })

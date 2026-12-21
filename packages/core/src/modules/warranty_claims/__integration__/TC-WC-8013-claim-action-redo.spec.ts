@@ -95,6 +95,7 @@ async function readClaimActionItem(
   return readClaim(request, token, claimId) as Promise<ClaimActionItem>
 }
 
+// Kept local so this spec cherry-picks cleanly to release/v0.9.x, which lacks cleanupReceivingClaimFixture.
 async function deleteReceivedClaimFixture(
   request: APIRequestContext,
   token: string,
@@ -124,6 +125,7 @@ async function deleteReceivedClaimFixture(
     await transitionAndExpect(request, token, claim, 'in_review')
   }
   await cancelThenDeleteClaimIfPossible(request, token, claimId)
+  expect(await readClaimMaybe(request, token, claimId), 'cleanup should remove the claim fixture').toBeNull()
 }
 
 test.describe('TC-WC-8013: claim-level action redo after undo with body updatedAt', () => {
@@ -215,6 +217,7 @@ test.describe('TC-WC-8013: claim-level action redo after undo with body updatedA
     let orderId: string | null = null
     let claimId: string | null = null
     const salesReturnIds = new Set<string>()
+    let redoneSalesReturnId: string | null = null
 
     try {
       if (!(await canManageSalesOrders(request, token))) {
@@ -268,11 +271,19 @@ test.describe('TC-WC-8013: claim-level action redo after undo with body updatedA
       expect(undone.updatedAt).not.toBe(before.updatedAt)
       expect(undone.salesReturnId ?? null).toBeNull()
 
+      const staleRedo = await redoAction(request, token, log.id, before.updatedAt)
+      expect(staleRedo.status(), await staleRedo.text()).toBe(409)
+      const staleBody = await readJsonSafe<{ code?: string }>(staleRedo)
+      expect(staleBody?.code).toBe('optimistic_lock_conflict')
+      expect(await readActionState(request, token, claim.id!, log.id)).toBe('undone')
+      expect((await readClaimActionItem(request, token, claim.id!)).salesReturnId ?? null).toBeNull()
+
       const redoResponse = await redoAction(request, token, log.id)
       expect(redoResponse.status(), await redoResponse.text()).toBe(200)
 
       const restored = await readClaimActionItem(request, token, claim.id!)
       expect(restored.salesReturnId).toBeTruthy()
+      redoneSalesReturnId = restored.salesReturnId!
       salesReturnIds.add(restored.salesReturnId!)
       const readReturn = await apiRequest(request, 'GET', `/api/sales/returns?orderId=${encodeURIComponent(orderId)}`, { token })
       expect(readReturn.status(), await readReturn.text()).toBe(200)
@@ -280,18 +291,29 @@ test.describe('TC-WC-8013: claim-level action redo after undo with body updatedA
       expect(returnBody?.items?.some((item) => item.id === restored.salesReturnId)).toBe(true)
       expect(await readActionState(request, token, claim.id!, log.id)).toBe('redone')
     } finally {
-      if (orderId) {
-        for (const salesReturnId of salesReturnIds) {
-          await apiRequest(
-            request,
-            'DELETE',
-            `/api/sales/returns?id=${encodeURIComponent(salesReturnId)}&orderId=${encodeURIComponent(orderId)}`,
-            { token },
-          ).catch(() => undefined)
+      try {
+        if (orderId) {
+          for (const salesReturnId of salesReturnIds) {
+            const deleteResponse = await apiRequest(
+              request,
+              'DELETE',
+              `/api/sales/returns?id=${encodeURIComponent(salesReturnId)}&orderId=${encodeURIComponent(orderId)}`,
+              { token },
+            )
+            if (salesReturnId === redoneSalesReturnId) {
+              expect(deleteResponse.status(), await deleteResponse.text()).toBe(200)
+            } else {
+              expect([200, 404], await deleteResponse.text()).toContain(deleteResponse.status())
+            }
+          }
+        }
+      } finally {
+        try {
+          await cancelThenDeleteClaimIfPossible(request, token, claimId)
+        } finally {
+          if (orderId) await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
         }
       }
-      await cancelThenDeleteClaimIfPossible(request, token, claimId)
-      if (orderId) await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
     }
   })
 
@@ -366,6 +388,13 @@ test.describe('TC-WC-8013: claim-level action redo after undo with body updatedA
       const undone = await readClaimActionItem(request, token, claim.id!)
       expect(undone.updatedAt).not.toBe(before.updatedAt)
       expect(undone.creditMemoId ?? null).toBeNull()
+
+      const staleRedo = await redoAction(request, token, log.id, before.updatedAt)
+      expect(staleRedo.status(), await staleRedo.text()).toBe(409)
+      const staleBody = await readJsonSafe<{ code?: string }>(staleRedo)
+      expect(staleBody?.code).toBe('optimistic_lock_conflict')
+      expect(await readActionState(request, token, claim.id!, log.id)).toBe('undone')
+      expect((await readClaimActionItem(request, token, claim.id!)).creditMemoId ?? null).toBeNull()
 
       const redoResponse = await redoAction(request, token, log.id)
       expect(redoResponse.status(), await redoResponse.text()).toBe(200)

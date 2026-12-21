@@ -1214,4 +1214,17 @@ describe('warranty_claims.claim.create_credit_memo redo version handling', () =>
     await createCreditMemoCommand.redo?.({ input, ctx: currentCtx, logEntry: {} } as never)
     expect(claim.creditMemoId).toBe(CREDIT_MEMO_ID)
   })
+
+  it('does not replay a claim outside the caller organization', async () => {
+    const claim = seedClaim({ organizationId: FOREIGN_ORG_ID })
+    seedLine()
+    seedSourceLine()
+    const input = { id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: staleUpdatedAt }
+
+    await expect(createCreditMemoCommand.redo?.({ input, ctx: makeCtx(), logEntry: {} } as never)).rejects.toMatchObject({
+      status: 404,
+    })
+    expect(claim.creditMemoId).toBeNull()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
 })
