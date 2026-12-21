@@ -4856,6 +4856,7 @@ async function assertQuoteGraphUndoCurrent(
   const current = await loadQuoteSnapshot(em, quoteId);
   const unchanged =
     !!current &&
+    (!restoring || sameUndoDocumentHeader(current.quote, expected.quote)) &&
     sameIds(current.lines, expected.lines) &&
     sameIds(current.adjustments, expected.adjustments) &&
     sameRecords(current.notes, expected.notes) &&
@@ -5330,6 +5331,18 @@ function customFieldsByRecordInAnyOrder(customFieldsByRecord: unknown): unknown 
   );
 }
 
+function sameUndoDocumentHeader(current: ComparableRecord, expected: ComparableRecord): boolean {
+  return Object.entries(expected).every(([key, value]) => {
+    if (key === "addressCustomValues" || key === "updatedAt" || !Object.hasOwn(current, key)) {
+      return true;
+    }
+    if (key === "customFields") {
+      return isDeepStrictEqual(customFieldsInAnyOrder(current[key]), customFieldsInAnyOrder(value));
+    }
+    return isDeepStrictEqual(current[key], value);
+  });
+}
+
 function comparableShipment(shipment: ComparableRecord): ComparableRecord {
   return {
     ...shipment,
@@ -5440,6 +5453,7 @@ async function assertOrderGraphUndoCurrent(
     return throwDocumentUndoStale("order");
   }
   const unchanged =
+    (!restoring || sameUndoDocumentHeader(current.order, expected.order)) &&
     sameLineProgress(current.lines, expected.lines) &&
     sameIds(current.adjustments, expected.adjustments) &&
     sameRecords(current.shipments, expected.shipments, comparableShipment) &&
