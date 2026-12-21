@@ -381,6 +381,145 @@ describe('deleteCatalogProductsWithProgress', () => {
     )
   })
 
+  it('deletes parent and child organization products within the resolved scope and invalidates each deleted product org (#7927)', async () => {
+    const execute = jest.fn()
+      .mockResolvedValueOnce({ result: { productId: 'prod-parent' }, logEntry: { organizationId: 'org-parent' } })
+      .mockResolvedValueOnce({ result: { productId: 'prod-child' }, logEntry: { organizationId: 'org-child' } })
+    const { container, progressService } = buildContainer(execute)
+    const scope = {
+      organizationId: 'org-parent',
+      organizationIds: ['org-parent', 'org-child', 'org-parent', '  '],
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+    }
+
+    await expect(deleteCatalogProductsWithProgress({
+      container,
+      progressJobId: 'job-hierarchy',
+      ids: ['prod-parent', 'prod-child'],
+      scope,
+    })).resolves.toEqual({ affectedCount: 2 })
+
+    const ctx = execute.mock.calls[0][1].ctx as CommandRuntimeContext
+    expect(ctx.auth).toEqual(expect.objectContaining({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-parent',
+      isSuperAdmin: false,
+    }))
+    expect(ctx.organizationScope).toEqual({
+      selectedId: 'org-parent',
+      filterIds: ['org-parent', 'org-child'],
+      allowedIds: ['org-parent', 'org-child'],
+      tenantId: 'tenant-1',
+    })
+    expect(() => ensureOrganizationScope(ctx, 'org-parent')).not.toThrow()
+    expect(() => ensureOrganizationScope(ctx, 'org-child')).not.toThrow()
+    expect(() => ensureOrganizationScope(ctx, 'org-other')).toThrow(expect.objectContaining({ status: 403 }))
+    expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(expect.objectContaining({ status: 403 }))
+    expect(progressService.isCancellationRequested).toHaveBeenCalledWith(
+      'job-hierarchy',
+      'tenant-1',
+      'org-parent',
+      scope.organizationIds,
+    )
+    expect(mockInvalidateCrudCache).toHaveBeenNthCalledWith(
+      1,
+      container,
+      'catalog.product',
+      { id: 'prod-parent', organizationId: 'org-parent', tenantId: 'tenant-1' },
+      'tenant-1',
+      'bulk-delete:catalog.products',
+      ['catalog.products', 'catalog.price'],
+    )
+    expect(mockInvalidateCrudCache).toHaveBeenNthCalledWith(
+      2,
+      container,
+      'catalog.product',
+      { id: 'prod-child', organizationId: 'org-child', tenantId: 'tenant-1' },
+      'tenant-1',
+      'bulk-delete:catalog.products',
+      ['catalog.products', 'catalog.price'],
+    )
+  })
+
+  it('supports tenant-wide All organizations scope without enabling isSuperAdmin and still fails progress on error (#7927)', async () => {
+    const failure = new Error('boom')
+    const execute = jest.fn()
+      .mockResolvedValueOnce({ result: { productId: 'prod-a' }, logEntry: { organizationId: 'org-a' } })
+      .mockRejectedValueOnce(failure)
+    const { container, progressService } = buildContainer(execute)
+    const scope = {
+      organizationId: null,
+      organizationIds: null,
+      tenantId: 'tenant-1',
+      userId: 'superadmin-1',
+    }
+
+    await expect(deleteCatalogProductsWithProgress({
+      container,
+      progressJobId: 'job-all-orgs',
+      ids: ['prod-a', 'prod-b'],
+      scope,
+    })).rejects.toBe(failure)
+
+    const ctx = execute.mock.calls[0][1].ctx as CommandRuntimeContext
+    expect(ctx.auth).toEqual(expect.objectContaining({
+      sub: 'superadmin-1',
+      tenantId: 'tenant-1',
+      orgId: null,
+      isSuperAdmin: false,
+    }))
+    expect(ctx.organizationScope).toEqual({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: 'tenant-1',
+    })
+    expect(() => ensureOrganizationScope(ctx, 'org-a')).not.toThrow()
+    expect(() => ensureOrganizationScope(ctx, 'org-b')).not.toThrow()
+    expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(expect.objectContaining({ status: 403 }))
+    expect(mockInvalidateCrudCache).toHaveBeenCalledWith(
+      container,
+      'catalog.product',
+      { id: 'prod-a', organizationId: 'org-a', tenantId: 'tenant-1' },
+      'tenant-1',
+      'bulk-delete:catalog.products',
+      ['catalog.products', 'catalog.price'],
+    )
+    expect(progressService.failJob).toHaveBeenCalledWith(
+      'job-all-orgs',
+      { errorMessage: 'boom', resultSummary: { affectedCount: 1 } },
+      scope,
+    )
+  })
+
+  it('drops selectedId outside organizationIds and fails closed when organizationIds contains only blanks (#7927)', async () => {
+    const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-1' } })
+    const { container } = buildContainer(execute)
+
+    await deleteCatalogProductsWithProgress({
+      container,
+      progressJobId: 'job-blank-orgs',
+      ids: ['prod-1'],
+      scope: {
+        organizationId: 'org-outside',
+        organizationIds: ['  '],
+        tenantId: 'tenant-1',
+        userId: 'user-1',
+      },
+    })
+
+    const ctx = execute.mock.calls[0][1].ctx as CommandRuntimeContext
+    expect(ctx.organizationScope).toEqual({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId: 'tenant-1',
+    })
+    expect(() => ensureOrganizationScope(ctx, 'org-outside')).toThrow(expect.objectContaining({ status: 403 }))
+  })
+
   it.each([
     ['tenant', { organizationId: 'org-1', tenantId: '', userId: 'user-1' }],
     ['organization', { organizationId: '', tenantId: 'tenant-1', userId: 'user-1' }],

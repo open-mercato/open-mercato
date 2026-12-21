@@ -237,6 +237,262 @@ test.describe('TC-CAT-043: catalog bulk-delete organization scope (#6523)', () =
       await deleteOrganizationIfExists(request, superadminToken, orgAId);
     }
   });
+
+  test('bulk-delete deletes parent and child org products when the parent org is selected (#7927)', async ({ request }) => {
+    test.slow();
+    const stamp = `${Date.now()}-${randomInt(1_000_000)}`;
+    const password = 'QaCat7927!Pass1';
+    const email = `qa-tc-cat-7927-tree-${stamp}@acme.com`;
+
+    let superadminToken: string | null = null;
+    let parentOrgId: string | null = null;
+    let childOrgId: string | null = null;
+    let outsideOrgId: string | null = null;
+    let roleId: string | null = null;
+    let userId: string | null = null;
+    let userToken: string | null = null;
+    let parentProductId: string | null = null;
+    let childProductId: string | null = null;
+    let outsideProductId: string | null = null;
+
+    try {
+      superadminToken = await getAuthToken(request, 'superadmin');
+      const scope = getTokenScope(superadminToken);
+
+      parentOrgId = await createOrganizationFixture(request, superadminToken, {
+        name: `QA TC-CAT-7927 Parent ${stamp}`,
+        tenantId: scope.tenantId,
+      });
+      childOrgId = await createOrganizationFixture(request, superadminToken, {
+        name: `QA TC-CAT-7927 Child ${stamp}`,
+        tenantId: scope.tenantId,
+        parentId: parentOrgId,
+      });
+      outsideOrgId = await createOrganizationFixture(request, superadminToken, {
+        name: `QA TC-CAT-7927 Outside ${stamp}`,
+        tenantId: scope.tenantId,
+      });
+
+      roleId = await createRoleFixture(request, superadminToken, {
+        name: `qa_tc_cat_7927_tree_${stamp}`,
+        tenantId: scope.tenantId,
+      });
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: [
+          'catalog.products.view',
+          'catalog.products.manage',
+          'currencies.view',
+          'dictionaries.view',
+        ],
+        organizations: [parentOrgId],
+      });
+
+      userId = await createUserFixture(request, superadminToken, {
+        email,
+        password,
+        organizationId: parentOrgId,
+        roles: [roleId],
+      });
+      userToken = await getAuthToken(request, email, password);
+
+      const createProduct = async (token: string, orgId: string, label: string) => {
+        const res = await apiRequestWithSelectedOrg(request, 'POST', '/api/catalog/products', {
+          token,
+          selectedOrgId: orgId,
+          data: { title: `QA TC-CAT-7927 ${label} ${stamp}` },
+        });
+        expect(res.status(), `creating ${label} product should return 201`).toBe(201);
+        const body = await readJsonSafe<CreateResponse>(res);
+        return expectId(body?.id, `${label} product id`);
+      };
+
+      parentProductId = await createProduct(userToken, parentOrgId, 'Parent');
+      childProductId = await createProduct(superadminToken, childOrgId, 'Child');
+      outsideProductId = await createProduct(superadminToken, outsideOrgId, 'Outside');
+
+      const bulkRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/catalog/bulk-delete', {
+        token: userToken,
+        selectedOrgId: parentOrgId,
+        data: { confirm: true, ids: [parentProductId, childProductId, outsideProductId], scope: 'selected' },
+      });
+      expect(bulkRes.status(), 'bulk-delete under parent org should be accepted').toBe(202);
+      const bulkBody = await readJsonSafe<BulkDeleteResponse>(bulkRes);
+      const jobId = expectId(bulkBody?.progressJobId ?? undefined, 'progressJobId');
+
+      const job = await waitForProgressJob(request, superadminToken, parentOrgId, jobId);
+      expect(job.status, `parent+child bulk-delete should complete (job: ${JSON.stringify(job)})`).toBe('completed');
+
+      const listRemaining = async (orgId: string, productId: string) => {
+        const res = await apiRequestWithSelectedOrg(
+          request,
+          'GET',
+          `/api/catalog/products?id=${encodeURIComponent(productId)}`,
+          { token: superadminToken!, selectedOrgId: orgId },
+        );
+        expect(res.status()).toBe(200);
+        const body = await readJsonSafe<ProductListResponse>(res);
+        return body?.items?.length ?? 0;
+      };
+
+      expect(await listRemaining(parentOrgId, parentProductId), 'parent product should be deleted').toBe(0);
+      expect(await listRemaining(childOrgId, childProductId), 'child org product should be deleted').toBe(0);
+      expect(await listRemaining(outsideOrgId, outsideProductId), 'outside org product must survive').toBe(1);
+    } finally {
+      for (const [orgId, productId] of [
+        [outsideOrgId, outsideProductId],
+        [childOrgId, childProductId],
+        [parentOrgId, parentProductId],
+      ] as const) {
+        if (superadminToken && orgId && productId) {
+          await apiRequestWithSelectedOrg(request, 'DELETE', `/api/catalog/products?id=${encodeURIComponent(productId)}`, {
+            token: superadminToken,
+            selectedOrgId: orgId,
+          }).catch(() => undefined);
+        }
+      }
+      await deleteUserIfExists(request, superadminToken, userId);
+      await deleteRoleIfExists(request, superadminToken, roleId);
+      await deleteOrganizationIfExists(request, superadminToken, outsideOrgId);
+      await deleteOrganizationIfExists(request, superadminToken, childOrgId);
+      await deleteOrganizationIfExists(request, superadminToken, parentOrgId);
+    }
+  });
+
+  test('bulk-delete in All organizations deletes across allowed orgs for admins and superadmins without crossing org scope (#7927)', async ({ request }) => {
+    test.slow();
+    const ALL_ORGANIZATIONS = '__all__';
+    const stamp = `${Date.now()}-${randomInt(1_000_000)}`;
+    const password = 'QaCat7927!Pass2';
+    const email = `qa-tc-cat-7927-all-${stamp}@acme.com`;
+
+    let superadminToken: string | null = null;
+    let orgAId: string | null = null;
+    let orgBId: string | null = null;
+    let orgOutsideId: string | null = null;
+    let roleId: string | null = null;
+    let userId: string | null = null;
+    let userToken: string | null = null;
+    const created: Array<{ orgId: string; id: string }> = [];
+
+    const createProduct = async (token: string, orgId: string, label: string) => {
+      const res = await apiRequestWithSelectedOrg(request, 'POST', '/api/catalog/products', {
+        token,
+        selectedOrgId: orgId,
+        data: { title: `QA TC-CAT-7927 AllOrgs ${label} ${stamp}` },
+      });
+      expect(res.status(), `creating ${label} product should return 201`).toBe(201);
+      const body = await readJsonSafe<CreateResponse>(res);
+      const id = expectId(body?.id, `${label} product id`);
+      created.push({ orgId, id });
+      return id;
+    };
+
+    try {
+      superadminToken = await getAuthToken(request, 'superadmin');
+      const scope = getTokenScope(superadminToken);
+
+      orgAId = await createOrganizationFixture(request, superadminToken, {
+        name: `QA TC-CAT-7927 All A ${stamp}`,
+        tenantId: scope.tenantId,
+      });
+      orgBId = await createOrganizationFixture(request, superadminToken, {
+        name: `QA TC-CAT-7927 All B ${stamp}`,
+        tenantId: scope.tenantId,
+      });
+      orgOutsideId = await createOrganizationFixture(request, superadminToken, {
+        name: `QA TC-CAT-7927 All Outside ${stamp}`,
+        tenantId: scope.tenantId,
+      });
+
+      roleId = await createRoleFixture(request, superadminToken, {
+        name: `qa_tc_cat_7927_all_${stamp}`,
+        tenantId: scope.tenantId,
+      });
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: [
+          'catalog.products.view',
+          'catalog.products.manage',
+          'currencies.view',
+          'dictionaries.view',
+        ],
+        organizations: [orgAId, orgBId],
+      });
+
+      userId = await createUserFixture(request, superadminToken, {
+        email,
+        password,
+        organizationId: orgAId,
+        roles: [roleId],
+      });
+      userToken = await getAuthToken(request, email, password);
+
+      const adminProdA = await createProduct(superadminToken, orgAId, 'AdminA');
+      const adminProdB = await createProduct(superadminToken, orgBId, 'AdminB');
+      const adminProdOutside = await createProduct(superadminToken, orgOutsideId, 'AdminOutside');
+
+      const adminBulkRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/catalog/bulk-delete', {
+        token: userToken,
+        selectedOrgId: ALL_ORGANIZATIONS,
+        data: { confirm: true, ids: [adminProdA, adminProdB, adminProdOutside], scope: 'selected' },
+      });
+      expect(adminBulkRes.status(), 'admin All organizations bulk-delete should return 202').toBe(202);
+      const adminBulkBody = await readJsonSafe<BulkDeleteResponse>(adminBulkRes);
+      const adminJobId = expectId(adminBulkBody?.progressJobId ?? undefined, 'admin progressJobId');
+
+      const adminJob = await waitForProgressJob(request, superadminToken, ALL_ORGANIZATIONS, adminJobId);
+      expect(adminJob.status, `admin All orgs bulk-delete should complete (job: ${JSON.stringify(adminJob)})`).toBe('completed');
+
+      const countProduct = async (orgId: string, productId: string) => {
+        const res = await apiRequestWithSelectedOrg(
+          request,
+          'GET',
+          `/api/catalog/products?id=${encodeURIComponent(productId)}`,
+          { token: superadminToken!, selectedOrgId: orgId },
+        );
+        expect(res.status()).toBe(200);
+        const body = await readJsonSafe<ProductListResponse>(res);
+        return body?.items?.length ?? 0;
+      };
+
+      expect(await countProduct(orgAId, adminProdA), 'admin org A product should be deleted').toBe(0);
+      expect(await countProduct(orgBId, adminProdB), 'admin org B product should be deleted').toBe(0);
+      expect(await countProduct(orgOutsideId, adminProdOutside), 'unauthorized org product must survive').toBe(1);
+
+      const superProdA = await createProduct(superadminToken, orgAId, 'SuperA');
+      const superProdB = await createProduct(superadminToken, orgBId, 'SuperB');
+
+      const superBulkRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/catalog/bulk-delete', {
+        token: superadminToken,
+        selectedOrgId: ALL_ORGANIZATIONS,
+        data: { confirm: true, ids: [superProdA, superProdB], scope: 'selected' },
+      });
+      expect(superBulkRes.status(), 'superadmin All organizations bulk-delete should return 202').toBe(202);
+      const superBulkBody = await readJsonSafe<BulkDeleteResponse>(superBulkRes);
+      const superJobId = expectId(superBulkBody?.progressJobId ?? undefined, 'superadmin progressJobId');
+
+      const superJob = await waitForProgressJob(request, superadminToken, ALL_ORGANIZATIONS, superJobId);
+      expect(superJob.status, `superadmin All orgs bulk-delete should complete (job: ${JSON.stringify(superJob)})`).toBe('completed');
+
+      expect(await countProduct(orgAId, superProdA), 'superadmin org A product should be deleted').toBe(0);
+      expect(await countProduct(orgBId, superProdB), 'superadmin org B product should be deleted').toBe(0);
+    } finally {
+      for (const item of created.reverse()) {
+        if (superadminToken) {
+          await apiRequestWithSelectedOrg(request, 'DELETE', `/api/catalog/products?id=${encodeURIComponent(item.id)}`, {
+            token: superadminToken,
+            selectedOrgId: item.orgId,
+          }).catch(() => undefined);
+        }
+      }
+      await deleteUserIfExists(request, superadminToken, userId);
+      await deleteRoleIfExists(request, superadminToken, roleId);
+      await deleteOrganizationIfExists(request, superadminToken, orgOutsideId);
+      await deleteOrganizationIfExists(request, superadminToken, orgBId);
+      await deleteOrganizationIfExists(request, superadminToken, orgAId);
+    }
+  });
 });
 
 async function waitForProgressJob(
