@@ -1,3 +1,4 @@
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomerDeal, CustomerEntity } from '../../data/entities'
@@ -20,14 +21,14 @@ async function canManageInteractionsInOrganization(
   if (ctx.auth?.isSuperAdmin === true) return true
   if (ctx.selectedOrganizationId && ctx.selectedOrganizationId === organizationId) return true
   const actorSub = typeof ctx.auth?.sub === 'string' && ctx.auth.sub.trim().length > 0 ? ctx.auth.sub : null
-  if (!actorSub) return true
+  if (!actorSub) return false
   let rbac: RbacService | null = null
   try {
     rbac = (ctx.container.resolve('rbacService') as RbacService | undefined) ?? null
   } catch {
     rbac = null
   }
-  if (!rbac || typeof rbac.userHasAllFeatures !== 'function') return true
+  if (!rbac || typeof rbac.userHasAllFeatures !== 'function') return false
   return rbac.userHasAllFeatures(actorSub, ['customers.interactions.manage'], { tenantId, organizationId })
 }
 
@@ -81,10 +82,12 @@ export async function resolveInteractionCreateOrganization(
   const scopeWhere = isUnrestricted ? {} : { organizationId: { $in: filterIds! } }
 
   if (dealId) {
-    const deal = await em.findOne(
+    const deal = await findOneWithDecryption(
+      em,
       CustomerDeal,
       { id: dealId, tenantId, deletedAt: null, ...scopeWhere },
       { fields: ['id', 'organizationId'] },
+      { tenantId },
     )
     if (deal?.organizationId && (await canManageInteractionsInOrganization(ctx, tenantId, deal.organizationId))) {
       return { ...raw, organizationId: deal.organizationId }
@@ -92,10 +95,12 @@ export async function resolveInteractionCreateOrganization(
   }
 
   if (entityId) {
-    const entity = await em.findOne(
+    const entity = await findOneWithDecryption(
+      em,
       CustomerEntity,
       { id: entityId, tenantId, deletedAt: null, ...scopeWhere },
       { fields: ['id', 'organizationId'] },
+      { tenantId },
     )
     if (entity?.organizationId && (await canManageInteractionsInOrganization(ctx, tenantId, entity.organizationId))) {
       return { ...raw, organizationId: entity.organizationId }

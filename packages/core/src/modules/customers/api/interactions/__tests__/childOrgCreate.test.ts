@@ -56,8 +56,8 @@ describe('resolveInteractionCreateOrganization (#11959)', () => {
     const result = await resolveInteractionCreateOrganization(
       { dealId: DEAL_ID, interactionType: 'task', title: 'Child org task' },
       {
-        auth: { tenantId: TENANT_ID, isSuperAdmin: false },
-        container: { resolve: () => em },
+        auth: { sub: 'user-1', tenantId: TENANT_ID, isSuperAdmin: false },
+        container: { resolve: (key: string) => key === 'rbacService' ? { userHasAllFeatures: async () => true } : em },
         organizationScope: { allowedIds: [PARENT_ORG_ID, CHILD_ORG_ID], filterIds: [PARENT_ORG_ID, CHILD_ORG_ID] },
         selectedOrganizationId: PARENT_ORG_ID,
       },
@@ -77,6 +77,18 @@ describe('resolveInteractionCreateOrganization (#11959)', () => {
       },
       { fields: ['id', 'organizationId'] },
     )
+  })
+
+  it.each([undefined, 'user-1'])('requires verified access to infer a child organization for %s', async (sub) => {
+    const raw = { dealId: DEAL_ID }
+    const em = { fork: () => ({ findOne: async () => ({ id: DEAL_ID, organizationId: CHILD_ORG_ID }) }) }
+    const result = await resolveInteractionCreateOrganization(raw, {
+      auth: { sub, tenantId: TENANT_ID },
+      container: { resolve: (key: string) => key === 'em' ? em : sub ? undefined : { userHasAllFeatures: async () => true } },
+      organizationScope: { filterIds: [PARENT_ORG_ID, CHILD_ORG_ID] },
+      selectedOrganizationId: PARENT_ORG_ID,
+    })
+    expect(result).toEqual({ dealId: DEAL_ID })
   })
 
   it('preserves an explicit organizationId without querying the database', async () => {
