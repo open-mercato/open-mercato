@@ -93,8 +93,8 @@ export function DefaultMessageListItem({ message, onClick }: MessageListItemProp
         }
       }}
     >
-      <div className="flex items-center gap-3">
-        <span className={cn('w-40 flex-shrink-0 truncate text-sm md:w-56', message.unread ? 'font-semibold' : 'font-normal')}>
+      <div className="flex min-w-0 items-center gap-3">
+        <span className={cn('w-28 flex-shrink-0 truncate text-sm sm:w-40 md:w-56', message.unread ? 'font-semibold' : 'font-normal')}>
           {senderLabel}
         </span>
 

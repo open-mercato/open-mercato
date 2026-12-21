@@ -297,29 +297,31 @@ export function MessagesInboxPageClient() {
         const ComponentToUse = ListItemComponent || DefaultMessageListItem
 
         return (
-          <ComponentToUse
-            message={{
-              id: item.id,
-              type: item.type,
-              typeLabel: messageTypeLabelMap[item.type] ?? item.type,
-              subject: item.subject,
-              body: item.bodyPreview,
-              bodyFormat: 'text' as const,
-              priority: (item.priority as 'low' | 'normal' | 'high' | 'urgent') ?? 'normal',
-              sentAt: item.sentAt ? new Date(item.sentAt) : null,
-              isDraft: item.isDraft,
-              senderName: getMessageListParticipantLabel(item, folder, t),
-              hasObjects: item.hasObjects,
-              objectCount: item.objectCount,
-              hasAttachments: item.hasAttachments,
-              attachmentCount: item.attachmentCount,
-              recipientCount: item.recipientCount ?? 0,
-              hasActions: item.hasActions,
-              actionTaken: item.actionTaken ?? null,
-              unread: item.status === 'unread',
-            }}
-            onClick={() => router.push(`/backend/messages/${item.id}`)}
-          />
+          <div className="min-w-0 w-full overflow-hidden" data-message-list-item="">
+            <ComponentToUse
+              message={{
+                id: item.id,
+                type: item.type,
+                typeLabel: messageTypeLabelMap[item.type] ?? item.type,
+                subject: item.subject,
+                body: item.bodyPreview,
+                bodyFormat: 'text' as const,
+                priority: (item.priority as 'low' | 'normal' | 'high' | 'urgent') ?? 'normal',
+                sentAt: item.sentAt ? new Date(item.sentAt) : null,
+                isDraft: item.isDraft,
+                senderName: getMessageListParticipantLabel(item, folder, t),
+                hasObjects: item.hasObjects,
+                objectCount: item.objectCount,
+                hasAttachments: item.hasAttachments,
+                attachmentCount: item.attachmentCount,
+                recipientCount: item.recipientCount ?? 0,
+                hasActions: item.hasActions,
+                actionTaken: item.actionTaken ?? null,
+                unread: item.status === 'unread',
+              }}
+              onClick={() => router.push(`/backend/messages/${item.id}`)}
+            />
+          </div>
         )
       },
     },
@@ -362,7 +364,7 @@ export function MessagesInboxPageClient() {
   const totalPages = listQuery.data?.totalPages ?? 0
 
   return (
-    <div className="min-w-0 max-w-full space-y-4 [&_.isolate]:overflow-x-auto">
+    <div className="min-w-0 max-w-full space-y-4 [&_.isolate]:overflow-x-auto [&_td:has([data-message-list-item])]:w-full [&_td:has([data-message-list-item])]:max-w-0">
       {canUseMessageActions && folder === 'all' ? (
         <div
           role="status"

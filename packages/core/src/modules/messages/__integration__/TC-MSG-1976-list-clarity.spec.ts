@@ -5,7 +5,6 @@ import {
   composeMessageWithToken,
   deleteMessageIfExists,
   getRoleTokens,
-  searchMessages,
 } from './helpers'
 
 /**
@@ -21,6 +20,7 @@ import {
 
 type LocaleCopy = {
   folderSelector: string
+  searchPlaceholder: string
   folders: { inbox: string; sent: string; drafts: string; archived: string; all: string }
   allNotice: string
   draftStatus: string
@@ -31,6 +31,7 @@ type LocaleCopy = {
 const LOCALE_COPY: Record<'en' | 'pl', LocaleCopy> = {
   en: {
     folderSelector: 'Folder:',
+    searchPlaceholder: 'Search messages',
     folders: {
       inbox: 'Inbox',
       sent: 'Sent',
@@ -42,10 +43,11 @@ const LOCALE_COPY: Record<'en' | 'pl', LocaleCopy> = {
       'Bulk actions are unavailable in All because it mixes sent, received, and draft messages. Switch to Inbox, Archived, Sent, or Drafts to select messages in bulk.',
     draftStatus: 'Draft',
     draftAriaPrefix: 'Open draft ',
-    sentAriaWord: /,\s*sent\b/i,
+    sentAriaWord: /,\s*sent(?:\s|$)/iu,
   },
   pl: {
     folderSelector: 'Folder:',
+    searchPlaceholder: 'Szukaj wiadomości',
     folders: {
       inbox: 'Odebrane',
       sent: 'Wysłane',
@@ -57,7 +59,7 @@ const LOCALE_COPY: Record<'en' | 'pl', LocaleCopy> = {
       'Akcje zbiorcze są niedostępne w folderze Wszystkie, ponieważ łączy on wiadomości wysłane, odebrane i szkice. Przejdź do folderu Odebrane, Archiwum, Wysłane lub Szkice, aby zaznaczać wiadomości zbiorczo.',
     draftStatus: 'Szkic',
     draftAriaPrefix: 'Otwórz szkic ',
-    sentAriaWord: /,\s*wysłaną\b/i,
+    sentAriaWord: /,\s*wysłaną(?:\s|$)/iu,
   },
 }
 
@@ -70,6 +72,23 @@ async function setLocale(page: Page, locale: 'en' | 'pl'): Promise<boolean> {
   if (response.status() === 409) return false
   expect(response.ok(), `POST /api/auth/locale should accept "${locale}": ${response.status()}`).toBeTruthy()
   return true
+}
+
+async function searchMessagesLocalized(page: Page, placeholder: string, searchValue: string): Promise<void> {
+  const input = page.getByPlaceholder(placeholder)
+  const expectedSearch = searchValue.trim()
+  const matchesSearch = (url: URL) => (url.searchParams.get('search') ?? '') === expectedSearch
+  if ((await input.inputValue()).trim() !== expectedSearch) {
+    await Promise.all([
+      page.waitForResponse((response) => {
+        if (response.request().method() !== 'GET' || !response.ok()) return false
+        const url = new URL(response.url())
+        return url.pathname === '/api/messages' && matchesSearch(url)
+      }),
+      input.fill(searchValue),
+    ])
+  }
+  await page.waitForURL(matchesSearch)
 }
 
 async function switchFolder(page: Page, selectorPrefix: string, folderLabel: string): Promise<void> {
@@ -94,12 +113,23 @@ async function expectDraftRowClarity(
   copy: LocaleCopy,
 ): Promise<void> {
   await expect(row).toBeVisible()
-  await expect(row.getByText(copy.draftStatus, { exact: true })).toHaveAttribute('title', copy.draftStatus)
+  const statusEl = row.getByText(copy.draftStatus, { exact: true })
+  await expect(statusEl).toHaveAttribute('title', copy.draftStatus)
   await expect(row.getByText('—', { exact: true })).toHaveCount(0)
   const draftAria = (await row.locator('[role="button"]').first().getAttribute('aria-label')) ?? ''
   expect(draftAria).toContain(copy.draftAriaPrefix)
   expect(draftAria).not.toMatch(copy.sentAriaWord)
   expect(draftAria).not.toContain('—')
+  // Confirm the draft status label stays within the visible table viewport (not clipped off-screen).
+  const isWithinViewport = await statusEl.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    const scrollContainer = el.closest('.isolate')
+    const maxRight = scrollContainer
+      ? Math.min(scrollContainer.getBoundingClientRect().right, window.innerWidth)
+      : window.innerWidth
+    return rect.width > 0 && rect.right <= maxRight + 1
+  })
+  expect(isWithinViewport).toBe(true)
 }
 
 test.describe('TC-MSG-1976-list-clarity: Messages All-folder notice and draft status display', () => {
@@ -140,8 +170,15 @@ test.describe('TC-MSG-1976-list-clarity: Messages All-folder notice and draft st
           return
         }
 
-        await page.goto('/backend/messages', { waitUntil: 'domcontentloaded' })
-        await searchMessages(page, prefix)
+        await Promise.all([
+          page.waitForResponse((response) => {
+            if (response.request().method() !== 'GET' || !response.ok()) return false
+            const url = new URL(response.url())
+            return url.pathname === '/api/messages' && url.searchParams.get('folder') === 'inbox'
+          }),
+          page.goto('/backend/messages', { waitUntil: 'load' }),
+        ])
+        await searchMessagesLocalized(page, copy.searchPlaceholder, prefix)
 
         // Inbox: notice hidden.
         const notice = page.getByRole('status').filter({ hasText: copy.allNotice })
