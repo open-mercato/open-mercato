@@ -1,5 +1,5 @@
 #!/bin/sh
-set -euo pipefail
+set -eu
 
 export CACHE_STRATEGY="${CACHE_STRATEGY:-redis}"
 export CACHE_REDIS_URL="${CACHE_REDIS_URL:-${REDIS_URL:-}}"
