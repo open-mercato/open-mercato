@@ -1,4 +1,3 @@
-import type { InventoryReservationSourceType } from '../data/entities'
 // =============================================================================
 // wmsReservationService — A1 extraction
 // =============================================================================
@@ -28,19 +27,26 @@ import type { InventoryReservationSourceType } from '../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { emitCrudSideEffects, flushCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { LockMode } from '@mikro-orm/core'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { LockMode, type FilterQuery } from '@mikro-orm/core'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { emitWmsEvent } from '../events'
 import {
   InventoryBalance,
   InventoryLot,
   InventoryMovement,
   InventoryReservation,
+  ProductInventoryProfile,
   Warehouse,
+  type InventoryReservationSourceType,
   type InventoryStrategy,
 } from '../data/entities'
 import type {
-  InventoryReservationCreateInput,
+  InventoryReservationCreateInput as PublicInventoryReservationCreateInput,
   InventoryReservationReleaseInput,
 } from '../data/validators'
 import {
@@ -51,10 +57,22 @@ import {
   type InventoryStrategyBucket,
 } from './inventoryPolicy'
 import { buildReservationIdempotencyKey } from './inventoryIdempotency'
+import { buildSqlInClause } from './sqlInClause'
+import { computeSellableQuantities } from './availabilityCalculation'
 import {
+  resolvePrimaryWarehouseId,
+  sortWarehouseAvailabilityForReservation,
+  type WarehouseAvailability,
+} from './primaryWarehousePolicy'
+import {
+  emitLowStockEventSafely,
   ensureOrganizationScope,
   ensureTenantScope,
   getAvailableQuantity,
+  inventoryBalanceCrudEvents,
+  inventoryBalanceCrudIndexer,
+  inventoryReservationCrudEvents,
+  inventoryReservationCrudIndexer,
   isUniqueConstraintError,
   loadEffectiveProfileForVariant,
   lockCatalogVariantForStockWrite,
@@ -84,6 +102,10 @@ export type ReservationMetadata = {
   allocatedAt?: string
   lastTrimmedReason?: string
   lastTrimmedAt?: string
+  /** Set on a row `convertInTransaction` moved from a checkout hold to its order; such a row never counts as covering. */
+  convertedFromCheckout?: boolean
+  /** How much of this `order` row a conversion of the same order already counted as covering (§4.4). */
+  coverageClaimedForOrderConversion?: number
   [key: string]: unknown
 }
 
@@ -110,6 +132,114 @@ export type ReleaseInTransactionResult = {
   reservationEntity: InventoryReservation
   touchedBalances: InventoryBalance[]
   alreadyReleased?: boolean
+}
+
+export type ReleaseInTransactionOptions = {
+  /**
+   * Source types the caller may not release. The public `wms.inventory.release` command passes
+   * `['checkout']`: those rows belong to `availability`'s hold lifecycle, whose own paths pass no options.
+   */
+  rejectSourceTypes?: InventoryReservationSourceType[]
+}
+
+export type ReserveInTransactionOptions = {
+  /** The checkout hold this row belongs to; it becomes part of the row's idempotency key (RL-36). */
+  holdId?: string
+}
+
+export type WmsSideEffects = {
+  reservations?: Array<{ entity: InventoryReservation; action: 'created' | 'updated' }>
+  balances?: Array<{ entity: InventoryBalance; action: 'updated' }>
+  /** Released rows; each one emits `wms.inventory.released` with the released quantity. */
+  released?: Array<{ reservationId: string; warehouseId: string; catalogVariantId: string; quantity: string }>
+}
+
+export type ReserveLinesForCheckoutLineInput = {
+  key: string
+  catalogProductId: string
+  catalogVariantId: string
+  quantity: number
+  /** `up_to_sellable` holds `min(quantity, sellable)` (a backorder line); `exact` holds `quantity` or fails the call. */
+  mode: 'exact' | 'up_to_sellable'
+}
+
+export type ReserveLinesForCheckoutLineResult = {
+  key: string
+  sellable: number
+  heldQuantity: number
+  reservationIds: string[]
+}
+
+export type ReserveLinesForCheckoutShortfallLine = {
+  key: string
+  requested: number
+  sellable: number
+}
+
+export type ReserveLinesForCheckoutInput = {
+  scope: Scope
+  lines: ReserveLinesForCheckoutLineInput[]
+  sourceType: 'checkout' | 'order'
+  sourceId: string
+  /** The hold the rows belong to: each hold gets its own `wms` rows, never another hold's (RL-36). */
+  holdId: string
+  expiresAt: Date | null
+  warehouseIds?: string[] | null
+}
+
+export type ReserveLinesForCheckoutResult =
+  | { ok: true; lines: ReserveLinesForCheckoutLineResult[]; sideEffects: WmsSideEffects }
+  | { ok: false; lines: ReserveLinesForCheckoutShortfallLine[] }
+
+export type ConvertInTransactionInput = {
+  tenantId: string
+  organizationId: string
+  reservationId: string
+  sourceType: 'order'
+  sourceId: string
+  /** The hold's own `sourceId`; a row owned by another source is `not_convertible`. */
+  expectedSourceId?: string
+  /** The checkout hold the row belongs to; the rebuilt key keeps it (RL-36). */
+  holdId?: string
+}
+
+export type ConvertNotConvertibleReason = 'missing' | 'not_active' | 'not_checkout' | 'source_mismatch'
+
+export type ConvertInTransactionResult = {
+  reservationId: string
+  reservationEntity: InventoryReservation | null
+  outcome: 'converted' | 'already_converted' | 'covered_released' | 'not_convertible'
+  reason?: ConvertNotConvertibleReason
+  touchedBalances: InventoryBalance[]
+  /** Set for `covered_released` and for a `converted` row shrunk by its cover. */
+  releasedQuantity?: string
+}
+
+export type LockOrderDemandInput = {
+  scope: Scope
+  orderId: string
+  lines: Array<{ catalogProductId: string; catalogVariantId: string }>
+  warehouseIds?: string[] | null
+}
+
+type InventoryReservationCreateInput = Omit<PublicInventoryReservationCreateInput, 'sourceType'> & {
+  sourceType: InventoryReservationSourceType
+}
+
+const QUANTITY_EPSILON = 0.000001
+
+const COVERED_RELEASE_REASON = 'covered_by_order_reservation'
+
+const logger = createLogger('wms').child({ component: 'wms-reservation-service' })
+
+function compareIds(left: string, right: string): number {
+  if (left < right) return -1
+  if (left > right) return 1
+  return 0
+}
+
+function roundQuantity(value: number): number {
+  return Number(value.toFixed(4))
 }
 
 function scopePredicate(scope: Scope): Scope {
@@ -162,6 +292,24 @@ async function requireScopedWarehouse(
   ensureTenantScope(ctx, warehouse.tenantId)
   ensureOrganizationScope(ctx, warehouse.organizationId)
   return warehouse
+}
+
+/** Locks a warehouse row without requiring it to be live: a conversion keeps the global lock order even for a row whose warehouse was archived. */
+async function lockWarehouseRow(em: EntityManager, scope: Scope, warehouseId: string): Promise<void> {
+  await findOneWithDecryption(
+    em,
+    Warehouse,
+    { id: warehouseId, ...scopePredicate(scope) },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
+}
+
+function compareCreatedAtThenId(left: InventoryReservation, right: InventoryReservation): number {
+  const leftTime = left.createdAt instanceof Date ? left.createdAt.getTime() : 0
+  const rightTime = right.createdAt instanceof Date ? right.createdAt.getTime() : 0
+  if (leftTime !== rightTime) return leftTime - rightTime
+  return compareIds(left.id, right.id)
 }
 
 async function findScopedExactBalanceForUpdate(
@@ -292,7 +440,7 @@ async function emitBalanceDriftIfNeeded(
     clampedValue: '0',
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope(scope)).catch(() => undefined)
 }
 
 export function enforceNonNegativeBalance(
@@ -400,6 +548,7 @@ async function listCandidateBalances(
     // Staging/dock are inbound holding locations — not pick/reserve candidates
     // (Phase 2: ASN receive must not reserve staging stock and block putaway).
     if (!isBalanceLocationReservable(balance)) continue
+    if (balance.location.deletedAt) continue
     reservable.push(balance)
   }
   return reservable
@@ -504,8 +653,6 @@ function requireSufficientAvailability(remaining: number) {
   }
 }
 
-<<<<<<< HEAD
-=======
 /**
  * Every wms writer locks the warehouse row before its balances (`requireScopedWarehouse`,
  * `requireWarehouse`, warehouse archiving). The gate reads its candidate warehouses without a
@@ -733,7 +880,6 @@ function warehouseIdOf(reservation: InventoryReservation): string {
   return typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id
 }
 
->>>>>>> 12f7ed1466 (fix(wms): refuse new reservations at inactive warehouses (#13364) (#13488))
 const RESERVATION_DEMAND_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
 
 function reservationDemandLockKey(
@@ -776,8 +922,9 @@ export class WmsReservationService {
     trx: EntityManager,
     ctx: CommandRuntimeContext,
     input: InventoryReservationCreateInput,
+    options: ReserveInTransactionOptions = {},
   ): Promise<ReserveInTransactionResult> {
-    const result = await this.reserveIfNeededInTransaction(trx, ctx, input)
+    const result = await this.reserveIfNeededInTransaction(trx, ctx, input, options)
     if (!result) throw new CrudHttpError(409, { error: 'reservation_demand_already_covered' })
     return result
   }
@@ -793,6 +940,7 @@ export class WmsReservationService {
     trx: EntityManager,
     ctx: CommandRuntimeContext,
     input: InventoryReservationCreateInput,
+    options: ReserveInTransactionOptions = {},
   ): Promise<ReserveInTransactionResult | null> {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
@@ -801,8 +949,10 @@ export class WmsReservationService {
       const { lotId: targetLotIdInput, serialNumber: targetSerialNumberInput, ...untargetedInput } = input
       const targetLotId = targetLotIdInput?.trim().toLowerCase() ?? ''
       const targetSerialNumber = targetSerialNumberInput?.trim() ?? ''
-      const reservationIdempotencyKey = buildReservationIdempotencyKey(input)
-      const legacyKey = targetLotId || targetSerialNumber ? buildReservationIdempotencyKey(untargetedInput) : null
+      const reservationIdempotencyKey = buildReservationIdempotencyKey({ ...input, holdId: options.holdId })
+      const legacyKey = targetLotId || targetSerialNumber
+        ? buildReservationIdempotencyKey({ ...untargetedInput, holdId: options.holdId })
+        : null
       const replay = (existing: InventoryReservation): ReserveInTransactionResult => {
         const metadata = extractReservationMetadata(existing)
         const buckets = Array.isArray(metadata.allocatedBuckets)
@@ -971,10 +1121,14 @@ export class WmsReservationService {
     trx: EntityManager,
     ctx: CommandRuntimeContext,
     input: InventoryReservationReleaseInput,
+    options?: ReleaseInTransactionOptions,
   ): Promise<ReleaseInTransactionResult> {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       const reservation = await requireReservation(innerTrx, ctx, input.reservationId, scope, true)
+      if (options?.rejectSourceTypes?.includes(reservation.sourceType)) {
+        throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
+      }
       // Checked inside the PESSIMISTIC_WRITE lock requireReservation just took: once the row is
       // no longer active its balances were already decremented by whichever caller won, so a
       // repeated or concurrent release changes nothing here.
@@ -1090,8 +1244,6 @@ export class WmsReservationService {
       }
     })
   }
-<<<<<<< HEAD
-=======
 
   /**
    * The checkout gate (§4.1, §4.1b). Locks the candidate warehouses, then every balance of the
@@ -1561,5 +1713,4 @@ export class WmsReservationService {
       }
     }
   }
->>>>>>> 12f7ed1466 (fix(wms): refuse new reservations at inactive warehouses (#13364) (#13488))
 }

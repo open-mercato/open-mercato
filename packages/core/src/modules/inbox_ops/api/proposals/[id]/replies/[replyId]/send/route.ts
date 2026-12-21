@@ -1,9 +1,6 @@
-<<<<<<< HEAD
-=======
 import { createHash, randomUUID } from 'node:crypto'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
 import { NextResponse } from 'next/server'
 import { raw } from '@mikro-orm/core'
 import { z } from 'zod'
@@ -259,7 +256,7 @@ export async function POST(req: Request) {
         toAddress,
         sentMessageId,
         messageRecordId: messagesResult?.messageId ?? null,
-      })
+      }, organizationEventScope(ctx))
     } catch (eventError) {
       logger.error('Failed to emit event', { err: eventError })
     }

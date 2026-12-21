@@ -69,8 +69,6 @@ function hasPathSegment(path: string, segment: string): boolean {
   return path.split('/').some((part) => part === segment)
 }
 
-<<<<<<< HEAD
-=======
 function isExcludedOpenMercatoEndpoint(endpoint: string): boolean {
   const path = endpoint.trim().replace(/\/+$/, '')
   return path === '/api/auth'
@@ -78,26 +76,14 @@ function isExcludedOpenMercatoEndpoint(endpoint: string): boolean {
     || path === '/api/business_rules/execute'
 }
 
->>>>>>> 7489dd7f27 (fix(business_rules): restrict OpenMercato action targets (#11105))
 function isDiscoverableEndpointPath(path: string): boolean {
   if (!path.startsWith('/api/')) return false
   if (path.includes('{')) return false
   if (path.includes('[')) return false
   if (path.startsWith('/api/docs')) return false
   if (hasPathSegment(path, 'options')) return false
-<<<<<<< HEAD
-  return path !== '/api/business_rules/openmercato-call-options'
-}
-
-function shouldExposeEndpoint(path: string, method: string, operation: Record<string, any>): boolean {
-  if (!isOpenMercatoCallMethod(method.toUpperCase())) return false
-  if (!isDiscoverableEndpointPath(path)) return false
-  if (operation.deprecated === true) return false
-  return true
-=======
   if (path === '/api/business_rules/openmercato-call-options') return false
   return !isExcludedOpenMercatoEndpoint(path)
->>>>>>> 7489dd7f27 (fix(business_rules): restrict OpenMercato action targets (#11105))
 }
 
 export function dedupeOpenMercatoEndpointOptions(
@@ -462,9 +448,8 @@ export async function validateOpenMercatoCallActions(
     const apiKeyId = typeof config.apiKeyId === 'string' ? config.apiKeyId : ''
     const params = { index: index + 1 }
 
-<<<<<<< HEAD
-    let endpointUnavailable = false
-    if (!options.grantCeilingOnly) {
+    let endpointUnavailable = isExcludedOpenMercatoEndpoint(endpoint)
+    if (!endpointUnavailable && !options.grantCeilingOnly) {
       if (endpointOptions) {
         endpointUnavailable = !findOpenMercatoEndpointOption(endpoint, method, endpointOptions)
       } else {
@@ -476,12 +461,6 @@ export async function validateOpenMercatoCallActions(
         }
         endpointUnavailable = !available
       }
-=======
-    let endpointUnavailable = isExcludedOpenMercatoEndpoint(endpoint)
-    if (!endpointUnavailable && !options.grantCeilingOnly) {
-      availableEndpointOptions ??= await getCurrentOpenMercatoEndpointOptions()
-      endpointUnavailable = !findOpenMercatoEndpointOption(endpoint, method, availableEndpointOptions)
->>>>>>> 7489dd7f27 (fix(business_rules): restrict OpenMercato action targets (#11105))
     }
     if (endpointUnavailable) {
       errors.push(translate(

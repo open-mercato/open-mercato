@@ -1,10 +1,7 @@
-<<<<<<< HEAD
-=======
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InboxDiscrepancy } from '../../../../../data/entities'
 import { resolveCustomerEntityIdByEmail } from '../../../../../lib/executionHelpers'
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
 import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
 import { LockMode } from '@mikro-orm/core'
@@ -16,6 +13,7 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import { actionEditSchema, validateActionPayloadForType } from '../../../../../data/validators'
 import { emitInboxOpsEvent } from '../../../../../events'
 import { resolveCache, invalidateCountsCache } from '../../../../../lib/cache'
+import { normalizeContactTypeFields } from '../../../../../lib/contactValidation'
 import {
   resolveRequestContext,
   resolveActionAndProposal,
@@ -70,9 +68,6 @@ export async function PATCH(req: Request) {
         throw err
       }
 
-<<<<<<< HEAD
-      let mergedPayload = { ...action.payload as Record<string, unknown>, ...parsed.data.payload }
-=======
       const mergePayload = (payload: Record<string, unknown>) => {
         const merged = { ...action.payload as Record<string, unknown>, ...payload }
         if (action.actionType === 'update_shipment') {
@@ -95,7 +90,6 @@ export async function PATCH(req: Request) {
           : merged
       }
       let mergedPayload = mergePayload(parsed.data.payload)
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
       const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')
       const definition = getInboxAction(action.actionType)
       const validatePayload = (payload: Record<string, unknown>) => {
@@ -126,7 +120,7 @@ export async function PATCH(req: Request) {
       if (guardResult.modifiedPayload) {
         const updated = actionEditSchema.safeParse(guardResult.modifiedPayload)
         if (!updated.success) return invalidPayloadResponse(updated.error)
-        mergedPayload = { ...action.payload as Record<string, unknown>, ...updated.data.payload }
+        mergedPayload = mergePayload(updated.data.payload)
         payloadError = validatePayload(mergedPayload)
         if (payloadError) return payloadError
       }
@@ -174,7 +168,7 @@ export async function PATCH(req: Request) {
         actionType: action.actionType,
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId,
-      })
+      }, organizationEventScope(ctx))
     } catch (eventError) {
       logger.error('Failed to emit event', { err: eventError })
     }

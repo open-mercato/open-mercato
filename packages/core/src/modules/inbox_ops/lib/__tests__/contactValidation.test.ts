@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import { splitPersonName, hasContactNameIssue, stripTitleFromName } from '../contactValidation'
+import { splitPersonName, hasContactNameIssue, stripTitleFromName, normalizeContactTypeFields } from '../contactValidation'
 
 describe('stripTitleFromName', () => {
   it('strips Polish academic title "mgr"', () => {
@@ -140,5 +140,18 @@ describe('hasContactNameIssue', () => {
 
   it('returns false when name has title + first + last (e.g. "mgr Jan Kowalski")', () => {
     expect(hasContactNameIssue({ actionType: 'create_contact', payload: { type: 'person', name: 'mgr Jan Kowalski' } })).toBe(false)
+  })
+})
+
+
+describe('normalizeContactTypeFields', () => {
+  it('normalizes contact types without mutating the reviewed payload', () => {
+    const payload = { type: 'Company', contactType: 'Person', name: 'Acme' }
+    expect(normalizeContactTypeFields(payload)).toEqual({ type: 'company', contactType: 'person', name: 'Acme' })
+    expect(payload).toEqual({ type: 'Company', contactType: 'Person', name: 'Acme' })
+  })
+
+  it('preserves invalid whitespace and nonstring types for validation', () => {
+    expect(normalizeContactTypeFields({ type: ' Company ', contactType: 42 })).toEqual({ type: ' company ', contactType: 42 })
   })
 })

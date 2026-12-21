@@ -6,6 +6,7 @@ import { InboxProposal, InboxProposalAction } from '@open-mercato/core/modules/i
 type StoredAction = {
   id: string
   proposalId: string
+  actionType: string
   tenantId: string
   organizationId: string
   status: string
@@ -38,6 +39,7 @@ function buildAction(status: string): StoredAction {
   return {
     id: 'action-1',
     proposalId: 'proposal-1',
+    actionType: 'create_order',
     tenantId: 'tenant-1',
     organizationId: 'org-1',
     status,
@@ -99,7 +101,13 @@ const mockFlushWithUpdatedAtHook = jest.fn(async () => {
 const mockForkedEm = {
   nativeUpdate: mockNativeUpdate,
   flush: mockFlushWithUpdatedAtHook,
+  transactional: jest.fn(async (run: (transaction: typeof mockTransaction) => Promise<unknown>) => run(mockTransaction)),
 }
+
+const mockTransaction = { nativeUpdate: mockNativeUpdate }
+const mockEmit = jest.fn(async () => {})
+const mockLog = jest.fn(async () => {})
+const mockReportError = jest.fn()
 
 const mockRequestEm = {
   fork: jest.fn(() => mockForkedEm),
@@ -111,8 +119,18 @@ const mockEm = {
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: jest.fn((token: string) => (token === 'em' ? mockEm : null)),
+    resolve: jest.fn((token: string) => {
+      if (token === 'em') return mockEm
+      if (token === 'eventBus') return { emit: mockEmit }
+      if (token === 'actionLogService') return { log: mockLog }
+      return null
+    }),
   })),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 
 jest.mock('@open-mercato/cache', () => ({
@@ -186,8 +204,6 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     expect(store.action.updatedAt.getTime()).toBeGreaterThan(new Date('2026-01-01T00:00:00.000Z').getTime())
     expect(mockRecalculateProposalStatus).toHaveBeenCalledWith(expect.objectContaining({ createdEntityId: SALES_ORDER_ID }), expect.objectContaining({ userId: 'user-1' }))
     expect(mockInvalidateCountsCache).toHaveBeenCalled()
-<<<<<<< HEAD
-=======
     expect(mockLog).toHaveBeenCalledWith({
       tenantId: 'tenant-1',
       organizationId: 'org-1',
@@ -290,7 +306,6 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     expect((await PATCH(makeRequest(SALES_ORDER_ID, version))).status).toBe(200)
     expect(mockLog).toHaveBeenCalledTimes(1)
     expect(mockEmit).toHaveBeenCalledTimes(1)
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
   })
 
   it('returns 409 for an action that is already executed', async () => {
@@ -302,6 +317,8 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     expect(await response.json()).toEqual({ error: 'Action already processed' })
     expect(store.action.createdEntityId).toBe(OTHER_ORDER_ID)
     expect(mockRecalculateProposalStatus).not.toHaveBeenCalled()
+    expect(mockLog).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -352,6 +369,15 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     expect(winnerPayload.action.createdEntityId).toBe(winner)
     expect(store.action.createdEntityId).toBe(winner)
     expect(mockRecalculateProposalStatus).toHaveBeenCalledTimes(1)
+    expect(mockLog).toHaveBeenCalledTimes(1)
+    expect(mockLog).toHaveBeenCalledWith(
+      expect.objectContaining({ commandPayload: expect.objectContaining({ createdEntityId: winner }) }),
+      mockTransaction,
+    )
+    expect(mockEmit).toHaveBeenCalledTimes(1)
+    expect(mockEmit.mock.calls).toEqual([
+      ['inbox_ops.action.executed', expect.objectContaining({ createdEntityId: winner }), expect.anything()],
+    ])
   })
 
   it('rejects an invalid body without touching the action', async () => {
@@ -363,5 +389,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     expect(response.status).toBe(400)
     expect(store.action.status).toBe('pending')
     expect(mockNativeUpdate).not.toHaveBeenCalled()
+    expect(mockLog).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
   })
 })
