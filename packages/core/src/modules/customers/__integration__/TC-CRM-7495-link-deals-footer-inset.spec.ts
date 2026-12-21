@@ -53,6 +53,16 @@ async function expectFooterInset(page: Page, dialog: Locator, label: string) {
 
   const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(pageOverflow, `${label}: no horizontal page overflow`).toBeLessThanOrEqual(0);
+
+  const viewport = page.viewportSize();
+  if (viewport && viewport.width < 640) {
+    // Bottom-sheet variant spans the full viewport width with no right-edge gap (#9230).
+    expect(Math.abs(dialogBox.x), `${label}: bottom sheet starts at left edge`).toBeLessThanOrEqual(1);
+    expect(Math.abs(dialogBox.width - viewport.width), `${label}: bottom sheet fills viewport width`).toBeLessThanOrEqual(1);
+  } else if (viewport && viewport.width >= 952) {
+    expect(Math.abs(dialogBox.width - 920), `${label}: desktop modal stays 920px wide`).toBeLessThanOrEqual(1);
+    expect(Math.abs(dialogBox.x + dialogBox.width / 2 - viewport.width / 2), `${label}: desktop modal stays centered`).toBeLessThanOrEqual(2);
+  }
 }
 
 async function openLinkDealsDialog(page: Page, companyId: string, dealTitle: string) {
