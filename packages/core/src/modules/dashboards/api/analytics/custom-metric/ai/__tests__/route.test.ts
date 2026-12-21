@@ -117,6 +117,16 @@ describe('custom metric AI route helpers', () => {
     })
   })
 
+  test('recognizes explicit Polish daily grouping alongside a relative date window', () => {
+    const prompt = 'Zamówienia według dni za ostatnie 7 dni'
+    const expected = {
+      visualization: 'bar', groupByField: 'placedAt', granularity: 'day',
+      dateRangeMode: 'custom', dateRangePreset: 'last_7_days',
+    }
+    expect(sanitizeAiConfig(baseConfig, catalog, prompt)).toMatchObject(expected)
+    expect(buildHeuristicConfig(prompt, catalog)).toMatchObject(expected)
+  })
+
   test('schema rejects an out-of-range limit and an unknown visualization', () => {
     expect(customMetricAiConfigSchema.safeParse({ ...baseConfig, limit: 99 }).success).toBe(false)
     expect(customMetricAiConfigSchema.safeParse({ ...baseConfig, visualization: 'pie' }).success).toBe(false)

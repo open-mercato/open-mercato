@@ -59,6 +59,20 @@ withPostgres('attention state concurrent writes', () => {
     expect(await orm.em.fork().findOneOrFail(DashboardAttentionState, { userId })).toMatchObject({ state: 'snoozed' })
   })
 
+  test('returns the persisted version for the next update even when the previous writer’s clock was ahead', async () => {
+    expect((await mutate('dismiss')).status).toBe(200)
+    const previous = new Date(Date.now() + 60_000)
+    await orm.em.fork().nativeUpdate(DashboardAttentionState, { userId }, { updatedAt: previous })
+
+    const response = await mutate('snooze', previous.toISOString())
+    expect(response.status).toBe(200)
+    const saved = await response.json()
+    const state = await orm.em.fork().findOneOrFail(DashboardAttentionState, { userId })
+    expect(saved.updatedAt).toBe(state.updatedAt?.toISOString())
+    expect(Date.parse(saved.updatedAt)).toBeGreaterThan(previous.getTime())
+    expect((await mutate('dismiss', saved.updatedAt)).status).toBe(200)
+  })
+
   test('restoring a state prevents a stale tab from recreating it', async () => {
     const first = await (await mutate('dismiss')).json()
     expect((await mutate('restore', first.updatedAt)).status).toBe(200)

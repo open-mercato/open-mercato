@@ -91,6 +91,7 @@ function normalizePromptText(prompt: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/ł/g, 'l')
 }
 
 function inferVisualization(prompt: string): CustomMetricAiConfig['visualization'] | null {

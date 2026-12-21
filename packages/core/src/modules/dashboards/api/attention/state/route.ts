@@ -110,7 +110,7 @@ export async function POST(req: Request) {
       }
       transaction.persist(row)
       await transaction.flush()
-      return version.toISOString()
+      return row.updatedAt.toISOString()
     })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })

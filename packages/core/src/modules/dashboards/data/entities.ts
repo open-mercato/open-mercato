@@ -101,7 +101,8 @@ export class DashboardAttentionState {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date(), nullable: true })
+  // The attention route advances this version under lock, even if a writer's clock is behind.
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), nullable: true })
   updatedAt?: Date | null
 }
 

@@ -9,7 +9,7 @@ import { AlarmClock, AlertTriangle, ArrowRight, CircleAlert, EyeOff, Info, type 
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -86,12 +86,13 @@ const AttentionWidgetClient: React.FC<DashboardWidgetComponentProps<Record<strin
     setPendingId(item.id)
     try {
       await runMutation({
-        operation: async () => {
-          const call = await withScopedApiRequestHeaders(buildUpsertOptimisticLockHeader(item.updatedAt), () => apiCall('/api/dashboards/attention/state', {
+        headerMode: 'request-local',
+        operation: async (requestHeaders) => {
+          const call = await apiCall('/api/dashboards/attention/state', {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', ...requestHeaders, ...buildUpsertOptimisticLockHeader(item.updatedAt) },
             body: JSON.stringify(payload),
-          }))
+          }, { inheritScopedHeaders: false })
           if (!call.ok) throw Object.assign(new Error(`[internal] Failed to update attention state (${call.status})`), { status: call.status, body: call.result })
           return call
         },
