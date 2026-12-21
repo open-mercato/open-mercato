@@ -79,21 +79,25 @@ export async function POST(req: Request) {
     }), { status: 422 })
   }
   const isSuperAdmin = isSuperAdminAuth(auth)
-  const resolvedAuthOrgId = await resolveAuthorizedOrganizationIdForRequest({
-    container,
-    auth,
-    request: req,
-    allowAllOrganizations: isSuperAdmin && orgScope?.selectedId === null,
-  })
-  const organizationId = isSuperAdmin
-    ? (orgScope?.selectedId ?? resolvedAuthOrgId)
-    : resolvedAuthOrgId
+  const isAllOrganizationsScope = orgScope?.filterIds === null
+  const resolvedAuthOrgId = isAllOrganizationsScope
+    ? null
+    : await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: isSuperAdmin && orgScope?.selectedId === null,
+    })
+  const organizationId = isAllOrganizationsScope
+    ? null
+    : isSuperAdmin
+      ? (orgScope?.selectedId ?? resolvedAuthOrgId)
+      : resolvedAuthOrgId
   const allowedOrganizationIds = orgScope?.filterIds !== undefined
     ? orgScope.filterIds
     : (organizationId ? [organizationId] : [])
-  const isAllOrganizations = orgScope?.filterIds === null && organizationId === null
   const tenantId = orgScope?.tenantId ?? auth.tenantId
-  if (!tenantId || (!organizationId && !isAllOrganizations)) {
+  if (!tenantId || (!organizationId && !isAllOrganizationsScope)) {
     const { translate } = await resolveTranslations()
     return NextResponse.json(responseSchema.parse({
       ok: false,

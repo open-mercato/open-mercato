@@ -34,25 +34,51 @@ function normalizeOrganizationIds(ids: readonly string[]): string[] {
   return Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.trim().length > 0)))
 }
 
-function buildCommandContext(
-  scope: CatalogProductBulkDeleteScope,
-  container: AwilixContainer,
-): CommandRuntimeContext {
-  if (!scope.tenantId || !scope.userId) {
-    throw new Error('[internal] Catalog bulk delete requires tenant, organization and user scope')
-  }
-  const hasConcreteOrg = typeof scope.organizationId === 'string' && scope.organizationId.length > 0
-  const hasExplicitOrgList = Array.isArray(scope.organizationIds)
-  const hasUnrestrictedTenantScope = scope.organizationIds === null
-  if (!hasConcreteOrg && !hasExplicitOrgList && !hasUnrestrictedTenantScope) {
-    throw new Error('[internal] Catalog bulk delete requires tenant, organization and user scope')
-  }
-  const effectiveOrgId = hasConcreteOrg ? scope.organizationId : null
-  const effectiveAllowedIds = scope.organizationIds === undefined
-    ? (effectiveOrgId ? [effectiveOrgId] : [])
+type NormalizedBulkDeleteScope = {
+  tenantId: string
+  userId: string
+  organizationId: string | null
+  organizationIds?: string[] | null
+}
+
+function normalizeScope(scope: CatalogProductBulkDeleteScope): NormalizedBulkDeleteScope {
+  const tenantId = typeof scope.tenantId === 'string' ? scope.tenantId.trim() : ''
+  const userId = typeof scope.userId === 'string' ? scope.userId.trim() : ''
+  const organizationId = typeof scope.organizationId === 'string' && scope.organizationId.trim().length > 0
+    ? scope.organizationId.trim()
+    : null
+  const organizationIds = scope.organizationIds === undefined
+    ? undefined
     : scope.organizationIds === null
       ? null
       : normalizeOrganizationIds(scope.organizationIds)
+  return {
+    tenantId,
+    userId,
+    organizationId,
+    ...(organizationIds !== undefined ? { organizationIds } : {}),
+  }
+}
+
+function buildCommandContext(
+  scope: NormalizedBulkDeleteScope,
+  container: AwilixContainer,
+): CommandRuntimeContext {
+  const hasConcreteOrg = scope.organizationId !== null
+  const hasExplicitOrgList = Array.isArray(scope.organizationIds)
+  const hasUnrestrictedTenantScope = scope.organizationIds === null
+  if (
+    !scope.tenantId
+    || !scope.userId
+    || (!hasConcreteOrg && !hasExplicitOrgList && !hasUnrestrictedTenantScope)
+    || (hasExplicitOrgList && scope.organizationIds!.length === 0)
+  ) {
+    throw new Error('[internal] Catalog bulk delete requires tenant, organization and user scope')
+  }
+  const effectiveOrgId = scope.organizationId
+  const effectiveAllowedIds = scope.organizationIds === undefined
+    ? (effectiveOrgId ? [effectiveOrgId] : [])
+    : scope.organizationIds
   const effectiveSelectedId =
     effectiveOrgId && (effectiveAllowedIds === null || effectiveAllowedIds.includes(effectiveOrgId))
       ? effectiveOrgId
@@ -85,7 +111,8 @@ export async function deleteCatalogProductsWithProgress(params: {
   ids: string[]
   scope: CatalogProductBulkDeleteScope
 }): Promise<CatalogProductBulkDeleteSummary> {
-  const { container, progressJobId, ids, scope } = params
+  const { container, progressJobId, ids } = params
+  const scope = normalizeScope(params.scope)
   const commandBus = container.resolve('commandBus') as CommandBus
   const progressService = requireCatalogProgressService(container, 'product bulk delete')
   const progressContext: ProgressServiceContext = {
@@ -151,19 +178,41 @@ export async function deleteCatalogProductsWithProgress(params: {
       }
     } finally {
       await runWithCacheTenant(scope.tenantId, async () => {
+        let sawMissingDeletedOrg = false
         for (const id of new Set(ids.slice(0, processedCount))) {
+          const deletedOrgId = deletedOrgById.get(id)
+          if (!deletedOrgId) sawMissingDeletedOrg = true
           await invalidateCrudCache(
             container,
             'catalog.product',
             {
               id,
-              organizationId: deletedOrgById.get(id) ?? scope.organizationId,
+              organizationId: deletedOrgId ?? scope.organizationId,
               tenantId: scope.tenantId,
             },
             scope.tenantId,
             'bulk-delete:catalog.products',
             BULK_DELETE_CACHE_ALIASES,
           )
+        }
+        // When `logEntry.organizationId` is unavailable (e.g. action logging disabled
+        // or a resumed prefix), flush each organization's collection tags once so
+        // descendant/sibling caches do not stay stale.
+        if (sawMissingDeletedOrg && Array.isArray(scope.organizationIds)) {
+          for (const orgId of scope.organizationIds) {
+            if (orgId === scope.organizationId) continue
+            await invalidateCrudCache(
+              container,
+              'catalog.product',
+              {
+                organizationId: orgId,
+                tenantId: scope.tenantId,
+              },
+              scope.tenantId,
+              'bulk-delete:catalog.products',
+              BULK_DELETE_CACHE_ALIASES,
+            )
+          }
         }
       })
     }
@@ -181,7 +230,10 @@ export async function deleteCatalogProductsWithProgress(params: {
     }
     return summary
   } catch (error) {
-    if (scope.tenantId && (scope.organizationId || scope.organizationIds !== undefined)) {
+    const hasProgressScope = scope.organizationIds === null
+      || (Array.isArray(scope.organizationIds) && scope.organizationIds.length > 0)
+      || (scope.organizationIds === undefined && scope.organizationId !== null)
+    if (scope.tenantId && hasProgressScope) {
       await progressService.failJob(
         progressJobId,
         {

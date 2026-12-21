@@ -22,6 +22,7 @@ type BulkDeleteResponse = { ok?: boolean; progressJobId?: string | null; message
 type ProgressJobResponse = {
   id?: string;
   status?: string;
+  organizationId?: string | null;
   processedCount?: number;
   resultSummary?: { affectedCount?: number };
   errorMessage?: string | null;
@@ -321,7 +322,11 @@ test.describe('TC-CAT-043: catalog bulk-delete organization scope (#6523)', () =
       const jobId = expectId(bulkBody?.progressJobId ?? undefined, 'progressJobId');
 
       const job = await waitForProgressJob(request, superadminToken, parentOrgId, jobId);
-      expect(job.status, `parent+child bulk-delete should complete (job: ${JSON.stringify(job)})`).toBe('completed');
+      expect(job).toMatchObject({
+        status: 'completed',
+        processedCount: 3,
+        resultSummary: { affectedCount: 3 },
+      });
 
       const listRemaining = async (orgId: string, productId: string) => {
         const res = await apiRequestWithSelectedOrg(
@@ -441,8 +446,12 @@ test.describe('TC-CAT-043: catalog bulk-delete organization scope (#6523)', () =
       const adminBulkBody = await readJsonSafe<BulkDeleteResponse>(adminBulkRes);
       const adminJobId = expectId(adminBulkBody?.progressJobId ?? undefined, 'admin progressJobId');
 
-      const adminJob = await waitForProgressJob(request, superadminToken, ALL_ORGANIZATIONS, adminJobId);
-      expect(adminJob.status, `admin All orgs bulk-delete should complete (job: ${JSON.stringify(adminJob)})`).toBe('completed');
+      const adminJob = await waitForProgressJob(request, userToken, ALL_ORGANIZATIONS, adminJobId);
+      expect(adminJob).toMatchObject({
+        status: 'completed',
+        processedCount: 3,
+        resultSummary: { affectedCount: 3 },
+      });
 
       const countProduct = async (orgId: string, productId: string) => {
         const res = await apiRequestWithSelectedOrg(
@@ -473,7 +482,12 @@ test.describe('TC-CAT-043: catalog bulk-delete organization scope (#6523)', () =
       const superJobId = expectId(superBulkBody?.progressJobId ?? undefined, 'superadmin progressJobId');
 
       const superJob = await waitForProgressJob(request, superadminToken, ALL_ORGANIZATIONS, superJobId);
-      expect(superJob.status, `superadmin All orgs bulk-delete should complete (job: ${JSON.stringify(superJob)})`).toBe('completed');
+      expect(superJob).toMatchObject({
+        status: 'completed',
+        processedCount: 2,
+        resultSummary: { affectedCount: 2 },
+        organizationId: null,
+      });
 
       expect(await countProduct(orgAId, superProdA), 'superadmin org A product should be deleted').toBe(0);
       expect(await countProduct(orgBId, superProdB), 'superadmin org B product should be deleted').toBe(0);

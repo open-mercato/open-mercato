@@ -211,7 +211,7 @@ describe('catalog bulk-delete route — organization scoping', () => {
     })
   })
 
-  it('falls back to the home organization when none is selected', async () => {
+  it('uses tenant-wide null organization scope when no organization is selected', async () => {
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
       sub: 'user-1',
       tenantId: 'tenant-1',
@@ -233,11 +233,66 @@ describe('catalog bulk-delete route — organization scoping', () => {
     expect(response.status).toBe(202)
     expect(createJob).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-home' }),
+      {
+        tenantId: 'tenant-1',
+        organizationId: null,
+        organizationIds: null,
+        userId: 'user-1',
+      },
     )
     expect(enqueue).toHaveBeenCalledWith(
       expect.objectContaining({
-        scope: expect.objectContaining({ organizationId: 'org-home', tenantId: 'tenant-1' }),
+        scope: {
+          tenantId: 'tenant-1',
+          organizationId: null,
+          organizationIds: null,
+          userId: 'user-1',
+        },
+      }),
+      { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
+    )
+  })
+
+  it('clears stale/cross-tenant auth.orgId for a superadmin with a tenant override and no selected org (#7927)', async () => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'superadmin-1',
+      tenantId: 'tenant-2',
+      actorTenantId: 'tenant-1',
+      orgId: 'org-from-tenant-1',
+      isSuperAdmin: true,
+    })
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: 'tenant-2',
+    })
+
+    const response = await POST(request({
+      confirm: true,
+      ids: ['11111111-1111-4111-8111-111111111111'],
+      scope: 'selected',
+    }))
+
+    expect(response.status).toBe(202)
+    expect(resolveAuthorizedOrganizationIdForRequest).not.toHaveBeenCalled()
+    expect(createJob).toHaveBeenCalledWith(
+      expect.anything(),
+      {
+        tenantId: 'tenant-2',
+        organizationId: null,
+        organizationIds: null,
+        userId: 'superadmin-1',
+      },
+    )
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: {
+          tenantId: 'tenant-2',
+          organizationId: null,
+          organizationIds: null,
+          userId: 'superadmin-1',
+        },
       }),
       { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
     )
@@ -362,7 +417,6 @@ describe('catalog bulk-delete route — organization scoping', () => {
       allowedIds: null,
       tenantId: 'tenant-2',
     })
-    ;(resolveAuthorizedOrganizationIdForRequest as jest.Mock).mockResolvedValueOnce(null)
 
     const response = await POST(request({
       confirm: true,
@@ -371,6 +425,7 @@ describe('catalog bulk-delete route — organization scoping', () => {
     }))
 
     expect(response.status).toBe(202)
+    expect(resolveAuthorizedOrganizationIdForRequest).not.toHaveBeenCalled()
     expect(createJob).toHaveBeenCalledWith(
       expect.anything(),
       {

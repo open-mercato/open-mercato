@@ -421,7 +421,7 @@ describe('deleteCatalogProductsWithProgress', () => {
       'job-hierarchy',
       'tenant-1',
       'org-parent',
-      scope.organizationIds,
+      ['org-parent', 'org-child'],
     )
     expect(mockInvalidateCrudCache).toHaveBeenNthCalledWith(
       1,
@@ -494,11 +494,47 @@ describe('deleteCatalogProductsWithProgress', () => {
     )
   })
 
-  it('drops selectedId outside organizationIds and fails closed when organizationIds contains only blanks (#7927)', async () => {
-    const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-1' } })
+  it('flushes collection tags for all scoped orgs when logEntry.organizationId is absent (#7927)', async () => {
+    const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-child' } })
     const { container } = buildContainer(execute)
 
-    await deleteCatalogProductsWithProgress({
+    await expect(deleteCatalogProductsWithProgress({
+      container,
+      progressJobId: 'job-missing-log-org',
+      ids: ['prod-child'],
+      scope: {
+        organizationId: 'org-parent',
+        organizationIds: ['org-parent', 'org-child'],
+        tenantId: 'tenant-1',
+        userId: 'user-1',
+      },
+    })).resolves.toEqual({ affectedCount: 1 })
+
+    expect(mockInvalidateCrudCache).toHaveBeenNthCalledWith(
+      1,
+      container,
+      'catalog.product',
+      { id: 'prod-child', organizationId: 'org-parent', tenantId: 'tenant-1' },
+      'tenant-1',
+      'bulk-delete:catalog.products',
+      ['catalog.products', 'catalog.price'],
+    )
+    expect(mockInvalidateCrudCache).toHaveBeenNthCalledWith(
+      2,
+      container,
+      'catalog.product',
+      { organizationId: 'org-child', tenantId: 'tenant-1' },
+      'tenant-1',
+      'bulk-delete:catalog.products',
+      ['catalog.products', 'catalog.price'],
+    )
+  })
+
+  it('refuses before starting when organizationIds normalizes to empty (#7927)', async () => {
+    const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-1' } })
+    const { container, progressService } = buildContainer(execute)
+
+    await expect(deleteCatalogProductsWithProgress({
       container,
       progressJobId: 'job-blank-orgs',
       ids: ['prod-1'],
@@ -508,21 +544,18 @@ describe('deleteCatalogProductsWithProgress', () => {
         tenantId: 'tenant-1',
         userId: 'user-1',
       },
-    })
+    })).rejects.toThrow('[internal] Catalog bulk delete requires tenant, organization and user scope')
 
-    const ctx = execute.mock.calls[0][1].ctx as CommandRuntimeContext
-    expect(ctx.organizationScope).toEqual({
-      selectedId: null,
-      filterIds: [],
-      allowedIds: [],
-      tenantId: 'tenant-1',
-    })
-    expect(() => ensureOrganizationScope(ctx, 'org-outside')).toThrow(expect.objectContaining({ status: 403 }))
+    expect(execute).not.toHaveBeenCalled()
+    expect(progressService.startJob).not.toHaveBeenCalled()
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+    expect(progressService.failJob).not.toHaveBeenCalled()
   })
 
   it.each([
     ['tenant', { organizationId: 'org-1', tenantId: '', userId: 'user-1' }],
     ['organization', { organizationId: '', tenantId: 'tenant-1', userId: 'user-1' }],
+    ['whitespace organization', { organizationId: '   ', tenantId: 'tenant-1', userId: 'user-1' }],
     ['user', { organizationId: 'org-1', tenantId: 'tenant-1', userId: null }],
   ])('refuses to delete anything when the job payload has no %s scope', async (_label, scope) => {
     const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-1' } })
@@ -538,6 +571,6 @@ describe('deleteCatalogProductsWithProgress', () => {
     ).rejects.toThrow('[internal] Catalog bulk delete requires tenant, organization and user scope')
     expect(execute).not.toHaveBeenCalled()
     expect(progressService.startJob).not.toHaveBeenCalled()
-    expect(progressService.failJob).toHaveBeenCalledTimes(scope.tenantId && scope.organizationId ? 1 : 0)
+    expect(progressService.failJob).toHaveBeenCalledTimes(scope.tenantId.trim() && scope.organizationId.trim() ? 1 : 0)
   })
 })
