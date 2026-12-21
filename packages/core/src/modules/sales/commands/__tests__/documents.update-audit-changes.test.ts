@@ -153,8 +153,9 @@ describe.each(['sales.orders.update', 'sales.quotes.update'] as const)('%s audit
       changes: { comments: { from: 'Stored comment', to: 'Changed comment' } },
       snapshotBefore: before,
       snapshotAfter: after,
-      commandPayload: { undo: { before, after } },
+      commandPayload: { __redoInput: { comment: 'Changed comment' } },
     })
+    expect(log.mock.calls[0][0].commandPayload).not.toHaveProperty('undo')
     expect(Object.keys(log.mock.calls[0][0].changes as object)).toEqual(['comments'])
     const key = commandId === 'sales.orders.update' ? 'order' : 'quote'
     expect(before[key].updatedAt).toBe('2026-11-16T10:00:00.000Z')

@@ -11,6 +11,7 @@ import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { PlannerAvailabilityRuleSet } from '@open-mercato/core/modules/planner/data/entities'
 import { StaffTeam, StaffTeamMember, StaffTeamRole } from '../data/entities'
 import {
   staffTeamMemberCreateSchema,
@@ -178,6 +179,28 @@ async function ensureTeamExists(em: EntityManager, teamId: string, tenantId: str
   if (!team) throw new CrudHttpError(400, { error: 'Team not found.' })
 }
 
+async function ensureAvailabilityRuleSetExists(
+  em: EntityManager,
+  id: string | null | undefined,
+  tenantId: string,
+  organizationId: string,
+): Promise<void> {
+  if (!id) return
+  const ruleSet = await findOneWithDecryption(
+    em,
+    PlannerAvailabilityRuleSet,
+    { id, tenantId, organizationId, deletedAt: null },
+    { fields: ['id'] },
+    { tenantId, organizationId },
+  )
+  if (!ruleSet) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(400, {
+      error: translate('planner.availabilityRuleSets.form.errors.notFound', 'Schedule not found.'),
+    })
+  }
+}
+
 const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateInput, { memberId: string }> = {
   id: 'staff.team-members.create',
   async execute(rawInput, ctx) {
@@ -196,6 +219,7 @@ const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateInput, { memb
       await ensureTeamExists(em, parsed.teamId, parsed.tenantId, parsed.organizationId)
     }
     await ensureRolesExist(em, roleIds, parsed.tenantId, parsed.organizationId)
+    await ensureAvailabilityRuleSetExists(em, parsed.availabilityRuleSetId, parsed.tenantId, parsed.organizationId)
 
     const now = new Date()
     const member = em.create(StaffTeamMember, {
@@ -351,6 +375,7 @@ const updateTeamMemberCommand: CommandHandler<StaffTeamMemberUpdateInput, { memb
       nextRoleIds = normalizeStringList(parsed.roleIds)
       await ensureRolesExist(em, nextRoleIds, member.tenantId, member.organizationId)
     }
+    await ensureAvailabilityRuleSetExists(em, parsed.availabilityRuleSetId, member.tenantId, member.organizationId)
 
     await withAtomicFlush(em, [
       () => {

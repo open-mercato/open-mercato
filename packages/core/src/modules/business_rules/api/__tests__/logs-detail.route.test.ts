@@ -66,7 +66,7 @@ describe('Business Rules API - Individual Log Operations', () => {
         entityId: validEntityId,
         entityType: 'WorkOrder',
         executionResult: 'SUCCESS',
-        inputContext: { status: 'ACTIVE', quantity: 10 },
+        inputContext: { status: 'ACTIVE', quantity: 10, eventType: '  updated  ' },
         outputContext: { allowed: true, changes: {} },
         errorMessage: null,
         executionTimeMs: 150,
@@ -86,11 +86,45 @@ describe('Business Rules API - Individual Log Operations', () => {
       expect(body.id).toBe(validLogId)
       expect(body.rule.ruleId).toBe('RULE-001')
       expect(body.rule.ruleName).toBe('Test Rule')
+      expect(body.eventType).toBe('updated')
       expect(body.executionResult).toBe('SUCCESS')
-      expect(body.inputContext).toEqual({ status: 'ACTIVE', quantity: 10 })
+      expect(body.inputContext).toEqual({ status: 'ACTIVE', quantity: 10, eventType: '  updated  ' })
       expect(body.outputContext).toEqual({ allowed: true, changes: {} })
       expect(body.errorMessage).toBeNull()
       expect(body.executionTimeMs).toBe(150)
+    })
+
+    test('should return null eventType when inputContext omits eventType', async () => {
+      const mockLog = {
+        id: validLogId,
+        rule: {
+          id: validRuleId,
+          ruleId: 'RULE-001',
+          ruleName: 'Test Rule',
+          ruleType: 'GUARD',
+          entityType: 'WorkOrder',
+        },
+        entityId: validEntityId,
+        entityType: 'WorkOrder',
+        executionResult: 'SUCCESS',
+        inputContext: { status: 'ACTIVE', eventType: '   ' },
+        outputContext: null,
+        errorMessage: null,
+        executionTimeMs: 25,
+        executedAt: new Date('2024-01-01T10:00:00Z'),
+        tenantId: validTenantId,
+        organizationId: validOrgId,
+        executedBy: 'user-1',
+      }
+
+      mockEm.findOne.mockResolvedValue(mockLog)
+
+      const request = new Request(`http://localhost:3000/api/business_rules/logs/${validLogId}`)
+      const response = await detailGET(request, { params: { id: validLogId } })
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.eventType).toBeNull()
     })
 
     test('should return log with error details', async () => {
