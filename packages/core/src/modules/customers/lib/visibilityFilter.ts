@@ -1,7 +1,9 @@
 import type { FilterQuery } from '@mikro-orm/postgresql'
+import { expressionBuilder, sql, type Expression, type ExpressionBuilder, type SqlBool } from 'kysely'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { CustomerInteraction } from '../data/entities'
 import type { ConversationShareGrant } from './conversationShares'
+import type { CustomerKyselyDb } from './kysely'
 
 /**
  * The ACL feature that grants admins the right to see private emails authored
@@ -78,6 +80,46 @@ export interface ApplyEmailVisibilityFilterOptions {
   sharedChannelIds?: string[]
 }
 
+export type SharedChannelRelation = {
+  table: string
+  columns: {
+    id: string
+    tenantId: string
+    organizationId: string
+    visibility: string
+    deletedAt: string
+    userId: string
+  }
+}
+
+export interface ApplyRelationalEmailVisibilityFilterOptions {
+  currentUserId: string | null
+  sharedChannelRelation: SharedChannelRelation | null
+}
+
+type VisibilityDatabase = {
+  customer_interactions: CustomerKyselyDb['customer_interactions'] & { channel_id: string | null }
+  customer_email_conversation_shares: {
+    tenant_id: string
+    organization_id: string
+    person_entity_id: string
+    owner_user_id: string
+    deleted_at: Date | null
+  }
+}
+
+function emailVisibilityBaseArms(
+  eb: ExpressionBuilder<VisibilityDatabase, 'customer_interactions'>,
+  currentUserId: string | null,
+): Expression<SqlBool>[] {
+  return [
+    eb('interaction_type', '!=', 'email'),
+    eb('visibility', 'is', null),
+    eb('visibility', '!=', 'private'),
+    currentUserId ? eb('author_user_id', '=', currentUserId) : eb.val(false),
+  ]
+}
+
 /**
  * Adds a `WHERE` predicate to a kysely query so that:
  *   - Non-email interactions (calls, meetings, tasks) pass through unchanged.
@@ -107,14 +149,9 @@ export function applyEmailVisibilityFilter<T extends { where: (...args: any[]) =
   //     visible to avoid silently hiding pre-existing CRM history.
   const grants = opts.sharedConversations ?? []
   const sharedChannelIds = opts.sharedChannelIds ?? []
-  return query.where((eb: any) =>
+  return query.where((eb: ExpressionBuilder<VisibilityDatabase, 'customer_interactions'>) =>
     eb.or([
-      eb('interaction_type', '!=', 'email'),
-      eb('visibility', 'is', null),
-      eb('visibility', '!=', 'private'),
-      currentUserId
-        ? eb('author_user_id', '=', currentUserId)
-        : eb.val(false),
+      ...emailVisibilityBaseArms(eb, currentUserId),
       // Conversation shares: the owner handed their history with this Person to
       // the team. One arm per grant, each an AND of the two columns the covering
       // index already leads with.
@@ -131,6 +168,40 @@ export function applyEmailVisibilityFilter<T extends { where: (...args: any[]) =
         : []),
     ]),
   )
+}
+
+export function applyRelationalEmailVisibilityFilter<Query extends { where(predicate: Expression<SqlBool>): Query }>(
+  query: Query,
+  opts: ApplyRelationalEmailVisibilityFilterOptions,
+): Query {
+  const { currentUserId, sharedChannelRelation } = opts
+  const eb = expressionBuilder<VisibilityDatabase, 'customer_interactions'>()
+  const arms = emailVisibilityBaseArms(eb, currentUserId)
+  if (currentUserId !== null) {
+    arms.push(eb.exists(
+      eb.selectFrom('customer_email_conversation_shares as ces')
+        .select(sql.lit(1).as('one'))
+        .whereRef('ces.tenant_id', '=', 'customer_interactions.tenant_id')
+        .whereRef('ces.organization_id', '=', 'customer_interactions.organization_id')
+        .whereRef('ces.person_entity_id', '=', 'customer_interactions.entity_id')
+        .whereRef('ces.owner_user_id', '=', 'customer_interactions.author_user_id')
+        .where('ces.deleted_at', 'is', null),
+    ))
+    if (sharedChannelRelation) {
+      const { table, columns } = sharedChannelRelation
+      arms.push(eb.exists(
+        eb.selectFrom(sql.table(table).as('cc'))
+          .select(sql.lit(1).as('one'))
+          .whereRef(sql`"cc".${sql.ref(columns.id)}`, '=', 'customer_interactions.channel_id')
+          .whereRef(sql`"cc".${sql.ref(columns.tenantId)}`, '=', 'customer_interactions.tenant_id')
+          .whereRef(sql`"cc".${sql.ref(columns.organizationId)}`, '=', 'customer_interactions.organization_id')
+          .where(sql`"cc".${sql.ref(columns.visibility)}`, '=', 'shared')
+          .where(sql`"cc".${sql.ref(columns.deletedAt)}`, 'is', null)
+          .where(sql`"cc".${sql.ref(columns.userId)}`, 'is distinct from', currentUserId),
+      ))
+    }
+  }
+  return query.where(eb.or(arms))
 }
 
 /**

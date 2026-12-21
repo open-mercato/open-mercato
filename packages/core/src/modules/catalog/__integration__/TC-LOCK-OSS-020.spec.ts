@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import {
   createProductFixture,
@@ -52,7 +52,7 @@ const BASE_URL = process.env.BASE_URL?.trim() || ''
 const resolveUrl = (path: string): string => (BASE_URL ? `${BASE_URL}${path}` : path)
 
 test.describe('TC-LOCK-OSS-020: catalog variant edit + stale delete conflict', () => {
-  test('CAT-02 stale variant edit shows the conflict bar', async ({ page }) => {
+  test('CAT-02 stale variant edit shows the conflict bar', async ({ page, baseURL }) => {
     const token = await getAuthToken(page.request, 'admin')
     const stamp = Date.now()
     let productId: string | null = null
@@ -67,8 +67,8 @@ test.describe('TC-LOCK-OSS-020: catalog variant edit + stale delete conflict', (
         sku: `qa-lock-020-var-${stamp}`,
       })
 
-      await login(page, 'admin')
-      await page.goto(`/backend/catalog/products/${productId}/variants/${variantId}`)
+      await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
+      await page.goto(`/backend/catalog/products/${productId}/variants/${variantId}`, { waitUntil: 'domcontentloaded' })
 
       // Form is loaded (its optimistic-lock token is captured at load time).
       const nameInput = page.getByPlaceholder(NAME_PLACEHOLDER).first()

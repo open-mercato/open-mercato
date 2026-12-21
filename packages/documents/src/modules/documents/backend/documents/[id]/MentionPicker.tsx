@@ -16,7 +16,7 @@ export {
 
 type MentionPickerProps = {
   documentId: string
-  onPick: (user: { id: string; name: string }) => void
+  onPick: (user: { id: string; name: string; secondary?: string }) => void
   disabled?: boolean
 }
 

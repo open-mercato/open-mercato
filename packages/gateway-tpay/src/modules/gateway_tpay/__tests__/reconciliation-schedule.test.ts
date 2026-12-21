@@ -1,6 +1,6 @@
 import { z } from 'zod'
 const mockReportError = jest.fn()
-const mockLogger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }
+const mockLogger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(), child: () => mockLogger }
 const mockIsEnabled = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({

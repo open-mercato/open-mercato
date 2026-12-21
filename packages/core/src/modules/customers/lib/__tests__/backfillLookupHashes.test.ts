@@ -10,14 +10,17 @@ const scope = { tenantId, organizationId }
 const personEntity = 'customers:customer_entity'
 const companyEntity = 'customers:customer_company_profile'
 const rules = {
-  [personEntity]: [{ field: 'primary_email', hashField: 'primary_email_hash' }],
+  [personEntity]: [
+    { field: 'primary_email', hashField: 'primary_email_hash' },
+    { field: 'relationship_health', hashField: 'relationship_health_hash' },
+  ],
   [companyEntity]: [{ field: 'domain', hashField: 'domain_hash' }],
 }
 
 type StoredRow = { id: string; source: string; hash?: string; organizationId?: string }
 
 function fixture(
-  records: { personRows?: StoredRow[]; companyRows?: StoredRow[] } = {},
+  records: { personRows?: StoredRow[]; companyRows?: StoredRow[]; healthRows?: StoredRow[] } = {},
   options: { raceId?: string; failUpdate?: boolean } = {},
 ) {
   const dek = generateDek()
@@ -26,7 +29,8 @@ function fixture(
     if (sql.includes('from "organizations"')) {
       return { command: 'SELECT', rowCount: 1, rows: [{ id: organizationId, tenant_id: tenantId }] }
     }
-    const rows = (sql.includes('"customer_companies"') ? records.companyRows : records.personRows) ?? []
+    const customerRows = sql.includes('"relationship_health"') ? records.healthRows : records.personRows
+    const rows = (sql.includes('"customer_companies"') ? records.companyRows : customerRows) ?? []
     if (sql.startsWith('select')) {
       const cursor = params.length > 3 ? String(params[2]) : ''
       const selected = rows.filter((row) =>
@@ -82,22 +86,25 @@ beforeEach(() => {
 
 afterEach(() => jest.restoreAllMocks())
 
-test('backfills both scoped fields, preserves raw values and populated hashes, and is idempotent', async () => {
+test('backfills scoped fields, preserves raw values and populated hashes, and is idempotent', async () => {
   const personRows: StoredRow[] = [
     { id: 'existing', source: 'existing@example.test', hash: 'keep' },
     { id: 'foreign', source: 'foreign@example.test', organizationId: otherOrganizationId },
     { id: 'plaintext', source: ' Plaintext@Example.test ' },
   ]
   const companyRows: StoredRow[] = []
-  const { dek, encryption, execute, reports, run } = fixture({ personRows, companyRows })
+  const healthRows: StoredRow[] = []
+  const { dek, encryption, execute, reports, run } = fixture({ personRows, companyRows, healthRows })
   encryption.getLookupHashRules.mockImplementation(async (entityId) =>
     entityId === personEntity
-      ? [{ field: 'primaryEmail', hashField: 'primaryEmailHash' }]
+      ? [{ field: 'primaryEmail', hashField: 'primaryEmailHash' }, { field: 'relationshipHealth', hashField: 'relationshipHealthHash' }]
       : rules[companyEntity],
   )
   const domain = ' WWW.Example.test '
-  const ciphertext = encryptWithAesGcm(domain, dek).value
+  const ciphertext = encryptWithAesGcm(domain, dek).raw
   companyRows.push({ id: 'company', source: ciphertext })
+  const healthCiphertext = encryptWithAesGcm('At_Risk', dek).raw
+  healthRows.push({ id: 'customer', source: healthCiphertext })
 
   await expect(run()).resolves.toBe(true)
   expect(execute.mock.calls[0]).toEqual([
@@ -106,30 +113,38 @@ test('backfills both scoped fields, preserves raw values and populated hashes, a
   ])
   expect(personRows.map(({ hash }) => hash)).toEqual(['keep', undefined, hashForLookup('plaintext@example.test')])
   expect(companyRows[0]).toEqual({ id: 'company', source: ciphertext, hash: hashForLookup(domain) })
-  expect(encryption.decryptEntityPayload).toHaveBeenCalledTimes(1)
+  expect(healthRows[0]).toEqual({ id: 'customer', source: healthCiphertext, hash: hashForLookup('at_risk') })
+  expect(encryption.decryptEntityPayload).toHaveBeenCalledTimes(2)
+  expect(encryption.decryptEntityPayload).toHaveBeenCalledWith(
+    personEntity, { relationship_health: healthCiphertext }, tenantId, organizationId, expect.objectContaining({ em: expect.anything() }),
+  )
   expect(encryption.decryptEntityPayload).toHaveBeenCalledWith(
     companyEntity, { domain: ciphertext }, tenantId, organizationId, expect.objectContaining({ em: expect.anything() }),
   )
   const writes = execute.mock.calls.filter(([sql]) => sql.trimStart().startsWith('update'))
-  expect(writes).toHaveLength(2)
+  expect(writes).toHaveLength(3)
   expect(writes[0][0]).toContain('where id = $2 and tenant_id = $3 and organization_id = $4')
   expect(writes[0][0]).toContain('and "primary_email" = $5 and "primary_email_hash" is null')
   expect(writes[0][0]).not.toContain(personRows[2].source)
   expect(writes[0][1]).toEqual([hashForLookup(personRows[2].source), 'plaintext', tenantId, organizationId, personRows[2].source])
   expect(writes[0][0]).not.toContain('updated_at')
   expect(writes[1][1]).toEqual([hashForLookup(domain), 'company', tenantId, organizationId, ciphertext])
+  expect(writes[2][0]).toContain('update "customer_entities" set "relationship_health_hash" = $1')
+  expect(writes[2][0]).toContain('and "relationship_health" = $5 and "relationship_health_hash" is null')
+  expect(writes[2][1]).toEqual([hashForLookup('at_risk'), 'customer', tenantId, organizationId, healthCiphertext])
   expect(reports).toEqual([
     { ...scope, field: 'primary_email', status: 'processed', changed: 1, undecryptable: 0, concurrentChanges: 0 },
     { ...scope, field: 'domain', status: 'processed', changed: 1, undecryptable: 0, concurrentChanges: 0 },
+    { ...scope, field: 'relationship_health', status: 'processed', changed: 1, undecryptable: 0, concurrentChanges: 0 },
   ])
 
   await expect(run()).resolves.toBe(true)
-  expect(reports.slice(2).map((report) => report.status === 'processed' && report.changed)).toEqual([0, 0])
-  expect(execute.mock.calls.filter(([sql]) => sql.trimStart().startsWith('update'))).toHaveLength(2)
+  expect(reports.slice(3).map((report) => report.status === 'processed' && report.changed)).toEqual([0, 0, 0])
+  expect(execute.mock.calls.filter(([sql]) => sql.trimStart().startsWith('update'))).toHaveLength(3)
 })
 
 test('reports ciphertext it could not decrypt and rows changed by another writer', async () => {
-  const sealed = encryptWithAesGcm('person@example.test', generateDek()).value
+  const sealed = encryptWithAesGcm('person@example.test', generateDek()).raw
   const personRows: StoredRow[] = [{ id: 'sealed', source: sealed }, { id: 'race', source: 'race@example.test' }]
   const { reports, execute, run } = fixture({ personRows }, { raceId: 'race' })
 
@@ -147,7 +162,7 @@ test('previews all pages without modifying hashes', async () => {
   const { reports, execute, run } = fixture({ personRows })
 
   await expect(run(true)).resolves.toBe(true)
-  const pages = execute.mock.calls.filter(([sql]) => sql.includes('from "customer_entities"'))
+  const pages = execute.mock.calls.filter(([sql]) => sql.includes('"primary_email" as source from "customer_entities"'))
   expect(pages.map(([, params]) => params)).toEqual([
     [tenantId, organizationId, 500],
     [tenantId, organizationId, '499', 500],
@@ -159,14 +174,14 @@ test('previews all pages without modifying hashes', async () => {
 test.each([
   { encryptedFields: [], expected: 'unprotected-field', complete: true },
   { encryptedFields: ['description', 'legal_name'], expected: 'unprotected-field', complete: true },
-  { encryptedFields: ['primary_email', 'domain'], expected: 'unreconciled-map', complete: false },
+  { encryptedFields: ['primary_email', 'domain', 'relationship_health'], expected: 'unreconciled-map', complete: false },
 ])('handles a missing hash rule for encrypted fields $encryptedFields', async ({ encryptedFields, expected, complete }) => {
   const { encryption, execute, reports, run } = fixture()
   encryption.getEncryptedFieldNames.mockResolvedValue(encryptedFields)
   encryption.getLookupHashRules.mockResolvedValue([])
 
   await expect(run()).resolves.toBe(complete)
-  expect(reports.map(({ status }) => status)).toEqual([expected, expected])
+  expect(reports.map(({ status }) => status)).toEqual([expected, expected, expected])
   expect(execute).toHaveBeenCalledTimes(1)
 })
 
@@ -184,7 +199,7 @@ test('fails an encrypted scope before reading sources when the lookup pepper is 
   const { encryption, execute, reports, run } = fixture()
 
   await expect(run()).resolves.toBe(false)
-  expect(reports.map(({ status }) => status)).toEqual(['no-pepper', 'no-pepper'])
+  expect(reports.map(({ status }) => status)).toEqual(['no-pepper', 'no-pepper', 'no-pepper'])
   expect(execute).toHaveBeenCalledTimes(1)
   expect(encryption.decryptEntityPayload).not.toHaveBeenCalled()
 })

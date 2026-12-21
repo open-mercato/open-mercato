@@ -18,6 +18,7 @@ import { isTerminalPipelineOutcomeLabel } from './pipelineStageUtils'
 import { formatCalendarDay } from '../../lib/displayDate'
 import { StageSelectMenu, type StageSelectOption } from './StageSelectMenu'
 import { CreatedByFact } from './CreatedByFact'
+import { LastContactedFact } from './LastContactedFact'
 
 type DealAssociation = {
   id: string
@@ -36,6 +37,7 @@ type DealDetailHeaderProps = {
     valueAmount: string | null
     valueCurrency: string | null
     expectedCloseAt: string | null
+    lastContactedAt?: string | null
     createdAt: string
     closureOutcome: 'won' | 'lost' | null
     organizationId: string | null
@@ -43,6 +45,8 @@ type DealDetailHeaderProps = {
   owner?: { id: string; name: string; email: string } | null
   createdByUserId?: string | null
   createdByName?: string | null
+  lastContactedUnavailable?: boolean
+  onRetry?: () => void
   people: DealAssociation[]
   companies: DealAssociation[]
   pipelineName?: string | null
@@ -132,6 +136,8 @@ export function DealDetailHeader({
   owner,
   createdByUserId,
   createdByName,
+  lastContactedUnavailable,
+  onRetry,
   people,
   companies,
   pipelineName,
@@ -220,6 +226,12 @@ export function DealDetailHeader({
               createdByName={createdByName}
               ownerUserId={owner?.id}
               ownerName={owner?.name}
+            />
+            <LastContactedFact
+              variant="header"
+              value={deal.lastContactedAt}
+              unavailable={lastContactedUnavailable}
+              onRetry={onRetry}
             />
             {expectedCloseLabel ? (
               <HeaderFact label={t('customers.deals.detail.facts.expectedClose', 'Expected close')}>

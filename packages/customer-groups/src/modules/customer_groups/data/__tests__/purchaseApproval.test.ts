@@ -60,6 +60,47 @@ describe('CustomerPurchaseApproval table (spec §5.6, RL-13)', () => {
   })
 })
 
+type SnapshotForeignKey = { columnNames: string[]; referencedTableName: string; deleteRule: string }
+
+const ledger = (snapshot.tables as unknown as Array<SnapshotTable & { foreignKeys: Record<string, SnapshotForeignKey> }>)
+  .find((entry) => entry.name === 'customer_purchase_approval_email_deliveries')
+
+describe('CustomerPurchaseApprovalEmailDelivery table (spec §5.6a)', () => {
+  it('is an append-only ledger of ids', () => {
+    expect(ledger).toBeDefined()
+    expect(Object.keys(ledger!.columns).sort()).toEqual([
+      'approval_id',
+      'created_at',
+      'id',
+      'kind',
+      'organization_id',
+      'recipient_key',
+      'tenant_id',
+    ])
+    expect(encryptionMaps.some((map) => map.entityId === 'customer_groups:customer_purchase_approval_email_delivery')).toBe(false)
+  })
+
+  it('declares the recipient unique key, the approval index, the cascading FK and the kind check', () => {
+    const indexes = new Map(ledger!.indexes.map((index) => [index.keyName, index]))
+    expect(indexes.get('customer_purchase_approval_email_deliveries_recipient_unique')).toMatchObject({
+      columnNames: ['tenant_id', 'approval_id', 'kind', 'recipient_key'],
+      unique: true,
+    })
+    expect(indexes.get('customer_purchase_approval_email_deliveries_approval_idx')?.columnNames).toEqual(['approval_id'])
+    expect(Object.values(ledger!.foreignKeys)).toEqual([
+      expect.objectContaining({
+        columnNames: ['approval_id'],
+        referencedTableName: 'public.customer_purchase_approvals',
+        deleteRule: 'cascade',
+      }),
+    ])
+    const checks = new Map(ledger!.checks.map((check) => [check.name, check.expression]))
+    expect(checks.get('customer_purchase_approval_email_deliveries_kind_chk')).toBe(
+      `"kind" in ('requested', 'approved', 'rejected', 'expired')`,
+    )
+  })
+})
+
 describe('purchase approval validators', () => {
   it('accepts cart and quote subjects only', () => {
     expect(customerPurchaseApprovalSubjectTypeSchema.safeParse('cart').success).toBe(true)
