@@ -17,6 +17,7 @@ test('TC-CUR-13082: real selected-organization precision follows feature scope',
   const get = (token: string, headers: Record<string, string>, code: string, query = '') => apiRequest(request, 'GET', '/api/currencies/currencies?code=' + code + '&pageSize=100' + query, { token, headers, retryTransport: false })
   try {
     actor = await createMultiOrgAdmin(request, { label: 'currency-scope-' + randomUUID(), features: ['currencies.view', 'currencies.manage'] })
+    const actorTenantId = actor.tenantId
     const home = { Cookie: 'om_selected_org=' + actor.homeOrgId }
     let code = ''
     for (let attempt = 0; attempt < 20; attempt++) {
@@ -52,7 +53,7 @@ test('TC-CUR-13082: real selected-organization precision follows feature scope',
     expect(superadminAll.status()).toBe(200)
     const allRows = (await readJsonSafe<{ items?: Array<Record<string, unknown>> }>(superadminAll))?.items ?? []
     expect(allRows.map((row) => row.id)).toEqual(expect.arrayContaining(owned.map((row) => row.id)))
-    expect(allRows.every((row) => row.tenantId === actor.tenantId)).toBe(true)
+    expect(allRows.every((row) => row.tenantId === actorTenantId)).toBe(true)
     const ordinaryAll = await get(actor.token, allOrganizations, code)
     expect(ordinaryAll.status()).toBe(200)
     expect((await readJsonSafe<{ items?: unknown[] }>(ordinaryAll))?.items).toEqual([
