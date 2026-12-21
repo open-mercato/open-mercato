@@ -35,7 +35,7 @@ import {
 import { QuoteAcceptedAdminEmail } from '../../../emails/QuoteAcceptedAdminEmail'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
-import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
 
@@ -73,10 +73,17 @@ export async function POST(req: Request) {
       try {
         rateLimiterService = resolveRateLimiterService()
       } catch {
-        reportTelemetryError(new Error('[internal] Rate limiter unavailable'), {
-          module: 'sales',
-          code: 'sales.quotes_accept_rate_limit_unavailable',
-        })
+        try {
+          const payload = new Error('[internal] Rate limiter unavailable')
+          const attrs = { module: 'sales', code: 'sales.quotes_accept_rate_limit_unavailable' }
+          if (typeof reportTelemetryError === 'function') {
+            reportTelemetryError(payload, attrs)
+          } else if (typeof getTelemetryRuntime === 'function') {
+            getTelemetryRuntime()?.reportError(payload, attrs)
+          }
+        } catch {
+          // Telemetry must never disrupt fail-closed 503 responses.
+        }
         return rateLimitUnavailableResponse(
           translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
         )
