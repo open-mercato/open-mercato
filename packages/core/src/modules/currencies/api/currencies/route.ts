@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { withScopedPayload } from '@open-mercato/shared/lib/api/scoped'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { Currency } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { FilterQuery } from '@mikro-orm/core'
@@ -146,14 +148,25 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req, allowAllOrganizations: true })
+  } catch (error) {
+    if (!isCrudHttpError(error)) throw error
+    return NextResponse.json(error.body, { status: error.status, ...(error.headers ? { headers: error.headers } : {}) })
+  }
+  if (!organizationId && !auth.isSuperAdmin) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
 
   const { id, page, pageSize, search, sortField, sortDir, isBase, isActive, code } = parsed.data
   const filter: FilterQuery<Currency> = {
     tenantId: auth.tenantId,
     deletedAt: null,
   }
-  if (auth.orgId) {
-    filter.organizationId = auth.orgId
+  if (organizationId) {
+    filter.organizationId = organizationId
   }
   
   if (id) filter.id = id

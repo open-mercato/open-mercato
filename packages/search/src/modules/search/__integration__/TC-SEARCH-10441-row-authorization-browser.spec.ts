@@ -497,7 +497,8 @@ test.describe('TC-SEARCH-10441: row-authorized global search in the browser', ()
       await expect(nonpartPanel.getByRole('option')).toHaveCount(0)
       await expect(nonpartPanel.getByRole('status')).toContainText('No results found.')
 
-      // 3. No-access actor has no search control and receives 403 without leakage on all three APIs.
+      // 3. No-access actor has no search control, receives 403 from both search APIs, and the
+      //    participant-scoped messages list (auth-only since #1633) returns none of the messages.
       const noAccessPage = await openActorPage(browser, noAccess.token, cleanup, {
         baseURL,
         path: '/backend',
@@ -507,7 +508,6 @@ test.describe('TC-SEARCH-10441: row-authorized global search in the browser', ()
       for (const path of [
         `/api/search/search/global?q=${encodeURIComponent(sharedToken)}`,
         `/api/search/search?q=${encodeURIComponent(sharedToken)}`,
-        `/api/messages?search=${encodeURIComponent(sharedToken)}`,
       ]) {
         const refused = await apiRequest(request, 'GET', path, { token: noAccess.token })
         const refusedRaw = await refused.text()
@@ -515,6 +515,18 @@ test.describe('TC-SEARCH-10441: row-authorized global search in the browser', ()
         expect(refusedRaw).not.toContain(participantSecret)
         expect(refusedRaw).not.toContain(otherSecret)
       }
+      const noAccessMessages = await apiRequest(
+        request,
+        'GET',
+        `/api/messages?search=${encodeURIComponent(sharedToken)}`,
+        { token: noAccess.token },
+      )
+      const noAccessMessagesRaw = await noAccessMessages.text()
+      expect(noAccessMessages.status(), 'messages list stays participant-scoped for no-access actor').toBe(200)
+      expect(noAccessMessagesRaw).not.toContain(participantMsgId)
+      expect(noAccessMessagesRaw).not.toContain(otherMsgId)
+      expect(noAccessMessagesRaw).not.toContain(participantSecret)
+      expect(noAccessMessagesRaw).not.toContain(otherSecret)
 
       // 4. Stale delete header is rejected with 409 and preserves the recipient's copy.
       const detailRes = await apiRequest(

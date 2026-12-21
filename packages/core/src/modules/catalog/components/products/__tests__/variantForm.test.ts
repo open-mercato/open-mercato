@@ -4,6 +4,8 @@ import {
   normalizeOptionSchema,
   buildVariantMetadata,
   mapPriceItemToDraft,
+  isPublicVariantPriceItem,
+  selectPublicVariantPriceDrafts,
   findInvalidVariantPriceKinds,
   resolveVariantPriceAmount,
 } from '../variantForm'
@@ -455,5 +457,77 @@ describe('resolveVariantPriceAmount', () => {
     expect(resolveVariantPriceAmount(draft('   '))).toBeNull()
     expect(resolveVariantPriceAmount(draft('abc'))).toBeNull()
     expect(resolveVariantPriceAmount(draft('-1'))).toBeNull()
+  })
+})
+
+describe('isPublicVariantPriceItem', () => {
+  it('accepts base public rows', () => {
+    expect(isPublicVariantPriceItem({ id: 'p1', price_kind_id: 'regular' })).toBe(true)
+    expect(isPublicVariantPriceItem({ id: 'p2', price_kind_id: 'regular', min_quantity: 1 })).toBe(true)
+    expect(isPublicVariantPriceItem({ id: 'p3', priceKindId: 'regular', minQuantity: null, customerId: null })).toBe(true)
+  })
+
+  it.each([
+    ['snake bulk integer', { min_quantity: 10 }],
+    ['camel bulk integer', { minQuantity: 2 }],
+    ['serialized bulk string', { min_quantity: '10' }],
+    ['malformed min_quantity string', { min_quantity: 'invalid' }],
+    ['customer_id', { customer_id: 'cust-1' }],
+    ['customerId', { customerId: 'cust-1' }],
+    ['customer_group_id', { customer_group_id: 'cg-1' }],
+    ['customerGroupId', { customerGroupId: 'cg-1' }],
+    ['user_id', { user_id: 'user-1' }],
+    ['userId', { userId: 'user-1' }],
+    ['user_group_id', { user_group_id: 'ug-1' }],
+    ['userGroupId', { userGroupId: 'ug-1' }],
+  ])('rejects %s rows', (_label, override) => {
+    expect(isPublicVariantPriceItem({ id: 'p1', price_kind_id: 'regular', ...override })).toBe(false)
+  })
+})
+
+describe('selectPublicVariantPriceDrafts', () => {
+  const modes = new Map<string, 'including-tax' | 'excluding-tax'>([['regular', 'including-tax']])
+  const now = new Date('2026-06-10T12:00:00.000Z')
+
+  it('ignores bulk and individualized rows that appear after the public price (#6418)', () => {
+    const drafts = selectPublicVariantPriceDrafts([
+      { id: 'public', price_kind_id: 'regular', unit_price_gross: '199.0000', min_quantity: 1, starts_at: '2026-06-10T10:00:00.000Z' },
+      { id: 'bulk', price_kind_id: 'regular', unit_price_gross: '150.0000', min_quantity: 10 },
+      { id: 'customer', price_kind_id: 'regular', unit_price_gross: '140.0000', customer_id: 'cust-1' },
+      { id: 'group', price_kind_id: 'regular', unit_price_gross: '130.0000', customer_group_id: 'cg-1' },
+      { id: 'user', price_kind_id: 'regular', unit_price_gross: '120.0000', user_id: 'user-1' },
+      { id: 'user-group', price_kind_id: 'regular', unit_price_gross: '110.0000', user_group_id: 'ug-1' },
+    ], modes, now)
+    expect(drafts.regular?.priceId).toBe('public')
+    expect(drafts.regular?.amount).toBe('199.0000')
+  })
+
+  it('omits a price kind when only bulk or individualized rows exist', () => {
+    const drafts = selectPublicVariantPriceDrafts([
+      { id: 'bulk', price_kind_id: 'regular', unit_price_gross: '150.0000', min_quantity: 10 },
+      { id: 'customer', price_kind_id: 'regular', unit_price_gross: '140.0000', customer_id: 'cust-1' },
+    ], modes, now)
+    expect(drafts).toEqual({})
+  })
+
+  it('prefers unscoped active dated public prices over undated, future, expired, or channel/offer rows', () => {
+    const drafts = selectPublicVariantPriceDrafts([
+      { id: 'offer', price_kind_id: 'regular', unit_price_gross: '170.0000', offer_id: 'offer-1', starts_at: '2026-06-10T11:00:00.000Z' },
+      { id: 'channel', price_kind_id: 'regular', unit_price_gross: '180.0000', channel_id: 'ch-1', starts_at: '2026-06-10T11:00:00.000Z' },
+      { id: 'expired', price_kind_id: 'regular', unit_price_gross: '160.0000', starts_at: '2026-05-01T00:00:00.000Z', ends_at: '2026-05-10T00:00:00.000Z' },
+      { id: 'future', price_kind_id: 'regular', unit_price_gross: '155.0000', starts_at: '2026-06-20T00:00:00.000Z' },
+      { id: 'promo', price_kind_id: 'regular', unit_price_gross: '199.0000', starts_at: '2026-06-10T10:00:00.000Z' },
+      { id: 'undated', price_kind_id: 'regular', unit_price_gross: '248.0000', starts_at: null },
+    ], modes, now)
+    expect(drafts.regular?.priceId).toBe('promo')
+    expect(drafts.regular?.amount).toBe('199.0000')
+  })
+
+  it('falls back to a channel-scoped public row when no unscoped base row exists', () => {
+    const drafts = selectPublicVariantPriceDrafts([
+      { id: 'channel', price_kind_id: 'regular', unit_price_gross: '180.0000', channel_id: 'ch-1' },
+      { id: 'bulk', price_kind_id: 'regular', unit_price_gross: '150.0000', min_quantity: 10 },
+    ], modes, now)
+    expect(drafts.regular?.priceId).toBe('channel')
   })
 })
