@@ -27,6 +27,7 @@ import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { EmailInput } from '@open-mercato/ui/primitives/email-input'
 import { formatDisplayDate, formatDisplayDateTime, toDateInputValue, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { ArrowRightLeft, Building2, CreditCard, Mail, Pencil, Plus, Send, Store, Truck, UserRound, Wand2, X } from 'lucide-react'
 import { FormHeader, type ActionItem } from '@open-mercato/ui/backend/forms'
@@ -2011,6 +2012,7 @@ function ScopedSalesDocumentDetail({
 }: SalesDocumentDetailPageProps & { scopeVersion: number }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const { enabled: channelsEnabled } = useSalesChannelsEnabled()
   const customersEnabled = useModuleEnabled('customers') === true
   const router = useRouter()
@@ -4928,9 +4930,9 @@ function ScopedSalesDocumentDetail({
             label={t('sales.documents.detail.date', 'Date')}
             // Two readings on purpose. `placedAt` is settable from this date input, so it is
             // stored as UTC midnight and must be read back in UTC or the field flips a day west
-            // of UTC. `createdAt` is only ever stamped from a clock — a real instant, whose local
-            // day is the one to show.
-            value={toUtcDateInputValue(record?.placedAt) ?? toDateInputValue(record?.createdAt)}
+            // of UTC. `createdAt` is only ever stamped from a clock — a real instant, whose
+            // calendar day in the active display time zone matches "Created:" below.
+            value={toUtcDateInputValue(record?.placedAt) ?? toDateInputValue(record?.createdAt, dateLocaleSettings.timeZone)}
             emptyLabel={t('sales.documents.detail.empty', 'Not set')}
             onSave={handleUpdatePlacedAt}
             inputType="date"

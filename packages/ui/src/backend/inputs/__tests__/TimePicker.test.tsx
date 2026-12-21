@@ -9,6 +9,8 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
+import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/resolve'
+import { DateLocaleSettingsProvider } from '../../../primitives/date-locale-settings'
 import { TimePicker } from '../TimePicker'
 
 beforeEach(() => {
@@ -77,5 +79,51 @@ describe('TimePicker SSR render', () => {
   it('shows placeholder when value is null', () => {
     const html = render(<TimePicker value={null} onChange={jest.fn()} placeholder="Pick a time" />)
     expect(html).toContain('Pick a time')
+  })
+
+  it('uses a 24h clock when tenant settings pin HH:mm under an English UI', () => {
+    mockLocale = 'en'
+    const settings = resolveDateLocaleSettings({ tenant: { timeFormat: 'HH:mm' }, env: {} })
+    const html = render(
+      <DateLocaleSettingsProvider value={settings}>
+        <TimePicker value="23:00" onChange={jest.fn()} />
+      </DateLocaleSettingsProvider>,
+    )
+    expect(html).toContain('23:00')
+    expect(html).not.toContain('PM')
+  })
+
+  it('uses a 12h clock when tenant settings pin h:mm a under a Polish UI', () => {
+    mockLocale = 'pl'
+    const settings = resolveDateLocaleSettings({ tenant: { timeFormat: 'h:mm a' }, env: {} })
+    const html = render(
+      <DateLocaleSettingsProvider value={settings}>
+        <TimePicker value="23:00" onChange={jest.fn()} />
+      </DateLocaleSettingsProvider>,
+    )
+    expect(html).toContain('11:00 PM')
+  })
+
+  it('derives the clock from the tenant formatting locale when no time format is pinned', () => {
+    mockLocale = 'en'
+    const settings = resolveDateLocaleSettings({ tenant: { locale: 'pl-PL' }, env: {} })
+    const html = render(
+      <DateLocaleSettingsProvider value={settings}>
+        <TimePicker value="23:00" onChange={jest.fn()} />
+      </DateLocaleSettingsProvider>,
+    )
+    expect(html).toContain('23:00')
+    expect(html).not.toContain('PM')
+  })
+
+  it('lets an explicit format prop override tenant time format settings', () => {
+    mockLocale = 'en'
+    const settings = resolveDateLocaleSettings({ tenant: { timeFormat: 'HH:mm' }, env: {} })
+    const html = render(
+      <DateLocaleSettingsProvider value={settings}>
+        <TimePicker value="23:00" onChange={jest.fn()} format="12h" />
+      </DateLocaleSettingsProvider>,
+    )
+    expect(html).toContain('11:00 PM')
   })
 })

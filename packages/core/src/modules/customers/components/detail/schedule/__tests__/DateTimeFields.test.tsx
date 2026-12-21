@@ -388,4 +388,35 @@ describe('DateTimeFields — display time zone', () => {
     fireEvent.click(nowButton)
     expect(setStartTime).toHaveBeenCalledWith(time)
   })
+
+  it('formats the start time with the tenant 24-hour pattern under an English UI (#9626)', () => {
+    setClientDateLocaleSettings(resolveDateLocaleSettings({ tenant: { timeFormat: 'HH:mm' }, env: {} }))
+    renderWithProviders(
+      <DateTimeFields
+        visible={FIELD_VISIBILITY.meeting}
+        activityType="meeting"
+        date="2026-06-12"
+        setDate={() => {}}
+        startTime="23:00"
+        setStartTime={() => {}}
+        duration={30}
+        setDuration={() => {}}
+        allDay={false}
+        setAllDay={() => {}}
+        recurrenceEnabled={false}
+        setRecurrenceEnabled={() => {}}
+        recurrenceDays={[false, false, false, false, false, false, false]}
+        toggleRecurrenceDay={() => {}}
+        recurrenceEndType="never"
+        setRecurrenceEndType={() => {}}
+        recurrenceCount={8}
+        setRecurrenceCount={() => {}}
+        recurrenceEndDate=""
+        setRecurrenceEndDate={() => {}}
+      />,
+      { locale: 'en' },
+    )
+    expect(screen.getByRole('button', { name: '23:00' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '11:00 PM' })).not.toBeInTheDocument()
+  })
 })

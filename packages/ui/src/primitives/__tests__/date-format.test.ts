@@ -168,6 +168,21 @@ describe('toDateInputValue', () => {
     expect(toDateInputValue(null)).toBeNull()
     expect(toDateInputValue('not-a-date')).toBeNull()
   })
+
+  it('uses the explicit display time zone for real instants', () => {
+    const instant = '2026-11-14T21:00:00.000Z'
+    expect(toDateInputValue(instant, 'Europe/Warsaw')).toBe('2026-11-14')
+    expect(toDateInputValue(instant, 'Pacific/Auckland')).toBe('2026-11-15')
+  })
+
+  it('leaves bare calendar days untouched when a display time zone is supplied', () => {
+    expect(toDateInputValue('2026-11-14', 'America/Los_Angeles')).toBe('2026-11-14')
+  })
+
+  it('falls back to the local day when the supplied time zone is invalid', () => {
+    const justAfterLocalMidnight = new Date(2026, 6, 2, 0, 30)
+    expect(toDateInputValue(justAfterLocalMidnight, 'Mars/Olympus')).toBe('2026-07-02')
+  })
 })
 
 // `toDateInputValue` and `toUtcDateInputValue` differ by exactly one day for half the planet, so

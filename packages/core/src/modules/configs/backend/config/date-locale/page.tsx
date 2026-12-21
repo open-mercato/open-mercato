@@ -100,7 +100,7 @@ export default function DateLocaleSettingsPage() {
   const sourceLabel = React.useCallback(
     (source: DateLocaleSource, field: DateLocaleField) => {
       if (source === 'env') return t('configs.dateLocale.source.env', 'from the deployment environment')
-      if (field === 'timeZone') return t('configs.dateLocale.source.device', 'nothing configured')
+      if (field === 'timeZone') return t('configs.dateLocale.source.device', 'no deployment default')
       return t('configs.dateLocale.source.fallback', 'from the language')
     },
     [t],
@@ -137,6 +137,7 @@ export default function DateLocaleSettingsPage() {
   const fields = React.useMemo<CrudField[]>(() => {
     const autoOption = { value: DATE_LOCALE_AUTO, label: t('configs.dateLocale.options.auto', 'Automatic') }
     const customOption = { value: CUSTOM_PATTERN, label: t('configs.dateLocale.options.custom', 'Custom pattern…') }
+    const resolvedSettings = data ? resolveDateLocaleSettings({ tenant: data.settings, env: data.envDefaults }) : null
     const patternLabels: Record<(typeof PATTERN_FIELDS)[number]['id'], string> = {
       dateFormat: t('configs.dateLocale.fields.dateFormat', 'Date format'),
       dateTimeFormat: t('configs.dateLocale.fields.dateTimeFormat', 'Date and time format'),
@@ -154,7 +155,7 @@ export default function DateLocaleSettingsPage() {
           ...field.presets.map((preset) => ({
             value: preset,
             label: `${preset} — ${formatDisplayDateTime(PREVIEW_SAMPLE, locale, {
-              locale: null, dateFormat: preset, dateTimeFormat: preset, timeFormat: preset, timeZone: 'UTC',
+              locale: resolvedSettings?.locale ?? null, dateFormat: preset, dateTimeFormat: preset, timeFormat: preset, timeZone: 'UTC',
             }) ?? preset}`,
           })),
           customOption,
@@ -297,6 +298,15 @@ export default function DateLocaleSettingsPage() {
     router.refresh()
   }, [canManage, load, router, t])
 
+  const handleKeyDownCapture = React.useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!canManage || event.defaultPrevented || event.nativeEvent.isComposing) return
+    if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter') return
+    const form = event.target instanceof HTMLElement ? event.target.closest('form') : null
+    if (!form) return
+    event.preventDefault()
+    form.requestSubmit()
+  }, [canManage])
+
   return (
     <Page>
       <PageBody>
@@ -305,7 +315,7 @@ export default function DateLocaleSettingsPage() {
         ) : !data || !initialValues ? (
           <LoadingMessage label={t('configs.dateLocale.loading', 'Loading date and time settings…')} />
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-4" onKeyDownCapture={handleKeyDownCapture}>
             {!canManage ? <FormHeader title={t('configs.dateLocale.title', 'Date & time')} /> : null}
             {canManage ? null : (
               <Alert status="information">

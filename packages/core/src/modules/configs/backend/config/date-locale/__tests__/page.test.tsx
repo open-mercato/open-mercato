@@ -114,4 +114,71 @@ describe('Date locale settings page permissions and errors', () => {
     expect(await screen.findByText('Nie udało się załadować ustawień daty i czasu.')).toBeInTheDocument()
     expect(screen.queryByText('Failed to fetch')).not.toBeInTheDocument()
   })
+
+  it.each([
+    ['Ctrl+Enter', { ctrlKey: true }],
+    ['Cmd+Enter', { metaKey: true }],
+  ])('submits on %s from a focused field for managers', async (_name, modifiers) => {
+    grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
+    jest.mocked(updateCrud).mockClear().mockResolvedValue({ ok: true, result: {} } as Awaited<ReturnType<typeof updateCrud>>)
+    renderWithProviders(<DateLocaleSettingsPage />)
+
+    const trigger = await screen.findByRole('combobox', { name: /Formatting locale/ })
+    fireEvent.keyDown(trigger, { key: 'Enter', ...modifiers })
+
+    await waitFor(() => expect(updateCrud).toHaveBeenCalledTimes(1))
+  })
+
+  it('does not submit on Ctrl+Enter while composing or for view-only users', async () => {
+    grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
+    jest.mocked(updateCrud).mockClear()
+    const { unmount } = renderWithProviders(<DateLocaleSettingsPage />)
+
+    const trigger = await screen.findByRole('combobox', { name: /Formatting locale/ })
+    fireEvent.keyDown(trigger, { key: 'Enter', ctrlKey: true, isComposing: true })
+    expect(updateCrud).not.toHaveBeenCalled()
+    unmount()
+
+    grantedFeatures = ['configs.date_locale.view']
+    renderWithProviders(<DateLocaleSettingsPage />)
+    await screen.findByText('You can view these settings but not change them.')
+    fireEvent.keyDown(screen.getByRole('combobox', { name: /Formatting locale/ }), { key: 'Enter', ctrlKey: true })
+    expect(updateCrud).not.toHaveBeenCalled()
+  })
+
+  it('clarifies that no deployment default is configured even when a tenant time zone is saved', async () => {
+    grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
+    jest.mocked(readApiResultOrThrow).mockResolvedValue({
+      ...payload,
+      settings: { ...payload.settings, timeZone: 'Europe/Warsaw' },
+    })
+    renderWithProviders(<DateLocaleSettingsPage />)
+
+    expect(await screen.findByText(/Automatic uses each viewer’s device time zone \(no deployment default\)\./)).toBeInTheDocument()
+    expect(screen.queryByText(/nothing configured/)).not.toBeInTheDocument()
+  })
+
+  it('matches time zones with spaces in place of underscores', async () => {
+    grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
+    renderWithProviders(<DateLocaleSettingsPage />)
+
+    const picker = await screen.findByRole('combobox', { name: 'Time zone' })
+    fireEvent.focus(picker)
+    fireEvent.change(picker, { target: { value: 'New York' } })
+    expect(await screen.findByRole('option', { name: 'America/New_York' })).toBeInTheDocument()
+  })
+
+  it('formats date option samples in the configured formatting locale', async () => {
+    grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
+    jest.mocked(readApiResultOrThrow).mockResolvedValue({
+      ...payload,
+      settings: { ...payload.settings, locale: 'pl-PL', timeZone: 'UTC' },
+    })
+    renderWithProviders(<DateLocaleSettingsPage />, { locale: 'en' })
+
+    const trigger = await screen.findByRole('combobox', { name: (name) => name.replace(/ \*$/, '') === 'Date format' })
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+    const options = within(await screen.findByRole('listbox'))
+    expect(options.getByRole('option', { name: /31 gru 2026/ })).toBeInTheDocument()
+  })
 })

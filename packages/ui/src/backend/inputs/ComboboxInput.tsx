@@ -39,6 +39,10 @@ export type ComboboxInputProps = {
   'aria-required'?: boolean
 }
 
+function normalizeSearchText(value: string): string {
+  return value.toLowerCase().replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
 function normalizeOptions(input?: Array<string | ComboboxOption>): ComboboxOption[] {
   if (!Array.isArray(input)) return []
   return input
@@ -180,12 +184,14 @@ export function ComboboxInput({
   React.useEffect(() => resetBlurCloseState, [resetBlurCloseState])
 
   const filteredSuggestions = React.useMemo(() => {
-    const query = input.toLowerCase().trim()
+    const query = normalizeSearchText(input)
     if (!query) return availableOptions
     return availableOptions.filter((option) => {
-      const labelMatch = option.label.toLowerCase().includes(query)
-      const descMatch = option.description?.toLowerCase().includes(query)
-      return labelMatch || Boolean(descMatch)
+      const labelMatch = normalizeSearchText(option.label).includes(query)
+      const descMatch = option.description
+        ? normalizeSearchText(option.description).includes(query)
+        : false
+      return labelMatch || descMatch
     })
   }, [availableOptions, input])
 
@@ -301,11 +307,11 @@ export function ComboboxInput({
 
   const findOptionForInput = React.useCallback(
     (raw: string): ComboboxOption | null => {
-      const query = raw.trim().toLowerCase()
+      const query = normalizeSearchText(raw)
       if (!query) return null
       for (const option of optionMap.values()) {
         if (option.value === raw.trim()) return option
-        if (option.label.toLowerCase() === query) return option
+        if (normalizeSearchText(option.label) === query) return option
       }
       return null
     },

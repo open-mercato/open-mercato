@@ -9,7 +9,9 @@ import {
   formatTimePickerDisplay,
   type TimeFormat,
 } from '../../primitives/time-picker'
-import { useTimeDisplayFormat } from '../../primitives/date-locale'
+import { deriveTimeDisplayFormat, useTimeDisplayFormat } from '../../primitives/date-locale'
+import { hourCycleOfPattern } from '../../primitives/date-format'
+import { useDateLocaleSettings } from '../../primitives/date-locale-settings'
 
 export type TimePickerProps = {
   id?: string
@@ -68,8 +70,18 @@ export function TimePicker({
   popoverModal = false,
 }: TimePickerProps) {
   const t = useT()
+  const dateLocaleSettings = useDateLocaleSettings()
   const localeFormat = useTimeDisplayFormat()
-  const timeFormat = format ?? localeFormat
+  const configuredClock = hourCycleOfPattern(dateLocaleSettings.timeFormat)
+  const settingsFormat: TimeFormat =
+    configuredClock === 'h23' || configuredClock === 'h24'
+      ? '24h'
+      : configuredClock === 'h12' || configuredClock === 'h11'
+        ? '12h'
+        : dateLocaleSettings.locale
+          ? deriveTimeDisplayFormat(dateLocaleSettings.locale)
+          : localeFormat
+  const timeFormat = format ?? settingsFormat
   const [open, setOpen] = React.useState(false)
 
   const placeholderText = placeholder ?? t('ui.timePicker.placeholder', 'Pick a time')

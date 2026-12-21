@@ -17,6 +17,10 @@ import { listSupportedTimeZones } from '@open-mercato/shared/lib/date/timezone'
 
 const ORGANIZATION_DEFAULT = 'organization'
 
+function normalizeZoneLookup(value: string): string {
+  return value.toLowerCase().replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
 type ProfileResponse = { timezone?: string | null; updatedAt?: string | null }
 type TimeZoneFormValues = { timezone: string; updatedAt?: string | null }
 
@@ -110,9 +114,10 @@ export default function ProfileTimeZonePage() {
   ], [locale, pickerId, settings, t, timezoneOptions])
 
   const handleSubmit = React.useCallback(async (values: TimeZoneFormValues) => {
-    const draft = draftTimezone.current?.value.trim().toLowerCase()
+    const rawDraft = draftTimezone.current?.value
+    const draft = typeof rawDraft === 'string' ? normalizeZoneLookup(rawDraft) : undefined
     const choice = draft
-      ? timezoneOptions.find((option) => option.label.toLowerCase() === draft)?.value
+      ? timezoneOptions.find((option) => normalizeZoneLookup(option.label) === draft)?.value
       : (draft ?? values.timezone)
     if (choice === undefined) {
       const message = t('auth.profile.errors.timeZone', 'Choose a time zone from the list.')
@@ -129,6 +134,15 @@ export default function ProfileTimeZonePage() {
     router.refresh()
   }, [router, t, timezoneOptions])
 
+  const handleKeyDownCapture = React.useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return
+    if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter') return
+    const form = event.target instanceof HTMLElement ? event.target.closest('form') : null
+    if (!form) return
+    event.preventDefault()
+    form.requestSubmit()
+  }, [])
+
   return (
     <Page>
       <PageBody>
@@ -137,18 +151,20 @@ export default function ProfileTimeZonePage() {
         ) : timezone === undefined ? (
           <LoadingMessage label={t('auth.profile.timeZone.loading', 'Loading your time zone…')} />
         ) : (
-          <CrudForm<TimeZoneFormValues>
-            key={`${timezone ?? ORGANIZATION_DEFAULT}:${updatedAt ?? ''}`}
-            title={t('auth.profile.timeZone.pageTitle', 'Time zone')}
-            fields={fields}
-            initialValues={{ timezone: timezone ?? ORGANIZATION_DEFAULT, updatedAt }}
-            // Zone options use the zone name as both value and label, which ComboboxInput treats
-            // as an unresolved placeholder and will not paint into a focused input, so focusing
-            // the only field on load would show the saved zone as an empty box.
-            disableInitialFocus
-            submitLabel={t('auth.profile.timeZone.save', 'Save time zone')}
-            onSubmit={handleSubmit}
-          />
+          <div onKeyDownCapture={handleKeyDownCapture}>
+            <CrudForm<TimeZoneFormValues>
+              key={`${timezone ?? ORGANIZATION_DEFAULT}:${updatedAt ?? ''}`}
+              title={t('auth.profile.timeZone.pageTitle', 'Time zone')}
+              fields={fields}
+              initialValues={{ timezone: timezone ?? ORGANIZATION_DEFAULT, updatedAt }}
+              // Zone options use the zone name as both value and label, which ComboboxInput treats
+              // as an unresolved placeholder and will not paint into a focused input, so focusing
+              // the only field on load would show the saved zone as an empty box.
+              disableInitialFocus
+              submitLabel={t('auth.profile.timeZone.save', 'Save time zone')}
+              onSubmit={handleSubmit}
+            />
+          </div>
         )}
       </PageBody>
     </Page>

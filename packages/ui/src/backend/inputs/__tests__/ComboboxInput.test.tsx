@@ -942,3 +942,50 @@ describe('ComboboxInput labelling and validation attributes', () => {
     expect(input).not.toHaveAttribute('aria-describedby')
   })
 })
+
+describe('ComboboxInput underscore and whitespace search normalization', () => {
+  it.each(['New York', 'new  york', 'New_York'])('matches America/New_York when searching %j', async (query) => {
+    render(
+      <Harness
+        suggestions={[
+          { value: 'UTC', label: 'UTC' },
+          { value: 'America/New_York', label: 'America/New_York' },
+        ]}
+        allowCustomValues={false}
+      />,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: query } })
+    expect(await screen.findByRole('option', { name: 'America/New_York' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'UTC' })).not.toBeInTheDocument()
+  })
+
+  it('commits America/New_York when typed with a space and blurred', () => {
+    jest.useFakeTimers()
+    try {
+      const onChange = jest.fn()
+      render(
+        <Harness
+          suggestions={[{ value: 'America/New_York', label: 'America/New_York' }]}
+          allowCustomValues={false}
+          onChange={onChange}
+        />,
+      )
+
+      const input = screen.getByRole('combobox')
+      fireEvent.focus(input)
+      fireEvent.change(input, { target: { value: 'America/New York' } })
+      blurAndFlush(input)
+
+      expect(onChange).toHaveBeenCalledWith('America/New_York')
+      expect(input).toHaveValue('America/New_York')
+    } finally {
+      act(() => {
+        jest.runOnlyPendingTimers()
+      })
+      jest.useRealTimers()
+    }
+  })
+})

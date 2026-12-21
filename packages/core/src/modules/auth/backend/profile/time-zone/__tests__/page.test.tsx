@@ -91,3 +91,34 @@ test.each([
   ))
   expect(picker).not.toHaveAttribute('aria-invalid', 'true')
 })
+
+test.each([
+  ['Ctrl+Enter', { ctrlKey: true }],
+  ['Cmd+Enter', { metaKey: true }],
+])('saves on %s while focused in the time zone field', async (_name, modifiers) => {
+  renderWithProviders(<ProfileTimeZonePage />)
+  const picker = await screen.findByRole('combobox', { name: 'Time zone' })
+  fireEvent.focus(picker)
+  fireEvent.change(picker, { target: { value: 'America/New York' } })
+  fireEvent.keyDown(picker, { key: 'Enter', ...modifiers })
+
+  await waitFor(() => expect(updateCrud).toHaveBeenCalledWith(
+    'auth/profile', { timezone: 'America/New_York' }, expect.anything(),
+  ))
+})
+
+test('does not save on Ctrl+Enter while IME composition is active', async () => {
+  renderWithProviders(<ProfileTimeZonePage />)
+  const picker = await screen.findByRole('combobox', { name: 'Time zone' })
+  fireEvent.focus(picker)
+  fireEvent.keyDown(picker, { key: 'Enter', ctrlKey: true, isComposing: true })
+  expect(updateCrud).not.toHaveBeenCalled()
+})
+
+test('matches time zones when typed with spaces instead of underscores', async () => {
+  renderWithProviders(<ProfileTimeZonePage />)
+  const picker = await screen.findByRole('combobox', { name: 'Time zone' })
+  fireEvent.focus(picker)
+  fireEvent.change(picker, { target: { value: 'New York' } })
+  expect(await screen.findByRole('option', { name: 'America/New_York' })).toBeInTheDocument()
+})

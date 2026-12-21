@@ -329,7 +329,7 @@ function inlineZoneTokens(pattern: string, date: Date, timeZone: string, locale:
   return output
 }
 
-function hourCycleOfPattern(pattern: string | null | undefined): Intl.DateTimeFormatOptions['hourCycle'] {
+export function hourCycleOfPattern(pattern: string | null | undefined): Intl.DateTimeFormatOptions['hourCycle'] {
   if (!pattern) return undefined
   const unquoted = pattern.replace(/'(?:[^']|'')*'?/g, '')
   if (unquoted.includes('H')) return 'h23'
@@ -693,14 +693,25 @@ export function todayInZone(timeZone: string | null | undefined = getActiveDateL
  * UTC an evening timestamp yields the previous day. Rendering that through `formatDisplayDate` is
  * faithful to a day that was already wrong.
  *
- * **Precondition: `value` must be a real instant** — a moment that happened, whose local day is the
- * one a human would name. It must NOT be a date-only value that some write path stored as UTC
- * midnight: reading that back locally names the PREVIOUS day west of UTC, which is the mirror image
- * of the bug above. Use `toUtcDateInputValue` for those; see its note for how to tell them apart.
+ * **Precondition: `value` must be a real instant** — a moment that happened, whose calendar day
+ * in `timeZone` (or the runtime local zone when omitted) is the one a human would name. It must
+ * NOT be a date-only value that some write path stored as UTC midnight: reading that back in a
+ * zone names the PREVIOUS day west of UTC, which is the mirror image of the bug above. Use
+ * `toUtcDateInputValue` for those; see its note for how to tell them apart.
  */
-export function toDateInputValue(value: string | Date | null | undefined): string | null {
+export function toDateInputValue(
+  value: string | Date | null | undefined,
+  timeZone?: string | null,
+): string | null {
   const parsed = parseDisplayValue(value)
-  return parsed ? formatWithPublicDateFormat(parsed, 'yyyy-MM-dd') : null
+  if (!parsed) return null
+  if (timeZone && !isFloatingValue(value)) {
+    try {
+      const zoned = formatWithPublicDateFormat(new TZDate(parsed.getTime(), timeZone), 'yyyy-MM-dd')
+      if (zoned) return zoned
+    } catch {}
+  }
+  return formatWithPublicDateFormat(parsed, 'yyyy-MM-dd')
 }
 
 /**
