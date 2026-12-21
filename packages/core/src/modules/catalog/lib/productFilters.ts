@@ -1,15 +1,13 @@
 import { z } from "zod";
 import type { EntityManager } from "@mikro-orm/postgresql";
-import { raw } from "@mikro-orm/postgresql";
 import { buildCustomFieldFiltersFromQuery } from "@open-mercato/shared/lib/crud/custom-fields";
 import type { CrudCtx } from "@open-mercato/shared/lib/crud/factory";
 import { buildScopedWhere } from "@open-mercato/shared/lib/api/crud";
 import { parseBooleanFlag } from "@open-mercato/shared/lib/boolean";
 import { sanitizeSearchTerm } from "@open-mercato/shared/lib/query/sanitizeSearchTerm";
-import { attachPreferredIdOrder } from "@open-mercato/shared/lib/query/types";
+import { attachPreferredSearchOrder } from "@open-mercato/shared/lib/query/types";
 import { findWithDecryption } from "@open-mercato/shared/lib/encryption/find";
 import { warnOnEncryptedLikeFilter } from "@open-mercato/shared/lib/encryption/likeFilterWarning";
-import { buildAccentInsensitiveContainsPatternSql } from "@open-mercato/shared/lib/db/accentInsensitiveSearch";
 import { createLogger } from "@open-mercato/shared/lib/logger";
 import { fieldsetCodeRegex } from "@open-mercato/core/modules/entities/data/validators";
 import { E } from "#generated/entities.ids.generated";
@@ -21,7 +19,7 @@ import {
   CatalogProductTagAssignment,
 } from "../data/entities";
 import { CATALOG_PRODUCT_TYPES } from "../data/types";
-import { PRODUCT_SEARCH_COLUMNS, PRODUCT_SEARCH_EXPRESSION_SQL } from "./productSearch";
+import { PRODUCT_SEARCH_COLUMNS } from "./productSearch";
 
 const logger = createLogger('catalog')
 
@@ -174,47 +172,32 @@ export async function buildProductFilters(
       : null;
   const tenantId = ctx.auth?.tenantId ?? null;
 
-  // These prequeries are independent — each only feeds the final product-id
-  // intersection, none depends on another's result — so dispatch them together
-  // instead of awaiting one after another (#3179). A task returns null when its
-  // filter is inactive (intersection skipped) or the matched product-id list
-  // (possibly empty) when active, preserving the "active filter with no matches
-  // => empty result" behavior.
-  const searchTask = async (): Promise<string[] | null> => {
-    if (!term) return null;
-    // The predicate hides behind a raw() symbol key, which the filter walker in
-    // findWithDecryption cannot see (Object.entries skips symbols), so the
-    // encrypted-ILIKE diagnostic is raised here with the field list instead.
-    // Without it, a tenant that encrypts one of these columns at rest gets an
-    // empty result indistinguishable from a genuine no-match (#5051). It runs
-    // alongside the query rather than before it: it is a development-only
-    // diagnostic and must not add a round trip to the request path.
-    const [searchMatches] = await Promise.all([
-      findWithDecryption(
-        em,
-        CatalogProduct,
-        {
-          ...scopeWhere,
-          ...(query.withDeleted ? {} : { deletedAt: null }),
-          [raw(PRODUCT_SEARCH_EXPRESSION_SQL)]: {
-            $ilike: raw(buildAccentInsensitiveContainsPatternSql(), [term]),
-          },
-        },
-        { fields: ["id", "title", "sku"] },
-        scope,
-      ),
-      warnOnEncryptedLikeFilter({
-        em,
-        entityName: CatalogProduct,
-        likeFields: [...PRODUCT_SEARCH_COLUMNS],
-        tenantId: scope.tenantId,
-      }),
-    ]);
-    const needle = term.toLowerCase();
-    return searchMatches
-      .filter((product): product is typeof product & { id: string } => typeof product.id === "string" && product.id.length > 0)
-      .sort((a, b) => compareProductSearchRelevance(needle, a, b))
-      .map((product) => product.id);
+  if (term) {
+    filters.$accentSearch = {
+      columns: [...PRODUCT_SEARCH_COLUMNS],
+      term,
+    };
+    if (!hasExplicitProductSort(query)) {
+      attachPreferredSearchOrder(filters, {
+        columns: ["title", "sku"],
+        term,
+        tiebreakColumn: "title",
+      });
+    }
+  }
+
+  // Push accent-insensitive trigram search into QueryEngine via `$accentSearch`
+  // instead of materializing all matching IDs upfront (#13726), while keeping
+  // the development-only encrypted-ILIKE diagnostic (#5051) running alongside
+  // the remaining independent prequeries without adding a serial round trip.
+  const searchDiagnosticTask = async (): Promise<void> => {
+    if (!term) return;
+    await warnOnEncryptedLikeFilter({
+      em,
+      entityName: CatalogProduct,
+      likeFields: [...PRODUCT_SEARCH_COLUMNS],
+      tenantId: scope.tenantId,
+    });
   };
 
   const channelTask = async (): Promise<string[] | null> => {
@@ -316,9 +299,9 @@ export async function buildProductFilters(
     }
   };
 
-  const [searchIds, channelIds, categoryIds, tagIds, cfFilters] =
+  const [, channelIds, categoryIds, tagIds, cfFilters] =
     await Promise.all([
-      searchTask(),
+      searchDiagnosticTask(),
       channelTask(),
       categoryTask(),
       tagTask(),
@@ -328,20 +311,11 @@ export async function buildProductFilters(
   // Apply intersections in the original order; intersection is commutative, so
   // the result is identical to the previous sequential pass. An empty array is
   // still intersected (active filter that matched nothing); null is skipped.
-  for (const productIds of [searchIds, channelIds, categoryIds, tagIds]) {
+  for (const productIds of [channelIds, categoryIds, tagIds]) {
     if (productIds) intersectProductIds(productIds);
   }
   Object.assign(filters, cfFilters);
   applyRestrictedProducts();
-  if (searchIds && searchIds.length > 0 && !hasExplicitProductSort(query)) {
-    const restricted = restrictedProductIds.value;
-    const rankedIds = restricted
-      ? searchIds.filter((id) => restricted.has(id))
-      : searchIds;
-    if (rankedIds.length > 0) {
-      attachPreferredIdOrder(filters, rankedIds);
-    }
-  }
   return filters;
 }
 

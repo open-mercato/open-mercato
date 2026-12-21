@@ -8,12 +8,8 @@ import {
 import { offerChangesHeader } from '../../lib/offerChangesProtocol'
 import { parseBooleanFlag, sanitizeSearchTerm } from '../helpers'
 import { buildCustomFieldFiltersFromQuery } from '@open-mercato/shared/lib/crud/custom-fields'
-import {
-  IMMUTABLE_UNACCENT_FUNCTION,
-  buildAccentInsensitiveContainsPatternSql,
-} from '@open-mercato/shared/lib/db/accentInsensitiveSearch'
 import { warnOnEncryptedLikeFilter } from '@open-mercato/shared/lib/encryption/likeFilterWarning'
-import { PRODUCT_SEARCH_EXPRESSION_SQL } from '../../lib/productSearch'
+import { PRODUCT_SEARCH_COLUMNS } from '../../lib/productSearch'
 
 jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
   buildCustomFieldFiltersFromQuery: jest.fn(),
@@ -29,14 +25,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
   }),
 }))
-
-// The search predicate is keyed by a raw() fragment, so it surfaces as a symbol
-// whose description carries the SQL. Identify it by that expression rather than
-// by position.
-const findSearchSymbol = (where: object): symbol | undefined =>
-  Object.getOwnPropertySymbols(where).find((symbol) =>
-    symbol.description?.includes(PRODUCT_SEARCH_EXPRESSION_SQL),
-  )
 
 describe('catalog products route helpers', () => {
   it('rejects an unsupported offer protocol before reading the mutation body', async () => {
@@ -75,23 +63,13 @@ describe('catalog products route helpers', () => {
     expect(ctx.date).toBeInstanceOf(Date)
   })
 
-  it('builds product filters and merges offer + custom field context', async () => {
-    const productRows = [
-      { id: 'prod-1' },
-      { id: 'prod-2' },
-      { id: 'prod-3' },
-    ]
+  it('builds product filters and merges offer + custom field context without a CatalogProduct prequery (#13726)', async () => {
     const offerRows = [
       { id: 'offer-1', product: 'prod-1' },
       { id: 'offer-2', product: { id: 'prod-2' } },
     ]
-    // Keyed on the filter rather than on call order: the search and channel
-    // prequeries are dispatched together (#3179), so which one resolves first
-    // is a scheduling detail this test must not depend on.
     const forkedEm = {
-      find: jest.fn(async (_entity: unknown, where: any) =>
-        findSearchSymbol(where ?? {}) ? productRows : offerRows,
-      ),
+      find: jest.fn(async () => offerRows),
     }
     const em = { fork: () => forkedEm }
     const container = { resolve: jest.fn().mockReturnValue(em) }
@@ -107,7 +85,7 @@ describe('catalog products route helpers', () => {
       { container, auth: { tenantId: 'tenant-1' } } as any,
     )
 
-    expect(forkedEm.find).toHaveBeenCalledTimes(2)
+    expect(forkedEm.find).toHaveBeenCalledTimes(1)
     expect(buildCustomFieldFiltersFromQuery).toHaveBeenCalledWith({
       entityIds: expect.any(Array),
       query: expect.any(Object),
@@ -118,37 +96,56 @@ describe('catalog products route helpers', () => {
     expect(filters.status_entry_id).toEqual({ $eq: 'status' })
     expect(filters.is_active).toBe(true)
     expect(filters.is_configurable).toBe(false)
+    expect(filters.$accentSearch).toEqual({
+      columns: [...PRODUCT_SEARCH_COLUMNS],
+      term: 'luxe',
+    })
     expect(filters.id).toEqual({ $in: ['prod-1', 'prod-2'] })
     expect((filters as any).custom).toEqual({ $eq: 'value' })
   })
 
-  it(`normalizes the search filter through ${IMMUTABLE_UNACCENT_FUNCTION} so accented and plain queries match the same rows (issue #6074)`, async () => {
+  it('pushes accent-insensitive product search into QueryEngine via $accentSearch instead of a prequery (issues #6074, #13726)', async () => {
     const forkedEm = {
-      find: jest.fn().mockResolvedValue([{ id: 'prod-1' }]),
+      find: jest.fn().mockResolvedValue([]),
     }
     const em = { fork: () => forkedEm }
     const container = { resolve: jest.fn().mockReturnValue(em) }
     ;(buildCustomFieldFiltersFromQuery as jest.Mock).mockResolvedValueOnce({})
 
-    await buildProductFilters(
+    const filters = await buildProductFilters(
       { search: 'hustawka' } as any,
       { container, auth: { tenantId: 'tenant-1' } } as any,
     )
 
-    expect(forkedEm.find).toHaveBeenCalledTimes(1)
-    const where = forkedEm.find.mock.calls[0][1] as Record<string, unknown>
-    const searchSymbol = findSearchSymbol(where)
-    expect(searchSymbol).toBeDefined()
-    // The predicate must repeat the indexed expression verbatim — otherwise
-    // PostgreSQL silently falls back to a sequential scan.
-    expect(searchSymbol!.description).toContain(PRODUCT_SEARCH_EXPRESSION_SQL)
-    const searchCondition = (where as any)[searchSymbol!]
-    expect(searchCondition.$ilike.sql).toBe(buildAccentInsensitiveContainsPatternSql())
-    expect(searchCondition.$ilike.sql).toContain(`${IMMUTABLE_UNACCENT_FUNCTION}(?)`)
-    expect(searchCondition.$ilike.params).toEqual(['hustawka'])
+    expect(forkedEm.find).not.toHaveBeenCalled()
+    expect(filters.id).toBeUndefined()
+    expect(filters.$accentSearch).toEqual({
+      columns: [...PRODUCT_SEARCH_COLUMNS],
+      term: 'hustawka',
+    })
   })
 
-  it('binds fullwidth LIKE look-alikes raw so they are escaped after unaccent folds them (issue #6465)', async () => {
+  it('passes fullwidth LIKE look-alikes raw to $accentSearch so QueryEngine escapes them after unaccent folds them (issue #6465)', async () => {
+    const forkedEm = {
+      find: jest.fn().mockResolvedValue([]),
+    }
+    const em = { fork: () => forkedEm }
+    const container = { resolve: jest.fn().mockReturnValue(em) }
+    ;(buildCustomFieldFiltersFromQuery as jest.Mock).mockResolvedValueOnce({})
+
+    const filters = await buildProductFilters(
+      { search: 'Hu\uFF3Ftawka \uFF05 \uFF3C' } as any,
+      { container, auth: { tenantId: 'tenant-1' } } as any,
+    )
+
+    expect(forkedEm.find).not.toHaveBeenCalled()
+    expect(filters.$accentSearch).toEqual({
+      columns: [...PRODUCT_SEARCH_COLUMNS],
+      term: 'Hu\uFF3Ftawka \uFF05 \uFF3C',
+    })
+  })
+
+  it('raises the encrypted-ILIKE diagnostic for the searched columns pushed into $accentSearch (issue #5051)', async () => {
     const forkedEm = {
       find: jest.fn().mockResolvedValue([]),
     }
@@ -157,31 +154,10 @@ describe('catalog products route helpers', () => {
     ;(buildCustomFieldFiltersFromQuery as jest.Mock).mockResolvedValueOnce({})
 
     await buildProductFilters(
-      { search: 'Hu\uFF3Ftawka \uFF05 \uFF3C' } as any,
-      { container, auth: { tenantId: 'tenant-1' } } as any,
-    )
-
-    const where = forkedEm.find.mock.calls[0][1] as Record<string, unknown>
-    const searchCondition = (where as any)[findSearchSymbol(where)!]
-    expect(searchCondition.$ilike.sql).toBe(buildAccentInsensitiveContainsPatternSql())
-    expect(searchCondition.$ilike.params).toEqual(['Hu\uFF3Ftawka \uFF05 \uFF3C'])
-  })
-
-  it('raises the encrypted-ILIKE diagnostic for the searched columns the raw() key hides (issue #5051)', async () => {
-    const forkedEm = {
-      find: jest.fn().mockResolvedValue([{ id: 'prod-1' }]),
-    }
-    const em = { fork: () => forkedEm }
-    const container = { resolve: jest.fn().mockReturnValue(em) }
-    ;(buildCustomFieldFiltersFromQuery as jest.Mock).mockResolvedValueOnce({})
-
-    await buildProductFilters(
       { search: 'hustawka' } as any,
       { container, auth: { tenantId: 'tenant-1' } } as any,
     )
 
-    // findWithDecryption raises the same diagnostic for the parts of the filter
-    // it *can* read, so assert on the call that names the hidden columns.
     const calls = (warnOnEncryptedLikeFilter as jest.Mock).mock.calls.map(([params]) => params) as Array<{
       likeFields?: string[]
       tenantId?: string | null
@@ -192,8 +168,8 @@ describe('catalog products route helpers', () => {
     expect(explicit[0].tenantId).toBe('tenant-1')
   })
 
-  it('dispatches independent filter prequeries concurrently and intersects them (issue #3179)', async () => {
-    const expectedConcurrent = 4
+  it('dispatches independent filter prequeries concurrently and intersects them alongside $accentSearch (issue #3179)', async () => {
+    const expectedConcurrent = 3
     let dispatched = 0
     let releaseBarrier: () => void = () => {}
     const barrier = new Promise<void>((resolve) => {
@@ -201,14 +177,6 @@ describe('catalog products route helpers', () => {
     })
 
     const rowsForWhere = (where: any) => {
-      // The search prequery keys its normalized/unaccented expression via
-      // MikroORM's raw() helper, which materializes as a unique Symbol key
-      // rather than a plain string key like $or. Match on that expression
-      // rather than on "has any symbol", so an unrelated symbol key added
-      // later cannot quietly impersonate the search prequery here.
-      if (findSearchSymbol(where ?? {})) {
-        return [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }]
-      }
       if (where?.channelId) return [{ id: 'o2', product: 'p2' }, { id: 'o3', product: 'p3' }, { id: 'o4', product: 'p4' }]
       if (where?.category) return [{ id: 'a2', product: 'p2' }, { id: 'a3', product: 'p3' }]
       if (where?.tag) return [{ id: 't3', product: { id: 'p3' } }]
@@ -252,8 +220,12 @@ describe('catalog products route helpers', () => {
       ])
 
       expect(find).toHaveBeenCalledTimes(expectedConcurrent)
-      // search {p1,p2,p3} ∩ channel {p2,p3,p4} ∩ category {p2,p3} ∩ tag {p3} = {p3}
+      // channel {p2,p3,p4} ∩ category {p2,p3} ∩ tag {p3} = {p3}, combined with $accentSearch in QueryEngine
       expect(filters.id).toEqual({ $eq: 'p3' })
+      expect(filters.$accentSearch).toEqual({
+        columns: [...PRODUCT_SEARCH_COLUMNS],
+        term: 'widget',
+      })
     } finally {
       if (timer) clearTimeout(timer)
       releaseBarrier()
@@ -294,7 +266,7 @@ describe('catalog products route helpers', () => {
         } as any,
         { container, ...ctx } as any,
       )
-      expect(find).toHaveBeenCalledTimes(4)
+      expect(find).toHaveBeenCalledTimes(3)
       return find.mock.calls.map(([, where]) => where as Record<string, unknown>)
     }
 

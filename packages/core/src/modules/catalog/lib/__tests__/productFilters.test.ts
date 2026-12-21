@@ -5,6 +5,8 @@ import {
   scoreProductSearchRelevance,
   type CatalogProductFilterQuery,
 } from '../productFilters'
+import { PRODUCT_SEARCH_COLUMNS } from '../productSearch'
+import { readPreferredSearchOrder } from '@open-mercato/shared/lib/query/types'
 import * as productsRoute from '../../api/products/route'
 import {
   CatalogOffer,
@@ -141,10 +143,20 @@ describe('catalog lib productFilters', () => {
       is_active: true,
       is_configurable: false,
       product_type: { $eq: 'simple' },
+      $accentSearch: {
+        columns: [...PRODUCT_SEARCH_COLUMNS],
+        term: 'widget',
+      },
       id: { $eq: 'prod-root' },
+    })
+    expect(readPreferredSearchOrder(filtersOmitted)).toEqual({
+      columns: ['title', 'sku'],
+      term: 'widget',
+      tiebreakColumn: 'title',
     })
     expect(filtersDisabled).toEqual(filtersOmitted)
     expect(disabled.calls.map((call) => call.entity)).toEqual(omitted.calls.map((call) => call.entity))
+    expect(omitted.calls.some((call) => call.entity === CatalogProduct)).toBe(false)
     expect(omitted.calls.some((call) => call.entity === CatalogProductCategory)).toBe(false)
   })
 

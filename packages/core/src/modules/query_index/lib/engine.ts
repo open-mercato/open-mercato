@@ -1,7 +1,14 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from '@open-mercato/shared/lib/query/not-ilike'
+import {
+  assertAccentSearchColumnsExist,
+  assertSearchRelevanceColumnsExist,
+  buildAccentSearchPredicate,
+  buildSearchRelevanceOrderExpressions,
+  validateAccentSearchPredicate,
+} from '@open-mercato/shared/lib/query/accent-search'
 import { isReadReplicaEligible, replicaFallbackReason, runReadWithFallback } from '@open-mercato/shared/lib/db/read-routing'
 import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
-import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, FilterOp, Filter, QueryCustomFieldSource, PartialIndexWarning, QueryExtensionsConfig, Sort } from '@open-mercato/shared/lib/query/types'
+import type { AccentSearchPredicate, QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, FilterOp, Filter, QueryCustomFieldSource, PartialIndexWarning, QueryExtensionsConfig, SearchRelevanceOrder, Sort } from '@open-mercato/shared/lib/query/types'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -926,6 +933,16 @@ export class HybridQueryEngine implements QueryEngine {
 
       if (!opts.tenantId) throw new Error('QueryEngine: tenantId is required')
 
+      for (const filter of normalizedFilters) {
+        if (filter.op === 'accent_search') {
+          const payload = filter.value as AccentSearchPredicate
+          await assertAccentSearchColumnsExist(payload.columns, (col) => columns.has(col))
+        }
+      }
+      const validatedPreferredSearchOrder: SearchRelevanceOrder | null = opts.preferredSearchOrder
+        ? await assertSearchRelevanceColumnsExist(opts.preferredSearchOrder, (col) => columns.has(col))
+        : null
+
       const resolvedJoinsConfig = resolveJoins(
         baseTable,
         [...(opts.joins ?? []), ...buildFilterableCustomFieldJoins(opts.customFieldSources)],
@@ -1495,6 +1512,11 @@ export class HybridQueryEngine implements QueryEngine {
       const applyRegularBaseFilters = (q: AnyBuilder): AnyBuilder => {
         let next = q
         for (const filter of regularBaseFilters) {
+          if (filter.op === 'accent_search') {
+            const payload = filter.value as AccentSearchPredicate
+            next = next.where(buildAccentSearchPredicate(payload.columns, payload.term, 'b'))
+            continue
+          }
           const fieldName = String(filter.field)
           const baseField = resolveBaseColumn(fieldName)
           if (!baseField) {
@@ -1702,6 +1724,7 @@ export class HybridQueryEngine implements QueryEngine {
       // DISTINCT or GROUP BY, and an outer LIMIT actually bounds the scan (no
       // blocking aggregate between the LIMIT and the scan).
       const isRowsetDependentFilter = (filter: BaseFilter): boolean => {
+        if (filter.op === 'accent_search') return false
         const baseField = resolveBaseColumn(String(filter.field))
         if (!baseField) return true
         // Token search may probe joined sources' record ids, which only exist
@@ -1732,6 +1755,11 @@ export class HybridQueryEngine implements QueryEngine {
       const applyCountShape = async (q: AnyBuilder): Promise<AnyBuilder> => {
         let next = applyBaseScope(q)
         for (const filter of outerRegularFilters) {
+          if (filter.op === 'accent_search') {
+            const payload = filter.value as AccentSearchPredicate
+            next = next.where(buildAccentSearchPredicate(payload.columns, payload.term, 'b'))
+            continue
+          }
           const baseField = resolveBaseColumn(String(filter.field))
           if (!baseField) continue
           next = this.applyColumnFilter(next, qualify(baseField), filter, {
@@ -1829,6 +1857,13 @@ export class HybridQueryEngine implements QueryEngine {
             (join: any) => join.on(sql`_om_id_order._id = (${sql.ref(qualify('id'))})::text`),
           )
           next = next.orderBy(sql`_om_id_order._pos asc nulls last`)
+          next = next.orderBy(qualify('id'), SortDir.Asc)
+          return next
+        }
+        if (validatedPreferredSearchOrder && validatedPreferredSearchOrder.term.trim().length > 0) {
+          const { rankExpr, tiebreakExpr } = buildSearchRelevanceOrderExpressions(validatedPreferredSearchOrder, qualify)
+          next = next.orderBy(rankExpr, SortDir.Asc)
+          next = next.orderBy(tiebreakExpr, SortDir.Asc)
           next = next.orderBy(qualify('id'), SortDir.Asc)
           return next
         }
@@ -2865,6 +2900,10 @@ export class HybridQueryEngine implements QueryEngine {
     entity: EntityId,
     searchRuntime: SearchRuntime,
   ): any {
+    if (filter.op === 'accent_search') {
+      const payload = filter.value as AccentSearchPredicate
+      return buildAccentSearchPredicate(payload.columns, payload.term, 'b')
+    }
     const fieldName = String(filter.field)
     const baseField = resolveBaseColumn(fieldName)
     if (!baseField) {
@@ -3043,6 +3082,9 @@ export class HybridQueryEngine implements QueryEngine {
 
     const authorizedCustomFields = opts.authorizedCustomFields ? opts.authorizedCustomFields[String(entity)] ?? [] : undefined
     const normalizedFilters = normalizeFilters(opts.filters)
+    if (normalizedFilters.some((filter) => filter.op === 'accent_search')) {
+      throw new TypeError('[internal] QueryEngine: $accentSearch is not supported on custom entity storage')
+    }
     const rowAccess = await prepareQueryRowAccess(
       resolveAccessScopeQueryHook(this.accessScopeQueryHookResolver),
       String(entity),
@@ -4025,6 +4067,10 @@ export class HybridQueryEngine implements QueryEngine {
     const obj = filters as Record<string, unknown>
     const add = (field: string, op: FilterOp, value?: unknown) => out.push({ field, op, value })
     for (const [rawKey, rawVal] of Object.entries(obj)) {
+      if (rawKey === '$accentSearch') {
+        add('$accentSearch', 'accent_search', validateAccentSearchPredicate(rawVal))
+        continue
+      }
       const field = normalizeField(rawKey)
       if (rawVal !== null && typeof rawVal === 'object' && !Array.isArray(rawVal)) {
         for (const [opKey, opVal] of Object.entries(rawVal as Record<string, unknown>)) {
