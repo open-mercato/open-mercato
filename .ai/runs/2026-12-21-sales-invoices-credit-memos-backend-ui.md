@@ -50,11 +50,11 @@ Let staff find and open invoices and credit memos in the backend, with a read-on
 - [x] 1.2 Read gates on list routes and notes — c6b7abeca3
 - [x] 1.3 Search result links to detail pages — 9fc650919d
 - [x] 1.4 List route filters and credited amount — c6b7abeca3
-- [ ] 1.5 Invoice and credit memo detail routes
-- [ ] 1.6 List pages and sidebar
-- [ ] 1.7 Detail pages
-- [ ] 1.8 Recurring billing period links
-- [ ] 1.9 Integration tests TC-SALES-064 and TC-SALES-065
+- [x] 1.5 Invoice and credit memo detail routes — 52a9065026
+- [x] 1.6 List pages and sidebar — 611e7ad750
+- [x] 1.7 Detail pages — d6666ff84d
+- [x] 1.8 Recurring billing period links — d200acaa6d
+- [x] 1.9 Integration tests TC-SALES-064 and TC-SALES-065 — 6e0cd9e7ec
 
 ### Phase 2: Order tab
 
