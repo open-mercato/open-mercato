@@ -84,4 +84,32 @@ describe('roleMutationError', () => {
       ),
     ).toBe('Failed to assign role')
   })
+
+  it('maps optimistic-lock and record-lock conflicts to the localized recordModified copy instead of raw tokens (#8869)', () => {
+    const optimisticLockError = Object.assign(new Error('record_modified'), {
+      status: 409,
+      body: {
+        error: 'record_modified',
+        code: 'optimistic_lock_conflict',
+        currentUpdatedAt: '2026-12-01T10:00:05.000Z',
+        expectedUpdatedAt: '2026-12-01T10:00:00.000Z',
+      },
+    })
+    expect(resolveRoleMutationErrorMessage(optimisticLockError, 'Failed to update role assignment.', t)).toBe(
+      'This record was modified by someone else. Refresh and try again.',
+    )
+
+    const recordLockError = Object.assign(new Error('record_lock_conflict'), {
+      status: 409,
+      body: { error: 'record_lock_conflict', code: 'record_lock_conflict' },
+    })
+    expect(resolveRoleMutationErrorMessage(recordLockError, 'Failed to update role assignment.', t)).toBe(
+      'This record was modified by someone else. Refresh and try again.',
+    )
+
+    const bareTokenError = Object.assign(new Error('record_modified'), { status: 409 })
+    expect(resolveRoleMutationErrorMessage(bareTokenError, 'Failed to update role assignment.', t)).toBe(
+      'This record was modified by someone else. Refresh and try again.',
+    )
+  })
 })

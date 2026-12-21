@@ -209,6 +209,7 @@ export function ActivitiesSection({
   const [serverSearchTerm, setServerSearchTerm] = React.useState('')
   const [sortMode, setSortMode] = React.useState<HistorySortMode>('recent')
   const [loadFailed, setLoadFailed] = React.useState(false)
+  const [loadedRefreshKey, setLoadedRefreshKey] = React.useState(refreshKey)
   const [activities, setActivities] = React.useState<InteractionSummary[]>([])
   const [loading, setLoading] = React.useState(false)
   const [hasMore, setHasMore] = React.useState(false)
@@ -382,6 +383,7 @@ export function ActivitiesSection({
         const name = item.authorUserId && !item.authorName && authorNamesRef.current.get(item.authorUserId)
         return name ? { ...item, authorName: name } : item
       })
+      setLoadedRefreshKey(refreshKey)
       setActivities(sortHistoryActivities(named, sortMode))
       setHasMore(Boolean(browse.cursor || search?.cursor) || legacyTotalPages > depth)
     } catch (error) {
@@ -394,7 +396,7 @@ export function ActivitiesSection({
     } finally {
       if (!isStale()) setLoading(false)
     }
-  }, [canListAuthUsers, canViewLegacyActivities, dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, includeLinked, scopeVersion, useCanonicalInteractions, serverHistoryControls, serverSearchTerm, sortMode])
+  }, [canListAuthUsers, canViewLegacyActivities, dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, includeLinked, refreshKey, scopeVersion, useCanonicalInteractions, serverHistoryControls, serverSearchTerm, sortMode])
 
   const refreshAfterActivityChange = React.useCallback(async () => {
     // Hosts that supply a key advance it when refreshing sibling panels.
@@ -574,7 +576,7 @@ export function ActivitiesSection({
         <>
           <ActivityTimeline
             activities={visibleActivities}
-            onEdit={onEditActivity}
+            onEdit={loadedRefreshKey === refreshKey ? onEditActivity : undefined}
             onMarkDone={readOnly ? undefined : handleMarkDone}
             onDelete={readOnly ? undefined : deleteActivity}
             canDelete={canDeleteActivity}
