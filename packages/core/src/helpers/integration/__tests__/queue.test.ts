@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { createQueue, getQueuePendingProbe } from '@open-mercato/queue'
-import { drainIntegrationQueue } from '../queue'
+import { drainIntegrationQueue, shouldDrainIntegrationQueues } from '../queue'
 
 const mockDrainQueue = jest.fn()
 const mockRunnerLoaded = jest.fn()
@@ -51,6 +51,20 @@ describe('drainIntegrationQueue', () => {
   })
 
   afterEach(() => { process.env = { ...originalEnvironment } })
+
+  it.each([
+    ['true', false],
+    ['false', true],
+    ['invalid', true],
+  ] as const)('chooses whether to call the drain helper for AUTO_SPAWN_WORKERS=%s', (value, expected) => {
+    process.env.AUTO_SPAWN_WORKERS = value
+    expect(shouldDrainIntegrationQueues()).toBe(expected)
+  })
+
+  it('delegates unset harness ownership to the queue helper', () => {
+    process.env.OM_AUTO_SPAWN_WORKERS = 'true'
+    expect(shouldDrainIntegrationQueues()).toBe(true)
+  })
 
   it('waits for the existing worker to finish queued and active jobs without bootstrapping another consumer', async () => {
     getJobCounts.mockResolvedValueOnce(counts({ waiting: 1, completed: 4 }))

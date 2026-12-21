@@ -1,7 +1,6 @@
 import path from 'node:path'
 import { config as loadEnv } from 'dotenv'
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   createRoleFixture,
@@ -17,7 +16,7 @@ import {
   getTokenScope,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { drainIntegrationQueue, shouldDrainIntegrationQueues } from '@open-mercato/core/helpers/integration/queue'
 import {
   clearCapturedSystemEmails,
   deleteChannelIfExists,
@@ -96,7 +95,7 @@ test.describe('TC-CRM-SUPPRESSION-001: GDPR WP8 person suppression flags and sen
   }) => {
     test.slow()
     const stamp = Date.now()
-    const shouldDrainQueues = parseBooleanToken(process.env.AUTO_SPAWN_WORKERS) !== true
+    const shouldDrainQueues = shouldDrainIntegrationQueues()
 
     let adminToken: string | null = null
     let superadminToken: string | null = null
