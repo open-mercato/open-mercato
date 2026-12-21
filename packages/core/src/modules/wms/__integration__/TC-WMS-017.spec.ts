@@ -21,6 +21,8 @@ import {
   createSalesOrderFixture,
   deleteSalesEntityIfExists,
 } from '@open-mercato/core/helpers/integration/salesFixtures'
+import { expectOperation, undoByToken, undoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 
 export const integrationMeta = {
   dependsOnModules: ['wms', 'sales', 'catalog'],
@@ -260,7 +262,8 @@ async function fetchOrderStatusId(
  * TC-WMS-017: Sales Order Event-Driven Reservation Lifecycle
  */
 test.describe('TC-WMS-017: Sales Order Event-Driven Reservation Lifecycle', () => {
-  test('should reserve on sales.order.confirmed and release on sales.order.cancelled', async ({ request }) => {
+  test('should reserve on confirmation, release on cancellation and reserve again on undo', async ({ request }) => {
+    test.setTimeout(120_000)
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
@@ -374,8 +377,9 @@ test.describe('TC-WMS-017: Sales Order Event-Driven Reservation Lifecycle', () =
         },
       })
       expect(confirmResponse.ok(), `Failed PUT /api/sales/orders confirm: ${confirmResponse.status()}`).toBeTruthy()
+      await drainIntegrationQueue('events')
 
-      await expect.poll(async () => {
+      const expectReservedStock = () => expect.poll(async () => {
         const reservations = await fetchReservationsForOrder(request, adminToken, orderId!)
         const activeReservations = reservations.filter((item) => item.status === 'active')
         const balance = await fetchBalance(request, adminToken, warehouseId!, variantId)
@@ -397,6 +401,8 @@ test.describe('TC-WMS-017: Sales Order Event-Driven Reservation Lifecycle', () =
         warehouseIds: [warehouseId],
       })
 
+      await expectReservedStock()
+
       const cancelResponse = await apiRequest(request, 'PUT', '/api/sales/orders', {
         token: adminToken,
         data: {
@@ -405,6 +411,7 @@ test.describe('TC-WMS-017: Sales Order Event-Driven Reservation Lifecycle', () =
         },
       })
       expect(cancelResponse.ok(), `Failed PUT /api/sales/orders cancel: ${cancelResponse.status()}`).toBeTruthy()
+      await drainIntegrationQueue('events')
 
       await expect.poll(async () => {
         const reservations = await fetchReservationsForOrder(request, adminToken, orderId!)
@@ -426,6 +433,14 @@ test.describe('TC-WMS-017: Sales Order Event-Driven Reservation Lifecycle', () =
         reservedQuantity: 0,
         availableQuantity: 5,
       })
+
+      if (!undoTestsDisabled()) {
+        const cancellation = expectOperation(cancelResponse, 'cancel order')
+        const undo = await undoByToken(request, adminToken, cancellation.undoToken)
+        expect(undo.status()).toBe(200)
+        await drainIntegrationQueue('events')
+        await expectReservedStock()
+      }
     } finally {
       if (orderId) {
         const reservations = await fetchReservationsForOrder(request, adminToken, orderId).catch(() => [])

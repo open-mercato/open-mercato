@@ -4922,6 +4922,10 @@ async function undoOrderGraph(
     },
   );
   if (!restored) return;
+  const previousStatus = normalizeStatusValue(after?.order.status);
+  if (isCancelledOrderStatus(previousStatus) && isConfirmedOrderStatus(normalizeStatusValue(restored.status))) {
+    await emitOrderLifecycleEvent({ eventId: "sales.order.confirmed", order: restored, previousStatus });
+  }
   const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
   await emitCrudUndoSideEffects({
     dataEngine,
