@@ -1,5 +1,7 @@
 # Calendar Sync Hub + Google Calendar Provider
 
+> Proposed pre-merge amendment for #12649 — [Calendar Hub provider setup](2026-12-15-calendar-hub-provider-setup.md) supersedes the Channels entry point below if accepted. Shared OAuth remains in place.
+
 | Field | Value |
 |-------|-------|
 | **Status** | Draft (rev 3.39) — platform machinery reused instead of duplicated (queue jobs replace the hub retry table; push lifecycle, schedules, backoff, integrations, progress and notifications from the platform); rev 3.38 — pkarw re-review of `c349c4df` (Google in-slice pagination, deferred-expansion sweep completion) addressed; cancel/restore rule reviewed to no Blocker/Major (remaining Minors in Open Items C1–C5); not yet pushed to PR #10009 |
@@ -972,7 +974,7 @@ One row per organization. User-editable → `updated_at` for optimistic locking.
 | `meeting_provider` | text null | `^[a-z0-9_]{1,50}$` (`google_meet`, `teams`, `zoom`, `webex`, `other`) |
 | `meeting_details` | jsonb null | strict `{ conferenceId?: ≤200, entryPoints?: max 10 × { type: video\|phone\|sip\|more, uri ≤2048 (**scheme allowlist by type**: `video`/`more` → `https:` only; `phone` → `tel:` only; `sip` → `sip:`/`sips:` only; anything else, including `javascript:`, `data:` and `http:`, is rejected), label? ≤200, pin? ≤50, regionCode? ≤10 }, notes? ≤2000 }` |
 
-- **Encryption:** `meeting_url`, `meeting_details` **and `participants`** (jsonb: attendee names and emails, which sync writes at volume) are added to the `customers:customer_interaction` map, with a `buildEncryptionMapBackfillSql` migration (empty `down()`) that also backfills existing `participants`. Every reader already loads interactions through `findWithDecryption` (list route, detail routes, conflict check, calendar), and no SQL filters on `participants`; Phase 2 verifies both with a grep plus the existing conflict/visibility tests.
+- **Encryption:** `meeting_url`, `meeting_details` **and `participants`** (jsonb: attendee names and emails, which sync writes at volume) are added to the `customers:customer_interaction` map, with a forward-only `buildEncryptionMapBackfillSql` migration. Existing plaintext participants are encrypted by the tenant maintenance command in the [upgrade note](../../upgrade-notes/unreleased/2026-12-16-calendar-sync-encryption.md). Every reader already loads interactions through `findWithDecryption` (list route, detail routes, conflict check, calendar), and no SQL filters on `participants`; Phase 2 verifies both with a grep plus the existing conflict/visibility tests.
 - **Entry-point URI safety (validation and rendering):** the scheme allowlist on `meetingDetails.entryPoints[].uri` lives in one pure, domain-free exported helper, `isAllowedMeetingEntryPointUri(type, uri)` in `@open-mercato/shared/lib/url/meetingEntryPoint`. Customers (validator, render) and the hub (normalizer) both import it from `shared`, so the hub never imports a customers library. As a new shared export, it is flagged for maintainer confirmation (`packages/shared/AGENTS.md` → Ask First).
   - The zod validator uses it, so the API rejects a bad entry point with 400.
   - The hub's normalizer uses it to **drop** non-conforming entry points from provider data instead of failing the whole event.
@@ -2814,3 +2816,17 @@ None blocking. (`CustomerInteraction.participants` encryption, previously a foll
 
 - **Verdict: approve.** All rev 3.27 items were confirmed resolved.
 - 3 minor and 4 nit items were addressed in rev 3.29.
+
+### Implementation — 2026-12-15 (PR #12649)
+
+- Implemented all 9 phases across standalone npm workspace packages per maintainer package-boundary directive:
+  - **`@open-mercato/calendar-sync` (`packages/calendar-sync`, MIT OSS):** provider-neutral Calendar Sync Hub (`calendar_sync` module, `calendar-provider.v1` contract, conformance suite, 7 entities + migrations, inbound/outbound/promotion/demotion/webhook/notification engine, UI pages, widgets, 5-locale i18n, Phase 9 CalDAV-like & Graph-like readiness tests).
+  - **`@open-mercato/google-auth` (`packages/google-auth`, MIT OSS):** shared Google OAuth client, credentials, error classification, and userinfo transport library (re-exported by `@open-mercato/channel-gmail` for 100% BC).
+  - **`@open-mercato/enterprise-channel-google-calendar` (`packages/enterprise-channel-google-calendar`, Enterprise):** commercial Google Calendar provider (`private: true`, commercial `LICENSE.md`, fail-closed runtime gate requiring `OM_ENABLE_ENTERPRISE_MODULES=true`, conformance suite, OAuth/Gmail fallback, watch lifecycle, Google Meet support, connect widget, 5-locale i18n).
+- Added Playwright integration tests (`TC-CALSYNC-001..004`, `TC-GCAL-001`, `TC-CAL-016-meeting-fields`, `TC-CAL-017-external-calendar-items`, `TC-CHANNEL-EMAIL-033-calendar-exclusion`) and documentation (`building-calendar-sync-provider.mdx`, `calendar-sync-google.mdx`).
+
+### Review fixes — 2026-12-16 (PR #12649)
+
+- Existing tenants receive external event encryption maps and schedule seeding. Attendee lookup supports pepper rotation.
+- Promotion validates CRM people in scope, supplies display labels and preserves RSVP. Interrupted reservations are recovered by the scheduled poll. Outbound writes store the provider echo hash and the CRM version sent.
+- Connection guards check ownership before lock validation. The editor applies push defaults only to new meetings. TC-CALSYNC-003 through TC-CALSYNC-005 cover settings persistence, multi-person promotion and same-organization isolation.

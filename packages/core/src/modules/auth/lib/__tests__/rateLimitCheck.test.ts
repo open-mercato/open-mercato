@@ -61,10 +61,11 @@ function makeRequest(): Request {
   return new Request('http://localhost/api/auth/login', { method: 'POST' })
 }
 
-function makeFakeService(overrides?: Partial<{ trustProxyDepth: number; delete: jest.Mock }>) {
+function makeFakeService(overrides?: Partial<{ trustProxyDepth: number; delete: jest.Mock; get: jest.Mock }>) {
   return {
     trustProxyDepth: overrides?.trustProxyDepth ?? 1,
     delete: overrides?.delete ?? jest.fn(),
+    get: overrides?.get ?? jest.fn().mockResolvedValue(null),
   }
 }
 
@@ -123,7 +124,7 @@ describe('checkAuthRateLimit', () => {
     )
   })
 
-  it('scopes both limits to the identifier without a trusted client address', async () => {
+  it('checks the identifier before charging the shared fallback quota', async () => {
     const limited = NextResponse.json({ error: 'Too many requests' }, { status: 429 })
     mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 0 }))
     mockGetClientIp.mockReturnValue(null)
@@ -139,10 +140,74 @@ describe('checkAuthRateLimit', () => {
     expect(second.compoundKey).toBe('global:hash_second@example.com')
     expect(mockGetClientIp).toHaveBeenCalledWith(options.req, 0)
     expect(mockCheckRateLimit.mock.calls.map(([, config, key]) => [config, key])).toEqual([
-      [ipConfig, 'identifier:global:hash_first@example.com'],
       [compoundConfig, 'global:hash_first@example.com'],
-      [ipConfig, 'identifier:global:hash_second@example.com'],
       [compoundConfig, 'global:hash_second@example.com'],
+      [ipConfig, 'global'],
+    ])
+  })
+
+  it('enforces both quotas and leaves a new identifier unallocated when the fallback is full', async () => {
+    const { RateLimiterService } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/service')>('@open-mercato/shared/lib/ratelimit/service')
+    const { checkRateLimit: checkWithRealLimiter } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/helpers')>('@open-mercato/shared/lib/ratelimit/helpers')
+    const service = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'fallback-regression', trustProxyDepth: 0 })
+    mockGetCachedRateLimiterService.mockReturnValue(service)
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockImplementation(checkWithRealLimiter)
+    const options = {
+      req: makeRequest(),
+      ipConfig: { ...ipConfig, points: 2 },
+      compoundConfig: { ...compoundConfig, points: 1 },
+      isolateByIdentifierWithoutTrustedIp: true,
+    }
+    try {
+      expect((await checkAuthRateLimit({ ...options, compoundIdentifier: 'first@example.test' })).error).toBeNull()
+      const identifierLimit = await checkAuthRateLimit({ ...options, compoundIdentifier: 'first@example.test' })
+      expect(identifierLimit.error?.status).toBe(429)
+      expect(identifierLimit.error?.headers.get('X-RateLimit-Limit')).toBe('1')
+      expect(await service.get('global', options.ipConfig)).toMatchObject({ consumedPoints: 1 })
+      expect((await checkAuthRateLimit({ ...options, compoundIdentifier: 'second@example.test' })).error).toBeNull()
+
+      const fallbackLimit = await checkAuthRateLimit({ ...options, compoundIdentifier: 'third@example.test' })
+      expect(fallbackLimit.error?.status).toBe(429)
+      expect(fallbackLimit.error?.headers.get('X-RateLimit-Limit')).toBe('2')
+      expect(fallbackLimit.error?.headers.get('Retry-After')).toMatch(/^[1-9]\d*$/)
+      expect(await service.get('global:hash_third@example.test', options.compoundConfig)).toBeNull()
+    } finally {
+      await service.destroy()
+    }
+  })
+
+  it('still consumes the fallback quota when its preliminary read fails', async () => {
+    const limited = NextResponse.json({ error: 'Too many requests' }, { status: 429 })
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({
+      get: jest.fn().mockRejectedValue(new Error('[internal] Quota read unavailable')),
+    }))
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockImplementation(async (_service, _config, key: string) => key === 'global' ? limited : null)
+
+    const result = await checkAuthRateLimit({
+      req: makeRequest(), ipConfig, compoundConfig, compoundIdentifier: 'user@example.test', isolateByIdentifierWithoutTrustedIp: true,
+    })
+
+    expect(result.error).toBe(limited)
+    expect(mockCheckRateLimit).toHaveBeenLastCalledWith(expect.anything(), ipConfig, 'global', expect.any(String))
+  })
+
+  it('consumes the fallback quota only once when an exhausted window resets', async () => {
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({
+      get: jest.fn().mockResolvedValue({ allowed: false }),
+    }))
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockResolvedValue(null)
+
+    const result = await checkAuthRateLimit({
+      req: makeRequest(), ipConfig, compoundConfig, compoundIdentifier: 'user@example.test', isolateByIdentifierWithoutTrustedIp: true,
+    })
+
+    expect(result.error).toBeNull()
+    expect(mockCheckRateLimit.mock.calls.map(([, config, key]) => [config, key])).toEqual([
+      [ipConfig, 'global'],
+      [compoundConfig, 'global:hash_user@example.test'],
     ])
   })
 
@@ -337,8 +402,8 @@ describe('checkAuthRateLimit', () => {
         compoundKey: 'global:hash_victim@example.com',
       })
       expect(mockCheckRateLimit.mock.calls.map(([, config, key]) => [config, key])).toEqual([
-        [ipConfig, 'identifier:global:hash_victim@example.com'],
         [compoundConfig, 'global:hash_victim@example.com'],
+        [ipConfig, 'global'],
       ])
     }
   })
@@ -366,6 +431,27 @@ describe('checkAuthRateLimit', () => {
     expect(result.error).toBeNull()
     expect(result.compoundKey).toBe('203.0.113.5:hash_user@example.com')
     expect(mockCheckRateLimit).toHaveBeenCalledTimes(2)
+  })
+
+  it('charges a trusted staff address once across preflight and identifier checks', async () => {
+    const service = makeFakeService()
+    mockGetCachedRateLimiterService.mockReturnValue(service)
+    mockGetClientIp.mockReturnValue('192.0.2.1')
+    mockCheckRateLimit.mockResolvedValue(null)
+    const req = makeRequest()
+
+    await checkAuthRateLimit({ req, ipConfig, ipCheck: 'trusted-only' })
+    const result = await checkAuthRateLimit({
+      req, ipConfig, compoundConfig, compoundIdentifier: 'user@example.test',
+      isolateByIdentifierWithoutTrustedIp: true, ipCheck: 'untrusted-only',
+    })
+
+    expect(result.error).toBeNull()
+    expect(service.get).not.toHaveBeenCalled()
+    expect(mockCheckRateLimit.mock.calls.map(([, config, key]) => [config, key])).toEqual([
+      [ipConfig, '192.0.2.1'],
+      [compoundConfig, '192.0.2.1:hash_user@example.test'],
+    ])
   })
 
   it('logs a one-time warning in production when trustProxyDepth is 0', async () => {

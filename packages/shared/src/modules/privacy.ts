@@ -260,6 +260,69 @@ export type PrivacyPostEraseHandler = {
   postErase(context: PrivacyPostEraseContext, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult>
 }
 
+const nonEmptyString = z.string().refine((value) => value.trim().length > 0, 'Must not be blank')
+const retentionDays = z.number().int().min(1).max(36500)
+const sqlIdentifier = z.string().regex(TABLE_NAME, 'Expected a snake_case SQL identifier')
+
+export const privacyClassRetentionPolicySchema = z.union([
+  z.object({ mode: z.literal('configurable') }),
+  z.object({
+    mode: z.literal('operational'),
+    scheduleKeys: z.tuple([nonEmptyString]).rest(nonEmptyString),
+    reason: nonEmptyString.optional(),
+  }),
+  z.object({
+    mode: z.literal('operational'),
+    scheduleKeys: z.undefined().optional(),
+    reason: nonEmptyString,
+  }),
+  z.object({ mode: z.literal('controller_managed'), reason: nonEmptyString }),
+  z.object({ mode: z.literal('derived_cleanup'), reason: nonEmptyString }),
+])
+
+export const privacyOperationalRetentionScheduleSchema = z.object({
+  key: nonEmptyString,
+  queue: nonEmptyString.optional(),
+  name: nonEmptyString,
+  description: z.string().optional(),
+  cron: nonEmptyString.optional(),
+  timezone: nonEmptyString.optional(),
+  targetPayload: z.record(z.string(), z.unknown()).optional(),
+  tables: z.array(sqlIdentifier).min(1),
+  envVars: z.array(nonEmptyString).optional(),
+})
+
+const privacyTenantPurgeParentLinkSchema = z.object({
+  column: sqlIdentifier,
+  parentTable: sqlIdentifier,
+  parentColumn: sqlIdentifier,
+})
+
+export const privacyTableTenantPurgeSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('global'), reason: nonEmptyString }),
+  z.object({ kind: z.literal('retained_evidence'), reason: nonEmptyString }),
+  z.object({
+    kind: z.literal('parent_links'),
+    links: z.tuple([privacyTenantPurgeParentLinkSchema]).rest(privacyTenantPurgeParentLinkSchema),
+  }),
+  z.object({
+    kind: z.literal('nullable_tenant_fallback'),
+    links: z.tuple([privacyTenantPurgeParentLinkSchema]).rest(privacyTenantPurgeParentLinkSchema),
+  }),
+  z.object({
+    kind: z.literal('discriminator_scope'),
+    discriminatorColumn: sqlIdentifier,
+    discriminatorValue: nonEmptyString,
+    tenantColumn: sqlIdentifier,
+    extraParentLinks: z.array(privacyTenantPurgeParentLinkSchema).optional(),
+  }),
+])
+
+export type PrivacyClassRetentionPolicy = z.infer<typeof privacyClassRetentionPolicySchema>
+export type PrivacyOperationalRetentionScheduleDeclaration = z.infer<typeof privacyOperationalRetentionScheduleSchema>
+export type PrivacyTenantPurgeParentLink = z.infer<typeof privacyTenantPurgeParentLinkSchema>
+export type PrivacyTableTenantPurgeDeclaration = z.infer<typeof privacyTableTenantPurgeSchema>
+
 export type PrivacyDataClass = {
   id: string
   subjectKinds: string[]
@@ -275,7 +338,17 @@ export type PrivacyDataClass = {
   capabilities?: PrivacyCapability[]
   derivedStores?: string[]
   retentionSetting?: string
+  labelKey?: string
+  retentionMinDays?: number
+  retentionRecommendedDays?: number | null
+  retentionPolicy?: PrivacyClassRetentionPolicy
   identifierKinds?: string[]
+  /**
+   * Additive: when true, erasure planning and execution always invoke this class
+   * (even on identifier-only erasures or subjects outside `subjectKinds`) so
+   * dynamic/runtime storage can verify classification coverage fail-closed.
+   */
+  alwaysEvaluateOnErasure?: boolean
 }
 
 export function resolveEffectiveEraseMode(
@@ -292,6 +365,8 @@ export function resolveEffectiveEraseMode(
 
 export type PrivacyModuleDeclaration = {
   dataClasses: PrivacyDataClass[]
+  operationalRetention?: PrivacyOperationalRetentionScheduleDeclaration[]
+  tenantPurge?: Record<string, PrivacyTableTenantPurgeDeclaration>
   exemptTables?: Record<string, { reason: string }>
   identifierKinds?: PrivacyIdentifierKindDeclaration[]
 }
@@ -381,9 +456,42 @@ export const privacyDataClassSchema = z
     capabilities: z.array(z.enum(PRIVACY_CAPABILITIES)).min(1).optional(),
     derivedStores: z.array(z.string().trim().min(1).max(120)).optional(),
     retentionSetting: z.string().min(1).max(200).optional(),
+    labelKey: nonEmptyString.optional(),
+    retentionMinDays: retentionDays.optional(),
+    retentionRecommendedDays: retentionDays.nullable().optional(),
+    retentionPolicy: privacyClassRetentionPolicySchema.optional(),
     identifierKinds: z.array(privacyIdentifierKindValueSchema).optional(),
+    alwaysEvaluateOnErasure: z.boolean().optional(),
   })
   .superRefine((value, ctx) => {
+    if (value.retentionSetting && !value.capabilities?.includes('retention')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['retentionSetting'],
+        message: 'A retention setting requires the "retention" capability',
+      })
+    }
+    if (value.retentionPolicy && (value.retentionPolicy.mode === 'configurable') !== Boolean(value.retentionSetting)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['retentionPolicy'],
+        message: 'Only configurable retention policies may have a retention setting, and they require one',
+      })
+    }
+    if (!value.retentionSetting && (value.retentionMinDays !== undefined || value.retentionRecommendedDays !== undefined)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['retentionMinDays'],
+        message: 'Retention bounds require a retention setting',
+      })
+    }
+    if (typeof value.retentionRecommendedDays === 'number' && value.retentionRecommendedDays < (value.retentionMinDays ?? 1)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['retentionRecommendedDays'],
+        message: 'Recommended retention must meet the minimum retention period',
+      })
+    }
     const hasTables = value.tables.length > 0
     const hasDerivedStores = Array.isArray(value.derivedStores) && value.derivedStores.length > 0
     if (!hasTables && !hasDerivedStores) {
@@ -404,6 +512,8 @@ export const privacyDataClassSchema = z
 
 export const privacyModuleDeclarationSchema = z.object({
   dataClasses: z.array(privacyDataClassSchema),
+  operationalRetention: z.array(privacyOperationalRetentionScheduleSchema).optional(),
+  tenantPurge: z.record(sqlIdentifier, privacyTableTenantPurgeSchema).optional(),
   exemptTables: z
     .record(z.string().regex(TABLE_NAME, 'table name must be snake_case'), z.object({ reason: z.string().trim().min(1) }))
     .optional(),
@@ -496,9 +606,20 @@ export function validatePrivacyDeclaration(moduleId: string, declaration: unknow
     const issue = parsed.error.issues[0]
     throw new Error(
       `[privacy] Invalid declaration in module "${moduleId}": ${issue?.path.join('.') || '(root)'} ${issue?.message ?? ''}`.trim(),
+      { cause: parsed.error },
     )
   }
   const value = parsed.data as PrivacyModuleDeclaration
+  const scheduleKeys = new Set<string>()
+  for (const { key } of value.operationalRetention ?? []) {
+    if (!key.startsWith(`${moduleId}:`) || !key.slice(moduleId.length + 1).trim()) {
+      throw new Error(`[privacy] Retention schedule key "${key}" must start with "${moduleId}:" and have a non-empty suffix`)
+    }
+    if (scheduleKeys.has(key)) {
+      throw new Error(`[privacy] Duplicate retention schedule key "${key}" in module "${moduleId}"`)
+    }
+    scheduleKeys.add(key)
+  }
   const claimedTables = new Map<string, string>()
   const seenClassIds = new Set<string>()
 
@@ -546,11 +667,19 @@ export function collectPrivacyDeclarations(
 ): ModulePrivacyDeclaration[] {
   const classOwners = new Map<string, string>()
   const tableOwners = new Map<string, string>()
+  const scheduleOwners = new Map<string, string>()
   const kindOwners = new Map<string, string>()
   const result: ModulePrivacyDeclaration[] = []
 
   for (const entry of entries) {
     const declaration = validatePrivacyDeclaration(entry.moduleId, entry.declaration)
+    for (const { key } of declaration.operationalRetention ?? []) {
+      const previousOwner = scheduleOwners.get(key)
+      if (previousOwner) {
+        throw new Error(`[privacy] Duplicate retention schedule key "${key}" declared by "${previousOwner}" and "${entry.moduleId}"`)
+      }
+      scheduleOwners.set(key, entry.moduleId)
+    }
     for (const dataClass of declaration.dataClasses) {
       const previousClassOwner = classOwners.get(dataClass.id)
       if (previousClassOwner) {

@@ -28,7 +28,7 @@ describe('eval assertion config errors', () => {
   })
 
   it('keeps a readable server issue for non-form consumers', () => {
-    const parsed = parseScorerConfig('regex', { pattern: 'a'.repeat(501) }, 'write')
+    const parsed = parseScorerConfig('regex', { pattern: 'a'.repeat(501) })
     if (parsed.ok) throw new Error('expected invalid config')
     expect(parsed.issues).toHaveLength(1)
     expect(parsed.issues[0]).toMatch(/^pattern: /)
@@ -55,7 +55,7 @@ describe('eval assertion config errors', () => {
   })
 
   it('maps the write 422 onto config fields without exposing the raw server message', () => {
-    const parsed = parseScorerConfig('regex', { pattern: 'a'.repeat(501) }, 'write')
+    const parsed = parseScorerConfig('regex', { pattern: 'a'.repeat(501) })
     if (parsed.ok) throw new Error('expected invalid config')
     expect(mapAssertionConfigError(serverError(parsed.issues), toFieldId, translate)).toEqual({
       message: 'Check the scorer settings.',

@@ -192,4 +192,44 @@ describe('agent_orchestrator schema, stacked migration, and snapshot sync', () =
     expect(arsIndexes.has('agent_run_sessions_token_idx')).toBe(false)
     expect(arsIndexes.has('agent_run_sessions_tenant_org_idx')).toBe(true)
   })
+
+  it('indexes the org-scoped query paths of traces, agent proposals, case corrections and child runs', () => {
+    const expectedExpressions: Array<[string, string, string]> = [
+      [
+        'agent_runs',
+        'agent_runs_org_source_created_idx',
+        'create index "agent_runs_org_source_created_idx" on "agent_runs" ("organization_id", "source", "created_at") where "deleted_at" is null',
+      ],
+      [
+        'agent_runs',
+        'agent_runs_parent_run_idx',
+        'create index "agent_runs_parent_run_idx" on "agent_runs" ("parent_run_id", "organization_id") where "parent_run_id" is not null',
+      ],
+      [
+        'agent_proposals',
+        'agent_proposals_org_agent_source_created_idx',
+        'create index "agent_proposals_org_agent_source_created_idx" on "agent_proposals" ("organization_id", "agent_id", "source", "created_at") where "deleted_at" is null',
+      ],
+    ]
+    const metadataList = Object.values(MetadataStorage.getMetadata())
+    for (const [tableName, indexName, expression] of expectedExpressions) {
+      const snapshotIndex = tableOf(snapshot, tableName).indexes.find((idx) => idx.keyName === indexName)
+      expect(snapshotIndex?.expression).toBe(expression)
+      const entityIndex = metadataList
+        .find((meta) => meta.tableName === tableName)
+        ?.indexes.find((idx) => idx.name === indexName)
+      expect(entityIndex?.expression).toBe(expression)
+      expect(upSql).toContain(`${expression};`)
+      expect(downSql).toContain(`drop index if exists "${indexName}";`)
+    }
+
+    const correctionsIndex = tableOf(snapshot, 'agent_corrections').indexes.find(
+      (idx) => idx.keyName === 'agent_corrections_org_workflow_instance_idx',
+    )
+    expect(correctionsIndex).toMatchObject({ columnNames: ['organization_id', 'workflow_instance_id'], unique: false })
+    expect(upSql).toContain(
+      'create index "agent_corrections_org_workflow_instance_idx" on "agent_corrections" ("organization_id", "workflow_instance_id");',
+    )
+    expect(downSql).toContain('drop index if exists "agent_corrections_org_workflow_instance_idx";')
+  })
 })

@@ -224,7 +224,7 @@ describe('LookupSelect keyboard accessibility', () => {
     expect((await view.findByTestId('lookup-select-selected'))).toHaveTextContent(ITEMS[0].title)
     expect(view.queryByRole('listbox')).toBeNull()
 
-    fireEvent.click(view.getByRole('button', { name: 'Change' }))
+    fireEvent.click(view.getByRole('button', { name: /Change$/ }))
     expect(await view.findAllByRole('option')).toHaveLength(2)
   })
 
@@ -386,8 +386,22 @@ describe('LookupSelect closes on pick (#6196)', () => {
     const summary = screen.getByTestId('lookup-select-selected')
     expect(summary).toHaveTextContent('ExcelMed')
     expect(summary).toHaveTextContent('excel@med.test')
-    expect(screen.getByRole('button', { name: 'Change' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Change$/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Clear selection' })).toBeInTheDocument()
+  })
+
+  // WCAG 2.5.3 Label in Name: an aria-label of just "Change" replaced the visible
+  // selection, so assistive tech announced "Change" without the picked value.
+  it('names the selection button by its visible content and keeps the Change hint', async () => {
+    const { container } = render(<Harness />)
+
+    fireEvent.change(getInput(container), { target: { value: 'Ex' } })
+    fireEvent.click(await screen.findByRole('option', { name: /ExcelMed/ }))
+
+    const selection = screen.getByRole('button', { name: /^ExcelMed/ })
+    expect(selection).not.toHaveAttribute('aria-label')
+    expect(selection).toHaveAccessibleName('ExcelMed excel@med.test Change')
+    expect(selection).toHaveAttribute('title', 'Change')
   })
 
   it('reopens the list with the selection marked when Change is clicked', async () => {
@@ -396,7 +410,7 @@ describe('LookupSelect closes on pick (#6196)', () => {
 
     fireEvent.change(input, { target: { value: 'Ex' } })
     fireEvent.click(await screen.findByRole('option', { name: /ExcelMed/ }))
-    fireEvent.click(screen.getByRole('button', { name: 'Change' }))
+    fireEvent.click(screen.getByRole('button', { name: /Change$/ }))
 
     const selected = await screen.findByRole('option', { selected: true })
     expect(selected).toHaveTextContent('ExcelMed')
@@ -418,7 +432,7 @@ describe('LookupSelect closes on pick (#6196)', () => {
     expect(onPick).toHaveBeenCalledWith('cust-2')
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(screen.getByTestId('lookup-select-selected')).toHaveTextContent('Fazenda Sul')
-    expect(screen.getByRole('button', { name: 'Change' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: /Change$/ })).toHaveFocus()
 
     fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }))
 
@@ -482,7 +496,7 @@ describe('LookupSelect keeps the selection across browse fetches', () => {
   // A value present on mount starts on the collapsed summary (#5109); browsing resumes
   // through its Change control.
   async function openList() {
-    fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Change$/ }))
   }
 
   it('keeps a hydrated selection that is missing from the first page', async () => {
@@ -581,7 +595,7 @@ describe('LookupSelect keeps the selection across browse fetches', () => {
 
     fireEvent.change(input, { target: { value: 'Stored' } })
     fireEvent.click(await screen.findByRole('option'))
-    fireEvent.click(screen.getByRole('button', { name: 'Change' }))
+    fireEvent.click(screen.getByRole('button', { name: /Change$/ }))
 
     await screen.findByText('Alpha')
     expect(screen.getByRole('option', { selected: true })).toHaveTextContent(STORED.title)
@@ -598,7 +612,7 @@ describe('LookupSelect keeps the selection across browse fetches', () => {
 
     fireEvent.change(input, { target: { value: 'Stored' } })
     fireEvent.click(await screen.findByRole('option'))
-    fireEvent.click(screen.getByRole('button', { name: 'Change' }))
+    fireEvent.click(screen.getByRole('button', { name: /Change$/ }))
 
     await waitFor(() => expect(fetchItems).toHaveBeenLastCalledWith(''))
     await waitFor(() => expect(screen.queryByText('Searching…')).toBeNull())
@@ -685,7 +699,7 @@ describe('LookupSelect disabled', () => {
     renderDisabled(onChange)
 
     expect(screen.queryByRole('option')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Change' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Change$/ })).toBeNull()
     expect(onChange).not.toHaveBeenCalled()
   })
 
@@ -766,5 +780,36 @@ describe('LookupSelect after clearing a pick', () => {
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onChange).not.toHaveBeenCalled()
+  })
+})
+
+describe('LookupSelect item badge rendering', () => {
+  const BADGED_ITEMS = [
+    { id: 'price-1', title: '$85.50 • Net', subtitle: 'Contract', badge: 'Price for this customer' },
+    { id: 'price-2', title: '$100.00 • Gross', subtitle: 'List' },
+  ]
+
+  it('renders item badges in the open listbox and preserves them on the collapsed summary row', async () => {
+    function Harness() {
+      const [value, setValue] = React.useState<string | null>(null)
+      return (
+        <LookupSelect
+          defaultOpen
+          value={value}
+          onChange={setValue}
+          fetchItems={async () => BADGED_ITEMS}
+          minQuery={0}
+        />
+      )
+    }
+
+    render(<Harness />)
+    const badgedOption = await screen.findByRole('option', { name: /\$85\.50/ })
+    expect(badgedOption).toHaveTextContent('Price for this customer')
+
+    fireEvent.click(badgedOption)
+    const summary = await screen.findByTestId('lookup-select-selected')
+    expect(summary).toHaveTextContent('$85.50 • Net')
+    expect(summary).toHaveTextContent('Price for this customer')
   })
 })

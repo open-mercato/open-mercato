@@ -6,6 +6,7 @@ import { Coins } from 'lucide-react'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import type { ProcessValueModel } from '../../lib/processes/kpis/indicators'
 import type { ValueVsCost } from '../../lib/processes/kpis/engine'
 import { formatCostCompact } from '../costs/costStatsView'
@@ -55,20 +56,28 @@ export function CaseCostValueCard(props: {
   const { processDefinitionId, costMicros, runCount, subjectValueMinor, subjectCurrency } = props
   const t = useT()
   const locale = useLocale()
+  const scopeVersion = useOrganizationScopeVersion()
   const [snapshot, setSnapshot] = React.useState<SnapshotSlice | null>(null)
 
   React.useEffect(() => {
-    if (!processDefinitionId) return
+    if (!processDefinitionId) {
+      setSnapshot(null)
+      return
+    }
     let cancelled = false
+    setSnapshot(null)
     apiCall<SnapshotSlice>(`/api/agent_orchestrator/processes/${encodeURIComponent(processDefinitionId)}/kpis?window=90d`)
       .then((call) => {
-        if (!cancelled && call.ok && call.result) setSnapshot(call.result)
+        if (cancelled) return
+        setSnapshot(call.ok && call.result ? call.result : null)
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!cancelled) setSnapshot(null)
+      })
     return () => {
       cancelled = true
     }
-  }, [processDefinitionId])
+  }, [processDefinitionId, scopeVersion])
 
   const benchmark = snapshot?.valueVsCost ?? null
   const position = caseCostPosition(costMicros, benchmark?.p50CostMicros ?? null, benchmark?.p95CostMicros ?? null)

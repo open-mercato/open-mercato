@@ -91,6 +91,20 @@ export type InterceptorAfterResult = {
   merge?: Record<string, unknown>
   replace?: Record<string, unknown>
   /**
+   * Response headers to add or overwrite. Merged over the headers the route seeded, in
+   * execution order, so the LAST interceptor to run wins a collision — the same precedence the
+   * body `merge` already follows. Note interceptors run in descending `priority`, so the
+   * lowest-priority entry is the one that wins.
+   *
+   * Names are matched case-insensitively: the runner lower-cases every name before merging, so
+   * `X-Foo` and `x-foo` are one header and the last writer wins. Without that they would survive
+   * as two object keys and `new Headers()` would APPEND them (`x-foo: a, b`) instead.
+   *
+   * Names must be RFC 9110 tokens. Values allow horizontal tabs, visible ASCII and
+   * bytes 0x80–0xFF. Invalid headers produce an attributed 500 before HTTP serialization.
+   */
+  headers?: Record<string, string>
+  /**
    * Request-scope `after` hooks only: replaces the response status (200-599), for example 404
    * together with `replace: { error: 'Not found' }`. A non-2xx status ends the chain.
    * Route-scope runners ignore it.

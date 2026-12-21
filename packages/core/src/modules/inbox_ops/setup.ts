@@ -1,6 +1,7 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { ensureInboxSettings } from './lib/ensure-settings'
 import { ensureInboundAttachmentMaintenanceScheduleSafely } from './lib/inboundAttachmentSchedule'
+import { registerInboxOpsRetentionSchedule } from './lib/retention'
 
 export const setup: ModuleSetupConfig = {
   defaultRoleFeatures: {
@@ -25,6 +26,7 @@ export const setup: ModuleSetupConfig = {
 
   async seedDefaults({ container }) {
     await ensureInboundAttachmentMaintenanceScheduleSafely(container)
+    await registerInboxOpsRetentionSchedule(container)
   },
 }
 

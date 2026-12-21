@@ -6,7 +6,7 @@
  * selected type's own label, filtering the suggestion list down to one match. A
  * benefit meant to be `cart_discount` could silently stay `product_discount` because
  * the tester never saw the other options. This pins the `Select` swap: opening the
- * picker lists all five Release 4 shipped benefit types, and choosing one calls
+ * picker lists every shipped benefit type, and choosing one calls
  * `onTypeChange` with the right value.
  *
  * It also covers the `LabelsEditor` locale picker (QA F4): the free-text locale
@@ -75,7 +75,7 @@ function openBenefitTypePicker() {
 }
 
 describe('BenefitCard benefit-type picker', () => {
-  it('lists all five Release 4 shipped benefit types when opened', async () => {
+  it('lists every shipped benefit type when opened', async () => {
     renderWithProviders(<Harness />)
     openBenefitTypePicker()
 
@@ -84,6 +84,7 @@ describe('BenefitCard benefit-type picker', () => {
     })
     expect(screen.getByRole('option', { name: 'Cart discount' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: 'Tiered discount' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Delivery discount' })).toBeInTheDocument()
   })
 
   it('calls onTypeChange with the selected benefit type', async () => {
@@ -95,6 +96,20 @@ describe('BenefitCard benefit-type picker', () => {
     fireEvent.click(screen.getByRole('option', { name: 'Cart discount' }))
 
     expect(onTypeChange).toHaveBeenCalledWith('cart_discount')
+  })
+})
+
+describe('BenefitCard delivery discount', () => {
+  it('offers only the whole order as target, shows no limits row, and echoes the delivery charge', () => {
+    const benefit = createEmptyBenefit(0, 'delivery_discount')
+    benefit.config = { ...benefit.config, deliveryMethodCode: 'standard', discountType: 'percentage', value: '10' }
+    renderWithProviders(<Harness initialBenefit={benefit} />)
+
+    expect(screen.getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['Whole order'])
+    expect(screen.queryByText('Limits')).not.toBeInTheDocument()
+    expect(screen.getByText('Delivery method code')).toBeInTheDocument()
+    expect(screen.getByText('The code of a sales shipping method, as checkout sends it.')).toBeInTheDocument()
+    expect(screen.getByText('10% off — the delivery charge')).toBeInTheDocument()
   })
 })
 

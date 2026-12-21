@@ -1,4 +1,5 @@
 import { LockMode, type FilterQuery } from '@mikro-orm/core'
+import { primeAttachmentParentFeatures } from './parent-entity-access'
 import { createReadStream, promises as fs } from 'node:fs'
 import { Readable } from 'node:stream'
 import { attachmentPartitionVisibility, indexAttachmentPartitions, resolveAttachmentPartition } from './partitionScope'
@@ -8,6 +9,7 @@ import type { AttachmentAccessAction } from './access-types'
 import { throwAttachmentAccessError } from './access-errors'
 import { ensureAttachmentPartitionProtection } from './access-protection'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import { z } from 'zod'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -40,6 +42,7 @@ import { readAttachmentMetadata, type AttachmentAssignment } from './metadata'
 import { resolveDefaultPartitionCode } from './partitions'
 import {
   listAttachmentStorageReferences,
+  lockAttachmentStorageForRemoval,
   lockAttachmentStorageReferences,
   removeAttachmentRecord,
   resolveAttachmentStorageRelease,
@@ -327,6 +330,7 @@ export type PrivacyAttachmentScope = {
 export type AttachmentRecordOwnerRef = {
   entityType: string
   recordId: string
+  organizationId?: string | null
 }
 
 export type AttachmentSummaryForExport = {
@@ -357,6 +361,13 @@ export type AttachmentDeleteByIdsResult = {
   deleted: number
   skippedShared: string[]
   failedIds: string[]
+}
+
+export type AttachmentDataExitObjectRef = {
+  id: string
+  path: string
+  contentType: string | null
+  sizeBytes: number
 }
 
 export interface AttachmentService {
@@ -450,8 +461,16 @@ export interface AttachmentService {
   deleteByIds?(
     scope: PrivacyAttachmentScope,
     ids: readonly string[],
-    opts?: { dryRun?: boolean; touchedRefs?: readonly AttachmentRecordOwnerRef[] },
+    opts?: {
+      dryRun?: boolean
+      touchedRefs?: readonly AttachmentRecordOwnerRef[]
+      requirePrimaryOwnerInTouchedRefs?: boolean
+    },
   ): Promise<AttachmentDeleteByIdsResult>
+  enumerateForDataExit?(
+    scope: DataExitScope,
+    options?: { signal?: AbortSignal },
+  ): Promise<AttachmentDataExitObjectRef[]>
 }
 
 async function readRequestBodyWithinLimit(request: Request, maxBytes: number): Promise<Uint8Array> {
@@ -605,6 +624,51 @@ function partitionMatchesScope(
   if (partitionTenantId === null && partitionOrganizationId === null) return true
   if (partitionTenantId === null || partitionOrganizationId === null) return false
   return partitionTenantId === tenantId && partitionOrganizationId === organizationId
+}
+
+const DATA_EXIT_PAGE_SIZE = 500
+const DATA_EXIT_PARTITION_CODE = 'data_exit'
+const DATA_EXIT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const DATA_EXIT_PARTITION_CODE_RE = /^[a-zA-Z0-9_-]{1,64}$/
+const DATA_EXIT_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
+const DATA_EXIT_WINDOWS_DRIVE_RE = /^[A-Za-z]:/
+const DATA_EXIT_TENANT_SEGMENT_RE = /^tenant_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
+const DATA_EXIT_ORG_SEGMENT_RE = /^org_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
+
+function normalizeNonEmptyScopeId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function isSafeDataExitRelativePath(rawPath: unknown): rawPath is string {
+  if (typeof rawPath !== 'string' || rawPath.length === 0) return false
+  if (DATA_EXIT_CONTROL_CHARS_RE.test(rawPath)) return false
+  if (rawPath.startsWith('/') || rawPath.endsWith('/') || rawPath.includes('\\')) return false
+  if (DATA_EXIT_WINDOWS_DRIVE_RE.test(rawPath) || rawPath.includes('://')) return false
+  const segments = rawPath.split('/')
+  if (segments.length === 0) return false
+  return segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
+}
+
+function isStoragePathWithinScope(storagePath: string, tenantId: string, organizationId: string): boolean {
+  for (const segment of storagePath.split('/')) {
+    const tenantMatch = DATA_EXIT_TENANT_SEGMENT_RE.exec(segment)
+    if (tenantMatch && tenantMatch[1].toLowerCase() !== tenantId.toLowerCase()) {
+      return false
+    }
+    const orgMatch = DATA_EXIT_ORG_SEGMENT_RE.exec(segment)
+    if (orgMatch && orgMatch[1].toLowerCase() !== organizationId.toLowerCase()) {
+      return false
+    }
+  }
+  return true
+}
+
+function createDataExitAbortError(): Error {
+  const error = new Error('[internal] attachments_data_exit_aborted')
+  error.name = 'AbortError'
+  return error
 }
 
 function resolveDriverForRecord(
@@ -896,7 +960,7 @@ export class DefaultAttachmentService implements AttachmentService {
     const changes = []
     for (const attachment of attachments) {
       const partition = partitionsByCode.get(attachment.partitionCode)!
-      const accessInput = { context, em, auth, partition, action: 'reassign' as const, requireAuthForPublic: true }
+      const accessInput = { context, em, auth, partition, action: 'reassign' as const, requireAuthForPublic: true, requireParentEntityAccess: Boolean(context) }
       const sourceAccess = await evaluateAttachmentAccess({ ...accessInput, attachment })
       if (!sourceAccess.ok) await throwAttachmentAccessError(sourceAccess.status)
       const storageMetadata = input.moveAssignments
@@ -941,6 +1005,9 @@ export class DefaultAttachmentService implements AttachmentService {
     const partitionsByCode = indexAttachmentPartitions(partitions)
 
     const accessContext = this.resolveAccessContext?.()
+    if (accessContext?.parentFeatureCache) {
+      await primeAttachmentParentFeatures(accessContext.container, attachments, accessContext.parentFeatureCache, 'view', this.em)
+    }
     const described: DescribedScopedAttachment[] = []
     for (const item of input.items) {
       const attachment = attachmentsById.get(item.attachmentId)
@@ -992,7 +1059,7 @@ export class DefaultAttachmentService implements AttachmentService {
     for (const action of actions) {
       const access = await evaluateAttachmentAccess({
         auth: input.auth, attachment, partition, action,
-        context: accessContext, requireAuthForPublic: true,
+        context: accessContext, requireAuthForPublic: true, requireParentEntityAccess: Boolean(accessContext),
       })
       if (!access.ok) await throwAttachmentAccessError(access.status)
     }
@@ -1170,10 +1237,9 @@ export class DefaultAttachmentService implements AttachmentService {
     const driver = await resolveDriverForRecord(this.storageDriverFactory, attachment, scope)
     const deleteProviderBytes = () => driver.delete(attachment.partitionCode, attachment.storagePath)
     if (options.flush === false) {
-      const referenceIds = deferredOutsideTransaction
-        ? await listAttachmentStorageReferences(em, attachment)
-        : await lockAttachmentStorageReferences(em, attachment)
-      const removal = resolveAttachmentStorageRelease(referenceIds, attachment.id)
+      const removal = deferredOutsideTransaction
+        ? resolveAttachmentStorageRelease(await listAttachmentStorageReferences(em, attachment), attachment.id)
+        : await lockAttachmentStorageForRemoval(em, attachment)
       if (!removal.removed) throw new CrudHttpError(404, { error: 'Attachment not found' })
       const purge = await purgeDocumentStructure(
         em,
@@ -1330,7 +1396,10 @@ export class DefaultAttachmentService implements AttachmentService {
       new Map(
         refs
           .filter((ref) => ref.entityType && ref.recordId)
-          .map((ref) => [`${ref.entityType}\0${ref.recordId}`, ref]),
+          .map((ref) => [
+            `${ref.entityType}\0${ref.recordId}\0${ref.organizationId === undefined ? '*' : (ref.organizationId ?? 'null')}`,
+            ref,
+          ]),
       ).values(),
     )
     if (uniqueRefs.length === 0) return []
@@ -1343,7 +1412,15 @@ export class DefaultAttachmentService implements AttachmentService {
       const batch = uniqueRefs.slice(offset, offset + batchSize)
       const where: Record<string, unknown> = {
         tenantId: scope.tenantId,
-        $or: batch.map((ref) => ({ entityId: ref.entityType, recordId: ref.recordId })),
+        $or: batch.map((ref) => {
+          const base = { entityId: ref.entityType, recordId: ref.recordId }
+          if (ref.organizationId === undefined) return base
+          if (ref.organizationId === null) return { ...base, organizationId: null }
+          return {
+            ...base,
+            $or: [{ organizationId: ref.organizationId }, { organizationId: null }],
+          }
+        }),
       }
       if (scope.organizationId) {
         where.$and = [
@@ -1358,6 +1435,14 @@ export class DefaultAttachmentService implements AttachmentService {
         decryptScope,
       )
       for (const row of rows) {
+        const rowOrgId = row.organizationId ?? null
+        const matchesBatchRef = batch.some((ref) => {
+          if (ref.entityType !== row.entityId || ref.recordId !== row.recordId) return false
+          if (ref.organizationId === undefined) return true
+          if (ref.organizationId === null) return rowOrgId === null
+          return rowOrgId === ref.organizationId || rowOrgId === null
+        })
+        if (!matchesBatchRef) continue
         results.push({
           attachmentId: row.id,
           fileName: row.fileName,
@@ -1430,7 +1515,11 @@ export class DefaultAttachmentService implements AttachmentService {
   async deleteByIds(
     scope: PrivacyAttachmentScope,
     ids: readonly string[],
-    opts: { dryRun?: boolean; touchedRefs?: readonly AttachmentRecordOwnerRef[] } = {},
+    opts: {
+      dryRun?: boolean
+      touchedRefs?: readonly AttachmentRecordOwnerRef[]
+      requirePrimaryOwnerInTouchedRefs?: boolean
+    } = {},
   ): Promise<AttachmentDeleteByIdsResult> {
     if (!scope.tenantId || ids.length === 0) {
       return { deleted: 0, skippedShared: [], failedIds: [] }
@@ -1440,8 +1529,10 @@ export class DefaultAttachmentService implements AttachmentService {
       return { deleted: 0, skippedShared: [], failedIds: [] }
     }
 
+    const touchedRefs = opts.touchedRefs
+    const requirePrimaryOwner = opts.requirePrimaryOwnerInTouchedRefs === true
     const touchedSet = new Set(
-      (opts.touchedRefs ?? []).map((ref) => `${ref.entityType}\0${ref.recordId}`),
+      (touchedRefs ?? []).map((ref) => `${ref.entityType}\0${ref.recordId}`),
     )
     const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined }
     const scopeWhere = {
@@ -1464,16 +1555,38 @@ export class DefaultAttachmentService implements AttachmentService {
     const failedIds: string[] = []
     let deleted = 0
 
-    const hasUntouchedAssignment = (attachment: Attachment) =>
-      touchedSet.size > 0 &&
-      (readAttachmentMetadata(attachment.storageMetadata).assignments ?? []).some((assignment) => {
+    const matchesPrimaryOwnerRef = (
+      entityType: string,
+      recordId: string,
+      attachmentOrgId: string | null | undefined,
+    ): boolean => {
+      if (!touchedRefs || touchedRefs.length === 0) return false
+      const normalizedAttachmentOrg = attachmentOrgId ?? null
+      return touchedRefs.some((ref) => {
+        if (ref.entityType !== entityType || ref.recordId !== recordId) return false
+        if (ref.organizationId === undefined) return true
+        if (ref.organizationId === null) return normalizedAttachmentOrg === null
+        return normalizedAttachmentOrg === null || ref.organizationId === normalizedAttachmentOrg
+      })
+    }
+
+    const isPreservedByOwnershipOrSharing = (attachment: Attachment): boolean => {
+      if (
+        requirePrimaryOwner &&
+        !matchesPrimaryOwnerRef(attachment.entityId, attachment.recordId, attachment.organizationId)
+      ) {
+        return true
+      }
+      if (touchedSet.size === 0) return false
+      return (readAttachmentMetadata(attachment.storageMetadata).assignments ?? []).some((assignment) => {
         const isOwner = assignment.type === attachment.entityId && assignment.id === attachment.recordId
         return !isOwner && !touchedSet.has(`${assignment.type}\0${assignment.id}`)
       })
+    }
 
     if (opts.dryRun) {
       for (const row of rows) {
-        if (hasUntouchedAssignment(row)) skippedShared.push(row.id)
+        if (isPreservedByOwnershipOrSharing(row)) skippedShared.push(row.id)
         else deleted += 1
       }
       return { deleted, skippedShared, failedIds }
@@ -1485,8 +1598,7 @@ export class DefaultAttachmentService implements AttachmentService {
         const row = rowsById.get(id)
         if (row) {
           const retained = await this.em.fork().transactional(async (tx) => {
-            const referenceIds = await lockAttachmentStorageReferences(tx, row)
-            const removal = resolveAttachmentStorageRelease(referenceIds, id)
+            const removal = await lockAttachmentStorageForRemoval(tx, row)
             if (!removal.removed) return false
             const locked = await findOneWithDecryption<Attachment>(
               tx, Attachment, { ...scopeWhere, id }, { refresh: true }, decryptScope,
@@ -1495,7 +1607,7 @@ export class DefaultAttachmentService implements AttachmentService {
             if (locked.partitionCode !== row.partitionCode || locked.storagePath !== row.storagePath) {
               throw new Error('[internal] Attachment storage changed during privacy cleanup')
             }
-            if (hasUntouchedAssignment(locked)) return true
+            if (isPreservedByOwnershipOrSharing(locked)) return true
             const organizationId = locked.organizationId ?? scope.organizationId ?? null
             const purge = organizationId ? await purgeDocumentStructure(
               tx,
@@ -1565,5 +1677,113 @@ export class DefaultAttachmentService implements AttachmentService {
     }
 
     return { deleted, skippedShared, failedIds }
+  }
+
+  async enumerateForDataExit(
+    scope: DataExitScope,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<AttachmentDataExitObjectRef[]> {
+    const tenantId = normalizeNonEmptyScopeId(scope?.tenantId)
+    if (!tenantId) {
+      throw new Error('[internal] attachments_data_exit_scope_invalid')
+    }
+    if (scope.organizationId !== null && scope.organizationId !== undefined) {
+      const normalizedOrg = normalizeNonEmptyScopeId(scope.organizationId)
+      if (!normalizedOrg) {
+        throw new Error('[internal] attachments_data_exit_scope_invalid')
+      }
+    }
+    const organizationId = scope.organizationId ? scope.organizationId.trim() : null
+    const decryptScope = { tenantId, organizationId: organizationId ?? undefined }
+    const verifiedPartitions = new Set<string>()
+    const byId = new Map<string, AttachmentDataExitObjectRef>()
+    let lastId: string | null = null
+
+    while (true) {
+      if (options.signal?.aborted) {
+        throw createDataExitAbortError()
+      }
+      const where: FilterQuery<Attachment> = {
+        tenantId,
+        organizationId: organizationId ?? { $ne: null },
+        partitionCode: { $ne: DATA_EXIT_PARTITION_CODE },
+        ...(lastId ? { id: { $gt: lastId } } : {}),
+      }
+      const rows: Attachment[] = await findWithDecryption(
+        this.em,
+        Attachment,
+        where,
+        {
+          fields: ['id', 'tenantId', 'organizationId', 'partitionCode', 'mimeType', 'fileSize', 'storagePath'],
+          orderBy: { id: 'asc' },
+          limit: DATA_EXIT_PAGE_SIZE,
+        },
+        decryptScope,
+      )
+      if (rows.length === 0) break
+
+      for (const row of rows) {
+        if (options.signal?.aborted) {
+          throw createDataExitAbortError()
+        }
+        const rowTenantId = normalizeNonEmptyScopeId(row.tenantId)
+        const rowOrgId = normalizeNonEmptyScopeId(row.organizationId)
+        // Enforce strict per-row scope isolation: reject foreign, global, or partial-null rows.
+        if (rowTenantId !== tenantId || !rowOrgId) continue
+        if (organizationId !== null && rowOrgId !== organizationId) continue
+        if (row.partitionCode === DATA_EXIT_PARTITION_CODE) continue
+
+        if (
+          typeof row.id !== 'string'
+          || !DATA_EXIT_UUID_RE.test(row.id)
+          || typeof row.partitionCode !== 'string'
+          || !DATA_EXIT_PARTITION_CODE_RE.test(row.partitionCode)
+          || !isSafeDataExitRelativePath(row.storagePath)
+          || !isStoragePathWithinScope(row.storagePath, rowTenantId, rowOrgId)
+        ) {
+          throw new Error('[internal] attachments_data_exit_storage_boundary_violation')
+        }
+
+        const partitionKey = `${row.partitionCode}\0${rowOrgId}`
+        if (!verifiedPartitions.has(partitionKey)) {
+          if (!this.storageDriverFactory || typeof this.storageDriverFactory.resolveForPartition !== 'function') {
+            throw new Error('[internal] attachments_data_exit_storage_unavailable')
+          }
+          try {
+            await this.storageDriverFactory.resolveForPartition(row.partitionCode, {
+              tenantId: rowTenantId,
+              organizationId: rowOrgId,
+            })
+          } catch (error) {
+            logger.warn('Attachment storage partition unavailable during GDPR return enumeration', {
+              tenantId: rowTenantId,
+              organizationId: rowOrgId,
+            })
+            getTelemetryRuntime()?.reportError(error, {
+              module: 'attachments',
+              code: 'attachments.data_exit_storage_unavailable',
+              attributes: { tenantId: rowTenantId, organizationId: rowOrgId },
+            })
+            throw new Error('[internal] attachments_data_exit_storage_unavailable')
+          }
+          verifiedPartitions.add(partitionKey)
+        }
+
+        const numericSize = Number(row.fileSize ?? 0)
+        byId.set(row.id, {
+          id: row.id,
+          // Logical archive-relative path only; never expose backend storagePath or credentials.
+          path: `files/${row.id}`,
+          contentType: typeof row.mimeType === 'string' && row.mimeType.trim().length > 0 ? row.mimeType : null,
+          sizeBytes: Number.isFinite(numericSize) && numericSize > 0 ? numericSize : 0,
+        })
+      }
+
+      const nextLastId = rows[rows.length - 1]?.id ?? null
+      if (rows.length < DATA_EXIT_PAGE_SIZE || !nextLastId || nextLastId === lastId) break
+      lastId = nextLastId
+    }
+
+    return Array.from(byId.values()).sort((left, right) => left.id.localeCompare(right.id))
   }
 }

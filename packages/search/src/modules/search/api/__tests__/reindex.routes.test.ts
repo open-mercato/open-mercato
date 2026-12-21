@@ -259,7 +259,7 @@ describe('POST /api/search/reindex', () => {
     expect(dispose).toHaveBeenCalled()
   })
 
-  test('clears the fulltext lock when no indexable strategy is configured', async () => {
+  test('returns without acquiring a lock when no fulltext strategy is configured', async () => {
     const mockDb = { db: true }
     const mockEm = { getKysely: jest.fn(() => mockDb) }
     const mockContainer = {
@@ -279,8 +279,31 @@ describe('POST /api/search/reindex', () => {
 
     expect(res.status).toBe(503)
     expect(body.error).toBe('No indexable search strategy is configured')
-    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456', managedGeneration)
+    expect(mockAcquireReindexLock).not.toHaveBeenCalled()
+    expect(mockClearReindexLock).not.toHaveBeenCalled()
     expect(mockContainer.dispose).toHaveBeenCalled()
+  })
+
+  test('rejects unsupported fulltext maintenance before acquiring its lock', async () => {
+    const recreateIndex = jest.fn()
+    const services: Record<string, unknown> = {
+      em: { getKysely: () => ({}) }, rbacService: {}, searchStrategies: [{
+        id: 'fulltext',
+        isAvailable: async () => true,
+        recreateIndex,
+        capabilities: { supportsRecreateIndex: false, supportsClearIndex: true },
+      }],
+    }
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => services[name], dispose: jest.fn(),
+    })
+
+    const response = await fulltextReindexPost(makeRequest({ action: 'recreate' }))
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ reason: 'unsupported_operation' })
+    expect(mockAcquireReindexLock).not.toHaveBeenCalled()
+    expect(recreateIndex).not.toHaveBeenCalled()
   })
 
   test('finishes progress and clears the fulltext lock when queued reindex enqueues no jobs', async () => {

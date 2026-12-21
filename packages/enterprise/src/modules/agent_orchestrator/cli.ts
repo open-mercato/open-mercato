@@ -196,7 +196,7 @@ const DEMO_STAGES = ['qualification', 'proposal', 'negotiation', 'closed_won', '
 const DEMO_AGENTS: DemoAgentSpec[] = [
   {
     id: 'deals.health_check',
-    runtime: 'in-process',
+    runtime: 'native',
     model: 'claude-haiku-4-5',
     kind: 'proposal',
     runCount: 18,
@@ -235,7 +235,7 @@ const DEMO_AGENTS: DemoAgentSpec[] = [
   },
   {
     id: 'support.ticket_triage',
-    runtime: 'in-process',
+    runtime: 'native',
     model: 'claude-haiku-4-5',
     kind: 'research',
     runCount: 16,
@@ -384,6 +384,17 @@ const seedDemo: ModuleCli = {
         const actionPayload = spec.stageByRationale
           ? { stage: spec.stageByRationale[rationaleIndex], dealName: subject }
           : spec.buildActionPayload(subject)
+        const demoProposal = (payload: Record<string, unknown>) => ({
+          options: [
+            {
+              id: 'primary',
+              label: spec.id,
+              actions: [{ type: spec.actionType, payload }],
+              ...(confidence !== null ? { confidence } : {}),
+            },
+          ],
+          ...(rationale ? { rationale } : {}),
+        })
 
         const runId = randomUUID()
         const run = em.create(AgentRun, {
@@ -414,11 +425,7 @@ const seedDemo: ModuleCli = {
               ? { kind: 'research', data: spec.buildResearcherOutput(subject) }
               : {
                   kind: 'proposal',
-                  proposal: {
-                    actions: [{ type: spec.actionType, payload: actionPayload }],
-                    confidence,
-                    rationale,
-                  },
+                  proposal: demoProposal(actionPayload),
                 },
           resultKind: isRunning || isError ? null : spec.kind,
           errorMessage: isError ? 'Model returned an outcome that failed schema validation after one retry.' : null,
@@ -429,26 +436,27 @@ const seedDemo: ModuleCli = {
 
         if (spec.kind === 'proposal' && !isRunning && !isError) {
           let disposition: AgentProposalDisposition
-          let dispositionBy: string | null = null
+          let dispositionByUserId: string | null = null
+          let dispositionRule: string | null = null
           let dispositionReason: string | null = null
           if (isPending) {
             disposition = 'pending'
             pendingBudget -= 1
           } else if ((confidence ?? 0) >= 0.8) {
             disposition = 'auto_approved'
-            dispositionBy = 'rule:threshold'
+            dispositionRule = 'threshold'
           } else {
             const verdictRoll = index % 5
             if (verdictRoll <= 1) {
               disposition = 'approved'
-              dispositionBy = operatorUserId ?? 'demo.operator'
+              dispositionByUserId = operatorUserId ?? null
             } else if (verdictRoll === 2) {
               disposition = 'edited'
-              dispositionBy = operatorUserId ?? 'demo.operator'
+              dispositionByUserId = operatorUserId ?? null
               dispositionReason = 'Adjusted the target stage — the agent under-weighted the recent security review.'
             } else {
               disposition = 'rejected'
-              dispositionBy = operatorUserId ?? 'demo.operator'
+              dispositionByUserId = operatorUserId ?? null
               dispositionReason = 'Signal too weak: the referenced activity belongs to a different opportunity.'
             }
           }
@@ -460,14 +468,11 @@ const seedDemo: ModuleCli = {
             runId: run.id,
             workflowInstanceId,
             stepId: workflowInstanceId ? 'assess' : null,
-            payload: {
-              actions: [{ type: spec.actionType, payload: actionPayload }],
-              confidence,
-              rationale,
-            },
+            payload: demoProposal(actionPayload),
             confidence,
             disposition,
-            dispositionBy,
+            dispositionByUserId,
+            dispositionRule,
             dispositionReason,
           })
           em.persist(proposal)
@@ -488,7 +493,7 @@ const seedDemo: ModuleCli = {
               proposedValue: proposal.payload,
               correctedValue:
                 disposition === 'edited'
-                  ? { actions: [{ type: spec.actionType, payload: { ...actionPayload, stage: 'negotiation' } }] }
+                  ? demoProposal({ ...actionPayload, stage: 'negotiation' })
                   : null,
               reason: dispositionReason ?? 'Operator correction',
             })
@@ -680,7 +685,7 @@ function writeEvalErrorReport(dir: string, input: BuildEvalErrorReportInput): vo
  * eval-set file (`.json`, `.yaml`, `.yml`) instead of the database cases and pins
  * the run to the file's manifest hash; an unreadable or invalid file exits 2.
  * `--temperature`/`--seed` override the agent's `modelSettings` for this eval run
- * only and are recorded on the suite run (`summary.__evalRun`); invalid values
+ * only and are recorded on the suite run (`call_settings`); invalid values
  * exit 2.
  *
  * `--record <dir>` runs live tools and writes each case's tool calls to
@@ -910,14 +915,14 @@ const evalGate: ModuleCli = {
     if (toolFixtures.options) {
       const em = (container.resolve('em') as EntityManager).fork()
       const suiteRun = await findOneWithDecryption(em, AgentEvalSuiteRun, { id: result.suiteRunId, ...scope }, undefined, scope)
-      const tools = readEvalRunToolSummary(suiteRun?.summary)
+      const tools = readEvalRunToolSummary(suiteRun?.toolSummary)
       if (tools) {
         console.log(`Tool mode:   ${tools.mode}${tools.misses ? ` (${tools.misses} fixture miss(es))` : ''}`)
         if (tools.summaryFidelityCases) {
           console.warn(`Warning: ${tools.summaryFidelityCases} case(s) replayed summary-fidelity fixtures (redacted or truncated tool outputs).`)
         }
       }
-      const mocks = casesFile?.cases.some((entry) => entry.mocks) ? readEvalRunMockSummary(suiteRun?.summary) : null
+      const mocks = casesFile?.cases.some((entry) => entry.mocks) ? readEvalRunMockSummary(suiteRun?.mockSummary) : null
       if (mocks) console.log(formatMockSummaryLine(mocks.totals))
     }
 

@@ -5,10 +5,28 @@ import type { ProductUpdateInput } from '../../data/validators'
 const registerCommand = jest.fn()
 const findWithDecryption = jest.fn()
 const findOneWithDecryption = jest.fn()
+const loadCustomFieldSnapshot = jest.fn()
+const setCustomFieldsIfAny = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/commands', () => ({
   registerCommand,
 }))
+
+jest.mock('@open-mercato/shared/lib/commands/customFieldSnapshots', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/commands/customFieldSnapshots')
+  return {
+    ...actual,
+    loadCustomFieldSnapshot: (...args: unknown[]) => loadCustomFieldSnapshot(...args),
+  }
+})
+
+jest.mock('@open-mercato/shared/lib/commands/helpers', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/commands/helpers')
+  return {
+    ...actual,
+    setCustomFieldsIfAny: (...args: unknown[]) => setCustomFieldsIfAny(...args),
+  }
+})
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryption(...args),
@@ -100,17 +118,43 @@ function loadUpdateCommand(): ProductUpdateHandler {
   return command
 }
 
-function createHarness(current: OfferRow[], elsewhere: OfferRow[] = []) {
+function createHarness(
+  current: OfferRow[],
+  elsewhere: OfferRow[] = [],
+  recordOverrides: Record<string, unknown> = {},
+  options: {
+    tags?: string[]
+    categoryIds?: string[]
+    custom?: Record<string, unknown>
+  } = {},
+) {
   const rows: OfferRow[] = current.map((entry) => ({ ...entry }))
   const removed: OfferRow[] = []
   const created: OfferRow[] = []
   const events: string[] = []
-  const record = { ...productSnapshot([]), optionSchemaTemplate: null, createdAt: new Date(), updatedAt: new Date() }
+  const record = {
+    ...productSnapshot([]),
+    optionSchemaTemplate: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...recordOverrides,
+  }
+  const tagAssignments = (options.tags ?? []).map((label, idx) => ({
+    id: `tag-assign-${idx}`,
+    tag: { id: `tag-${idx}`, label },
+  }))
+  const categoryAssignments = (options.categoryIds ?? []).map((categoryId, position) => ({
+    id: `cat-assign-${position}`,
+    position,
+    category: { id: categoryId },
+  }))
   const em = {
     findOne: jest.fn().mockResolvedValue(record),
     find: jest.fn().mockImplementation(async (entity: unknown) => {
       const name = typeof entity === 'function' ? (entity as { name: string }).name : String(entity)
       if (name === 'CatalogOffer') return rows.slice()
+      if (name === 'CatalogProductTagAssignment') return tagAssignments.slice()
+      if (name === 'CatalogProductCategoryAssignment') return categoryAssignments.slice()
       return []
     }),
     count: jest.fn().mockResolvedValue(0),
@@ -151,14 +195,18 @@ function createHarness(current: OfferRow[], elsewhere: OfferRow[] = []) {
     organizationIds: null,
   }
   findOneWithDecryption.mockResolvedValue(record)
+  loadCustomFieldSnapshot.mockResolvedValue({ ...(options.custom ?? {}) })
+  setCustomFieldsIfAny.mockResolvedValue(undefined)
   findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: { id?: { $in?: string[] } }) => {
     const name = typeof entity === 'function' ? (entity as { name: string }).name : String(entity)
+    if (name === 'CatalogProductTagAssignment') return tagAssignments.slice()
+    if (name === 'CatalogProductCategoryAssignment') return categoryAssignments.slice()
     if (name !== 'CatalogOffer') return []
     const ids = where?.id?.$in ?? []
     return [...rows, ...elsewhere].filter((row) => ids.includes(row.id))
   })
   const byId = (id: string) => rows.find((row) => row.id === id)
-  return { ctx, em, removed, created, byId, events }
+  return { ctx, em, removed, created, byId, events, record }
 }
 
 async function undoUpdate(
@@ -521,5 +569,245 @@ describe('catalog.products.update redo — offers', () => {
     expect(undoHarness.removed.map((entry) => entry.id)).toEqual(['added'])
     expect(undoHarness.created.map((entry) => entry.id)).toEqual(['deleted'])
     expect(undoHarness.byId('edited')?.title).toBe('Before edit')
+  })
+})
+
+describe('catalog.products.update redo — fields edited after the undo', () => {
+  const before = { ...productSnapshot([]), description: 'Original description' }
+  const after = { ...before, title: 'New title' }
+  const logEntry = { commandPayload: { undo: { before, after } } } as unknown as CommandUndoLogEntry
+  const input = { id: productId, title: 'New title', description: 'Original description' }
+
+  function redo(harness: ReturnType<typeof createHarness>) {
+    const handler = loadUpdateCommand()
+    const ctx = harness.ctx as unknown as CommandRuntimeContext
+    if (!handler.redo) throw new Error('Expected a redo handler')
+    return handler.redo({ input, ctx, logEntry })
+  }
+
+  it('reapplies the update and keeps a field edited after the undo', async () => {
+    const harness = createHarness([], [], { description: 'Edited after the undo' })
+    await redo(harness)
+    expect(harness.record.title).toBe('New title')
+    expect(harness.record.description).toBe('Edited after the undo')
+  })
+
+  it('reapplies every field when nothing changed after the undo', async () => {
+    const harness = createHarness([], [], { description: 'Original description' })
+    await redo(harness)
+    expect(harness.record.title).toBe('New title')
+    expect(harness.record.description).toBe('Original description')
+  })
+
+  it('keeps a field already set to the redo target after the undo', async () => {
+    const harness = createHarness([], [], { title: 'New title', description: 'Edited after the undo' })
+    await redo(harness)
+    expect(harness.record.title).toBe('New title')
+    expect(harness.record.description).toBe('Edited after the undo')
+  })
+
+  it('refuses the redo when a field the update changes was also edited after the undo', async () => {
+    const harness = createHarness([], [], {
+      title: 'Renamed after the undo',
+      description: 'Original description',
+    })
+    await expect(redo(harness)).rejects.toMatchObject({
+      status: 409,
+      body: expect.objectContaining({ code: 'catalog.errors.redoConflict' }),
+    })
+    expect(harness.record.title).toBe('Renamed after the undo')
+    expect(harness.em.flush).not.toHaveBeenCalled()
+  })
+
+  it('keeps omnibusExempt, gtuCodes, date, unit, measurement, metadata, tag, category, and custom-field edits made after undo', async () => {
+    const originalLaunch = '2026-01-01T00:00:00.000Z'
+    const editedLaunch = new Date('2026-06-15T00:00:00.000Z')
+    const catA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const catB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const beforeRich = {
+      ...productSnapshot([]),
+      description: 'Original description',
+      omnibusExempt: false,
+      gtuCodes: ['GTU_01'],
+      launchAt: originalLaunch,
+      defaultUnit: null,
+      weightValue: '1.0000',
+      weightUnit: 'kg',
+      dimensions: { width: 10, height: 10, depth: 10, unit: 'cm' },
+      metadata: { note: 'old' },
+      tags: ['old-tag'],
+      categoryIds: [catA],
+      custom: { material: 'cotton' },
+    }
+    const afterRich = { ...beforeRich, title: 'New title' }
+    const richLogEntry = {
+      commandPayload: { undo: { before: beforeRich, after: afterRich } },
+    } as unknown as CommandUndoLogEntry
+    const richInput = {
+      id: productId,
+      title: 'New title',
+      description: 'Original description',
+      omnibusExempt: false,
+      gtuCodes: ['GTU_01'],
+      launchAt: originalLaunch,
+      defaultUnit: null,
+      weightValue: 1,
+      weightUnit: 'kg',
+      dimensions: { width: 10, height: 10, depth: 10, unit: 'cm' },
+      metadata: { note: 'old' },
+      tags: ['old-tag'],
+      categoryIds: [catA],
+      cf_material: 'cotton',
+    } as unknown as ProductUpdateInput
+
+    const harness = createHarness(
+      [],
+      [],
+      {
+        description: 'Edited description',
+        omnibusExempt: true,
+        gtuCodes: ['GTU_01', 'GTU_02'],
+        launchAt: editedLaunch,
+        defaultUnit: 'kg',
+        weightValue: '2.5000',
+        weightUnit: 'kg',
+        dimensions: { width: 20, height: 10, depth: 10, unit: 'cm' },
+        metadata: { note: 'edited-after-undo' },
+      },
+      {
+        tags: ['edited-tag'],
+        categoryIds: [catB],
+        custom: { material: 'wool' },
+      },
+    )
+    const handler = loadUpdateCommand()
+    await handler.redo!({
+      input: richInput,
+      ctx: harness.ctx as unknown as CommandRuntimeContext,
+      logEntry: richLogEntry,
+    })
+
+    expect(harness.record.title).toBe('New title')
+    expect(harness.record.description).toBe('Edited description')
+    expect(harness.record.omnibusExempt).toBe(true)
+    expect(harness.record.gtuCodes).toEqual(['GTU_01', 'GTU_02'])
+    expect(harness.record.launchAt).toEqual(editedLaunch)
+    expect(harness.record.defaultUnit).toBe('kg')
+    expect(harness.record.weightValue).toBe('2.5000')
+    expect(harness.record.dimensions).toEqual({ width: 20, height: 10, depth: 10, unit: 'cm' })
+    expect(harness.record.metadata).toEqual({ note: 'edited-after-undo' })
+    expect(setCustomFieldsIfAny).not.toHaveBeenCalled()
+    expect(harness.em.remove).not.toHaveBeenCalled()
+  })
+
+  it('refuses redo with 409 when a date, tag, or custom field changed by the update was also edited after undo', async () => {
+    const beforeConflict = {
+      ...productSnapshot([]),
+      launchAt: '2026-01-01T00:00:00.000Z',
+      tags: ['v1'],
+      custom: { material: 'cotton' },
+    }
+    const afterDateConflict = { ...beforeConflict, launchAt: '2026-02-01T00:00:00.000Z' }
+    const handler = loadUpdateCommand()
+
+    const dateHarness = createHarness([], [], { launchAt: new Date('2026-03-01T00:00:00.000Z') })
+    await expect(
+      handler.redo!({
+        input: { id: productId, launchAt: '2026-02-01T00:00:00.000Z' } as unknown as ProductUpdateInput,
+        ctx: dateHarness.ctx as unknown as CommandRuntimeContext,
+        logEntry: {
+          commandPayload: { undo: { before: beforeConflict, after: afterDateConflict } },
+        } as unknown as CommandUndoLogEntry,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: expect.objectContaining({ code: 'catalog.errors.redoConflict' }),
+    })
+    expect(dateHarness.em.flush).not.toHaveBeenCalled()
+
+    const afterTagConflict = { ...beforeConflict, tags: ['v2'] }
+    const tagHarness = createHarness([], [], {}, { tags: ['v3'] })
+    await expect(
+      handler.redo!({
+        input: { id: productId, tags: ['v2'] } as unknown as ProductUpdateInput,
+        ctx: tagHarness.ctx as unknown as CommandRuntimeContext,
+        logEntry: {
+          commandPayload: { undo: { before: beforeConflict, after: afterTagConflict } },
+        } as unknown as CommandUndoLogEntry,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: expect.objectContaining({ code: 'catalog.errors.redoConflict' }),
+    })
+    expect(tagHarness.em.flush).not.toHaveBeenCalled()
+
+    const afterCustomConflict = { ...beforeConflict, custom: { material: 'linen' } }
+    const customHarness = createHarness([], [], {}, { custom: { material: 'wool' } })
+    await expect(
+      handler.redo!({
+        input: { id: productId, cf_material: 'linen' } as unknown as ProductUpdateInput,
+        ctx: customHarness.ctx as unknown as CommandRuntimeContext,
+        logEntry: {
+          commandPayload: { undo: { before: beforeConflict, after: afterCustomConflict } },
+        } as unknown as CommandUndoLogEntry,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: expect.objectContaining({ code: 'catalog.errors.redoConflict' }),
+    })
+    expect(customHarness.em.flush).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { action: 'adding the first', previous: null, next: { material: 'cotton' } },
+    { action: 'removing the last', previous: { material: 'cotton' }, next: null },
+  ])('refuses redo after $action custom field if it was edited after undo', async ({ previous, next }) => {
+    const handler = loadUpdateCommand()
+    const harness = createHarness([], [], {}, { custom: { material: 'wool' } })
+    const undo = { before: { ...before, custom: previous }, after: { ...before, custom: next } }
+
+    await expect(handler.redo!({
+      input: { id: productId, cf_material: next?.material ?? null } as ProductUpdateInput,
+      ctx: harness.ctx as unknown as CommandRuntimeContext,
+      logEntry: { commandPayload: { undo } } as unknown as CommandUndoLogEntry,
+    })).rejects.toMatchObject({
+      status: 409,
+      body: expect.objectContaining({ code: 'catalog.errors.redoConflict' }),
+    })
+    expect(setCustomFieldsIfAny).not.toHaveBeenCalled()
+    expect(harness.em.flush).not.toHaveBeenCalled()
+  })
+
+  it('keeps a custom field added after undo when both snapshots were empty', async () => {
+    const handler = loadUpdateCommand()
+    const harness = createHarness([], [], {}, { custom: { material: 'wool' } })
+    const undo = { before: { ...before, custom: null }, after: { ...after, custom: null } }
+
+    await handler.redo!({
+      input: { id: productId, title: after.title, cf_material: null } as ProductUpdateInput,
+      ctx: harness.ctx as unknown as CommandRuntimeContext,
+      logEntry: { commandPayload: { undo } } as unknown as CommandUndoLogEntry,
+    })
+    expect(harness.record.title).toBe(after.title)
+    expect(setCustomFieldsIfAny).not.toHaveBeenCalled()
+  })
+
+  it('rejects redo snapshots whose tenant or organization scope does not match the product', async () => {
+    const foreignBefore = {
+      ...before,
+      tenantId: '99999999-9999-4999-8999-999999999999',
+    }
+    const harness = createHarness([], [], { description: 'Edited after the undo' })
+    const handler = loadUpdateCommand()
+    await expect(
+      handler.redo!({
+        input,
+        ctx: harness.ctx as unknown as CommandRuntimeContext,
+        logEntry: {
+          commandPayload: { undo: { before: foreignBefore, after } },
+        } as unknown as CommandUndoLogEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(harness.em.flush).not.toHaveBeenCalled()
   })
 })

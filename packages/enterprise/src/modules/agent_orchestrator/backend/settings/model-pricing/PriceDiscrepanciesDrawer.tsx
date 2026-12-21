@@ -13,6 +13,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import type { PricingDiscrepancyView } from '../../../lib/pricing/discrepancies'
 import { formatDateTime } from '../../../components/types'
 import { formatRate } from './pricingView'
@@ -39,6 +40,7 @@ type Props = {
 export function PriceDiscrepanciesDrawer({ open, canManage, onOpenChange, onChanged }: Props) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const [filter, setFilter] = React.useState<StatusFilter>('open')
   const [items, setItems] = React.useState<PricingDiscrepancyView[] | null>(null)
   const [failed, setFailed] = React.useState(false)
@@ -143,7 +145,7 @@ export function PriceDiscrepanciesDrawer({ open, canManage, onOpenChange, onChan
                 </dl>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-muted-foreground">
-                    {t('agent_orchestrator.pricing.discrepancies.detected', 'Detected {date}', { date: formatDateTime(item.detectedAt, locale) ?? '—' })}
+                    {t('agent_orchestrator.pricing.discrepancies.detected', 'Detected {date}', { date: formatDateTime(item.detectedAt, locale, dateLocaleSettings) ?? '—' })}
                   </span>
                   {canManage ? (
                     <div className="flex items-center gap-1">

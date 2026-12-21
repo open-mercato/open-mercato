@@ -2,7 +2,8 @@
 
 import * as React from 'react'
 import { AlertTriangle, CheckCircle2, Download, RefreshCw, ShieldCheck, XCircle } from 'lucide-react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
@@ -46,6 +47,8 @@ export function ErasureCertificateView({
   onRefresh,
 }: ErasureCertificateViewProps) {
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const { runMutation, retryLastMutation } = useGuardedMutation({
     contextId: `data-exit-erasure-certificate:${run.id}`,
   })
@@ -162,12 +165,12 @@ export function ErasureCertificateView({
                 ? t(
                     'data_exit.erasure.approval.selfNotice',
                     'Another administrator with matching permissions must preview fresh impact and approve before {deadline}.',
-                    { deadline: formatDateTime(run.approvalExpiresAt ?? null) },
+                    { deadline: formatDateTime(run.approvalExpiresAt ?? null, locale, dateLocaleSettings) },
                   )
                 : t(
                     'data_exit.erasure.approval.deadlineNotice',
                     'Preview fresh impact and approve or reject this erasure request before {deadline}.',
-                    { deadline: formatDateTime(run.approvalExpiresAt ?? null) },
+                    { deadline: formatDateTime(run.approvalExpiresAt ?? null, locale, dateLocaleSettings) },
                   )}
             </AlertDescription>
           </Alert>

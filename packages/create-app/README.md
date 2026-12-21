@@ -470,6 +470,10 @@ yarn install
 yarn dev
 ```
 
+## Privacy and GDPR
+
+Before deploying an Open Mercato app that processes personal data, review the [GDPR deployment guides](https://docs.openmercato.com/deployment/gdpr/). The guides cover production hardening, data subject requests, retention, backup restore, breach response, and tenant offboarding.
+
 ## Learn More
 
 For more information about Open Mercato, visit:

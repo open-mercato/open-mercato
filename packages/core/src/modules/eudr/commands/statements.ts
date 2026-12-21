@@ -643,6 +643,7 @@ const createStatementCommand: CommandHandler<ScopedStatementCreateInput, Stateme
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: statementCrudEvents,
       indexer: statementCrudIndexer,
       sideEffect: () => ({
@@ -785,6 +786,7 @@ const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, Stateme
         action: 'updated',
         scope: { tenantId: record.tenantId, organizationId: record.organizationId },
         customFields: custom,
+      atomicCustomFields: true,
         events: statementCrudEvents,
         indexer: statementCrudIndexer,
         sideEffect: () => ({
@@ -816,6 +818,7 @@ const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, Stateme
               : null
       const lifecycleEvent = lifecycleEventId
         ? {
+          scope: { tenantId: record.tenantId, organizationId: record.organizationId },
           eventId: lifecycleEventId,
           payload: {
             id: record.id,
@@ -833,7 +836,7 @@ const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, Stateme
       return { result, lifecycleEvent }
     })
     if (lifecycleEvent) {
-      await emitEudrLifecycleEvent(ctx.container, lifecycleEvent.eventId, lifecycleEvent.payload)
+      await emitEudrLifecycleEvent(ctx.container, lifecycleEvent.eventId, lifecycleEvent.payload, lifecycleEvent.scope)
     }
     return result
   },

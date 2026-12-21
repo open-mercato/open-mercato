@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -144,7 +145,7 @@ async function reprocessEmail(ctx: RequestContext, id: string, translate: Transl
         emailId: email.id,
         tenantId: email.tenantId,
         organizationId: email.organizationId,
-      })
+      }, organizationEventScope(email))
     } catch (eventError) {
       logger.error('Failed to emit events', { err: eventError })
     }
@@ -167,7 +168,7 @@ async function reprocessEmail(ctx: RequestContext, id: string, translate: Transl
       emailId: email.id,
       tenantId: email.tenantId,
       organizationId: email.organizationId,
-    })
+    }, organizationEventScope(email))
     await emitInboxOpsEvent('inbox_ops.email.received', {
       emailId: email.id,
       tenantId: email.tenantId,

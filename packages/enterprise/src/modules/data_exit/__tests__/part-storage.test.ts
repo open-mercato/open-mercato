@@ -3,6 +3,9 @@ import os from 'node:os'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
 import { createPartStorage, type PartStorageDriver } from '../lib/partStorage'
+import { createContainerPartStorage, ensureDataExitPartition } from '../lib/runService'
+import { register as registerDataExitDi } from '../di'
+import { createContainer, asValue } from 'awilix'
 import type { SealedPart } from '../lib/zipPartWriter'
 
 const scope = { tenantId: '11111111-1111-4111-8111-111111111111', organizationId: null }
@@ -82,5 +85,91 @@ describe('createPartStorage', () => {
     expect(await text(await storage.open(scope, key))).toBe('zip-bytes')
     await storage.remove(scope, key)
     expect(objects.has(key)).toBe(false)
+  })
+})
+
+describe('data_exit partition isolation and safety', () => {
+  const orgScope = {
+    tenantId: '11111111-1111-4111-8111-111111111111',
+    organizationId: '22222222-2222-4222-8222-222222222222',
+  }
+
+  it('ensureDataExitPartition rejects a global data_exit partition marked public', async () => {
+    const forkEm = {
+      findOne: jest.fn(async () => ({ code: 'data_exit', isPublic: true })),
+      create: jest.fn(),
+      persist: jest.fn(),
+      flush: jest.fn(),
+    }
+    const em = { fork: () => forkEm } as any
+
+    await expect(ensureDataExitPartition(em)).rejects.toMatchObject({ code: 'storage_unavailable' })
+    expect(forkEm.flush).not.toHaveBeenCalled()
+  })
+
+  it('ensureDataExitPartition handles concurrent unique-violation insert races and rechecks privacy', async () => {
+    const uniqueErr = Object.assign(new Error('duplicate key'), { code: '23505' })
+    let findCount = 0
+    const forkEm = {
+      findOne: jest.fn(async () => {
+        findCount += 1
+        return findCount === 1 ? null : { code: 'data_exit', isPublic: false }
+      }),
+      create: jest.fn((_cls: unknown, data: unknown) => data),
+      persist: jest.fn(),
+      flush: jest.fn(async () => {
+        throw uniqueErr
+      }),
+    }
+    const em = { fork: () => forkEm } as any
+
+    await expect(ensureDataExitPartition(em)).resolves.toBeUndefined()
+    expect(forkEm.findOne).toHaveBeenCalledTimes(2)
+  })
+
+  it('createContainerPartStorage resolves the global data_exit partition without org/tenant scope', async () => {
+    const driver: PartStorageDriver = {
+      store: jest.fn(async () => ({ storagePath: 'part-key' })),
+      read: jest.fn(),
+      delete: jest.fn(async () => undefined),
+    }
+    const resolveForPartition = jest.fn(async () => driver)
+    const forkEm = {
+      findOne: jest.fn(async () => ({ code: 'data_exit', isPublic: false })),
+      create: jest.fn(),
+      persist: jest.fn(),
+      flush: jest.fn(),
+    }
+    const container = createContainer().register({
+      em: asValue({ fork: () => forkEm }),
+      storageDriverFactory: asValue({ resolveForPartition }),
+    })
+
+    const storage = createContainerPartStorage(container)
+    await storage.upload('run-1', orgScope, part)
+
+    expect(resolveForPartition).toHaveBeenCalledTimes(1)
+    expect(resolveForPartition).toHaveBeenCalledWith('data_exit')
+  })
+
+  it('dataExitPrivacyHandler resolves the global data_exit partition without org/tenant scope', async () => {
+    const driver: PartStorageDriver = {
+      store: jest.fn(),
+      read: jest.fn(),
+      delete: jest.fn(async () => undefined),
+    }
+    const resolveForPartition = jest.fn(async () => driver)
+    const container = createContainer()
+    container.register({
+      em: asValue({
+        fork: () => ({ find: jest.fn(async () => []), findOne: jest.fn(async () => null) }),
+        find: jest.fn(async () => [{ id: 'run-1', tenantId: orgScope.tenantId, organizationId: orgScope.organizationId, kind: 'subject', status: 'completed', subjectRequest: { subjects: [{ kind: 'customers:person', id: 'p-1' }] } }]),
+      }),
+      storageDriverFactory: asValue({ resolveForPartition }),
+    })
+    registerDataExitDi(container as any)
+    const handler = container.resolve('dataExitPrivacyHandler') as any
+    expect(handler).toBeDefined()
+    expect(resolveForPartition).not.toHaveBeenCalled()
   })
 })

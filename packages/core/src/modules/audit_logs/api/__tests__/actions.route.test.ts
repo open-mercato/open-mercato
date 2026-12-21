@@ -101,7 +101,7 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
     })
     const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
     ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({
-      users: { 'user-1': 'Alice' },
+      actors: { 'action-1': 'Alice' },
       tenants: { 'tenant-1': 'Tenant' },
       organizations: { 'org-1': 'Org' },
     })
@@ -180,6 +180,22 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
     })
     expect(contextJson.extensions.example.brand).toBe(snapshot)
     expect(contextJson.extensions.erp.supplier).toBe(snapshot)
+  })
+
+  it('keeps the in-flight redo state out of the public action log response', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    mockActionLogs.list.mockResolvedValue({
+      items: [makeActionLogEntry({ executionState: 'redoing', undoToken: null })],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      totalPages: 1,
+    })
+
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({ items: [{ executionState: 'redone', undoToken: null }] })
   })
 
   // Regression for issue #8887 — the route used to serialize decrypted CRM
@@ -1076,6 +1092,111 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       expect(res.status).toBe(200)
       expect(await res.text()).toContain('SECRET-NEW-PRICE')
     })
+  })
+
+  it('serializes strippedAt as ISO string when present and null when absent', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+    })
+    const strippedAt = new Date('2026-12-10T15:30:00.000Z')
+    mockActionLogs.list.mockResolvedValue({
+      items: [
+        makeActionLogEntry({ id: 'action-stripped', undoToken: null, strippedAt }),
+        makeActionLogEntry({ id: 'action-active', strippedAt: null }),
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 50,
+      totalPages: 1,
+    })
+
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.items[0]).toMatchObject({
+      id: 'action-stripped',
+      undoToken: null,
+      strippedAt: strippedAt.toISOString(),
+    })
+    expect(data.items[1]).toMatchObject({
+      id: 'action-active',
+      strippedAt: null,
+    })
+  })
+
+  it('localizes stored actionLabel values into the viewer locale (#11909)', async () => {
+    const {
+      invalidateDictionaryCache,
+      registerAppDictionaryLoader,
+    } = await import('@open-mercato/shared/lib/i18n/server')
+    const prevForceLocale = process.env.OM_FORCE_LOCALE
+    try {
+      registerAppDictionaryLoader(async (locale) => {
+        if (locale === 'en') {
+          return {
+            'catalog.audit.products.update': 'Update product',
+            'audit_logs.actions.dataExport': 'Data export',
+            'workflows.tasks.complete': 'Complete task',
+          }
+        }
+        if (locale === 'pl') {
+          return {
+            'catalog.audit.products.update': 'Zaktualizuj produkt',
+            'audit_logs.actions.dataExport': 'Eksport danych',
+            'workflows.tasks.complete': 'Zakończ zadanie',
+          }
+        }
+        return {}
+      })
+      process.env.OM_FORCE_LOCALE = 'pl'
+
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      mockActionLogs.list.mockResolvedValue({
+        items: [
+          makeActionLogEntry({
+            id: 'action-en-written',
+            commandId: 'catalog.products.update',
+            actionLabel: 'Update product',
+          }),
+          makeActionLogEntry({
+            id: 'action-export-en',
+            commandId: 'data.export',
+            actionLabel: 'Data export',
+          }),
+          makeActionLogEntry({
+            id: 'action-key-stored',
+            commandId: 'workflows.tasks.complete',
+            actionLabel: 'workflows.tasks.complete',
+          }),
+        ],
+        total: 3,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.items.map((item: { actionLabel: string | null }) => item.actionLabel)).toEqual([
+        'Zaktualizuj produkt',
+        'Eksport danych',
+        'Zakończ zadanie',
+      ])
+    } finally {
+      if (prevForceLocale === undefined) delete process.env.OM_FORCE_LOCALE
+      else process.env.OM_FORCE_LOCALE = prevForceLocale
+      registerAppDictionaryLoader(async () => ({}))
+      invalidateDictionaryCache()
+    }
   })
 })
 

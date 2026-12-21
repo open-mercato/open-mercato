@@ -10,6 +10,7 @@ An app owns its infrastructure provider registrations under `src/providers/`. Us
 | Queue | `src/providers/queue.ts` | `queueProviders` | Use `QUEUE_STRATEGY` to select Local, BullMQ, or a registered npm driver. `QUEUE_ROUTES.baseline` selects Local or BullMQ for unrouted queues. |
 | KMS | `src/providers/kms.ts` | `kmsDrivers`, optional `kmsMaintenanceProfiles` | `OM_KMS_DRIVER` selects a registered driver (`open-mercato/vault`, `open-mercato/openbao`, or Enterprise cloud drivers); unset keeps the legacy Vault/derived-key selection unless a database binding is active. See [Data encryption](./data-encryption#application-kms-drivers). |
 | Document OCR | `src/providers/ocr.ts` | `ocrProviders` | `OM_DOCUMENT_OCR_PROVIDER` selects a registered OCR provider or `off`; unset uses `@open-mercato/ocr-provider-openai` (the only MIT OSS OCR provider). All 8 additional first-party OCR providers (`@open-mercato/enterprise-ocr-provider-*`) are commercial Enterprise packages enabled only when `OM_ENABLE_ENTERPRISE_MODULES=true`. See [Document OCR providers](./document-ocr-providers). |
+| Full-text search | `src/providers/fulltext.ts` | `fulltextProviders` | `FULLTEXT_DRIVER` selects a registered provider. An unset selector with `MEILISEARCH_HOST` keeps the stock `open-mercato/meilisearch` provider. |
 | Search tokens | `src/providers/search-token.ts` | `searchTokenProviders` | Stock PostgreSQL provider (`open-mercato/postgres`, `@open-mercato/search-token-provider-postgres`). No runtime selector env var is exposed in contract version 1; malformed registrations fail fast at bootstrap. |
 | Vector storage | `src/providers/vector.ts` | `vectorProviders` | `VECTOR_STORE_PROVIDER` selects a registered qualified vector-store provider (`open-mercato/pgvector` or `open-mercato/qdrant`); unset keeps the stock PostgreSQL pgvector provider (`open-mercato/pgvector`). |
 | Scheduler triggers | `src/providers/scheduler.ts` | `schedulerProviders` | `OM_SCHEDULER_TRIGGER_PROVIDER` selects a registered trigger provider (`open-mercato/local`, `open-mercato/bullmq`, or `open-mercato/postgres`); unset preserves stock BullMQ (`QUEUE_STRATEGY=async`) or Local (`QUEUE_STRATEGY=local`) behavior. |
@@ -18,7 +19,7 @@ An app owns its infrastructure provider registrations under `src/providers/`. Us
 | Storage | `src/providers/storage.ts` | `storageProviders`, optional `retiredStorageProviderKeys` | Default MIT OSS provider `@open-mercato/storage-provider-local` (`open-mercato/local`, `driverKey: 'local'`) is registered and enabled by default; `@open-mercato/storage-s3` (`open-mercato/s3`, `driverKey: 's3'`) is MIT OSS opt-in (`OM_ENABLE_STORAGE_S3=true`). Commercial Enterprise cloud providers (`@open-mercato/enterprise-storage-cloudflare-r2`, `@open-mercato/enterprise-storage-gcs`, `@open-mercato/enterprise-storage-azure-blob`) require `OM_ENABLE_ENTERPRISE_MODULES=true` and fail closed otherwise. `OM_DEFAULT_STORAGE_PROVIDER` selects the default provider for `storageProviderService.forDefault()`, and attachment partitions select any active provider per partition. See [Pluggable storage providers](./storage-providers). |
 | Browser event transport | `src/providers/event-transport.ts` | `eventTransportProviders` | Default MIT OSS provider `@open-mercato/event-transport-provider-postgres` (`open-mercato/postgres`) is registered and enabled by default when `OM_BROWSER_EVENT_TRANSPORT` is unset or set to `open-mercato/postgres`. Optional OSS `@open-mercato/event-transport-provider-nats` (`open-mercato/nats`) and Enterprise `@open-mercato/enterprise-event-transport-kafka` can be registered and selected via `OM_BROWSER_EVENT_TRANSPORT` + `OM_EVENT_TRANSPORT_NAMESPACE`. Private coordination (`crossProcessBroadcast`) always remains on PostgreSQL. |
 
-The monorepo app and standalone starter include cache, queue, KMS, document OCR, search-token, vector storage, scheduler trigger, rate-limit, rate-limit admission, storage, and browser event transport registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
+The monorepo app and standalone starter include cache, queue, KMS, document OCR, full-text search, search-token, vector storage, scheduler trigger, rate-limit, rate-limit admission, storage, and browser event transport registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
 
 ## Register an npm provider
 
@@ -30,6 +31,45 @@ The monorepo app and standalone starter include cache, queue, KMS, document OCR,
 Provider registries run on the server. Imports originate from the app's explicit registrations. An environment selector identifies a registration and cannot install a package or import an arbitrary path.
 
 For concrete registrations and module usage, see [Cache providers](./cache-providers), [Document OCR providers](./document-ocr-providers), [Pluggable storage providers](./storage-providers), and [Queue and workers](../framework/events/queue-workers#register-an-npm-driver). The [queue driver authoring guide](../framework/events/queue-workers#add-a-queue-driver) covers the npm contract and conformance testing.
+
+### Full-text search providers
+
+The monorepo app and standalone starter register the extracted MIT OSS Meilisearch package (`@open-mercato/fulltext-meilisearch`, canonical ID `open-mercato/meilisearch`, legacy alias `meilisearch`) in `src/providers/fulltext.ts`:
+
+```ts title="src/providers/fulltext.ts"
+import packageMetadata from '@open-mercato/fulltext-meilisearch/package.json' with { type: 'json' }
+import { defineFulltextProviderRegistration } from '@open-mercato/search/fulltext/provider'
+
+export const fulltextProviders = [
+  defineFulltextProviderRegistration({
+    packageMetadata,
+    load: () =>
+      import('@open-mercato/fulltext-meilisearch').then(({ fulltextProvider }) => fulltextProvider),
+    settings: (env = process.env) => ({
+      host: env.MEILISEARCH_HOST,
+      apiKey: env.MEILISEARCH_API_KEY,
+      indexPrefix: env.MEILISEARCH_INDEX_PREFIX,
+      timeoutMs: Number.parseInt(env.MEILISEARCH_REQUEST_TIMEOUT_MS ?? '', 10) || undefined,
+    }),
+  }),
+]
+```
+
+- **Legacy compatibility:** Leaving `FULLTEXT_DRIVER` unset while `MEILISEARCH_HOST` is set activates `open-mercato/meilisearch` automatically (preserving keyless-host support, existing index names, and legacy `createFulltextDriver`/`createMeilisearchDriver` imports via the compatibility bridge in `@open-mercato/search`). Leaving both unset keeps full-text search unconfigured while token and vector strategies continue normally.
+- **Explicit selection:** Set `FULLTEXT_DRIVER` to a registered `scope/name` ID (for example `open-mercato/meilisearch` or a custom/Enterprise provider). Unknown IDs, duplicate registrations, contract mismatches, missing Enterprise flags, or invalid settings fail bootstrap closed before evaluating the adapter loader or starting search-dependent processes.
+- **Diagnostics and capability-gated maintenance:** **Settings → Search → Full-Text Search**, `GET /api/search/settings/fulltext`, and `yarn mercato search status` expose the active provider's safe label, selection source (`legacy` | `explicit` | `none`), bounded health status (`ready` | `unavailable`), sanitized `reasonCode`, allowlisted setting presence flags, and declared `capabilities` (`supportsPurge`, `supportsClearIndex`, `supportsRecreateIndex`, `supportsListDocumentIds`, `supportsListDocumentIdsPage`, `supportsGetDocuments`, `supportsIndexStats`, `supportsEntityCounts`). `POST /api/search/reindex` rejects unsupported destructive operations with HTTP `409` (`reason: 'unsupported_operation'`) before acquiring a reindex lock, and returns HTTP `503` when the selected provider is unreachable.
+- **Authoring a custom provider:** Create an npm package exposing `./package.json` with `openMercato.fulltextDriver` (`{ contractVersion: 1, id: "<scope>/<name>", edition: "oss" | "enterprise" }`), export a `fulltextProvider` built with `defineFulltextProvider` from `@open-mercato/shared/lib/search/fulltext-provider`, register it in `src/providers/fulltext.ts`, and run `yarn generate`. Host-side field policy (`fieldPolicy.excluded`, `fieldPolicy.hashOnly`, `SEARCH_EXCLUDE_ENCRYPTED_FIELDS`) and row-level authorization (`aclFeatures`, `filterResults`) stay enforced in `@open-mercato/search`.
+- **Enterprise cloud adapters:** Commercial adapters for **Algolia** (`@open-mercato/enterprise-search-algolia`, `open-mercato/algolia`), **Amazon OpenSearch Service** (`@open-mercato/enterprise-search-aws-opensearch`, `open-mercato/aws-opensearch`), **Azure AI Search** (`@open-mercato/enterprise-search-azure-ai-search`, `open-mercato/azure-ai-search`), and **Google Cloud Vertex AI Search** (`@open-mercato/enterprise-search-gcp-vertex-ai-search`, `open-mercato/gcp-vertex-ai-search`) are independently installable private Enterprise packages requiring both `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_SEARCH_PROVIDERS=true`. Each adapter package ships its own `README.md` runbook and `EVIDENCE.md` qualification matrix (live managed-cloud profiles remain marked unqualified until executed against an owner-approved non-production sandbox).
+
+#### Cutover and rollback
+
+Switching `FULLTEXT_DRIVER` is an explicit quiesced maintenance-window cutover:
+
+1. Provision the target backend namespace/index and install + register the target provider in `src/providers/fulltext.ts`, then run `yarn generate`.
+2. Quiesce write traffic and drain active `fulltext-indexing` workers so old and new provider generations never write concurrently.
+3. Update `FULLTEXT_DRIVER` and provider settings uniformly across web, worker, and CLI processes, then restart all processes.
+4. Verify readiness via `yarn mercato search status` or **Settings → Search → Full-Text Search**, then trigger a full reindex (`POST /api/search/reindex` or Settings UI) for each affected tenant and wait for backend tasks to complete.
+5. Keep the previous index intact until verification passes; to roll back, quiesce again, restore the previous `FULLTEXT_DRIVER` across all processes, and reindex any records modified during the cutover window.
 
 ### Agent CLI OCR
 

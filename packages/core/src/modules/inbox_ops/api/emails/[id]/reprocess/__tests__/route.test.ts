@@ -190,6 +190,7 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
       1,
       'inbox_ops.email.reprocessed',
       expect.objectContaining({ emailId: '0b5f2c1e-3d4a-4b6c-8d7e-9f0a1b2c3d4e' }),
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
     expect(mockEmitInboxOpsEvent).toHaveBeenNthCalledWith(
       2,

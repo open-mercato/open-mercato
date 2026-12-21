@@ -151,8 +151,14 @@ function freshRollup(
       overrideRate: null,
       avgLatencyMs: null,
       costMinorTotal: 0,
+      costMinorByCurrency: {},
+      currency: null,
       disposedProposals: 0,
       approveUnchangedRate: null,
+      errorRuns: 0,
+      errorRate: null,
+      p95LatencyMs: null,
+      evalPassedRuns: 0,
       ...extraMetrics,
     },
   }
@@ -303,10 +309,12 @@ describe('GET /api/agent_orchestrator/metrics/overview', () => {
     expect(body.correctionsCount).toBe(2)
   })
 
-  it('rollup key drift: rows without the additive keys force a live traces block while runsTotal stays rollup', async () => {
+  it('treats a rollup row missing required keys as no rollup and live-computes everything', async () => {
     const rows = new Map<unknown, Array<Record<string, unknown>>>()
-    // Pre-upgrade rollup row: totalRuns present, no errorRuns/evalPassedRuns.
-    rows.set(AgentMetricRollup, [freshRollup('agent-a', 5, '7d')])
+    const incomplete = freshRollup('agent-a', 5, '7d')
+    delete (incomplete.metrics as Record<string, unknown>).errorRuns
+    delete (incomplete.metrics as Record<string, unknown>).evalPassedRuns
+    rows.set(AgentMetricRollup, [incomplete])
     rows.set(AgentRun, [
       run({ status: 'ok', evalPassed: true }),
       run({ status: 'error', evalPassed: false }),
@@ -316,11 +324,10 @@ describe('GET /api/agent_orchestrator/metrics/overview', () => {
     const res = await GET(makeRequest('7d'))
     const body = await res.json()
 
-    expect(body.source).toBe('rollup')
-    expect(body.runsTotal).toBe(5)
+    expect(body.source).toBe('live')
+    expect(body.runsTotal).toBe(2)
     expect(body.traces.source).toBe('live')
-    // Live fallback computes from the run rows, not the drifted rollup.
-    expect(body.traces.errorRate).toBeCloseTo(1 / 5)
+    expect(body.traces.errorRate).toBeCloseTo(1 / 2)
     expect(body.traces.evalPassRate).toBeCloseTo(1 / 2)
   })
 

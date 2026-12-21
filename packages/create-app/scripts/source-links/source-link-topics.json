@@ -9,6 +9,13 @@
       "resolvedPath": ".ai/guides/privacy.md"
     },
     {
+      "topicId": "guides/privacy:.ai/guides/privacy-bookings-example.md",
+      "owner": ".ai/guides/privacy.md",
+      "requirement": "source-required",
+      "href": "privacy-bookings-example.md",
+      "resolvedPath": ".ai/guides/privacy-bookings-example.md"
+    },
+    {
       "topicId": "root:.ai/guides/infrastructure-providers.md",
       "owner": "AGENTS.md",
       "requirement": "source-required",
@@ -35,6 +42,13 @@
       "requirement": "source-required",
       "href": "../../src/providers/kms.ts",
       "resolvedPath": "src/providers/kms.ts"
+    },
+    {
+      "topicId": "guides/infrastructure-providers:src/providers/fulltext.ts",
+      "owner": ".ai/guides/infrastructure-providers.md",
+      "requirement": "source-required",
+      "href": "../../src/providers/fulltext.ts",
+      "resolvedPath": "src/providers/fulltext.ts"
     },
     {
       "topicId": "guides/infrastructure-providers:src/providers/search-token.ts",

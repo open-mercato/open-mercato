@@ -85,6 +85,11 @@ export class AttachmentPartition {
   name: 'attachments_storage_metadata_gin_idx',
   expression: 'create index "attachments_storage_metadata_gin_idx" on "attachments" using gin ("storage_metadata" jsonb_path_ops)',
 })
+@Index({
+  name: 'attachments_ai_chat_draft_created_at_idx',
+  expression:
+    `create index "attachments_ai_chat_draft_created_at_idx" on "attachments" ("created_at", "id") where "entity_id" = 'ai-chat-draft'`,
+})
 export class Attachment {
   [OptionalProps]?: 'createdAt'
 

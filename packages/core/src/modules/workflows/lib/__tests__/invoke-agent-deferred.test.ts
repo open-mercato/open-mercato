@@ -166,9 +166,11 @@ function makeStore(options: { instanceStatus?: WorkflowInstanceStatus; attemptSt
   const em = {
     getConnection: () => ({ execute }),
     getTransactionContext: () => undefined,
-    fork: () => em,
+    fork: (): EntityManager => em as unknown as EntityManager,
     isInTransaction: () => false,
-    transactional: jest.fn(async (callback: (trx: EntityManager) => Promise<unknown>) => callback(em as unknown as EntityManager)),
+    transactional: jest.fn(async (callback: (trx: EntityManager) => Promise<unknown>): Promise<unknown> => (
+      callback(em as unknown as EntityManager)
+    )),
     findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
       if (where.tenantId !== undefined && where.tenantId !== tenantId) return null
       if (where.organizationId !== undefined && where.organizationId !== organizationId) return null
@@ -179,7 +181,7 @@ function makeStore(options: { instanceStatus?: WorkflowInstanceStatus; attemptSt
     flush: jest.fn(async () => undefined),
   }
 
-  return { em: em as unknown as EntityManager, instance, attempt, execute, statements }
+  return { em: em as unknown as EntityManager, instance, attempt, execute, statements, findOne: em.findOne }
 }
 
 function makeContainer(em: EntityManager, invokeAgentForWorkflow?: jest.Mock) {
@@ -462,6 +464,23 @@ describe('workflowDeferredAgentCompletion', () => {
       envelopeRestored: false,
     })
     expect(hasEnvelope(store.attempt)).toBe(false)
+  })
+
+  it('restores a claimed envelope if the instance cannot be reloaded and the attempt remains', async () => {
+    const store = makeStore()
+    await parkPending(store)
+    store.findOne
+      .mockResolvedValueOnce(store.instance)
+      .mockResolvedValueOnce(store.attempt)
+      .mockResolvedValueOnce(null)
+    const service = createWorkflowDeferredAgentCompletion(makeContainer(store.em))
+
+    await expect(service.complete(completionInput({ kind: 'research', data: {} }))).resolves.toEqual({ status: 'ignored' })
+
+    expect(store.attempt.outputData).toMatchObject({
+      [DEFERRED_INVOKE_AGENT_KEY]: { state: 'pending', runId: 'run-1' },
+    })
+    expect(sendSignalMock).not.toHaveBeenCalled()
   })
 
   it('leaves the step parked for a user_task result', async () => {

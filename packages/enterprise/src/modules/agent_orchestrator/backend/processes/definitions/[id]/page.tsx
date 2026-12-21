@@ -27,6 +27,8 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
 import { formatDateTime } from '../../../../components/types'
 import { PROCESS_STATUS_LABEL_KEY, type ProcessInstanceStatus } from '../../../../components/processTypes'
@@ -47,7 +49,6 @@ import { ProcessGoalEditor, type ProcessGoalDraft } from '../../../../components
 import { ProcessOutcomeLink } from '../../../../components/ProcessOutcomeLink'
 import { TriggerEditor, invalidScheduleIndexes } from '../TriggerEditor'
 import { MilestoneEditor } from '../MilestoneEditor'
-import { generatedWorkflowId } from '../../../../lib/processes/materializeAgentWorkflow'
 
 type ProcessDefinitionDetail = {
   id: string
@@ -116,7 +117,7 @@ function mapDetail(raw: Record<string, unknown>): ProcessDefinitionDetail | null
     id,
     name: asString(raw.name) ?? id,
     description: asString(raw.description),
-    workflowMode: workflowId === generatedWorkflowId(id) ? 'single_agent' : 'workflow',
+    workflowMode: (asString(raw.workflowMode) ?? asString(raw.workflow_mode)) === 'single_agent' ? 'single_agent' : 'workflow',
     workflowId,
     singleAgent: parsedSingleAgent?.success ? parsedSingleAgent.data : null,
     inputDefaults: raw.inputDefaults ?? raw.input_defaults ?? null,
@@ -162,12 +163,16 @@ function mapRun(raw: Record<string, unknown>): ProcessExecutionRow | null {
 export default function ProcessDefinitionDetailPage({ params }: { params?: { id?: string } }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const detailSeqRef = React.useRef(0)
+  const runsSeqRef = React.useRef(0)
   const taskId = params?.id ?? ''
 
   const [task, setTask] = React.useState<ProcessDefinitionDetail | null>(null)
-  const [triggerDraft, setTriggerDraft] = React.useState<ProcessTrigger[]>([])
-  const [milestoneDraft, setMilestoneDraft] = React.useState<ProcessMilestone[]>([])
+  const [triggerDraft, setTriggerDraft] = React.useState<ProcessTrigger[] | null>(null)
+  const [milestoneDraft, setMilestoneDraft] = React.useState<ProcessMilestone[] | null>(null)
   const [runs, setRuns] = React.useState<ProcessExecutionRow[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -191,30 +196,40 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     blockedMessage: t('agent_orchestrator.processDefinitions.flash.blocked'),
   })
 
-  const loadDetail = React.useCallback(async () => {
+  const loadDetail = React.useCallback(async (options?: { resetTriggers?: boolean; resetMilestones?: boolean }) => {
+    const seq = ++detailSeqRef.current
     const call = await apiCall<{ definition?: Record<string, unknown> }>(
       `/api/agent_orchestrator/processes/${encodeURIComponent(taskId)}`,
       undefined,
       { fallback: {} },
     )
+    if (seq !== detailSeqRef.current) return false
     if (!call.ok || !call.result?.definition) {
+      setTask(null)
+      setTriggerDraft([])
+      setMilestoneDraft([])
       setError(t('agent_orchestrator.processDefinitions.detail.error'))
       return false
     }
     const detail = mapDetail(call.result.definition)
     setTask(detail)
-    setTriggerDraft(detail?.triggers ?? [])
-    setMilestoneDraft(detail?.milestones ?? [])
+    if (options?.resetTriggers) setTriggerDraft(null)
+    if (options?.resetMilestones) setMilestoneDraft(null)
     return true
   }, [taskId, t])
 
   const loadRuns = React.useCallback(async () => {
+    const seq = ++runsSeqRef.current
     const call = await apiCall<{ items?: Array<Record<string, unknown>> }>(
       `/api/agent_orchestrator/executions?processDefinitionId=${encodeURIComponent(taskId)}&pageSize=50`,
       undefined,
       { fallback: { items: [] } },
     )
-    if (!call.ok) return
+    if (seq !== runsSeqRef.current) return
+    if (!call.ok) {
+      setRuns([])
+      return
+    }
     setRuns(
       (Array.isArray(call.result?.items) ? call.result.items : [])
         .map(mapRun)
@@ -227,14 +242,24 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     async function load() {
       setIsLoading(true)
       setError(null)
-      const ok = await loadDetail()
+      setTask(null)
+      setTriggerDraft([])
+      setMilestoneDraft([])
+      setRuns([])
+      setRunOpen(false)
+      setGoalOpen(false)
+      const ok = await loadDetail({ resetTriggers: true, resetMilestones: true })
       if (cancelled) return
       if (ok) await loadRuns()
       if (!cancelled) setIsLoading(false)
     }
     if (taskId) void load()
-    return () => { cancelled = true }
-  }, [taskId, loadDetail, loadRuns])
+    return () => {
+      cancelled = true
+      detailSeqRef.current += 1
+      runsSeqRef.current += 1
+    }
+  }, [taskId, loadDetail, loadRuns, scopeVersion])
 
   useAppEvent('agent_orchestrator.process.execution.*', () => {
     void loadRuns()
@@ -291,7 +316,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
    */
   const saveTriggers = React.useCallback(async () => {
     if (!canManage || triggerBusy || !task) return
-    if (invalidScheduleIndexes(triggerDraft).length > 0) {
+    if (invalidScheduleIndexes(triggerDraft ?? task.triggers).length > 0) {
       flash(t('agent_orchestrator.processDefinitions.form.errors.cronInvalid'), 'error')
       return
     }
@@ -309,17 +334,17 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
                 workflowId: task.workflowId ?? undefined,
                 singleAgent: task.singleAgent ?? undefined,
                 grantedFeatures: task.grantedFeatures,
-                triggers: triggerDraft,
+                triggers: triggerDraft ?? task.triggers,
               }),
           ),
         context: { retryLastMutation },
         mutationPayload: { taskId },
       })
+      await loadDetail({ resetTriggers: true })
       flash(t('agent_orchestrator.processDefinitions.triggers.saved'), 'success')
-      await loadDetail()
     } catch (err) {
       if (surfaceRecordConflict(err, t)) {
-        await loadDetail()
+        await loadDetail({ resetTriggers: true })
         return
       }
       flash(err instanceof Error ? err.message : t('agent_orchestrator.processDefinitions.triggers.error'), 'error')
@@ -349,17 +374,17 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
                 workflowId: task.workflowId ?? undefined,
                 singleAgent: task.singleAgent ?? undefined,
                 grantedFeatures: task.grantedFeatures,
-                milestones: milestoneDraft,
+                milestones: milestoneDraft ?? task.milestones,
               }),
           ),
         context: { retryLastMutation },
         mutationPayload: { taskId },
       })
+      await loadDetail({ resetMilestones: true })
       flash(t('agent_orchestrator.processDefinitions.milestones.saved'), 'success')
-      await loadDetail()
     } catch (err) {
       if (surfaceRecordConflict(err, t)) {
-        await loadDetail()
+        await loadDetail({ resetMilestones: true })
         return
       }
       flash(err instanceof Error ? err.message : t('agent_orchestrator.processDefinitions.milestones.error'), 'error')
@@ -392,10 +417,10 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
         context: { retryLastMutation },
         mutationPayload: { taskId },
       })
-      flash(t('agent_orchestrator.kpi.flash.saved'), 'success')
       setGoalOpen(false)
       await loadDetail()
       setKpiRefresh((value) => value + 1)
+      flash(t('agent_orchestrator.kpi.flash.saved'), 'success')
     } catch (err) {
       if (surfaceRecordConflict(err, t)) {
         await loadDetail()
@@ -444,12 +469,12 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
       {
         accessorKey: 'createdAt',
         header: t('agent_orchestrator.processDefinitions.runs.col.started'),
-        cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateTime(row.original.createdAt, locale) ?? '—'}</span>,
+        cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateTime(row.original.createdAt, locale, dateLocaleSettings) ?? '—'}</span>,
       },
       {
         accessorKey: 'completedAt',
         header: t('agent_orchestrator.processDefinitions.runs.col.completed'),
-        cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateTime(row.original.completedAt, locale) ?? '—'}</span>,
+        cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateTime(row.original.completedAt, locale, dateLocaleSettings) ?? '—'}</span>,
       },
       {
         id: 'outcome',
@@ -486,7 +511,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
         },
       },
     ],
-    [t, locale, router],
+    [t, locale, dateLocaleSettings, router],
   )
 
   const [origin, setOrigin] = React.useState('')
@@ -682,12 +707,12 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
               }
               if (event.key === 'Escape') {
                 event.preventDefault()
-                setTriggerDraft(task.triggers)
+                setTriggerDraft(null)
               }
             }}
           >
             <TriggerEditor
-              value={canManage ? triggerDraft : task.triggers}
+              value={canManage && triggerDraft !== null ? triggerDraft : task.triggers}
               onChange={setTriggerDraft}
               disabled={triggerBusy}
               readOnly={!canManage}
@@ -726,12 +751,12 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
                 }
                 if (event.key === 'Escape') {
                   event.preventDefault()
-                  setMilestoneDraft(task.milestones)
+                  setMilestoneDraft(null)
                 }
               }}
             >
               <MilestoneEditor
-                value={canManage ? milestoneDraft : task.milestones}
+                value={canManage && milestoneDraft !== null ? milestoneDraft : task.milestones}
                 onChange={setMilestoneDraft}
                 workflowId={task.workflowId}
                 disabled={milestoneBusy}

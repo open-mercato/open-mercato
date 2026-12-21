@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'agent_orchestrator.runs',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Trace content has a separate tenant-configured expiry. The controller sets retention for run and trace records.',
+      },
       subjectKinds: ['customers:person'],
       tables: [
         'process_instances',
@@ -14,11 +18,13 @@ export const privacy: PrivacyModuleDeclaration = {
         'agent_guardrail_checks',
         'agent_proposals',
         'agent_corrections',
+        'agent_run_reviews',
         'agent_run_sessions',
         'agent_run_artifacts',
         'agent_eval_cases',
         'agent_eval_case_runs',
         'agent_eval_results',
+        'agent_eval_set_snapshots',
       ],
       handler: 'agentOrchestratorPrivacyHandler',
       eraseMode: 'delete',
@@ -26,10 +32,15 @@ export const privacy: PrivacyModuleDeclaration = {
       eraseOrder: 40,
       supportedEraseModes: ['anonymize', 'hard_delete'],
       capabilities: ['export', 'erase', 'retention'],
+      derivedStores: ['agent-run-artifacts', 'agent-trace-artifacts', 'agent-trace-content'],
       identifierKinds: ['person_id'],
     },
     {
       id: 'agent_orchestrator.delegations',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'The controller manages grant validity, revocation and retention of delegation records.',
+      },
       subjectKinds: ['auth:user'],
       tables: ['agent_delegation_grants'],
       handler: 'agentDelegationsPrivacyHandler',
@@ -75,6 +86,15 @@ export const privacy: PrivacyModuleDeclaration = {
     agent_pricing_watched_models: {
       reason: 'Per-organization list of tracked provider/model ids; configuration only, no personal data.',
     },
+    agent_trace_content_retention_cursors: {
+      reason: 'Per-organization position (row id and timestamp) of the trace content retention sweep; operational state, no personal data.',
+    },
+    agent_trace_exports: {
+      reason: 'Per-run OTel export outcome ledger (status, error code, destination kind, attempt count); no trace content and no personal data.',
+    },
+  },
+  tenantPurge: {
+    agent_pricing_discrepancies: { kind: 'global', reason: 'Instance-wide model price discrepancy ledger with no tenant ownership.' },
   },
 }
 

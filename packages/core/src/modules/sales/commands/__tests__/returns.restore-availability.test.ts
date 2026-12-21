@@ -139,7 +139,7 @@ function makeEm() {
 
 function makeCtx(em: unknown) {
   const calc = {
-    calculateDocumentTotals: jest.fn(async () => ({ totals: {}, lines: [{}] })),
+    calculateDocumentTotals: jest.fn(async () => ({ currencyCode: 'USD', totals: {}, lines: [{ line: { currencyCode: 'USD' } }] })),
   }
   const dataEngine = { markOrmEntityChange: jest.fn() }
   const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
@@ -241,6 +241,24 @@ describe('restoring a return re-checks the currently returnable quantity', () =>
       })
       expect(world.orderLines[0].returnedQuantity).toBe('5')
       expectNoRestoreWrites(em, calc, dataEngine)
+    })
+
+    it('refuses to restore credits against a computed order with foreign-currency lines', async () => {
+      const world = setWorld({
+        lines: [{ id: LINE_A, quantity: '5', returnedQuantity: '0' }],
+        shippedByLine: { [LINE_A]: 5 },
+      })
+      world.orderLines[0].currencyCode = 'EUR'
+      const { em } = makeEm()
+      const { ctx, calc } = makeCtx(em)
+
+      const error = await captureError(runRestore(path, makeSnapshot([{ orderLineId: LINE_A, quantity: 1 }]), ctx))
+
+      expect(isCrudHttpError(error)).toBe(true)
+      expect((error as CrudHttpError).status).toBe(400)
+      expect(calc.calculateDocumentTotals).not.toHaveBeenCalled()
+      expect(em.commit).not.toHaveBeenCalled()
+      expect(em.rollback).toHaveBeenCalled()
     })
 
     it('refuses when the shipment no longer exists', async () => {

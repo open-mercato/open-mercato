@@ -14,11 +14,12 @@ export const privacy: PrivacyModuleDeclaration = {
       supportedEraseModes: ['anonymize', 'hard_delete'],
       capabilities: ['export', 'erase', 'retention'],
       retentionSetting: 'checkout.retention.completedPaymentsDays',
+      labelKey: 'checkout.privacy.classes.transactions',
     },
     {
       id: 'checkout.sessions',
-      subjectKinds: ['customers:person'],
-      identifierKinds: ['person_id', 'email'],
+      subjectKinds: ['customers:person', 'customer_accounts:user'],
+      identifierKinds: ['person_id', 'portal_user_id', 'email'],
       tables: ['checkout_sessions'],
       handler: 'checkoutSessionPrivacyHandler',
       eraseMode: 'anonymize',
@@ -26,6 +27,10 @@ export const privacy: PrivacyModuleDeclaration = {
       eraseOrder: 30,
       supportedEraseModes: ['anonymize'],
       capabilities: ['export', 'erase'],
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Merchants determine checkout session retention based on their operational and legal obligations. Subject erasure remains available through the checkout session privacy handler.',
+      },
     },
   ],
   exemptTables: {

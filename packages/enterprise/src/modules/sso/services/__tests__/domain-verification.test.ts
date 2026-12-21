@@ -49,7 +49,7 @@ function createFakeEm(configs: SsoConfig[], proofs: SsoDomainProof[] = []) {
     flush: jest.fn(async () => {
       for (const row of rows(SsoDomainProof)) row.updatedAt = new Date()
     }),
-    getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
+    execute: jest.fn(async () => []),
     transactional: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => {
       transactionDepth += 1
       try {

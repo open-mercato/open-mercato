@@ -389,6 +389,7 @@ Approved for implementation, with one justified exception to integration coverag
 - **2026-11-17:** Skeleton; Q1–Q7 answered; Q8 dropped the `api.request` phase (no eval consumer); full draft.
 - **2026-11-17:** Implemented Phases 1–3 as specified (no design deviation).
 - **2026-11-18:** Corrected the CLI contract: a `required` unused trial fails `--min-pass-score`, not `--gate`. Errored trials under fixture replay that errors on a miss now fail `--gate true` with exit `1`.
+- **2026-12-15:** Suite-level mock usage moved from `agent_eval_suite_runs.summary.__evalRun.mocks` to the encrypted `mock_summary` column (eval-set snapshot table change, see [`2026-10-21-eval-reports-and-reproducible-regression.md`](./2026-10-21-eval-reports-and-reproducible-regression.md)). The usage shape and the report contract are unchanged.
 
 ### Review — 2026-11-17
 - **Reviewer**: Agent (author), plus a fresh-context subagent for scope cohesion (verdict: cohesive)

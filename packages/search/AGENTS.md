@@ -39,7 +39,7 @@ Choose strategies based on what users need:
 
 | Strategy | When to use | Backend required |
 |----------|-------------|------------------|
-| **Fulltext** | When users need fast, typo-tolerant search (names, descriptions, titles) | Meilisearch (`MEILISEARCH_HOST`) |
+| **Fulltext** | Fast, typo-tolerant search (names, descriptions, titles) | App-owned provider in `src/providers/fulltext.ts` (stock: `@open-mercato/fulltext-meilisearch`, `FULLTEXT_DRIVER` / `MEILISEARCH_HOST`) |
 | **Vector** | When users need semantic/meaning-based search ("find customers interested in automation") | Embedding provider (`OPENAI_API_KEY` or Ollama) |
 | **Tokens** | When you need baseline keyword search that always works, even without external services (compact keyed `HMAC-SHA256 → int8` `search_tokens` with declarative `tokenParentSource` 3-arm `UNION ALL`) | PostgreSQL (always available) |
 
@@ -498,8 +498,9 @@ await searchIndexer.reindexAll({ tenantId, purgeFirst: true })
 | `searchService` | `SearchService` | When you need to execute searches or directly index/delete records |
 | `searchIndexer` | `SearchIndexer` | When you need config-aware indexing with automatic presenter resolution |
 | `searchStrategies` | `SearchStrategy[]` | When you need to inspect or iterate over registered strategy instances |
-| `fulltextIndexQueue` | `Queue` | When you need to enqueue or monitor fulltext indexing jobs directly |
-| `vectorIndexQueue` | `Queue` | When you need to enqueue or monitor vector indexing jobs directly |
+| `activeFulltextProvider` | `ActiveFulltextProvider` | Active full-text provider definition, driver, selection source, and cached health probe |
+| `fulltextIndexQueue` | `Queue` | Enqueue or monitor fulltext indexing jobs |
+| `vectorIndexQueue` | `Queue` | Enqueue or monitor vector indexing jobs |
 
 ## REST API
 
@@ -553,8 +554,9 @@ curl "https://your-app.com/api/search?q=john%20doe&limit=20" \
 
 | Variable | When to configure | MUST rules |
 |----------|-------------------|------------|
-| `MEILISEARCH_HOST` | When enabling fulltext search | MUST be a valid URL to a running Meilisearch instance |
-| `MEILISEARCH_API_KEY` | When enabling fulltext search | MUST match the Meilisearch server's master or admin key |
+| `FULLTEXT_DRIVER` | Select registered full-text provider (`src/providers/fulltext.ts`) | Canonical `scope/name` ID (e.g. `open-mercato/meilisearch`; legacy alias `meilisearch`). Enterprise adapters also require `OM_ENABLE_ENTERPRISE_MODULES=true` + `OM_ENABLE_ENTERPRISE_MODULES_SEARCH_PROVIDERS=true` |
+| `MEILISEARCH_HOST` | Stock Meilisearch endpoint | Valid URL; activates stock driver when `FULLTEXT_DRIVER` is unset |
+| `MEILISEARCH_API_KEY` | Stock Meilisearch auth | Server master/admin key (optional in dev) |
 | `OPENAI_API_KEY` | When enabling vector search with OpenAI | MUST be a valid OpenAI API key with embeddings access |
 | `QUEUE_STRATEGY` | When choosing job processing mode | Set `local` for dev, `async` for production |
 | `REDIS_URL` | When using `QUEUE_STRATEGY=async` | MUST be a valid Redis connection URL |
@@ -572,7 +574,7 @@ curl "https://your-app.com/api/search?q=john%20doe&limit=20" \
 | `OM_SEARCH_MAX_QUERY_TERMS` | When bounding the words one `tokens` query looks up | Default: `10`. Distinct query words looked up by global search, Cmd+K, storefront search, AI search tools, and list-route lookups (`findEntityIdsBySearchTokens` / `findEntityIdsBySearchTokensAcrossSources`); later words are ignored; `0` disables the limit. **Token strategy only** |
 | `OM_SEARCH_TOKEN_PRESENCE_CACHE_MS` | When tuning the query engines' "does this entity have search tokens?" probe | Default: `30000` (ms); `0` disables. Process-level TTL cache in `@open-mercato/shared/lib/search/availability` — bounds how long a token purge or first-index is invisible to like/ilike routing. **Token strategy only** |
 | `OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY` | When base `customers:customer_entity` rows should stay searchable | Default: `false`. A customer is found through their person/company profile, which carries the detail-page link; the base row adds only a navigation-less duplicate, and one that superadmins saw while nobody else did (#5046). `false` filters the type out of token results; `true` restores the previous behavior, where both rows are returned and the presenter enricher merges the pair. **Read-side only** — the `search_tokens` rows are still written, because `findEntityIdsBySearchTokens` (People/Companies list search) and the query engines' encrypted `like`/`ilike` rewrite resolve ids through them. No reindex needed either way. Policy lives in `packages/core/src/modules/query_index/lib/search-entity-policy.ts`. **Token strategy only** |
-| `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` | When you need to keep encrypted fields out of fulltext | Set to `true` to exclude encrypted fields from fulltext index |
+| `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` | Defaults to tenant data encryption | `false` allows plaintext. Rebuild via `POST /api/search/reindex` after changes. |
 | `OM_LOG_LEVEL` | When debugging presenter enrichment | Set to `debug` to surface presenter enricher diagnostics (replaces the former `DEBUG_SEARCH_ENRICHER` flag) |
 
 ## Run Queue Workers

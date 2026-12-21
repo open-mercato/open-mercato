@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript-js'
 import { databaseDeclarationsPlugin } from './generators/database-declarations'
+import { parsedSourceHasNamedExport } from './generators/source-exports'
 import {
   MODULE_CODE_EXTENSIONS,
   SCAN_CONFIGS,
@@ -33,6 +34,7 @@ export type GenerateWatchStructureOptions = {
   backupStorageProviderInputs?: string[]
   storageProviderInputs?: string[]
   searchTokenProviderInputs?: string[]
+  fulltextProviderInputs?: string[]
   schedulerProviderInputs?: string[]
   rateLimitAdmissionProviderInputs?: string[]
   rateLimitProviderInputs?: string[]
@@ -202,7 +204,7 @@ function pageFingerprint(parsed: ts.SourceFile): string | null {
     || (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamedExports(statement.exportClause)
       && statement.exportClause.elements.some((element) => element.name.text === 'default')),
   )
-  return `page:default:${hasDefault}`
+  return `page:default:${hasDefault}:generateMetadata:${parsedSourceHasNamedExport(parsed, 'generateMetadata')}`
 }
 
 const SUPERVISOR_OVERRIDE_CALLS = ['applyWorkerOverrides', 'applyCliOverrides']
@@ -690,6 +692,7 @@ export function collectGenerateWatchStructureSnapshot(
   addSpecializedInputs(options.backupStorageProviderInputs, { category: 'backup-storage-providers' }, 'backup-storage-provider-input', 'membership')
   addSpecializedInputs(options.storageProviderInputs, { category: 'storage-providers' }, 'storage-provider-input', 'membership')
   addSpecializedInputs(options.searchTokenProviderInputs, { category: 'search-token-providers' }, 'search-token-provider-input', 'membership')
+  addSpecializedInputs(options.fulltextProviderInputs, { category: 'fulltext-providers' }, 'fulltext-provider-input', 'membership')
   addSpecializedInputs(options.schedulerProviderInputs, { category: 'scheduler-providers' }, 'scheduler-provider-input', 'membership')
   addSpecializedInputs(options.rateLimitAdmissionProviderInputs, { category: 'rate-limit-admission-providers' }, 'rate-limit-admission-provider-input', 'membership')
   addSpecializedInputs(options.rateLimitProviderInputs, { category: 'rate-limit-providers' }, 'rate-limit-provider-input', 'membership')

@@ -224,41 +224,41 @@ describe('ingestTrace — artifact offload (F1)', () => {
   it('offloads a large output and stamps the key + redacted inline summary', async () => {
     const { em, storeFor } = createFakeEm()
     const seen: Array<{ field: string; value: unknown }> = []
-    const offloadArtifact = jest.fn(async (ref: { field: string }, value: unknown) => {
+    const offloadArtifactResult = jest.fn(async (ref: { field: string }, value: unknown) => {
       seen.push({ field: ref.field, value })
-      return 'artifact-key-1'
+      return { status: 'stored' as const, key: 'artifact-key-1' }
     })
     const payload = { ...basePayload(), output: bigOutput }
 
-    await ingestTrace(em, SCOPE, payload, { offloadArtifact })
+    await ingestTrace(em, SCOPE, payload, { offloadArtifactResult })
 
     const run = storeFor(AgentRun)[0]
     expect(run.outputArtifactKey).toBe('artifact-key-1')
     expect((run.output as { _truncated?: boolean })._truncated).toBe(true)
     expect((run.output as { offloaded?: boolean }).offloaded).toBe(true)
-    expect(offloadArtifact).toHaveBeenCalledTimes(1)
+    expect(offloadArtifactResult).toHaveBeenCalledTimes(1)
     expect(seen[0].field).toBe('output')
     expect(seen[0].value).toEqual(bigOutput)
   })
 
   it('does not offload an output within the inline cap', async () => {
     const { em, storeFor } = createFakeEm()
-    const offloadArtifact = jest.fn(async () => 'unused')
+    const offloadArtifactResult = jest.fn(async () => ({ status: 'stored' as const, key: 'unused' }))
 
-    await ingestTrace(em, SCOPE, basePayload(), { offloadArtifact })
+    await ingestTrace(em, SCOPE, basePayload(), { offloadArtifactResult })
 
     const run = storeFor(AgentRun)[0]
     expect(run.outputArtifactKey).toBeNull()
     expect(run.output).toEqual({ kind: 'research', data: { ok: true } })
-    expect(offloadArtifact).not.toHaveBeenCalled()
+    expect(offloadArtifactResult).not.toHaveBeenCalled()
   })
 
-  it('degrades to inline-only and still succeeds when the offloader returns null', async () => {
+  it('degrades to inline-only and still succeeds when storage is unavailable', async () => {
     const { em, storeFor } = createFakeEm()
-    const offloadArtifact = jest.fn(async () => null)
+    const offloadArtifactResult = jest.fn(async () => ({ status: 'storage_unavailable' as const }))
     const payload = { ...basePayload(), output: bigOutput }
 
-    const result = await ingestTrace(em, SCOPE, payload, { offloadArtifact })
+    const result = await ingestTrace(em, SCOPE, payload, { offloadArtifactResult })
 
     const run = storeFor(AgentRun)[0]
     expect(result.created).toBe(true)
@@ -270,7 +270,7 @@ describe('ingestTrace — artifact offload (F1)', () => {
   it('offloads large tool-call request/response under their own encryption fields', async () => {
     const { em, storeFor } = createFakeEm()
     let seq = 0
-    const offloadArtifact = jest.fn(async (ref: { field: string }) => `key-${ref.field}-${++seq}`)
+    const offloadArtifactResult = jest.fn(async (ref: { field: string }) => ({ status: 'stored' as const, key: `key-${ref.field}-${++seq}` }))
     const payload = {
       ...basePayload(),
       spans: [
@@ -292,7 +292,7 @@ describe('ingestTrace — artifact offload (F1)', () => {
       ],
     }
 
-    await ingestTrace(em, SCOPE, payload, { offloadArtifact })
+    await ingestTrace(em, SCOPE, payload, { offloadArtifactResult })
 
     const toolCall = storeFor(AgentToolCall)[0]
     expect(toolCall.requestArtifactKey).toBe('key-request_summary-1')
@@ -303,15 +303,13 @@ describe('ingestTrace — artifact offload (F1)', () => {
   it('stamps encryption_unavailable on the truncated output summary when the payload could not be sealed', async () => {
     const { em, storeFor } = createFakeEm()
     const offloadArtifactResult = jest.fn(async () => ({ status: 'encryption_unavailable' as const }))
-    const offloadArtifact = jest.fn(async () => 'never-used')
     const payload = { ...basePayload(), output: bigOutput }
 
-    await ingestTrace(em, SCOPE, payload, { offloadArtifact, offloadArtifactResult })
+    await ingestTrace(em, SCOPE, payload, { offloadArtifactResult })
 
     const run = storeFor(AgentRun)[0]
     expect(run.outputArtifactKey).toBeNull()
     expect(run.output).toMatchObject({ _truncated: true, offloaded: false, offloadStatus: 'encryption_unavailable' })
-    expect(offloadArtifact).not.toHaveBeenCalled()
   })
 
   it('stamps storage_unavailable on truncated tool-call summaries and keeps keys of stored parts', async () => {
@@ -351,16 +349,7 @@ describe('ingestTrace — artifact offload (F1)', () => {
     expect(toolCall.responseSummary).toMatchObject({ offloaded: false, offloadStatus: 'storage_unavailable' })
   })
 
-  it('stamps no offloadStatus when the legacy key-only offloader returns null', async () => {
-    const { em, storeFor } = createFakeEm()
-    const payload = { ...basePayload(), output: bigOutput }
-
-    await ingestTrace(em, SCOPE, payload, { offloadArtifact: async () => null })
-
-    expect(storeFor(AgentRun)[0].output).not.toHaveProperty('offloadStatus')
-  })
-
-  it('offloads nothing when no offloader is supplied (back-compat path)', async () => {
+  it('offloads nothing when no offloader is supplied', async () => {
     const { em, storeFor } = createFakeEm()
     const payload = { ...basePayload(), output: bigOutput }
 
@@ -463,7 +452,7 @@ describe('ingestTrace — gen_ai attribute normalization on llm spans', () => {
     return storeFor(AgentSpan)[0].attributes as Record<string, unknown>
   }
 
-  it('backfills legacy keys when an external adapter sends only gen_ai keys', async () => {
+  it('stores gen_ai keys without dual-writing the retired bare usage keys', async () => {
     const stored = await ingestSpanAttributes('llm', {
       [GEN_AI_ATTRIBUTES.requestModel]: 'gpt-5-mini',
       [GEN_AI_ATTRIBUTES.usageInputTokens]: 120,
@@ -476,9 +465,6 @@ describe('ingestTrace — gen_ai attribute normalization on llm spans', () => {
       [GEN_AI_ATTRIBUTES.usageInputTokens]: 120,
       [GEN_AI_ATTRIBUTES.usageOutputTokens]: 45,
       [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['stop'],
-      inputTokens: 120,
-      outputTokens: 45,
-      finishReason: 'stop',
     })
   })
 
@@ -497,7 +483,7 @@ describe('ingestTrace — gen_ai attribute normalization on llm spans', () => {
     })
   })
 
-  it('stores a legacy-only llm span exactly as sent', async () => {
+  it('stores an llm span without vocabulary keys exactly as sent', async () => {
     const attributes = { inputTokens: 60, outputTokens: 30, finishReason: 'stop' }
 
     expect(await ingestSpanAttributes('llm', attributes)).toEqual(attributes)
@@ -516,9 +502,6 @@ describe('ingestTrace — gen_ai attribute normalization on llm spans', () => {
   it('is a no-op on native-shaped attributes that are already normalized', async () => {
     const hash = `sha256:${'ab'.repeat(32)}`
     const nativeAttributes = {
-      inputTokens: 100,
-      outputTokens: 20,
-      finishReason: 'tool-calls',
       [GEN_AI_ATTRIBUTES.operationName]: 'chat',
       [GEN_AI_ATTRIBUTES.outputType]: 'json',
       [GEN_AI_ATTRIBUTES.providerName]: 'openai',

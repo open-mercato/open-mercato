@@ -6,8 +6,8 @@ import { AttachmentStorageConfigurationError } from '../../attachments/lib/drive
 import { clearAttachmentThumbnailCache } from '../../attachments/lib/thumbnailCache'
 import { GET, DELETE, POST, PUT, openApi } from '../api/portal/attachments/route'
 
-jest.mock('../lib/portalAuthGuard', () => ({ resolveLinkedCustomerAuth: async () => mockAuth }))
-jest.mock('../lib/portalClaimAccess', () => ({ loadPortalOwnedClaim: async () => mockOwned ? { id: claimId } : null }))
+jest.mock('../lib/portalAuthGuard', () => ({ resolveAuthorizedLinkedCustomerAuth: async () => mockAuth }))
+jest.mock('../lib/portalClaimAccess', () => ({ loadPortalOwnedClaim: async () => mockOwned ? { id: claimId, status: 'submitted' } : null }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => ({ resolve: mockResolve }) }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: async (_em: unknown, _entity: unknown, where: Record<string, unknown>) =>

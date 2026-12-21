@@ -11,6 +11,8 @@ export const MOVED_CORE_MODULES: Readonly<Record<string, string>> = Object.freez
   customer_groups: '@open-mercato/customer-groups',
   availability: '@open-mercato/availability',
   assisted_selling: '@open-mercato/assisted-selling',
+  ledger: '@open-mercato/ledger',
+  sales_invoices_gl_posting: '@open-mercato/ledger',
 })
 
 export type MovedCoreModuleLocator = Pick<PackageResolver, 'getModulePaths' | 'getPackageRoot'>

@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { CacheStrategy } from '@open-mercato/cache'
+import type { CustomEntityPrivacyPolicy } from '@open-mercato/shared/modules/entities'
 import { CustomEntity } from '@open-mercato/core/modules/entities/data/entities'
 import type { UpsertCustomEntityInput } from '../data/validators'
 
@@ -9,8 +10,12 @@ export async function persistCustomEntityMetadata(
   container: AwilixContainer,
   where: { entityId: string; organizationId: string | null; tenantId: string | null },
   ent: CustomEntity | null,
-  input: Omit<UpsertCustomEntityInput, 'accessRestricted'> & { accessRestricted?: boolean },
+  input: Omit<UpsertCustomEntityInput, 'accessRestricted' | 'privacyPolicy'> & {
+    accessRestricted?: boolean
+    privacyPolicy?: CustomEntityPrivacyPolicy | null
+  },
   accessRestrictedExplicit: boolean,
+  privacyPolicyExplicit: boolean = false,
 ): Promise<CustomEntity> {
   const isCreate = !ent
   if (!ent) {
@@ -23,6 +28,7 @@ export async function persistCustomEntityMetadata(
       isActive: true,
       showInSidebar: false,
       accessRestricted: false,
+      privacyPolicyJson: null,
     })
   }
   ent.label = input.label
@@ -51,6 +57,13 @@ export async function persistCustomEntityMetadata(
     ent.accessRestricted = policyDefault
   } else {
     ent.accessRestricted = ent.accessRestricted ?? false
+  }
+  // Never silently clear or downgrade a privacy classification on a partial upsert.
+  // `privacy_policy_json` changes ONLY when the caller explicitly sends `privacyPolicy`.
+  if (privacyPolicyExplicit) {
+    ent.privacyPolicyJson = input.privacyPolicy ?? null
+  } else if (isCreate) {
+    ent.privacyPolicyJson = null
   }
   ent.updatedAt = new Date()
   em.persist(ent)

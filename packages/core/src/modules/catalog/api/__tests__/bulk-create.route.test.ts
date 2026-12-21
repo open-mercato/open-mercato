@@ -86,7 +86,7 @@ describe('catalog bulk-create routes — organization scoping', () => {
     )
     expect(mockQueue.enqueue).toHaveBeenCalledWith(
       expect.objectContaining({ scope: expect.objectContaining({ organizationId: 'org-b' }) }),
-      { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
+      { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS, jobType: 'catalog:product-bulk-create' },
     )
   })
 

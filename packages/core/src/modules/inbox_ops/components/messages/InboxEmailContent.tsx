@@ -1,6 +1,7 @@
 'use client'
 
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import type { MessageContentProps } from '@open-mercato/shared/modules/messages/types'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { EmailAttachmentsList } from '../attachments/EmailAttachmentsList'
@@ -10,6 +11,7 @@ export function InboxEmailContent({ message, objects }: MessageContentProps) {
   // The mirrored Message links its email as an `inbox_ops`/`inbox_email` object; the attachments are
   // listed from the email itself (never copied onto the Message) and hidden when the viewer may not read it.
   const emailId = objects?.find((object) => object.entityModule === 'inbox_ops' && object.entityType === 'inbox_email')?.entityId ?? null
+  const locale = useLocale()
 
   return (
     <div className="space-y-4">
@@ -28,7 +30,7 @@ export function InboxEmailContent({ message, objects }: MessageContentProps) {
         <h3 className="text-base font-semibold">{message.subject}</h3>
         {message.sentAt ? (
           <p className="text-xs text-muted-foreground">
-            {new Date(message.sentAt).toLocaleString()}
+            {formatDisplayDateTime(message.sentAt, locale)}
           </p>
         ) : null}
       </div>

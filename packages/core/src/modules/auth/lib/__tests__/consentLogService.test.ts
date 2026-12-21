@@ -1,6 +1,6 @@
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ConsentEvent, ConsentSubject, UserConsent } from '../../data/entities'
-import { createConsentLogService } from '../consentLogService'
+import { ConsentWithdrawalConflict, createConsentLogService } from '../consentLogService'
 import { verifyConsentEventIntegrityHash, verifyConsentIntegrityHash } from '../consentIntegrity'
 
 const mockEmitAuthEvent = jest.fn(async () => undefined)
@@ -122,6 +122,27 @@ describe('ConsentLogService', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     process.env.CONSENT_INTEGRITY_SECRET = 'service-test-secret'
+  })
+
+  it('records one withdrawal for the current scoped grant', async () => {
+    const store = createInMemoryEm()
+    const service = createConsentLogService(store.em)
+    const scope = { userId, tenantId, organizationId: orgId, consentType: 'marketing_email' }
+    await service.record({ ...scope, action: 'granted', idempotencyKey: 'grant' })
+    const grant = store.projections[0]
+    const withdrawal = {
+      ...scope,
+      action: 'withdrawn' as const,
+      expectedGrantUpdatedAt: grant.updatedAt ?? grant.createdAt,
+      idempotencyKey: 'withdrawal',
+    }
+
+    await expect(service.record({ ...withdrawal, organizationId: docId })).rejects.toBeInstanceOf(ConsentWithdrawalConflict)
+    await expect(service.record(withdrawal)).resolves.toMatchObject({ deduplicated: false })
+    await expect(service.record(withdrawal)).resolves.toMatchObject({ deduplicated: true })
+    await expect(service.record({ ...withdrawal, idempotencyKey: 'another-withdrawal' })).rejects.toBeInstanceOf(ConsentWithdrawalConflict)
+    expect(store.events.map(({ action }) => action)).toEqual(['granted', 'withdrawn'])
+    expect(grant.isGranted).toBe(false)
   })
 
   it('dual-writes ConsentSubject, ConsentEvent (cev1), and UserConsent (v2) with document snapshot', async () => {
@@ -350,5 +371,95 @@ describe('ConsentLogService', () => {
       idempotencyKey: 'onboarding:req-4:terms:granted',
     })
     expect(reRecorded.subjectRef).not.toBe(recorded.subjectRef)
+  })
+
+  it('runs eraseConsentSubject inside a caller-provided transaction and normalizes userId case', async () => {
+    const store = createInMemoryEm()
+    const service = createConsentLogService(store.em)
+
+    await service.record({
+      userId: userId.toUpperCase(),
+      tenantId,
+      consentType: 'terms',
+      action: 'granted',
+      source: 'onboarding',
+      ipAddress: '198.51.100.12',
+      idempotencyKey: 'onboarding:tx-1:terms:granted',
+    })
+
+    const forkSpy = jest.spyOn(store.em, 'fork')
+    const txSpy = jest.spyOn(store.em, 'transactional')
+
+    const erased = await service.eraseConsentSubject({
+      userId: userId.toUpperCase(),
+      tenantId,
+      tx: store.em,
+    })
+
+    expect(erased).toEqual({
+      found: true,
+      eventsAnonymized: 1,
+      projectionsDeleted: 1,
+      subjectDeleted: true,
+    })
+    expect(forkSpy).not.toHaveBeenCalled()
+    expect(txSpy).not.toHaveBeenCalled()
+    expect(store.subjects).toHaveLength(0)
+    expect(store.projections).toHaveLength(0)
+    expect(store.events[0].ipAddress).toBeNull()
+    expect(store.events[0].anonymizedAt).toBeInstanceOf(Date)
+  })
+
+  it('rejects a stale withdrawal idempotencyKey when the subject has re-granted consent', async () => {
+    const store = createInMemoryEm()
+    const service = createConsentLogService(store.em)
+    const { ConsentWithdrawalConflict } = require('../consentLogService')
+
+    await service.record({
+      userId,
+      tenantId,
+      organizationId: orgId,
+      consentType: 'marketing_email',
+      action: 'granted',
+      source: 'onboarding',
+      idempotencyKey: 'grant-1',
+    })
+    const grant1UpdatedAt = store.projections[0].updatedAt ?? store.projections[0].createdAt
+    const withdrawalKey = `withdrawal:${store.projections[0].id}:${grant1UpdatedAt.toISOString()}`
+
+    await service.record({
+      userId,
+      tenantId,
+      organizationId: orgId,
+      consentType: 'marketing_email',
+      action: 'withdrawn',
+      source: 'profile',
+      idempotencyKey: withdrawalKey,
+      expectedGrantUpdatedAt: grant1UpdatedAt,
+    })
+
+    // Subject re-grants marketing consent
+    await service.record({
+      userId,
+      tenantId,
+      organizationId: orgId,
+      consentType: 'marketing_email',
+      action: 'granted',
+      source: 'profile',
+      idempotencyKey: 'grant-2',
+    })
+    expect(store.projections[0].isGranted).toBe(true)
+
+    // Replayed stale withdrawal with old idempotencyKey must throw ConsentWithdrawalConflict instead of returning deduplicated success
+    await expect(service.record({
+      userId,
+      tenantId,
+      organizationId: orgId,
+      consentType: 'marketing_email',
+      action: 'withdrawn',
+      source: 'profile',
+      idempotencyKey: withdrawalKey,
+      expectedGrantUpdatedAt: grant1UpdatedAt,
+    })).rejects.toBeInstanceOf(ConsentWithdrawalConflict)
   })
 })

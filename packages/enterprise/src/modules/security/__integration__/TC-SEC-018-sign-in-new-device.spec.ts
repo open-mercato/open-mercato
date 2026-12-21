@@ -25,7 +25,8 @@ test('TC-SEC-018: alerts once for a new device without copying raw client data',
     await sweep()
     expect((await notifications()).total).toBe(0)
 
-    await signIn(actor, { userAgent: chromeWindows })
+    const chromeLogin = await signIn(actor, { userAgent: chromeWindows })
+    expect(chromeLogin.deviceCookie).toBeTruthy()
     await expectActivityCount(request, fixture.adminToken, query, 2)
     await sweep()
     await expect.poll(async () => (await notifications()).total, { timeout: 10_000 }).toBe(1)
@@ -42,10 +43,16 @@ test('TC-SEC-018: alerts once for a new device without copying raw client data',
     expect(serialized).not.toContain(chromeWindows)
     expect(serialized).not.toContain(fixtureIp)
 
-    await signIn(actor, { userAgent: chromeWindows })
+    await signIn(actor, { userAgent: chromeWindows, cookie: chromeLogin.deviceCookie! })
     await expectActivityCount(request, fixture.adminToken, query, 3)
     await sweep()
     expect((await notifications()).total).toBe(1)
+
+    // Spoofing the same User-Agent without the signed om_device_id cookie must still trigger a new-device alert
+    await signIn(actor, { userAgent: chromeWindows })
+    await expectActivityCount(request, fixture.adminToken, query, 4)
+    await sweep()
+    await expect.poll(async () => (await notifications()).total, { timeout: 10_000 }).toBe(2)
   } finally {
     await fixture.dispose()
   }

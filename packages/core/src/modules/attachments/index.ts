@@ -10,6 +10,7 @@ export const metadata: ModuleInfo = {
 }
 
 export {
+  type AttachmentDataExitObjectRef,
   type AttachmentOwner,
   type AttachmentProviderCleanup,
   type AttachmentService,
@@ -95,8 +96,24 @@ export {
   isAttachmentAccessRegistryInvalidError,
   syncAttachmentAccessProtection,
 } from './lib/access-protection'
-export { createAttachmentAccessContext, evaluateAttachmentAccess } from './lib/access-runner'
-export type { AttachmentAccessContext, AttachmentAccessResult } from './lib/access-runner'
+export {
+  createAttachmentAccessContext,
+  evaluateAttachmentAccess,
+  ORGANIZATION_BRANDING_LOGO_CHECKER_KEY,
+} from './lib/access-runner'
+export type {
+  AttachmentAccessContext,
+  AttachmentAccessResult,
+  OrganizationBrandingLogoChecker,
+} from './lib/access-runner'
+export {
+  authorizeAttachmentParentEntityRequest,
+  evaluateAttachmentParentEntityAccess,
+  mapAttachmentActionToParentAction,
+  type AttachmentParentEntityAccessResult,
+  type AttachmentParentEntityAction,
+  type AttachmentParentFeatureReader,
+} from './lib/parent-entity-access'
 export { buildAttachmentAccessAuth, evaluateAttachmentRowAccess } from './lib/access-rows'
 export {
   isAttachmentAccessRegistryInvalid,

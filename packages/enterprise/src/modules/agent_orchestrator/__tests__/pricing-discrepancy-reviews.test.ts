@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { AgentPricingDiscrepancy, AgentPricingDiscrepancyReview } from '../data/entities'
 import {
@@ -58,13 +59,19 @@ function review(overrides: Partial<AgentPricingDiscrepancyReview> = {}): AgentPr
   })
 }
 
-function fakeEm(execute: jest.Mock = jest.fn()) {
+function fakeEm(execute: jest.Mock = jest.fn(), events: string[] = []) {
   const em = {
     nativeDelete: jest.fn(async () => 1),
     flush: jest.fn(async () => undefined),
     persist: jest.fn(),
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => Object.assign(new AgentPricingDiscrepancyReview(), data)),
     getConnection: () => ({ execute }),
+    transactional: jest.fn(async <T,>(work: (tx: unknown) => Promise<T>): Promise<T> => {
+      events.push('begin')
+      const result = await work(em)
+      events.push('commit')
+      return result
+    }),
   }
   return em
 }
@@ -197,6 +204,35 @@ describe('reviewPricingDiscrepancy', () => {
     const reviewCall = findOneMock.mock.calls.find((call) => call[1] === AgentPricingDiscrepancyReview)
     expect(reviewCall?.[2]).toEqual({ ...scope, discrepancyId })
     expect(reviewCall?.[4]).toEqual(scope)
+  })
+
+  it('checks the version on the review locked for update and writes in the same transaction', async () => {
+    const existing = review({ status: 'accepted' })
+    const events: string[] = []
+    findOneMock.mockImplementation(async (_em: unknown, entity: unknown, _where: unknown, options?: { lockMode?: unknown }) => {
+      if (entity === AgentPricingDiscrepancy) return discrepancy()
+      if (entity === AgentPricingDiscrepancyReview) {
+        events.push(`lock:${String(options?.lockMode)}`)
+        return existing
+      }
+      return null
+    })
+    const em = fakeEm(jest.fn(), events)
+    em.flush.mockImplementation(async () => {
+      events.push('flush')
+    })
+    await reviewPricingDiscrepancy(em as unknown as EntityManager, { scope, discrepancyId, status: 'dismissed', userId, expectedUpdatedAt: '2026-12-05T00:00:00.000Z' })
+    expect(events).toEqual(['begin', `lock:${String(LockMode.PESSIMISTIC_WRITE)}`, 'flush', 'commit'])
+  })
+
+  it('a stale concurrent review fails inside the transaction and writes nothing', async () => {
+    mockLookups(discrepancy(), review({ updatedAt: new Date('2026-12-07T00:00:00.000Z') }))
+    const em = fakeEm()
+    await expect(
+      reviewPricingDiscrepancy(em as unknown as EntityManager, { scope, discrepancyId, status: 'open', userId, expectedUpdatedAt: '2026-12-05T00:00:00.000Z' }),
+    ).rejects.toMatchObject({ status: 409 })
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(em.nativeDelete).not.toHaveBeenCalled()
   })
 
   it('returns null for an unknown discrepancy', async () => {

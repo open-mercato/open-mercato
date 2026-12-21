@@ -150,6 +150,9 @@ Steps:
 2. **Apply, outside that transaction.** Rebuild the job payload from the envelope and run the shared tail, as
    the worker does. `sendSignal` keeps its own atomic claim, so the following steps (HTTP calls, the next
    agent enqueue) never run inside the claim transaction.
+   If the scoped instance disappears after the claim, return `ignored` after attempting to restore the
+   envelope to the same unresolved attempt. Restoration updates that attempt only when it still exists
+   and has no envelope.
 3. **`user_task`** leaves the step parked and returns `parked`. The external run raised a proposal for a human,
    and the existing dispose path resumes the step.
 4. **`guardrail_blocked`** goes through `resumeInvokeAgentWithGuardrailBlock`.

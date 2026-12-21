@@ -42,11 +42,11 @@ jest.mock('@mdxeditor/editor', () => {
   }
 })
 
-function EditorDialog() {
+function EditorDialog({ elevated = false }: { elevated?: boolean }) {
   return (
     <Dialog>
       <DialogTrigger asChild><Button type="button">Open editor</Button></DialogTrigger>
-      <DialogContent>
+      <DialogContent elevated={elevated}>
         <DialogTitle>Edit notes</DialogTitle>
         <DialogDescription>Change the Markdown notes.</DialogDescription>
         <MdxEditorImpl onChange={jest.fn()} />
@@ -73,6 +73,19 @@ describe('Markdown popup accessibility', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
       await waitFor(() => expect(document.querySelector('.mdxeditor-popup-container')).toBeNull())
     }
+  })
+
+  it('keeps popup options inside an elevated dialog instead of portaling under z-modal-elevated', async () => {
+    renderWithProviders(<><div data-testid="background-content">Background content</div><EditorDialog elevated /></>)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open editor' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit notes' })
+    const heading = await screen.findByRole('option', { name: 'Heading 2' })
+    expect(dialog).toHaveClass('z-modal-elevated')
+    expect(dialog).toContainElement(heading)
+    expect(heading.closest('.mdxeditor-popup-container')?.parentElement).toBe(dialog)
+    expect(heading.closest('[aria-hidden="true"]')).toBeNull()
+    expect(screen.getByTestId('background-content').closest('[aria-hidden="true"]')).not.toBeNull()
   })
 
   it('preserves body-level popup hosting outside a dialog', async () => {

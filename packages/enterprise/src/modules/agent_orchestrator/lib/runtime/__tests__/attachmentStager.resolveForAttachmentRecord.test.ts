@@ -96,11 +96,29 @@ function createHarness(options: {
 describe('attachmentStager resolveForAttachmentRecord routing', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    registerAttachmentAccessResolvers([])
+    registerAttachmentAccessResolvers([{
+      moduleId: 'documents',
+      resolvers: [{
+        id: 'documents.test-owner',
+        targetPartition: 'private',
+        targetEntity: 'documents:document',
+        resolve: async () => ({ ok: true }),
+      }],
+    }])
   })
 
   afterEach(() => {
     registerAttachmentAccessResolvers([])
+  })
+
+  it('rejects a document with no owner resolver before looking up its storage driver', async () => {
+    registerAttachmentAccessResolvers([])
+    const resolveForAttachmentRecord = jest.fn()
+    const { args } = createHarness({ factoryOverride: { resolveForAttachmentRecord } })
+
+    await expect(stageAttachments(args)).rejects.toMatchObject({ status: 403 })
+    expect(resolveForAttachmentRecord).not.toHaveBeenCalled()
+    expect(writeFile).not.toHaveBeenCalled()
   })
 
   it('invokes resolveForAttachmentRecord (not resolveForPartition) when present on the factory', async () => {

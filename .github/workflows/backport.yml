@@ -2,8 +2,8 @@ name: Backport
 
 # Cherry-picks a merged PR onto another line (CONTRIBUTING.md § Releasing): label it
 # `backport release/vX.Y.x` (a fix on main → a release line) or `backport main` (a hotfix that
-# landed on a release line first), before or after the merge. Each label opens one PR; a conflict
-# opens a draft with the conflict committed and instructions on the original PR.
+# landed on a release line first), before or after the merge. Each label opens one ready-for-review
+# PR; a conflict is committed as-is (instructions on the original PR) and fixed during maintenance.
 #
 # `pull_request`, not `pull_request_target`: fork PRs get no secrets, so a merged fork
 # contribution is skipped here and ported by hand.
@@ -45,6 +45,7 @@ jobs:
 
       # Pinned by SHA: this action receives a write token.
       - name: Open backport PRs
+        id: backport
         uses: korthout/backport-action@ad272ff24e4a8593bf18a951a154ae6af93b26b8 # v5.0.0
         with:
           # A PR opened with GITHUB_TOKEN runs no CI, so the backport opens it as the release app.
@@ -60,3 +61,17 @@ jobs:
           pull_title: '${pull_title}'
           add_labels: 'backport,review'
           experimental: '{"conflict_resolution": "draft_commit_conflicts"}'
+
+      # draft_commit_conflicts opens a conflicting backport as a draft; every backport is a normal PR.
+      - name: Mark backport PRs ready for review
+        if: ${{ !cancelled() && steps.backport.outputs.created_pull_numbers != '' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          CREATED_PULL_NUMBERS: ${{ steps.backport.outputs.created_pull_numbers }}
+        run: |
+          for number in $CREATED_PULL_NUMBERS; do
+            if [ "$(gh pr view "$number" --json isDraft --jq .isDraft)" = "true" ]; then
+              gh pr ready "$number"
+            fi
+          done

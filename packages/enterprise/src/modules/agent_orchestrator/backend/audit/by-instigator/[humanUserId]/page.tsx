@@ -9,6 +9,10 @@ import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { loadAuditDealLabels } from '../../../../components/auditLabels'
+import { shortCaseId } from '../../../../components/subjectRef'
 import { formatDateTime } from '../../../../components/types'
 import {
   buildAuditEntryHref,
@@ -25,7 +29,9 @@ type InstigatorEntry = {
   resourceKind: string | null
   resourceId: string | null
   actorUserId: string | null
+  actorUserName?: string | null
   onBehalfOfUserId: string | null
+  onBehalfOfUserName?: string | null
   createdAt: string | null
   via: 'direct' | 'via_agent'
   agentRunId: string | null
@@ -38,42 +44,65 @@ const ENTRY_LINK_CLASS = 'text-xs font-medium text-foreground underline-offset-4
 
 type InstigatorResponse = {
   humanUserId: string
+  humanUserName?: string | null
   items: InstigatorEntry[]
   total: number
+}
+
+type InstigatorChain = {
+  humanUserId: string
+  humanUserName: string | null
+  items: InstigatorEntry[]
+  dealLabels: ReadonlyMap<string, string>
+}
+
+function userLabel(name: string | null | undefined, id: string | null) {
+  if (name) return name
+  return id ? shortCaseId(id) : '—'
 }
 
 export default function InstigatorAuditChainPage({ params }: { params?: { humanUserId?: string } }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
+  const scopeVersion = useOrganizationScopeVersion()
   const humanUserId = params?.humanUserId ?? ''
-  const [data, setData] = React.useState<InstigatorResponse | null>(null)
+  const [chain, setChain] = React.useState<InstigatorChain | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
+  const data = chain?.humanUserId === humanUserId ? chain : null
 
   React.useEffect(() => {
     let cancelled = false
     async function load() {
       setIsLoading(true)
       setError(null)
+      setChain(null)
       const call = await apiCall<InstigatorResponse>(
         `/api/agent_orchestrator/audit/by-instigator/${encodeURIComponent(humanUserId)}`,
         undefined,
         { fallback: { humanUserId, items: [], total: 0 } },
-      )
+      ).catch(() => null)
       if (cancelled) return
-      if (!call.ok) {
+      if (!call?.ok) {
         setError(t('agent_orchestrator.identity.audit.error'))
         setIsLoading(false)
         return
       }
-      setData(call.result ?? { humanUserId, items: [], total: 0 })
+      const humanUserName = call.result?.humanUserName ?? null
+      const items = call.result?.items ?? []
+      const dealLabels = await loadAuditDealLabels(
+        items.filter((entry) => entry.resourceKind === 'customers.deal').map((entry) => entry.resourceId),
+      )
+      if (cancelled) return
+      setChain({ humanUserId, humanUserName, items, dealLabels })
       setIsLoading(false)
     }
     if (humanUserId) void load()
     return () => {
       cancelled = true
     }
-  }, [t, humanUserId])
+  }, [t, humanUserId, scopeVersion])
 
   return (
     <Page>
@@ -84,7 +113,8 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
             {t('agent_orchestrator.identity.audit.description')}
           </p>
           <p className="text-xs text-muted-foreground">
-            {t('agent_orchestrator.identity.audit.instigator')}: <span className="font-mono">{humanUserId}</span>
+            {t('agent_orchestrator.identity.audit.instigator')}:{' '}
+            <span title={humanUserId}>{userLabel(data?.humanUserName, humanUserId)}</span>
           </p>
 
           {isLoading ? (
@@ -105,7 +135,7 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
                       {entry.actionLabel ?? entry.commandId ?? entry.actionType ?? '—'}
                     </span>
                     <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                      {formatDateTime(entry.createdAt, locale) ?? entry.createdAt ?? '—'}
+                      {formatDateTime(entry.createdAt, locale, dateLocaleSettings) ?? entry.createdAt ?? '—'}
                       <StatusBadge variant={entry.via === 'via_agent' ? 'warning' : 'neutral'}>
                         {entry.via === 'via_agent'
                           ? t('agent_orchestrator.identity.audit.viaAgent')
@@ -114,10 +144,16 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
                     </span>
                   </div>
                   {entry.via === 'via_agent' ? (
-                    <p className="text-xs text-muted-foreground">
-                      {t('agent_orchestrator.identity.audit.chain', {
+                    <p
+                      className="text-xs text-muted-foreground"
+                      title={t('agent_orchestrator.identity.audit.chain', {
                         agent: entry.actorUserId ?? '—',
                         human: entry.onBehalfOfUserId ?? '—',
+                      })}
+                    >
+                      {t('agent_orchestrator.identity.audit.chain', {
+                        agent: userLabel(entry.actorUserName, entry.actorUserId),
+                        human: userLabel(entry.onBehalfOfUserName, entry.onBehalfOfUserId),
                       })}
                     </p>
                   ) : null}
@@ -134,7 +170,15 @@ export default function InstigatorAuditChainPage({ params }: { params?: { humanU
                   {entry.resourceKind ? (
                     <p className="font-mono text-xs text-muted-foreground">
                       {entry.resourceKind}
-                      {entry.resourceId ? ` · ${entry.resourceId}` : ''}
+                      {entry.resourceId ? (
+                        <>
+                          {' · '}
+                          <span title={entry.resourceId}>
+                            {(entry.resourceKind === 'customers.deal' ? data.dealLabels.get(entry.resourceId) : undefined)
+                              ?? shortCaseId(entry.resourceId)}
+                          </span>
+                        </>
+                      ) : null}
                     </p>
                   ) : null}
                   <div className="flex flex-wrap gap-x-3 gap-y-1">

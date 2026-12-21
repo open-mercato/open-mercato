@@ -348,6 +348,24 @@ describe('code rule', () => {
   })
 })
 
+describe('delivery_method rule', () => {
+  it('passes when context.deliveryMethodCode matches the configured code', () => {
+    const g = group({ rules: [rule('delivery_method', { deliveryMethodCode: 'standard' })] })
+    expect(evaluateGroup(g, context({ deliveryMethodCode: 'standard' }))).toBe(true)
+  })
+
+  it('fails when context.deliveryMethodCode names a different method', () => {
+    const g = group({ rules: [rule('delivery_method', { deliveryMethodCode: 'standard' })] })
+    expect(evaluateGroup(g, context({ deliveryMethodCode: 'express' }))).toBe(false)
+  })
+
+  it('fails when the context carries no delivery method (every cart-stage caller)', () => {
+    const g = group({ rules: [rule('delivery_method', { deliveryMethodCode: 'standard' })] })
+    expect(evaluateGroup(g, context({ deliveryMethodCode: null }))).toBe(false)
+    expect(evaluateGroup(g, context())).toBe(false)
+  })
+})
+
 describe('exclude_promotional_prices filter (D-R4-16)', () => {
   it('changes the order_value outcome depending on the flag', () => {
     const g = group({
