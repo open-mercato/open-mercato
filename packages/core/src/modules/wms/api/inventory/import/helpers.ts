@@ -6,7 +6,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import {
@@ -17,6 +17,7 @@ import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/c
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { InventoryImportMappingError, parseInventoryImportCsv } from '../../../lib/inventoryImportCsv'
 import { applyInventoryImport, validateInventoryImport } from '../../../lib/inventoryImportService'
+import { enqueueInventoryImport, getInventoryImportJob } from '../../../lib/inventoryImportJobs'
 import {
   inventoryImportApplySchema,
   inventoryImportValidateSchema,
@@ -101,6 +102,27 @@ async function buildImportContext(request: Request): Promise<CommandRuntimeConte
   }
 }
 
+export async function readWmsInventoryImportJob(request: Request) {
+  const { translate } = await resolveTranslations()
+  try {
+    const progressJobId = z.string().uuid().safeParse(new URL(request.url).searchParams.get('progressJobId'))
+    const ctx = await buildImportContext(request)
+    const job = progressJobId.success ? await getInventoryImportJob(ctx, progressJobId.data) : null
+    if (!job) return NextResponse.json({ error: translate('wms.backend.inventory.import.errors.jobNotFound', 'Import job not found.') }, { status: 404 })
+    return NextResponse.json({
+      progressJobId: job.id,
+      status: job.status,
+      processedCount: job.processedCount,
+      totalCount: job.totalCount,
+      result: job.resultSummary,
+      error: job.errorMessage,
+    }, { headers: { 'Cache-Control': 'private, no-store' } })
+  } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    throw error
+  }
+}
+
 async function parseValidatePayload(request: Request): Promise<z.infer<typeof inventoryImportValidateSchema>> {
   const { translate } = await resolveTranslations()
   const contentType = request.headers.get('content-type') ?? ''
@@ -175,10 +197,18 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
       return NextResponse.json(guardResult.body, { status: guardResult.status })
     }
 
-    const result = await applyInventoryImport(ctx, {
-      ...parsed,
-      performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub,
-    })
+    const background = new URL(options.request.url).searchParams.get('async') === '1'
+    if (background && (
+      auth.isApiKey || auth.tenantId !== parsed.tenantId || ctx.selectedOrganizationId !== parsed.organizationId
+    )) {
+      throw new CrudHttpError(403, { error: translate('wms.errors.forbidden', 'Forbidden') })
+    }
+
+    const serverInput = { ...parsed, performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub }
+    const progressJobId = background ? await enqueueInventoryImport(ctx, serverInput) : null
+    const result = progressJobId
+      ? { ok: true, importBatchId: parsed.importBatchId, progressJobId }
+      : await applyInventoryImport(ctx, serverInput)
     if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
       await runCrudMutationGuardAfterSuccess(ctx.container, {
         tenantId: auth.tenantId,
@@ -203,7 +233,7 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
         headers: Object.fromEntries(options.request.headers.entries()),
       },
       response: {
-        statusCode: 200,
+        statusCode: progressJobId ? 202 : 200,
         body: result as Record<string, unknown>,
         headers: {},
       },

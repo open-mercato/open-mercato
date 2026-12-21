@@ -3,6 +3,7 @@ import { PROGRESS_EVENTS } from '../lib/events'
 import {
   calculateEta,
   calculateProgressPercent,
+  PROGRESS_JOB_NON_RESTARTABLE_META_KEY,
   STALE_PENDING_TIMEOUT_SECONDS,
   STALE_SWEEP_ERROR_PREFIX,
   type ProgressServiceContext,
@@ -242,7 +243,184 @@ describe('progress service', () => {
     // a queue retry restarts the whole unit of work, so a genuine failure is restartable.
     const [, filter] = em.nativeUpdate.mock.calls[0]
     expect(filter.errorMessage).toBeUndefined()
+    expect(
+      Object.getOwnPropertySymbols(filter).some((sym) => String(sym).includes(PROGRESS_JOB_NON_RESTARTABLE_META_KEY)),
+    ).toBe(true)
     expect(eventBus.emit).toHaveBeenCalledWith(PROGRESS_EVENTS.JOB_STARTED, expect.objectContaining({ jobId: 'job-1' }))
+  })
+
+  it('startJob — refuses to restart a failed job marked non-restartable (e.g. uncertain enqueue timeout)', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+
+    const job = {
+      id: 'job-1',
+      status: 'failed',
+      jobType: 'catalog.products.bulk_delete',
+      errorMessage: 'Could not confirm the bulk operation was queued in time.',
+      meta: { source: 'catalog.bulk-delete', [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true, enqueueOutcome: 'uncertain' },
+    } as unknown as ProgressJob
+    em.findOneOrFail.mockResolvedValue(job)
+
+    const service = createProgressService(em as never, eventBus)
+    const result = await service.startJob('job-1', baseCtx)
+
+    expect(result.status).toBe('failed')
+    expect(result.errorMessage).toBe('Could not confirm the bulk operation was queued in time.')
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(eventBus.emit).not.toHaveBeenCalled()
+  })
+
+  it('completeJob — refuses to complete a failed job marked non-restartable', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+
+    const job = {
+      id: 'job-1',
+      status: 'failed',
+      jobType: 'catalog.products.bulk_delete',
+      meta: { [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true },
+    } as unknown as ProgressJob
+    em.findOne.mockResolvedValue(job)
+
+    const service = createProgressService(em as never, eventBus)
+    const result = await service.completeJob('job-1', { resultSummary: { affectedCount: 0 } }, baseCtx)
+
+    expect(result.status).toBe('failed')
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(eventBus.emit).not.toHaveBeenCalled()
+  })
+
+  it('failJob — records nonRestartable and merges meta without losing existing metadata', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+
+    const job = {
+      id: 'job-1',
+      jobType: 'catalog.products.bulk_delete',
+      status: 'pending',
+      meta: { source: 'catalog.bulk-delete', scope: 'selected' },
+      tenantId: baseCtx.tenantId,
+    } as unknown as ProgressJob
+    em.findOne.mockResolvedValue(job)
+
+    const service = createProgressService(em as never, eventBus)
+    const result = await service.failJob(
+      'job-1',
+      {
+        errorMessage: 'Enqueue timed out',
+        nonRestartable: true,
+        meta: { enqueueOutcome: 'uncertain' },
+      },
+      baseCtx,
+    )
+
+    expect(result.status).toBe('failed')
+    expect(result.meta).toEqual({
+      source: 'catalog.bulk-delete',
+      scope: 'selected',
+      enqueueOutcome: 'uncertain',
+      [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true,
+    })
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'job-1', status: { $in: ['pending', 'running'] } }),
+      expect.objectContaining({
+        status: 'failed',
+        errorMessage: 'Enqueue timed out',
+        meta: {
+          source: 'catalog.bulk-delete',
+          scope: 'selected',
+          enqueueOutcome: 'uncertain',
+          [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true,
+        },
+      }),
+    )
+  })
+
+  it('failJob — onlyFromPending leaves an already-running job untouched and guards CAS on pending', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+
+    const runningJob = {
+      id: 'job-1',
+      jobType: 'catalog.products.bulk_delete',
+      status: 'running',
+      tenantId: baseCtx.tenantId,
+    } as unknown as ProgressJob
+    em.findOne.mockResolvedValueOnce(runningJob)
+
+    const service = createProgressService(em as never, eventBus)
+    const untouched = await service.failJob(
+      'job-1',
+      { errorMessage: 'Enqueue timed out', nonRestartable: true, onlyFromPending: true },
+      baseCtx,
+    )
+    expect(untouched.status).toBe('running')
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(eventBus.emit).not.toHaveBeenCalled()
+
+    const pendingJob = {
+      id: 'job-2',
+      jobType: 'catalog.products.bulk_delete',
+      status: 'pending',
+      tenantId: baseCtx.tenantId,
+    } as unknown as ProgressJob
+    em.findOne.mockResolvedValueOnce(pendingJob).mockResolvedValueOnce({ ...pendingJob, status: 'failed' })
+    await service.failJob(
+      'job-2',
+      { errorMessage: 'Enqueue timed out', nonRestartable: true, onlyFromPending: true },
+      baseCtx,
+    )
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'job-2', status: 'pending' }),
+      expect.objectContaining({ status: 'failed' }),
+    )
+  })
+
+  it('startJob — returns the reloaded non-restartable failed row when a concurrent failJob wins the CAS race', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+
+    const pendingSnapshot = { id: 'job-1', status: 'pending', jobType: 'catalog.products.bulk_delete' } as ProgressJob
+    const failedFresh = {
+      id: 'job-1',
+      status: 'failed',
+      jobType: 'catalog.products.bulk_delete',
+      errorMessage: 'Enqueue timed out',
+      meta: { [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true },
+    } as unknown as ProgressJob
+    em.findOneOrFail.mockResolvedValueOnce(pendingSnapshot)
+    em.nativeUpdate.mockResolvedValueOnce(0)
+    em.findOne.mockResolvedValueOnce(failedFresh)
+
+    const service = createProgressService(em as never, eventBus)
+    const result = await service.startJob('job-1', baseCtx)
+
+    expect(result.status).toBe('failed')
+    expect(result.errorMessage).toBe('Enqueue timed out')
+    expect(eventBus.emit).not.toHaveBeenCalled()
+  })
+
+  it('markCancelled — refuses to overwrite a non-restartable failed job', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+
+    const job = {
+      id: 'job-1',
+      status: 'failed',
+      jobType: 'catalog.products.bulk_delete',
+      meta: { [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true },
+    } as unknown as ProgressJob
+    em.findOne.mockResolvedValueOnce(job)
+
+    const service = createProgressService(em as never, eventBus)
+    const result = await service.markCancelled('job-1', baseCtx)
+
+    expect(result.status).toBe('failed')
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(eventBus.emit).not.toHaveBeenCalled()
   })
 
   it('startJob — lost transition race returns the fresh row without emitting', async () => {

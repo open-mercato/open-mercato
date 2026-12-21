@@ -716,6 +716,7 @@ async function withImportRowLock<TResult>(
 export async function applyInventoryImport(
   ctx: CommandRuntimeContext,
   input: InventoryImportApplyInput,
+  onProgress?: (processedCount: number) => void | Promise<void>,
 ): Promise<InventoryImportApplyResult> {
   ensureTenantScope(ctx, input.tenantId)
   ensureOrganizationScope(ctx, input.organizationId)
@@ -833,6 +834,8 @@ export async function applyInventoryImport(
           rows: resultRows,
         })
       }
+    } finally {
+      if (onProgress) await onProgress(resultRows.length)
     }
   }
 
