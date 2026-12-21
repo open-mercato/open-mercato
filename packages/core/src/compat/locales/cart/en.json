@@ -18,6 +18,7 @@
   "cart.audit.proposal.reject": "Reject proposal cart",
   "cart.errors.busy": "Cart is busy. Please try again.",
   "cart.errors.code_requires_identified_customer": "This code requires an account linked to a customer. Sign in with a linked account or contact support to link your account.",
+  "cart.errors.payload_too_large": "Request body is too large.",
   "cart.errors.quantity_invalid": "Quantity must be greater than zero, at most 999999999999.9999, and have no more than four decimal places.",
   "cart.errors.store_context_unavailable": "Cart is unavailable for this store right now",
   "cart.errors.unexpected": "Unexpected error",

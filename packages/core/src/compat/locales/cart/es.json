@@ -18,6 +18,7 @@
   "cart.audit.proposal.reject": "Rechazar carrito de propuesta",
   "cart.errors.busy": "El carrito está ocupado. Inténtalo de nuevo.",
   "cart.errors.code_requires_identified_customer": "Este código requiere una cuenta vinculada a un cliente. Inicia sesión con una cuenta vinculada o contacta con soporte para vincular tu cuenta.",
+  "cart.errors.payload_too_large": "El cuerpo de la solicitud es demasiado grande.",
   "cart.errors.quantity_invalid": "La cantidad debe ser mayor que cero, como máximo 999999999999.9999 y tener como máximo cuatro decimales.",
   "cart.errors.store_context_unavailable": "Cart is unavailable for this store right now",
   "cart.errors.unexpected": "Unexpected error",
