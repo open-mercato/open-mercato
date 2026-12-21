@@ -2061,10 +2061,13 @@ const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: st
       : []
     if (input.toStatus === 'resolved') assertCanResolve(lines)
     let activeClaim = claim
-    const initialNormalizedTracking = normalizeReturnTrackingNumber(claim.returnTrackingNumber)
+    const expectedNormalizedTracking = normalizeReturnTrackingNumber(input.expectedReturnTrackingNumber)
     await withAtomicFlush(em, [
       async () => {
         if (input.toStatus === 'received' && input.systemNote === AUTO_RECEIVED_SYSTEM_NOTE) {
+          if (!expectedNormalizedTracking) {
+            throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidTransition' })
+          }
           activeClaim = await requireScopedClaim(em, input.id, scope, {
             lockMode: LockMode.PESSIMISTIC_WRITE,
             refresh: true,
@@ -2073,7 +2076,7 @@ const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: st
             throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidTransition' })
           }
           const lockedTracking = normalizeReturnTrackingNumber(activeClaim.returnTrackingNumber)
-          if (!lockedTracking || (initialNormalizedTracking && lockedTracking !== initialNormalizedTracking)) {
+          if (!lockedTracking || lockedTracking !== expectedNormalizedTracking) {
             throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidTransition' })
           }
           await em.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [

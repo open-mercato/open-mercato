@@ -489,6 +489,7 @@ describe('warranty claim return-shipment tracking subscriber', () => {
         id: CLAIM_ID,
         toStatus: 'received',
         systemNote: SYSTEM_NOTE,
+        expectedReturnTrackingNumber: 'MOCKMV7HCAFNKNQO',
       },
       ctx: expect.objectContaining({
         auth: null,
@@ -770,6 +771,7 @@ describe('warranty claim return-awaiting reconciliation subscriber', () => {
         id: CLAIM_ID,
         toStatus: 'received',
         systemNote: SYSTEM_NOTE,
+        expectedReturnTrackingNumber: 'MOCKMV7HCAFNKNQO',
       },
       ctx: expect.objectContaining({
         auth: null,
@@ -960,6 +962,7 @@ describe('warranty claim transition system note', () => {
         id: CLAIM_ID,
         toStatus: 'received',
         systemNote: SYSTEM_NOTE,
+        expectedReturnTrackingNumber: 'MOCKMV7H',
       }, ctx),
     ).rejects.toMatchObject({
       status: 409,
@@ -1026,7 +1029,12 @@ describe('warranty claim transition system note', () => {
       { ...baseClaim, status: 'cancelled' },
     ]
     await expect(
-      transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'received', systemNote: SYSTEM_NOTE }, ctx),
+      transitionClaimCommand.execute({
+        id: CLAIM_ID,
+        toStatus: 'received',
+        systemNote: SYSTEM_NOTE,
+        expectedReturnTrackingNumber: 'MOCK-1',
+      }, ctx),
     ).rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.invalidTransition' } })
 
     // 2. tracking cleared under lock
@@ -1035,7 +1043,12 @@ describe('warranty claim transition system note', () => {
       { ...baseClaim, returnTrackingNumber: null },
     ]
     await expect(
-      transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'received', systemNote: SYSTEM_NOTE }, ctx),
+      transitionClaimCommand.execute({
+        id: CLAIM_ID,
+        toStatus: 'received',
+        systemNote: SYSTEM_NOTE,
+        expectedReturnTrackingNumber: 'MOCK-1',
+      }, ctx),
     ).rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.invalidTransition' } })
 
     // 3. tracking changed under lock
@@ -1044,11 +1057,120 @@ describe('warranty claim transition system note', () => {
       { ...baseClaim, returnTrackingNumber: 'OTHER-2' },
     ]
     await expect(
-      transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'received', systemNote: SYSTEM_NOTE }, ctx),
+      transitionClaimCommand.execute({
+        id: CLAIM_ID,
+        toStatus: 'received',
+        systemNote: SYSTEM_NOTE,
+        expectedReturnTrackingNumber: 'MOCK-1',
+      }, ctx),
+    ).rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.invalidTransition' } })
+
+    // 4. tracking changed before command entry (both initial and locked reads have OTHER-2 while expected is MOCK-1)
+    mockTransitionClaimQueue = [
+      { ...baseClaim, returnTrackingNumber: 'OTHER-2' },
+      { ...baseClaim, returnTrackingNumber: 'OTHER-2' },
+    ]
+    await expect(
+      transitionClaimCommand.execute({
+        id: CLAIM_ID,
+        toStatus: 'received',
+        systemNote: SYSTEM_NOTE,
+        expectedReturnTrackingNumber: 'MOCK-1',
+      }, ctx),
+    ).rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.invalidTransition' } })
+
+    // 5. missing expectedReturnTrackingNumber fails closed without locking
+    mockTransitionClaimQueue = [{ ...baseClaim }]
+    await expect(
+      transitionClaimCommand.execute({
+        id: CLAIM_ID,
+        toStatus: 'received',
+        systemNote: SYSTEM_NOTE,
+      }, ctx),
     ).rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.invalidTransition' } })
 
     expect(executedSql).toHaveLength(0)
   })
+
+  test('rejects auto-receive when a staff return-label update changes tracking between subscriber lookup and command entry', async () => {
+    const claimWithNewTracking: WarrantyClaim = {
+      id: CLAIM_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      claimNumber: 'WTY-000001',
+      claimType: 'return',
+      status: 'awaiting_return',
+      returnTrackingNumber: 'TRACKING-B',
+      customerId: null,
+      externalRef: null,
+      awaitingStaffReply: false,
+      slaPausedAt: null,
+      updatedAt: new Date(),
+      deletedAt: null,
+    } as WarrantyClaim
+
+    // 1. return-shipment-tracking subscriber matched TRACKING-A, then staff updated claim to TRACKING-B before command entry
+    const deliveredCtx = makeSubscriberContext({
+      shipmentRow: { id: SHIPMENT_ID, tracking_number: 'tracking a', unified_status: 'delivered' },
+      claims: [{ id: CLAIM_ID, claim_number: 'WTY-000001', status: 'awaiting_return', return_tracking_number: 'TRACKING-A', updated_at: new Date() }],
+    })
+    const deliveredMutatedClaim = { ...claimWithNewTracking }
+    deliveredCtx.execute.mockImplementationOnce(async (_commandId, command) => {
+      mockLoadedClaimsById[CLAIM_ID] = deliveredMutatedClaim
+      const result = await transitionClaimCommand.execute(command.input, makeSystemActorTransitionContext())
+      return { result, logEntry: null }
+    })
+
+    await expect(handle(makePayload(), deliveredCtx.context)).resolves.toBeUndefined()
+    expect(deliveredCtx.execute).toHaveBeenCalledTimes(1)
+    expect(deliveredCtx.execute).toHaveBeenCalledWith('warranty_claims.claim.transition', expect.objectContaining({
+      input: expect.objectContaining({
+        id: CLAIM_ID,
+        toStatus: 'received',
+        systemNote: SYSTEM_NOTE,
+        expectedReturnTrackingNumber: 'TRACKINGA',
+      }),
+    }))
+    expect(deliveredMutatedClaim.status).toBe('awaiting_return')
+    expect(mockTimelineEvents).toHaveLength(0)
+    expect(mockLoggerDebug).toHaveBeenCalledWith(
+      expect.stringContaining('claim no longer accepts received transition'),
+      expect.objectContaining({ claimId: CLAIM_ID, shipmentId: SHIPMENT_ID }),
+    )
+    expect(mockLoggerError).not.toHaveBeenCalled()
+
+    // 2. return-awaiting-reconciliation subscriber matched TRACKING-A, then staff updated claim to TRACKING-B before command entry
+    const awaitingCtx = makeSubscriberContext({
+      singleClaimRow: { id: CLAIM_ID, claim_number: 'WTY-000001', status: 'awaiting_return', return_tracking_number: 'TRACKING A', updated_at: new Date() },
+      shipmentRow: { id: SHIPMENT_ID, tracking_number: 'TRACKINGA', unified_status: 'delivered' },
+      competingClaims: [{ id: CLAIM_ID, claim_number: 'WTY-000001', status: 'awaiting_return', return_tracking_number: 'TRACKING A', updated_at: new Date() }],
+    })
+    const awaitingMutatedClaim = { ...claimWithNewTracking }
+    awaitingCtx.execute.mockImplementationOnce(async (_commandId, command) => {
+      mockLoadedClaimsById[CLAIM_ID] = awaitingMutatedClaim
+      const result = await transitionClaimCommand.execute(command.input, makeSystemActorTransitionContext())
+      return { result, logEntry: null }
+    })
+
+    await expect(handleAwaiting(makeStatusChangedPayload(), awaitingCtx.context)).resolves.toBeUndefined()
+    expect(awaitingCtx.execute).toHaveBeenCalledTimes(1)
+    expect(awaitingCtx.execute).toHaveBeenCalledWith('warranty_claims.claim.transition', expect.objectContaining({
+      input: expect.objectContaining({
+        id: CLAIM_ID,
+        toStatus: 'received',
+        systemNote: SYSTEM_NOTE,
+        expectedReturnTrackingNumber: 'TRACKINGA',
+      }),
+    }))
+    expect(awaitingMutatedClaim.status).toBe('awaiting_return')
+    expect(mockTimelineEvents).toHaveLength(0)
+    expect(mockLoggerDebug).toHaveBeenCalledWith(
+      expect.stringContaining('claim no longer accepts received transition'),
+      expect.objectContaining({ claimId: CLAIM_ID, shipmentId: SHIPMENT_ID }),
+    )
+    expect(mockLoggerError).not.toHaveBeenCalled()
+  })
+
   test('accepts only warranty-claim translation keys', () => {
     expect(transitionClaimInputSchema.parse({
       id: CLAIM_ID,
@@ -1083,6 +1205,7 @@ describe('warranty claim transition system note', () => {
       id: CLAIM_ID,
       toStatus: 'received',
       systemNote: SYSTEM_NOTE,
+      expectedReturnTrackingNumber: TRACKING_NUMBER,
     }, makeTransitionCommandContext())
 
     expect(mockTimelineEvents).toHaveLength(1)
@@ -1118,6 +1241,7 @@ describe('warranty claim transition system note', () => {
       id: CLAIM_ID,
       toStatus: 'received',
       systemNote: SYSTEM_NOTE,
+      expectedReturnTrackingNumber: TRACKING_NUMBER,
     }, makeSystemActorTransitionContext())
 
     expect(mockTimelineEvents).toHaveLength(1)

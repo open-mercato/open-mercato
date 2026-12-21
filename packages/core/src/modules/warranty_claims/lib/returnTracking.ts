@@ -258,11 +258,12 @@ export async function executeAutoReceiveTransition(
   input: {
     claimId: string
     shipmentId: string
+    normalizedTracking: string
     scope: WarrantyClaimScope
     logPrefix: string
   },
 ): Promise<AutoReceiveResult> {
-  const { claimId, shipmentId, scope, logPrefix } = input
+  const { claimId, shipmentId, normalizedTracking, scope, logPrefix } = input
   const commandCtx: CommandRuntimeContext = {
     container: container as unknown as AwilixContainer,
     auth: null,
@@ -280,6 +281,7 @@ export async function executeAutoReceiveTransition(
     id: claimId,
     toStatus: 'received',
     systemNote: AUTO_RECEIVED_SYSTEM_NOTE,
+    expectedReturnTrackingNumber: normalizedTracking,
   }
 
   try {

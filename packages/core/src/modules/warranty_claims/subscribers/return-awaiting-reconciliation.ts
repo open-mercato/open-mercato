@@ -213,6 +213,7 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
   const transition = await executeAutoReceiveTransition(container, {
     claimId: claim.id,
     shipmentId: shipment.id,
+    normalizedTracking,
     scope,
     logPrefix: LOG_PREFIX,
   })

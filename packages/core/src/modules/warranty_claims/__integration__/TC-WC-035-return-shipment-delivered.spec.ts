@@ -24,6 +24,7 @@ import {
   readClaimEvents,
   submitAndExpect,
   transitionAndExpect,
+  transitionClaim,
   uniqueLabel,
   type ClaimItem,
 } from './helpers'
@@ -300,8 +301,15 @@ test.describe('TC-WC-035: return shipment delivery receives the warranty claim',
         .toBe(true)
       expect((await readClaim(request, adminToken, claim.id!)).status).toBe('approved')
 
+      const beforeEvents = await readClaimEvents(request, adminToken, claim.id!)
       claim = await readClaim(request, adminToken, claim.id!)
-      claim = await transitionAndExpect(request, adminToken, claim, 'awaiting_return')
+      const awaitingResponse = await transitionClaim(
+        request,
+        adminToken,
+        { id: claim.id!, toStatus: 'awaiting_return' },
+        claim.updatedAt,
+      )
+      expect(awaitingResponse.status(), 'transition to awaiting_return should return 200').toBe(200)
       await drainIntegrationQueue('events')
 
       await expect
@@ -310,6 +318,28 @@ test.describe('TC-WC-035: return shipment delivery receives the warranty claim',
           timeout: 30_000,
         })
         .toBe('received')
+
+      const afterEvents = await readClaimEvents(request, adminToken, claim.id!)
+      expect(afterEvents.length, 'transition and auto-receive should append timeline events').toBeGreaterThan(beforeEvents.length)
+      expect(
+        afterEvents.some(
+          (event) =>
+            event.kind === 'status_changed'
+            && (event.payload as { from?: string; to?: string } | null)?.from === 'approved'
+            && (event.payload as { to?: string } | null)?.to === 'awaiting_return',
+        ),
+        'timeline should include status_changed event to awaiting_return',
+      ).toBe(true)
+      expect(
+        afterEvents.some(
+          (event) =>
+            event.kind === 'status_changed'
+            && (event.payload as { from?: string; to?: string; systemNote?: string } | null)?.from === 'awaiting_return'
+            && (event.payload as { to?: string } | null)?.to === 'received'
+            && (event.payload as { systemNote?: string } | null)?.systemNote === 'warranty_claims.timeline.autoReceivedFromTracking',
+        ),
+        'timeline should include auto-received status_changed event',
+      ).toBe(true)
     } finally {
       await cleanupReceivingClaimFixture(request, adminToken, claimId).catch(() => undefined)
       await deleteCarrierWebhookClaimsInDb(eventIds).catch(() => undefined)
