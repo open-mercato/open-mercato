@@ -1,17 +1,15 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { LOG_FILE, REFUSAL_STATUSES, SETUP_STEP, needsRefusalNote, normalizeRoute, readBrokenTest, readRefusalProblem } from './network-log.mjs'
+import { LOG_FILE, SETUP_STEP, normalizeRoute } from './network-log.mjs'
 
 const ALLOWLIST_PATH = fileURLToPath(new URL('./network-allowlist.json', import.meta.url))
-const OUTCOMES = ['FAIL', 'PRE_EXISTING', 'SCRIPT_ERROR', 'ENVIRONMENT', 'EXPECTED', 'noise']
+const OUTCOMES = ['FAIL', 'PRE_EXISTING', 'SCRIPT_ERROR', 'EXPECTED', 'noise']
 const PRE_EXISTING_PROOF = ['baseSha', 'baseReproduction', 'issue']
-const WRONG_ADDRESS_STATUSES = [400, 404]
+const REFUSAL_STATUSES = [401, 403]
 const MALFORMED_STATUSES = [400, 404, 405, 415, 422]
-const ENVIRONMENT_STATUSES = [502, 503]
 
 const isFilled = (value) => typeof value === 'string' && value.trim().length > 0
-const hasBothSides = (record) => isFilled(record.wrong) && isFilled(record.corrected) && record.wrong.trim() !== record.corrected.trim()
 
 export function parseLog(text) {
   return text.split('\n').filter((line) => line.trim().length > 0).map((line) => JSON.parse(line))
@@ -22,19 +20,8 @@ function parseExpectedError(value) {
   return match ? `${match[1]} ${normalizeRoute(match[2])} ${match[3]}` : null
 }
 
-function readRejection(value, refusal) {
-  if (!needsRefusalNote(value)) return null
-  const problem = readRefusalProblem(value, refusal)
-  if (problem) return problem
-  const brokenTest = readBrokenTest(refusal)
-  return brokenTest
-    ? `${brokenTest} expects this request to succeed, so the refusal breaks existing behavior and is not an expected error`
-    : null
-}
-
 function readExpectations(entries) {
   const expectations = new Map()
-  const rejected = new Map()
   const invalid = new Set()
   for (const run of entries.filter((entry) => entry.kind === 'run')) {
     for (const [step, values] of Object.entries(run.expectedErrors ?? {})) {
@@ -42,70 +29,40 @@ function readExpectations(entries) {
       const accepted = new Set()
       for (const value of values) {
         const expected = parseExpectedError(value)
-        if (!expected) {
-          invalid.add(String(value))
-          continue
-        }
-        const rejection = readRejection(value, run.refusals?.[step]?.[value])
-        if (rejection) rejected.set(`${step} ${expected}`, rejection)
-        else accepted.add(expected)
+        if (expected) accepted.add(expected)
+        else invalid.add(String(value))
       }
       expectations.set(step, accepted)
     }
   }
-  return { expectations, rejected, invalid: [...invalid] }
+  return { expectations, invalid: [...invalid] }
 }
 
 function groupErrors(entries) {
   const details = new Map(entries.filter((entry) => entry.kind === 'detail').map((entry) => [entry.id, entry.message]))
   const groups = new Map()
-  for (const [index, entry] of entries.entries()) {
+  for (const entry of entries) {
     if (entry.kind !== 'http' && entry.kind !== 'pageerror') continue
     const message = entry.kind === 'http' ? details.get(entry.id) : entry.message
     const key = entry.kind === 'http'
       ? `${entry.method} ${entry.route} → ${entry.status}${message ? ` "${message}"` : ''}`
       : `page error: ${message}`
     const id = JSON.stringify([key, entry.step, entry.via])
-    const group = groups.get(id) ?? { key, ...entry, message, count: 0, openedAddresses: new Set() }
+    const group = groups.get(id) ?? { key, ...entry, message, count: 0 }
     group.count += 1
-    group.lastIndex = index
-    group.openedAddresses.add(entry.openedAddress ?? null)
     groups.set(id, group)
   }
   return [...groups.values()]
 }
 
-function checkScriptError(group, record, entries) {
-  if (!hasBothSides(record)) {
-    return 'SCRIPT_ERROR needs "wrong" (the malformed part of your own call) and "corrected" (what you sent instead); a well-formed request the app refused is a FAIL'
+function checkScriptError(group, record) {
+  if (group.via !== 'script') return 'the app itself sent this request, so it cannot be a SCRIPT_ERROR'
+  if (!MALFORMED_STATUSES.includes(group.status)) {
+    return `only a malformed call (${MALFORMED_STATUSES.join(', ')}) can be a SCRIPT_ERROR; a ${group.status} is the app's answer to a well-formed request`
   }
-  if (group.via === 'script') {
-    return MALFORMED_STATUSES.includes(group.status)
-      ? null
-      : `only a malformed call (${MALFORMED_STATUSES.join(', ')}) can be a SCRIPT_ERROR; a ${group.status} is the app's answer to a well-formed request, even when your own earlier step set up that state`
-  }
-  if (group.kind !== 'http' || !WRONG_ADDRESS_STATUSES.includes(group.status)) {
-    return `the app itself caused this error, so it cannot be a SCRIPT_ERROR (only a ${WRONG_ADDRESS_STATUSES.join(' or ')} on a wrong address your script opened can be)`
-  }
-  const [address, ...others] = group.openedAddresses
-  if (others.length > 0 || address !== record.wrong.trim()) {
-    return 'the app itself sent this request: "wrong" must be the one address your script opened with page.goto() for every occurrence'
-  }
-  const reopened = entries.some((entry, index) => index > group.lastIndex
-    && entry.kind === 'goto' && entry.step === group.step && entry.address === record.corrected.trim())
-  return reopened ? null : `run step ${group.step} again at the "corrected" address; the log shows no later page.goto() to it`
-}
-
-function checkEnvironment(group, record, entries) {
-  if (!hasBothSides(record)) {
-    return 'ENVIRONMENT needs "wrong" (the missing or broken setting) and "corrected" (what you set instead)'
-  }
-  if (group.kind !== 'http' || !ENVIRONMENT_STATUSES.includes(group.status)) {
-    return `only a ${ENVIRONMENT_STATUSES.join(' or ')} can be an ENVIRONMENT error; any other status is the app's own answer`
-  }
-  const retried = entries.some((entry, index) => index > group.lastIndex && entry.kind === 'ok'
-    && entry.step === group.step && entry.method === group.method && entry.route === group.route)
-  return retried ? null : `fix the environment and run step ${group.step} again; the log shows no later success of ${group.method} ${group.route} in that step`
+  return isFilled(record.wrong) && isFilled(record.corrected) && record.wrong.trim() !== record.corrected.trim()
+    ? null
+    : 'SCRIPT_ERROR needs "wrong" (the malformed part of your own call) and "corrected" (what you sent instead)'
 }
 
 function isAllowlisted(group, allowlist) {
@@ -113,15 +70,14 @@ function isAllowlisted(group, allowlist) {
     && item.statuses.includes(group.status) && (!item.message || (group.message ?? '').includes(item.message)))
 }
 
-function checkOutcome(group, record, entries) {
+function checkOutcome(group, record) {
   if (!OUTCOMES.includes(record.outcome)) return `outcome must be one of ${OUTCOMES.join(', ')}`
   if (!isFilled(record.why)) return 'explain the outcome in "why"'
   if (record.outcome === 'PRE_EXISTING') {
     const missing = PRE_EXISTING_PROOF.filter((field) => !isFilled(record[field]))
     if (missing.length > 0) return `PRE_EXISTING needs ${missing.join(', ')}; without proof the outcome is FAIL`
   }
-  if (record.outcome === 'SCRIPT_ERROR') return checkScriptError(group, record, entries)
-  if (record.outcome === 'ENVIRONMENT') return checkEnvironment(group, record, entries)
+  if (record.outcome === 'SCRIPT_ERROR') return checkScriptError(group, record)
   if (record.outcome === 'EXPECTED' && !(group.kind === 'http' && REFUSAL_STATUSES.includes(group.status))) {
     return 'only a 401 or 403 can be accepted as EXPECTED after the plan was frozen'
   }
@@ -143,7 +99,7 @@ export function checkNetworkLog({ entries, report, allowlist }) {
   for (const field of ['unexpectedErrors', 'deviations']) {
     if (report && !Array.isArray(report[field])) problems.push(`report.json needs "${field}" (an empty array when there is nothing to list)`)
   }
-  const { expectations, rejected, invalid } = readExpectations(entries)
+  const { expectations, invalid } = readExpectations(entries)
   for (const value of invalid) problems.push(`plan.json expects "${value}", which is not in the form "METHOD /route STATUS"`)
 
   const records = Array.isArray(report?.unexpectedErrors) ? report.unexpectedErrors : []
@@ -151,7 +107,6 @@ export function checkNetworkLog({ entries, report, allowlist }) {
   const steps = new Map(scenario.map((step) => [String(step.step), step.result]))
   const preExistingSteps = new Set()
   for (const group of groupErrors(entries)) {
-    const rejection = group.kind === 'http' ? rejected.get(`${group.step} ${group.method} ${group.route} ${group.status}`) : null
     if (group.kind === 'http') {
       if (expectations.get(group.step)?.has(`${group.method} ${group.route} ${group.status}`)) continue
       if (isAllowlisted(group, allowlist)) continue
@@ -160,10 +115,10 @@ export function checkNetworkLog({ entries, report, allowlist }) {
     const record = records.find((candidate) => candidate.error === group.key && String(candidate.step) === group.step)
     if (!record) {
       unresolved.push({ step: group.step, error: group.key, count: group.count, sentBy: group.via ?? 'page' })
-      problems.push(`${label} is not in unexpectedErrors${rejection ? ` (plan.json expects it, but ${rejection})` : ''}`)
+      problems.push(`${label} is not in unexpectedErrors`)
       continue
     }
-    const problem = checkOutcome(group, record, entries)
+    const problem = checkOutcome(group, record)
     if (problem) {
       problems.push(`${label}: ${problem}`)
       continue

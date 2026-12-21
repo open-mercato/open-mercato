@@ -52,9 +52,8 @@ await log.qaApi('/api/customers/people', { method: 'POST', data: { firstName: 'A
 ```
 
 Use `log.qaApi()` for direct API calls, because the browser listeners do not see
-them. The log keeps method, route, status, the error message, the paths your
-script opened with `page.goto()` and the first success of a request that failed
-earlier in the same step, never request bodies or query strings.
+them. The log keeps method, route, status and the error message, never request
+bodies or query strings.
 
 Use one context per user. Never call `context.clearCookies()` while an app page
 is open: its background requests then fail with 401s that your script caused.
@@ -67,10 +66,6 @@ Never print or store the token.
 
 `POST /api/auth/login` takes a form body (`form: { email, password }` in
 `qaApi()`), not JSON.
-
-Stop the run when a step fails on your own locator or call, fix it and start
-again. Later steps would run on missing data, and a refusal they get, such as a
-409, cannot be filed as a `SCRIPT_ERROR`.
 
 Do not wait for `networkidle`: signed-in pages keep an event stream open
 (`/api/events/stream`), so it never settles. Wait for a visible element instead.

@@ -25,16 +25,14 @@ function createSession(t, steps = [{ id: 1 }, { id: 2 }]) {
   const readEntries = () => parseLog(fs.readFileSync(path.join(artifactsDir, 'network.jsonl'), 'utf8'))
   const run = async (scenario) => {
     const context = new EventEmitter()
-    const page = { address: 'about:blank', url: () => page.address, goto: async (target) => { page.address = new URL(target, baseUrl).href } }
-    context.pages = () => [page]
-    const answer = (url, { method = 'GET', status = 200, body = '', navigation = false } = {}) => {
-      const request = { method: () => method, url: () => url, isNavigationRequest: () => navigation, frame: () => ({ page: () => page }) }
+    const answer = (url, { method = 'GET', status = 200, body = '' } = {}) => {
+      const request = { method: () => method }
       context.emit('request', request)
       return () => context.emit('response', { status: () => status, url: () => url, request: () => request, text: async () => body })
     }
     context.request = { fetch: async () => ({ status: () => 400, text: async () => JSON.stringify({ error: 'Invalid input' }) }) }
     const log = attachNetworkLog(context, { artifactsDir, baseUrl })
-    await scenario({ log, context, answer, page })
+    await scenario({ log, context, answer })
     await log.flush()
   }
   const check = (report) => checkNetworkLog({ entries: readEntries(), report, allowlist })
@@ -112,7 +110,6 @@ test('an error can be explained away only where that is allowed', async (t) => {
   const session = createSession(t)
   await failSaveOnce(session)
   const explain = (record) => session.check({ ...cleanReport, unexpectedErrors: [{ step: 2, error: processesKey, why: 'reason', ...record }] }).problems
-  assert.match(explain({ outcome: 'SCRIPT_ERROR' })[0], /needs "wrong"/)
   assert.match(explain({ outcome: 'SCRIPT_ERROR', wrong: 'mode: single', corrected: 'mode: workflow' })[0], /app itself sent/)
   assert.match(explain({ outcome: 'EXPECTED' })[0], /only a 401 or 403/)
   assert.match(explain({ outcome: 'noise' })[0], /productionEvidence/)
@@ -131,19 +128,10 @@ test('a direct API call with a bad payload can be a SCRIPT_ERROR', async (t) => 
     unexpectedErrors: [{ step: 'setup', error: unresolved[0].error, outcome: 'SCRIPT_ERROR', why: 'lastName was missing', ...record }],
   }).problems
   assert.deepEqual(explain({ wrong: 'no lastName', corrected: 'lastName: "QA"' }), [])
-  assert.match(explain({})[0], /well-formed request the app refused is a FAIL/)
+  assert.match(explain({})[0], /needs "wrong"/)
   assert.match(explain({ wrong: 'no lastName' })[0], /needs "wrong"/)
   assert.match(explain({ wrong: 'same body', corrected: ' same body ' })[0], /needs "wrong"/)
 })
-
-const wrongAddress = '/backend/sales/documents/c'
-const rightAddress = '/backend/sales/documents/532672f6-0000-4000-8000-000000000000'
-const ordersUrl = `${baseUrl}/api/sales/orders?id=c`
-const ordersKey = 'GET /api/sales/orders → 400'
-const explainAddress = (session, record = {}, error = ordersKey) => session.check({
-  ...cleanReport,
-  unexpectedErrors: [{ step: 1, error, outcome: 'SCRIPT_ERROR', why: 'The id came from a wrong regex', wrong: wrongAddress, corrected: rightAddress, ...record }],
-}).problems
 
 test('a direct API call the app refused for its state is never a SCRIPT_ERROR', async (t) => {
   const session = createSession(t)
@@ -159,58 +147,6 @@ test('a direct API call the app refused for its state is never a SCRIPT_ERROR', 
   assert.match(problems[0], /only a malformed call/)
 })
 
-test('a wrong address opened by the script is a SCRIPT_ERROR once the step ran at the right one', async (t) => {
-  const session = createSession(t)
-  await session.run(async ({ log, answer, page }) => {
-    log.step(1)
-    await page.goto(wrongAddress)
-    answer(ordersUrl, { status: 400 })()
-    answer(`${baseUrl}${wrongAddress}`, { status: 404, navigation: true })()
-  })
-  const navigationKey = 'GET /backend/sales/documents/c → 404'
-  const explainBoth = () => session.check({
-    ...cleanReport,
-    unexpectedErrors: [ordersKey, navigationKey].map((error) => ({ step: 1, error, outcome: 'SCRIPT_ERROR', why: 'Wrong regex', wrong: wrongAddress, corrected: rightAddress })),
-  }).problems
-  assert.equal(explainBoth().length, 2)
-  assert.match(explainBoth()[0], /run step 1 again/)
-  await session.run(async ({ log, page }) => {
-    log.step(2)
-    await page.goto(rightAddress)
-    log.step(1)
-  })
-  assert.equal(explainBoth().length, 2, 'another step at the right address does not count')
-  await session.run(async ({ log, page }) => {
-    log.step(1)
-    await page.goto(rightAddress)
-  })
-  assert.deepEqual(explainBoth(), [])
-  assert.match(explainAddress(session, { wrong: '/backend/other' })[0], /app itself sent/)
-})
-
-test('an error the app caused is never a wrong address', async (t) => {
-  const cases = {
-    'a click led to the broken page': ({ page }) => { page.address = `${baseUrl}/backend/sales/orders/broken` },
-    'a server error': ({ answer }) => answer(ordersUrl, { status: 500 })(),
-    'the same error at the right address': async ({ page, answer }) => {
-      answer(ordersUrl, { status: 400 })()
-      await page.goto(rightAddress)
-    },
-  }
-  for (const [name, act] of Object.entries(cases)) {
-    const session = createSession(t)
-    await session.run(async ({ log, answer, page }) => {
-      log.step(1)
-      await page.goto(wrongAddress)
-      await act({ page, answer })
-      if (name !== 'a server error') answer(ordersUrl, { status: 400 })()
-      await page.goto(rightAddress)
-    })
-    const error = name === 'a server error' ? 'GET /api/sales/orders → 500' : ordersKey
-    assert.match(explainAddress(session, {}, error)[0], /app itself/, name)
-  }
-})
-
 test('expectations are frozen by the first run that had the step', async (t) => {
   const recordId = '0b9f8a52-37a5-4c5e-8d7b-0a5f3a1c9e11'
   const session = createSession(t, [{ id: 1, expectedErrors: ['DELETE /api/customers/people/:id 403'] }, { id: 2 }])
@@ -220,100 +156,11 @@ test('expectations are frozen by the first run that had the step', async (t) => 
     log.step(2)
     answer(processesUrl, rejectedSave)()
   })
-  const refusals = { 'PUT /api/agent_orchestrator/processes 400': { onBase: 'refused', evidence: 'The base validator refuses it' } }
-  session.writePlan([{ id: 1 }, { id: 2, expectedErrors: ['PUT /api/agent_orchestrator/processes 400'], refusals }, { id: 3, expectedErrors: ['nonsense'] }])
+  session.writePlan([{ id: 1 }, { id: 2, expectedErrors: ['PUT /api/agent_orchestrator/processes 400'] }, { id: 3, expectedErrors: ['nonsense'] }])
   await session.run(() => undefined)
   const { problems, unresolved } = session.check(cleanReport)
   assert.deepEqual(unresolved.map((entry) => entry.error), [processesKey])
   assert.ok(problems.some((problem) => problem.includes('"nonsense"')))
-})
-
-const ordersUpdate = 'PATCH /api/sales/orders/:id 400'
-const ordersUpdateUrl = `${baseUrl}/api/sales/orders/0b9f8a52-37a5-4c5e-8d7b-0a5f3a1c9e11`
-const announced = { onBase: 'worked', evidence: 'The base route saves a currency change', announcedIn: 'Spec: "a currency change on an order with lines is refused"' }
-
-test('a refusal the plan expects needs a note on what the base branch does', async (t) => {
-  const plan = (refusal) => [{ id: 1, expectedErrors: [ordersUpdate], refusals: refusal ? { [ordersUpdate]: refusal } : {} }]
-  const refused = (refusal) => {
-    const session = createSession(t, plan(refusal))
-    return session.run(() => undefined)
-  }
-  await assert.rejects(refused(undefined), /needs a "refusals" entry/)
-  await assert.rejects(refused({ onBase: 'worked', evidence: 'base saves it' }), /announcedIn/)
-  await assert.rejects(refused({ ...announced, existingTests: [{ file: 'TC-SALES-2453.spec.ts' }] }), /existingTests/)
-  await assert.rejects(refused({ onBase: 'unknown', evidence: 'x' }), /onBase/)
-  const session = createSession(t, [{ id: 1, expectedErrors: ['DELETE /api/customers/people/:id 403', 'GET /api/x 429'], refusals: { 'GET /api/x 429': { onBase: 'refused', evidence: 'Rate limit on base' } } }])
-  await session.run(() => undefined)
-})
-
-test('a refusal that breaks an existing test is not an expected error', async (t) => {
-  const outcome = async (existingTests) => {
-    const session = createSession(t, [{ id: 1, expectedErrors: [ordersUpdate], refusals: { [ordersUpdate]: { ...announced, existingTests } } }])
-    await session.run(({ log, answer }) => {
-      log.step(1)
-      answer(ordersUpdateUrl, { method: 'PATCH', status: 400 })()
-    })
-    return session.check(cleanReport).problems
-  }
-  assert.deepEqual(await outcome([{ file: 'orders.route.test.ts', expects: 'refusal' }]), [])
-  const broken = await outcome([{ file: 'TC-SALES-2453-DOC.spec.ts', expects: 'success' }])
-  assert.equal(broken.length, 1)
-  assert.match(broken[0], /TC-SALES-2453-DOC\.spec\.ts expects this request to succeed/)
-})
-
-test('an environment error counts only once the same request succeeds in the same step', async (t) => {
-  const session = createSession(t)
-  const inviteUrl = `${baseUrl}/api/auth/users/invite`
-  const inviteKey = 'POST /api/auth/users/invite → 502'
-  await session.run(({ log, answer }) => {
-    log.step(1)
-    answer(inviteUrl, { method: 'POST', status: 502 })()
-  })
-  const explain = (record) => session.check({
-    ...cleanReport,
-    unexpectedErrors: [{ step: 1, error: inviteKey, outcome: 'ENVIRONMENT', why: 'No mail server was configured', wrong: 'SMTP_HOST unset', corrected: 'SMTP_HOST=127.0.0.1 with a local mailbox', ...record }],
-  }).problems
-  assert.match(explain({ corrected: '' })[0], /ENVIRONMENT needs "wrong"/)
-  assert.match(explain()[0], /run step 1 again/)
-  await session.run(({ log, answer }) => {
-    log.step(2)
-    answer(inviteUrl, { method: 'POST' })()
-  })
-  assert.match(explain()[0], /run step 1 again/, 'a success in another step does not count')
-  await session.run(({ log, answer }) => {
-    log.step(1)
-    answer(inviteUrl, { method: 'POST' })()
-    answer(inviteUrl, { method: 'POST' })()
-  })
-  assert.deepEqual(explain(), [])
-  assert.equal(session.readEntries().filter((entry) => entry.kind === 'ok').length, 1)
-})
-
-test('a direct API call that succeeds after a failure is logged once', async (t) => {
-  const session = createSession(t)
-  await session.run(async ({ log, context }) => {
-    log.step(1)
-    await log.qaApi('/api/customers/people', { method: 'POST' })
-    context.request = { fetch: async () => ({ status: () => 201, text: async () => '{}' }) }
-    await log.qaApi('/api/customers/people', { method: 'POST' })
-    await log.qaApi('/api/customers/people', { method: 'POST' })
-  })
-  assert.deepEqual(session.readEntries().filter((entry) => entry.kind === 'ok').map(({ via, step, method, route }) => ({ via, step, method, route })),
-    [{ via: 'script', step: '1', method: 'POST', route: '/api/customers/people' }])
-})
-
-test('only a gateway error can be an environment error', async (t) => {
-  const session = createSession(t)
-  await session.run(({ log, answer }) => {
-    log.step(1)
-    answer(processesUrl, rejectedSave)()
-    answer(processesUrl, { method: 'PUT' })()
-  })
-  const problems = session.check({
-    ...cleanReport,
-    unexpectedErrors: [{ step: 1, error: processesKey, outcome: 'ENVIRONMENT', why: 'Fixture mode', wrong: 'mode: single', corrected: 'mode: workflow' }],
-  }).problems
-  assert.match(problems[0], /only a 502 or 503/)
 })
 
 test('an allowlisted refusal must also carry its known message', async (t) => {
@@ -358,9 +205,8 @@ test('a late response belongs to the step that sent the request', async (t) => {
 
 test('uncaught page errors need an outcome and query strings are never stored', async (t) => {
   const session = createSession(t)
-  await session.run(async ({ log, answer, context, page }) => {
+  await session.run(({ log, answer, context }) => {
     log.step(1)
-    await page.goto('/reset?token=raw-token')
     context.emit('weberror', { error: () => new Error('items is undefined') })
     answer(`${baseUrl}/api/auth/reset?token=raw-token`, { status: 410 })()
   })
