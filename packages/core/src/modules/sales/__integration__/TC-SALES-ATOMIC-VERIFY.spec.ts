@@ -6,8 +6,8 @@ import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { withNextRuntime } from '@open-mercato/core/helpers/integration/nextRuntime'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
-import { withNextRuntime } from '../../customer_accounts/__integration__/helpers/nextRuntime'
 import { listActionLogs } from '@open-mercato/core/modules/audit_logs/__integration__/helpers/auditLogsApi'
 
 export const integrationMeta = { dependsOnModules: ['audit_logs'] }
