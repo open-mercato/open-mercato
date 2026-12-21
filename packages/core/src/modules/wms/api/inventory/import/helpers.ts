@@ -1,3 +1,4 @@
+import { translateMappingConflicts } from '../../../lib/mapping-errors'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -14,7 +15,7 @@ import {
 } from '@open-mercato/shared/lib/crud/mutation-guard'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { parseInventoryImportCsv } from '../../../lib/inventoryImportCsv'
+import { InventoryImportMappingError, parseInventoryImportCsv } from '../../../lib/inventoryImportCsv'
 import { applyInventoryImport, validateInventoryImport } from '../../../lib/inventoryImportService'
 import {
   inventoryImportApplySchema,
@@ -221,6 +222,15 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
   } catch (error) {
     if (error instanceof CrudHttpError) {
       return NextResponse.json(error.body, { status: error.status })
+    }
+    if (error instanceof InventoryImportMappingError) {
+      return NextResponse.json(
+        {
+          error: translateMappingConflicts(error.conflicts, translate),
+          conflicts: error.conflicts,
+        },
+        { status: 400 },
+      )
     }
     if (error instanceof z.ZodError) {
       return NextResponse.json(

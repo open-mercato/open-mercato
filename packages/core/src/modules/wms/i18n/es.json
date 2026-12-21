@@ -1,4 +1,12 @@
 {
+  "wms.errors.mapping.invalid_column_index": "Posición de columna {positions} no válida para «{field}». Seleccione una posición válida antes de importar.",
+  "wms.errors.mapping.header_mismatch": "El encabezado de la columna {positions} ya no coincide con «{field}». Seleccione de nuevo la posición de columna antes de importar.",
+  "wms.errors.mapping.duplicate_target_field": "Varias columnas CSV están asignadas a «{target}» (columnas {positions}). Asigne solo una columna a cada campo de destino antes de importar.",
+  "wms.errors.mapping.duplicate_column_index": "La columna {positions} («{field}») está asignada varias veces. Mantenga una sola asignación por columna de origen.",
+  "wms.errors.mapping.blank_column": "La asignación de una columna vacía requiere una posición de columna explícita antes de importar.",
+  "wms.errors.mapping.ambiguous_header": "Asignación de columna ambigua para «{field}» (columnas {positions}). Seleccione una posición de columna específica antes de importar.",
+  "wms.backend.inventory.import.mapping.duplicateTargets": "Varias columnas están asignadas al mismo campo. Omita o reasigne los duplicados antes de continuar: {targets}",
+  "wms.backend.inventory.import.mapping.columnPosition": "Columna {index}",
   "notifications.categories.wms": "Almacén",
   "search.entityType.wms.inventory_lot": "Lote de inventario",
   "search.entityType.wms.product_inventory_profile": "Perfil de inventario",

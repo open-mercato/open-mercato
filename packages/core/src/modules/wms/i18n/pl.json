@@ -1,4 +1,12 @@
 {
+  "wms.errors.mapping.invalid_column_index": "Nieprawidłowa pozycja kolumny {positions} dla „{field}”. Przed importem wybierz prawidłową pozycję kolumny.",
+  "wms.errors.mapping.header_mismatch": "Nagłówek kolumny {positions} nie odpowiada już „{field}”. Przed importem ponownie wybierz pozycję kolumny.",
+  "wms.errors.mapping.duplicate_target_field": "Wiele kolumn CSV jest mapowanych na „{target}” (kolumny {positions}). Przed importem przypisz tylko jedną kolumnę do każdego pola docelowego.",
+  "wms.errors.mapping.duplicate_column_index": "Kolumna {positions} („{field}”) jest mapowana wielokrotnie. Zachowaj jedno mapowanie na kolumnę źródłową.",
+  "wms.errors.mapping.blank_column": "Mapowanie pustej kolumny wymaga jawnego wskazania pozycji kolumny przed importem.",
+  "wms.errors.mapping.ambiguous_header": "Niejednoznaczne mapowanie kolumny „{field}” (kolumny {positions}). Przed importem wybierz konkretną pozycję kolumny.",
+  "wms.backend.inventory.import.mapping.duplicateTargets": "Wiele kolumn jest zmapowanych do tego samego pola. Pomiń lub zmień mapowanie duplikatów przed kontynuacją: {targets}",
+  "wms.backend.inventory.import.mapping.columnPosition": "Kolumna {index}",
   "notifications.categories.wms": "Magazyn",
   "search.entityType.wms.inventory_lot": "Partia zapasu",
   "search.entityType.wms.product_inventory_profile": "Profil zapasu",

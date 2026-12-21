@@ -1,4 +1,12 @@
 {
+  "wms.errors.mapping.invalid_column_index": "Invalid column position {positions} for \"{field}\". Select a valid column position before importing.",
+  "wms.errors.mapping.header_mismatch": "The header at column {positions} no longer matches \"{field}\". Select the column position again before importing.",
+  "wms.errors.mapping.duplicate_target_field": "Multiple CSV columns map to \"{target}\" (columns {positions}). Keep only one column mapped to each target field before importing.",
+  "wms.errors.mapping.duplicate_column_index": "Column {positions} (\"{field}\") is mapped more than once. Keep a single mapping per source column.",
+  "wms.errors.mapping.blank_column": "Blank column mapping requires an explicit column position before importing.",
+  "wms.errors.mapping.ambiguous_header": "Ambiguous column mapping for \"{field}\" (columns {positions}). Select a specific column position before importing.",
+  "wms.backend.inventory.import.mapping.duplicateTargets": "Multiple columns are mapped to the same field. Skip or remap duplicates before continuing: {targets}",
+  "wms.backend.inventory.import.mapping.columnPosition": "Column {index}",
   "notifications.categories.wms": "Warehouse",
   "search.entityType.wms.inventory_lot": "Inventory lot",
   "search.entityType.wms.product_inventory_profile": "Inventory profile",

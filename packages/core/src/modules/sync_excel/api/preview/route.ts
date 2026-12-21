@@ -1,13 +1,19 @@
+import { Attachment } from '../../../attachments/data/entities'
+import { createSyncExcelUploadReadStream } from '../../lib/upload-storage'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { z } from 'zod'
 import { syncExcelPreviewQuerySchema, syncExcelUploadResponseSchema } from '../../data/validators'
 import { SyncExcelUpload } from '../../data/entities'
 import { buildSuggestedMapping } from '../../lib/mapping'
+import { parseCsvDocumentBatches, type CsvPreviewRowValues } from '../../lib/parser'
 import { resolveSyncExcelConcreteScope } from '../../lib/scope'
+import { findDuplicateHeaderLabels, hasDuplicateCsvHeaders } from '../../lib/source-mapping'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['sync_excel.view'] },
@@ -74,6 +80,41 @@ export async function GET(request: Request) {
 
   const entityType = parsedQuery.data.entityType ?? upload.entityType
   const suggestedMapping = buildSuggestedMapping(entityType, upload.headers)
+  let sampleRowValues: CsvPreviewRowValues[]
+  let sampleRows = upload.sampleRows
+
+  if (upload.totalRows === 0 && upload.sampleRows.length === 0) {
+    sampleRowValues = []
+  } else if (!hasDuplicateCsvHeaders(upload.headers)) {
+    sampleRowValues = upload.sampleRows.map((row) =>
+      upload.headers.map((header) => (Object.prototype.hasOwnProperty.call(row, header) ? row[header] : null)),
+    )
+  } else {
+    const duplicateLabels = findDuplicateHeaderLabels(upload.headers)
+    sampleRows = upload.sampleRows.map((row) =>
+      Object.fromEntries(Object.entries(row).filter(([key]) => !duplicateLabels.has(key))),
+    )
+    try {
+      const attachment = await findOneWithDecryption(em, Attachment, {
+        id: upload.attachmentId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      }, undefined, scope)
+      if (!attachment) return NextResponse.json({ error: (await resolveTranslations()).translate('sync_excel.errors.positionalPreview', 'Failed to load positional preview rows.') }, { status: 404 })
+      const maxSampleRows = Math.min(Math.max(upload.sampleRows.length, upload.totalRows, 1), 5)
+      sampleRowValues = []
+      for await (const batch of parseCsvDocumentBatches(await createSyncExcelUploadReadStream(attachment), {
+        batchSize: maxSampleRows,
+        startOffset: 0,
+      })) {
+        sampleRowValues = batch.rowValues.slice(0, maxSampleRows)
+        break
+      }
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { module: 'sync_excel', code: 'sync_excel.preview_stream_failed' })
+      return NextResponse.json({ error: (await resolveTranslations()).translate('sync_excel.errors.positionalPreview', 'Failed to load positional preview rows.') }, { status: 500 })
+    }
+  }
 
   return NextResponse.json(syncExcelUploadResponseSchema.parse({
     uploadId: upload.id,
@@ -82,7 +123,8 @@ export async function GET(request: Request) {
     fileSize: upload.fileSize,
     entityType,
     headers: upload.headers,
-    sampleRows: upload.sampleRows,
+    sampleRows,
+    sampleRowValues,
     totalRows: upload.totalRows,
     suggestedMapping,
   }))
