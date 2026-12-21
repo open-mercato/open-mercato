@@ -6,7 +6,12 @@ import type { UnifiedPaymentStatus } from '@open-mercato/shared/modules/payment_
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { reportAutopayError } from '../../lib/error-reporting'
-import { isWellFormedOrderId, pickReturnTarget, readReturnTargets } from '../../lib/launch'
+import {
+  isWellFormedOrderId,
+  readReturnTargets,
+  resolveReturnOutcome,
+  type ReturnPageKind,
+} from '../../lib/launch'
 import {
   findAutopayCandidates,
   limitPublicRequest,
@@ -37,6 +42,42 @@ function reportUnreadableCredentialsOnce(error: Error & { reason?: string }, ten
     tenantId,
     ...(error.reason ? { reason: error.reason } : {}),
   })
+}
+
+type Translate = (key: string, fallback: string) => string
+
+function returnPageCopy(kind: ReturnPageKind, t: Translate): { title: string; message: string } {
+  switch (kind) {
+    case 'pending':
+      return {
+        title: t('gateway_autopay.return.pendingTitle', 'Payment in progress'),
+        message: t(
+          'gateway_autopay.return.pending',
+          'Your payment is still being processed. The shop will update the order as soon as Autopay confirms it; you can close this window.',
+        ),
+      }
+    case 'unconfirmed':
+      return {
+        title: t('gateway_autopay.return.unconfirmedTitle', 'Payment not confirmed yet'),
+        message: t(
+          'gateway_autopay.return.unconfirmed',
+          'We could not confirm the result of this payment yet. Check the payment status in the shop before treating it as paid.',
+        ),
+      }
+    case 'not_completed':
+      return {
+        title: t('gateway_autopay.return.notCompletedTitle', 'Payment not completed'),
+        message: t(
+          'gateway_autopay.return.notCompleted',
+          'The payment was not completed. You can go back to the shop and try again.',
+        ),
+      }
+    case 'settled':
+      return {
+        title: t('gateway_autopay.return.doneTitle', 'Payment status updated'),
+        message: t('gateway_autopay.return.done', 'You can close this window and return to the shop.'),
+      }
+  }
 }
 
 export const metadata = {
@@ -117,14 +158,12 @@ export async function GET(req: Request) {
       reportAutopayError(error, 'gateway_autopay.return_failed')
     }
 
-    const target = pickReturnTarget(status, readReturnTargets(readTransactionMetadata(transaction).returnTargets))
-    if (target) return redirectResponse(target)
+    const outcome = resolveReturnOutcome(status, readReturnTargets(readTransactionMetadata(transaction).returnTargets))
+    if (outcome.kind === 'redirect') return redirectResponse(outcome.url)
     return messageResponse(
-      {
-        title: t('gateway_autopay.return.doneTitle', 'Payment status updated'),
-        message: t('gateway_autopay.return.done', 'You can close this window and return to the shop.'),
-      },
+      returnPageCopy(outcome.kind, t),
       200,
+      outcome.shopUrl ? { href: outcome.shopUrl, label: t('gateway_autopay.return.backToShop', 'Back to the shop') } : null,
     )
   } catch (error) {
     reportAutopayError(error, 'gateway_autopay.return_failed')
@@ -141,8 +180,14 @@ export const openApi = {
       summary: 'Verify the signed return from Autopay, refresh the payment status and send the payer back to the shop',
       tags: ['Autopay'],
       responses: [
-        { status: 200, description: 'Status refreshed; no shop return address was stored for this payment' },
-        { status: 302, description: 'Redirect to the shop success or cancel page' },
+        {
+          status: 200,
+          description: 'Status refreshed; the payer sees a status page instead of a redirect: payment still in progress or settled with no shop address stored, not completed with no cancel address stored, or a status the gateway could not confirm (with a link back to the shop)',
+        },
+        {
+          status: 302,
+          description: 'Redirect to the shop success page (paid, or still pending: the shop reads the final status through the API) or cancel page (failed, cancelled, expired)',
+        },
         { status: 400, description: 'The return could not be matched to exactly one payment' },
         { status: 429, description: 'Too many requests' },
         { status: 500, description: 'The return could not be processed' },

@@ -7,7 +7,9 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CustomerEntity, CustomerEntityRole } from '../data/entities'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { CustomerDictionaryEntry, CustomerEntity, CustomerEntityRole } from '../data/entities'
 import {
   entityRoleCreateSchema,
   entityRoleUpdateSchema,
@@ -130,6 +132,86 @@ async function loadEntityRoleSnapshot(
   }
 }
 
+const POSTGRES_UNIQUE_VIOLATION = '23505'
+const ACTIVE_ROLE_UNIQUE_CONSTRAINT = 'customer_entity_roles_active_unique'
+
+type TranslateFn = Awaited<ReturnType<typeof resolveTranslations>>['translate']
+
+function isActiveRoleUniqueViolation(error: unknown): boolean {
+  const candidates = [
+    error,
+    error && typeof error === 'object' ? (error as { cause?: unknown }).cause : null,
+  ]
+  return candidates.some((candidate) => {
+    if (!candidate || typeof candidate !== 'object') return false
+    const code = (candidate as { code?: unknown }).code
+    const constraint = (candidate as { constraint?: unknown }).constraint
+    return code === POSTGRES_UNIQUE_VIOLATION && (!constraint || constraint === ACTIVE_ROLE_UNIQUE_CONSTRAINT)
+  })
+}
+
+async function resolveRoleTypeOrganizationChain(
+  em: EntityManager,
+  tenantId: string,
+  organizationId: string,
+): Promise<string[]> {
+  const organization = await findOneWithDecryption(
+    em,
+    Organization,
+    { id: organizationId, tenant: tenantId, deletedAt: null },
+    { fields: ['id', 'ancestorIds'] },
+    { tenantId, organizationId },
+  )
+  const ancestors = Array.isArray(organization?.ancestorIds)
+    ? organization.ancestorIds
+        .map((value) => (typeof value === 'string' ? value.trim() : ''))
+        .filter(Boolean)
+    : []
+  return Array.from(new Set([organizationId, ...ancestors.reverse()]))
+}
+
+async function assertRoleTypeConfigured(
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+  roleType: string,
+  translate: TranslateFn,
+): Promise<void> {
+  const organizationChain = await resolveRoleTypeOrganizationChain(em, scope.tenantId, scope.organizationId)
+  const entry = await findOneWithDecryption(
+    em,
+    CustomerDictionaryEntry,
+    {
+      tenantId: scope.tenantId,
+      organizationId: { $in: organizationChain },
+      kind: 'person_company_role',
+      value: roleType,
+    },
+    { fields: ['id'] },
+    scope,
+  )
+  if (entry) return
+  const message = translate('customers.errors.invalid_role_type', 'Role type is not configured in the dictionary')
+  throw new CrudHttpError(400, { error: message, fieldErrors: { roleType: message } })
+}
+
+async function assertAssignableUserExists(
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+  userId: string,
+  translate: TranslateFn,
+): Promise<void> {
+  const user = await findOneWithDecryption(
+    em,
+    User,
+    { id: userId, tenantId: scope.tenantId, deletedAt: null },
+    { fields: ['id'] },
+    scope,
+  )
+  if (user) return
+  const message = translate('customers.errors.invalid_role_user', 'User not found')
+  throw new CrudHttpError(400, { error: message, fieldErrors: { userId: message } })
+}
+
 const createEntityRoleCommand: CommandHandler<EntityRoleCreateInput, { roleId: string; wasUndelete: boolean; previousUserId: string | null; previousDeletedAt: string | null }> = {
   id: 'customers.entityRoles.create',
   async execute(rawInput, ctx) {
@@ -141,6 +223,19 @@ const createEntityRoleCommand: CommandHandler<EntityRoleCreateInput, { roleId: s
     await ensureOrganizationBelongsToTenant(em, parsed)
     const entity = await requireCustomerEntity(em, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, parsed.entityType, 'Customer not found')
     ensureSameScope(entity, parsed.organizationId, parsed.tenantId)
+    const { translate } = await resolveTranslations()
+    await assertRoleTypeConfigured(
+      em,
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+      parsed.roleType,
+      translate,
+    )
+    await assertAssignableUserExists(
+      em,
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+      parsed.userId,
+      translate,
+    )
 
     const activeExisting = await findOneWithDecryption(
       em,
@@ -157,7 +252,9 @@ const createEntityRoleCommand: CommandHandler<EntityRoleCreateInput, { roleId: s
       { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
     )
     if (activeExisting) {
-      throw new CrudHttpError(409, { error: 'Role type already assigned for this entity' })
+      throw new CrudHttpError(409, {
+        error: translate('customers.errors.role_already_assigned', 'Role type already assigned for this entity'),
+      })
     }
 
     const softDeleted = await findOneWithDecryption(
@@ -195,7 +292,16 @@ const createEntityRoleCommand: CommandHandler<EntityRoleCreateInput, { roleId: s
       })
       em.persist(role)
     }
-    await em.flush()
+    try {
+      await em.flush()
+    } catch (error) {
+      if (isActiveRoleUniqueViolation(error)) {
+        throw new CrudHttpError(409, {
+          error: translate('customers.errors.role_already_assigned', 'Role type already assigned for this entity'),
+        })
+      }
+      throw error
+    }
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -346,9 +452,16 @@ const updateEntityRoleCommand: CommandHandler<EntityRoleUpdateInput, { roleId: s
       undefined,
       { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
     )
+    const { translate } = await resolveTranslations()
     if (!role) {
-      throw notFound('Role not found')
+      throw notFound(translate('customers.errors.role_not_found', 'Role not found'))
     }
+    await assertAssignableUserExists(
+      em,
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+      parsed.userId,
+      translate,
+    )
 
     role.userId = parsed.userId
     await em.flush()
@@ -450,7 +563,8 @@ const deleteEntityRoleCommand: CommandHandler<EntityRoleDeleteInput, { roleId: s
       { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
     )
     if (!role) {
-      throw notFound('Role not found')
+      const { translate } = await resolveTranslations()
+      throw notFound(translate('customers.errors.role_not_found', 'Role not found'))
     }
 
     role.deletedAt = new Date()

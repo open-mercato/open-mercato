@@ -631,11 +631,14 @@ async function projectNotificationChanges(
       ...policy.filters,
     }, {}, targetScope)
     if (!context) return result
-
     const neededRelatedPrefixes = new Set(
       resolvedRows.filter((row) => row.source !== 'primary').map((row) => row.source),
     )
-    const relatedContexts = new Map<string, { entityId: string; context: Record<string, unknown> }>()
+    const relatedContexts = new Map<string, {
+      entityId: string
+      context: Record<string, unknown>
+      properties: Record<string, { hidden?: boolean }>
+    }>()
     for (const prefix of neededRelatedPrefixes) {
       const related = policy.relatedPrefixes?.[prefix]
       if (!related) continue
@@ -648,7 +651,11 @@ async function projectNotificationChanges(
         ...('deletedAt' in relatedMetadata.properties ? { deletedAt: null } : {}),
       }, {}, targetScope)
       if (relatedContext) {
-        relatedContexts.set(prefix, { entityId: related.entityId, context: relatedContext })
+        relatedContexts.set(prefix, {
+          entityId: related.entityId,
+          context: relatedContext,
+          properties: relatedMetadata.properties as Record<string, { hidden?: boolean }>,
+        })
       }
     }
 
@@ -661,6 +668,7 @@ async function projectNotificationChanges(
       const [current] = primaryGoverned
         ? await access.projectRows(entityId, subject, [{ ...context }])
         : [{ ...context }]
+      if (!current) continue
       const projectedRelated = new Map<string, Record<string, unknown> | undefined>()
       for (const [prefix, related] of relatedContexts.entries()) {
         const [projected] = fieldHookAppliesTo(access.fieldHook, related.entityId)
@@ -670,7 +678,10 @@ async function projectNotificationChanges(
       }
       const rows = resolvedRows.flatMap((row) => {
         const sourceRow = row.source === 'primary' ? current : projectedRelated.get(row.source)
-        if (!sourceRow || !Object.hasOwn(sourceRow, row.key)) return []
+        const properties = row.source === 'primary'
+          ? (metadata.properties as Record<string, { hidden?: boolean }>)
+          : relatedContexts.get(row.source)?.properties
+        if (!sourceRow || properties?.[row.key]?.hidden || !Object.hasOwn(sourceRow, row.key)) return []
         const value = sourceRow[row.key]
         if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) return []
         return [{ field: row.field, current: value === null ? '-' : String(value), incoming: '-' }]
