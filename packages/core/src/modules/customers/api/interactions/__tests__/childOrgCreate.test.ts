@@ -127,6 +127,20 @@ describe('resolveInteractionCreateOrganization (#11959)', () => {
     )
   })
 
+  it('does not infer a child organization without an actor even in an elevated context', async () => {
+    const findOne = jest.fn().mockResolvedValue({ id: DEAL_ID, organizationId: CHILD_ORG_ID })
+    const userHasAllFeatures = jest.fn().mockResolvedValue(true)
+    const raw = { dealId: DEAL_ID, interactionType: 'task' }
+    const result = await resolveInteractionCreateOrganization(raw, {
+      auth: { tenantId: TENANT_ID, isSuperAdmin: true },
+      container: { resolve: (key: string) => key === 'em' ? { fork: () => ({ findOne }) } : { userHasAllFeatures } },
+      organizationScope: { filterIds: [PARENT_ORG_ID, CHILD_ORG_ID] },
+      selectedOrganizationId: PARENT_ORG_ID,
+    })
+    expect(result).toEqual(raw)
+    expect(userHasAllFeatures).not.toHaveBeenCalled()
+  })
+
   it('does not infer a child organization when authorization is unavailable', async () => {
     const findOne = jest.fn().mockResolvedValue({ id: DEAL_ID, organizationId: CHILD_ORG_ID })
     const raw = { dealId: DEAL_ID, interactionType: 'task' }

@@ -1,6 +1,4 @@
 {
-  "audit_logs.error.undo_token_unavailable": "Token de deshacer no disponible",
-  "audit_logs.error.invalid_undo_token": "Token de deshacer no válido",
   "audit_logs.access.columns.access": "Acceso",
   "audit_logs.access.columns.fields": "Campos",
   "audit_logs.access.columns.organization": "Organización",
@@ -39,9 +37,11 @@
   "audit_logs.common.none": "—",
   "audit_logs.common.refresh": "Actualizar",
   "audit_logs.common.refreshing": "Actualizando…",
+  "audit_logs.error.invalid_undo_token": "Token de deshacer no válido",
   "audit_logs.error.load": "No se pudieron cargar los registros",
   "audit_logs.error.redo": "No se pudo rehacer la acción",
   "audit_logs.error.undo": "No se pudo deshacer la acción",
+  "audit_logs.error.undo_token_unavailable": "Token de deshacer no disponible",
   "audit_logs.filters.undoable_only": "Solo deshacibles",
   "audit_logs.hint.view_self_only": "Solo se muestran sus propios cambios. Contacte a un administrador para un acceso más amplio.",
   "audit_logs.nav.title": "Registros de auditoría",
