@@ -147,9 +147,21 @@ describe('seeded fieldset translations', () => {
         const key = `checkout.customFields.${path}`
         expect(defaults[key]).toBe(text)
         for (const [locale, dictionary] of localizedDictionaries) {
-          expect(dictionary[key], `${locale}:${key}`).toEqual(expect.any(String))
-          expect(dictionary[key], `${locale}:${key}`).not.toBe(text)
-          expect(dictionary, `${locale} raw key ${text}`).not.toHaveProperty(text)
+          const translated = dictionary[key]
+          expect({ locale, key, hasNonEmptyString: typeof translated === 'string' && translated.trim().length > 0 }).toEqual({
+            locale,
+            key,
+            hasNonEmptyString: true,
+          })
+          expect({ locale, key, matchesEnglish: translated === text }).toEqual({
+            locale,
+            key,
+            matchesEnglish: false,
+          })
+          expect({ locale, hasRawEnglishKey: Object.prototype.hasOwnProperty.call(dictionary, text) }).toEqual({
+            locale,
+            hasRawEnglishKey: false,
+          })
         }
       }
     },

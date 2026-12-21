@@ -18,7 +18,7 @@ const targetFields = CHECKOUT_LINK_CUSTOM_FIELDS.filter((field) => (
 const fieldsets = CHECKOUT_LINK_FIELDSETS.filter((fieldset) => trackedFieldsets.includes(fieldset.code))
 
 for (const editor of editors) {
-  test.describe(`TC-CHKT-048: Polish and English Donation campaign & Event ticket fieldsets on ${editor.path}`, () => {
+  test.describe(`TC-CHKT-9266: Polish and English Donation campaign & Event ticket fieldsets on ${editor.path}`, () => {
     let token: string
     let tenantId: string | null
     let organizationId: string | null
@@ -96,6 +96,8 @@ for (const editor of editors) {
       await expect(plCombo).toBeVisible()
       await expect(page.getByText('Publiczne informacje wyjaśniające cel darowizny i dalszy przebieg.', { exact: true })).toBeVisible()
       await expect(page.getByText('Podsumowanie wpływu', { exact: true })).toHaveCount(2)
+      await expect(page.getByText('Podsumowanie wpływu', { exact: true }).first()).toBeVisible()
+      await expect(page.getByText('Podsumowanie wpływu', { exact: true }).last()).toBeVisible()
       await expect(page.getByText('Informacje o wsparciu', { exact: true })).toBeVisible()
       await expect(page.getByText('Na co przeznaczana jest darowizna', { exact: true })).toBeVisible()
       await expect(page.getByText('Informacja o potwierdzeniu podatkowym', { exact: true })).toBeVisible()
@@ -114,10 +116,13 @@ for (const editor of editors) {
       await page.reload()
       const enCombo = page.getByRole('combobox').filter({ hasText: 'Donation campaign' })
       await expect(enCombo).toBeVisible()
+      await expect(page.getByText('Impact summary', { exact: true }).first()).toBeVisible()
       await expect(page.getByText('How the donation is used', { exact: true })).toBeVisible()
+      await expect(page.getByText('Tax receipt note', { exact: true })).toBeVisible()
       await enCombo.click()
       await page.getByRole('option', { name: 'Event ticket', exact: true }).click()
       await expect(page.getByText('Event date', { exact: true })).toBeVisible()
+      await expect(page.getByText('Event location', { exact: true })).toBeVisible()
       await expect(page.getByText('Ticket includes', { exact: true })).toBeVisible()
     })
   })
