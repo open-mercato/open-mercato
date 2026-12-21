@@ -136,4 +136,39 @@ describe('useLiveRunUpdates', () => {
 
     expect(onRefresh).not.toHaveBeenCalled()
   })
+
+  it('refreshes on a step change for this instance once step events are opted into', () => {
+    const onRefresh = jest.fn()
+    render(<Probe instanceId={INSTANCE_ID} onRefresh={onRefresh} includeStepEvents />)
+
+    emit('workflows.step.changed', { instanceId: 'another-instance', stepId: 'call', status: 'ACTIVE' })
+    flushThrottle()
+    expect(onRefresh).not.toHaveBeenCalled()
+
+    emit('workflows.step.changed', { instanceId: INSTANCE_ID, stepId: 'call', status: 'ACTIVE', subStatus: 'on_call' })
+    flushThrottle()
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores step changes by default — a run list must not refetch per step', () => {
+    const onRefresh = jest.fn()
+    render(<Probe onRefresh={onRefresh} />)
+
+    emit('workflows.step.changed', { instanceId: INSTANCE_ID, stepId: 'call', status: 'COMPLETED' })
+    flushThrottle()
+
+    expect(onRefresh).not.toHaveBeenCalled()
+  })
+
+  it('collapses a burst of step changes into one refresh', () => {
+    const onRefresh = jest.fn()
+    render(<Probe instanceId={INSTANCE_ID} onRefresh={onRefresh} includeStepEvents />)
+
+    for (let index = 0; index < 10; index += 1) {
+      emit('workflows.step.changed', { instanceId: INSTANCE_ID, stepId: `step_${index}`, status: 'ACTIVE' })
+    }
+    flushThrottle()
+
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+  })
 })

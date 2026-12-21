@@ -742,6 +742,11 @@ export const workflowStepInstanceRowSchema = z.object({
   stepName: z.string(),
   stepType: z.string(),
   status: z.string(),
+  subStatus: z
+    .string()
+    .nullable()
+    .optional()
+    .describe('Last progress key an external activity reported for this attempt (e.g. `ringing`, `on_call`); null when none was reported.'),
   inputData: z.unknown().nullable().optional(),
   outputData: z.unknown().nullable().optional(),
   errorData: z.unknown().nullable().optional(),

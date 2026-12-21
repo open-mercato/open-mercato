@@ -109,6 +109,56 @@ const events = [
    */
   { id: 'workflows.agent.action', label: 'Workflow Agent Action', category: 'lifecycle', clientBroadcast: true, excludeFromTriggers: true },
 
+  /**
+   * Step-level live state (spec 2026-12-21-workflows-live-step-events). Emitted
+   * after every step state transition (entered → ACTIVE, COMPLETED, FAILED)
+   * and on every reported progress change of a running step, so the run view
+   * can refresh step state without waiting for an instance lifecycle event.
+   *
+   * Safe to broadcast for the same reason the lifecycle events are: the
+   * `clientPayloadFields` allowlist keeps it to identity and state keys — no
+   * step input/output, no progress message, no run context. Emitted
+   * ephemerally (not `persistent`): it is UI telemetry and high-frequency, so
+   * it must not enqueue a job per step transition for every wildcard
+   * persistent subscriber. `excludeFromTriggers` for the same reason.
+   */
+  {
+    id: 'workflows.step.changed',
+    label: 'Workflow Step Changed',
+    entity: 'step',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    excludeFromTriggers: true,
+    clientPayloadFields: [
+      'instanceId',
+      'stepInstanceId',
+      'stepId',
+      'status',
+      'previousStatus',
+      'subStatus',
+      'previousSubStatus',
+      'branchInstanceId',
+      'occurredAt',
+      'tenantId',
+      'organizationId',
+    ],
+  },
+  /**
+   * INBOUND contract: any module (including optional peers that core must not
+   * import, such as an external-runtime agent bridge) emits this to report the
+   * progress of a running step. The workflows module's own subscriber applies
+   * it through `reportStepProgress` (`lib/step-progress.ts`). Payload:
+   * `{ instanceId, stepId? | stepInstanceId?, subStatus?: string | null,
+   * message?: string, tenantId, organizationId }`.
+   */
+  {
+    id: 'workflows.step.progress_reported',
+    label: 'Workflow Step Progress Reported',
+    entity: 'step',
+    category: 'lifecycle',
+    excludeFromTriggers: true,
+  },
+
   // Event Triggers
   { id: 'workflows.trigger.created', label: 'Trigger Created', entity: 'trigger', category: 'crud' },
   { id: 'workflows.trigger.updated', label: 'Trigger Updated', entity: 'trigger', category: 'crud' },

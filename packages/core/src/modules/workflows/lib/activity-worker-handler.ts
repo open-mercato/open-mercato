@@ -5,6 +5,7 @@
  * Executes activities with timeout, logs events, and triggers workflow resume.
  */
 
+import { emitStepChanged } from './step-state-events'
 import type { InvokeAgentCallSettings } from '../data/activity-config-schemas'
 import { JobHandler } from '@open-mercato/queue'
 import {
@@ -863,6 +864,7 @@ export async function resumeParentAfterSubWorkflow(
       activeStep.exitedAt = now
       activeStep.updatedAt = now
       await em.flush()
+      await emitStepChanged(em, activeStep, { previousStatus: 'ACTIVE' })
     }
     await completeWorkflow(em, container, parentInstanceId, 'FAILED', { error })
   }
@@ -1103,6 +1105,7 @@ async function failInvokeAgentStep(
       stepInstance.exitedAt = new Date()
       stepInstance.outputData = stripDeferredEnvelope(stepInstance.outputData)
       await em.flush()
+      await emitStepChanged(em, stepInstance, { previousStatus: 'ACTIVE' })
     }
 
     const { completeWorkflow } = await import('./workflow-executor')

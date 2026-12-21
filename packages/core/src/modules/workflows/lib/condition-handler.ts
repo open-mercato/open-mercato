@@ -16,6 +16,7 @@
  * conditions — so there is no second expression dialect.
  */
 
+import { emitStepChanged } from './step-state-events'
 import { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
@@ -563,6 +564,7 @@ async function failConditionWait(
 
   const errorMessage = `WAIT_FOR_CONDITION timed out after ${waitedMs}ms without the condition becoming true`
   const now = new Date()
+  const previousStatus = stepInstance.status
 
   stepInstance.status = 'FAILED'
   stepInstance.errorData = { error: errorMessage, attempts, waitedMs }
@@ -584,6 +586,8 @@ async function failConditionWait(
     tenantId: instance.tenantId,
     organizationId: instance.organizationId,
   })
+
+  await emitStepChanged(em, stepInstance, { previousStatus })
 
   return errorMessage
 }
