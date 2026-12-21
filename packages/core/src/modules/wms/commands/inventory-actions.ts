@@ -787,7 +787,9 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
-    const result = await resolveReservationService(ctx).releaseInTransaction(em, ctx, input)
+    const result = await resolveReservationService(ctx).releaseInTransaction(em, ctx, input, {
+      rejectSourceTypes: ['checkout'],
+    })
     if (result.alreadyReleased) {
       throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
     }
@@ -836,6 +838,9 @@ const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAl
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
       const reservation = await requireReservation(trx, ctx, input.reservationId, scope, true)
+      if (reservation.sourceType === 'checkout') {
+        throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
+      }
       if (reservation.status !== 'active') {
         throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
       }

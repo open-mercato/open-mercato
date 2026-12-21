@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { computeAvailability, loadBalanceAggregates } from '../availabilityCalculation'
+import { computeAvailability, loadBalanceAggregates, computeSellableQuantities } from '../availabilityCalculation'
 import type { AvailabilityQuery } from '@open-mercato/shared/lib/availability'
 
 const TENANT = 'tenant-1'
@@ -407,4 +407,29 @@ it('excludes balances on an archived location from the balance aggregation', asy
   const sql = String(execute.mock.calls[0][0])
   expect(sql).toContain('left join wms_warehouse_locations loc on loc.id = b.location_id')
   expect(sql).toContain('and loc.deleted_at is null')
+})
+
+
+describe('computeSellableQuantities — locked reservation gate', () => {
+  it('subtracts variant safety stock and each product pool exactly once', () => {
+    const result = computeSellableQuantities({
+      balances: new Map([['v1', 10], ['v2', 8]]),
+      profiles: [
+        { catalog_product_id: 'p1', catalog_variant_id: 'v1', safety_stock: '2', reorder_point: null },
+        { catalog_product_id: 'p1', catalog_variant_id: 'v2', safety_stock: '1', reorder_point: null },
+        { catalog_product_id: 'p1', catalog_variant_id: null, safety_stock: '3', reorder_point: null },
+      ],
+    }, { variantIds: ['v1'], productRollups: [{ productId: 'p1', variantIds: ['v1', 'v2'] }] })
+    expect([...result.perVariant]).toEqual([['v1', 8], ['v2', 7]])
+    expect(result.perProductRollup.get('p1')).toBe(12)
+  })
+
+  it('clamps shortfalls and treats missing variant balances as zero', () => {
+    const result = computeSellableQuantities({
+      balances: new Map([['v1', 1]]),
+      profiles: [{ catalog_product_id: 'p1', catalog_variant_id: 'v1', safety_stock: '5', reorder_point: null }],
+    }, { variantIds: ['v1', 'missing'], productRollups: [{ productId: 'p1', variantIds: ['v1', 'missing'] }] })
+    expect([...result.perVariant.values()]).toEqual([0, 0])
+    expect(result.perProductRollup.get('p1')).toBe(0)
+  })
 })
