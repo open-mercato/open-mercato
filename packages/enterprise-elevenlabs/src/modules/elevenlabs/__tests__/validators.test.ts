@@ -16,6 +16,11 @@ describe('binding validators', () => {
     expect(bindingCreateSchema.safeParse({ ...valid, channels: ['phone'] }).success).toBe(false)
   })
 
+  it('accepts the subject note switch only as a boolean', () => {
+    expect(bindingCreateSchema.parse({ ...valid, writeSubjectNote: false }).writeSubjectNote).toBe(false)
+    expect(bindingUpdateSchema.safeParse({ id: '33333333-3333-4333-8333-333333333333', writeSubjectNote: 'yes' }).success).toBe(false)
+  })
+
   it('does not allow changing key or remote agent on update', () => {
     const parsed = bindingUpdateSchema.parse({ id: '33333333-3333-4333-8333-333333333333', key: 'other', remoteAgentId: 'x', name: 'n' })
     expect(parsed).not.toHaveProperty('key')

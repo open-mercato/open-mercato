@@ -29,6 +29,8 @@ export type ConversationContext = {
   variables: Record<string, unknown>
   subject: { entityType: string; id: string; fields?: Record<string, string | number | boolean> } | null
   dynamicVariables: DynamicVariables
+  /** Workflow instance that started the conversation through `INVOKE_AGENT`, when there is one. */
+  workflowInstanceId?: string | null
 }
 
 export type ConversationOutcome = 'completed' | 'declined' | 'missed' | 'ended_by_user' | 'failed'
@@ -51,7 +53,8 @@ export function readConversationContext(record: Pick<ElevenLabsConversation, 'co
     && typeof (subjectRaw as Record<string, unknown>).id === 'string'
     ? (subjectRaw as ConversationContext['subject'])
     : null
-  return { variables, subject, dynamicVariables }
+  const workflowInstanceId = typeof raw.workflowInstanceId === 'string' && raw.workflowInstanceId ? raw.workflowInstanceId : null
+  return { variables, subject, dynamicVariables, workflowInstanceId }
 }
 
 /** Command context for server-side writers (runner, workers, public routes): no end-user actor. */

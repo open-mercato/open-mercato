@@ -421,6 +421,7 @@ All tables belong to the `elevenlabs` module, carry `id`, `tenant_id`, `organiza
 | `snapshot_fetched_at` | timestamptz, null | |
 | `remote_updated_at` | timestamptz, null | drift detection |
 | `provisioned_tools` | jsonb | `{ toolName: remoteToolId }` created by OM in ElevenLabs |
+| `write_subject_note` | bool | default `true`; post a call summary note on the customer subject (2026-12-21) |
 | `is_active` | bool | |
 
 Optimistic locking through `updated_at` (default ON).
@@ -442,8 +443,11 @@ Optimistic locking through `updated_at` (default ON).
 | `outcome` | text, null | provider-neutral: `completed`, `declined`, `missed`, `ended_by_user`, `failed` + agent output |
 | `requested_at` / `answered_at` / `ended_at` | timestamptz | |
 | `last_error` | text, null | safe code only |
+| `subject_note_id` | uuid, null | `customers` comment written for this conversation (FK id, no ORM relation) |
+| `subject_note_claimed_at` | timestamptz, null | claim taken before the note is written (5 min expiry) |
 
 Indexes: `(organization_id, status, created_at)`, unique `remote_conversation_id`.
+`context` also stores `workflowInstanceId` (the `INVOKE_AGENT` origin, from the runner start context).
 The per-tenant concurrency limit counts rows in `requested | in_progress | ending`.
 
 ### ElevenLabsWebhookReceipt (`elevenlabs_webhook_receipts`)
@@ -528,9 +532,20 @@ the route; the route maps `RATE_LIMITED` / `RATE_LIMIT_UNAVAILABLE` to `unavaila
 
 ### Events (`elevenlabs` module, `createModuleEvents`)
 
-`elevenlabs.conversation.requested` (clientBroadcast), `.answered`, `.declined`, `.missed`, `.ended`, `.failed`;
-`elevenlabs.binding.created|updated|deleted` (crud). Payloads carry ids and outcome only - no transcript, no PII.
-External apps subscribe through the `webhooks` module (Standard Webhooks signing).
+`elevenlabs.conversation.requested`, `.answered`, `.declined`, `.missed`, `.ended`, `.failed`, `.summarized`
+(all `clientBroadcast`, persistent); `elevenlabs.binding.created|updated|deleted` (crud). Every conversation event
+carries one payload (`lib/conversation-events.ts`): `id`, `conversationId`, `bindingId`, `agentRunId`,
+`workflowInstanceId`, `phoneCallId`, `channel`, `status`, `outcome`, `subjectEntityType`, `subjectId`,
+`requestedAt`, `answeredAt`, `endedAt`, `durationSec`, `tenantId`, `organizationId` - no transcript, summary,
+collected values, variables or invitee. `requested` adds `inviteeKind`; `summarized` (emitted once, when post-call
+data first moves the conversation to `completed`) adds `hasSummary`, `transcriptVersion`, `collectedKeys`.
+External apps subscribe through the `webhooks` module (Standard Webhooks signing): its event picker lists every
+declared event not marked `excludeFromTriggers`, and its `*` subscriber delivers persistent events by tenant/org.
+
+`summarized` instead of reusing `phone_calls.transcript.recorded`: the phone_calls event is keyed by phone call,
+fires per transcript version and not at all for a call without transcript turns, while consumers of the voice
+agent want one "post-call analysis is ready" signal per conversation, correlated to the binding, AO run and
+workflow instance.
 
 AO re-uses `agent_orchestrator.run.progress` (status `ringing`, `on_call`, tool called) and
 `agent_orchestrator.run.completed`.
@@ -757,6 +772,9 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 | Phase 5.1 - live `ringing` / `on_call` / `ending` in the workflow run panel | Done | 2026-12-15 | Package emits `run.progress` `{ phase, status, externalRunner, conversationId }`; new workflows spot `workflows.instance.step:deferred-agent` (additive, no AO import) hosts the package widget `elevenlabs.injection.workflow-call-status`; conversations list gains the `agentRunId` filter |
 | Phase 5.2 - user guide, waitlist-recovery sample, booking tool stub | Done | 2026-12-15 | `apps/docs/docs/enterprise/elevenlabs-voice-agents.mdx`; `src/modules/elevenlabs/examples/waitlist-recovery.workflow.json` and `booking-tool.stub.ts` (not registered) |
 | Review hardening - settlement retries, public-route limits, oracles, replay window, invitee privacy | Done | 2026-12-15 | See "Implementation notes (review hardening)" below |
+| Lifecycle event payloads + `summarized` event | Done | 2026-12-21 | `lib/conversation-events.ts` (one payload builder for create/transition/finalize), `workflowInstanceId` stored in the conversation context by the runner, `clientBroadcast` on all conversation events, `elevenlabs.conversation.summarized` from `lib/postCall/finalize.ts`; `elevenlabs.conversation.finalize` result gains `event` (additive) |
+| Call summary note on the customer subject | Done | 2026-12-21 | `lib/postCall/subject-note.ts`: after finalize, `customers.comments.create` through the command bus (skipped when the command is not registered), once per conversation via a conditional claim on `subject_note_claimed_at` + `subject_note_id`; binding switch `write_subject_note` (API `writeSubjectNote`, form checkbox); migration `Migration20261221120000_elevenlabs_subject_notes` (hand-written, module-scoped) |
+| Transcript preview on the customer Voice conversations tab | Done | 2026-12-21 | `RecentConversationsPanel` `expandableTranscripts`: rows with a phone call expand to the lazy-loaded transcript (`components/ConversationTranscript.tsx`, shared with the detail page); the panel refetches on matching `elevenlabs.conversation.*` browser events |
 
 **Implementation notes (review hardening, 2026-12-15).**
 - Settlement retries: `completeRun` / `failRun` rethrow retryable AO errors (structural: `retryable === true`, or code
@@ -1146,3 +1164,12 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
   data-collection field is renamed `data` -> `collected` (`{ outcome, summary, collected }`): AO's `shapeResult` treats a
   top-level `data` key of a research result as the envelope, so the old shape reached workflows as the data-collection
   map alone and `data.summary` / `data.data` never resolved. Mapping path is now `data.collected`.
+- 2026-12-21 - Conversation lifecycle events made externally consumable: every `elevenlabs.conversation.*` event
+  carries one non-PII payload (ids incl. `workflowInstanceId` and subject type/id, status, outcome, timestamps,
+  `durationSec`, tenant/org), all are `clientBroadcast`, and the new `elevenlabs.conversation.summarized` marks stored
+  post-call analysis (chosen over reusing `phone_calls.transcript.recorded`). Post-call finalization writes one call
+  summary note (outcome, summary, ending reason, data-collection highlights, duration, conversation link) on a
+  `customers:person` / `customers:company` subject through `customers.comments.create`, idempotent across webhook and
+  fallback, configurable per binding (`write_subject_note`, default on). The customer Voice conversations tab
+  expands each recorded call to its transcript. Tests: unit `conversation-events`, `subject-note`, extended
+  `post-call-finalize`, `runner-and-service`, `binding-commands`, `validators`; integration `TC-ELEVENLABS-008`.

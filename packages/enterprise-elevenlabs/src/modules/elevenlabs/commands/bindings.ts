@@ -65,6 +65,7 @@ export type BindingSnapshot = {
   variableMapping: Record<string, ElevenLabsVariableMappingEntry>
   maxDurationSeconds: number
   ringTimeoutSeconds: number
+  writeSubjectNote?: boolean
   isActive: boolean
   provisionedToolCount: number
   createdAt: string
@@ -92,6 +93,7 @@ export function toBindingSnapshot(record: ElevenLabsAgentBinding): BindingSnapsh
     variableMapping: { ...(record.variableMapping ?? {}) },
     maxDurationSeconds: record.maxDurationSeconds,
     ringTimeoutSeconds: record.ringTimeoutSeconds,
+    writeSubjectNote: record.writeSubjectNote !== false,
     isActive: !!record.isActive,
     provisionedToolCount: Object.keys(record.provisionedTools ?? {}).length,
     createdAt: record.createdAt.toISOString(),
@@ -108,6 +110,7 @@ function applySettings(record: ElevenLabsAgentBinding, snapshot: BindingSnapshot
   record.variableMapping = { ...snapshot.variableMapping }
   record.maxDurationSeconds = snapshot.maxDurationSeconds
   record.ringTimeoutSeconds = snapshot.ringTimeoutSeconds
+  record.writeSubjectNote = snapshot.writeSubjectNote ?? true
   record.isActive = snapshot.isActive
   record.updatedAt = new Date()
 }
@@ -262,6 +265,7 @@ const createBindingCommand: CommandHandler<ScopedCreateInput, { bindingId: strin
     record.variableMapping = parsed.variableMapping ?? {}
     record.maxDurationSeconds = maxDurationSeconds
     record.ringTimeoutSeconds = parsed.ringTimeoutSeconds ?? 60
+    record.writeSubjectNote = parsed.writeSubjectNote ?? true
     record.configSnapshot = buildConfigSnapshot(agent)
     record.snapshotVersionId = agent.version_id ?? null
     record.snapshotFetchedAt = new Date()
@@ -401,6 +405,7 @@ const updateBindingCommand: CommandHandler<BindingUpdateInput, { bindingId: stri
         if (parsed.variableMapping !== undefined) record.variableMapping = parsed.variableMapping
         if (parsed.maxDurationSeconds !== undefined) record.maxDurationSeconds = parsed.maxDurationSeconds
         if (parsed.ringTimeoutSeconds !== undefined) record.ringTimeoutSeconds = parsed.ringTimeoutSeconds
+        if (parsed.writeSubjectNote !== undefined) record.writeSubjectNote = parsed.writeSubjectNote
         if (parsed.isActive !== undefined) record.isActive = parsed.isActive
         if (refreshedAgent) {
           record.configSnapshot = buildConfigSnapshot(refreshedAgent)

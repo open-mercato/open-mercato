@@ -115,6 +115,7 @@ export function createElevenLabsRuntimeRunner(deps: ElevenLabsRunnerDeps = {}): 
         variables,
         subject,
         dynamicVariables: resolveDynamicVariables(binding.variableMapping ?? {}, { subject, variables }),
+        workflowInstanceId: ctx.workflowInstanceId ?? null,
       }
       const created = await withAuditedCommand(() =>
         executeConversationCommand<CreateConversationInput, CreateConversationResult>(

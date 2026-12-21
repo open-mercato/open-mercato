@@ -20,6 +20,7 @@ import {
   isTransitionAllowed,
   resolveMaxConcurrentConversations,
 } from '../lib/conversation-settings'
+import { buildConversationEventPayload } from '../lib/conversation-events'
 import { defaultElevenLabsJobEnqueuer, type ElevenLabsJobEnqueuer } from '../lib/queue'
 
 const logger = createLogger('elevenlabs').child({ component: 'conversation-commands' })
@@ -122,7 +123,7 @@ export function eventForTransition(
   }
 }
 
-async function emitSafely(eventId: ElevenLabsEventId, payload: Record<string, unknown>): Promise<void> {
+export async function emitConversationEventSafely(eventId: ElevenLabsEventId, payload: Record<string, unknown>): Promise<void> {
   try {
     await emitElevenLabsEvent(eventId, payload, { persistent: true })
   } catch (error) {
@@ -183,15 +184,9 @@ export const createConversationCommand: CommandHandler<CreateConversationInput, 
     })
 
     const { record, timeline } = created
-    await emitSafely('elevenlabs.conversation.requested', {
-      id: record.id,
-      conversationId: record.id,
-      bindingId: record.bindingId,
-      agentRunId: record.agentRunId ?? null,
-      channel: record.channel,
+    await emitConversationEventSafely('elevenlabs.conversation.requested', {
+      ...buildConversationEventPayload(record),
       inviteeKind: record.inviteeKind,
-      tenantId: record.tenantId,
-      organizationId: record.organizationId,
     })
     try {
       await jobEnqueuer.enqueueRingTimeout(
@@ -270,16 +265,7 @@ export const transitionConversationCommand: CommandHandler<TransitionConversatio
     if (changed) {
       const eventId = eventForTransition(from, record.status)
       if (eventId) {
-        await emitSafely(eventId, {
-          id: record.id,
-          conversationId: record.id,
-          bindingId: record.bindingId,
-          agentRunId: record.agentRunId ?? null,
-          status: record.status,
-          outcome: record.outcome ?? null,
-          tenantId: record.tenantId,
-          organizationId: record.organizationId,
-        })
+        await emitConversationEventSafely(eventId, buildConversationEventPayload(record))
       }
     }
     return {

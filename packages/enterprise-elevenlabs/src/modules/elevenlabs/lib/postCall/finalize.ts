@@ -9,6 +9,7 @@ import type { IntegrationScope } from '@open-mercato/shared/modules/integrations
 import type { VoiceConversationResult } from '../../data/validators'
 import { ElevenLabsAgentBinding, ElevenLabsConversation } from '../../data/entities'
 import type { FinalizeConversationInput, FinalizeConversationResult } from '../../commands/conversation-finalize'
+import { emitConversationEventSafely } from '../../commands/conversations'
 import { ELEVENLABS_INTEGRATION_ID } from '../constants'
 import { buildSystemCommandContext, settleExternalRun, type RunSettlementOutcome } from '../conversation-service'
 import type { ElevenLabsClientFactory } from '../credentials'
@@ -38,6 +39,7 @@ import {
   normalizeRemoteConversation,
   type NormalizedRemoteConversation,
 } from './payload'
+import { writeConversationSubjectNote, type SubjectNoteResult } from './subject-note'
 
 const logger = createLogger('elevenlabs').child({ component: 'post-call' })
 
@@ -85,6 +87,7 @@ export type FinalizeFromRemoteResult =
       transcriptVersion: number | null
       traceSpans: number
       run: RunSettlementOutcome
+      subjectNote: SubjectNoteResult
     }
 
 /** The remote conversation is still being analysed; the job retries later. */
@@ -168,6 +171,12 @@ async function loadEvent(
   }
   if (!remote || remote.conversationId !== input.remoteConversationId) throw new PostCallPayloadError()
   return { eventType: POST_CALL_TRANSCRIPTION_EVENT, remote, resolution: resolveTranscriptionOutcome(remote) }
+}
+
+function endingReasonOf(resolution: PostCallResolution, remote: NormalizedRemoteConversation | null): string | null {
+  if (resolution.kind === 'missed') return resolution.reason
+  if (resolution.kind === 'failed') return resolution.errorCode
+  return remote?.terminationReason ?? null
 }
 
 function agentOutputOf(resolution: PostCallResolution): VoiceConversationResult {
@@ -294,6 +303,30 @@ export async function finalizeWithDeps(deps: PostCallDeps, input: FinalizeFromRe
     { input: finalizeInput, ctx },
   )
 
+  if (finalized.transitioned && finalized.status === 'completed' && resolution.kind === 'completed' && finalized.event) {
+    await emitConversationEventSafely('elevenlabs.conversation.summarized', {
+      ...finalized.event,
+      hasSummary: Boolean(resolution.summary),
+      transcriptVersion,
+      collectedKeys: Object.keys(resolution.collected),
+    })
+  }
+
+  const subjectNote = await writeConversationSubjectNote(
+    { em: deps.em, commandBus: deps.commandBus },
+    ctx,
+    {
+      conversation,
+      writeSubjectNote: binding?.writeSubjectNote ?? true,
+      facts: {
+        agentName: binding?.name ?? null,
+        resolution,
+        endingReason: endingReasonOf(resolution, remote),
+        durationSec: ingestInput.durationSeconds ?? null,
+      },
+    },
+  )
+
   logger.info('post-call processed', {
     conversationId: conversation.id,
     source: input.source,
@@ -301,6 +334,7 @@ export async function finalizeWithDeps(deps: PostCallDeps, input: FinalizeFromRe
     status: finalized.status,
     transitioned: finalized.transitioned,
     run,
+    subjectNote: subjectNote.status,
   })
   return {
     status: 'finalized',
@@ -311,6 +345,7 @@ export async function finalizeWithDeps(deps: PostCallDeps, input: FinalizeFromRe
     transcriptVersion,
     traceSpans,
     run,
+    subjectNote,
   }
 }
 

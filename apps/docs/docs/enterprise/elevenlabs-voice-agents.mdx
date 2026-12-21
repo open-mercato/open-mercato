@@ -76,8 +76,9 @@ A **binding** links one ElevenLabs agent to Open Mercato. Click **Connect agent*
    The voice and the prompt are edited in ElevenLabs; **Refresh** updates the copy, and a drift banner
    tells you when the remote agent changed after the last refresh.
 3. **Settings** - the binding **key** (used by the API and workflows, for example `waitlist-recovery`),
-   the ring timeout (how long the invitee has to answer, default 60 s) and the maximum call duration
-   (at most the agent's own limit in ElevenLabs).
+   the ring timeout (how long the invitee has to answer, default 60 s), the maximum call duration
+   (at most the agent's own limit in ElevenLabs), and **Add a call summary note to the customer** (on by
+   default, see [Call summary note](#call-summary-note-on-the-customer)).
 4. **Variables** - map the `{{variables}}` found in the prompt and first message to Open Mercato values:
    a field of the conversation subject, a path in the start input (`input` source, for example
    `offeredSlotLabel`), or a fixed display text. Never put secrets here; values are sent to ElevenLabs.
@@ -307,6 +308,73 @@ the subject is a customer. The conversation detail page (`/backend/elevenlabs/co
 agent run (traces and tool calls), the phone call and the subject. Tool spans and turn spans never carry
 message text; the transcript lives only in Phone calls, encrypted.
 
+## Call summary note on the customer
+
+When a conversation is about a customer person or company (`subject.entityType` `customers:person` or
+`customers:company`) and its binding has **Add a call summary note to the customer** on, Open Mercato posts
+one note on that record's timeline when the post-call data is processed (from the webhook or the fallback
+fetch). The note contains:
+
+- the outcome, the talk time and the ending reason reported by ElevenLabs (or the reason a call was missed),
+- the analysis summary,
+- the data-collection items of the agent (for example an offered or chosen slot), the `outcome` item excluded,
+- a link to the conversation detail page with the transcript.
+
+The note is written once per conversation, even when the webhook is redelivered or the fallback fetch also
+runs. It is written through the Customers module's own note command, so it appears in the activity history
+and can be edited or deleted like any note; without the Customers module nothing is written. Conversations
+declined in the browser or missed before the post-call data arrives get no note. On the customer's
+**Voice conversations** tab, each recorded call expands to its transcript (loaded only when expanded, for users
+who can view call transcripts).
+
+Turn the switch off on the binding (API field `writeSubjectNote: false`) when the conversation outcome should
+not appear on the customer card, for example when a workflow already writes its own note.
+
+## Events and outbound webhooks
+
+The module declares these events. All are delivered to the backoffice live (browser event bridge) and can be
+selected as triggers in **Webhooks**, so an external system can follow every call:
+
+| Event | When |
+|---|---|
+| `elevenlabs.conversation.requested` | A conversation was opened and is ringing |
+| `elevenlabs.conversation.answered` | The invitee accepted the call |
+| `elevenlabs.conversation.declined` | The invitee declined |
+| `elevenlabs.conversation.missed` | Nobody answered before the ring timeout, or ElevenLabs reported the call as not answered |
+| `elevenlabs.conversation.ended` | The call ended (browser hang-up or post-call data) |
+| `elevenlabs.conversation.failed` | The call failed or expired |
+| `elevenlabs.conversation.summarized` | The post-call summary, data collection and transcript of a completed call were stored |
+
+Every payload carries the same fields and no personal data (no transcript, summary, collected values,
+variables or invitee):
+
+```json
+{
+  "id": "<conversation id>",
+  "conversationId": "<conversation id>",
+  "bindingId": "<binding id>",
+  "agentRunId": "<agent run id or null>",
+  "workflowInstanceId": "<workflow instance id or null>",
+  "phoneCallId": "<phone call id or null>",
+  "channel": "browser",
+  "status": "completed",
+  "outcome": "booked",
+  "subjectEntityType": "customers:person",
+  "subjectId": "<person id or null>",
+  "requestedAt": "2026-12-21T10:00:00.000Z",
+  "answeredAt": "2026-12-21T10:00:12.000Z",
+  "endedAt": "2026-12-21T10:02:30.000Z",
+  "durationSec": 138,
+  "tenantId": "<tenant id>",
+  "organizationId": "<organization id>"
+}
+```
+
+`requested` also carries `inviteeKind` (`user`, `api_key` or `link`). `summarized` adds `hasSummary`,
+`transcriptVersion` and `collectedKeys` (the names of the data-collection items, not their values); read the
+values from the agent run result or the conversation detail. `summarized` is emitted once, when the
+conversation first reaches `completed` from post-call data.
+
 ## Privacy
 
 - The conversation context (subject, variables) and the agent configuration copy are encrypted at rest.
@@ -316,6 +384,8 @@ message text; the transcript lives only in Phone calls, encrypted.
 - Privacy requests: conversation exports include the context; erasure anonymizes conversations (or deletes
   them) and leaves conversations still in progress untouched. Calls and transcripts are erased by Phone calls
   through the participant's person id.
+- The call summary note is a regular customer note: it holds the analysis summary and data-collection values,
+  and follows the Customers module's privacy handling for notes.
 - ElevenLabs keeps its own copy of transcripts and audio according to the agent's retention settings in
   ElevenLabs. Configure them there to match your policy.
 

@@ -7,18 +7,14 @@ import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared
 import { notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ElevenLabsConversation, type ElevenLabsConversationStatus } from '../data/entities'
-import { emitElevenLabsEvent } from '../events'
+import { buildConversationEventPayload, type ConversationEventPayload } from '../lib/conversation-events'
 import { isActiveConversationStatus, isTransitionAllowed } from '../lib/conversation-settings'
 import {
   ELEVENLABS_CONVERSATION_FINALIZE_COMMAND_ID,
   ELEVENLABS_CONVERSATION_RESOURCE_KIND,
 } from '../lib/postCall/constants'
-import { eventForTransition } from './conversations'
-
-const logger = createLogger('elevenlabs').child({ command: ELEVENLABS_CONVERSATION_FINALIZE_COMMAND_ID })
+import { emitConversationEventSafely, eventForTransition } from './conversations'
 
 const safeCode = z.string().regex(/^[a-z][a-z0-9_.-]{0,99}$/)
 
@@ -41,6 +37,8 @@ export type FinalizeConversationResult = {
   previousStatus: ElevenLabsConversationStatus
   transitioned: boolean
   phoneCallId: string | null
+  /** Lifecycle event payload of the conversation after finalization (ids, status, timing; no PII). */
+  event?: ConversationEventPayload
 }
 
 /**
@@ -121,27 +119,9 @@ const finalizeConversationCommand: CommandHandler<FinalizeConversationInput, Fin
     })
 
     const { conversation, previousStatus, transitioned } = outcome
+    const event = buildConversationEventPayload(conversation)
     const eventId = transitioned ? eventForTransition(previousStatus, conversation.status) : null
-    if (eventId) {
-      await emitElevenLabsEvent(
-        eventId,
-        {
-          id: conversation.id,
-          conversationId: conversation.id,
-          bindingId: conversation.bindingId,
-          agentRunId: conversation.agentRunId ?? null,
-          phoneCallId: conversation.phoneCallId ?? null,
-          status: conversation.status,
-          outcome: conversation.outcome ?? null,
-          tenantId: conversation.tenantId,
-          organizationId: conversation.organizationId,
-        },
-        { persistent: true },
-      ).catch((error: unknown) => {
-        logger.warn('conversation event emit failed', { conversationId: conversation.id, err: error })
-        getTelemetryRuntime()?.reportError(error, { module: 'elevenlabs', code: 'elevenlabs.conversation_event_emit_failed' })
-      })
-    }
+    if (eventId) await emitConversationEventSafely(eventId, event)
 
     return {
       conversationId: conversation.id,
@@ -149,6 +129,7 @@ const finalizeConversationCommand: CommandHandler<FinalizeConversationInput, Fin
       previousStatus,
       transitioned,
       phoneCallId: conversation.phoneCallId ?? null,
+      event,
     }
   },
   buildLog: async ({ input, result }) => {

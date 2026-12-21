@@ -45,6 +45,7 @@ export class ElevenLabsAgentBinding {
     | 'provisionedTools'
     | 'pendingToolRemovals'
     | 'provisioningStartedAt'
+    | 'writeSubjectNote'
     | 'isActive'
     | 'createdAt'
     | 'updatedAt'
@@ -115,6 +116,10 @@ export class ElevenLabsAgentBinding {
   @Property({ name: 'provisioning_started_at', type: Date, nullable: true })
   provisioningStartedAt?: Date | null
 
+  /** Post a call summary note on the conversation subject's customer timeline when the call is finalized. */
+  @Property({ name: 'write_subject_note', type: 'boolean', default: true })
+  writeSubjectNote: boolean = true
+
   @Property({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean = true
 
@@ -162,6 +167,8 @@ export class ElevenLabsConversation {
     | 'answeredAt'
     | 'endedAt'
     | 'lastError'
+    | 'subjectNoteId'
+    | 'subjectNoteClaimedAt'
     | 'createdAt'
     | 'updatedAt'
 
@@ -224,6 +231,14 @@ export class ElevenLabsConversation {
 
   @Property({ name: 'last_error', type: 'text', nullable: true })
   lastError?: string | null
+
+  /** Customer note written for this conversation (FK id into `customers`, no ORM relation). */
+  @Property({ name: 'subject_note_id', type: 'uuid', nullable: true })
+  subjectNoteId?: string | null
+
+  /** Claim taken before the subject note is written, so the webhook and the fallback never both write it. */
+  @Property({ name: 'subject_note_claimed_at', type: Date, nullable: true })
+  subjectNoteClaimedAt?: Date | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

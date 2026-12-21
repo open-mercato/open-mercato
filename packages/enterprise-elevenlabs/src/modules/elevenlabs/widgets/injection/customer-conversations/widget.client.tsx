@@ -20,7 +20,8 @@ export function resolveCustomerRecordId(
 
 /**
  * "Voice conversations" tab on the customer person / company detail page: the record's recent ElevenLabs
- * conversations with status and outcome, linking to the conversation detail (transcript, tool calls).
+ * conversations with status and outcome, an expandable transcript per recorded call, and a link to the
+ * conversation detail (transcript, tool calls).
  * The record comes from the host page's injection context, never from configuration.
  */
 export default function CustomerConversationsWidget({ context, data }: InjectionWidgetComponentProps<CustomerRecordContext, CustomerRecordData>) {
@@ -32,6 +33,7 @@ export default function CustomerConversationsWidget({ context, data }: Injection
       <RecentConversationsPanel
         filter={{ subjectId: recordId }}
         showBinding
+        expandableTranscripts
         emptyTitle={t('elevenlabs.customerWidget.empty', 'No voice conversations with this customer yet.')}
         emptyDescription={t('elevenlabs.customerWidget.emptyDescription', 'Conversations started by a voice agent appear here with their outcome and transcript.')}
       />

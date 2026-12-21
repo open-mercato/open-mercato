@@ -11,11 +11,19 @@ const events = [
     category: 'lifecycle',
     clientBroadcast: true,
   },
-  { id: 'elevenlabs.conversation.answered', label: 'ElevenLabs Conversation Answered', entity: 'conversation', category: 'lifecycle' },
-  { id: 'elevenlabs.conversation.declined', label: 'ElevenLabs Conversation Declined', entity: 'conversation', category: 'lifecycle' },
-  { id: 'elevenlabs.conversation.missed', label: 'ElevenLabs Conversation Missed', entity: 'conversation', category: 'lifecycle' },
-  { id: 'elevenlabs.conversation.ended', label: 'ElevenLabs Conversation Ended', entity: 'conversation', category: 'lifecycle' },
-  { id: 'elevenlabs.conversation.failed', label: 'ElevenLabs Conversation Failed', entity: 'conversation', category: 'lifecycle' },
+  { id: 'elevenlabs.conversation.answered', label: 'ElevenLabs Conversation Answered', entity: 'conversation', category: 'lifecycle', clientBroadcast: true },
+  { id: 'elevenlabs.conversation.declined', label: 'ElevenLabs Conversation Declined', entity: 'conversation', category: 'lifecycle', clientBroadcast: true },
+  { id: 'elevenlabs.conversation.missed', label: 'ElevenLabs Conversation Missed', entity: 'conversation', category: 'lifecycle', clientBroadcast: true },
+  { id: 'elevenlabs.conversation.ended', label: 'ElevenLabs Conversation Ended', entity: 'conversation', category: 'lifecycle', clientBroadcast: true },
+  { id: 'elevenlabs.conversation.failed', label: 'ElevenLabs Conversation Failed', entity: 'conversation', category: 'lifecycle', clientBroadcast: true },
+  {
+    id: 'elevenlabs.conversation.summarized',
+    label: 'ElevenLabs Conversation Summarized',
+    description: 'Post-call analysis (summary, data collection, transcript) of a completed conversation was stored.',
+    entity: 'conversation',
+    category: 'lifecycle',
+    clientBroadcast: true,
+  },
 ] as const
 
 export const eventsConfig = createModuleEvents({

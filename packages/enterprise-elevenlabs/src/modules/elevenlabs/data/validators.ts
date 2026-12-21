@@ -74,6 +74,7 @@ export const bindingCreateSchema = z.object({
   variableMapping: variableMappingSchema.optional(),
   maxDurationSeconds: z.number().int().min(MAX_DURATION_MIN).max(MAX_DURATION_MAX).optional(),
   ringTimeoutSeconds: z.number().int().min(RING_TIMEOUT_MIN).max(RING_TIMEOUT_MAX).optional(),
+  writeSubjectNote: z.boolean().optional(),
   isActive: z.boolean().optional(),
 })
 export type BindingCreateInput = z.infer<typeof bindingCreateSchema>
@@ -89,6 +90,7 @@ export const bindingUpdateSchema = z.object({
   variableMapping: variableMappingSchema.optional(),
   maxDurationSeconds: z.number().int().min(MAX_DURATION_MIN).max(MAX_DURATION_MAX).optional(),
   ringTimeoutSeconds: z.number().int().min(RING_TIMEOUT_MIN).max(RING_TIMEOUT_MAX).optional(),
+  writeSubjectNote: z.boolean().optional(),
   isActive: z.boolean().optional(),
 })
 export type BindingUpdateInput = z.infer<typeof bindingUpdateSchema>

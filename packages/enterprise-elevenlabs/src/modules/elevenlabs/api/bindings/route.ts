@@ -85,6 +85,7 @@ export type BindingListItem = {
   variableMapping: Record<string, unknown>
   maxDurationSeconds: number
   ringTimeoutSeconds: number
+  writeSubjectNote: boolean
   provisionedTools: Record<string, string>
   pendingToolRemovals: string[]
   toolEndpointPath: string
@@ -112,6 +113,7 @@ function toItem(record: ElevenLabsAgentBinding, withMirror: boolean): BindingLis
     variableMapping: { ...(record.variableMapping ?? {}) },
     maxDurationSeconds: record.maxDurationSeconds,
     ringTimeoutSeconds: record.ringTimeoutSeconds,
+    writeSubjectNote: record.writeSubjectNote !== false,
     provisionedTools: { ...(record.provisionedTools ?? {}) },
     pendingToolRemovals: [...(record.pendingToolRemovals ?? [])],
     toolEndpointPath: `/api/elevenlabs/b/${encodeURIComponent(record.routeKey)}/tools`,
@@ -189,6 +191,7 @@ const bindingListItemSchema = z.object({
   variableMapping: z.record(z.string(), z.unknown()),
   maxDurationSeconds: z.number(),
   ringTimeoutSeconds: z.number(),
+  writeSubjectNote: z.boolean().describe('Post a call summary note on the customer person / company timeline when the call is finalized'),
   provisionedTools: z.record(z.string(), z.string()),
   pendingToolRemovals: z.array(z.string()).describe('Remote tool ids whose deletion failed; retried on the next provision or removal'),
   toolEndpointPath: z.string().describe('Path prefix of the binding server-tool endpoint (append /{toolName}); calls also need the tool secret header'),

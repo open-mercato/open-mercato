@@ -4,7 +4,6 @@ import * as React from 'react'
 import Link from 'next/link'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDateTime } from '@open-mercato/shared/lib/time'
-import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { FormHeader } from '@open-mercato/ui/backend/forms'
@@ -12,10 +11,6 @@ import { ErrorMessage, LoadingMessage, RecordNotFoundState, TabEmptyState } from
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
-import {
-  PhoneCallTranscriptSection,
-  type ActiveTranscriptSummary,
-} from '@open-mercato/core/modules/phone_calls/components/PhoneCallTranscriptSection'
 import {
   agentRunHref,
   conversationStatusTone,
@@ -25,11 +20,10 @@ import {
   subjectHref,
   type ConversationDetailResponse,
 } from './conversationPresentation'
+import { TranscriptBlock, useConversationAccess } from './ConversationTranscript'
 
 const BACK_HREF = '/backend/integrations/elevenlabs'
-const ACCESS_FEATURES = ['phone_calls.view', 'phone_calls.transcript.view', 'agent_orchestrator.trace.view']
 
-type Access = { resolved: boolean; canViewCall: boolean; canViewTranscript: boolean; canViewTrace: boolean }
 
 type RunToolCall = {
   id: string
@@ -56,70 +50,6 @@ function DetailField({ label, value, testId }: { label: string; value: React.Rea
       <dt className="text-xs text-muted-foreground">{label}</dt>
       <dd className="text-sm">{value}</dd>
     </div>
-  )
-}
-
-function useAccess(): Access {
-  const [access, setAccess] = React.useState<Access>({ resolved: false, canViewCall: false, canViewTranscript: false, canViewTrace: false })
-  React.useEffect(() => {
-    let cancelled = false
-    apiCall<{ ok?: boolean; granted?: string[] }>(
-      '/api/auth/feature-check',
-      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ features: ACCESS_FEATURES }) },
-      { fallback: { ok: false, granted: [] } },
-    )
-      .then((response) => {
-        if (cancelled) return
-        const granted = Array.isArray(response.result?.granted) ? response.result.granted : []
-        const all = response.result?.ok === true
-        const canViewCall = all || hasFeature(granted, 'phone_calls.view')
-        setAccess({
-          resolved: true,
-          canViewCall,
-          canViewTranscript: canViewCall && (all || hasFeature(granted, 'phone_calls.transcript.view')),
-          canViewTrace: all || hasFeature(granted, 'agent_orchestrator.trace.view'),
-        })
-      })
-      .catch(() => {
-        if (!cancelled) setAccess({ resolved: true, canViewCall: false, canViewTranscript: false, canViewTrace: false })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
-  return access
-}
-
-function TranscriptBlock({ phoneCallId, canView }: { phoneCallId: string; canView: boolean }) {
-  const t = useT()
-  const [active, setActive] = React.useState<{ loaded: boolean; summary: ActiveTranscriptSummary | null }>({ loaded: false, summary: null })
-  const [reloadToken, setReloadToken] = React.useState(0)
-  React.useEffect(() => {
-    let cancelled = false
-    apiCall<{ activeTranscript?: ActiveTranscriptSummary | null }>(`/api/phone_calls/calls/${encodeURIComponent(phoneCallId)}`)
-      .then((response) => {
-        if (!cancelled) setActive({ loaded: true, summary: response.ok ? response.result?.activeTranscript ?? null : null })
-      })
-      .catch(() => {
-        if (!cancelled) setActive({ loaded: true, summary: null })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [phoneCallId, reloadToken])
-  useAppEvent('phone_calls.transcript.*', (event) => {
-    const payload = event.payload as { phoneCallId?: string } | undefined
-    if (payload?.phoneCallId === phoneCallId) setReloadToken((token) => token + 1)
-  }, [phoneCallId])
-  if (!active.loaded) return <LoadingMessage label={t('elevenlabs.conversation.transcriptLoading', 'Loading transcript…')} />
-  return (
-    <PhoneCallTranscriptSection
-      phoneCallId={phoneCallId}
-      activeTranscript={active.summary}
-      canView={canView}
-      canErase={false}
-      onErased={() => setReloadToken((token) => token + 1)}
-    />
   )
 }
 
@@ -189,7 +119,7 @@ function ToolCallsBlock({ runId }: { runId: string }) {
 /** Conversation detail: status, outcome, timeline, transcript (phone_calls), tool calls (AO run) and links. */
 export function ConversationDetail({ conversationId }: { conversationId: string | null }) {
   const t = useT()
-  const access = useAccess()
+  const access = useConversationAccess()
   const [state, setState] = React.useState<LoadState>({ kind: 'loading' })
   const [reloadToken, setReloadToken] = React.useState(0)
 

@@ -64,6 +64,7 @@ export default function BindingDetailPage({ params }: { params?: { id?: string }
           key: binding.key,
           maxDurationSeconds: binding.maxDurationSeconds,
           ringTimeoutSeconds: binding.ringTimeoutSeconds,
+          writeSubjectNote: binding.writeSubjectNote !== false,
           allowedTools: binding.allowedTools,
           variableMapping: binding.variableMapping,
         }

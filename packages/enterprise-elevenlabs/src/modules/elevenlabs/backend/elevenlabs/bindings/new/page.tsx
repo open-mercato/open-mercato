@@ -131,6 +131,7 @@ export default function ConnectAgentWizardPage() {
     key: '',
     maxDurationSeconds: 600,
     ringTimeoutSeconds: 60,
+    writeSubjectNote: true,
     allowedTools: [],
     variableMapping: {},
   })

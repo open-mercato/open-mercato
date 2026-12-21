@@ -13,6 +13,14 @@ import {
 import { runPostCallFallbackWithDeps } from '../lib/postCall/fallback'
 import { planConversationFinalize, resolveFinalizeTarget } from '../commands/conversation-finalize'
 import { voiceConversationResultSchema } from '../data/validators'
+import { commandRegistry } from '@open-mercato/shared/lib/commands'
+
+const mockEmit = jest.fn(async () => undefined)
+
+jest.mock('../events', () => {
+  const actual = jest.requireActual('../events')
+  return { ...actual, emitElevenLabsEvent: (...args: unknown[]) => mockEmit(...(args as [])) }
+})
 
 type Row = Record<string, unknown>
 const store: { conversations: Row[]; bindings: Row[]; receipts: Row[] } = { conversations: [], bindings: [], receipts: [] }
@@ -83,8 +91,17 @@ function makeDeps(options: {
         const plan = planConversationFinalize(conversation.status as 'in_progress', input.status as 'completed')
         if (plan === 'transition') conversation.status = input.status
         if (!conversation.phoneCallId) conversation.phoneCallId = input.phoneCallId
-        return { result: { conversationId: conversation.id, status: conversation.status, transitioned: plan === 'transition', phoneCallId: conversation.phoneCallId } }
+        return {
+          result: {
+            conversationId: conversation.id,
+            status: conversation.status,
+            transitioned: plan === 'transition',
+            phoneCallId: conversation.phoneCallId,
+            event: { id: conversation.id, conversationId: conversation.id, status: conversation.status, tenantId: TENANT, organizationId: ORG },
+          },
+        }
       }
+      if (id === 'customers.comments.create') return { result: { commentId: 'comment-1' } }
       throw new Error(`unexpected command ${id}`)
     }),
   }
@@ -104,7 +121,7 @@ function makeDeps(options: {
       }
   const deps: PostCallDeps = {
     container: {} as AwilixContainer,
-    em: {} as EntityManager,
+    em: { nativeUpdate: jest.fn(async () => 1) } as unknown as EntityManager,
     commandBus: commandBus as unknown as CommandBus,
     clientFactory,
     externalRunService: runService,
@@ -115,6 +132,7 @@ function makeDeps(options: {
 const scope = { tenantId: TENANT, organizationId: ORG }
 
 beforeEach(() => {
+  mockEmit.mockClear()
   store.conversations = [{
     id: CONVERSATION_ID,
     tenantId: TENANT,
@@ -305,5 +323,53 @@ describe('agent output contract', () => {
       summary: 'Booked a slot',
       collected: expect.objectContaining({ outcome: 'booked' }),
     })
+  })
+})
+
+describe('post-call side effects', () => {
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it('emits elevenlabs.conversation.summarized once and writes the customer note when customers is available', async () => {
+    jest.spyOn(commandRegistry, 'has').mockImplementation((id: string) => id === 'customers.comments.create')
+    const { deps, calls } = makeDeps()
+    const result = await finalizeWithDeps(deps, { ...scope, remoteConversationId: 'conv_remote_1', source: 'webhook' })
+    const summarized = mockEmit.mock.calls.filter((call) => (call as unknown[])[0] === 'elevenlabs.conversation.summarized')
+    expect(summarized).toHaveLength(1)
+    expect((summarized[0] as unknown[])[1]).toEqual(expect.objectContaining({
+      conversationId: CONVERSATION_ID,
+      status: 'completed',
+      hasSummary: true,
+      transcriptVersion: 1,
+      collectedKeys: ['outcome'],
+      tenantId: TENANT,
+      organizationId: ORG,
+    }))
+    const note = calls.find((call) => call.id === 'customers.comments.create')
+    expect(note?.input).toEqual(expect.objectContaining({ entityId: '55555555-5555-4555-8555-555555555555', tenantId: TENANT, organizationId: ORG }))
+    expect(String(note?.input.body)).toContain('Booked a slot')
+    expect(result).toEqual(expect.objectContaining({ subjectNote: { status: 'written', commentId: 'comment-1' } }))
+
+    mockEmit.mockClear()
+    const replay = await finalizeWithDeps(deps, { ...scope, remoteConversationId: 'conv_remote_1', source: 'fallback' })
+    expect(replay).toEqual(expect.objectContaining({ transitioned: false }))
+    expect(mockEmit.mock.calls.some((call) => (call as unknown[])[0] === 'elevenlabs.conversation.summarized')).toBe(false)
+  })
+
+  it('skips the note when the binding opts out', async () => {
+    jest.spyOn(commandRegistry, 'has').mockImplementation((id: string) => id === 'customers.comments.create')
+    store.bindings[0].writeSubjectNote = false
+    const { deps, calls } = makeDeps()
+    const result = await finalizeWithDeps(deps, { ...scope, remoteConversationId: 'conv_remote_1', source: 'webhook' })
+    expect(calls.some((call) => call.id === 'customers.comments.create')).toBe(false)
+    expect(result).toEqual(expect.objectContaining({ subjectNote: { status: 'skipped', reason: 'disabled' } }))
+  })
+
+  it('skips the note when the customers module is not installed', async () => {
+    jest.spyOn(commandRegistry, 'has').mockReturnValue(false)
+    const { deps } = makeDeps()
+    const result = await finalizeWithDeps(deps, { ...scope, remoteConversationId: 'conv_remote_1', source: 'webhook' })
+    expect(result).toEqual(expect.objectContaining({ subjectNote: { status: 'skipped', reason: 'customers_unavailable' } }))
   })
 })

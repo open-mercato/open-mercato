@@ -1,5 +1,6 @@
 import type { StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
+import { customerSubjectKind } from '../lib/customer-subjects'
 
 export type ConversationItem = {
   id: string
@@ -60,14 +61,12 @@ export function phoneCallHref(phoneCallId: string): string {
   return `/backend/phone_calls/${encodeURIComponent(phoneCallId)}`
 }
 
-const PERSON_SUBJECT_TYPES = new Set(['customers:person', 'customers.person', 'customers:customer_person_profile'])
-const COMPANY_SUBJECT_TYPES = new Set(['customers:company', 'customers.company', 'customers:customer_company_profile'])
-
 export function subjectHref(entityType: string | null, id: string | null): string | null {
   if (!entityType || !id) return null
   if (isClientModuleEnabled('customers') === false) return null
-  if (PERSON_SUBJECT_TYPES.has(entityType)) return `/backend/customers/people-v2/${encodeURIComponent(id)}`
-  if (COMPANY_SUBJECT_TYPES.has(entityType)) return `/backend/customers/companies-v2/${encodeURIComponent(id)}`
+  const kind = customerSubjectKind(entityType)
+  if (kind === 'person') return `/backend/customers/people-v2/${encodeURIComponent(id)}`
+  if (kind === 'company') return `/backend/customers/companies-v2/${encodeURIComponent(id)}`
   return null
 }
 

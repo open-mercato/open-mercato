@@ -14,6 +14,7 @@ export type BindingFormValues = {
   key: string
   maxDurationSeconds: number | string
   ringTimeoutSeconds: number | string
+  writeSubjectNote: boolean
   allowedTools: string[]
   variableMapping: Record<string, VariableMappingEntry>
 }
@@ -62,6 +63,15 @@ export function buildBindingFields(t: TranslateFn, options: Options): CrudField[
       layout: 'half',
     },
     {
+      id: 'writeSubjectNote',
+      type: 'checkbox',
+      label: t('elevenlabs.binding.fields.writeSubjectNote', 'Add a call summary note to the customer'),
+      description: t(
+        'elevenlabs.binding.fields.writeSubjectNoteHelp',
+        'When the call ends, post its outcome, summary and collected data as a note on the customer person or company the call is about.',
+      ),
+    },
+    {
       id: 'allowedTools',
       type: 'custom',
       label: t('elevenlabs.binding.fields.tools', 'Allowed tools'),
@@ -85,7 +95,7 @@ export function buildBindingGroups(t: TranslateFn): CrudFormGroup[] {
     {
       id: 'settings',
       title: t('elevenlabs.binding.groups.settings', 'Settings'),
-      fields: ['name', 'key', 'maxDurationSeconds', 'ringTimeoutSeconds'],
+      fields: ['name', 'key', 'maxDurationSeconds', 'ringTimeoutSeconds', 'writeSubjectNote'],
     },
     { id: 'tools', title: t('elevenlabs.binding.groups.tools', 'Tools'), fields: ['allowedTools'] },
     { id: 'variables', title: t('elevenlabs.binding.groups.variables', 'Dynamic variables'), fields: ['variableMapping'] },
@@ -97,6 +107,7 @@ export function toBindingPayload(values: BindingFormValues) {
     name: String(values.name ?? '').trim(),
     maxDurationSeconds: toPositiveInt(values.maxDurationSeconds),
     ringTimeoutSeconds: toPositiveInt(values.ringTimeoutSeconds),
+    writeSubjectNote: values.writeSubjectNote !== false,
     allowedTools: asStringArray(values.allowedTools),
     variableMapping: asMapping(values.variableMapping),
   }

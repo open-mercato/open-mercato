@@ -161,6 +161,17 @@ describe('ElevenLabs runtime runner', () => {
     h.restore()
   })
 
+  it('records the originating workflow instance in the conversation context', async () => {
+    const h = harness()
+    const runner = createElevenLabsRuntimeRunner({ createContainer: async () => h.container })
+    const workflowInstanceId = '12121212-1212-4212-8212-121212121212'
+    await runner.start(entry, { bindingKey: 'reception' }, startCtx({ workflowInstanceId } as Partial<AgentRunnerStartCtx>))
+    expect(h.commands[0]).toMatchObject({ input: { context: { workflowInstanceId } } })
+    await runner.start(entry, { bindingKey: 'reception' }, startCtx())
+    expect(h.commands[1]).toMatchObject({ input: { context: { workflowInstanceId: null } } })
+    h.restore()
+  })
+
   it('refuses invalid input, an unknown binding and a binding of another agent', async () => {
     const h = harness()
     const runner = createElevenLabsRuntimeRunner({ createContainer: async () => h.container })

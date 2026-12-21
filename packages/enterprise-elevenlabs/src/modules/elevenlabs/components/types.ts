@@ -34,6 +34,7 @@ export type BindingItem = {
   variableMapping: Record<string, VariableMappingEntry>
   maxDurationSeconds: number
   ringTimeoutSeconds: number
+  writeSubjectNote: boolean
   provisionedTools: Record<string, string>
   pendingToolRemovals?: string[]
   toolEndpointPath?: string

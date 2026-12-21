@@ -186,9 +186,10 @@ describe('elevenlabs.binding.update', () => {
   it('updates settings without touching key or remote agent and emits side effects', async () => {
     const record = bindingRecord()
     mockFindOne.mockResolvedValue(record)
-    await updateBindingCommand.execute({ id: BINDING_ID, name: 'Renamed', ringTimeoutSeconds: 30 }, makeCtx())
+    await updateBindingCommand.execute({ id: BINDING_ID, name: 'Renamed', ringTimeoutSeconds: 30, writeSubjectNote: false }, makeCtx())
     expect(record.name).toBe('Renamed')
     expect(record.ringTimeoutSeconds).toBe(30)
+    expect(record.writeSubjectNote).toBe(false)
     expect(record.key).toBe('support')
     expect(getAgent).not.toHaveBeenCalled()
     expect(mockEmitSideEffects).toHaveBeenCalledTimes(1)
