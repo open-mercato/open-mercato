@@ -42,10 +42,13 @@ export async function normalizeInboundGmailMessage(
   }
   const parsed = await mailparser.simpleParser(options.rawMessage)
 
+  const gmailLabelIds = options.gmailLabelIds ?? []
   const gmailFields = {
     gmailMessageId: options.gmailMessageId,
+    providerMessageId: options.gmailMessageId,
     gmailThreadId: options.gmailThreadId,
-    gmailLabelIds: options.gmailLabelIds ?? [],
+    gmailLabelIds,
+    isSentCopy: gmailLabelIds.includes('SENT'),
   }
   return normalizeMimeInbound({
     parsed,

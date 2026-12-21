@@ -45,6 +45,7 @@ describe('normalizeInboundGmailMessage', () => {
       gmailLabelIds: ['INBOX', 'IMPORTANT'],
       accountIdentifier: 'bob@example.com',
     })
+    expect(result.channelMetadata).toMatchObject({ providerMessageId: 'gm-msg-100', isSentCopy: false })
     expect(result.externalMessageId).toBe('reply@example.com')
     expect(result.externalConversationId).toBe('gmail-thread:gm-thread-1')
     expect(result.replyToExternalId).toBe('parent@example.com')
