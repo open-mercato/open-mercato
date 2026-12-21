@@ -45,10 +45,10 @@ Eliminate per-row field-descriptor reconstruction, per-row tenant DEK lookups, a
 
 ### Phase 1: Optimize `custom_entities_storage` encrypted scan in `HybridQueryEngine`
 
-- [x] 1.1 Cache per-scope field descriptors and scan-local DEK with rotation retry in `decryptRow` — 09b2fed46a0
+- [x] 1.1 Cache per-scope field descriptors and scan-local DEK with rotation retry in `decryptRow` — 09b2fed46a0, 7b1267e6f54
 - [x] 1.2 Replace `sortRowsInMemory` slice with `selectSortedPage` in `scanPlaintext` — 0545ea4ea2a
 
 ### Phase 2: Unit tests and validation
 
-- [ ] 2.1 Add unit tests for DEK caching, scope isolation, rotation, null recovery, page parity, and fail-closed behavior
-- [ ] 2.2 Run scoped validation and verification gate
+- [x] 2.1 Add unit tests for DEK caching, scope isolation, rotation, null recovery, page parity, and fail-closed behavior — 6241757965f
+- [x] 2.2 Run scoped validation and verification gate — verified (query_index Jest 86/86 suites / 967 tests, ESLint 0 errors, build:packages + generate + @open-mercato/core typecheck + build)
