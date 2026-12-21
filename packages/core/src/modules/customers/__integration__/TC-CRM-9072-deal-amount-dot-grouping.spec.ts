@@ -46,7 +46,7 @@ test.describe('TC-CRM-9072: Dot-grouped deal amounts in decimal-comma locales', 
 
       // Also verify DealForm (CrudForm decimal input) in German locale parses 25.000 as 25000 (not 25)
       await page.goto(`/backend/customers/deals/${encodeURIComponent(createdDealId!)}`, { waitUntil: 'load' })
-      const expandPanel = page.getByRole('button', { name: /Expand form panel|Rozwiń panel formularza/i })
+      const expandPanel = page.getByRole('button', { name: /Formular einblenden|Expand form panel|Rozwiń panel formularza/i })
       await expect(expandPanel).toBeVisible({ timeout: 20_000 })
       await expandPanel.click()
       const editAmountInput = page.locator('[data-crud-field-id="valueAmount"] input').first()
