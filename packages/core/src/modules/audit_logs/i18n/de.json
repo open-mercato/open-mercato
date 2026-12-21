@@ -85,14 +85,7 @@
   "audit_logs.error.redo_failed": "Wiederholen fehlgeschlagen",
   "audit_logs.error.undo": "Aktion konnte nicht rückgängig gemacht werden",
   "audit_logs.error.undo_failed": "Rückgängigmachen fehlgeschlagen",
-<<<<<<< ours
-=======
   "audit_logs.error.undo_token_unavailable": "Rückgängig-Token ist nicht verfügbar",
-  "audit_logs.export.comma": "CSV (Komma)",
-  "audit_logs.export.description": "Bis zu 1.000 Aktionen entsprechend dem Filter Nur rückgängig machbare. Wählen Sie Semikolon, wenn Ihre Tabellenkalkulation dieses Listentrennzeichen verwendet.",
-  "audit_logs.export.invalid_delimiter": "Wählen Sie Komma oder Semikolon als CSV-Trennzeichen.",
-  "audit_logs.export.semicolon": "CSV (Semikolon — regionales Excel)",
->>>>>>> theirs
   "audit_logs.filters.undoable_only": "Nur rückgängig machbar",
   "audit_logs.hint.view_self_only": "Es werden nur Ihre eigenen Änderungen angezeigt. Wenden Sie sich an einen Administrator für erweiterten Zugriff.",
   "audit_logs.nav.title": "Audit-Logs",

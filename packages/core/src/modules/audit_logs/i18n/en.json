@@ -85,14 +85,7 @@
   "audit_logs.error.redo_failed": "Redo failed",
   "audit_logs.error.undo": "Unable to undo action",
   "audit_logs.error.undo_failed": "Undo failed",
-<<<<<<< ours
-=======
   "audit_logs.error.undo_token_unavailable": "Undo token not available",
-  "audit_logs.export.comma": "CSV (comma)",
-  "audit_logs.export.description": "Up to 1,000 actions, matching the Undoable only filter. Choose semicolons when your spreadsheet uses a semicolon list separator.",
-  "audit_logs.export.invalid_delimiter": "Choose comma or semicolon as the CSV separator.",
-  "audit_logs.export.semicolon": "CSV (semicolon — regional Excel)",
->>>>>>> theirs
   "audit_logs.filters.undoable_only": "Undoable only",
   "audit_logs.hint.view_self_only": "Showing only your own changes. Contact an administrator for broader access.",
   "audit_logs.nav.title": "Audit Logs",
