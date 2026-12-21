@@ -347,16 +347,22 @@ describe('attachment partitions API — tenant scoping', () => {
     expect(store.partitions.some((p) => p.id === '22222222-2222-4222-8222-222222222222')).toBe(false)
   })
 
-  it('DELETE in-use check is scoped to the partition tenant and organization', async () => {
+  it('DELETE in-use check is scoped to the partition tenant and keeps global codes protected across orgs', async () => {
     store.attachments.push({ partitionCode: 'tenantAPriv', tenantId: 'tenantB', organizationId: 'orgB' })
-    store.attachments.push({ partitionCode: 'tenantAPriv', tenantId: 'tenantA', organizationId: 'orgB' })
     const { DELETE: del } = await loadHandlers()
     const res = await del(buildRequest('DELETE', null, '?id=22222222-2222-4222-8222-222222222222'))
     expect(res.status).toBe(200)
     expect(mockEm.count).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ partitionCode: 'tenantAPriv', tenantId: 'tenantA', organizationId: 'orgA' }),
+      { partitionCode: 'tenantAPriv', tenantId: 'tenantA' },
     )
+
+    resetStore()
+    mockEm.remove.mockClear()
+    store.attachments.push({ partitionCode: 'tenantAPriv', tenantId: 'tenantA', organizationId: 'orgB' })
+    const blocked = await del(buildRequest('DELETE', null, '?id=22222222-2222-4222-8222-222222222222'))
+    expect(blocked.status).toBe(409)
+    expect(mockEm.remove).not.toHaveBeenCalled()
   })
 
   it('DELETE on default partition is still rejected even for own tenant', async () => {

@@ -281,7 +281,6 @@ export async function DELETE(req: Request) {
   }
   const usageFilter: Record<string, unknown> = { partitionCode: entry.code }
   if (entry.tenantId) usageFilter.tenantId = entry.tenantId
-  if (entry.organizationId) usageFilter.organizationId = entry.organizationId
   const usage = await em.count(Attachment, usageFilter)
   if (usage > 0) {
     return NextResponse.json({ error: 'Partition is in use and cannot be removed.' }, { status: 409 })
