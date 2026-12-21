@@ -5,6 +5,7 @@ import { Client } from 'pg'
 import { z } from 'zod'
 import { register } from 'tsx/esm/api'
 import { didBootstrapRegistrationsFail } from '@open-mercato/shared/lib/bootstrap/bootstrapRegistrations'
+import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
@@ -19,6 +20,7 @@ test('TC-AI-ACTIONS-SCOPE-012: transformed attachment scope uses real storage be
   expect(process.env.DATABASE_URL).toBeTruthy()
   const unregister = register()
   try {
+    installNextSubpathResolveHook()
     const [
       { bootstrapFromAppRoot }, { createRequestContainer }, { prepareMutation },
       { seedAgentRegistryForTests, resetAgentRegistryForTests }, { loadAllModuleTools },
