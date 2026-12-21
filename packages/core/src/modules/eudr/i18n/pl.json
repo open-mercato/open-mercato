@@ -119,7 +119,6 @@
   "eudr.errors.plotInactive": "Działka jest nieaktywna.",
   "eudr.errors.plotNotFound": "Nie znaleziono działki.",
   "eudr.errors.plotSupplierMismatch": "Dostawca działki nie pasuje do dostawcy zgłoszenia.",
-  "eudr.errors.plot_import_async_required": "Kolekcje zawierające więcej niż {limit} obiektów muszą być importowane jako zadanie w tle.",
   "eudr.errors.plot_import_failed": "Nie udało się zaimportować działki.",
   "eudr.errors.plot_import_job_not_found": "Nie znaleziono",
   "eudr.errors.plot_import_progress_unavailable": "Import działek w tle jest niedostępny, ponieważ moduł postępu nie jest włączony.",

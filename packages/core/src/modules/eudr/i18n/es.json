@@ -119,7 +119,6 @@
   "eudr.errors.plotInactive": "La parcela está inactiva.",
   "eudr.errors.plotNotFound": "Parcela no encontrada.",
   "eudr.errors.plotSupplierMismatch": "El proveedor de la parcela no coincide con el proveedor del envío.",
-  "eudr.errors.plot_import_async_required": "Las colecciones con más de {limit} entidades deben importarse como un trabajo en segundo plano.",
   "eudr.errors.plot_import_failed": "No se pudo importar la parcela.",
   "eudr.errors.plot_import_job_not_found": "No encontrado",
   "eudr.errors.plot_import_progress_unavailable": "La importación de parcelas en segundo plano no está disponible porque el módulo de progreso no está habilitado.",

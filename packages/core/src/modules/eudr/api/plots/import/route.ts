@@ -19,7 +19,6 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { collectFeatures } from '../../../lib/geometry'
 import {
   EUDR_PLOT_IMPORT_PROGRESS_JOB_TYPE,
-  EUDR_PLOT_IMPORT_SYNC_LIMIT,
   buildPlotCreateInput,
   buildPlotCreateMetadata,
   enqueuePlotImportJob,
@@ -140,24 +139,11 @@ export async function POST(req: Request) {
     }
 
     const features = featureResult.features
-    if (input.async === false && features.length > EUDR_PLOT_IMPORT_SYNC_LIMIT) {
-      return Response.json(
-        {
-          error: translate(
-            'eudr.errors.plot_import_async_required',
-            'Collections with more than {limit} features must be imported as a background job.',
-            { limit: EUDR_PLOT_IMPORT_SYNC_LIMIT },
-          ),
-        },
-        { status: 400 },
-      )
-    }
-
     if (features.length === 0) {
       return Response.json({ created: 0, failed: [] })
     }
 
-    const shouldRunAsync = input.async === true || features.length > EUDR_PLOT_IMPORT_SYNC_LIMIT
+    const shouldRunAsync = input.async === true
     const progressService = shouldRunAsync ? resolveEudrProgressService(requestContext.ctx.container) : undefined
     if (shouldRunAsync && !progressService) {
       return Response.json(
@@ -201,10 +187,7 @@ export async function POST(req: Request) {
       ? guardPatch.defaultCountry
       : input.defaultCountry
 
-    if (shouldRunAsync && progressService) {
-      // Async imports guard the batch envelope up front, matching catalog bulk-create:
-      // per-record `afterSuccess` callbacks cannot run before the worker creates plots
-      // (subscribe to `eudr.plot.created` for post-create hooks on background imports).
+    if (shouldRunAsync && progressService && guardResult.afterSuccessCallbacks.length === 0) {
       const progressContext = {
         tenantId: requestContext.tenantId,
         organizationId: requestContext.organizationId,
@@ -328,10 +311,10 @@ export async function POST(req: Request) {
       return Response.json(error.body, { status: error.status })
     }
     // No command-interceptor mapping here (issue #5097): on the synchronous path
-    // (small collections without `async: true`), every `commandBus.execute` runs
+    // every `commandBus.execute` runs
     // inside the per-item loop above whose catch records the failure in `failed[]`
     // and continues, so an interceptor rejection can never reach this handler.
-    // Larger or `async: true` imports enqueue the `eudr-plot-import` worker, which
+    // Opt-in imports without completion callbacks enqueue the `eudr-plot-import` worker, which
     // records per-item failures the same way. The route remains listed in
     // `ROUTES_WITH_BATCH_ITEM_ERROR_HANDLING` in
     // `packages/core/src/__tests__/command-interceptor-http-coverage.test.ts`.
@@ -376,7 +359,7 @@ export const openApi: OpenApiRouteDoc = {
         schema: importSchema,
       },
       responses: [
-        { status: 200, description: 'Synchronous import result (small collections without async=true)', schema: importResponseSchema },
+        { status: 200, description: 'Synchronous import result (default, empty batch, or guard completion required)', schema: importResponseSchema },
         { status: 202, description: 'Background import job accepted', schema: importQueuedResponseSchema },
         { status: 400, description: 'Invalid import payload', schema: z.object({ error: z.string().optional(), errorKey: z.string().optional() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },

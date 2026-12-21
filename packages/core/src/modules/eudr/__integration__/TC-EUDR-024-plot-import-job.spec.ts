@@ -3,11 +3,15 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import {
+  apiRequestWithSelectedOrg, createOrganizationFixture, createRoleFixture, createUserFixture,
+  deleteOrganizationIfExists, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 
 export const integrationMeta = {
-  dependsOnModules: ['eudr', 'customers', 'progress'],
+  dependsOnModules: ['eudr', 'customers', 'progress', 'auth', 'directory'],
 }
 
 const PLOTS_PATH = '/api/eudr/plots'
@@ -69,12 +73,15 @@ async function waitForProgressJob(
   request: APIRequestContext,
   token: string,
   jobId: string,
+  selectedOrgId?: string,
 ): Promise<{ job: Record<string, unknown>; drained: number }> {
   const drained = await drainIntegrationQueue(QUEUE_NAME, { appRoot: APP_ROOT })
   const deadline = Date.now() + POLL_TIMEOUT_MS
   let last: Record<string, unknown> | null = null
   while (Date.now() < deadline) {
-    const response = await apiRequest(request, 'GET', `/api/progress/jobs/${jobId}`, { token })
+    const response = selectedOrgId
+      ? await apiRequestWithSelectedOrg(request, 'GET', `${PLOTS_IMPORT_PATH}/${jobId}`, { token, selectedOrgId })
+      : await apiRequest(request, 'GET', `/api/progress/jobs/${jobId}`, { token })
     if (response.ok()) {
       const body = (await response.json()) as Record<string, unknown>
       last = body
@@ -118,7 +125,7 @@ async function deletePlotIfExists(
  * TC-EUDR-024: Background GeoJSON plot import job.
  */
 test.describe('TC-EUDR-024: EUDR plot import background job', () => {
-  test('returns 202 with progressJobId for async and over-threshold imports and records final {created, failed}', async ({ request }) => {
+  test('queues opt-in imports and preserves legacy results for large batches', async ({ request }) => {
     test.slow()
 
     const stamp = `${Date.now()}-${randomUUID()}`
@@ -212,24 +219,12 @@ test.describe('TC-EUDR-024: EUDR plot import background job', () => {
       )
       expect(employeeStatusResponse.status(), 'employee without eudr.plots.manage should get 403').toBe(403)
 
-      // 2. Over-threshold batch (26 features) automatically runs asynchronously without async=true
       const overThresholdFeatures = [
         ...Array.from({ length: 25 }, (_, idx) => pointFeature(`TC-EUDR-024 Batch ${idx + 1} ${stamp}`, idx * 0.0005, 1.5)),
         unclosedPolygonFeature(`TC-EUDR-024 Batch Broken ${stamp}`),
       ]
 
-      const rejectedSync = await apiRequest(request, 'POST', PLOTS_IMPORT_PATH, {
-        token: adminToken,
-        data: {
-          supplierEntityId: supplierId,
-          defaultCountry: 'CI',
-          async: false,
-          featureCollection: { type: 'FeatureCollection', features: overThresholdFeatures },
-        },
-      })
-      expect(rejectedSync.status(), 'async=false over threshold should return 400').toBe(400)
-
-      const autoAsyncResponse = await apiRequest(request, 'POST', PLOTS_IMPORT_PATH, {
+      const legacyResponse = await apiRequest(request, 'POST', PLOTS_IMPORT_PATH, {
         token: adminToken,
         data: {
           supplierEntityId: supplierId,
@@ -237,21 +232,10 @@ test.describe('TC-EUDR-024: EUDR plot import background job', () => {
           featureCollection: { type: 'FeatureCollection', features: overThresholdFeatures },
         },
       })
-      expect(autoAsyncResponse.status(), `over-threshold import status: ${autoAsyncResponse.status()}`).toBe(202)
-      const autoBody = await readJsonSafe<{ ok?: boolean; progressJobId?: string }>(autoAsyncResponse)
-      expect(autoBody?.ok).toBe(true)
-      expect(typeof autoBody?.progressJobId).toBe('string')
-
-      const { job: autoJob, drained: autoDrained } = await waitForProgressJob(
-        request,
-        adminToken,
-        autoBody!.progressJobId!,
-      )
-      expect(autoJob.status, `over-threshold job (drained ${autoDrained}): ${JSON.stringify(autoJob)}`).toBe('completed')
-      const autoSummary = autoJob.resultSummary as ImportResultSummary | undefined
-      expect(autoSummary?.created).toBe(25)
-      expect(autoSummary?.failed).toHaveLength(1)
-      expect(autoSummary?.failed?.[0]?.index).toBe(25)
+      expect(legacyResponse.status()).toBe(200)
+      expect(await readJsonSafe<ImportResultSummary>(legacyResponse)).toMatchObject({
+        created: 25, failed: [{ index: 25 }],
+      })
 
       const importedPlots = await listPlotsBySupplier(request, adminToken, supplierId)
       const matchingPlots = importedPlots.filter((row) => row.name?.includes(stamp))
@@ -264,6 +248,78 @@ test.describe('TC-EUDR-024: EUDR plot import background job', () => {
         }
         await deleteEntityIfExists(request, adminToken, CUSTOMERS_COMPANIES_PATH, supplierId)
       }
+    }
+  })
+
+  test('writes only to the selected organization and hides the job in the home organization', async ({ request }) => {
+    test.slow()
+    const admin = await getAuthToken(request, 'superadmin')
+    const { tenantId } = getTokenScope(await getAuthToken(request, 'admin'))
+    const stamp = randomUUID()
+    const organizations: string[] = []
+    let roleId: string | null = null
+    let userId: string | null = null
+    let supplierId: string | null = null
+    try {
+      const home = await createOrganizationFixture(request, admin, { name: `Home ${stamp}`, tenantId })
+      organizations.push(home)
+      const target = await createOrganizationFixture(request, admin, { name: `Import ${stamp}`, tenantId })
+      organizations.push(target)
+      roleId = await createRoleFixture(request, admin, { name: `plots-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, admin, {
+        roleId, features: ['eudr.plots.manage', 'eudr.plots.view'], organizations,
+      })
+      const email = `plots-${stamp}@example.test`
+      const password = `Aa1!${randomUUID()}`
+      userId = await createUserFixture(request, admin, { email, password, organizationId: home, roles: [roleId] })
+      const token = await getAuthToken(request, email, password)
+      expect(getTokenScope(token).organizationId).toBe(home)
+      const company = await apiRequestWithSelectedOrg(request, 'POST', CUSTOMERS_COMPANIES_PATH, {
+        token: admin, selectedOrgId: target, data: { displayName: `Supplier ${stamp}` },
+      })
+      expect(company.status()).toBe(201)
+      const supplier = await readJsonSafe<{ entityId?: string; id?: string }>(company)
+      supplierId = expectId(supplier?.entityId ?? supplier?.id, 'Supplier id')
+      const start = await apiRequestWithSelectedOrg(request, 'POST', PLOTS_IMPORT_PATH, {
+        token, selectedOrgId: target,
+        data: {
+          supplierEntityId: supplierId, defaultCountry: 'CI', async: true,
+          featureCollection: { type: 'FeatureCollection', features: [pointFeature(stamp)] },
+        },
+      })
+      expect(start.status()).toBe(202)
+      const jobId = expectId((await readJsonSafe<{ progressJobId?: string }>(start))?.progressJobId, 'Import job id')
+      const { job } = await waitForProgressJob(request, token, jobId, target)
+      expect(job).toMatchObject({ status: 'completed', resultSummary: { created: 1, failed: [] } })
+      const foreign = await apiRequestWithSelectedOrg(request, 'GET', `${PLOTS_IMPORT_PATH}/${jobId}`, {
+        token, selectedOrgId: home,
+      })
+      expect(foreign.status()).toBe(404)
+      for (const selectedOrgId of organizations) {
+        const response = await apiRequestWithSelectedOrg(request, 'GET', `${PLOTS_PATH}?supplierEntityId=${supplierId}`, {
+          token, selectedOrgId,
+        })
+        expect(response.status()).toBe(200)
+        const rows = await readJsonSafe<{ items: PlotRow[] }>(response)
+        expect(rows?.items.map(row => row.name)).toEqual(selectedOrgId === target ? [stamp] : [])
+      }
+    } finally {
+      if (supplierId) {
+        for (const selectedOrgId of organizations) {
+          const scope = { token: admin, selectedOrgId }
+          const response = await apiRequestWithSelectedOrg(request, 'GET', `${PLOTS_PATH}?supplierEntityId=${supplierId}`, scope)
+          const rows = await readJsonSafe<{ items: PlotRow[] }>(response)
+          for (const row of rows?.items ?? []) {
+            await apiRequestWithSelectedOrg(request, 'DELETE', `${PLOTS_PATH}?id=${row.id}`, scope)
+          }
+        }
+        await apiRequestWithSelectedOrg(request, 'DELETE', `${CUSTOMERS_COMPANIES_PATH}?id=${supplierId}`, {
+          token: admin, selectedOrgId: organizations[1],
+        })
+      }
+      await deleteUserIfExists(request, admin, userId)
+      await deleteRoleIfExists(request, admin, roleId)
+      for (const organization of organizations) await deleteOrganizationIfExists(request, admin, organization)
     }
   })
 })

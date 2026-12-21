@@ -19,7 +19,6 @@ const logger = createLogger('eudr').child({ component: 'plot-import' })
 export const EUDR_PLOT_IMPORT_QUEUE = 'eudr-plot-import'
 export const EUDR_PLOT_IMPORT_JOB_TYPE = 'eudr:plot-import'
 export const EUDR_PLOT_IMPORT_PROGRESS_JOB_TYPE = 'eudr.plots.import'
-export const EUDR_PLOT_IMPORT_SYNC_LIMIT = 25
 export const EUDR_PLOT_IMPORT_CHECKPOINT_INTERVAL = 20
 export const EUDR_PLOT_IMPORT_ENQUEUE_TIMEOUT_MS = 10_000
 export const EUDR_PLOT_IMPORT_MAX_CHECKPOINTED_FAILURES = 500

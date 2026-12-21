@@ -119,7 +119,6 @@
   "eudr.errors.plotInactive": "Die Parzelle ist inaktiv.",
   "eudr.errors.plotNotFound": "Parzelle nicht gefunden.",
   "eudr.errors.plotSupplierMismatch": "Der Lieferant der Parzelle stimmt nicht mit dem Lieferanten der Einreichung überein.",
-  "eudr.errors.plot_import_async_required": "Sammlungen mit mehr als {limit} Features müssen als Hintergrundauftrag importiert werden.",
   "eudr.errors.plot_import_failed": "Die Parzelle konnte nicht importiert werden.",
   "eudr.errors.plot_import_job_not_found": "Nicht gefunden",
   "eudr.errors.plot_import_progress_unavailable": "Der Hintergrundimport von Parzellen ist nicht verfügbar, da das Fortschrittsmodul nicht aktiviert ist.",

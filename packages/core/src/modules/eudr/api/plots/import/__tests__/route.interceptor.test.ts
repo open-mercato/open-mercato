@@ -99,7 +99,7 @@ const buildRequest = (overrides?: Record<string, unknown>, features?: unknown[])
  * `packages/core/src/__tests__/command-interceptor-http-coverage.test.ts`). These
  * cases pin what its synchronous path does instead (per-item interceptor block stays
  * an item failure and the rest proceeds), plus the background-job queueing behavior
- * for `async: true` and collections above the synchronous threshold.
+ * for explicit async requests without completion callbacks.
  */
 describe('eudr plots import route — interceptor rejections inside the batch', () => {
   beforeEach(() => {
@@ -209,29 +209,32 @@ describe('eudr plots import route — interceptor rejections inside the batch', 
     )
   })
 
-  it('automatically queues collections exceeding the synchronous threshold', async () => {
-    const response = await postHandler(buildRequest({}, buildFeatures(26)))
+  it.each([{}, { async: false }])('preserves the large batch response for %j', async (options) => {
+    const response = await postHandler(buildRequest(options, buildFeatures(26)))
 
-    expect(response.status).toBe(202)
-    await expect(response.json()).resolves.toEqual({
-      ok: true,
-      progressJobId: PROGRESS_JOB_ID,
-      message: 'Plot import started in the background.',
-    })
-    expect(mockExecute).not.toHaveBeenCalled()
-    expect(mockCreateJob).toHaveBeenCalledWith(
-      expect.objectContaining({ totalCount: 26 }),
-      expect.anything(),
-    )
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ created: 26, failed: [] })
+    expect(mockCreateJob).not.toHaveBeenCalled()
+    expect(mockExecute).toHaveBeenCalledTimes(26)
   })
 
-  it('rejects async=false when feature count exceeds the synchronous threshold', async () => {
-    const response = await postHandler(buildRequest({ async: false }, buildFeatures(26)))
+  it('completes request-bound guards only for successful creates even when async is requested', async () => {
+    const afterSuccess = jest.fn()
+    mockRunMutationGuards.mockResolvedValueOnce({
+      ok: true,
+      afterSuccessCallbacks: [{ guard: { afterSuccess }, metadata: { revision: 1 } }],
+    })
+    mockExecute.mockRejectedValueOnce(new Error('blocked'))
 
-    expect(response.status).toBe(400)
-    expect(mockRunMutationGuards).not.toHaveBeenCalled()
+    const response = await postHandler(buildRequest({ async: true }))
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toMatchObject({ created: 1, failed: [{ index: 0 }] })
     expect(mockCreateJob).not.toHaveBeenCalled()
-    expect(mockExecute).not.toHaveBeenCalled()
+    expect(afterSuccess).toHaveBeenCalledTimes(1)
+    expect(afterSuccess).toHaveBeenCalledWith(expect.objectContaining({
+      resourceId: 'plot-ok', organizationId: 'org-1', tenantId: 'tenant-1', metadata: { revision: 1 },
+    }))
   })
 
   it('returns 503 when async import requires progressService but it is unavailable', async () => {
