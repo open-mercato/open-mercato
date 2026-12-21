@@ -18,9 +18,13 @@ import { GET, PUT } from '../route'
 import { GET as getHealth } from '../../health/route'
 import { resolveWebSearchSettings, WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME } from '../../../../lib/webSearch/policy'
 import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
+import { makeModuleConfigTestEm, registerWebSearchCommandDoubles } from './support/webSearchSettingsFixture'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
+jest.mock('../../../../lib/requestOrganization', () => ({
+  resolveRequestOrganizationId: async () => '22222222-2222-4222-8222-222222222222',
+}))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string) => key }),
 }))
@@ -52,18 +56,9 @@ function makeFixture() {
   )
   const flush = jest.fn(async () => {})
   const container = createContainer() as AppContainer
+  registerWebSearchCommandDoubles(container)
   container.register({
-    em: asValue({
-      getRepository: () => ({
-        findOne: async (query: Pick<ModuleConfig, 'moduleId' | 'name' | 'tenantId'>) =>
-          rows.find((row) => row.moduleId === query.moduleId && row.name === query.name && row.tenantId === query.tenantId) ?? null,
-        create: (fields: Omit<ModuleConfig, 'id'>) => ({ id: 'config-fixture', ...fields }),
-      }),
-      persist: (row: ModuleConfig) => {
-        rows.push(row)
-      },
-      flush,
-    }),
+    em: asValue(makeModuleConfigTestEm(rows, flush, { tail: Promise.resolve() })),
     tenantEncryptionService: asValue(withRequireWriteDek({
       isEnabled: () => true,
       getWriteDek: async (tenantId: string) => ({ key: deks.get(tenantId) }),

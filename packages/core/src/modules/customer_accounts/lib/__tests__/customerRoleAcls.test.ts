@@ -5,7 +5,15 @@ import { CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/
 import { ensureDefaultCustomerRoleAcls } from '@open-mercato/core/modules/customer_accounts/lib/customerRoleAcls'
 
 const modules: Module[] = [
-  { id: 'staff', setup: { defaultCustomerRoleFeatures: { buyer: ['portal.time_reports.view'] } } },
+  {
+    id: 'staff',
+    setup: {
+      defaultCustomerRoleFeatures: {
+        buyer: ['portal.time_reports.view'],
+        constructor: ['portal.custom.view'],
+      },
+    },
+  },
 ]
 
 function createEntityManager(registered: boolean) {
@@ -19,6 +27,7 @@ function createEntityManager(registered: boolean) {
       find: (Entity: unknown) => (registered && Entity === CustomerRole ? { class: CustomerRole } : undefined),
     }),
     findOne,
+    find: jest.fn(async () => []),
     flush,
     persist,
   }
@@ -48,5 +57,25 @@ describe('ensureDefaultCustomerRoleAcls', () => {
       CustomerRole,
       expect.objectContaining({ tenantId: 'tenant-1', slug: 'buyer' }),
     )
+    expect(findOne).toHaveBeenCalledWith(
+      CustomerRole,
+      expect.objectContaining({ tenantId: 'tenant-1', slug: 'constructor' }),
+    )
+  })
+
+  it('uses precomputedFeaturesByRole and skips em.flush() when no customer role ACLs change', async () => {
+    const { em, findOne, flush, persist } = createEntityManager(true)
+    findOne.mockImplementation(async (Entity: { name?: string }) => {
+      if (Entity?.name === 'CustomerRole') return { id: 'cr-1', slug: 'buyer', tenantId: 'tenant-1' } as never
+      return { role: { id: 'cr-1' }, tenantId: 'tenant-1', featuresJson: ['portal.precomputed.view'] } as never
+    })
+
+    const result = await ensureDefaultCustomerRoleAcls(em, 'tenant-1', [], {
+      precomputedFeaturesByRole: { buyer: ['portal.precomputed.view'] },
+    })
+
+    expect(result).toEqual({ updatedRoleSlugs: [], addedFeatures: [] })
+    expect(persist).not.toHaveBeenCalled()
+    expect(flush).not.toHaveBeenCalled()
   })
 })

@@ -18,7 +18,7 @@ Bounded so a process-shared instance (`OM_BOOTSTRAP_CACHE`, workers, CRUD list c
 
 - **LRU cap** — `maxEntries` (default `50000`); reads refresh recency, writes evict the LRU entries past the cap. Override with `CACHE_MEMORY_MAX_ENTRIES` (commented in `.env.example`); a non-positive value disables the cap (**unbounded** — per-request instances only); an unparseable one is ignored.
 - **Amortized sweep** — every 256 writes a budgeted `O(budget)` pass from the LRU head reclaims expired entries (no timer); the rest go on access, eviction or `cleanup()`.
-- **Observability** — memory-backed `stats()` adds process-global `evictions`, `sweeps`, `lastSweepReclaimed` next to tenant-scoped `size`/`expired`; other backends omit them.
+- **Observability** — memory-backed `stats()` adds process-global `evictions`, `sweeps`, `lastSweepReclaimed` next to tenant-scoped `size`/`expired`; other backends omit them. `CacheServiceOptions.observer` (`CacheOperationObserver`) emits caller-level operation and fallback events that `packages/core/src/bootstrap.ts` forwards to `om.cache.operations`, `om.cache.duration`, and `om.cache.fallback_active` (closed `strategy` label; never keys/tags/tenants).
 
 ## Value Compression
 
@@ -41,6 +41,10 @@ An npm package can replace the stock strategies deployment-wide. Docs: `apps/doc
 - Use `describeCacheSelection()`, not `CACHE_STRATEGY`, for readiness, the multi-instance guard and placement warnings.
 - **Provider rules** — keys/tags arrive tenant-scoped; fence by `context.namespace`; `helpers.decode` throws → miss; `deleteByTags`/`cleanup`/`clear` count physical records; apply `context.defaultTtl`.
 - **Verify** with `defineCacheProviderConformance` (`@open-mercato/cache/testing`); reference `fixtures/cache-provider-fixture` + `src/__tests__/provider-fixture.packed.test.ts`.
+
+## Shared Redis (`REDIS_KEY_PREFIX`)
+
+- Any new Redis key the framework writes MUST go through `prefixRedisKey(key)` (`@open-mercato/cache/redisConnection`, re-exported from `@open-mercato/shared/lib/redis/keyPrefix`); unset means the key is unchanged. The legacy Redis strategy prefixes its `cache:`/`tag:` roots; Redis-protocol providers instead default `CACHE_PROVIDER_NAMESPACE` from the prefix. Runbook: `apps/docs/docs/deployment/shared-redis.mdx`.
 
 ## Always
 

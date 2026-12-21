@@ -1,4 +1,5 @@
-import { getDefaultEncryptionMaps } from '../../../modules/registry'
+import { getDefaultEncryptionMaps, type Module } from '../../../modules/registry'
+import { registerModules, tryGetModules } from '../../modules/registry'
 import {
   TenantDataEncryptionError,
   TenantDataEncryptionErrorCode,
@@ -711,6 +712,34 @@ describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
       expect((await service.getEncryptedFieldNamesBatch(['test:system'], null, null, { ignoreRuntimeHealth: true })).size).toBe(0)
       expect(execute).not.toHaveBeenCalled()
     } finally {
+      if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previous
+    }
+  })
+
+  it('loads keyScope=system defaultEncryptionMaps from registered modules when opts.defaultEncryptionMaps is omitted (#11995)', async () => {
+    const previous = process.env.TENANT_DATA_ENCRYPTION
+    const previousModules = tryGetModules()
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    registerModules([
+      {
+        id: 'onboarding_test',
+        defaultEncryptionMaps: [
+          { entityId: 'onboarding:onboarding_request', keyScope: 'system', fields: [{ field: 'email' }, { field: 'first_name' }] },
+        ],
+      } as Module,
+    ])
+    try {
+      const execute = jest.fn(async () => [])
+      const service = new TenantDataEncryptionService({ execute } as never, {
+        kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+      })
+      const fields = await service.getEncryptedFieldNames('onboarding:onboarding_request', null, null, {
+        ignoreRuntimeHealth: true,
+      })
+      expect(fields).toEqual(['email', 'first_name'])
+    } finally {
+      registerModules(previousModules ?? [])
       if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
       else process.env.TENANT_DATA_ENCRYPTION = previous
     }

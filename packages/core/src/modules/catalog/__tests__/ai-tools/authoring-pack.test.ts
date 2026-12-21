@@ -53,6 +53,7 @@ import { createLogger as createLoggerMocked } from '@open-mercato/shared/lib/log
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import authoringAiTools from '../../ai-tools/authoring-pack'
 import aiTools from '../../ai-tools'
+import { registerAttachmentAccessResolvers } from '@open-mercato/core/modules/attachments'
 import { knownFeatureIds } from './shared'
 
 function findTool(name: string) {
@@ -75,10 +76,26 @@ function makeAuthoringCtx(overrides: {
     flush: jest.fn().mockResolvedValue(undefined),
   }
   const attachmentService = { describeScoped: jest.fn().mockResolvedValue(undefined) }
+  const userFeatures = [
+    'catalog.products.view',
+    'catalog.categories.view',
+    'catalog.pricing.manage',
+    'catalog.settings.manage',
+    'ai_assistant.view',
+  ]
+  const rbacService = {
+    loadAcl: jest.fn().mockResolvedValue({
+      isSuperAdmin: false,
+      organizations: overrides.allowedOrganizationIds ?? null,
+      features: userFeatures,
+    }),
+    getEffectiveFeatures: jest.fn().mockResolvedValue(userFeatures),
+  }
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
       if (name === 'attachmentService') return attachmentService
+      if (name === 'rbacService') return rbacService
       if (name === 'catalogPricingService') {
         if (overrides.pricingService === null) {
           throw new Error('resolver_unavailable')
@@ -98,12 +115,7 @@ function makeAuthoringCtx(overrides: {
     allowedOrganizationIds: overrides.allowedOrganizationIds,
     userId: 'user-1',
     container: container as any,
-    userFeatures: [
-      'catalog.products.view',
-      'catalog.categories.view',
-      'catalog.pricing.manage',
-      'catalog.settings.manage',
-    ],
+    userFeatures,
     isSuperAdmin: false,
     em,
     attachmentService,
@@ -321,34 +333,60 @@ describe('catalog.draft_description_from_media', () => {
   })
 
   it('drops userUploadedAttachmentIds the attachment owner policy denies', async () => {
-    seedProductHit()
-    const deniedAttachmentId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
-    findWithDecryptionMock.mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: unknown }) => where.id ? [{
-      id: deniedAttachmentId, tenantId: 'tenant-1', organizationId: 'org-1',
-      entityId: 'documents:document', recordId: PRODUCT_ID, fileName: 'mail.pdf', mimeType: 'application/pdf',
-    }] : [])
-    const ctx = makeAuthoringCtx()
-    ctx.attachmentService.describeScoped.mockRejectedValueOnce(new CrudHttpError(403))
-    const result = await tool.handler({ productId: PRODUCT_ID, userUploadedAttachmentIds: [deniedAttachmentId] }, ctx)
-    expect(result).toMatchObject({ context: { userMedia: [] } })
-    expect(ctx.attachmentService.describeScoped).toHaveBeenCalledWith(expect.objectContaining({
-      attachmentId: deniedAttachmentId,
-      access: 'metadata',
-    }))
+    registerAttachmentAccessResolvers([{
+      moduleId: 'documents',
+      resolvers: [{
+        id: 'documents.document-attachments',
+        targetPartition: '*',
+        targetEntity: 'documents:document',
+        resolve: async () => ({ ok: true }),
+      }],
+    }])
+    try {
+      seedProductHit()
+      const deniedAttachmentId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+      findWithDecryptionMock.mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: unknown }) => where.id ? [{
+        id: deniedAttachmentId, tenantId: 'tenant-1', organizationId: 'org-1',
+        entityId: 'documents:document', recordId: PRODUCT_ID, fileName: 'mail.pdf', mimeType: 'application/pdf',
+      }] : [])
+      const ctx = makeAuthoringCtx()
+      ctx.attachmentService.describeScoped.mockRejectedValueOnce(new CrudHttpError(403))
+      const result = await tool.handler({ productId: PRODUCT_ID, userUploadedAttachmentIds: [deniedAttachmentId] }, ctx)
+      expect(result).toMatchObject({ context: { userMedia: [] } })
+      expect(ctx.attachmentService.describeScoped).toHaveBeenCalledWith(expect.objectContaining({
+        attachmentId: deniedAttachmentId,
+        access: 'metadata',
+      }))
+    } finally {
+      registerAttachmentAccessResolvers([])
+    }
   })
 
   it('evaluates userUploadedAttachmentIds for an API key as the key', async () => {
-    seedProductHit()
-    const attachmentId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
-    findWithDecryptionMock.mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: unknown }) => where.id ? [{
-      id: attachmentId, tenantId: 'tenant-1', organizationId: 'org-1',
-      entityId: 'documents:document', recordId: PRODUCT_ID, fileName: 'a.pdf', mimeType: 'application/pdf',
-    }] : [])
-    const ctx = { ...makeAuthoringCtx(), principalApiKeyId: 'key-1' }
-    await tool.handler({ productId: PRODUCT_ID, userUploadedAttachmentIds: [attachmentId] }, ctx)
-    expect(ctx.attachmentService.describeScoped).toHaveBeenCalledWith(expect.objectContaining({
-      auth: { sub: 'api_key:key-1', isApiKey: true, keyId: 'key-1', tenantId: 'tenant-1', orgId: 'org-1' },
-    }))
+    registerAttachmentAccessResolvers([{
+      moduleId: 'documents',
+      resolvers: [{
+        id: 'documents.document-attachments',
+        targetPartition: '*',
+        targetEntity: 'documents:document',
+        resolve: async () => ({ ok: true }),
+      }],
+    }])
+    try {
+      seedProductHit()
+      const attachmentId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+      findWithDecryptionMock.mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: unknown }) => where.id ? [{
+        id: attachmentId, tenantId: 'tenant-1', organizationId: 'org-1',
+        entityId: 'documents:document', recordId: PRODUCT_ID, fileName: 'a.pdf', mimeType: 'application/pdf',
+      }] : [])
+      const ctx = { ...makeAuthoringCtx(), principalApiKeyId: 'key-1' }
+      await tool.handler({ productId: PRODUCT_ID, userUploadedAttachmentIds: [attachmentId] }, ctx)
+      expect(ctx.attachmentService.describeScoped).toHaveBeenCalledWith(expect.objectContaining({
+        auth: { sub: 'api_key:key-1', isApiKey: true, keyId: 'key-1', tenantId: 'tenant-1', orgId: 'org-1' },
+      }))
+    } finally {
+      registerAttachmentAccessResolvers([])
+    }
   })
 
   it('does NOT fetch attachment bytes — only surfaces ids + metadata', async () => {

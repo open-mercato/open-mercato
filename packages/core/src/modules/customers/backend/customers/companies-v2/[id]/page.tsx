@@ -25,11 +25,13 @@ import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
 import { CollapsibleZoneLayout, type ZoneSectionDescriptor } from '@open-mercato/ui/backend/crud/CollapsibleZoneLayout'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
-import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { AddressesSection } from '../../../../components/detail/AddressesSection'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
-import { CompanyHierarchySection } from '../../../../components/detail/CompanyHierarchySection'
+import { lazyCompanySection } from '../../../../components/detail/lazyCompanySection'
 import { CompanyPeopleSection, type CompanyPersonSummary } from '../../../../components/detail/CompanyPeopleSection'
 import type { TagSummary } from '../../../../components/detail/types'
 import type { TagsSectionController } from '@open-mercato/ui/backend/detail'
@@ -54,13 +56,21 @@ import {
   type CompanyOverview,
 } from '../../../../components/formConfig'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { RECORD_ACCESS_META_KEY } from '@open-mercato/shared/lib/access/types'
+import { readRecordAccessMeta, useRecordAccess } from '@open-mercato/ui/backend/access/useRecordAccess'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
 
 type CompanyDetailOverview = CompanyOverview & {
-  company: CompanyOverview['company'] & { createdByUserId?: string | null }
+  company: CompanyOverview['company'] & {
+    createdByUserId?: string | null
+    createdByName?: string | null
+  }
 }
+
+const CompanyHierarchySection = lazyCompanySection(async () => (await import('../../../../components/detail/CompanyHierarchySection')).CompanyHierarchySection)
+const CompanyIdentifiersSection = lazyCompanySection(async () => (await import('../../../../components/identifiers/CompanyIdentifiersSection')).default)
 
 export default function CompanyDetailV2Page({ params }: { params?: { id?: string } }) {
   const id = params?.id
@@ -74,6 +84,8 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const detailTranslator = React.useMemo(() => createTranslatorWithFallback(t), [t])
 
   const [data, setData] = React.useState<CompanyDetailOverview | null>(null)
+  const recordAccess = useRecordAccess(data?.company)
+  const profileAccess = useRecordAccess(data?.profile)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [refreshStatus, setRefreshStatus] = React.useState<'idle' | 'failed' | 'retrying'>('idle')
@@ -98,20 +110,46 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
   const { canViewDeals, isReady: isDealsAccessReady } = useDealsAccess()
   const { canViewPeople } = usePeopleAccess()
+  const { payload: chrome } = useBackendChrome()
+  const grantedFeatures = chrome?.grantedFeatures
+  const canManageCompany = hasFeature(grantedFeatures, 'customers.companies.manage')
+  const canEditCompany = canManageCompany && recordAccess.canEdit
+  const vatAccess = [recordAccess, profileAccess].flatMap((access) => [access.levelOf('taxId'), access.levelOf('tax_id')])
+  const vatLevel = vatAccess.includes('hidden') ? 'hidden' : vatAccess.includes('masked') ? 'masked'
+    : !profileAccess.canEdit || vatAccess.includes('read_only') ? 'read_only' : 'editable'
+  const showIdentifiers = vatLevel !== 'hidden' && vatLevel !== 'masked'
+  const manageIdentifiers = canEditCompany && vatLevel === 'editable'
+  const canManageTags = canEditCompany
+    && hasFeature(grantedFeatures, 'customers.activities.view')
+    && hasFeature(grantedFeatures, 'customers.activities.manage')
+  const canManageCustomFields = canEditCompany && hasFeature(grantedFeatures, 'entities.definitions.manage')
 
   // Form state
   const [isDirty, setIsDirty] = React.useState(false)
-  const [hierarchyRefreshKey, setHierarchyRefreshKey] = React.useState(0)
+  const [companyRefreshKey, setCompanyRefreshKey] = React.useState(0)
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
   const { organizationId } = useOrganizationScopeDetail()
-  const formSchema = React.useMemo(() => createCompanyEditSchema(), [])
-  const formFields = React.useMemo(() => createCompanyEditFields(t, { includeParentCompany: true }), [t])
-  const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t, { includeParentCompany: true }), [t])
-  const initialValues = React.useMemo(
-    () => (data ? mapCompanyOverviewToFormValues(data) : undefined),
-    [data],
+  const scopeVersion = useOrganizationScopeVersion()
+  const relationshipTypesLoaded = Array.isArray(data?.company?.relationshipType)
+  const companyFormOptions = React.useMemo(
+    () => ({
+      includeParentCompany: true,
+      includeRelationshipTypes: relationshipTypesLoaded,
+      readOnlyRelationshipTypes: !canEditCompany,
+    }),
+    [relationshipTypesLoaded, canEditCompany],
   )
+  const formSchema = React.useMemo(() => createCompanyEditSchema(companyFormOptions), [companyFormOptions])
+  const formFields = React.useMemo(() => createCompanyEditFields(t, companyFormOptions), [t, companyFormOptions])
+  const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t, companyFormOptions), [t, companyFormOptions])
+  const initialValues = React.useMemo(() => {
+    if (!data) return undefined
+    const values = mapCompanyOverviewToFormValues(data, locale)
+    const access = readRecordAccessMeta(data.company)
+    if (!access && vatLevel === 'editable') return values
+    return { ...values, [RECORD_ACCESS_META_KEY]: { ...access, fields: { ...access?.fields, taxId: vatLevel } } }
+  }, [data, locale, vatLevel])
   const zoneSections = React.useMemo<ZoneSectionDescriptor[]>(() => [
     { id: 'identity', icon: Building2, label: t('customers.companies.form.sections.identity', 'Identity') },
     { id: 'contact', icon: Hash, label: t('customers.companies.form.sections.contact', 'Contact') },
@@ -340,10 +378,13 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   })
 
   const injectedTabIds = React.useMemo(() => injectedTabs.map((tab) => tab.id), [injectedTabs])
+  const resolvedUrlTab = React.useMemo<CompanyTabId>(
+    () => resolveLegacyTab(searchParams?.get('tab'), injectedTabIds),
+    [searchParams, injectedTabIds],
+  )
   React.useEffect(() => {
-    const requested = resolveLegacyTab(searchParams?.get('tab'), injectedTabIds)
-    setActiveTab(requested === 'deals' && isDealsAccessReady && !canViewDeals ? 'people' : requested)
-  }, [searchParams, injectedTabIds, isDealsAccessReady, canViewDeals])
+    setActiveTab(resolvedUrlTab)
+  }, [resolvedUrlTab])
 
   // Tags
   const handleTagsChange = React.useCallback((nextTags: TagSummary[]) => {
@@ -369,9 +410,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   // on a tab that no longer exists for them. Wait for the granted features to load
   // so a permitted user is never bounced off the tab mid-fetch.
   React.useEffect(() => {
-    if (!isDealsAccessReady || canViewDeals) return
-    setActiveTab((current) => (current === 'deals' ? 'people' : current))
-  }, [isDealsAccessReady, canViewDeals])
+    if (!isDealsAccessReady || canViewDeals || activeTab !== 'deals') return
+    setActiveTab('people')
+  }, [activeTab, isDealsAccessReady, canViewDeals])
 
   // Deals scope
   const dealsScope = React.useMemo(
@@ -382,7 +423,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   // Delete handler (shared between header and form)
   const handleDelete = React.useCallback(async () => {
     const companyId = data?.company?.id ?? ''
-    if (!companyId) return
+    if (!companyId || !canEditCompany) return
     const approved = await confirm({
       title: t('customers.companies.detail.deleteConfirmTitle', 'Delete company?'),
       description: t('customers.companies.detail.deleteConfirmDescription', 'This action cannot be undone.'),
@@ -415,17 +456,22 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     }
     flash(t('customers.companies.list.deleteSuccess', 'Company deleted.'), 'success')
     router.push('/backend/customers/companies')
-  }, [confirm, data?.company?.id, router, runMutationWithContext, t])
+  }, [canEditCompany, confirm, data?.company, router, runMutationWithContext, t])
 
   // Form submit handler (lifted from CompanyDataTab)
   const handleFormSubmit = React.useCallback(
     async (values: CompanyEditFormValues) => {
+      if (!canEditCompany) return
       setIsSaving(true)
       try {
         let payload: Record<string, unknown>
         try {
           payload = buildCompanyEditPayload(values, organizationId, locale, {
             initialParentCompanyId: initialValues?.parentCompanyId,
+            ...(companyFormOptions.includeRelationshipTypes && {
+              includeRelationshipTypes: true,
+              initialRelationshipType: initialValues?.relationshipType ?? [],
+            }),
           })
         } catch (err) {
           if (err instanceof Error) {
@@ -440,22 +486,24 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           }
           throw err
         }
+        if (!manageIdentifiers || (values.taxId ?? '').trim() === (initialValues?.taxId ?? '').trim()) delete payload.taxId
         await updateCrud('customers/companies', payload)
-        setHierarchyRefreshKey((current) => current + 1)
+        setCompanyRefreshKey((current) => current + 1)
         flash(t('customers.companies.form.updateSuccess', 'Company updated.'), 'success')
         await loadData()
       } finally {
         setIsSaving(false)
       }
     },
-    [initialValues, loadData, locale, organizationId, t],
+    [canEditCompany, companyFormOptions, initialValues, loadData, locale, manageIdentifiers, organizationId, t],
   )
 
   // Save handler (triggers form submit via ref)
   const handleHeaderSave = React.useCallback(() => {
+    if (!canEditCompany) return
     const form = formWrapperRef.current?.querySelector('form')
     if (form) form.requestSubmit()
-  }, [])
+  }, [canEditCompany])
 
   // Loading / error states
   if (isLoading) {
@@ -517,12 +565,16 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             actions={<InjectionSpot spotId={extensionPoints.hosts.companyHeaderActions.spotId} context={injectionContext} data={data} disabled={isSaving} />}
             data={data}
             createdByUserId={data.company.createdByUserId}
+            createdByName={data.company.createdByName}
             onTagsChange={handleTagsChange}
             tagsSectionControllerRef={tagsSectionControllerRef}
             onSave={handleHeaderSave}
             onDelete={handleDelete}
+            canManageCompany={canManageCompany}
+            canManageTags={canManageTags}
             isDirty={isDirty}
             isSaving={isSaving}
+            canEdit={canEditCompany}
             onDataReload={refreshCompany}
           />
 
@@ -564,6 +616,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                   initialValues={initialValues}
                   onSubmit={handleFormSubmit}
                   onDelete={handleDelete}
+                  readOnly={!canEditCompany}
+                  readOnlyDisplay="fields"
+                  customFieldsManageMode={canManageCustomFields ? undefined : 'hidden'}
                   optimisticLockUpdatedAt={(data?.company as { updatedAt?: string } | undefined)?.updatedAt}
                   hideFooterActions
                   collapsibleGroups={{ pageType: 'company-v2', chevronPosition: 'right' }}
@@ -577,6 +632,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 activeTab={activeTab}
                 onTabChange={handleTabChange}
                 isLoadingInjectedTabs={injectedTabsLoading}
+                hiddenTabIds={showIdentifiers ? undefined : ['identifiers']}
                 injectedTabs={injectedTabs.map((tab) => ({ id: tab.id, label: tab.label, icon: tab.icon, priority: tab.priority }))}
                 peopleCount={data.counts?.people ?? 0}
                 dealsCount={dealCount}
@@ -603,7 +659,19 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 )}
 
                 {activeTab === 'hierarchy' && (
-                  <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={hierarchyRefreshKey} />
+                  <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={companyRefreshKey} />
+                )}
+
+                {activeTab === 'identifiers' && showIdentifiers && (
+                  <CompanyIdentifiersSection
+                    key={`${scopeVersion}:${companyId}`}
+                    companyId={companyId}
+                    canManage={manageIdentifiers}
+                    companyBusy={isDirty || isSaving}
+                    refreshKey={companyRefreshKey}
+                    onChange={loadData}
+                    runGuardedMutation={runMutationWithContext}
+                  />
                 )}
 
                 {activeTab === 'deals' && canViewDeals && (
@@ -685,6 +753,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             open={scheduleDialogOpen}
             onClose={() => { setScheduleDialogOpen(false); setScheduleEditData(null) }}
             entityId={companyId}
+            organizationId={data.company.organizationId ?? null}
             entityName={companyName}
             entityType="company"
             onActivityCreated={() => { void handleActivityCreated() }}

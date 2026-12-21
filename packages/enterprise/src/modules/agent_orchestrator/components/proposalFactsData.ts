@@ -1,5 +1,6 @@
 import type { AgentFactView } from './types'
 import { findProposalOption, leadProposalOption, proposalPayloadSource } from '../data/proposalEnvelope'
+import { shortCaseId } from './subjectRef'
 
 /**
  * Pure helpers behind the Caseload facts panel. Resolve an agent's declared
@@ -9,8 +10,10 @@ import { findProposalOption, leadProposalOption, proposalPayloadSource } from '.
  */
 
 export type ResolvedFact = {
+  key?: string
   label: string
   value: string
+  tooltip?: string
 }
 
 export type FactSources = {
@@ -80,29 +83,25 @@ type ProposalShapedPayload = {
 /**
  * A nested value that looks like a persisted agent proposal payload.
  *
- * Accepts the option envelope (`{ options: [...] }`, flattened onto the option the
- * operator picked — or, absent a pick, the leading one) and the pre-envelope
- * `{ actions }` shape, which still reaches here through workflow input mapping
- * carrying an upstream agent's raw findings. An encrypted payload arrives as a
- * decrypted JSON string, so the value is resolved through `proposalPayloadSource`.
+ * Accepts only the option envelope (`{ options: [...] }`), flattened onto the
+ * option the operator picked — or, absent a pick, the leading one. An encrypted
+ * payload arrives as a decrypted JSON string, so the value is resolved through
+ * `proposalPayloadSource`.
  */
 function asProposalShaped(value: unknown, selectedOptionId?: string | null): ProposalShapedPayload | null {
   const source = proposalPayloadSource(value)
   if (source.kind !== 'record') return null
   const candidate = source.record
-  if (Array.isArray(candidate.options)) {
-    const option = selectedOptionId
-      ? findProposalOption(candidate, selectedOptionId)
-      : leadProposalOption(candidate)
-    if (!option) return null
-    return {
-      actions: option.actions,
-      confidence: option.confidence,
-      rationale: option.rationale ?? candidate.rationale,
-    }
+  if (!Array.isArray(candidate.options)) return null
+  const option = selectedOptionId
+    ? findProposalOption(candidate, selectedOptionId)
+    : leadProposalOption(candidate)
+  if (!option) return null
+  return {
+    actions: option.actions,
+    confidence: option.confidence,
+    rationale: option.rationale ?? candidate.rationale,
   }
-  if (!Array.isArray(candidate.actions)) return null
-  return candidate as ProposalShapedPayload
 }
 
 export function humanizeKey(key: string): string {
@@ -161,12 +160,25 @@ const MAX_DERIVED_FACTS = 6
  * (upstream agents' findings passed through workflow input mapping) summarize
  * to "action · confidence"; other shapes are skipped.
  */
-export function deriveFactsFromInput(input: unknown, locale?: string): ResolvedFact[] {
+export function deriveFactsFromInput(
+  input: unknown,
+  locale?: string,
+  deal?: { id: string; label: string; title: string | null },
+): ResolvedFact[] {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return []
-  const facts: ResolvedFact[] = []
+  const facts: ResolvedFact[] = deal
+    ? [{
+        key: `deal:${deal.id.toLowerCase()}`,
+        label: deal.label,
+        value: deal.title ?? shortCaseId(deal.id),
+        tooltip: deal.title ? `${deal.title} (${deal.id})` : deal.id,
+      }]
+    : []
   for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
     if (facts.length >= MAX_DERIVED_FACTS) break
     if (value == null) continue
+    if (deal && (key === 'dealId' || key === 'deal_id') &&
+        typeof value === 'string' && value.trim().toLowerCase() === deal.id.toLowerCase()) continue
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
       const formatted = formatFactValue(value, undefined, locale)
       if (formatted != null) facts.push({ label: humanizeKey(key), value: formatted })

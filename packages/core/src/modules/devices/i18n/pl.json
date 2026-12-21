@@ -7,6 +7,7 @@
   "devices.errors.load_failed": "Nie udało się załadować urządzenia",
   "devices.errors.not_found": "Nie znaleziono urządzenia",
   "devices.errors.register_failed": "Nie udało się zarejestrować urządzenia",
+  "devices.errors.superadmin_target_forbidden": "Tylko superadministratorzy mogą rejestrować lub zmieniać urządzenia kont superadministratorów",
   "devices.errors.unauthorized": "Brak autoryzacji",
   "devices.errors.update_failed": "Nie udało się zaktualizować urządzenia",
   "devices.errors.user_not_found": "Nie znaleziono użytkownika docelowego w tym najemcy",

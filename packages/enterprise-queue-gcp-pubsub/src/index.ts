@@ -10,6 +10,7 @@ import {
   type QueueDriverContext,
   type QueueDriverRuntime,
   type QueuePreparedRoute,
+  type QueueRedriveOptions,
 } from '@open-mercato/queue/driver'
 import { z } from 'zod'
 
@@ -62,7 +63,7 @@ async function assertPullSubscription(
     throw new QueueDriverError('invalid_route', packageContext)
   }
   if (!emulator) {
-    const [permissions] = await subscription.iam.testPermissions('pubsub.subscriptions.consume', { timeout: timeoutMs })
+    const [permissions] = await subscription.iam.testPermissions(['pubsub.subscriptions.consume'], { timeout: timeoutMs })
     if (!permissions['pubsub.subscriptions.consume']) throw new QueueDriverError('unavailable', packageContext)
   }
   signal.throwIfAborted()
@@ -157,7 +158,7 @@ async function redrive(
   subscription: Subscription,
   topic: Topic,
   settings: Settings,
-  options: { limit: number; signal: AbortSignal; isRecoverable(encoded: string): boolean },
+  options: QueueRedriveOptions,
   timeoutMs: number,
 ): Promise<number> {
   const result = Promise.withResolvers<number>()
@@ -167,28 +168,58 @@ async function redrive(
   let accepting = true
   let operation = Promise.resolve()
   let idle: ReturnType<typeof setTimeout> | undefined
-  const fail = () => result.reject(new QueueDriverError('unavailable', packageContext))
+  const fail = (cause: unknown) => {
+    accepting = false
+    clearTimeout(idle)
+    result.reject(cause instanceof QueueDriverError ? cause : new QueueDriverError('unavailable', packageContext))
+  }
+  const abort = () => fail(new QueueDriverError('timeout', packageContext))
   const scheduleIdle = () => {
     clearTimeout(idle)
     idle = setTimeout(() => result.resolve(moved), Math.min(timeoutMs / 2, 1000))
   }
-  options.signal.addEventListener('abort', fail, { once: true })
+  options.signal.throwIfAborted()
+  options.signal.addEventListener('abort', abort, { once: true })
   subscription.on('error', fail)
   subscription.on('message', (message) => {
     if (!accepting || observed >= options.limit) return
     observed += 1
     clearTimeout(idle)
+    let encoded: string | null
+    let progress: ReturnType<NonNullable<QueueRedriveOptions['observeDelivery']>> | undefined
+    try {
+      encoded = unwrapForwardedMessage(sdk, message, settings, options.isRecoverable)
+      progress = options.observeDelivery?.(encoded)
+    } catch (cause) {
+      fail(cause)
+      return
+    }
     operation = operation.then(async () => {
       if (!accepting) return
       options.signal.throwIfAborted()
-      const encoded = unwrapForwardedMessage(sdk, message, settings, options.isRecoverable)
       if (encoded !== null) {
-        await topic.publishMessage({ data: Buffer.from(encoded) })
-        if (!accepting || options.signal.aborted || Date.now() - message.received >= settings.leaseExtensionMs) {
+        const checkLease = () => {
+          options.signal.throwIfAborted()
+          if (!accepting || Date.now() - message.received >= settings.leaseExtensionMs) {
+            throw new QueueDriverError('unavailable', packageContext)
+          }
+        }
+        checkLease()
+        const data = Buffer.from(encoded)
+        progress?.publishing('source')
+        try {
+          await topic.publishMessage({ data })
+        } catch {
           throw new QueueDriverError('publish_uncertain', packageContext)
         }
+        progress?.accepted()
+        checkLease()
+        progress?.requestRemoval()
         message.ack()
+        progress?.removalRequestCompleted()
         moved += 1
+      } else {
+        progress?.leaveUnacknowledged()
       }
       processed += 1
       if (processed >= options.limit) result.resolve(moved)
@@ -202,7 +233,7 @@ async function redrive(
   } finally {
     accepting = false
     clearTimeout(idle)
-    options.signal.removeEventListener('abort', fail)
+    options.signal.removeEventListener('abort', abort)
     await subscription.close()
     subscription.removeListener('error', fail)
   }

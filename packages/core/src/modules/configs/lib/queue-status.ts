@@ -106,6 +106,7 @@ async function readQueueEntry(
   let inFlightUnavailable = typeof instance.getInFlightJobsSummary !== 'function'
   let inFlight: QueueStatusEntryDto['inFlight']
   let agedWaiting: QueueStatusEntryDto['agedWaiting']
+  let agedDelayed: QueueStatusEntryDto['agedDelayed']
   if (!inFlightUnavailable) {
     const read = (state: 'active' | 'waiting' | 'delayed') =>
       optionalSection(() =>
@@ -115,10 +116,17 @@ async function readQueueEntry(
     inFlightUnavailable = active.unavailable || waiting.unavailable || delayed.unavailable
     if (!inFlightUnavailable) {
       inFlight = (active.value ?? []).map(withWorker)
-      // One row per job id: a strategy that cannot tell waiting from delayed must not list a job twice.
-      const seen = new Set<string>()
-      agedWaiting = [...(waiting.value ?? []), ...(delayed.value ?? [])]
-        .filter((job) => (seen.has(job.id) ? false : (seen.add(job.id), true)))
+      // Keep ready-to-run waiting jobs separate from intentionally delayed/scheduled jobs.
+      // Track waiting ids so a strategy that cannot tell waiting from delayed never lists a job twice.
+      const waitingIds = new Set<string>()
+      agedWaiting = (waiting.value ?? [])
+        .filter((job) => (waitingIds.has(job.id) ? false : (waitingIds.add(job.id), true)))
+        .sort((a, b) => (b.ageMs ?? 0) - (a.ageMs ?? 0))
+        .slice(0, DEFAULT_IN_FLIGHT_LIMIT)
+        .map(withWorker)
+      const delayedIds = new Set<string>()
+      agedDelayed = (delayed.value ?? [])
+        .filter((job) => (waitingIds.has(job.id) || delayedIds.has(job.id) ? false : (delayedIds.add(job.id), true)))
         .sort((a, b) => (b.ageMs ?? 0) - (a.ageMs ?? 0))
         .slice(0, DEFAULT_IN_FLIGHT_LIMIT)
         .map(withWorker)
@@ -137,6 +145,7 @@ async function readQueueEntry(
     processingStats,
     inFlight,
     agedWaiting,
+    agedDelayed,
     inFlightUnavailable,
   }
 }

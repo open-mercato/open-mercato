@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { EventEmitter } from 'node:events'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { assertEncryptionCompatible, inspectEncryptionCompatibility, resolvePreflightTimeoutMs, runEncryptionGuardedSetupCommand } from '../encryption-preflight.mjs'
+import { assertEncryptionCompatible, inspectEncryptionCompatibility, resolveDatabaseSslConfig, resolvePreflightTimeoutMs, runEncryptionGuardedSetupCommand } from '../encryption-preflight.mjs'
 import { encryptWithAesGcm, decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 
 const correct = Buffer.alloc(32, 1).toString('base64')
@@ -52,6 +52,15 @@ test('a new database still requires a ready explicit driver and the probe waits 
   const marker = path.join(dir, 'closed')
   try {
     writeModule('@open-mercato/cli/index.js', '')
+    writeModule('@open-mercato/shared/lib/encryption/keyPolicy.js', `
+      exports.assertEncryptionKeyPolicy = () => {
+        if (process.env.FIXTURE_PUBLISHED_KEY) {
+          throw Object.assign(new Error('TENANT_DATA_ENCRYPTION_FALLBACK_KEY is published; see #replace-a-published-key'), {
+            [Symbol.for('@open-mercato/shared/encryption/PublishedEncryptionKeyError')]: true,
+          })
+        }
+      }
+    `)
     writeModule('pg/index.js', `
       exports.Client = class {
         on() {}
@@ -74,6 +83,14 @@ test('a new database still requires a ready explicit driver and the probe waits 
       projectDir: dir,
       env: { ...process.env, DATABASE_URL: 'postgres://localhost/fixture', OM_KMS_DRIVER: driver, FIXTURE_CLOSE_MARKER: marker },
     })
+    await assert.rejects(assertEncryptionCompatible({
+      projectDir: dir,
+      env: { FIXTURE_PUBLISHED_KEY: '1' },
+    }), {
+      message: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY is published; see #replace-a-published-key',
+      reason: 'published-key',
+    })
+    assert.equal(fs.existsSync(marker), false)
     assert.equal((await run('fixture/ready')).status, 'empty')
     assert.equal(fs.readFileSync(marker, 'utf8'), 'closed')
     await assert.rejects(run('fixture/offline'), /writes are blocked/)
@@ -211,6 +228,7 @@ test('the isolated probe derives its client and process limits from the configur
   }
   try {
     writeModule('@open-mercato/cli/index.js', '')
+    writeModule('@open-mercato/shared/lib/encryption/keyPolicy.js', 'exports.assertEncryptionKeyPolicy = () => {}')
     writeModule('pg/index.js', `
       exports.Client = class {
         constructor(options) { require('node:fs').writeFileSync(process.env.FIXTURE_OPTIONS_MARKER, JSON.stringify(options)) }
@@ -243,6 +261,46 @@ test('the isolated probe derives its client and process limits from the configur
   }
 })
 
+test('the database SSL settings follow the same DB_SSL rules as the application', () => {
+  const url = 'postgres://localhost/fixture'
+  assert.equal(resolveDatabaseSslConfig({ DATABASE_URL: url }), undefined)
+  assert.equal(resolveDatabaseSslConfig({ DATABASE_URL: url, DB_SSL: 'false' }), undefined)
+  assert.deepEqual(resolveDatabaseSslConfig({ DATABASE_URL: url, DB_SSL: 'true' }), { rejectUnauthorized: true })
+  assert.deepEqual(resolveDatabaseSslConfig({ DATABASE_URL: url, DB_SSL: 'true', DB_SSL_REJECT_UNAUTHORIZED: 'false' }), { rejectUnauthorized: false })
+  assert.deepEqual(resolveDatabaseSslConfig({ DATABASE_URL: `${url}?sslmode=require` }), { rejectUnauthorized: true })
+  assert.deepEqual(resolveDatabaseSslConfig({ DATABASE_URL: `${url}?ssl=true`, DB_SSL_REJECT_UNAUTHORIZED: 'false' }), { rejectUnauthorized: false })
+})
+
+test('the isolated probe connects with the DB_SSL settings', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-preflight-ssl-'))
+  const marker = path.join(dir, 'client-options.json')
+  function writeModule(name, source) {
+    const file = path.join(dir, 'node_modules', name)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, source)
+  }
+  try {
+    writeModule('@open-mercato/cli/index.js', '')
+    writeModule('@open-mercato/shared/lib/encryption/keyPolicy.js', 'exports.assertEncryptionKeyPolicy = () => {}')
+    writeModule('pg/index.js', `
+      exports.Client = class {
+        constructor(options) { require('node:fs').writeFileSync(process.env.FIXTURE_OPTIONS_MARKER, JSON.stringify(options)) }
+        on() {}
+        async connect() { throw Object.assign(new Error('fixture database missing'), { code: '3D000' }) }
+        async end() {}
+      }
+    `)
+    const env = { DATABASE_URL: 'postgres://localhost/fixture', FIXTURE_OPTIONS_MARKER: marker }
+    const ssl = () => JSON.parse(fs.readFileSync(marker, 'utf8')).ssl
+    assert.equal((await assertEncryptionCompatible({ projectDir: dir, env })).status, 'empty')
+    assert.equal(ssl(), undefined)
+    assert.equal((await assertEncryptionCompatible({ projectDir: dir, env: { ...env, DB_SSL: 'true', DB_SSL_REJECT_UNAUTHORIZED: 'false' } })).status, 'empty')
+    assert.deepEqual(ssl(), { rejectUnauthorized: false })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('system-scoped onboarding keeps its system key after tenant assignment', async () => {
   const input = fixture([{ tenant_id: tenant, value: sealed }], { table: 'onboarding_requests' })
   assert.equal(await inspectEncryptionCompatibility(input), 'verified')
@@ -269,6 +327,14 @@ test('unknown versions, malformed ciphertext, unknown scope, incomplete scans an
     fixture([], { metadata: { kind: 'f' } }),
     fixture([{ value: '\\x0102' }], { metadata: { type: 'bytea' } }),
   ]) await assert.rejects(inspectEncryptionCompatibility(input))
+})
+
+test('allows opaque KMS wrapped DEK binary column on enterprise_kms_dek_envelopes', async () => {
+  const input = fixture([{ wrapped_dek_blob: '\\x010203' }], {
+    table: 'enterprise_kms_dek_envelopes',
+    metadata: { column: 'wrapped_dek_blob', type: 'bytea' },
+  })
+  assert.equal(await inspectEncryptionCompatibility(input), 'plaintext-only')
 })
 
 test('wrapper redacts all provider errors and preserves environment bytes on rejection', async () => {
@@ -403,6 +469,7 @@ test('supplied root, ambient and company key/KMS settings survive missing app en
     { root: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=user-original\n', env: {}, extraDefaults: { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'company-default' }, expected: ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'user-original'] },
     { env: { TENANT_DATA_ENCRYPTION_KEY: 'ambient-fixture-key' }, extraDefaults: {}, expected: ['TENANT_DATA_ENCRYPTION_KEY', 'ambient-fixture-key'] },
     { env: { VAULT_ADDR: 'https://ambient-vault.fixture', VAULT_TOKEN: 'ambient-fixture-token' }, extraDefaults: {}, expected: ['VAULT_ADDR', 'https://ambient-vault.fixture'] },
+    { root: 'VAULT_ADDR=https://vault.fixture\nVAULT_TOKEN_FILE=/run/secrets/fixture-vault-token\n', env: {}, extraDefaults: {}, expected: ['VAULT_TOKEN_FILE', '/run/secrets/fixture-vault-token'] },
     { env: { VAULT_ADDR: '' }, extraDefaults: { VAULT_ADDR: 'https://vault.fixture', VAULT_TOKEN: 'fixture-token', POSTGRES_PASSWORD: 'private-fixture-password' }, expected: ['VAULT_ADDR', 'https://vault.fixture'] },
   ]
   for (const configuration of cases) {
@@ -467,4 +534,59 @@ test('unrepresentable supplied encryption configuration fails before environment
     assert.equal(fs.existsSync(path.join(dir, '.env')), false)
     assert.equal(fs.existsSync(path.join(app, '.env')), false)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('freshly migrated empty database with search_token_backfill_state __migration__ sentinel returns empty without requiring a search key', async () => {
+  const makeClient = (backfillHasNonSentinelRow) => ({
+    async query(sql) {
+      if (sql.includes('FROM pg_class')) {
+        return {
+          rows: [
+            { schema: 'public', name: 'mikro_orm_migrations_query_index', kind: 'r', rls: false, column: 'name', type: 'text', builtin_type: true },
+            { schema: 'public', name: 'search_token_backfill_state', kind: 'r', rls: false, column: 'scope_key', type: 'text', builtin_type: true },
+            { schema: 'public', name: 'search_token_backfill_state', kind: 'r', rls: false, column: 'phase', type: 'text', builtin_type: true },
+          ],
+        }
+      }
+      if (sql.includes('mikro_orm_migrations_query_index')) {
+        return { rows: [{ populated: true }] }
+      }
+      if (sql.startsWith('SELECT EXISTS') && sql.includes('"search_token_backfill_state"')) {
+        assert.match(sql, /"scope_key" <> '__migration__'/)
+        return { rows: [{ populated: backfillHasNonSentinelRow }] }
+      }
+      if (sql.startsWith('FETCH FORWARD')) {
+        return { rows: [] }
+      }
+      return { rows: [] }
+    },
+  })
+
+  let keyCheckCalls = 0
+  const emptyResult = await inspectEncryptionCompatibility({
+    client: makeClient(false),
+    kms: { getTenantDek: async () => null },
+    decrypt: decryptWithAesGcm,
+    resolveKeyId: () => 'unused',
+    loadForms: async () => ({ unwrap: async () => {}, decrypt: async () => {} }),
+    assertSearchTokenKeyConfigured: () => {
+      keyCheckCalls += 1
+      throw new Error('search key missing')
+    },
+  })
+  assert.equal(emptyResult, 'empty')
+  assert.equal(keyCheckCalls, 0)
+
+  const populatedResult = await inspectEncryptionCompatibility({
+    client: makeClient(true),
+    kms: { getTenantDek: async () => null },
+    decrypt: decryptWithAesGcm,
+    resolveKeyId: () => 'unused',
+    loadForms: async () => ({ unwrap: async () => {}, decrypt: async () => {} }),
+    assertSearchTokenKeyConfigured: () => {
+      keyCheckCalls += 1
+    },
+  })
+  assert.equal(populatedResult, 'plaintext-only')
+  assert.equal(keyCheckCalls, 1)
 })

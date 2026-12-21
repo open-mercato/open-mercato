@@ -47,6 +47,8 @@ The URL is posted as a comment on the PR once the environment is ready.
 ### Notes
 
 - Preview environments use a fresh database seeded with demo data, identical to slot-based deployments.
+- Every QA slot (`qa1`–`qa4`) and dynamic preview environment MUST configure unique per-environment secrets in Dokploy: `JWT_SECRET` (32+ high-entropy bytes), `OM_INIT_SUPERADMIN_PASSWORD`, `OM_INIT_ADMIN_PASSWORD`, and `OM_INIT_EMPLOYEE_PASSWORD` (each >= 12 characters with uppercase, lowercase, digit, and symbol; never published defaults). The preview container refuses to boot when any required secret is missing, weak, or equal to a repository constant (`NEXTAUTH_SECRET` alone is not sufficient).
+- Rotate credentials across existing QA slots whenever migrating from older preview images, and do not enable `OM_WEBHOOKS_ALLOW_PRIVATE_URLS` on hosted QA or preview environments.
 - Only PRs from the main repository qualify — forks do not trigger preview deployments. Use a slot-based deployment instead (see below).
 - The preview compose file moved to `starters/docker/compose.preview.yml` (previously the repo-root `docker-compose.preview.yaml`) — the Dokploy application configuration must be updated to point at the new path when this change merges.
 
@@ -150,16 +152,24 @@ You can build and run the same image used on QA slots on your own machine using 
 
 ### Prerequisites
 
-- Docker Desktop running (required — the container spawns a PostgreSQL container via the Docker socket)
+- Docker Desktop (or Colima / Docker Engine with Compose v2) running. `starters/docker/compose.preview.yml` starts an internal PostgreSQL sidecar without mounting `/var/run/docker.sock`.
 - Access to the repository
 
 ### 1. Create a `.env.preview` file
 
-Create `.env.preview` in the repo root with at minimum:
+Create `.env.preview` in the repo root with unique per-environment values (never reuse production or shared QA credentials):
 
+```dotenv
+PREVIEW_POSTGRES_PASSWORD=<generate with: openssl rand -hex 24>
+JWT_SECRET=<generate with: openssl rand -hex 32>
+FORMS_ENCRYPTION_MASTER_KEY=<generate with: openssl rand -hex 32; retain with database>
+TENANT_DATA_ENCRYPTION_FALLBACK_KEY=<generate with: openssl rand -hex 32; retain with database>
+OM_INIT_SUPERADMIN_PASSWORD=<unique strong password, >=12 chars, upper/lower/digit/symbol>
+OM_INIT_ADMIN_PASSWORD=<unique strong password, >=12 chars, upper/lower/digit/symbol>
+OM_INIT_EMPLOYEE_PASSWORD=<unique strong password, >=12 chars, upper/lower/digit/symbol>
 ```
-NEXTAUTH_SECRET=any-random-string-at-least-32-chars
-```
+
+Setting only `NEXTAUTH_SECRET` is not enough — the preview entrypoint fails closed unless `JWT_SECRET` and all three `OM_INIT_*_PASSWORD` variables are supplied and pass policy checks. `FORMS_ENCRYPTION_MASTER_KEY` and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` must also be supplied whenever `DATABASE_URL` is configured, including Compose. Retain both keys across app restarts and redeployments for the lifetime of that database; changing them without a key migration makes stored encrypted data unreadable. Other optional signing secrets (`OM_SECURITY_MFA_SETUP_SECRET`, `OM_HUB_OAUTH_STATE_KEY`) are generated freshly per container boot when left unset. Per-boot encryption keys are generated only for disposable databases started by the integration harness. `OM_WEBHOOKS_ALLOW_PRIVATE_URLS` and `OM_TEST_MODE` stay disabled in preview deployments.
 
 Any other app-specific secrets your tenant configuration requires can be added here too (see `apps/mercato/.env.example`).
 
@@ -173,25 +183,27 @@ The first run builds the image from scratch — expect **10–30 minutes** befor
 
 ### 3. Open the app
 
-Once you see `ready` in the logs, open:
+The preview port binds to loopback (`127.0.0.1:5000`) by default. Once you see `ready` in the logs, open:
 
 ```
-http://localhost:5000/backend
+http://127.0.0.1:5000/backend
 ```
+
+Sign in with the email/password you configured in `.env.preview` (for example `admin@acme.com` with `OM_INIT_ADMIN_PASSWORD`).
 
 ### 4. Stop and clean up
 
 ```bash
-docker compose --project-directory . -f starters/docker/compose.preview.yml down
+docker compose --project-directory . -f starters/docker/compose.preview.yml down -v
 ```
 
-> The container manages its own PostgreSQL instance internally — there are no external volumes to clean up.
+> The compose stack runs an internal PostgreSQL service on an isolated bridge network with no host port exposure and no Docker socket mount.
 
 ### Notes
 
 - The `.env.preview` file is gitignored by default and should **never be committed**.
-- On Linux, the `host.docker.internal` hostname resolves automatically via `extra_hosts`. On macOS and Windows, Docker Desktop handles it natively.
-- If the container exits immediately, run with `docker compose logs preview-app` to see the startup error.
+- To bind a different local port, set `PREVIEW_PORT` in `.env.preview`. Keep `PREVIEW_BIND_HOST=127.0.0.1` for local use.
+- If the container exits immediately, run with `docker compose --project-directory . -f starters/docker/compose.preview.yml logs preview-app` to see the preflight or startup error.
 
 ---
 

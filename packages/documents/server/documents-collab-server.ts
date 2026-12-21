@@ -36,6 +36,7 @@ import { hasAllFeatures } from '@open-mercato/shared/lib/auth/featureMatch'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getRedisKeyPrefix } from '@open-mercato/shared/lib/redis/keyPrefix'
 import { OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import {
   COLLAB_TOKEN_CLOCK_SKEW_SECONDS,
@@ -76,7 +77,7 @@ import {
   assertDocumentYjsStateByteLength,
   DOCUMENTS_COLLAB_MAX_PAYLOAD_BYTES,
 } from '@open-mercato/documents/modules/documents/lib/resourceLimits'
-import { COLLAB_CONTENT_RESET_CLOSE_EVENT } from '@open-mercato/documents/modules/documents/lib/collabCloseEvents'
+import { COLLAB_CONTENT_RESET_CLOSE_EVENT, readCollaborationGeneration } from '@open-mercato/documents/modules/documents/lib/collabCloseEvents'
 
 export { htmlToYDoc, yDocToContent }
 
@@ -129,22 +130,23 @@ const LEGACY_DOCUMENTS_COLLAB_REDIS_PREFIX = 'open-mercato:documents:collab'
 const DOCUMENTS_COLLAB_REDIS_PREFIX_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,158}[A-Za-z0-9])?$/
 
 function resolveDocumentsCollabRedisPrefix(environment: NodeJS.ProcessEnv): string {
+  const globalPrefix = getRedisKeyPrefix(environment)
   const configured = environment.DOCUMENTS_COLLAB_REDIS_PREFIX?.trim() ?? ''
-  if (!configured && environment.NODE_ENV === 'production') {
+  if (!configured && !globalPrefix && environment.NODE_ENV === 'production') {
     throw new Error(
       '[internal] DOCUMENTS_COLLAB_REDIS_PREFIX is required in production when collaboration Redis is configured',
     )
   }
-  const prefix = configured || DEFAULT_DOCUMENTS_COLLAB_REDIS_PREFIX
+  const prefix = configured || (globalPrefix ? LEGACY_DOCUMENTS_COLLAB_REDIS_PREFIX : DEFAULT_DOCUMENTS_COLLAB_REDIS_PREFIX)
   if (
-    prefix === LEGACY_DOCUMENTS_COLLAB_REDIS_PREFIX
+    (!globalPrefix && prefix === LEGACY_DOCUMENTS_COLLAB_REDIS_PREFIX)
     || !DOCUMENTS_COLLAB_REDIS_PREFIX_PATTERN.test(prefix)
   ) {
     throw new Error(
       '[internal] DOCUMENTS_COLLAB_REDIS_PREFIX must be a deployment-scoped Redis key prefix using letters, numbers, dot, underscore, colon, or dash',
     )
   }
-  return prefix
+  return globalPrefix ? `${globalPrefix}:${prefix}` : prefix
 }
 
 export function resolveDocumentsCollabRedisConfiguration(
@@ -2728,9 +2730,17 @@ export function createCollabHooks(deps: CollabHooksDeps) {
       type: number
       payload: Uint8Array
       document: Y.Doc
-      connection: { readOnly: boolean; close?: () => void }
+      connection: { readOnly: boolean; request?: Request; close?: (event?: { code: number; reason: string }) => void }
       context?: CollabContext
     }): Promise<void> {
+      // Check the actual loaded room, including a reset racing token mint.
+      // Reject even SyncStep1, before either peer exchanges document updates.
+      // Only this stale connection should restart, never the healthy room.
+      const generation = loadedCollaborationGenerations.get(data.document)
+      if (generation !== undefined && generation !== readCollaborationGeneration(data.connection.request?.url)) {
+        data.connection.close?.(COLLAB_CONTENT_RESET_CLOSE_EVENT)
+        throw new Error('[internal] documents collab: client document generation has changed')
+      }
       // SyncStep1 contains only a state vector. Read-only SyncStep2/updates are
       // dropped by Hocuspocus and must not consume the writable room budget.
       if (data.connection.readOnly || (data.type !== 1 && data.type !== 2)) return
@@ -3146,6 +3156,8 @@ function isMainModule(): boolean {
 }
 
 export async function main(): Promise<void> {
+  const { assertEncryptionKeyPolicy } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
+  assertEncryptionKeyPolicy()
   const [
     { Connection, Server },
     { bootstrapFromAppRoot },
@@ -3456,7 +3468,7 @@ export async function main(): Promise<void> {
       return
     }
     runningServer.hocuspocus.closeConnections(documentId)
-  })
+  }, { lane: 'private' })
 
   // Hocuspocus debounces onStoreDocument, so an unhandled SIGTERM/SIGINT
   // (docker stop, redeploy) would drop the last seconds of edits. destroy()

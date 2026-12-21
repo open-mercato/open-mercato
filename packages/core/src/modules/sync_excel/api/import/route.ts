@@ -1,3 +1,5 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { translateMappingConflicts } from '../../lib/mapping-errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -7,14 +9,16 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { z } from 'zod'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
-import type { SyncRunService } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
+import { isSyncRunOverlapError, type SyncRunService } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
 import { startDataSyncRun } from '@open-mercato/core/modules/data_sync/lib/start-run'
 import { SyncMapping } from '@open-mercato/core/modules/data_sync/data/entities'
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
 import { SyncExcelUpload } from '../../data/entities'
-import { Attachment } from '../../../attachments/data/entities'
+import type { AttachmentService } from '@open-mercato/core/modules/attachments'
+import { scopedSyncExcelUpload } from '../../lib/upload-storage'
 import { createCursor } from '../../lib/adapters/customers'
+import { resolveSyncExcelMapping } from '../../lib/source-mapping'
 import {
   syncExcelImportRequestSchema,
   syncExcelImportResponseSchema,
@@ -32,6 +36,13 @@ export const metadata = {
 
 const errorSchema = z.object({
   error: z.string(),
+  conflicts: z.array(z.object({
+    externalField: z.string(),
+    localField: z.string(),
+    columnIndices: z.array(z.number().int()),
+    positions: z.array(z.number().int()),
+    reason: z.enum(['ambiguous_header', 'duplicate_column_index', 'invalid_column_index', 'header_mismatch', 'duplicate_target_field']),
+  })).optional(),
 })
 
 export const openApi = {
@@ -92,21 +103,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Upload preview not found.' }, { status: 404 })
     }
 
-    const attachment = await findOneWithDecryption(
-      em,
-      Attachment,
-      {
-        id: upload.attachmentId,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-      },
-      undefined,
-      scope,
-    )
-
-    if (!attachment) {
-      return NextResponse.json({ error: 'Upload attachment not found.' }, { status: 404 })
-    }
+    const attachmentService = container.resolve<AttachmentService>('attachmentService')
+    const attachmentInput = scopedSyncExcelUpload(upload, {
+      ...auth,
+      tenantId: scope.tenantId,
+      orgId: scope.organizationId,
+    })
+    if (attachmentService.describeScoped) await attachmentService.describeScoped(attachmentInput)
+    else await attachmentService.readScoped(attachmentInput)
 
     const guarded = await runRouteMutationGuards({
       container,
@@ -137,54 +141,61 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Mapping entity type does not match requested import target.' }, { status: 422 })
     }
 
+    const resolvedMapping = resolveSyncExcelMapping(upload.headers, input.mapping)
+    if (!resolvedMapping.ok) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { error: translateMappingConflicts(resolvedMapping.conflicts, translate), conflicts: resolvedMapping.conflicts },
+        { status: 422 },
+      )
+    }
+
     const overlap = await syncRunService.findRunningOverlap('sync_excel', input.entityType, 'import', scope)
     if (overlap) {
       return NextResponse.json({ error: 'A sync_excel import is already in progress for this entity type.' }, { status: 409 })
     }
 
-    const existingMapping = await findOneWithDecryption(
-      em,
-      SyncMapping,
-      {
-        integrationId: 'sync_excel',
-        entityType: input.entityType,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-      },
-      undefined,
-      scope,
-    )
-
-    // Persist the mapping, credentials, and integration-state config atomically.
-    // credentialsService / integrationStateService are request-scoped and share
-    // this request `em`, so a single transaction covers all of their writes.
-    const afterCommitCallbacks: Array<() => void | Promise<void>> = []
-    await em.transactional(async () => {
-      if (existingMapping) {
-        existingMapping.mapping = input.mapping
-      } else {
-        em.persist(em.create(SyncMapping, {
-          integrationId: 'sync_excel',
-          entityType: input.entityType,
-          mapping: input.mapping,
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-        }))
-      }
-
-      await credentialsService.save('sync_excel', {}, scope, {
-        deferAfterCommit: (callback) => afterCommitCallbacks.push(callback),
-      })
-      await integrationStateService.upsert('sync_excel', { isEnabled: true }, scope)
-    })
-    for (const callback of afterCommitCallbacks) await callback()
-
+    // Persist mapping, credentials, and integration state ONLY after admission
+    // acquires the scope lock and confirms no competing sync_excel import won
+    // the race. Losing requests roll back / never mutate shared settings and
+    // return 409.
     const { run, progressJob } = await startDataSyncRun({
       syncRunService,
       progressService,
       scope: {
         ...scope,
         userId: auth.sub,
+      },
+      onAdmitted: async (tx, deferAfterCommit) => {
+        const writeEm = tx ?? em
+        const existingMapping = await findOneWithDecryption(
+          writeEm,
+          SyncMapping,
+          {
+            integrationId: 'sync_excel',
+            entityType: input.entityType,
+            organizationId: scope.organizationId,
+            tenantId: scope.tenantId,
+          },
+          undefined,
+          scope,
+        )
+        if (existingMapping) {
+          existingMapping.mapping = input.mapping
+        } else {
+          writeEm.persist(writeEm.create(SyncMapping, {
+            integrationId: 'sync_excel',
+            entityType: input.entityType,
+            mapping: input.mapping,
+            organizationId: scope.organizationId,
+            tenantId: scope.tenantId,
+          }))
+        }
+
+        await credentialsService.save('sync_excel', {}, scope, {
+          deferAfterCommit,
+        })
+        await integrationStateService.upsert('sync_excel', { isEnabled: true }, scope)
       },
       input: {
         integrationId: 'sync_excel',
@@ -206,11 +217,6 @@ export async function POST(request: Request) {
       },
     })
 
-    await em.transactional(async () => {
-      upload.syncRunId = run.id
-      upload.status = 'importing'
-    })
-
     await guarded.runAfterSuccess()
 
     return NextResponse.json(syncExcelImportResponseSchema.parse({
@@ -219,6 +225,9 @@ export async function POST(request: Request) {
       status: run.status,
     }), { status: 201 })
   } catch (error) {
+    if (isSyncRunOverlapError(error)) {
+      return NextResponse.json({ error: 'A sync_excel import is already in progress for this entity type.' }, { status: 409 })
+    }
     if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
     const message = error instanceof Error ? error.message : String(error)
     const stack = error instanceof Error ? error.stack : undefined

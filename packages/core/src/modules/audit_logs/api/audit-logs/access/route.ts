@@ -3,7 +3,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveReadScope } from '@open-mercato/core/modules/directory/utils/readScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { AccessLogService } from '@open-mercato/core/modules/audit_logs/services/accessLogService'
+import { AccessLogService, resolveAccessLogRetentionConfig } from '@open-mercato/core/modules/audit_logs/services/accessLogService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { loadAuditLogDisplayMaps } from '../display'
 import { canViewTenantAuditLogs, requireResolvedTenantScope, validateAuditLogOrganizationIdBeforeNormalization } from '../readScope'
@@ -48,6 +48,12 @@ const auditAccessItemSchema = z.object({
   createdAt: z.string(),
 })
 
+const auditAccessRetentionSchema = z.object({
+  coreRetentionDays: z.number().describe('Retention window in days for core resource kinds'),
+  nonCoreRetentionHours: z.number().describe('Retention window in hours for non-core resource kinds'),
+  coreResourceKinds: z.array(z.string()).describe('Resource kinds retained for the core retention window'),
+})
+
 const auditAccessResponseSchema = z.object({
   items: z.array(auditAccessItemSchema),
   canViewTenant: z.boolean().describe('Whether the caller holds `audit_logs.view_tenant` for the organization this request read'),
@@ -55,6 +61,7 @@ const auditAccessResponseSchema = z.object({
   pageSize: z.number().int(),
   total: z.number().int(),
   totalPages: z.number().int(),
+  retention: auditAccessRetentionSchema.optional().describe('Effective access log retention policy'),
 })
 
 const errorSchema = z.object({
@@ -137,11 +144,7 @@ export async function GET(req: Request) {
   }
 
   const { translate } = await resolveTranslations()
-  const displayMaps = await loadAuditLogDisplayMaps(em, {
-    userIds: list.items.map((entry) => entry.actorUserId).filter((value): value is string => !!value),
-    tenantIds: list.items.map((entry) => entry.tenantId).filter((value): value is string => !!value),
-    organizationIds: list.items.map((entry) => entry.organizationId).filter((value): value is string => !!value),
-  }, { translate })
+  const displayMaps = await loadAuditLogDisplayMaps(em, list.items, { translate })
 
   const items = list.items.map((entry) => ({
     id: entry.id,
@@ -149,7 +152,7 @@ export async function GET(req: Request) {
     resourceId: entry.resourceId,
     accessType: entry.accessType,
     actorUserId: entry.actorUserId,
-    actorUserName: entry.actorUserId ? displayMaps.users[entry.actorUserId] ?? null : null,
+    actorUserName: entry.actorUserId ? displayMaps.actors[entry.id] ?? null : null,
     tenantId: entry.tenantId,
     tenantName: entry.tenantId ? displayMaps.tenants[entry.tenantId] ?? null : null,
     organizationId: entry.organizationId,
@@ -159,6 +162,8 @@ export async function GET(req: Request) {
     createdAt: entry.createdAt?.toISOString?.() ?? entry.createdAt,
   }))
 
+  const retentionConfig = resolveAccessLogRetentionConfig()
+
   return NextResponse.json({
     items,
     canViewTenant,
@@ -166,6 +171,11 @@ export async function GET(req: Request) {
     pageSize: list.pageSize,
     total: list.total,
     totalPages: list.totalPages,
+    retention: {
+      coreRetentionDays: retentionConfig.coreRetentionDays,
+      nonCoreRetentionHours: retentionConfig.nonCoreRetentionHours,
+      coreResourceKinds: retentionConfig.coreResourceKinds,
+    },
   })
 }
 

@@ -2,21 +2,19 @@
 
 import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import type { DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
-import type { CustomerDictionaryKind } from '../../lib/dictionaries'
+import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE, type CustomerDictionaryKind } from '../../lib/dictionaries'
 import { CUSTOMER_INTERACTION_TASK_SOURCE, CUSTOMER_INTERACTION_TASK_TYPE } from '../../lib/interactionCompatibility'
 import { WORKFLOW_TASK_TODO_SOURCE, workflowTaskHref } from '../../lib/workflowTaskLink'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 
 
 /**
  * Pass `locale` to format in the application locale (`useLocale()` in client components).
- * Omitting it keeps the runtime default, which varies per machine and is therefore not
- * assertable in tests.
+ * Renders through the configured date settings and display timezone (`formatDisplayDate`).
  */
 export function formatDate(value?: string | null, locale?: string): string | null {
   if (!value) return null
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return null
-  return date.toLocaleDateString(locale)
+  return formatDisplayDate(value, locale)
 }
 
 export function formatTemplate(template: string, params?: Record<string, string | number>): string {
@@ -69,6 +67,23 @@ export function resolveTodoApiPath(source: string): string | null {
   const [module] = source.split(':')
   if (!module) return null
   return `/api/${module}/todos`
+}
+
+export function isCustomerDictionaryOrganizationRequired(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error &&
+    error.code === CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE
+}
+
+export function getDealTypeFilterOptions(
+  entries: readonly { value: string; label: string }[],
+  loadedTokens: Iterable<string | null | undefined>,
+  notInList: string,
+): { value: string; label: string }[] {
+  const options = new Map(entries.map(({ value, label }) => [value, label]))
+  for (const token of loadedTokens) {
+    if (token && !options.has(token)) options.set(token, `${token} (${notInList})`)
+  }
+  return Array.from(options, ([value, label]) => ({ value, label }))
 }
 
 export function createDictionarySelectLabels(
@@ -134,6 +149,14 @@ export function createDictionarySelectLabels(
         addLabel: translate('customers.deals.form.dictionary.addStatus', 'Add deal status'),
         addPrompt: translate('customers.deals.form.dictionary.promptStatus', 'Name the deal status'),
         dialogTitle: translate('customers.deals.form.dictionary.dialogTitleStatus', 'Add deal status'),
+      }
+    case 'deal_types':
+      return {
+        ...base,
+        placeholder: translate('customers.deals.form.dealType.placeholder', 'Select a deal type'),
+        addLabel: translate('customers.deals.form.dictionary.addDealType', 'Add deal type'),
+        addPrompt: translate('customers.deals.form.dictionary.promptDealType', 'Name the deal type'),
+        dialogTitle: translate('customers.deals.form.dictionary.addDealType', 'Add deal type'),
       }
     case 'pipeline-stages':
       return {

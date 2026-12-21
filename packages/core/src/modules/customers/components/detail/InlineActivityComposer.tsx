@@ -1,5 +1,6 @@
 'use client'
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { SquarePen, Check, ChevronDown, ChevronUp } from 'lucide-react'
 import { z } from 'zod'
@@ -12,6 +13,7 @@ import { FormField } from '@open-mercato/ui/primitives/form-field'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { usePersistedBooleanFlag } from '@open-mercato/ui/backend/crud/usePersistedBooleanFlag'
 import { ActivityTypeSelector, type ActivityType } from './ActivityTypeSelector'
+import { resolveTaskTitle } from './taskTitle'
 import { MiniWeekCalendar } from './MiniWeekCalendar'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -108,6 +110,7 @@ export function InlineActivityComposer({
         dealId,
         interactionType: selectedType,
         body: result.data.description,
+        ...(selectedType === 'task' ? { title: resolveTaskTitle(null, result.data.description) } : {}),
         status: isPlanned ? 'planned' : 'done',
         occurredAt: isPlanned ? null : timestamp,
         scheduledAt: isPlanned ? timestamp : null,
@@ -162,7 +165,7 @@ export function InlineActivityComposer({
   }, [datePickerOpen, handleSave])
 
   return (
-    <div className="rounded-2xl border border-border/70 bg-card p-5" onKeyDown={handleKeyDown}>
+    <div className="rounded-2xl border border-border/70 bg-card p-5" onKeyDown={handleKeyDown} {...tourAnchorProps('customers.person.add-activity')}>
       {/* Header: title + save button */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
@@ -194,6 +197,7 @@ export function InlineActivityComposer({
             autoResize
             maxRows={9}
             className="min-h-18"
+            {...tourAnchorProps('customers.person.call-notes')}
           />
         </FormField>
         <FormField

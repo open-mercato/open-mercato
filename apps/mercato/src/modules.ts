@@ -75,7 +75,7 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'auth', from: '@open-mercato/core' },
   { id: 'directory', from: '@open-mercato/core' },
   { id: 'customers', from: '@open-mercato/core' },
-  { id: 'customer_groups', from: '@open-mercato/core' },
+  { id: 'customer_groups', from: '@open-mercato/customer-groups' },
   { id: 'perspectives', from: '@open-mercato/core' },
   { id: 'entities', from: '@open-mercato/core' },
   { id: 'configs', from: '@open-mercato/core' },
@@ -86,8 +86,10 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'sales', from: '@open-mercato/core' },
   { id: 'warranty_claims', from: '@open-mercato/core' },
   { id: 'wms', from: '@open-mercato/core' },
+  { id: 'wms_sales', from: '@open-mercato/core' },
+  { id: 'wms_customers', from: '@open-mercato/core' },
   // Availability contract, policy module, and provider registry (Phase 1+2).
-  // Ships with the scaffold but stays commented out in the template until
+  // Not installed by the scaffold and stays commented out in the template until
   // standalone-harness coverage lands: no case in
   // packages/create-app/agentic/shared/ai/harness/cases.json lists
   // .ai/guides/modules/availability/index.md in context.required, so enabling it
@@ -95,18 +97,18 @@ export const enabledModules: ModuleEntry[] = [
   // module fact-sheet a scaffold ships is required by at least one catalog
   // case'). Run the om-refresh-standalone-harness skill to add that coverage,
   // then enable it in the template.
-  { id: 'availability', from: '@open-mercato/core' },
+  { id: 'availability', from: '@open-mercato/availability' },
   // Ecommerce store module (SPEC-029): store, hostname and channel binding,
   // buyer-context resolution and the public storefront read API.
-  { id: 'ecommerce', from: '@open-mercato/core' },
+  { id: 'ecommerce', from: '@open-mercato/ecommerce' },
   // Promotions engine (SPEC-055): rule-condition trees, codes, cart effect resolution.
-  { id: 'promotions', from: '@open-mercato/core' },
+  { id: 'promotions', from: '@open-mercato/promotions' },
   // Channel-agnostic basket module (cart-module spec): priced lines, promotions,
   // totals, token-bound public access. Requires catalog, sales and customer_groups.
-  { id: 'cart', from: '@open-mercato/core' },
+  { id: 'cart', from: '@open-mercato/cart' },
   // Staff-authored priced proposals on a buyer's basket, accepted as a cart merge
   // (.ai/specs/2026-09-22-assisted-selling.md). Requires cart.
-  { id: 'assisted_selling', from: '@open-mercato/core' },
+  { id: 'assisted_selling', from: '@open-mercato/assisted-selling' },
   { id: 'api_keys', from: '@open-mercato/core' },
   { id: 'devices', from: '@open-mercato/core' },
   { id: 'dictionaries', from: '@open-mercato/core' },
@@ -122,8 +124,10 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'workflows', from: '@open-mercato/core' },
   { id: 'search', from: '@open-mercato/search' },
   { id: 'currencies', from: '@open-mercato/core' },
-  { id: 'ledger', from: '@open-mercato/core' },
-  { id: 'sales_invoices_gl_posting', from: '@open-mercato/core' },
+  { id: 'finance_previews', from: '@app' },
+  { id: 'ledger', from: '@open-mercato/ledger' },
+  { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },
+  { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },
   { id: 'planner', from: '@open-mercato/core' },
   { id: 'resources', from: '@open-mercato/core' },
   { id: 'staff', from: '@open-mercato/core' },
@@ -138,6 +142,9 @@ export const enabledModules: ModuleEntry[] = [
   // (Slack, WhatsApp, Email) to the unified Messages inbox. Provider packages
   // (channel-slack, channel-whatsapp, future email providers) register adapters here.
   { id: 'communication_channels', from: '@open-mercato/core' },
+  // Provider-neutral Calendar Sync Hub (MIT OSS) — bidirectional calendar sync,
+  // privacy redaction, CRM promotion, and calendar-provider.v1 registry.
+  { id: 'calendar_sync', from: '@open-mercato/calendar-sync' },
   // Push notification rails — `push` delivery strategy + delivery log + send-push worker.
   // Fans out to `devices` tokens and sends through the `communication_channels` hub.
   { id: 'push_notifications', from: '@open-mercato/core' },
@@ -181,6 +188,7 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'carrier_inpost', from: '@open-mercato/carrier-inpost' },
   { id: 'eudr', from: '@open-mercato/core' },
   { id: 'webhooks', from: '@open-mercato/webhooks' },
+  { id: 'guided_tours', from: '@open-mercato/guided-tours' },
   // Same-origin OTLP proxy for browser RUM spans; inert unless
   // TELEMETRY_BROWSER_ENABLED is set alongside an active telemetry backend.
   { id: 'telemetry', from: '@open-mercato/telemetry' },
@@ -252,16 +260,6 @@ if (parseBooleanWithDefault(process.env.OM_ENABLE_STORAGE_S3, false)) {
   enabledModules.push({ id: 'storage_s3', from: '@open-mercato/storage-s3' })
 }
 
-/**
- * Marketing automation Phase 1a: the opt-in schema and module vocabulary.
- *
- * Registers 23 tables, metadata, ACL, events, notifications and translations.
- * Campaign execution, public routes and token configuration arrive in later phases.
- */
-if (parseBooleanWithDefault(process.env.OM_ENABLE_MARKETING_AUTOMATION, false)) {
-  enabledModules.push({ id: 'marketing_automation', from: '@open-mercato/marketing-automation' })
-}
-
 const enterpriseModulesEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES, false)
 const enterpriseSsoEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO, false)
 const enterpriseSecurityEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY, false)
@@ -278,6 +276,7 @@ if (enterpriseModulesEnabled) {
     { id: 'system_status_overlays', from: '@open-mercato/enterprise' },
     { id: 'database_usage', from: '@open-mercato/enterprise' },
     { id: 'maintenance', from: '@open-mercato/enterprise' },
+    { id: 'branding_profiles', from: '@open-mercato/enterprise' },
   )
 }
 
@@ -303,4 +302,17 @@ if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_EN
 
 if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT, true)) {
   enabledModules.push({ id: 'data_exit', from: '@open-mercato/enterprise' })
+}
+
+if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_PRIVACY, true)) {
+  enabledModules.push({ id: 'privacy', from: '@open-mercato/enterprise' })
+}
+
+if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_ENCRYPTION_KEYS, true)) {
+  enabledModules.push({ id: 'encryption_keys', from: '@open-mercato/enterprise' })
+}
+
+if (enterpriseModulesEnabled) {
+  // Enterprise Google Calendar provider for the OSS calendar_sync hub.
+  enabledModules.push({ id: 'channel_google_calendar', from: '@open-mercato/enterprise-channel-google-calendar' })
 }

@@ -73,6 +73,71 @@ describe('ZipArchiveWriter', () => {
     fs.writeFileSync(filePath, 'x')
     await expect(new ZipArchiveWriter(filePath).open()).rejects.toThrow()
   })
+
+  it('encrypts deflated, stored, empty, and streamed entries with WinZip AE-2 (AES-256)', async () => {
+    const password = 'Correct-Horse-Battery-99!'
+    const filePath = path.join(workspace, 'encrypted.zip')
+    const writer = new ZipArchiveWriter(filePath, { password })
+    await writer.open()
+    const jsonl = Array.from({ length: 150 }, (_, index) => JSON.stringify({ id: index, email: `user${index}@example.com` })).join('\n') + '\n'
+    const binary = randomBuffer(70_005)
+    await writer.addEntry('modules/customers/people.jsonl', jsonl)
+    await writer.addEntry(
+      'files/streamed.bin',
+      async () => Readable.from([binary.subarray(0, 17), binary.subarray(17, 30_003), binary.subarray(30_003)]),
+      { compress: false },
+    )
+    await writer.addEntry('files/empty.txt', Buffer.alloc(0))
+    const result = await writer.finalize()
+
+    const rawBytes = fs.readFileSync(filePath)
+    expect(rawBytes.toString('latin1')).not.toContain('user42@example.com')
+    expect(result.sizeBytes).toBe(rawBytes.length)
+    expect(result.sha256).toBe(crypto.createHash('sha256').update(rawBytes).digest('hex'))
+    expect(result.entries).toBe(3)
+
+    expect(() => readZip(filePath)).toThrow(/Password required/)
+    expect(() => readZip(filePath, { password: 'Wrong-Password-00!' })).toThrow(/Wrong password/)
+
+    const entries = readZip(filePath, { password })
+    expect(entries.every((entry) => entry.encrypted)).toBe(true)
+    expect(entries.map((entry) => entry.name)).toEqual(['modules/customers/people.jsonl', 'files/streamed.bin', 'files/empty.txt'])
+    expect(entries[0].data.toString('utf8')).toBe(jsonl)
+    expect(entries[1].data.equals(binary)).toBe(true)
+    expect(entries[2].data.length).toBe(0)
+  })
+
+  it('is decrypted cleanly by bsdtar (libarchive) when available', async () => {
+    let hasBsdtar = true
+    try {
+      execFileSync('bsdtar', ['--version'], { stdio: 'ignore' })
+    } catch {
+      hasBsdtar = false
+    }
+    if (!hasBsdtar) return
+    const password = 'Archive-Passphrase-2026!'
+    const filePath = path.join(workspace, 'ae2-compat.zip')
+    const outDir = path.join(workspace, 'extracted')
+    fs.mkdirSync(outDir, { recursive: true })
+    const writer = new ZipArchiveWriter(filePath, { password })
+    await writer.open()
+    const binary = randomBuffer(45_003)
+    await writer.addEntry('README.txt', 'hello encrypted world')
+    await writer.addEntry('modules/customers/people.jsonl', '{"email":"anna@example.com"}\n')
+    await writer.addEntry('files/blob.bin', binary, { compress: false })
+    await writer.finalize()
+
+    execFileSync('bsdtar', ['-xf', filePath, '--passphrase', password, '-C', outDir], { stdio: 'pipe' })
+    expect(fs.readFileSync(path.join(outDir, 'README.txt'), 'utf8')).toBe('hello encrypted world')
+    expect(fs.readFileSync(path.join(outDir, 'modules/customers/people.jsonl'), 'utf8')).toBe('{"email":"anna@example.com"}\n')
+    expect(fs.readFileSync(path.join(outDir, 'files/blob.bin')).equals(binary)).toBe(true)
+
+    const wrongDir = path.join(workspace, 'wrong')
+    fs.mkdirSync(wrongDir, { recursive: true })
+    expect(() =>
+      execFileSync('bsdtar', ['-xf', filePath, '--passphrase', 'wrong-passphrase', '-C', wrongDir], { stdio: 'pipe' }),
+    ).toThrow()
+  })
 })
 
 describe('ZipPartSet', () => {
@@ -208,5 +273,39 @@ describe('ZipPartSet', () => {
     const controlEntries = readZip(sealed[1].filePath)
     expect(controlEntries.map((entry) => entry.name)).toEqual(['README.txt', 'manifest.json'])
     expect(JSON.parse(controlEntries[1].data.toString('utf8'))).toEqual({ metadata, finalSeq: 2, oversize: true })
+  })
+
+  it('budgets part sizes accurately and encrypts every part when archivePassword is set', async () => {
+    const password = 'Multipart-Secret-Password-2026!'
+    const sealed: SealedPart[] = []
+    const set = new ZipPartSet({
+      workspaceDir: workspace,
+      partSizeBytes: PART_SIZE,
+      startSeq: 1,
+      filePrefix: 'run-enc',
+      readme: (seq) => `part ${seq}`,
+      archivePassword: password,
+      onSeal: async (part) => {
+        sealed.push(part)
+      },
+    })
+    const names = Array.from({ length: 350 }, (_, index) => `files/entry-${index}.txt`)
+    for (const name of names) {
+      await set.add({ name, source: `payload-${name}`, estimatedBytes: 40, compress: false })
+    }
+    await set.finish((parts, finalSeq) => [
+      { name: 'manifest.json', source: JSON.stringify({ parts: parts.length, finalSeq }), estimatedBytes: 120 },
+    ])
+
+    expect(sealed.length).toBeGreaterThan(1)
+    for (const part of sealed) {
+      expect(part.oversize).toBe(false)
+      expect(part.sizeBytes).toBeLessThanOrEqual(PART_SIZE)
+      const decrypted = readZip(part.filePath, { password })
+      expect(decrypted.every((entry) => entry.encrypted)).toBe(true)
+      expect(decrypted[0].name).toBe('README.txt')
+    }
+    const lastEntries = readZip(sealed[sealed.length - 1].filePath, { password })
+    expect(lastEntries.some((entry) => entry.name === 'manifest.json')).toBe(true)
   })
 })

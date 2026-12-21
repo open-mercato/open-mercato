@@ -120,10 +120,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
       )
     }
 
-    // Next version = max existing version for this workflowId/tenant + 1.
+    // Next version = max existing version for this workflowId/tenant/organization + 1.
     const latest = await em.findOne(
       WorkflowDefinition,
-      { workflowId: source.workflowId, tenantId },
+      { workflowId: source.workflowId, tenantId, organizationId },
       { orderBy: { version: 'DESC' } },
     )
     const nextVersion = (latest?.version ?? source.version) + 1

@@ -237,7 +237,7 @@ describe('run agent version stamping', () => {
     const input = harness.captured()
     expect(input?.agentVersion).toBe(toShortAgentVersion(definitionHash))
     expect(input?.agentVersion).toMatch(SHORT_VERSION_PATTERN)
-    expect(input).not.toHaveProperty('definitionHash')
+    expect(input?.definitionHash).toBe(definitionHash)
   })
 
   it('keeps an explicit agent version', async () => {

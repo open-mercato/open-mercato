@@ -26,6 +26,7 @@ const {
 
 const auth = { sub: 'user-1', tenantId: 'tn', orgId: 'org' }
 const originalAppUrl = process.env.APP_URL
+const runAfterSuccess = jest.fn()
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -34,13 +35,19 @@ beforeEach(() => {
   createRequestContainer.mockResolvedValue({
     resolve: (name: string) => {
       if (name === 'integrationCredentialsService') return {}
-      if (name === 'em') return {}
+      if (name === 'em') return {
+        config: { get: () => ({ max: 2 }) },
+        fork: () => ({
+          transactional: async (run: (transaction: { execute: () => Promise<Array<{ locked: boolean }>> }) => Promise<unknown>) =>
+            run({ execute: async () => [{ locked: true }] }),
+        }),
+      }
       throw new Error(`Unexpected dependency: ${name}`)
     },
   })
   runRouteMutationGuards.mockResolvedValue({
     ok: true,
-    runAfterSuccess: jest.fn().mockResolvedValue(undefined),
+    runAfterSuccess,
   })
   resolveEnvironment.mockResolvedValue({
     apiUrl: 'https://provider.example.com',
@@ -57,6 +64,74 @@ afterAll(() => {
 })
 
 describe('Tillio operator API diagnostics', () => {
+  it('waits for a winning detach to persist before a concurrent request reads operator state', async () => {
+    let releaseSave: () => void = () => undefined
+    const saveGate = new Promise<void>((resolve) => { releaseSave = resolve })
+    let transactionTail = Promise.resolve()
+    const execute = jest.fn().mockResolvedValue([{ locked: true }])
+    const em = {
+      config: { get: () => ({ max: 2 }) },
+      fork: () => em,
+      transactional: <Result>(run: (transaction: { execute: typeof execute }) => Promise<Result>) => {
+        const result = transactionTail.then(() => run({ execute }))
+        transactionTail = result.then(() => undefined, () => undefined)
+        return result
+      },
+    }
+    createRequestContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'integrationCredentialsService') return {}
+        if (name === 'em') return em
+        throw new Error(`[internal] Unexpected dependency: ${name}`)
+      },
+    })
+    detachOperator.mockImplementationOnce(async () => {
+      await saveGate
+      return { ok: true, detached: true, revoked: true }
+    }).mockResolvedValueOnce({ ok: true, detached: false, revoked: false })
+
+    const winning = DELETE(
+      new Request('http://localhost/api/tillio/operators/ringostat-1', { method: 'DELETE' }),
+      { params: { id: 'ringostat-1' } },
+    )
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(detachOperator).toHaveBeenCalledTimes(1)
+    let concurrentSettled = false
+    const concurrent = DELETE(
+      new Request('http://localhost/api/tillio/operators/ringostat-1', { method: 'DELETE' }),
+      { params: { id: 'ringostat-1' } },
+    ).then((response) => {
+      concurrentSettled = true
+      return response
+    })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(concurrentSettled).toBe(false)
+    expect(detachOperator).toHaveBeenCalledTimes(1)
+
+    releaseSave()
+    const [winningResponse, concurrentResponse] = await Promise.all([winning, concurrent])
+    expect(winningResponse.status).toBe(200)
+    expect(concurrentResponse.status).toBe(200)
+    expect(await concurrentResponse.json()).toEqual({ ok: true, detached: false, revoked: false })
+    expect(execute).toHaveBeenCalledTimes(4)
+    expect(execute).toHaveBeenCalledWith('select pg_try_advisory_xact_lock(hashtext(?::text)) as locked', ['tillio:operators:tn:org'])
+  })
+
+  it('passes the stored operator ID to the create guard callback', async () => {
+    const operator = { id: 'ringostat-1', plugin: 'Ringostat', tenantDomain: 'tenant.example.test' }
+    attachOperator.mockResolvedValue(operator)
+
+    const response = await POST(new Request('https://example.test/api/tillio/operators', {
+      method: 'POST',
+      body: JSON.stringify({ plugin: 'Ringostat', config: { key: 'fixture-key' } }),
+    }))
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ ok: true, operator })
+    expect(runAfterSuccess).toHaveBeenCalledTimes(1)
+    expect(runAfterSuccess).toHaveBeenCalledWith(operator.id)
+  })
+
   it('does not expose provider response text when attach fails', async () => {
     const providerMessage = 'provider response from https://internal.example.invalid: token secret-token'
     attachOperator.mockRejectedValue(new TillioApiError(providerMessage, 422, 'raw provider body'))
@@ -75,6 +150,7 @@ describe('Tillio operator API diagnostics', () => {
       message: 'Tillio rejected the request.',
     })
     expect(JSON.stringify(body)).not.toContain(providerMessage)
+    expect(runAfterSuccess).not.toHaveBeenCalled()
   })
 
   it('does not expose provider response text when detach fails', async () => {

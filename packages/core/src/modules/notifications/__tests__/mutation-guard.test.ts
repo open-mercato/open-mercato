@@ -75,8 +75,17 @@ const resolveNotificationDeliveryConfigMock = jest.fn()
 
 jest.mock('../lib/deliveryConfig', () => ({
   DEFAULT_NOTIFICATION_DELIVERY_CONFIG: { strategies: {} },
+  isAllowedNotificationAppUrl: jest.fn(() => true),
   saveNotificationDeliveryConfig: (...args: unknown[]) => saveNotificationDeliveryConfigMock(...args),
   resolveNotificationDeliveryConfig: (...args: unknown[]) => resolveNotificationDeliveryConfigMock(...args),
+}))
+
+jest.mock('../lib/deliverySettings', () => ({
+  readNotificationDeliverySettings: async () => ({ settings: await resolveNotificationDeliveryConfigMock(), updatedAt: '2026-11-01T00:00:00.000Z' }),
+  saveVersionedNotificationDeliverySettings: async (resolver: unknown, tenantId: string, config: unknown) => {
+    await saveNotificationDeliveryConfigMock(resolver, config, { tenantId })
+    return { settings: await resolveNotificationDeliveryConfigMock(), updatedAt: '2026-11-01T00:00:01.000Z' }
+  },
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -141,17 +150,19 @@ describe('notification write routes run the mutation guard registry', () => {
     resolveNotificationDeliveryConfigMock.mockResolvedValue({ strategies: {} })
   })
 
-  it('guards create (POST /api/notifications)', async () => {
+  it('passes the saved notification ID to the create guard callback', async () => {
     const response = await createNotification(
       jsonRequest('http://localhost/api/notifications', 'POST', { type: 'test', title: 'Hi', recipientUserId }),
     )
 
     expect(response.status).toBe(201)
+    await expect(response.json()).resolves.toEqual({ id: notificationId })
     expect(serviceMock.create).toHaveBeenCalled()
     expect(runRouteMutationGuardsMock).toHaveBeenCalledWith(
       guardCall({ resourceKind: 'notifications.notification', operation: 'create' }),
     )
-    expect(runAfterSuccessMock).toHaveBeenCalled()
+    expect(runAfterSuccessMock).toHaveBeenCalledTimes(1)
+    expect(runAfterSuccessMock).toHaveBeenCalledWith(notificationId)
   })
 
   it('guards bulk create (POST /api/notifications/batch)', async () => {
@@ -164,11 +175,13 @@ describe('notification write routes run the mutation guard registry', () => {
     )
 
     expect(response.status).toBe(201)
+    await expect(response.json()).resolves.toEqual({ ok: true, count: 1, ids: [notificationId] })
     expect(serviceMock.createBatch).toHaveBeenCalled()
     expect(runRouteMutationGuardsMock).toHaveBeenCalledWith(
       guardCall({ resourceKind: 'notifications.notification', operation: 'create' }),
     )
-    expect(runAfterSuccessMock).toHaveBeenCalled()
+    expect(runAfterSuccessMock).toHaveBeenCalledTimes(1)
+    expect(runAfterSuccessMock).toHaveBeenCalledWith()
   })
 
   it('guards single-action update (PUT /api/notifications/[id]/read)', async () => {
@@ -404,9 +417,6 @@ describe('notification write routes fail closed on an unresolved tenant', () => 
     })
   })
 
-  // Delivery settings are instance-global and this route never sees the organization scope's
-  // `actorTenantId` fallback, so a super-admin scoped away from their own tenant must keep working
-  // rather than be caught by the guard.
   it('still accepts a settings update from a super-admin scoped away from their tenant', async () => {
     const scopedAwayAuth = { sub: userId, tenantId: null, actorTenantId: tenantId, orgId: null }
     ctx.auth = scopedAwayAuth
@@ -419,7 +429,7 @@ describe('notification write routes fail closed on an unresolved tenant', () => 
     )
 
     expect(response.status).toBe(200)
-    expect(saveNotificationDeliveryConfigMock).toHaveBeenCalled()
+    expect(saveNotificationDeliveryConfigMock).toHaveBeenCalledWith(container, expect.anything(), { tenantId })
     expect(runRouteMutationGuardsMock).toHaveBeenCalledWith(
       expect.objectContaining({ auth: expect.objectContaining({ tenantId }) }),
     )

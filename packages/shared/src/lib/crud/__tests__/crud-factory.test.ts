@@ -14,6 +14,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import * as crudCacheHelpers from '@open-mercato/shared/lib/crud/cache'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { TenantDataEncryptionError, TenantDataEncryptionErrorCode } from '@open-mercato/shared/lib/encryption/aes'
@@ -40,9 +41,14 @@ import {
 import {
   registerTelemetryRuntime,
   resetTelemetryRuntime,
+  type TelemetryMetricPoint,
   type TelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
+import { createOptimisticLockGuardService } from '@open-mercato/shared/lib/crud/optimistic-lock'
+import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { normalizeFilters } from '@open-mercato/shared/lib/query/join-utils'
+import { registerExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
 import { z } from 'zod'
 import { NotFoundError as MikroOrmNotFoundError, ValidationError as MikroOrmValidationError } from '@mikro-orm/core'
@@ -60,6 +66,7 @@ const mockEventBus = { emitEvent: jest.fn() }
 const defaultOrganizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const defaultTenantId = '123e4567-e89b-12d3-a456-426614174000'
 type MockOrganizationScope = {
+  selectionRejected?: boolean
   selectedId: string | null
   filterIds: string[] | null
   allowedIds: string[] | null
@@ -72,6 +79,7 @@ let idSeq = 1
 let commandBus: { execute: jest.Mock }
 let crudMutationGuardService: { validateMutation: jest.Mock; afterMutationSuccess: jest.Mock } | null
 let mockOrganizationScopeOverride: MockOrganizationScope | null
+let mockActorOrganizationId: string | null
 
 const em = {
   getMetadata: jest.fn<{
@@ -233,7 +241,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => {
   }
   return {
     getAuthFromCookies: async () => auth,
-    getAuthFromRequest: async () => auth,
+    getAuthFromRequest: async () => ({ ...auth, orgId: mockActorOrganizationId }),
   }
 })
 
@@ -265,6 +273,7 @@ describe('CRUD Factory', () => {
     mockDataEngine.__defaultIndexer = null
     mockDataEngine.__indexedDefaultEntityClass = false
     mockOrganizationScopeOverride = null
+    mockActorOrganizationId = defaultOrganizationId
     commandBus = {
       execute: jest.fn(async () => ({ result: {}, logEntry: { id: 'log-1' } })),
     }
@@ -309,6 +318,140 @@ describe('CRUD Factory', () => {
       customFields: { enabled: true, entityId: 'example.todo', pickPrefixed: true },
     },
     del: { idFrom: 'query', softDelete: true },
+  })
+
+  const scopeTestUrl = 'http://x/api/example/todos?id=123e4567-e89b-12d3-a456-426614174002'
+  const scopeWriteMethods = ['POST', 'PUT', 'DELETE'] as const
+
+  function createScopeRequest(method: 'GET' | typeof scopeWriteMethods[number]) {
+    const body = method === 'POST' || method === 'PUT'
+      ? JSON.stringify({ id: '123e4567-e89b-12d3-a456-426614174002', title: 'Scope fixture' })
+      : undefined
+    return new Request(scopeTestUrl, { method, body })
+  }
+
+  it.each(['GET', ...scopeWriteMethods] as const)('stops %s when request scope resolution fails', async (method) => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockRejectedValueOnce(new Error('Mock scope lookup failure'))
+    const request = createScopeRequest(method)
+
+    const response = await route[method](request)
+
+    expect(response.status).toBe(500)
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Internal server error',
+      code: 'INTERNAL_ERROR',
+    })
+    expect(resolveOrganizationScopeForRequest).toHaveBeenCalledWith(expect.objectContaining({ request }))
+    expect(resolveContainerValue).not.toHaveBeenCalled()
+  })
+
+  it('stops a list when scope resolution fails for an actor without a home organization', async () => {
+    mockActorOrganizationId = null
+    jest.mocked(resolveOrganizationScopeForRequest).mockRejectedValueOnce(new Error('Mock scope lookup failure'))
+
+    const response = await route.GET(createScopeRequest('GET'))
+
+    expect(response.status).toBe(500)
+    expect(resolveContainerValue).not.toHaveBeenCalled()
+  })
+
+  it('uses the resolver fallback when the scope dependencies are absent', async () => {
+    const actualResolver = jest.requireActual<{
+      resolveOrganizationScopeForRequest: typeof resolveOrganizationScopeForRequest
+    }>('@open-mercato/core/modules/directory/utils/organizationScope')
+    jest.mocked(resolveOrganizationScopeForRequest).mockImplementationOnce(actualResolver.resolveOrganizationScopeForRequest)
+
+    const response = await route.POST(createScopeRequest('POST'))
+
+    expect(response.status).toBe(201)
+    expect(mockDataEngine.createOrmEntity).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ organizationId: defaultOrganizationId, tenantId: defaultTenantId }),
+    }))
+  })
+
+  it('uses the resolved tenant on a tenant-only route with no organization selected', async () => {
+    const tenantId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    mockOrganizationScopeOverride = { tenantId, selectedId: null, filterIds: null, allowedIds: null }
+    const tenantRoute = makeCrudRoute({
+      metadata: { GET: { requireAuth: true } },
+      orm: { entity: Todo, orgField: null, tenantField: 'tenantId' },
+      list: { schema: querySchema, entityId: 'example.todo', fields: ['id'] },
+      indexer: { entityType: 'example.todo' },
+    })
+
+    const response = await tenantRoute.GET(createScopeRequest('GET'))
+
+    expect(response.status).toBe(200)
+    expect(queryEngine.query).toHaveBeenCalledWith('example.todo', expect.objectContaining({ tenantId }))
+    expect(queryEngine.query.mock.calls[0]?.[1].organizationIds).toBeUndefined()
+  })
+
+  it('uses the organization IDs supplied by a request-bound scope even without a selected organization', async () => {
+    const permittedOrgId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    mockOrganizationScopeOverride = {
+      tenantId: defaultTenantId,
+      selectedId: null,
+      filterIds: [permittedOrgId],
+      allowedIds: [permittedOrgId],
+    }
+
+    const response = await route.GET(createScopeRequest('GET'))
+
+    expect(response.status).toBe(200)
+    expect(queryEngine.query).toHaveBeenCalledWith('example.todo', expect.objectContaining({
+      tenantId: defaultTenantId,
+      organizationIds: [permittedOrgId],
+    }))
+  })
+
+  it.each(scopeWriteMethods)('returns the scope-required code for %s with no concrete organization', async (method) => {
+    mockOrganizationScopeOverride = {
+      selectedId: null, filterIds: null, allowedIds: null, tenantId: defaultTenantId,
+    }
+    mockTranslate.mockImplementation((key: string, fallback?: string) =>
+      key === 'api.errors.organizationRequired' ? 'Wymagany jest kontekst organizacji' : fallback ?? key,
+    )
+
+    const response = await route[method](createScopeRequest(method))
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'organization_scope_required', error: 'Wymagany jest kontekst organizacji',
+    })
+    mockTranslate.mockImplementation((key: string, fallback?: string) => fallback ?? key)
+    expect(mockDataEngine.createOrmEntity).not.toHaveBeenCalled()
+    expect(mockDataEngine.updateOrmEntity).not.toHaveBeenCalled()
+    expect(mockDataEngine.deleteOrmEntity).not.toHaveBeenCalled()
+  })
+
+  it.each(['GET', 'POST', 'PUT', 'DELETE'] as const)('%s translates a rejected organization selection before any record operation', async (method) => {
+    mockOrganizationScopeOverride = {
+      tenantId: defaultTenantId,
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [defaultOrganizationId],
+      selectionRejected: true,
+    }
+    const message = 'Wybrana organizacja jest niedostępna. Wybierz inną organizację i spróbuj ponownie.'
+    mockTranslate.mockImplementation((key: string, fallback?: string) => key === 'api.errors.organizationSelectionInvalid' ? message : fallback ?? key)
+    const response = await route[method](new Request('http://x/api/example/todos?id=missing', {
+      method,
+      ...(method === 'POST' || method === 'PUT' ? {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'missing', title: 'Changed' }),
+      } : {}),
+    }))
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toEqual({ error: message, code: 'organization_selection_invalid' })
+    expect(mockTranslate).toHaveBeenCalledWith('api.errors.organizationSelectionInvalid', expect.any(String))
+    expect(response.headers.get('set-cookie')).toEqual(method === 'GET' ? expect.stringContaining('om_selected_org=') : null)
+    expect(queryEngine.query).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(mockDataEngine.createOrmEntity).not.toHaveBeenCalled()
+    expect(mockDataEngine.updateOrmEntity).not.toHaveBeenCalled()
+    expect(mockDataEngine.deleteOrmEntity).not.toHaveBeenCalled()
+    expect(db).toEqual({})
+    mockTranslate.mockReset().mockImplementation((key: string, fallback?: string) => fallback ?? key)
   })
 
   it('GET returns JSON list via QueryEngine', async () => {
@@ -626,6 +769,136 @@ describe('CRUD Factory', () => {
     expect(loadIndexMock).toHaveBeenCalledTimes(1)
   })
 
+  it('decorates org-scoped custom fields when list.fields omits organization_id and strips scope-only columns from response', async () => {
+    const cfRoute = makeDecoratedRoute()
+    const orgScopedIndex = new Map([
+      ['style_code', [{
+        key: 'style_code',
+        label: 'Style Code',
+        kind: 'text',
+        multi: false,
+        dictionaryId: null,
+        organizationId: defaultOrganizationId,
+        tenantId: defaultTenantId,
+        priority: 0,
+        updatedAt: 0,
+      }]],
+    ])
+    queryEngine.query.mockResolvedValueOnce({
+      items: [{
+        id: 'id-1',
+        title: 'A',
+        cf_style_code: 'STYLE-1',
+        organization_id: defaultOrganizationId,
+        tenant_id: defaultTenantId,
+      }],
+      total: 1,
+      customFieldDefinitions: {
+        index: orgScopedIndex,
+        entityIds: ['example.todo'],
+        tenantId: defaultTenantId,
+        organizationIds: [defaultOrganizationId],
+      },
+    })
+
+    const res = await cfRoute.GET(new Request('http://x/api/example/todos?page=1&pageSize=10&sortField=id&sortDir=asc'))
+    expect(res.status).toBe(200)
+    const queryArgs = queryEngine.query.mock.calls.at(-1)?.[1]
+    expect(queryArgs?.fields).toEqual(expect.arrayContaining(['id', 'title', 'organization_id', 'tenant_id']))
+    const body = await res.json()
+    expect(body.items[0].customValues).toEqual({ style_code: 'STYLE-1' })
+    expect(body.items[0].customFields).toEqual([
+      expect.objectContaining({ key: 'style_code', value: 'STYLE-1', label: 'Style Code' }),
+    ])
+    expect('organization_id' in body.items[0]).toBe(false)
+    expect('tenant_id' in body.items[0]).toBe(false)
+  })
+
+  it('uses each record organization_id for org-scoped custom field decoration across multi-org rows', async () => {
+    const cfRoute = makeDecoratedRoute()
+    const otherOrgId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const multiOrgIndex = new Map([
+      ['style_code', [
+        {
+          key: 'style_code',
+          label: 'Org A Style',
+          kind: 'text',
+          multi: false,
+          dictionaryId: null,
+          organizationId: defaultOrganizationId,
+          tenantId: defaultTenantId,
+          priority: 0,
+          updatedAt: 0,
+        },
+        {
+          key: 'style_code',
+          label: 'Org B Style',
+          kind: 'text',
+          multi: false,
+          dictionaryId: null,
+          organizationId: otherOrgId,
+          tenantId: defaultTenantId,
+          priority: 0,
+          updatedAt: 0,
+        },
+      ]],
+    ])
+    queryEngine.query.mockResolvedValueOnce({
+      items: [
+        { id: 'id-1', title: 'A', cf_style_code: 'S1', organization_id: defaultOrganizationId, tenant_id: defaultTenantId },
+        { id: 'id-2', title: 'B', cf_style_code: 'S2', organization_id: otherOrgId, tenant_id: defaultTenantId },
+      ],
+      total: 2,
+      customFieldDefinitions: {
+        index: multiOrgIndex,
+        entityIds: ['example.todo'],
+        tenantId: defaultTenantId,
+        organizationIds: [defaultOrganizationId],
+      },
+    })
+
+    const res = await cfRoute.GET(new Request('http://x/api/example/todos?page=1&pageSize=10&sortField=id&sortDir=asc'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.items[0].customFields).toEqual([expect.objectContaining({ key: 'style_code', label: 'Org A Style', value: 'S1' })])
+    expect(body.items[1].customFields).toEqual([expect.objectContaining({ key: 'style_code', label: 'Org B Style', value: 'S2' })])
+  })
+
+  it('does not apply an org-scoped custom field definition to a record with explicit organization_id: null', async () => {
+    const cfRoute = makeDecoratedRoute()
+    const orgScopedIndex = new Map([
+      ['style_code', [{
+        key: 'style_code',
+        label: 'Org Style',
+        kind: 'text',
+        multi: false,
+        dictionaryId: null,
+        organizationId: defaultOrganizationId,
+        tenantId: defaultTenantId,
+        priority: 0,
+        updatedAt: 0,
+      }]],
+    ])
+    queryEngine.query.mockResolvedValueOnce({
+      items: [
+        { id: 'id-1', title: 'Tenant-wide', cf_style_code: 'S1', organization_id: null, tenant_id: defaultTenantId },
+      ],
+      total: 1,
+      customFieldDefinitions: {
+        index: orgScopedIndex,
+        entityIds: ['example.todo'],
+        tenantId: defaultTenantId,
+        organizationIds: [defaultOrganizationId],
+      },
+    })
+
+    const res = await cfRoute.GET(new Request('http://x/api/example/todos?page=1&pageSize=10&sortField=id&sortDir=asc'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.items[0].customValues).toBeNull()
+    expect(body.items[0].customFields).toEqual([])
+  })
+
   it('GET applies ids query filter in query engine path', async () => {
     const idA = '550e8400-e29b-41d4-a716-446655440001'
     const idB = '550e8400-e29b-41d4-a716-446655440002'
@@ -823,6 +1096,108 @@ describe('CRUD Factory', () => {
       const body = await response.json()
       expect(body.items).toEqual([])
       expect(body.total).toBe(0)
+    })
+  })
+
+  describe('list schema with type-changing transforms', () => {
+    const makeTransformRoute = () => {
+      const seen: Array<Record<string, unknown>> = []
+      const transformRoute = makeCrudRoute({
+        metadata: { GET: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: 'example.todo' },
+        list: {
+          schema: querySchema.extend({
+            onlyOpen: z.enum(['true', 'false']).transform((value) => value === 'true').optional(),
+          }),
+          entityId: 'example.todo',
+          fields: ['id', 'title'],
+          buildFilters: (query) => {
+            seen.push({ ...(query as Record<string, unknown>) })
+            return {} as any
+          },
+        },
+      })
+      return { transformRoute, seen }
+    }
+
+    it('parses the query once when no interceptor rewrites it', async () => {
+      const { transformRoute, seen } = makeTransformRoute()
+
+      const response = await transformRoute.GET(new Request('http://x/api/example/todos?onlyOpen=true'))
+
+      expect(response.status).toBe(200)
+      expect(seen.at(-1)).toEqual(expect.objectContaining({ onlyOpen: true, page: 1, pageSize: 50 }))
+    })
+
+    it('still validates a query an interceptor rewrote', async () => {
+      registerApiInterceptors([{
+        moduleId: 'example',
+        interceptors: [{
+          id: 'example.force-page-size',
+          targetRoute: 'example/todos',
+          methods: ['GET'],
+          async before() {
+            return { ok: true, query: { pageSize: '5' } }
+          },
+        }],
+      }])
+      const { transformRoute, seen } = makeTransformRoute()
+
+      const response = await transformRoute.GET(new Request('http://x/api/example/todos'))
+
+      expect(response.status).toBe(200)
+      expect(seen.at(-1)).toEqual(expect.objectContaining({ pageSize: 5 }))
+    })
+
+    function makeStatusRoute(mutate: (status: unknown[]) => void) {
+      registerApiInterceptors([{
+        moduleId: 'example',
+        interceptors: [{
+          id: 'example.mutate-status-in-place',
+          targetRoute: 'example/todos',
+          methods: ['GET'],
+          async before(request: { query?: Record<string, unknown> }) {
+            const status = request.query?.status
+            if (Array.isArray(status)) mutate(status)
+            return { ok: true }
+          },
+        }],
+      }])
+      const seen: Array<Record<string, unknown>> = []
+      const statusRoute = makeCrudRoute({
+        metadata: { GET: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: 'example.todo' },
+        list: {
+          schema: querySchema.extend({ status: z.array(z.enum(['open', 'done'])).optional() }),
+          entityId: 'example.todo',
+          fields: ['id', 'title'],
+          buildFilters: (query) => {
+            seen.push({ ...(query as Record<string, unknown>) })
+            return {} as any
+          },
+        },
+      })
+      return { statusRoute, seen }
+    }
+
+    it('rejects an invalid nested value an interceptor writes in place', async () => {
+      const { statusRoute, seen } = makeStatusRoute((status) => { status.push('bogus') })
+
+      const response = await statusRoute.GET(new Request('http://x/api/example/todos?status=open&status=done'))
+
+      expect(response.status).toBe(400)
+      expect(seen).toEqual([])
+    })
+
+    it('applies a valid nested value an interceptor writes in place', async () => {
+      const { statusRoute, seen } = makeStatusRoute((status) => { status.splice(0, status.length, 'done') })
+
+      const response = await statusRoute.GET(new Request('http://x/api/example/todos?status=open&status=done'))
+
+      expect(response.status).toBe(200)
+      expect(seen.at(-1)).toEqual(expect.objectContaining({ status: ['done'] }))
     })
   })
 
@@ -1507,6 +1882,32 @@ describe('CRUD Factory', () => {
     expect(lines[2]).toContain('id-1')
   })
 
+  it.each([
+    ['customers:customer_address', false],
+    ['sales:sales_document_address', false],
+    ['sales:sales_order', true],
+    ['sales:sales_quote', true],
+  ] as const)('uses the owning custom-field storage for %s in full exports', async (entityId, includeCustomFields) => {
+    const exportRoute = makeCrudRoute({
+      metadata: { GET: { requireAuth: true } },
+      orm: { entity: Todo },
+      list: { schema: querySchema, entityId, fields: ['id', 'title'] },
+    })
+    queryEngine.query.mockImplementationOnce(async (_entityId: string, options: { includeCustomFields: boolean }) => ({
+      items: [{
+        id: 'id-1', title: 'Address', is_done: false, organization_id: defaultOrganizationId, tenant_id: defaultTenantId,
+        ...(options.includeCustomFields ? { 'cf:instructions': 'ordinary custom field' } : {}),
+      }],
+      total: 1,
+    }))
+    const res = await exportRoute.GET(new Request('http://x/api/example/records?format=json&exportScope=full'))
+    expect(res.status).toBe(200)
+    expect(queryEngine.query).toHaveBeenLastCalledWith(entityId, expect.objectContaining({ includeCustomFields }))
+    const body = await res.text()
+    expect(body).toContain('Address')
+    expect(body.includes('ordinary custom field')).toBe(includeCustomFields)
+  })
+
   it('GET returns full export when exportScope=full', async () => {
     const res = await route.GET(new Request('http://x/api/example/todos?format=json&exportScope=full'))
     expect(res.headers.get('content-type')).toContain('application/json')
@@ -1796,6 +2197,84 @@ describe('CRUD Factory', () => {
       expect(queryEngine.query).toHaveBeenCalledTimes(1)
     })
 
+    it.each(['view', 'full'])('preserves %s CSV bytes, transformations, and first-page metadata with row-only continuations', async (scope) => {
+      const meta = {
+        listCountCapWarning: { entity: 'example.todo', cap: 3 },
+        partialIndexWarning: { entity: 'example.todo', entityLabel: 'Todo', baseCount: 1200, indexedCount: 1000, scope: 'scoped' },
+      }
+      const pages = [makeItems(EXPORT_PAGE_SIZE), makeItems(1, EXPORT_PAGE_SIZE)]
+      const itemsForPage = (page: number) => pages[page - 1].map((item) => ({ ...item }))
+      const transformItem = jest.fn((item: ReturnType<typeof makeItems>[number]) => {
+        item.title = `raw:${item.title}`
+        return { id: item.id, title: `view:${item.title}` }
+      })
+      const afterList = jest.fn()
+      const hookedRoute = makeCrudRoute({
+        metadata: { GET: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
+        indexer: { entityType: 'example.todo' },
+        list: {
+          schema: querySchema,
+          entityId: 'example.todo',
+          fields: ['id', 'title'],
+          sortFieldMap: { id: 'id' },
+          buildFilters: () => ({ id: { $nin: ['hidden'] } }),
+          transformItem,
+          allowCsv: true,
+          csv: { headers: ['id', 'title'], row: (row) => [row.id, row.title], filename: 'todos.csv' },
+        },
+        hooks: { afterList },
+      })
+      const request = () => new Request(`http://x/api/example/todos?format=csv&sortField=id&exportScope=${scope}`)
+      const counted = {
+        query: jest.fn().mockImplementation(async (_entity: string, options: QueryOptions) => ({
+          items: itemsForPage(options.page?.page ?? 1),
+          page: options.page?.page ?? 1,
+          pageSize: EXPORT_PAGE_SIZE,
+          total: 3,
+          meta,
+        })),
+      }
+      const originalResolve = resolveContainerValue.getMockImplementation()!
+      resolveContainerValue.mockImplementation((name) => name === 'queryEngine' ? counted : originalResolve(name))
+      try {
+        const baseline = await hookedRoute.GET(request())
+        expect(baseline.status).toBe(200)
+        const expected = await baseline.text()
+        expect(counted.query).toHaveBeenCalledTimes(2)
+        counted.query.mockClear()
+        transformItem.mockClear()
+        afterList.mockClear()
+
+        const read = jest.fn().mockImplementation(async (_entity: string, options: QueryOptions) => ({ items: itemsForPage(options.page?.page ?? 1) }))
+        registerExportContinuation(counted, counted.query, read)
+        const result = await hookedRoute.GET(request())
+        expect(result.status).toBe(200)
+        expect([...result.headers]).toEqual([...baseline.headers])
+        expect(JSON.parse(result.headers.get('x-om-partial-index')!)).toEqual({
+          type: 'partial_index', ...meta.partialIndexWarning,
+        })
+        expect(await result.text()).toBe(expected)
+        expect(expected).toContain(scope === 'full' ? 'raw:Todo 1000' : 'view:raw:Todo 1000')
+        expect(counted.query).toHaveBeenCalledTimes(1)
+        expect(read).toHaveBeenCalledTimes(1)
+        expect(read).toHaveBeenCalledWith('example.todo', expect.objectContaining({
+          tenantId: defaultTenantId,
+          organizationIds: [defaultOrganizationId],
+          filters: { id: { $nin: ['hidden'] } },
+          page: { page: 2, pageSize: EXPORT_PAGE_SIZE },
+          sort: [{ field: 'id', dir: 'asc' }],
+        }))
+        expect(transformItem).toHaveBeenCalledTimes(EXPORT_PAGE_SIZE + 1)
+        expect(afterList).toHaveBeenCalledTimes(1)
+        expect(afterList).toHaveBeenCalledWith(expect.objectContaining({
+          total: 3, page: 1, pageSize: EXPORT_PAGE_SIZE + 1, meta,
+        }), expect.anything())
+      } finally {
+        resolveContainerValue.mockImplementation(originalResolve)
+      }
+    })
+
     it('GET export fails closed at the page ceiling rather than serializing a partial export', async () => {
       const fullPage = makeItems(EXPORT_PAGE_SIZE)
       queryEngine.query.mockImplementation(async () => ({ items: fullPage, total: EXPORT_PAGE_SIZE }))
@@ -2028,6 +2507,141 @@ describe('CRUD Factory', () => {
     }
   })
 
+  it('emits om.crud.conflict once per 409 across stale PUT optimistic lock, FK violation, unique violation, and command conflict', async () => {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+
+    try {
+      // 1. Stale updatedAt on a CRUD PUT -> exactly one optimistic_lock / crud counter
+      const created = em.create(Todo, {
+        title: 'Initial',
+        organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        tenantId: '123e4567-e89b-12d3-a456-426614174000',
+      }) as Rec
+      created.id = '123e4567-e89b-12d3-a456-426614174099'
+      await em.persist(created).flush()
+
+      const ossGuard = createOptimisticLockGuardService({
+        getEm: () => em as never,
+        envValue: 'all',
+        readers: { 'example.todo': async () => '2026-12-10T10:05:00.000Z' },
+      })
+      crudMutationGuardService = {
+        validateMutation: jest.fn((input) => ossGuard.validateMutation(input)),
+        afterMutationSuccess: jest.fn((input) => ossGuard.afterMutationSuccess(input)),
+      }
+
+      const stalePutRes = await route.PUT(new Request('http://x/api/example/todos', {
+        method: 'PUT',
+        body: JSON.stringify({ id: created.id, title: 'Stale edit' }),
+        headers: {
+          'content-type': 'application/json',
+          [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-12-10T10:00:00.000Z',
+        },
+      }))
+      expect(stalePutRes.status).toBe(409)
+      const stalePutBody = await stalePutRes.json()
+      expect(stalePutBody.code).toBe(OPTIMISTIC_LOCK_CONFLICT_CODE)
+
+      // 2. FK violation (23503) -> exactly one foreign_key_violation / crud counter
+      crudMutationGuardService = null
+      setRecordCustomFields.mockImplementationOnce(async () => {
+        throw Object.assign(new Error('fk violation'), { previous: { code: '23503', constraint: 'todo_fk' } })
+      })
+      const fkRes = await route.POST(new Request('http://x/api/example/todos', {
+        method: 'POST',
+        body: JSON.stringify({ title: 'FK error', is_done: false, cf_priority: 1 }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(fkRes.status).toBe(409)
+
+      // 3. Unique violation (23505) -> exactly one unique_violation / crud counter
+      setRecordCustomFields.mockImplementationOnce(async () => {
+        throw Object.assign(new Error('unique violation'), { previous: { code: '23505', constraint: 'todo_uq' } })
+      })
+      const uqRes = await route.POST(new Request('http://x/api/example/todos', {
+        method: 'POST',
+        body: JSON.stringify({ title: 'Unique error', is_done: false, cf_priority: 1 }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(uqRes.status).toBe(409)
+
+      // 4. Command-level assertOptimisticLock thrown through makeCrudRoute -> handleError does NOT double-count
+      commandBus.execute.mockImplementationOnce(async () => {
+        assertOptimisticLock({
+          resourceKind: 'example.todo',
+          resourceId: created.id,
+          expected: '2026-12-10T10:00:00.000Z',
+          current: '2026-12-10T10:05:00.000Z',
+          envValue: 'all',
+        })
+        return { result: {}, logEntry: { id: 'log-1' } }
+      })
+      const cmdRoute = makeCrudRoute({
+        metadata: { PUT: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        events: { module: 'example', entity: 'todo', persistent: false },
+        actions: {
+          update: {
+            commandId: 'example.todo.update',
+            schema: z.object({ id: z.string(), title: z.string() }),
+            mapInput: ({ parsed }) => ({ body: parsed }),
+            response: ({ result }) => result,
+          },
+        },
+      })
+      const cmdRes = await cmdRoute.PUT(new Request('http://x/api/example/todos', {
+        method: 'PUT',
+        body: JSON.stringify({ id: created.id, title: 'Cmd stale' }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(cmdRes.status).toBe(409)
+
+      expect(points).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'optimistic_lock', path: 'crud', 'resource.kind': 'example.todo' },
+        },
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'foreign_key_violation', path: 'crud', 'resource.kind': 'example.todo' },
+        },
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'unique_violation', path: 'crud', 'resource.kind': 'example.todo' },
+        },
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'optimistic_lock', path: 'command', 'resource.kind': 'example.todo' },
+        },
+      ])
+    } finally {
+      resetTelemetryRuntime()
+    }
+  })
+
   it('POST surfaces CRUD side-effect failures after custom field writes', async () => {
     mockDataEngine.emitOrmEntityEvent.mockImplementationOnce(async () => {
       throw new Error('index write failed')
@@ -2072,6 +2686,46 @@ describe('CRUD Factory', () => {
     expect(db[created.id].deletedAt).toBeInstanceOf(Date)
   })
 
+  it('PUT and DELETE accept v6-v8, nil, and lowercase max UUIDs and reject invalid versions or shapes', async () => {
+    const validIds = [
+      '1ec9414c-232a-6b00-b3c8-9e6bdeced846', // v6
+      '017f22e2-79b0-7cc3-98c4-dc0c0c07398f', // v7
+      '320c3d4d-cc00-875b-8ec9-32363a3c8c4f', // v8
+      '00000000-0000-0000-0000-000000000000', // nil
+      'ffffffff-ffff-ffff-ffff-ffffffffffff', // lowercase max
+    ]
+    for (const id of validIds) {
+      const created = em.create(Todo, { title: 'Before', organizationId: defaultOrganizationId, tenantId: defaultTenantId }) as Rec
+      created.id = id
+      await em.persist(created).flush()
+      const putRes = await route.PUT(new Request('http://x/api/example/todos', {
+        method: 'PUT',
+        body: JSON.stringify({ id, title: 'After' }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(putRes.status).toBe(200)
+      const deleteRes = await route.DELETE(new Request(`http://x/api/example/todos?id=${id}`, { method: 'DELETE' }))
+      expect(deleteRes.status).toBe(200)
+    }
+
+    const invalidIds = [
+      '123e4567-e89b-02d3-a456-426614174000', // version 0
+      '123e4567-e89b-92d3-a456-426614174000', // version 9
+      'a1b2c3d4-e5f6-0789-0123-456789abcdef', // raw SHA-256 shape
+      'not-a-uuid',
+    ]
+    for (const id of invalidIds) {
+      const putRes = await route.PUT(new Request('http://x/api/example/todos', {
+        method: 'PUT',
+        body: JSON.stringify({ id, title: 'After' }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(putRes.status).toBe(400)
+      const deleteRes = await route.DELETE(new Request(`http://x/api/example/todos?id=${id}`, { method: 'DELETE' }))
+      expect(deleteRes.status).toBe(400)
+    }
+  })
+
   it('denies mutations instead of falling back from empty filter ids', async () => {
     const created = em.create(Todo, { title: 'Scoped', organizationId: defaultOrganizationId, tenantId: defaultTenantId }) as Rec
     created.id = '123e4567-e89b-12d3-a456-426614174052'
@@ -2090,11 +2744,13 @@ describe('CRUD Factory', () => {
     }))
 
     expect(updateResponse.status).toBe(403)
+    await expect(updateResponse.json()).resolves.toMatchObject({ code: 'organization_scope_empty' })
     expect(mockDataEngine.updateOrmEntity).not.toHaveBeenCalled()
 
     const deleteResponse = await route.DELETE(new Request(`http://x/api/example/todos?id=${created.id}`, { method: 'DELETE' }))
 
     expect(deleteResponse.status).toBe(403)
+    await expect(deleteResponse.json()).resolves.toMatchObject({ code: 'organization_scope_empty' })
     expect(mockDataEngine.deleteOrmEntity).not.toHaveBeenCalled()
   })
 
@@ -2117,12 +2773,15 @@ describe('CRUD Factory', () => {
     })
     expect(queryEngine.query).not.toHaveBeenCalled()
 
+    mockTranslate.mockImplementationOnce(() => 'Zabroniony')
     const createResponse = await route.POST(new Request('http://x/api/example/todos', {
       method: 'POST',
       body: JSON.stringify({ title: 'Blocked' }),
       headers: { 'content-type': 'application/json' },
     }))
     expect(createResponse.status).toBe(403)
+    expect(mockTranslate).toHaveBeenCalledWith('api.errors.forbidden', 'Forbidden')
+    await expect(createResponse.json()).resolves.toEqual({ error: 'Zabroniony', code: 'organization_scope_empty' })
     expect(mockDataEngine.createOrmEntity).not.toHaveBeenCalled()
   })
 
@@ -3152,6 +3811,140 @@ describe('CRUD Factory', () => {
     expect(commandBus.execute).toHaveBeenCalledWith('example.todo.delete', expect.anything())
   })
 
+  describe('command action routes carry after-interceptor response headers', () => {
+    const headerInterceptor = (methods: Array<'POST' | 'PUT' | 'DELETE'>) => registerApiInterceptors([
+      {
+        moduleId: 'example',
+        interceptors: [
+          {
+            id: 'example.todo.command.header',
+            targetRoute: 'example/todos/command',
+            methods,
+            async after() {
+              return { headers: { 'x-correlation-id': 'c-1' } }
+            },
+          },
+        ],
+      },
+    ])
+
+    it('POST create success response carries the header', async () => {
+      headerInterceptor(['POST'])
+      const commandRoute = makeCrudRoute({
+        metadata: { POST: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: 'example.todo' },
+        actions: {
+          create: { commandId: 'example.todo.create', schema: createSchema, response: () => ({ ok: true }) },
+        },
+      })
+
+      const res = await commandRoute.POST(new Request('http://x/api/example/todos/command', {
+        method: 'POST',
+        body: JSON.stringify({ title: 'A' }),
+        headers: { 'content-type': 'application/json' },
+      }))
+
+      expect(res.status).toBe(201)
+      expect(res.headers.get('x-correlation-id')).toBe('c-1')
+    })
+
+    it('PUT update success response carries the header', async () => {
+      headerInterceptor(['PUT'])
+      const commandRoute = makeCrudRoute({
+        metadata: { PUT: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: 'example.todo' },
+        actions: {
+          update: {
+            commandId: 'example.todo.update',
+            schema: z.object({ title: z.string() }),
+            mapInput: ({ parsed }: any) => ({ body: parsed }),
+            response: () => ({ ok: true }),
+          },
+        },
+      })
+
+      const res = await commandRoute.PUT(new Request('http://x/api/example/todos/command', {
+        method: 'PUT',
+        body: JSON.stringify({ title: 'B' }),
+        headers: { 'content-type': 'application/json' },
+      }))
+
+      expect(res.status).toBe(200)
+      expect(res.headers.get('x-correlation-id')).toBe('c-1')
+    })
+
+    it('DELETE success response carries the header', async () => {
+      headerInterceptor(['DELETE'])
+      const commandRoute = makeCrudRoute({
+        metadata: { DELETE: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: 'example.todo' },
+        actions: {
+          delete: { commandId: 'example.todo.delete', schema: z.any(), response: () => ({ ok: true }) },
+        },
+      })
+
+      const res = await commandRoute.DELETE(new Request('http://x/api/example/todos/command', {
+        method: 'DELETE',
+        body: JSON.stringify({}),
+        headers: { 'content-type': 'application/json' },
+      }))
+
+      expect(res.status).toBe(200)
+      expect(res.headers.get('x-correlation-id')).toBe('c-1')
+    })
+  })
+
+  it('GET list success response carries after-interceptor headers', async () => {
+    registerApiInterceptors([
+      {
+        moduleId: 'example',
+        interceptors: [
+          {
+            id: 'example.list-header',
+            targetRoute: 'example/todos',
+            methods: ['GET'],
+            async after() {
+              return { headers: { 'x-correlation-id': 'list-1' } }
+            },
+          },
+        ],
+      },
+    ])
+
+    const res = await route.GET(new Request('http://x/api/example/todos?page=1&pageSize=10&sortField=id&sortDir=asc'))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('x-correlation-id')).toBe('list-1')
+  })
+
+  it('legacy non-command create success response carries after-interceptor headers', async () => {
+    registerApiInterceptors([
+      {
+        moduleId: 'example',
+        interceptors: [
+          {
+            id: 'example.create-header',
+            targetRoute: 'example/todos',
+            methods: ['POST'],
+            async after() {
+              return { headers: { 'x-correlation-id': 'create-1' } }
+            },
+          },
+        ],
+      },
+    ])
+
+    const res = await route.POST(new Request('http://x/api/example/todos', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'Header item', is_done: false }),
+      headers: { 'content-type': 'application/json' },
+    }))
+    expect(res.status).toBe(201)
+    expect(res.headers.get('x-correlation-id')).toBe('create-1')
+  })
+
   it('keeps request admission at the dispatcher and runs only route hooks inside a real CRUD handler', async () => {
     const requestAdmission = jest.fn(async () => ({ ok: false, statusCode: 403 }))
     const routeAdmission = jest.fn(async () => ({ ok: true }))
@@ -3179,7 +3972,7 @@ describe('CRUD Factory', () => {
             async before(request) {
               const title = request.body?.title
               if (typeof title === 'string' && title.includes('BLOCKED')) {
-                return { ok: false, statusCode: 422, message: 'Blocked by interceptor' }
+                return { ok: false, statusCode: 422, message: 'Blocked by interceptor', code: 'TITLE_BLOCKED' }
               }
               return { ok: true }
             },
@@ -3197,6 +3990,7 @@ describe('CRUD Factory', () => {
     const payload = await res.json()
     expect(payload).toMatchObject({
       error: 'Blocked by interceptor',
+      code: 'TITLE_BLOCKED',
       interceptorId: 'example.block-title',
     })
   })

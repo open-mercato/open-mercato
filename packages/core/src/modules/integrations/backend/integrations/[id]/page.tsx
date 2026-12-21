@@ -29,8 +29,9 @@ import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/u
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate, formatDisplayDateTime, formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import {
   type CredentialFieldType,
@@ -65,6 +66,7 @@ import {
   type CredentialsReadState,
 } from '../../../components/CredentialsReadStateBanner'
 import { translateCredentialFields } from '../credential-translations'
+import { localizeIntegrationHealthMessage, resolveIntegrationHealthDiagnostic } from '../detail-page-health'
 import { isValidCredentialUrl } from '../../../lib/credentials-field-validation'
 import { useIntegrationCredentialsFeatureAccess } from '../useIntegrationCredentialsFeatureAccess'
 import { OAuthGrantReauthBanner, resolveOAuthGrantReconnectHref } from '../../../components/OAuthGrantReauthBanner'
@@ -227,6 +229,7 @@ function RunActivityStrip({
   onRefresh: () => void
   t: ReturnType<typeof useT>
 }) {
+  const locale = useLocale()
   if (!run) return null
 
   const progress = typeof run.progressJob?.progressPercent === 'number' ? run.progressJob.progressPercent : 0
@@ -254,7 +257,7 @@ function RunActivityStrip({
       </span>
       {refreshedAt ? (
         <span className="text-muted-foreground">
-          {t('integrations.detail.runActivity.lastRefreshed', 'Last refreshed')}: {new Date(refreshedAt).toLocaleTimeString()}
+          {t('integrations.detail.runActivity.lastRefreshed', 'Last refreshed')}: {formatDisplayTime(refreshedAt, locale)}
         </span>
       ) : null}
       <Button type="button" variant="outline" size="sm" className="ml-auto" onClick={onRefresh} disabled={isRefreshing}>
@@ -384,7 +387,7 @@ function formatHealthValue(value: unknown): string {
   if (typeof value === 'boolean') return value ? 'Yes' : 'No'
   if (typeof value === 'string') return value
   if (typeof value === 'number') return String(value)
-  if (value instanceof Date) return value.toLocaleString()
+  if (value instanceof Date) return formatDisplayDateTime(value) ?? value.toISOString()
   return JSON.stringify(value)
 }
 
@@ -444,6 +447,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   const integrationId = params?.id
   const dataSyncEnabled = useModuleEnabled('data_sync') !== false
   const t = useT()
+  const locale = useLocale()
 
   const [detail, setDetail] = React.useState<IntegrationDetail | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -963,26 +967,45 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     )) ?? null,
     [logs],
   )
-  const healthMessage =
-    latestHealthResult?.message ??
-    (typeof latestHealthLog?.payload?.message === 'string'
-      ? latestHealthLog.payload.message
-      : typeof latestOperationalLog?.payload?.summary === 'string'
-        ? latestOperationalLog.payload.summary
-        : null)
-  const healthDetailsSource = latestHealthResult?.details ?? extractHealthDetails(latestHealthLog?.payload ?? latestOperationalLog?.payload)
-  const healthDetails = latestHealthLog?.code
-    ? { ...healthDetailsSource, code: latestHealthLog.code }
-    : healthDetailsSource
+  const storedHealthPayload = latestHealthLog?.payload
+  const storedOperationalPayload = latestOperationalLog?.payload
+  const storedHealthMessage = typeof storedHealthPayload?.message === 'string'
+    ? storedHealthPayload.message
+    : typeof storedHealthPayload?.summary === 'string'
+      ? storedHealthPayload.summary
+      : null
+  const storedOperationalMessage = typeof storedOperationalPayload?.message === 'string'
+    ? storedOperationalPayload.message
+    : typeof storedOperationalPayload?.summary === 'string'
+      ? storedOperationalPayload.summary
+      : null
+  const healthDiagnostic = resolveIntegrationHealthDiagnostic(latestHealthResult, {
+    message: storedHealthMessage,
+    details: {
+      ...extractHealthDetails(storedHealthPayload),
+      ...(latestHealthLog?.code ? { code: latestHealthLog.code } : {}),
+    },
+  }, latestOperationalLog ? {
+    message: storedOperationalMessage,
+    details: {
+      ...extractHealthDetails(storedOperationalPayload),
+      ...(latestOperationalLog?.code ? { code: latestOperationalLog.code } : {}),
+    },
+  } : undefined)
+  const healthDetails = healthDiagnostic.details
+  const healthMessage = localizeIntegrationHealthMessage(healthDiagnostic.message, healthDiagnostic.details, t)
   const healthDetailEntries = Object.entries(healthDetails)
   const resolvedIntegration = detail?.integration ?? null
   const resolvedState = detail?.state ?? null
   const displayHealthStatus =
     latestHealthResult?.status ?? detail?.healthStatus ?? resolvedState?.lastHealthStatus ?? 'unconfigured'
 
+  const healthStatusTranslation = displayHealthStatus === 'unhealthy' && integration?.id !== 'gateway_stripe'
+    ? 'genericUnhealthy'
+    : displayHealthStatus
   const healthStatusDescription = displayHealthStatus && displayHealthStatus !== 'unconfigured'
     ? t(
-      `integrations.detail.health.meaning.${displayHealthStatus}`,
+      `integrations.detail.health.meaning.${healthStatusTranslation}`,
       displayHealthStatus === 'healthy'
         ? 'The provider responded successfully using the current credentials.'
         : displayHealthStatus === 'degraded'
@@ -1180,7 +1203,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
               </p>
               <p>
                 {detail.analytics.lastActivityAt
-                  ? `${t('integrations.detail.analytics.lastActivity')}: ${new Date(detail.analytics.lastActivityAt).toLocaleString()}`
+                  ? `${t('integrations.detail.analytics.lastActivity')}: ${formatDisplayDateTime(detail.analytics.lastActivityAt, locale) ?? detail.analytics.lastActivityAt}`
                   : t('integrations.detail.analytics.never')}
               </p>
             </div>
@@ -1324,6 +1347,8 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                       fields={credentialFormFields}
                       initialValues={credentialFormValues}
                       onSubmit={handleSaveCredentials}
+                      readOnly={isSavingCredentials}
+                      readOnlyDisplay="fields"
                       embedded
                       hideFooterActions
                     />
@@ -1362,7 +1387,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                           </Badge>
                           {version.status === 'deprecated' && version.sunsetAt ? (
                             <span className="ml-2 text-xs text-muted-foreground">
-                              {t('integrations.detail.version.sunsetAt', { date: new Date(version.sunsetAt).toLocaleDateString() })}
+                              {t('integrations.detail.version.sunsetAt', { date: formatDisplayDate(version.sunsetAt, locale) ?? version.sunsetAt })}
                             </span>
                           ) : null}
                         </div>
@@ -1440,7 +1465,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                     ) : null}
                     <p className="text-xs text-muted-foreground md:ml-auto">
                       {resolvedState.lastHealthCheckedAt
-                        ? t('integrations.detail.health.lastChecked', { date: new Date(resolvedState.lastHealthCheckedAt).toLocaleString() })
+                        ? t('integrations.detail.health.lastChecked', { date: formatDisplayDateTime(resolvedState.lastHealthCheckedAt, locale) ?? resolvedState.lastHealthCheckedAt })
                         : t('integrations.detail.health.neverChecked')
                       }
                     </p>
@@ -1463,7 +1488,9 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                           <dl className="mt-2 grid gap-x-6 gap-y-2 sm:grid-cols-2">
                             {healthDetailEntries.map(([key, value]) => (
                               <div key={key}>
-                                <dt className="text-xs font-medium text-muted-foreground">{formatLogDetailLabel(key)}</dt>
+                                <dt className="text-xs font-medium text-muted-foreground">
+                                  {t(`integrations.detail.health.detailLabels.${key}`, formatLogDetailLabel(key))}
+                                </dt>
                                 <dd className="mt-0.5 text-sm">{formatHealthValue(value)}</dd>
                               </div>
                             ))}
@@ -1527,7 +1554,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
               <LogList
                 entries={logs.map<LogListEntry>((log) => {
                   const metadataEntries = [
-                    ['Time', new Date(log.createdAt).toLocaleString()],
+                    ['Time', formatDisplayDateTime(log.createdAt, locale)],
                     ['Level', log.level],
                     ['Code', log.code ?? null],
                     ['Run ID', log.runId ?? null],
@@ -1538,7 +1565,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
 
                   return {
                     id: log.id,
-                    time: new Date(log.createdAt).toLocaleString(),
+                    time: formatDisplayDateTime(log.createdAt, locale) ?? log.createdAt,
                     level: log.level,
                     message: log.message,
                     body: (

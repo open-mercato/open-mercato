@@ -14,6 +14,19 @@ export type FeaturePolicySubject = {
   scopeAllowed?: boolean
 }
 
+/** @deprecated Scoped compatibility bridge. Migrate callers to the primary feature set. earliest-removal=0.13.0 */
+export async function checkFeatureSetsWithLegacy(
+  required: string[],
+  legacyFeatureSets: string[][] | undefined,
+  checkAll: (features: string[]) => boolean | Promise<boolean>,
+): Promise<boolean> {
+  if (await checkAll(required)) return true
+  for (const alternative of readLegacyFeatureSets(legacyFeatureSets)) {
+    if (await checkAll(alternative)) return true
+  }
+  return false
+}
+
 export function getRemovedAclFeatureIds(): string[] {
   return Object.entries(composeAclFeatureOverrides())
     .filter(([, override]) => override === null)
@@ -46,6 +59,30 @@ export function authorizeFeatures(
     filterGrantsByEnabledModules(subject.grantedFeatures),
     required,
   )
+}
+
+/** @deprecated Reads all-of alternatives for scoped grant migrations. earliest-removal=0.13.0 */
+export function readLegacyFeatureSets(value: unknown): string[][] {
+  if (!Array.isArray(value)) return []
+  const result: string[][] = []
+  for (const entry of value) {
+    if (!Array.isArray(entry) || !entry.length) continue
+    const features: unknown[] = [...entry]
+    if (features.every((feature): feature is string => typeof feature === 'string' && feature.trim().length > 0)) {
+      result.push(features)
+    }
+  }
+  return result
+}
+
+/** @deprecated Use authorizeFeatures with the declared grants after migration. earliest-removal=0.13.0 */
+export function authorizeFeaturesWithLegacy(
+  required: readonly string[],
+  legacyFeatureSets: readonly (readonly string[])[] | undefined,
+  subject: FeaturePolicySubject,
+): boolean {
+  return authorizeFeatures(required, subject)
+    || readLegacyFeatureSets(legacyFeatureSets).some((features) => authorizeFeatures(features, subject))
 }
 
 export function resolveEffectiveFeatures(

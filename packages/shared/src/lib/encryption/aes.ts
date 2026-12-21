@@ -132,7 +132,7 @@ export function isEncryptedPayloadShape(value: unknown): value is string {
 }
 
 function runAesGcmDecrypt(dek: Buffer, iv: Buffer, ciphertext: Buffer, tag: Buffer, requireValidUtf8 = false): string {
-  const decipher = crypto.createDecipheriv('aes-256-gcm', dek, iv)
+  const decipher = crypto.createDecipheriv('aes-256-gcm', dek, iv, { authTagLength: AES_GCM_TAG_BYTES })
   decipher.setAuthTag(tag)
   const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()])
   if (requireValidUtf8 && !isUtf8(plaintext)) throw new Error('Invalid encrypted UTF-8 text')

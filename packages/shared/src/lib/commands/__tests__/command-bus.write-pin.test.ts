@@ -323,7 +323,11 @@ describe('CommandBus write-key pin', () => {
       })
 
       await expect(runtime.bus.execute(COMMAND_ID, { input: {}, ctx: authContext(runtime.container) }))
-        .rejects.toMatchObject({ status: 503 })
+        .rejects.toMatchObject({
+          name: 'CommandWriteRecoveryError',
+          stage: 'persist_log',
+          cause: { status: 503 },
+        })
       expect(handler).toHaveBeenCalledTimes(1)
     })
   })

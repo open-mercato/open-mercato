@@ -3,18 +3,21 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { EntitySchema } from '@mikro-orm/core'
 import { Client, Pool, type PoolClient } from 'pg'
 import type { BoundaryClient } from '../../src/lib/rls/runtime/pool'
 import { quoteBoundaryIdentifier } from '../../src/lib/rls/runtime/config'
 import { assertTenantTableInventory, parseTenantTableManifest, readTenantCatalog } from '../../src/lib/rls/runtime/manifest'
 import { verifyRuntimeDatabaseRole } from '../../src/lib/rls/runtime/roles'
 import { reconcileTenantTablePolicies, rollbackTenantTablePolicies, tenantPolicyName, verifyTenantTablePolicies } from '../../src/lib/rls/runtime/policies'
-import { createTenantBoundaryAdapter } from '../../src/lib/rls/runtime/registration'
+import { createTenantBoundaryAdapter, registerTenantBoundaryRuntime } from '../../src/lib/rls/runtime/registration'
 import { installDatabaseTransportBoundary } from '../../src/lib/rls/runtime/transport'
 import { createTenantMigrationHooks } from '../../src/lib/rls/runtime/migrations'
 import { Migration20261113160000 } from '../../src/modules/tenant_boundaries/migrations/Migration20261113160000'
 import { registerDatabaseModuleDeclarations } from '@open-mercato/shared/lib/db/declarations'
-import { registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
+import { registerOrmEntityOwnership } from '@open-mercato/shared/lib/db/entityOwnership'
+import { getOrm, registerOrmEntities } from '@open-mercato/shared/lib/db/mikro'
+import { afterDatabaseMigrate, beforeDatabaseMigrate, registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
 import { currentTenantBoundaryScope, runWithTenantBoundary } from '../../src/lib/rls/runtime/scope'
 import { createPerJobWorkerHandler } from '../../../cli/src/lib/worker-job-handler'
 import { createEventBus } from '../../../events/src/bus'
@@ -465,6 +468,100 @@ try {
     await admin.query(`alter policy ${quoteBoundaryIdentifier(tenantPolicyName)} on ${relation} using(true)`)
     await assert.rejects(withClient(admin, (client) => rollbackTenantTablePolicies(client, manifest, role)), /canonical/)
     await reconcile()
+  })
+
+  await check('default startup and migration accept standalone ORM and SQL-only tables and reject inventory drift', async () => {
+    class CustomerCanary {}
+    class StandaloneRecord {}
+    class UnownedRecord {}
+
+    const fixtures = [
+      [CustomerCanary, 'customer_entities'],
+      [StandaloneRecord, 'inventory_orm_records'],
+      [UnownedRecord, 'inventory_unowned_records'],
+    ] as const
+    for (const [entity, tableName] of fixtures) {
+      new EntitySchema({
+        class: entity, schema, tableName,
+        properties: {
+          id: { type: 'uuid', primary: true },
+          tenantId: { type: 'uuid', fieldName: 'tenant_id' },
+        },
+      })
+    }
+
+    const inventorySchema = quoteBoundaryIdentifier(schema)
+    const sqlTable = `${inventorySchema}.inventory_sql_records`
+    const unownedTable = `${inventorySchema}.inventory_unowned_records`
+    const columns = '(id uuid primary key, tenant_id uuid not null)'
+    await admin.query(`drop table ${relation}`)
+    for (const table of [`${inventorySchema}.customer_entities`, `${inventorySchema}.inventory_orm_records`, sqlTable]) {
+      await admin.query(`create table ${table} ${columns}`)
+      await admin.query(`grant select, insert, update, delete on ${table} to ${quoteRole}`)
+    }
+    await admin.query(`alter table ${inventorySchema}.customer_entities owner to ${quoteBoundaryIdentifier(maintenanceRole)}`)
+
+    const sqlStorage = {
+      schema, table: 'inventory_sql_records', tenantColumn: 'tenant_id', tenantType: 'uuid', tenantNullable: false,
+      classification: 'deferred', reason: 'Disposable standalone SQL storage',
+    } as const
+    registerDatabaseModuleDeclarations([{ moduleId: 'inventory_sql_fixture', declarations: { storageTables: [sqlStorage] } }])
+    registerOrmEntities([CustomerCanary, StandaloneRecord, UnownedRecord])
+    registerOrmEntityOwnership([
+      { entity: CustomerCanary, moduleId: 'customers', source: 'package', exportName: 'CustomerCanary' },
+      { entity: StandaloneRecord, moduleId: 'inventory_orm_fixture', source: 'app', exportName: 'StandaloneRecord' },
+    ])
+
+    const previousEnvironment = process.env
+    process.env = {
+      NODE_ENV: 'test', OM_LOG_LEVEL: 'error', DATABASE_URL: runtimeUrl.toString(),
+      OM_TENANT_RLS: 'on', OM_TENANT_RLS_POOL_MODE: 'direct', OM_TENANT_RLS_SCHEMA: schema,
+      OM_TENANT_RLS_MAINTENANCE_DATABASE_URL: maintenanceUrl.toString(),
+    }
+    try {
+      registerTenantBoundaryRuntime()
+      await beforeDatabaseMigrate()
+      await afterDatabaseMigrate()
+
+      await admin.query(`create table ${unownedTable} ${columns}`)
+      await assert.rejects(beforeDatabaseMigrate(), /unclassified tenant-bearing tables:.*inventory_unowned_records/)
+      await assert.rejects(getOrm(), /unclassified tenant-bearing entity/)
+      await admin.query(`drop table ${unownedTable}`)
+      registerOrmEntities([CustomerCanary, StandaloneRecord])
+
+      await admin.query(`alter table ${sqlTable} alter column tenant_id type text using tenant_id::text`)
+      await assert.rejects(beforeDatabaseMigrate(), /table metadata differs/)
+      await assert.rejects(getOrm(), /table metadata differs/)
+      await admin.query(`alter table ${sqlTable} alter column tenant_id type uuid using tenant_id::uuid`)
+      await admin.query(`alter table ${sqlTable} alter column tenant_id drop not null`)
+      await assert.rejects(beforeDatabaseMigrate(), /table metadata differs/)
+      await assert.rejects(getOrm(), /table metadata differs/)
+      await admin.query(`alter table ${sqlTable} alter column tenant_id set not null`)
+
+      await beforeDatabaseMigrate()
+      const orm = await getOrm()
+      try {
+        assert.equal(orm.getMetadata().get(StandaloneRecord).tableName, 'inventory_orm_records')
+      } finally {
+        await orm.close(true)
+      }
+
+      registerDatabaseModuleDeclarations([{ moduleId: 'inventory_conflicting_fixture', declarations: {
+        storageTables: [{ ...sqlStorage, table: 'customer_entities' }],
+      } }])
+      const conflicting = createTenantBoundaryAdapter({ enabled: true, poolMode: 'direct', schema }, process.env, `${suffix}-conflict`)
+      const pool = new Pool({ connectionString: runtimeUrl.toString(), max: 1, connectionTimeoutMillis: 5_000 })
+      const lifecycle = conflicting.configurePool(pool, { id: 'conflicting-inventory', purpose: 'runtime', tables: 'primary' })
+      try {
+        await assert.rejects(lifecycle.ready(), /conflicts with a built-in table owner/)
+        await assert.rejects(conflicting.beforeMigrate!(), /conflicts with a built-in table owner/)
+      } finally {
+        await pool.end()
+        lifecycle.dispose()
+      }
+    } finally {
+      process.env = previousEnvironment
+    }
   })
 } finally {
   await runtime.end()

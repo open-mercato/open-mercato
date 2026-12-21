@@ -201,6 +201,7 @@
   "sso.errors.oidc_url.private_ip_literal": "OIDC 엔드포인트는 공용 IP 주소를 사용해야 합니다",
   "sso.errors.oidc_url.private_ip_resolved": "OIDC 엔드포인트는 공용 IP 주소로만 확인되어야 합니다",
   "sso.errors.organizationRequired": "SSO를 관리하려면 조직을 선택하세요.",
+  "sso.errors.profileEmailDomainManaged": "이 도메인의 이메일 주소는 조직의 SSO(Single Sign-On)에서 관리됩니다. 관리자에게 이메일 주소 변경을 요청하세요.",
   "sso.errors.providerUnavailable": "{protocol} 프로토콜에 사용할 수 있는 SSO 공급자가 없습니다.",
   "sso.errors.roleMappingUnresolved": "역할 매핑이 \"{role}\"을(를) 참조하지만 이 테넌트에서 정확히 하나의 역할과 일치하지 않습니다. 철자를 확인하거나 중복된 역할의 이름을 바꾼 후 다시 저장하세요.",
   "sso.errors.scimBlockedByJit": "JIT 프로비저닝이 활성화된 동안에는 SCIM 토큰을 만들 수 없습니다. 먼저 JIT를 비활성화하세요.",

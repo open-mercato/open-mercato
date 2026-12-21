@@ -171,3 +171,48 @@ test('i18n-check-staged resolves ancestor node_modules in a nested worktree', ()
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.doesNotMatch(result.stderr, /MODULE_TYPELESS_PACKAGE_JSON/)
 })
+
+test('a staged merge accepts either parent debt but rejects debt introduced by the merge', () => {
+  const root = makeFixtureRepo()
+  for (const file of ['i18n-check-values.mjs', 'i18n-values-scanner.mjs', 'i18n-check-staged.mjs']) {
+    writeFile(root, 'scripts/' + file, fs.readFileSync(path.join(REPO_ROOT, 'scripts', file)))
+  }
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  const en = 'packages/core/src/modules/auth/i18n/en.json'
+  const pl = 'packages/core/src/modules/auth/i18n/pl.json'
+  const stage = (keys) => {
+    for (const file of [en, pl]) writeFile(root, file, JSON.stringify(Object.fromEntries(Object.entries(keys).sort(([left], [right]) => left.localeCompare(right)))))
+    const budget = spawnSync(process.execPath, ['scripts/i18n-check-values.mjs', '--print-baseline'], { cwd: root })
+    assert.equal(budget.status, 0, budget.stderr.toString())
+    writeFile(root, 'scripts/i18n-baseline.json', budget.stdout)
+    git('add', 'scripts', 'packages', 'apps')
+  }
+  const commit = (message) => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', message)
+  const check = () => spawnSync(process.execPath, ['scripts/i18n-check-staged.mjs'], { cwd: root, encoding: 'utf8' })
+  git('init', '-q')
+  const common = { 'records.title': 'Records' }
+  stage(common)
+  commit('base')
+  const base = git('rev-parse', 'HEAD')
+  git('checkout', '-qb', 'left')
+  const left = { ...common, 'records.left': 'Existing left debt' }
+  stage(left)
+  commit('left debt')
+  git('checkout', '-qb', 'right', base)
+  const right = { ...common, 'records.right': 'Existing right debt' }
+  stage(right)
+  commit('right debt')
+  const merge = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'merge', '--no-ff', '--no-commit', 'left'], { cwd: root })
+  assert.equal(merge.status, 1, merge.stderr.toString())
+  stage({ ...left, ...right })
+  const valid = check()
+  assert.equal(valid.status, 0, valid.stdout + valid.stderr)
+  stage({ ...left, ...right, 'records.new': 'New merge debt' })
+  const invalid = check()
+  assert.equal(invalid.status, 1, invalid.stdout + invalid.stderr)
+  assert.match(invalid.stderr, /New identical translations in pl\/auth: records.new/)
+})

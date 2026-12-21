@@ -3,8 +3,10 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import { Lock } from 'lucide-react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
@@ -33,6 +35,8 @@ async function countRuns(query: string): Promise<number | null> {
 
 export default function DataExitRunsPage() {
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
   const [page, setPage] = React.useState(1)
   const [data, setData] = React.useState<DataExitRunList>(EMPTY_LIST)
@@ -79,6 +83,7 @@ export default function DataExitRunsPage() {
 
   const { cancelRun, resumeRun, ConfirmDialogElement } = useRunActions('data-exit-runs', load)
   const canStart = Boolean(options && (options.capabilities.exportOrganization || options.capabilities.exportTenant))
+  const canSubjectExport = Boolean(options?.capabilities.subjectExport)
   const organizationNames = React.useMemo(
     () => new Map((options?.organizations ?? []).map((organization) => [organization.id, organization.name])),
     [options],
@@ -89,16 +94,52 @@ export default function DataExitRunsPage() {
       {
         accessorKey: 'organizationId',
         header: t('data_exit.list.columns.scope', 'Scope'),
-        cell: ({ row }) =>
-          row.original.organizationId
+        cell: ({ row }) => {
+          const scopeLabel = row.original.organizationId
             ? organizationNames.get(row.original.organizationId) ?? row.original.organizationId
-            : t('data_exit.scope.tenant', 'Whole tenant'),
+            : t('data_exit.scope.tenant', 'Whole tenant')
+          if (row.original.kind === 'subject') {
+            const count = row.original.subjectSummary?.count ?? 0
+            return (
+              <div className="flex flex-col gap-0.5">
+                <span className="font-medium">
+                  {t('data_exit.list.subjectBadge', 'GDPR subject ({count})', { count: formatNumber(count) })}
+                </span>
+                <span className="text-xs text-muted-foreground">{scopeLabel}</span>
+              </div>
+            )
+          }
+          if (row.original.profile === 'gdpr_return') {
+            return (
+              <div className="flex flex-col gap-0.5">
+                <span className="font-medium">
+                  {t('data_exit.profile.gdpr_return', 'GDPR tenant return')}
+                </span>
+                <span className="text-xs text-muted-foreground">{scopeLabel}</span>
+              </div>
+            )
+          }
+          return scopeLabel
+        },
       },
       {
         accessorKey: 'mode',
         header: t('data_exit.list.columns.mode', 'Encrypted data'),
-        cell: ({ row }) =>
-          row.original.mode === 'plain' ? t('data_exit.mode.plain', 'Decrypted (plain)') : t('data_exit.mode.encrypted', 'Kept encrypted'),
+        cell: ({ row }) => (
+          <div className="flex flex-col gap-0.5">
+            <span>
+              {row.original.mode === 'plain'
+                ? t('data_exit.mode.plain', 'Decrypted (plain)')
+                : t('data_exit.mode.encrypted', 'Kept encrypted')}
+            </span>
+            {row.original.archiveEncrypted ? (
+              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                <Lock className="size-3" aria-hidden="true" />
+                {t('data_exit.archivePassword.badge', 'AES-256 password-protected')}
+              </span>
+            ) : null}
+          </div>
+        ),
       },
       {
         accessorKey: 'includeFiles',
@@ -139,10 +180,10 @@ export default function DataExitRunsPage() {
       {
         accessorKey: 'createdAt',
         header: t('data_exit.list.columns.created', 'Created'),
-        cell: ({ row }) => formatDateTime(row.original.scheduledFor ?? row.original.createdAt),
+        cell: ({ row }) => formatDateTime(row.original.scheduledFor ?? row.original.createdAt, locale, dateLocaleSettings),
       },
     ],
-    [organizationNames, t],
+    [organizationNames, t, locale, dateLocaleSettings],
   )
 
   return (
@@ -177,10 +218,21 @@ export default function DataExitRunsPage() {
           title={t('data_exit.title', 'Data exit')}
           titleHeadingLevel={1}
           actions={
-            canStart ? (
-              <Button asChild size="sm">
-                <Link href="/backend/config/data-exit/new">{t('data_exit.list.new', 'New data exit')}</Link>
-              </Button>
+            canStart || canSubjectExport ? (
+              <div className="flex items-center gap-2">
+                {canSubjectExport ? (
+                  <Button asChild size="sm" variant="outline">
+                    <Link href="/backend/config/data-exit/subject">
+                      {t('data_exit.subject.nav', 'GDPR subject export')}
+                    </Link>
+                  </Button>
+                ) : null}
+                {canStart ? (
+                  <Button asChild size="sm">
+                    <Link href="/backend/config/data-exit/new">{t('data_exit.list.new', 'New data exit')}</Link>
+                  </Button>
+                ) : null}
+              </div>
             ) : undefined
           }
           columns={columns}

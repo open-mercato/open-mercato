@@ -13,9 +13,23 @@ const ZIP64_END_OF_CENTRAL_DIRECTORY = 0x06064b50
 const ZIP64_END_LOCATOR = 0x07064b50
 const END_OF_CENTRAL_DIRECTORY = 0x06054b50
 const VERSION_ZIP64 = 45
+const VERSION_AES = 51
+const FLAG_ENCRYPTED = 0x0001
 const FLAG_DATA_DESCRIPTOR_UTF8 = 0x0008 | 0x0800
 const METHOD_STORE = 0
 const METHOD_DEFLATE = 8
+const METHOD_AES = 99
+const AES_EXTRA_HEADER_ID = 0x9901
+const AES_EXTRA_DATA_SIZE = 7
+const AES_EXTRA_BYTES = 4 + AES_EXTRA_DATA_SIZE
+const AES_VERSION_AE2 = 2
+const AES_STRENGTH_256 = 3
+const AES_SALT_BYTES = 16
+const AES_KEY_BYTES = 32
+const AES_PW_VERIFY_BYTES = 2
+const AES_MAC_BYTES = 10
+const AES_PAYLOAD_OVERHEAD_BYTES = AES_SALT_BYTES + AES_PW_VERIFY_BYTES + AES_MAC_BYTES
+const AES_PBKDF2_ITERATIONS = 1000
 const MAX_UINT32 = 0xffffffff
 const MAX_UINT16 = 0xffff
 const LOCAL_HEADER_BYTES = 30 + 20
@@ -24,10 +38,15 @@ const CENTRAL_HEADER_BYTES = 46 + 28
 const ZIP_FOOTER_BYTES = 56 + 20 + 22
 const DEFLATE_OPTIONS = { level: 6 }
 const deflateRaw = promisify(zlib.deflateRaw)
+const pbkdf2 = promisify(crypto.pbkdf2)
 
 export const ZIP_ENTRY_OVERHEAD_BYTES = 256
 
 export type ZipEntrySource = Buffer | string | (() => Promise<Readable>)
+
+export type ZipArchiveWriterOptions = {
+  password?: string | null
+}
 
 export type ZipEntryOptions = {
   compress?: boolean
@@ -41,8 +60,103 @@ type CentralEntry = {
   uncompressedSize: bigint
   offset: bigint
   method: number
+  actualMethod: number
+  encrypted: boolean
   dosTime: number
   dosDate: number
+}
+
+function buildAesExtraField(actualMethod: number): Buffer {
+  const extra = Buffer.alloc(AES_EXTRA_BYTES)
+  extra.writeUInt16LE(AES_EXTRA_HEADER_ID, 0)
+  extra.writeUInt16LE(AES_EXTRA_DATA_SIZE, 2)
+  extra.writeUInt16LE(AES_VERSION_AE2, 4)
+  extra.write('AE', 6, 2, 'ascii')
+  extra.writeUInt8(AES_STRENGTH_256, 8)
+  extra.writeUInt16LE(actualMethod, 9)
+  return extra
+}
+
+function incrementLittleEndianCounter(counter: Buffer): void {
+  for (let index = 0; index < counter.length; index++) {
+    counter[index] = (counter[index] + 1) & 0xff
+    if (counter[index] !== 0) break
+  }
+}
+
+type WinZipAesEncryptor = {
+  header: Buffer
+  update(chunk: Buffer): Buffer
+  finalize(): Buffer
+}
+
+async function createWinZipAesEncryptor(password: string): Promise<WinZipAesEncryptor> {
+  const salt = crypto.randomBytes(AES_SALT_BYTES)
+  const derived = await pbkdf2(
+    Buffer.from(password, 'utf8'),
+    salt,
+    AES_PBKDF2_ITERATIONS,
+    AES_KEY_BYTES * 2 + AES_PW_VERIFY_BYTES,
+    'sha1',
+  )
+  const encKey = derived.subarray(0, AES_KEY_BYTES)
+  const authKey = derived.subarray(AES_KEY_BYTES, AES_KEY_BYTES * 2)
+  const pwVerify = derived.subarray(AES_KEY_BYTES * 2, AES_KEY_BYTES * 2 + AES_PW_VERIFY_BYTES)
+
+  const cipher = crypto.createCipheriv('aes-256-ecb', encKey, null)
+  cipher.setAutoPadding(false)
+  const hmac = crypto.createHmac('sha1', authKey)
+  const counter = Buffer.alloc(16)
+  counter[0] = 1
+  let keystreamBlock: Buffer = Buffer.alloc(0)
+  let keystreamOffset = 0
+
+  return {
+    header: Buffer.concat([salt, pwVerify]),
+    update(chunk: Buffer): Buffer {
+      if (chunk.length === 0) return Buffer.alloc(0)
+      const out = Buffer.allocUnsafe(chunk.length)
+      let pos = 0
+
+      if (keystreamOffset < keystreamBlock.length) {
+        const take = Math.min(chunk.length, keystreamBlock.length - keystreamOffset)
+        for (let i = 0; i < take; i++) {
+          out[i] = chunk[i] ^ keystreamBlock[keystreamOffset + i]
+        }
+        keystreamOffset += take
+        pos += take
+      }
+
+      if (pos < chunk.length) {
+        const remaining = chunk.length - pos
+        const blocks = Math.ceil(remaining / 16)
+        const counterBatch = Buffer.allocUnsafe(blocks * 16)
+        for (let block = 0; block < blocks; block++) {
+          counter.copy(counterBatch, block * 16)
+          incrementLittleEndianCounter(counter)
+        }
+        const stream = cipher.update(counterBatch)
+        for (let i = 0; i < remaining; i++) {
+          out[pos + i] = chunk[pos + i] ^ stream[i]
+        }
+        const usedInLastBlock = remaining % 16
+        if (usedInLastBlock === 0) {
+          keystreamBlock = Buffer.alloc(0)
+          keystreamOffset = 0
+        } else {
+          keystreamBlock = stream.subarray((blocks - 1) * 16)
+          keystreamOffset = usedInLastBlock
+        }
+      }
+
+      hmac.update(out)
+      return out
+    },
+    finalize(): Buffer {
+      cipher.final()
+      return hmac.digest().subarray(0, AES_MAC_BYTES)
+    },
+  }
 }
 
 function toDosDateTime(date: Date): { dosTime: number; dosDate: number } {
@@ -66,8 +180,11 @@ export class ZipArchiveWriter {
   private readonly entries: CentralEntry[] = []
   private centralDirectoryBytes = 0
   private finalized = false
+  private readonly password: string | null
 
-  constructor(readonly filePath: string) {}
+  constructor(readonly filePath: string, options: ZipArchiveWriterOptions = {}) {
+    this.password = options.password && options.password.length > 0 ? options.password : null
+  }
 
   get bytesWritten(): number {
     return Number(this.offset)
@@ -102,18 +219,23 @@ export class ZipArchiveWriter {
     if (this.finalized) throw new Error('[internal] ZIP archive already finalized')
     assertSafeEntryName(entryName)
     const name = Buffer.from(entryName, 'utf8')
-    const method = options.compress === false ? METHOD_STORE : METHOD_DEFLATE
+    const actualMethod = options.compress === false ? METHOD_STORE : METHOD_DEFLATE
+    const encrypted = this.password !== null
+    const headerMethod = encrypted ? METHOD_AES : actualMethod
+    const versionNeeded = encrypted ? VERSION_AES : VERSION_ZIP64
+    const flags = encrypted ? FLAG_DATA_DESCRIPTOR_UTF8 | FLAG_ENCRYPTED : FLAG_DATA_DESCRIPTOR_UTF8
     const { dosTime, dosDate } = toDosDateTime(options.modifiedAt ?? new Date())
     const offset = this.offset
 
-    const extra = Buffer.alloc(20)
-    extra.writeUInt16LE(0x0001, 0)
-    extra.writeUInt16LE(16, 2)
+    const zip64Extra = Buffer.alloc(20)
+    zip64Extra.writeUInt16LE(0x0001, 0)
+    zip64Extra.writeUInt16LE(16, 2)
+    const extra = encrypted ? Buffer.concat([zip64Extra, buildAesExtraField(actualMethod)]) : zip64Extra
     const header = Buffer.alloc(30)
     header.writeUInt32LE(LOCAL_FILE_HEADER, 0)
-    header.writeUInt16LE(VERSION_ZIP64, 4)
-    header.writeUInt16LE(FLAG_DATA_DESCRIPTOR_UTF8, 6)
-    header.writeUInt16LE(method, 8)
+    header.writeUInt16LE(versionNeeded, 4)
+    header.writeUInt16LE(flags, 6)
+    header.writeUInt16LE(headerMethod, 8)
     header.writeUInt16LE(dosTime, 10)
     header.writeUInt16LE(dosDate, 12)
     header.writeUInt32LE(0, 14)
@@ -126,25 +248,37 @@ export class ZipArchiveWriter {
     let crc = 0
     let uncompressed = 0n
     const dataStart = this.offset
+    const encryptor = this.password !== null ? await createWinZipAesEncryptor(this.password) : null
+    const writePayload = async (chunk: Buffer): Promise<void> => {
+      if (encryptor) {
+        await this.write(encryptor.update(chunk))
+      } else {
+        await this.write(chunk)
+      }
+    }
+    if (encryptor) {
+      await this.write(encryptor.header)
+    }
+
     const input: Readable =
       typeof source === 'function' ? await source() : Readable.from([typeof source === 'string' ? Buffer.from(source, 'utf8') : source])
 
-    if (method === METHOD_STORE) {
+    if (actualMethod === METHOD_STORE) {
       for await (const chunk of input) {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
-        crc = zlib.crc32(buffer, crc)
+        if (!encrypted) crc = zlib.crc32(buffer, crc)
         uncompressed += BigInt(buffer.length)
-        await this.write(buffer)
+        await writePayload(buffer)
       }
     } else {
       const deflate = zlib.createDeflateRaw(DEFLATE_OPTIONS)
       const drain = (async () => {
-        for await (const out of deflate) await this.write(out as Buffer)
+        for await (const out of deflate) await writePayload(out as Buffer)
       })()
       try {
         for await (const chunk of input) {
           const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
-          crc = zlib.crc32(buffer, crc)
+          if (!encrypted) crc = zlib.crc32(buffer, crc)
           uncompressed += BigInt(buffer.length)
           if (!deflate.write(buffer)) await once(deflate, 'drain')
         }
@@ -156,17 +290,32 @@ export class ZipArchiveWriter {
       }
       await drain
     }
+    if (encryptor) {
+      await this.write(encryptor.finalize())
+    }
     const compressed = this.offset - dataStart
+    const storedCrc = encrypted ? 0 : crc >>> 0
 
     const descriptor = Buffer.alloc(DATA_DESCRIPTOR_BYTES)
     descriptor.writeUInt32LE(DATA_DESCRIPTOR, 0)
-    descriptor.writeUInt32LE(crc >>> 0, 4)
+    descriptor.writeUInt32LE(storedCrc, 4)
     descriptor.writeBigUInt64LE(compressed, 8)
     descriptor.writeBigUInt64LE(uncompressed, 16)
     await this.write(descriptor)
 
-    this.entries.push({ name, crc32: crc >>> 0, compressedSize: compressed, uncompressedSize: uncompressed, offset, method, dosTime, dosDate })
-    this.centralDirectoryBytes += CENTRAL_HEADER_BYTES + name.length
+    this.entries.push({
+      name,
+      crc32: storedCrc,
+      compressedSize: compressed,
+      uncompressedSize: uncompressed,
+      offset,
+      method: headerMethod,
+      actualMethod,
+      encrypted,
+      dosTime,
+      dosDate,
+    })
+    this.centralDirectoryBytes += CENTRAL_HEADER_BYTES + (encrypted ? AES_EXTRA_BYTES : 0) + name.length
   }
 
   async finalize(): Promise<{ sizeBytes: number; sha256: string; entries: number }> {
@@ -174,17 +323,20 @@ export class ZipArchiveWriter {
     this.finalized = true
     const centralStart = this.offset
     for (const entry of this.entries) {
-      const extra = Buffer.alloc(28)
-      extra.writeUInt16LE(0x0001, 0)
-      extra.writeUInt16LE(24, 2)
-      extra.writeBigUInt64LE(entry.uncompressedSize, 4)
-      extra.writeBigUInt64LE(entry.compressedSize, 12)
-      extra.writeBigUInt64LE(entry.offset, 20)
+      const version = entry.encrypted ? VERSION_AES : VERSION_ZIP64
+      const flags = entry.encrypted ? FLAG_DATA_DESCRIPTOR_UTF8 | FLAG_ENCRYPTED : FLAG_DATA_DESCRIPTOR_UTF8
+      const zip64Extra = Buffer.alloc(28)
+      zip64Extra.writeUInt16LE(0x0001, 0)
+      zip64Extra.writeUInt16LE(24, 2)
+      zip64Extra.writeBigUInt64LE(entry.uncompressedSize, 4)
+      zip64Extra.writeBigUInt64LE(entry.compressedSize, 12)
+      zip64Extra.writeBigUInt64LE(entry.offset, 20)
+      const extra = entry.encrypted ? Buffer.concat([zip64Extra, buildAesExtraField(entry.actualMethod)]) : zip64Extra
       const header = Buffer.alloc(46)
       header.writeUInt32LE(CENTRAL_DIRECTORY_HEADER, 0)
-      header.writeUInt16LE((3 << 8) | VERSION_ZIP64, 4)
-      header.writeUInt16LE(VERSION_ZIP64, 6)
-      header.writeUInt16LE(FLAG_DATA_DESCRIPTOR_UTF8, 8)
+      header.writeUInt16LE((3 << 8) | version, 4)
+      header.writeUInt16LE(version, 6)
+      header.writeUInt16LE(flags, 8)
       header.writeUInt16LE(entry.method, 10)
       header.writeUInt16LE(entry.dosTime, 12)
       header.writeUInt16LE(entry.dosDate, 14)
@@ -262,25 +414,33 @@ export type PartEntry = {
   attachmentId?: string
 }
 
-function entryLayoutBytes(entry: PartEntry): number {
-  return LOCAL_HEADER_BYTES + DATA_DESCRIPTOR_BYTES + CENTRAL_HEADER_BYTES + 2 * Buffer.byteLength(entry.name)
+const AES_ENTRY_OVERHEAD_BYTES = AES_EXTRA_BYTES * 2 + AES_PAYLOAD_OVERHEAD_BYTES
+
+function entryLayoutBytes(entry: PartEntry, encrypted: boolean): number {
+  return (
+    LOCAL_HEADER_BYTES +
+    DATA_DESCRIPTOR_BYTES +
+    CENTRAL_HEADER_BYTES +
+    (encrypted ? AES_ENTRY_OVERHEAD_BYTES : 0) +
+    2 * Buffer.byteLength(entry.name)
+  )
 }
 
 function entryPayloadBytes(entry: PartEntry): number {
   return typeof entry.source === 'function' ? entry.estimatedBytes : Buffer.byteLength(entry.source)
 }
 
-function entrySizeUpperBound(entry: PartEntry): number {
+function entrySizeUpperBound(entry: PartEntry, encrypted: boolean): number {
   const bytes = entryPayloadBytes(entry)
-  if (entry.compress === false) return entryLayoutBytes(entry) + bytes
+  if (entry.compress === false) return entryLayoutBytes(entry, encrypted) + bytes
   const deflateOverhead = Math.ceil(bytes / 4096) + Math.ceil(bytes / 16384) + Math.ceil(bytes / 33554432) + 13
-  return entryLayoutBytes(entry) + bytes + deflateOverhead
+  return entryLayoutBytes(entry, encrypted) + bytes + deflateOverhead
 }
 
-async function trailerEntrySize(entry: PartEntry): Promise<number> {
-  if (entry.compress === false || typeof entry.source === 'function') return entrySizeUpperBound(entry)
+async function trailerEntrySize(entry: PartEntry, encrypted: boolean): Promise<number> {
+  if (entry.compress === false || typeof entry.source === 'function') return entrySizeUpperBound(entry, encrypted)
   const compressed = await deflateRaw(entry.source, DEFLATE_OPTIONS)
-  return entryLayoutBytes(entry) + compressed.length
+  return entryLayoutBytes(entry, encrypted) + compressed.length
 }
 
 export type ZipPartSetOptions = {
@@ -291,6 +451,7 @@ export type ZipPartSetOptions = {
   readme: (seq: number) => string
   onSeal: (part: SealedPart) => Promise<void>
   reserveBytes?: number
+  archivePassword?: string | null
 }
 
 export function partFileName(seq: number): string {
@@ -304,9 +465,11 @@ export class ZipPartSet {
   private currentAttachmentIds: string[] = []
   private sealPending = false
   private readonly sealed: SealedPart[] = []
+  private readonly encrypted: boolean
 
   constructor(private readonly options: ZipPartSetOptions) {
     this.currentSeq = options.startSeq
+    this.encrypted = Boolean(options.archivePassword && options.archivePassword.length > 0)
   }
 
   get sealedParts(): readonly SealedPart[] {
@@ -319,7 +482,9 @@ export class ZipPartSet {
 
   private async openPart(): Promise<ZipArchiveWriter> {
     const fileName = partFileName(this.currentSeq)
-    const writer = new ZipArchiveWriter(path.join(this.options.workspaceDir, `${this.options.filePrefix}-${fileName}`))
+    const writer = new ZipArchiveWriter(path.join(this.options.workspaceDir, `${this.options.filePrefix}-${fileName}`), {
+      password: this.options.archivePassword,
+    })
     await fs.rm(writer.filePath, { force: true })
     await writer.open()
     this.current = writer
@@ -361,7 +526,7 @@ export class ZipPartSet {
   async addGroup(entries: readonly PartEntry[]): Promise<void> {
     if (entries.length === 0) return
     if (this.sealPending) await this.sealCurrent()
-    const estimatedBytes = entries.reduce((sum, entry) => sum + entrySizeUpperBound(entry), 0)
+    const estimatedBytes = entries.reduce((sum, entry) => sum + entrySizeUpperBound(entry, this.encrypted), 0)
     let writer = this.current ?? (await this.openPart())
     const preferredLimit = this.options.partSizeBytes - (this.options.reserveBytes ?? 0)
     if (writer.finalizedSizeBytes + estimatedBytes > preferredLimit && writer.entryCount > 1) {
@@ -381,10 +546,10 @@ export class ZipPartSet {
 
   private async trailerFits(writer: ZipArchiveWriter, entries: readonly PartEntry[]): Promise<boolean> {
     const available = this.options.partSizeBytes - writer.finalizedSizeBytes
-    if (entries.reduce((sum, entry) => sum + entrySizeUpperBound(entry), 0) <= available) return true
+    if (entries.reduce((sum, entry) => sum + entrySizeUpperBound(entry, this.encrypted), 0) <= available) return true
     let remaining = available
     for (const entry of entries) {
-      remaining -= await trailerEntrySize(entry)
+      remaining -= await trailerEntrySize(entry, this.encrypted)
       if (remaining < 0) return false
     }
     return remaining >= 0

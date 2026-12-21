@@ -37,6 +37,7 @@ describe('module-facts extension host extraction', () => {
         'sales:sales_quote',
         'sales:sales_quote_line',
         'sales:sales_quote_adjustment',
+        'sales:sales_document_address',
         'sales:sales_invoice',
         'sales:sales_invoice_line',
         'sales:sales_payment',
@@ -110,9 +111,12 @@ describe('module-facts extension host extraction', () => {
     const catalog = extractModuleFacts({ moduleId: 'catalog', coreSrcRoot })
     expect(catalog.hostTokens.tableIds).toEqual([
       'catalog.categories.list',
+      'catalog.category-suggestions.list',
+      'catalog.price-kinds.list',
       'catalog.prices.list',
       'catalog.products.list',
       'catalog.services.list',
+      'catalog.variants.list',
     ])
 
     const sales = extractModuleFacts({ moduleId: 'sales', coreSrcRoot })

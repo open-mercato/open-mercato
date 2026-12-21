@@ -9,7 +9,7 @@ import type { RateLimitConfig, RateLimitGlobalConfig } from '../types'
 
 jest.mock('ioredis', () => ({
   __esModule: true,
-  default: jest.fn().mockImplementation(() => ({ disconnect: jest.fn() })),
+  default: jest.fn().mockImplementation(() => ({ disconnect: jest.fn(), on: jest.fn() })),
 }))
 
 function createConfig(overrides: Partial<RateLimitGlobalConfig> = {}): RateLimitGlobalConfig {

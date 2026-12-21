@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useCatalogCommercialLookups } from '../useCatalogCommercialLookups'
 import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/catalog/extension-points'
 import Link from 'next/link'
@@ -171,6 +172,7 @@ export default function ProductsDataTable({
   onSnapshotChange,
 }: ProductsDataTableProps = {}) {
   const t = useT()
+  const { channelsPath } = useCatalogCommercialLookups()
   const dateLocale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const scopeVersion = useOrganizationScopeVersion()
@@ -237,11 +239,12 @@ export default function ProductsDataTable({
 
   const loadChannelOptions = React.useCallback(
     async (term?: string): Promise<FilterOption[]> => {
+      if (!channelsPath) return []
       try {
         const params = new URLSearchParams({ pageSize: '100', isActive: 'true' })
         if (term && term.trim().length) params.set('search', term.trim())
         const payload = await readApiResultOrThrow<{ items?: Array<{ id?: string; name?: string; code?: string }> }>(
-          `/api/sales/channels?${params.toString()}`,
+          `${channelsPath}?${params.toString()}`,
           undefined,
           { errorMessage: t('catalog.products.filters.channelsLoadError', 'Failed to load channels') },
         )
@@ -265,7 +268,7 @@ export default function ProductsDataTable({
         return []
       }
     },
-    [registerChannelOptions, t],
+    [channelsPath, registerChannelOptions, t],
   )
 
   const loadCategoryOptions = React.useCallback(

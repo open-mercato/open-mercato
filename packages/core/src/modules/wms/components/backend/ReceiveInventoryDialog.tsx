@@ -516,7 +516,7 @@ export function ReceiveInventoryDialog({
                   value={form.locationId}
                   onChange={(next) => patchForm({ locationId: next.trim() })}
                   loadSuggestions={async (query) => {
-                    const options = await loadLocationOptions(form.warehouseId, query)
+                    const options = await loadLocationOptions(form.warehouseId, query, { activeOnly: true })
                     registerOptionLabels(options)
                     return options.map((option) => ({
                       value: option.value,

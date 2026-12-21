@@ -123,6 +123,28 @@ for (const file of devFiles) {
     assert.equal(childEnv.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, 'generated-key')
   })
 
+  test(`${file}: preflight preserves file-backed demo settings for the app to read after initialization`, async () => {
+    const previousDemoEnv = {
+      OM_LOGIN_DEMO_ACCOUNTS: 'true',
+      OM_LOGIN_DEMO_TENANT_ID: 'previous-tenant',
+      OM_LOGIN_DEMO_ORGANIZATION_ID: 'previous-organization',
+    }
+    const childEnv = { OM_LOGIN_DEMO_ACCOUNTS: 'false' }
+    const context = testContext(source, {
+      async assertDatabaseWriteAllowed() { return { remote: false } },
+      async assertEncryptionCompatible({ env }) { return { status: 'empty', settings: { ...previousDemoEnv, ...env } } },
+    })
+
+    await context.guardDatabaseMutation(['initialize', '--skip-if-initialized'], childEnv)
+
+    for (const env of [context.process.env, childEnv]) {
+      assert.equal(env.OM_LOGIN_DEMO_ACCOUNTS, 'false')
+      assert.equal(env.OM_LOGIN_DEMO_TENANT_ID, undefined)
+      assert.equal(env.OM_LOGIN_DEMO_ORGANIZATION_ID, undefined)
+      assert.equal(env.KEEP, 'value')
+    }
+  })
+
   for (const [label, commandArgs] of [
     ['greenfield --reinstall', ['initialize', '--', '--reinstall']],
     ['setup --reinstall', ['initialize', '--reinstall']],

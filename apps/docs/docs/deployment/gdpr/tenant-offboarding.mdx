@@ -1,0 +1,68 @@
+---
+title: Tenant offboarding
+description: End-of-service tenant data return and deletion procedures for SaaS processors under GDPR Art. 28(3)(g).
+---
+
+> **Not legal advice:** This page describes technical tenant export and deletion procedures in Open Mercato at the end of a processor relationship. It is not legal advice and does not substitute for your Data Processing Agreement. The controller decides whether to request return or deletion.
+
+References: [GDPR Art. 28(3)(g)](https://eur-lex.europa.eu/eli/reg/2016/679/oj), [EDPB Guidelines 07/2020](https://www.edpb.europa.eu/documents/guideline/guidelines-072020-on-the-concepts-of-controller-and-processor-in-the-gdpr_en), and [Commission Implementing Decision (EU) 2021/915 (Art. 28 SCCs)](https://eur-lex.europa.eu/eli/dec_impl/2021/915/oj).
+
+## 1. Obtain the controller's written choice (OSS / Enterprise)
+
+At the end of the service, GDPR Art. 28(3)(g) requires the processor — **at the choice of the controller** — to return all personal data to the controller or delete it (including existing copies, unless EU or Member State law requires storage). Record the tenant controller's written instruction (return, delete, or return followed by delete) before starting.
+
+## 2. Export / return tenant data
+
+:::warning A raw database dump is NOT a usable tenant return
+Per-tenant field encryption (`TENANT_DATA_ENCRYPTION=yes`) is enabled by default. A `pg_dump` or raw table export leaves encrypted columns as **ciphertext** that the tenant cannot read without your deployment's KMS or encryption keys (which you must not share across tenants). Always return **decrypted** data over an encrypted transfer channel.
+:::
+
+### Enterprise tenant return (Data Exit Kit)
+
+1. **Estimate and export with the `gdpr_return` profile** (requires `data_exit.export_tenant` + `data_exit.export_plain`; `gdpr_return` runs in `plain` mode only — `packages/enterprise/src/modules/data_exit/cli.ts:43-44,78,136`, `lib/cliArgs.ts:104-105`):
+   ```bash
+   # Preview scope and projected coverage
+   mercato data_exit estimate \
+     --tenant <tenantUuid> \
+     --actor <userUuid> \
+     --profile gdpr_return
+
+   # Run decrypted tenant return export
+   mercato data_exit export \
+     --tenant <tenantUuid> \
+     --actor <userUuid> \
+     --mode plain \
+     --profile gdpr_return \
+     --out <dir>
+   ```
+   You can also start a `gdpr_return` run in the UI under **Settings → Data exit → New data exit** (`/backend/config/data-exit/new`) or use standard plain export (`--profile standard --mode plain`) where appropriate. See [Data exit](../../enterprise/data-exit).
+2. **Check coverage:** GDPR return exports only owner-declared fields and tenant-owned external files (`attachments`, `agent-run-artifacts`). Missing projections cause tables to be skipped, appear under `unresolvedSources` in `manifest.json` with `reason: missing_projection`, and make the run incomplete. Opaque operational agent trace and content telemetry (`agent-trace-artifacts`, `agent-trace-content`) is deliberately excluded from `gdpr_return` archives (pointer columns appear in `manifest.omittedColumns`) and removed on retention expiry or subject/whole-tenant purge. Review `manifest.json` and `index.json`, then resolve gaps with the relevant module owners before treating the return as complete.
+3. **Use subject export when individual files are requested:** If the controller needs per-person packages instead of a whole-tenant archive, use [GDPR subject export](../../enterprise/gdpr-subject-export) (`/backend/config/data-exit/subject`).
+4. **Inspect the manifest and verify delivery:** Review `manifest.json` for `excludedTables`, `omittedColumns`, `failedFiles`, and `unresolvedSources`. Resolve any incomplete or external provider sources (such as external mail/payment/telephony systems) using their own export procedures, and record any deliberate exclusions with the controller. Deliver the archive over an encrypted channel and **obtain confirmation of receipt** before deleting the tenant.
+
+### OSS tenant return
+
+1. Export each enabled module's records using filtered list exports (`exportScope=full`) and API/UI exports for tables holding tenant business data (decryption happens through the authorized application query path).
+2. Copy the tenant's attachment files from your local attachment storage root or S3 bucket by selecting the storage paths containing segment `tenant_<tenantId>`.
+3. Verify the exported files are readable and complete, deliver them over an encrypted channel, and record confirmation of receipt before deleting the tenant.
+
+## 3. Delete the departing tenant
+
+1. **Soft-delete the tenant first (OSS / Enterprise):** Deleting a tenant through the directory command (`directory.tenants.delete` in `packages/core/src/modules/directory/commands/tenants.ts:208-226`) **only sets `deleted_at`** — it does not purge database rows, attachments, or search indexes. Soft-deleting stops active logins and tenant access while you prepare full deletion.
+2. **Permanent whole-tenant purge:**
+   - **Enterprise purge:** An installation superadmin with the purge grant and access to every organization of the soft-deleted tenant runs `mercato privacy purge-tenant --tenant <tenantId>` to preview. Review the counts, retained evidence, unmapped tables and unresolved storage sources. Resolve unmapped sources with their module owners and generate a fresh plan. Purge reads [owner-declared scope rules](../../framework/modules/privacy-and-data-exit#tenant-purge-exceptions), including declarations for disabled modules whose migration snapshots remain on disk. Apply with `--apply --plan-hash <token> --confirm <phrase>` or use the preview and apply routes under `/api/privacy/tenants/purge`. Check the operation result and resolve every incomplete storage outcome before recording completion.
+   - **Manual procedure (OSS or stores handled by the operator):**
+     1. Revoke all tenant API keys, OAuth grants, webhooks, and scheduled jobs, and remove the tenant's external integration credentials so no background job or external sync writes new data.
+     2. Delete the tenant's attachment objects (`tenant_<tenantId>` paths in local storage or S3) and any stored Data Exit archives belonging to the tenant.
+     3. Delete the tenant's records from Meilisearch / vector search indexes and purge tenant-scoped cache keys.
+     4. Execute your vetted operator database deletion procedure scoped strictly to `tenant_id = '<tenantUuid>'` across all tenant tables (verifying no cross-tenant foreign-key or null-tenant rows are affected), then destroy or retire the tenant's dedicated encryption key in Vault/OpenBao/cloud KMS once no active restore obligation remains.
+     5. Record the tenant deletion in your off-database erasure/offboarding register so any backup restore prior to backup expiry replays the deletion (see [Backups and restore](./backups-and-restore)).
+
+## 4. Issue written confirmation to the controller (OSS / Enterprise)
+
+Send a written offboarding confirmation to the tenant controller stating:
+
+- the completion **date and UTC timestamp**;
+- the **scope** returned and/or deleted (tenant ID, modules, attachment storage, search indexes, KMS key retirement);
+- what **external providers / sub-processors** still hold copies outside the operator's direct deletion reach (for example payment gateways, shipping carriers, mail or telephony providers connected under the tenant's own accounts);
+- the date on which the **last backup** containing the tenant's data will expire under your backup retention policy (and that any interim restore will replay the tenant deletion before reopening).

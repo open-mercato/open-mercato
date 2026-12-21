@@ -26,6 +26,7 @@ const mockContainer = {
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: (...args: unknown[]) => mockGetAuth(...args) }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn(async () => mockContainer) }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: (...args: unknown[]) => mockFindUser(...args) }))
+jest.mock('@open-mercato/shared/lib/encryption/subscriber', () => ({ decryptEntitiesWithFallbackScope: jest.fn(async () => undefined) }))
 jest.mock('@open-mercato/shared/lib/logger', () => ({ createLogger: () => ({ child: () => ({ error: (...args: unknown[]) => mockLoggerError(...args) }) }) }))
 jest.mock('@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail', () => ({
   sendStaffCredentialEmail: (...args: unknown[]) => mockSendNotice(...args),
@@ -77,10 +78,22 @@ describe('profile email step-up (#8678)', () => {
     expect(mockSendNotice).not.toHaveBeenCalled()
   })
 
+  it('preserves the current-password validation response for a local password change', async () => {
+    const response = await update({ password: 'New-Password-123!' })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      error: 'Invalid profile update.',
+      issues: [{ code: 'custom', path: ['currentPassword'], message: 'Current password is required.' }],
+    })
+    expect(mockVerifyPassword).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockSendNotice).not.toHaveBeenCalled()
+  })
+
   it('notifies the previous address after the committed email-only change', async () => {
     const response = await update({ email: 'after@example.test', currentPassword: 'Current-Password-123!' })
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ ok: true, email: 'after@example.test' })
+    expect(await response.json()).toEqual({ ok: true, email: 'after@example.test', updatedAt: null })
     expect(mockSendNotice).toHaveBeenCalledTimes(1)
     expect(mockSendNotice).toHaveBeenCalledWith(mockEm, USER_ID, expect.objectContaining({
       to: 'before@example.test',
@@ -98,21 +111,26 @@ describe('profile email step-up (#8678)', () => {
   it('treats an unchanged email as a no-op without credentials, mutation, or notice', async () => {
     const response = await update({ email: 'before@example.test' })
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ ok: true, email: 'before@example.test' })
+    expect(await response.json()).toEqual({ ok: true, email: 'before@example.test', updatedAt: null })
     expect(mockVerifyPassword).not.toHaveBeenCalled()
     expect(mockExecute).not.toHaveBeenCalled()
     expect(mockSendNotice).not.toHaveBeenCalled()
     expect(response.headers.getSetCookie()).toEqual([])
   })
 
-  it('directs passwordless identities to their identity provider or administrator', async () => {
+  it.each([
+    { change: 'email with confirmation', body: { email: 'after@example.test', currentPassword: 'unusable-password' } },
+    { change: 'email without confirmation', body: { email: 'after@example.test' } },
+    { change: 'password without confirmation', body: { password: 'New-Password-123!' } },
+  ])('returns the managed-identity error when a passwordless identity changes $change', async ({ body }) => {
     mockFindUser.mockResolvedValue({ id: USER_ID, email: 'before@example.test', passwordHash: null })
-    const response = await update({ email: 'after@example.test', currentPassword: 'unusable-password' })
+    const response = await update(body)
     expect(response.status).toBe(403)
     expect(await response.json()).toMatchObject({ error: expect.stringContaining('identity provider or administrator') })
     expect(mockVerifyPassword).not.toHaveBeenCalled()
     expect(mockExecute).not.toHaveBeenCalled()
     expect(mockSendNotice).not.toHaveBeenCalled()
+    expect(response.headers.getSetCookie()).toEqual([])
   })
 
   it('does not send an address notice for a password-only change', async () => {

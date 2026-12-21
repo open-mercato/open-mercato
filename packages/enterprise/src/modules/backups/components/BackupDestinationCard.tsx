@@ -1,6 +1,7 @@
 'use client'
 
-import { Cloud, HardDrive, KeyRound, Lock, ShieldCheck } from 'lucide-react'
+import { Cloud, HardDrive, KeyRound, Lock, Server, ShieldCheck } from 'lucide-react'
+import type { BackupStorageKind } from '@open-mercato/shared/lib/backups/storage-driver'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { shortFingerprint } from './format'
@@ -10,34 +11,74 @@ interface BackupDestinationCardProps {
   status: BackupStatusDto | null
 }
 
+function renderProviderTypeLabel(
+  kind: BackupStorageKind | null,
+  t: ReturnType<typeof useT>,
+): string {
+  switch (kind) {
+    case 's3':
+      return t('backups.ui.destination.typeS3', 'S3-compatible object storage')
+    case 'cloudflare-r2':
+      return t('backups.ui.destination.typeCloudflareR2', 'Cloudflare R2')
+    case 'gcs':
+      return t('backups.ui.destination.typeGcs', 'Google Cloud Storage')
+    case 'azure-blob':
+      return t('backups.ui.destination.typeAzureBlob', 'Azure Blob Storage')
+    case 'ssh':
+      return t('backups.ui.destination.typeSsh', 'SSH/SFTP storage host')
+    case 'directory':
+      return t('backups.ui.destination.typeDirectory', 'Private host directory')
+    case 'custom':
+      return t('backups.ui.destination.typeCustom', 'Custom storage provider')
+    default:
+      return t('backups.ui.destination.typeUnconfigured', 'Not configured')
+  }
+}
+
 export function BackupDestinationCard({ status }: BackupDestinationCardProps) {
   const t = useT()
   if (!status) return null
 
   const destination = status.destination
   const kind = destination?.kind ?? status.target?.kind ?? null
-  const isS3 = kind === 's3'
+  const providerId = destination?.providerId ?? status.target?.providerId ?? null
   const isDirectory = kind === 'directory'
+  const isSsh = kind === 'ssh'
 
-  const targetTypeLabel = isS3
-    ? t('backups.ui.destination.typeS3', 'S3-compatible object storage')
-    : isDirectory
-      ? t('backups.ui.destination.typeDirectory', 'Private host directory')
-      : t('backups.ui.destination.typeUnconfigured', 'Not configured')
+  const targetTypeLabel = renderProviderTypeLabel(kind, t)
 
-  const locationSummary = isS3
-    ? [
-        destination?.bucket
-          ? `${destination.bucket}${destination.prefix ? `/${destination.prefix}` : ''}`
-          : status.target?.label,
-        destination?.region,
-        destination?.endpointHost,
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : isDirectory
-      ? status.target?.label ?? destination?.directoryName ?? '—'
-      : t('backups.ui.destination.noTarget', 'Set S3 or directory env vars on host')
+  let locationSummary: string
+  if (isSsh) {
+    locationSummary = [
+      destination?.host,
+      destination?.prefix ?? destination?.directoryName,
+    ]
+      .filter(Boolean)
+      .join(' · ') || status.target?.label || '—'
+  } else if (kind === 'azure-blob') {
+    locationSummary = [
+      destination?.container
+        ? `${destination.container}${destination.prefix ? `/${destination.prefix}` : ''}`
+        : status.target?.label,
+      destination?.endpointHost,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  } else if (kind && !isDirectory) {
+    locationSummary = [
+      destination?.bucket
+        ? `${destination.bucket}${destination.prefix ? `/${destination.prefix}` : ''}`
+        : status.target?.label,
+      destination?.region,
+      destination?.endpointHost,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  } else if (isDirectory) {
+    locationSummary = status.target?.label ?? destination?.directoryName ?? '—'
+  } else {
+    locationSummary = t('backups.ui.destination.noTarget', 'Set storage provider or directory env vars on host')
+  }
 
   const recipientCount = destination?.recipientCount ?? status.recipientCount
   const fingerprint = destination?.recipientSetFingerprint ?? status.recipientSetFingerprint
@@ -52,7 +93,13 @@ export function BackupDestinationCard({ status }: BackupDestinationCardProps) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-muted/50 text-foreground">
-            {isS3 ? <Cloud className="h-4 w-4" aria-hidden /> : <HardDrive className="h-4 w-4" aria-hidden />}
+            {isSsh ? (
+              <Server className="h-4 w-4" aria-hidden />
+            ) : isDirectory ? (
+              <HardDrive className="h-4 w-4" aria-hidden />
+            ) : (
+              <Cloud className="h-4 w-4" aria-hidden />
+            )}
           </div>
           <div>
             <h2 className="text-sm font-semibold text-foreground">
@@ -68,6 +115,14 @@ export function BackupDestinationCard({ status }: BackupDestinationCardProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {providerId ? (
+            <span
+              className="inline-flex items-center rounded-full border border-border bg-muted/50 px-2.5 py-0.5 font-mono text-xs font-medium text-foreground"
+              data-testid="backups-destination-provider-badge"
+            >
+              {providerId}
+            </span>
+          ) : null}
           <StatusBadge variant={status.configured ? 'success' : 'warning'} dot>
             {status.configured
               ? t('backups.ui.destination.ready', 'Target ready')

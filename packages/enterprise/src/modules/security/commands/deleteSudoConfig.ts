@@ -1,22 +1,22 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { SudoChallengeService } from '../services/SudoChallengeService'
 import {
-  resolveSudoWriteScope,
+  authorizeSudoConfigWrite,
   buildSudoConfigAuditLog,
-  captureSudoConfigBeforeWrite,
   denySudoConfigReplay,
   parseSudoConfigCommandInput,
   readSudoConfigUndoPayload,
+  readSudoConfigWriteSnapshots,
   restoreSudoConfigSnapshot,
-  type SudoConfigUndoPayload,
+  writeSudoConfig,
 } from './sudoConfig.shared'
 
 export const commandId = 'security.sudo.config.delete'
 
 const commandSchema = z.object({
   id: z.string().uuid(),
+  expectedUpdatedAt: z.iso.datetime().optional(),
 })
 
 registerCommand({
@@ -24,23 +24,20 @@ registerCommand({
   isUndoable: false,
   authorizeReplay: denySudoConfigReplay,
 
-  prepare(rawInput, ctx) {
+  async prepare(rawInput, ctx) {
     const { id } = parseSudoConfigCommandInput(commandSchema, rawInput)
-    return captureSudoConfigBeforeWrite(ctx, id)
+    await authorizeSudoConfigWrite(ctx, id)
+    return {}
   },
 
   async execute(rawInput, ctx) {
-    const { id } = parseSudoConfigCommandInput(commandSchema, rawInput)
-    await ctx.container.resolve<SudoChallengeService>('sudoChallengeService')
-      .deleteConfig(id, await resolveSudoWriteScope(ctx))
-    return { ok: true as const }
+    const input = parseSudoConfigCommandInput(commandSchema, rawInput)
+    return writeSudoConfig(ctx, input.id, input.expectedUpdatedAt, null)
   },
 
-  buildLog({ input, snapshots, ctx }) {
+  buildLog({ input, result, ctx }) {
     const { id } = commandSchema.parse(input)
-    return buildSudoConfigAuditLog(ctx, 'delete', id, {
-      before: (snapshots.before as SudoConfigUndoPayload['before']) ?? null,
-    })
+    return buildSudoConfigAuditLog(ctx, 'delete', id, readSudoConfigWriteSnapshots(result) ?? {})
   },
 
   async undo({ logEntry, ctx }) {

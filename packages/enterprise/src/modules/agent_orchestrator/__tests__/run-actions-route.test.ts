@@ -15,6 +15,15 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(async () => []),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({ translate: (_key: string, fallback: string) => fallback })),
+}))
+
+jest.mock('../lib/identity/userDisplayNames', () => ({
+  ...jest.requireActual('../lib/identity/userDisplayNames'),
+  loadUserDisplayNames: jest.fn(async () => ({})),
+}))
+
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
 const OTHER_ORG = '44444444-4444-4444-8444-444444444444'
@@ -34,8 +43,8 @@ const ENTRY = {
   actionLabel: 'Update deal',
   resourceKind: 'customers.deal',
   resourceId: 'deal-1',
-  actorUserId: AGENT_USER,
-  onBehalfOfUserId: HUMAN,
+  actorUserId: AGENT_USER as string | null,
+  onBehalfOfUserId: HUMAN as string | null,
   sourceKey: 'agent',
   correlationKeys: [`agentRunId:${RUN_ID}`, `proposalId:${PROPOSAL_A}`],
   createdAt: new Date('2026-10-28T10:00:00.000Z'),
@@ -51,10 +60,18 @@ const params = Promise.resolve({ id: RUN_ID })
 
 type ProposalRow = { id: string; runId: string; agentId: string; workflowInstanceId: string | null }
 
-async function setup(options: { orgId?: string; registered?: boolean; proposals?: ProposalRow[] } = {}) {
+async function setup(options: {
+  orgId?: string
+  registered?: boolean
+  proposals?: ProposalRow[]
+  features?: string[]
+  rbacService?: unknown
+} = {}) {
   const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
   const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
   const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
+  const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
+  ;(loadUserDisplayNames as jest.Mock).mockResolvedValue({ [AGENT_USER]: 'Agent principal' })
   ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: HUMAN, tenantId: TENANT, orgId: options.orgId ?? ORG })
   ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => (
     where.organizationId === RUN.organizationId && where.tenantId === RUN.tenantId && where.id === RUN.id ? RUN : null
@@ -65,15 +82,34 @@ async function setup(options: { orgId?: string; registered?: boolean; proposals?
   ])
   const listByCorrelationKeys = jest.fn(async () => ({ items: [ENTRY], total: 1 }))
   const registered = options.registered !== false
+  const rbacService =
+    'rbacService' in options
+      ? options.rbacService
+      : {
+          loadAcl: jest.fn(async () => ({
+            isSuperAdmin: false,
+            features: options.features ?? ['auth.users.list', 'api_keys.view'],
+            organizations: null,
+          })),
+        }
   ;(createRequestContainer as jest.Mock).mockResolvedValue({
     hasRegistration: (token: string) => token === 'actionLogService' && registered,
     resolve: (token: string) => {
-      if (token === 'em') return { fork: () => ({ find }) }
+      if (token === 'em') {
+        return {
+          find: jest.fn(async () => [
+            { id: ORG, parentId: null, isActive: true },
+            { id: OTHER_ORG, parentId: null, isActive: true },
+          ]),
+          fork: () => ({ find }),
+        }
+      }
       if (token === 'actionLogService') return { listByCorrelationKeys }
+      if (token === 'rbacService') return rbacService
       return null
     },
   })
-  return { find, listByCorrelationKeys }
+  return { find, listByCorrelationKeys, loadUserDisplayNames: loadUserDisplayNames as jest.Mock }
 }
 
 describe('GET /api/agent_orchestrator/runs/:id/actions', () => {
@@ -113,7 +149,9 @@ describe('GET /api/agent_orchestrator/runs/:id/actions', () => {
         resourceKind: 'customers.deal',
         resourceId: 'deal-1',
         actorUserId: AGENT_USER,
+        actorUserName: 'Agent principal',
         onBehalfOfUserId: HUMAN,
+        onBehalfOfUserName: null,
         sourceKey: 'agent',
         correlation: { agentRunId: RUN_ID, proposalId: PROPOSAL_A },
         agentId: 'support.triage',
@@ -124,6 +162,32 @@ describe('GET /api/agent_orchestrator/runs/:id/actions', () => {
       page: 1,
       pageSize: 50,
     })
+  })
+
+  it('resolves actor display names once per request from the listed entries only', async () => {
+    const { loadUserDisplayNames } = await setup()
+
+    await GET(makeRequest(), { params })
+
+    expect(loadUserDisplayNames).toHaveBeenCalledTimes(1)
+    const [, scope, ids] = loadUserDisplayNames.mock.calls[0]
+    expect(scope).toEqual({ tenantId: TENANT, organizationId: ORG })
+    expect([...ids]).toEqual([AGENT_USER, HUMAN])
+  })
+
+  it('returns null names when the page lists no user ids', async () => {
+    const { listByCorrelationKeys, loadUserDisplayNames } = await setup()
+    loadUserDisplayNames.mockResolvedValueOnce({})
+    listByCorrelationKeys.mockResolvedValueOnce({
+      items: [{ ...ENTRY, actorUserId: null, onBehalfOfUserId: null }],
+      total: 1,
+    })
+
+    const res = await GET(makeRequest(), { params })
+    const body = await res.json()
+
+    expect([...loadUserDisplayNames.mock.calls[0][2]]).toEqual([null, null])
+    expect(body.items[0]).toMatchObject({ actorUserName: null, onBehalfOfUserName: null })
   })
 
   it('prefers the agent and version stamped on the entry over the run record', async () => {
@@ -222,6 +286,30 @@ describe('GET /api/agent_orchestrator/runs/:id/actions', () => {
     const res = await GET(makeRequest(), { params })
 
     expect(res.status).toBe(401)
+  })
+
+  it('skips loadUserDisplayNames when caller lacks auth.users.list and api_keys.view', async () => {
+    const { loadUserDisplayNames } = await setup({ features: ['agent_orchestrator.trace.view', 'audit_logs.view_tenant'] })
+
+    const res = await GET(makeRequest(), { params })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(loadUserDisplayNames).not.toHaveBeenCalled()
+    expect(body.items[0].actorUserName).toBeNull()
+    expect(body.items[0].onBehalfOfUserName).toBeNull()
+  })
+
+  it('passes narrowed display-name access flags when only api_keys.view is granted', async () => {
+    const { loadUserDisplayNames } = await setup({ features: ['api_keys.view'] })
+
+    const res = await GET(makeRequest(), { params })
+    expect(res.status).toBe(200)
+    expect(loadUserDisplayNames).toHaveBeenCalledWith(
+      expect.anything(),
+      { tenantId: TENANT, organizationId: ORG },
+      [AGENT_USER, HUMAN],
+      { includeUsers: false, includeApiKeys: true },
+    )
   })
 })
 

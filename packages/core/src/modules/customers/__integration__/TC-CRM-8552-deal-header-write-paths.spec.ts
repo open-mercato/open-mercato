@@ -150,6 +150,7 @@ test.describe('TC-CRM-8552: deal header write paths', () => {
 
       const summaryDialog = page.getByRole('dialog').filter({ hasText: fixtures.title });
       await expect(summaryDialog).toBeVisible({ timeout: 15_000 });
+      await expect.poll(() => summaryDialog.evaluate((element) => element.contains(document.activeElement))).toBe(true);
       await page.keyboard.press('Escape');
       await expect(summaryDialog).toBeHidden();
 

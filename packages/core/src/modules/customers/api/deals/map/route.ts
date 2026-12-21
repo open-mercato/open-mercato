@@ -33,6 +33,7 @@ import {
   type DealsMapContactKind,
 } from '../../../lib/dealsMapLocatedDeals'
 import { E } from '#generated/entities.ids.generated'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.deals.view', 'customers.activities.view'] },
@@ -388,6 +389,7 @@ export async function GET(req: Request) {
   delete (filters as Record<string, unknown>).id
   applyEntityIdRestriction(filters, restrictedDealIds)
 
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
   const sortColumn = query.sortField ? sortFieldMap[query.sortField] : 'id'
   const sortDir = query.sortDir === 'desc' ? SortDir.Desc : SortDir.Asc
   // Always append `id` as a stable tiebreaker — non-unique sort columns (title, value,
@@ -423,11 +425,12 @@ export async function GET(req: Request) {
     tenantId: effectiveTenantId,
     organizationId: fallbackOrgId,
     organizationIds: orgScopeIds ?? undefined,
+    ...(recordAccess.subject ? { accessSubject: recordAccess.subject } : {}),
   })
 
-  const rows = (Array.isArray(res.items) ? res.items : []).filter(
+  const rows = await recordAccess.projectRows(E.customers.customer_deal, (Array.isArray(res.items) ? res.items : []).filter(
     (row): row is Record<string, unknown> => !!row && typeof row === 'object',
-  )
+  ))
   const dealIds = rows
     .map((row) => (typeof row.id === 'string' && row.id.trim().length ? row.id : null))
     .filter((value): value is string => value !== null)
@@ -452,12 +455,20 @@ export async function GET(req: Request) {
       ])
     : [[], []]
 
-  const companyRows = companyLinks
-    .map((link) => readLinkRow(link, link.company))
-    .filter((row): row is DealMapLink => row !== null)
-  const personRows = personLinks
-    .map((link) => readLinkRow(link, link.person))
-    .filter((row): row is DealMapLink => row !== null)
+  const companyRows = await recordAccess.filterRows(
+    E.customers.customer_entity,
+    companyLinks
+      .map((link) => readLinkRow(link, link.company))
+      .filter((row): row is DealMapLink => row !== null),
+    (row) => row.entityId,
+  )
+  const personRows = await recordAccess.filterRows(
+    E.customers.customer_entity,
+    personLinks
+      .map((link) => readLinkRow(link, link.person))
+      .filter((row): row is DealMapLink => row !== null),
+    (row) => row.entityId,
+  )
 
   const linkedEntityIds = Array.from(
     new Set([...companyRows, ...personRows].map((row) => row.entityId)),

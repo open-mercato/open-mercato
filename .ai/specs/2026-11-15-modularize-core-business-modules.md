@@ -148,6 +148,11 @@ platform abstraction (not extracted).
   Consumers: customers, sales
 
 ### Phase 3 – Commerce
+> **Progress (2026-12-07):** `cart`, `promotions`, `ecommerce`, `customer_groups`, `availability`
+> and `assisted_selling` moved together as one extraction unit (the eCommerce cluster), ahead of
+> Phases 1–2, under the maintainer exception recorded in the changelog. `sales` and
+> `shipping_carriers` remain in core.
+
 * `sales` → `@open-mercato/sales`
   Depends on: core, @open-mercato/catalog, @open-mercato/customers, @open-mercato/currencies,
   dictionaries (in core), audit_logs, notifications. Workflows is optional collaboration.
@@ -944,3 +949,19 @@ root `AGENTS.md`, `.ai/specs/AGENTS.md`, `packages/core/AGENTS.md`, `packages/cl
 * Aligned Ecommerce’s installer dependency floor with the merged two-required, two-optional contract.
 * Recorded the delivered Upgrade Actions and Workflows seams and the packed extraction checks that
   still need to run.
+
+### 2026-12-07 — eCommerce cluster extracted first (maintainer exception)
+
+* pkarw decided to extract the eCommerce cluster (`cart`, `promotions`, `ecommerce`,
+  `customer_groups`, `availability`, `assisted_selling`) before Catalog and CRM. No module
+  outside the cluster imports it in production code, and it has no cross-module foreign keys.
+* Exception to the Immediate Thin-Core Dependency Topology: the six packages depend on
+  `@open-mercato/core`, as `@open-mercato/checkout` already does, until Catalog, Sales and
+  Customers leave core. Core keeps optional peers on them and deprecated re-exports under
+  `src/compat/modules/<id>` (migration classes included), plus byte-identical copies of the
+  locale JSON and migration snapshot under `src/compat/{locales,migration-snapshots}/<id>`, so
+  every previously wildcard-reachable subpath except tests still resolves; the CLI redirects
+  legacy `from: '@open-mercato/core'` activation.
+* Move only: the cluster's cross-module entity imports and raw SQL on catalog, sales, customers
+  and attachments tables stay; owner-reader decoupling follows per module.
+* `assisted_selling` is assigned to move (closes its keep-or-move question).

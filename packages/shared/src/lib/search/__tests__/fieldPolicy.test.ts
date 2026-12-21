@@ -152,9 +152,10 @@ describe('resolveEntitySearchFieldPolicy', () => {
     const makeAvailability = (factory: typeof createSearchTokenAvailability) =>
       factory({
         getDb: () => ({
-          selectFrom: () => ({
+          selectFrom: (table: string) => ({
             select: () => ({
               where: () => ({
+                execute: async () => (table === 'search_token_entity_types' ? [{ id: 1, name: 'sales:sales_order' }] : []),
                 where: () => ({
                   limit: () => ({
                     executeTakeFirst: async () => {

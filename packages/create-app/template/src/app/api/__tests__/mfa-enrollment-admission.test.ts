@@ -45,7 +45,7 @@ jest.mock('@open-mercato/cache', () => ({ runWithCacheTenant: (_tenant: unknown,
 jest.mock('@open-mercato/shared/lib/modules/resource-usage', () => ({
   withModuleResourceUsage: (_options: unknown, run: () => unknown) => run(),
 }))
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: () => null }))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: () => null, recordTelemetryHttpDuration: jest.fn() }))
 jest.mock('@open-mercato/shared/modules/events', () => ({ getGlobalEventBus: () => ({ emit: async () => {} }) }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ t: (key: string, fallback?: string) => fallback ?? key }),
@@ -161,6 +161,17 @@ describe('MFA enrollment through the real API dispatcher and interceptor runner'
     }] }])
     expect((await dispatch()).status).toBe(403)
     expect(before).toHaveBeenCalledTimes(1)
+  })
+
+  test('returns the rejecting request hook code in the JSON error body', async () => {
+    registerApiInterceptors([{ moduleId: 'example', interceptors: [{
+      id: 'test.coded-admission', targetRoute: '*', scope: 'request', methods: ['GET'],
+      before: async () => ({ ok: false, statusCode: 403, message: 'test write denied', code: 'ACCESS_SCOPE_WRITE_DENIED' }),
+    }] }])
+    const response = await dispatch()
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ error: 'test write denied', code: 'ACCESS_SCOPE_WRITE_DENIED' })
+    expect(mockHandler).not.toHaveBeenCalled()
   })
 
   test('preserves tenant-scope denial before admission and business data access', async () => {

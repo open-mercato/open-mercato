@@ -38,8 +38,9 @@ describe('generateKmsDrivers', () => {
 
     const content = readGenerated()
     expect(result.filesWritten).toEqual([path.join(outputDir, KMS_DRIVERS_GENERATED_FILE)])
-    expect(content).toContain("import type { KmsDriverRegistration } from '@open-mercato/shared/lib/encryption/kms-driver'")
+    expect(content).toContain("import type { KmsDriverRegistration, KmsMaintenanceProfile } from '@open-mercato/shared/lib/encryption/kms-driver'")
     expect(content).toContain('export const kmsDrivers: ReadonlyArray<KmsDriverRegistration> = []')
+    expect(content).toContain('export const kmsMaintenanceProfiles: Readonly<Record<string, KmsMaintenanceProfile>> = {}')
     expect(content).not.toContain('src/providers/kms\'')
     expect(fs.existsSync(path.join(outputDir, KMS_DRIVERS_CHECKSUM_FILE))).toBe(true)
   })
@@ -50,8 +51,9 @@ describe('generateKmsDrivers', () => {
     await generateKmsDrivers({ resolver: createMockResolver(), quiet: true })
 
     const content = readGenerated()
-    expect(content).toContain("import { kmsDrivers as appKmsDrivers } from '../../src/providers/kms'")
-    expect(content).toContain('export const kmsDrivers: ReadonlyArray<KmsDriverRegistration> = appKmsDrivers')
+    expect(content).toContain("import * as appKmsManifest from '../../src/providers/kms'")
+    expect(content).toContain('export const kmsDrivers: ReadonlyArray<KmsDriverRegistration> = appKmsManifest.kmsDrivers')
+    expect(content).toContain('export const kmsMaintenanceProfiles: Readonly<Record<string, KmsMaintenanceProfile>>')
     expect(path.resolve(outputDir, '../../src/providers/kms.ts')).toBe(path.join(appDir, 'src/providers/kms.ts'))
   })
 

@@ -403,3 +403,4 @@ Verdict: **design review only; not approved for implementation** until Q2/Q3 sec
 - Serialize backup lock acquisition, stale replacement and removal; add the forced concurrent-resume regression and preserve publication after a partial-directory rename. Document fail-closed abandoned-guard recovery. Protected custody/architecture decisions and personal recovery QA remain required.
 
 - 2026-11-28: Make the concurrent stale-resume regression deterministic by holding the first contender at stale inode removal before starting the second; retain exclusive-ownership and live-lock refusal assertions.
+- 2026-12-08: Extended by `.ai/specs/enterprise/2026-12-08-pluggable-backup-storage-providers.md` with installation-anchored remote storage provider orchestration (`--storage-provider`, `--artifact-id`, `--storage-prefix`, `--max-download-bytes`) and strictly static `configure`.

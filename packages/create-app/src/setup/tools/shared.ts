@@ -19,49 +19,230 @@ function resolvePlaceholders(content: string, config: AgenticConfig): string {
   return content.replace(/\{\{PROJECT_NAME\}\}/g, config.projectName)
 }
 
+type StaticModuleEntry = {
+  id: string
+  from: string | null
+}
+
+const TRUTHY_ENV_VALUES = new Set(['1', 'true', 'yes', 'on'])
+
+function isTruthyEnvFlag(value: string | undefined): boolean {
+  return typeof value === 'string' && TRUTHY_ENV_VALUES.has(value.trim().toLowerCase())
+}
+
+export function isPrivateEnterprisePackage(packageName: string | null | undefined): boolean {
+  if (typeof packageName !== 'string') return false
+  return packageName === '@open-mercato/enterprise' || packageName.startsWith('@open-mercato/enterprise-')
+}
+
+function isPrivateEnterpriseSourcePath(sourcePath: unknown): boolean {
+  return typeof sourcePath === 'string' && (
+    sourcePath.startsWith('node_modules/@open-mercato/enterprise/')
+    || sourcePath.startsWith('node_modules/@open-mercato/enterprise-')
+  )
+}
+
+export function isPrivateEnterpriseModuleFact(fact: unknown): boolean {
+  if (!fact || typeof fact !== 'object') return false
+  const record = fact as { sourcePackage?: unknown; sourceRoot?: unknown }
+  if (typeof record.sourcePackage === 'string' && isPrivateEnterprisePackage(record.sourcePackage)) {
+    return true
+  }
+  return isPrivateEnterpriseSourcePath(record.sourceRoot)
+}
+
 // AST-parse the static `enabledModules` array literal in the scaffolded app's
-// src/modules.ts and collect each entry's `id`. Only the static literal is read
-// (conditional .push()/spread entries are intentionally not seen — see spec D6).
-function tryReadEnabledModuleIds(modulesPath: string): { parsed: boolean; ids: string[] } {
-  if (!existsSync(modulesPath)) return { parsed: false, ids: [] }
+// src/modules.ts and collect each entry's `id` and `from`. Only the static literal
+// is read (conditional .push()/spread entries are intentionally not seen — see spec D6).
+function tryReadEnabledModules(modulesPath: string): { parsed: boolean; entries: StaticModuleEntry[] } {
+  if (!existsSync(modulesPath)) return { parsed: false, entries: [] }
   try {
     const project = new Project({ useInMemoryFileSystem: true })
     const sourceFile = project.createSourceFile('modules.ts', readFileSync(modulesPath, 'utf-8'))
     const declaration = sourceFile.getVariableDeclaration('enabledModules')
     const arrayLiteral = declaration?.getInitializerIfKind(SyntaxKind.ArrayLiteralExpression)
-    if (!arrayLiteral) return { parsed: false, ids: [] }
-    const ids: string[] = []
+    if (!arrayLiteral) return { parsed: false, entries: [] }
+    const entries: StaticModuleEntry[] = []
     for (const element of arrayLiteral.getElements()) {
       const objectLiteral = element.asKind(SyntaxKind.ObjectLiteralExpression)
       if (!objectLiteral) continue
       const idProperty = objectLiteral.getProperty('id')?.asKind(SyntaxKind.PropertyAssignment)
       const idValue = idProperty?.getInitializerIfKind(SyntaxKind.StringLiteral)?.getLiteralValue()
-      if (idValue) ids.push(idValue)
+      if (!idValue) continue
+      const fromProperty = objectLiteral.getProperty('from')?.asKind(SyntaxKind.PropertyAssignment)
+      const fromValue = fromProperty?.getInitializerIfKind(SyntaxKind.StringLiteral)?.getLiteralValue() ?? null
+      entries.push({ id: idValue, from: fromValue })
     }
-    return { parsed: true, ids }
+    return { parsed: true, entries }
   } catch {
-    return { parsed: false, ids: [] }
+    return { parsed: false, entries: [] }
   }
 }
 
 export function readEnabledModuleIds(modulesPath: string): string[] {
-  return tryReadEnabledModuleIds(modulesPath).ids
+  return tryReadEnabledModules(modulesPath).entries.map((entry) => entry.id)
+}
+
+export function isEnterpriseDistributionSelected(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return isTruthyEnvFlag(env.OM_ENABLE_ENTERPRISE_MODULES)
+}
+
+export function shouldIncludeEnterpriseModuleFacts(
+  targetDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (isEnterpriseDistributionSelected(env)) return true
+  const parsed = tryReadEnabledModules(join(targetDir, 'src', 'modules.ts'))
+  return parsed.entries.some((entry) => isPrivateEnterprisePackage(entry.from))
+}
+
+export function collectPrivateEnterpriseModuleIds(guidesDir: string): Set<string> {
+  const ids = new Set<string>()
+  for (const fileName of ['module-facts.v2.json', 'module-facts.json']) {
+    const factsPath = join(guidesDir, fileName)
+    if (!existsSync(factsPath)) continue
+    try {
+      const parsed = JSON.parse(readFileSync(factsPath, 'utf-8')) as Record<string, unknown>
+      for (const [moduleId, fact] of Object.entries(parsed)) {
+        if (isPrivateEnterpriseModuleFact(fact)) ids.add(moduleId)
+      }
+      if (ids.size > 0) return ids
+    } catch {
+      // Ignore malformed sidecars and try the next candidate.
+    }
+  }
+  return ids
+}
+
+export function filterModuleFactsForPublicScaffold(
+  factsByModule: Record<string, unknown>,
+  extraEnterpriseModuleIds?: ReadonlySet<string>,
+): Record<string, unknown> {
+  const enterpriseIds = new Set<string>(extraEnterpriseModuleIds ?? [])
+  for (const [moduleId, fact] of Object.entries(factsByModule)) {
+    if (isPrivateEnterpriseModuleFact(fact)) enterpriseIds.add(moduleId)
+  }
+
+  const filtered: Record<string, unknown> = {}
+  for (const [moduleId, fact] of Object.entries(factsByModule)) {
+    if (enterpriseIds.has(moduleId)) continue
+    if (!fact || typeof fact !== 'object') {
+      filtered[moduleId] = fact
+      continue
+    }
+    const record = fact as Record<string, unknown>
+    const extensionSurfaces = record.extensionSurfaces
+    if (
+      extensionSurfaces
+      && typeof extensionSurfaces === 'object'
+      && Array.isArray((extensionSurfaces as { incoming?: unknown }).incoming)
+    ) {
+      const surfacesRecord = extensionSurfaces as Record<string, unknown>
+      const incoming = surfacesRecord.incoming as Array<Record<string, unknown>>
+      const publicIncoming = incoming.filter((entry) => {
+        const contributor = typeof entry?.contributorModuleId === 'string' ? entry.contributorModuleId : null
+        const source = entry?.source && typeof entry.source === 'object'
+          ? (entry.source as { sourcePath?: unknown; path?: unknown })
+          : null
+        if (contributor && enterpriseIds.has(contributor)) return false
+        if (isPrivateEnterpriseSourcePath(source?.sourcePath) || isPrivateEnterpriseSourcePath(source?.path)) {
+          return false
+        }
+        return true
+      })
+      if (publicIncoming.length !== incoming.length) {
+        filtered[moduleId] = {
+          ...record,
+          extensionSurfaces: {
+            ...surfacesRecord,
+            incoming: publicIncoming,
+          },
+        }
+        continue
+      }
+    }
+    filtered[moduleId] = fact
+  }
+  return filtered
+}
+
+export function filterIncomingContributionsMarkdown(
+  markdown: string,
+  enterpriseModuleIds: ReadonlySet<string>,
+): string | null {
+  const lines = markdown.split('\n')
+  const out: string[] = []
+  let inTable = false
+  let remainingRows = 0
+
+  for (const line of lines) {
+    if (line.startsWith('|---')) {
+      inTable = true
+      out.push(line)
+      continue
+    }
+    if (inTable && line.startsWith('|')) {
+      const cells = line.split('|').map((cell) => cell.trim())
+      const contributor = cells[1] ?? ''
+      const referencesEnterprise =
+        enterpriseModuleIds.has(contributor)
+        || line.includes('node_modules/@open-mercato/enterprise/')
+        || line.includes('node_modules/@open-mercato/enterprise-')
+      if (referencesEnterprise) continue
+      remainingRows += 1
+      out.push(line)
+      continue
+    }
+    if (inTable && !line.startsWith('|')) {
+      inTable = false
+    }
+    out.push(line)
+  }
+
+  if (remainingRows === 0) return null
+  return out.join('\n')
+}
+
+export function removeSectionFromModuleIndexMarkdown(indexMarkdown: string, sectionFileName: string): string {
+  const escaped = sectionFileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const bulletPattern = new RegExp(`^- \\[[^\\]]+\\]\\(${escaped}\\)[^\\n]*\\n?`, 'gm')
+  if (!bulletPattern.test(indexMarkdown)) return indexMarkdown
+  const withoutBullet = indexMarkdown.replace(bulletPattern, '')
+  return withoutBullet.replace(
+    /(<!-- end module facts: [^\s]+ — )(\d+)( section(s)? -->)/,
+    (_, prefix: string, count: string, _suffix: string) => {
+      const nextCount = Math.max(0, Number(count) - 1)
+      return `${prefix}${nextCount} ${nextCount === 1 ? 'section' : 'sections'} -->`
+    },
+  )
 }
 
 // Resolve which per-module fact-sheets to ship: the intersection of the bundled
 // fact-sheets (the D5 allowlist, materialized by build.mjs) with the app's enabled
-// modules. Falls back to the full bundled set when the enabled set cannot be read
-// (R5 — degraded, never empty).
-export function selectModuleFactSheets(targetDir: string, modulesSubdir: string): string[] {
+// modules. Falls back to the full public bundled set when the enabled set cannot be
+// read (R5 — degraded, never empty). Private Enterprise modules are excluded unless
+// the target app enables Enterprise modules.
+export function selectModuleFactSheets(
+  targetDir: string,
+  modulesSubdir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const includeEnterprise = shouldIncludeEnterpriseModuleFacts(targetDir, env)
+  const enterpriseModuleIds = includeEnterprise
+    ? new Set<string>()
+    : collectPrivateEnterpriseModuleIds(dirname(modulesSubdir))
   const available = existsSync(modulesSubdir)
     ? readdirSync(modulesSubdir, { withFileTypes: true })
         .filter((entry) => entry.isDirectory() && existsSync(join(modulesSubdir, entry.name, 'index.md')))
         .map((entry) => entry.name)
+        .filter((moduleId) => !enterpriseModuleIds.has(moduleId))
     : []
   if (available.length === 0) return []
-  const parsed = tryReadEnabledModuleIds(join(targetDir, 'src', 'modules.ts'))
+  const parsed = tryReadEnabledModules(join(targetDir, 'src', 'modules.ts'))
   if (!parsed.parsed) return available
-  const enabled = new Set(parsed.ids)
+  const enabled = new Set(parsed.entries.map((entry) => entry.id))
   const selected = available.filter((moduleId) => enabled.has(moduleId))
   return selected
 }
@@ -320,9 +501,14 @@ export function generateShared(config: AgenticConfig): void {
 
   // Package & conceptual guides are copied wholesale (framework-wide). Per-module
   // fact-sheets (.ai/guides/modules/<module>/) are filtered to the app's enabled
-  // module set. The combined v1/v2 facts and disabled local-reference projections
-  // are copied as-is so source-present reference modules remain readable without activation.
+  // module set. Public scaffolds strip private @open-mercato/enterprise* facts from
+  // v1/v2 sidecars and incoming-contribution tables while preserving both JSON
+  // versions and Enterprise scaffold behavior when Enterprise is enabled.
   if (existsSync(GUIDES_DIR)) {
+    const includeEnterprise = shouldIncludeEnterpriseModuleFacts(targetDir)
+    const enterpriseModuleIds = includeEnterprise
+      ? new Set<string>()
+      : collectPrivateEnterpriseModuleIds(GUIDES_DIR)
     const guidesDestDir = join(targetDir, '.ai', 'guides')
     for (const file of readdirSync(GUIDES_DIR)) {
       if (file.endsWith('.md')) {
@@ -332,18 +518,18 @@ export function generateShared(config: AgenticConfig): void {
       }
     }
 
-    const moduleFactsPath = join(GUIDES_DIR, 'module-facts.json')
-    if (existsSync(moduleFactsPath)) {
-      const destPath = join(guidesDestDir, 'module-facts.json')
+    for (const factsFile of ['module-facts.json', 'module-facts.v2.json'] as const) {
+      const sourcePath = join(GUIDES_DIR, factsFile)
+      if (!existsSync(sourcePath)) continue
+      const destPath = join(guidesDestDir, factsFile)
       ensureDir(destPath)
-      copyFileSync(moduleFactsPath, destPath)
-    }
-
-    const moduleFactsV2Path = join(GUIDES_DIR, 'module-facts.v2.json')
-    if (existsSync(moduleFactsV2Path)) {
-      const destPath = join(guidesDestDir, 'module-facts.v2.json')
-      ensureDir(destPath)
-      copyFileSync(moduleFactsV2Path, destPath)
+      if (includeEnterprise) {
+        copyFileSync(sourcePath, destPath)
+      } else {
+        const parsed = JSON.parse(readFileSync(sourcePath, 'utf-8')) as Record<string, unknown>
+        const filtered = filterModuleFactsForPublicScaffold(parsed, enterpriseModuleIds)
+        writeFileSync(destPath, `${JSON.stringify(filtered, null, 2)}\n`)
+      }
     }
 
     const referenceFactsPath = join(GUIDES_DIR, 'reference-module-facts.json')
@@ -358,7 +544,29 @@ export function generateShared(config: AgenticConfig): void {
 
     const modulesSubdir = join(GUIDES_DIR, 'modules')
     for (const moduleId of selectedModules) {
-      copyTree(join(modulesSubdir, moduleId), join(guidesDestDir, 'modules', moduleId), config)
+      const destModuleDir = join(guidesDestDir, 'modules', moduleId)
+      copyTree(join(modulesSubdir, moduleId), destModuleDir, config)
+      if (!includeEnterprise && enterpriseModuleIds.size > 0) {
+        const incomingFile = 'incoming-installed-contributions.md'
+        const incomingPath = join(destModuleDir, incomingFile)
+        if (existsSync(incomingPath)) {
+          const original = readFileSync(incomingPath, 'utf-8')
+          const filtered = filterIncomingContributionsMarkdown(original, enterpriseModuleIds)
+          if (filtered === null) {
+            rmSync(incomingPath, { force: true })
+            const indexPath = join(destModuleDir, 'index.md')
+            if (existsSync(indexPath)) {
+              const updatedIndex = removeSectionFromModuleIndexMarkdown(
+                readFileSync(indexPath, 'utf-8'),
+                incomingFile,
+              )
+              writeFileSync(indexPath, updatedIndex)
+            }
+          } else if (filtered !== original) {
+            writeFileSync(incomingPath, filtered)
+          }
+        }
+      }
     }
   }
 

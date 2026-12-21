@@ -236,6 +236,9 @@ describe('catalog.products.update compliance fields', () => {
 
   it('undo restores representative compliance fields from the before snapshot', async () => {
     const record = buildRecord()
+    const firstListedAt = new Date('2026-03-20T13:40:00.000Z')
+    record.firstListedAt = firstListedAt
+    record.omnibusExempt = true
     record.countryOfOriginCode = 'DE'
     record.gtuCodes = ['GTU_07']
     record.isQuoteOnly = true
@@ -322,6 +325,8 @@ describe('catalog.products.update compliance fields', () => {
     expect(record.launchAt).toEqual(new Date('2026-07-01T00:00:00.000Z'))
     expect(record.minOrderQty).toBe(10)
     expect(record.seoTitle).toBe('Restored SEO title')
+    expect(record.firstListedAt).toEqual(firstListedAt)
+    expect(record.omnibusExempt).toBe(true)
   })
 
   it('leaves compliance fields untouched when absent and clears them on explicit null', async () => {

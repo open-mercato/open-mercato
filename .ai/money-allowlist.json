@@ -1,4 +1,20 @@
 {
   "description": "Intentional exceptions for `yarn money:check-new-code` (scripts/money-check-new-code.mjs, spec .ai/specs/2026-10-22-money-value-object.md). Add an entry only when a flagged line is deliberate, for example extending an existing `<field>Exact` contract that has not moved to Money yet, or a non-monetary `*_value` / `*_total` numeric column. Shape: { \"path\": \"<glob (** and *) or path prefix>\", \"pattern\": \"<optional regex tested on the added line>\", \"reason\": \"<why this is not a new monetary field>\" }.",
-  "entries": []
+  "entries": [
+    {
+      "path": "packages/cart/src/modules/cart/data/entities.ts",
+      "pattern": "grand_total_gross_amount|grandTotalGrossAmount",
+      "reason": "Cart admin sort column (cart spec \u00a74.1 rev 10.15, D-CA4a-1 = A, RL-34): a read-only Postgres generated projection of the existing Release-4 carts.totals jsonb, its currency is carts.currency_code; no code writes it or computes with it."
+    },
+    {
+      "path": "packages/cart/src/modules/cart/migrations/Migration*_cart.ts",
+      "pattern": "grand_total_gross_amount|grandTotalGrossAmount",
+      "reason": "Cart admin sort column (cart spec \u00a74.1 rev 10.15, D-CA4a-1 = A, RL-34): a read-only Postgres generated projection of the existing Release-4 carts.totals jsonb, its currency is carts.currency_code; no code writes it or computes with it."
+    },
+    {
+      "path": "packages/cart/src/modules/cart/api/carts/route.ts",
+      "pattern": "grand_total_gross_amount|grandTotalGrossAmount",
+      "reason": "Cart admin list row (cart spec \u00a710.2, D-CA4a-1 = A, RL-34): returns the generated sort column as a decimal string next to currencyCode, a read-only projection of carts.totals; no code computes with it."
+    }
+  ]
 }

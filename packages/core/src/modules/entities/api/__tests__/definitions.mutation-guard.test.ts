@@ -25,11 +25,14 @@ const mockCache = {
   deleteByTags: jest.fn(async () => undefined),
 }
 
+const getModuleConfigValue = jest.fn(async () => false)
+
 const container = {
   resolve: (key: string) => {
     if (key === 'rbacService') return { getGrantedFeatures }
     if (key === 'em') return mockEm
     if (key === 'cache') return mockCache
+    if (key === 'moduleConfigService') return { getValue: getModuleConfigValue }
     return null
   },
 }
@@ -109,6 +112,7 @@ const jsonRequest = (url: string, method: string, body: unknown) =>
 describe('entities write routes — mutation guard lifecycle (issue #3226)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    getModuleConfigValue.mockResolvedValue(false)
     registerMutationGuards([{
       moduleId: 'entities',
       guards: [{
@@ -222,6 +226,24 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
   describe('POST /api/entities/definitions/batch', () => {
     const body = { entityId: 'mod:thing', definitions: [{ key: 'color', kind: 'text' }] }
 
+    it.each([false, true])('preserves restriction when a guard clears the decision (existing=%s)', async (existing) => {
+      const entity = { id: 'restricted-entity', entityId: 'mod:thing', accessRestricted: true, updatedAt: new Date() }
+      if (existing) mockEm.findOne.mockResolvedValueOnce(entity)
+      getModuleConfigValue.mockResolvedValue(true)
+      validateGuard.mockImplementation(async (input: { resourceKind: string }) => ({
+        ok: true,
+        ...(input.resourceKind === 'entities.entity' ? { modifiedPayload: { accessRestricted: undefined } } : {}),
+      }))
+      const response = await DEFINITIONS_BATCH_POST(jsonRequest('http://x/api/entities/definitions/batch', 'POST', {
+        entityId: 'mod:thing', definitions: [], entityMetadata: { label: 'Restricted', accessRestricted: false },
+      }))
+      expect(response.status).toBe(200)
+      const saved = mockEm.persist.mock.calls.map(([record]) => record as Record<string, unknown>)
+        .find((record) => record.label === 'Restricted')
+      expect(saved).toMatchObject({ accessRestricted: true })
+      if (!existing) expect(getModuleConfigValue).toHaveBeenCalledWith('entities', 'newEntitiesRestrictedByDefault', expect.anything())
+    })
+
     it('blocks the batch before opening a transaction when the guard rejects', async () => {
       block()
       const response = await DEFINITIONS_BATCH_POST(jsonRequest('http://x/api/entities/definitions/batch', 'POST', body))
@@ -244,6 +266,16 @@ describe('entities write routes — mutation guard lifecycle (issue #3226)', () 
 
   describe('POST /api/entities/definitions/restore', () => {
     const body = { entityId: 'mod:thing', key: 'color' }
+
+    it('keeps a reserved address definition inactive on restore', async () => {
+      allow()
+      const request = { entityId: 'customers:customer_address', key: 'tax_id' }
+      mockEm.findOne.mockResolvedValue({ ...request, id: 'def-1', kind: 'text', isActive: false })
+      const response = await DEFINITIONS_RESTORE_POST(jsonRequest('http://x/api/entities/definitions/restore', 'POST', request))
+      expect(response.status).toBe(400)
+      expect(mockEm.flush).not.toHaveBeenCalled()
+      expect(afterSuccess).not.toHaveBeenCalled()
+    })
 
     it('blocks the restore when the guard rejects the mutation', async () => {
       block()

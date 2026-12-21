@@ -37,6 +37,7 @@ import {
 import {
   commandScopeWhere,
   type CommandScopeWhere,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   requireCustomerEntity,
@@ -63,7 +64,8 @@ import {
   type DealClosureOutcome,
   type PipelineStageSnapshot,
 } from '../lib/closureStage'
-import { canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
+import { canonicalDealStatus, isClosedDealStatus, type DealStatusVocabulary } from '../lib/dealStatus'
+import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
 import { findDefaultPipelineStage } from '../lib/dictionaryDefaults'
 import { dealReopenFeatures, isDealClosedForReopen } from '../lib/dealReopen'
 import { resolveEffectivePipelineStage } from '../lib/effectiveDealPipelineStage'
@@ -71,6 +73,7 @@ import { isTerminalPipelineOutcomeLabel } from '../components/detail/pipelineSta
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveStageDefaultProbability } from '../lib/stageDefaultProbability'
+import { requireInteractionUsersInScope } from '../lib/interactionUsers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { decimalToString, parseDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
 
@@ -156,14 +159,14 @@ async function resolveRestorablePipelineStageId(
   return stage ? pipelineStageId : null
 }
 
-function resolveRequestedClosureOutcome(input: DealUpdateInput): DealClosureOutcome | null {
+function resolveRequestedClosureOutcome(input: DealUpdateInput, vocabulary: DealStatusVocabulary): DealClosureOutcome | null {
   if (input.closureOutcome === 'won' || input.closureOutcome === 'lost') {
     return input.closureOutcome
   }
   // `win` / `lost` are what the UI closure flows persist; `won` / `lost` are the
   // spellings the AI stage tool persists (`loose` before 0.7.1). Both must derive the same
   // closure outcome so every closed deal lands in the pipeline's terminal stage (#5107).
-  return dealClosureOutcomeFromStatus(input.status)
+  return dealClosureOutcomeFromStatus(input.status, vocabulary)
 }
 
 async function resolvePipelineStageValue(
@@ -299,13 +302,33 @@ async function upsertDealStageTransition(
 
 async function deleteDealStageTransitions(em: EntityManager, deal: CustomerDeal): Promise<void> {
   try {
-    await em.nativeDelete(CustomerDealStageTransition, { deal: deal.id })
+    if (em.isInTransaction?.()) {
+      await em.transactional(async (stageEm) => {
+        await stageEm.nativeDelete(CustomerDealStageTransition, { deal: deal.id })
+      }, { clear: true })
+    } else {
+      await em.nativeDelete(CustomerDealStageTransition, { deal: deal.id })
+    }
   } catch (error) {
     if (!isMissingDealStageTransitionTable(error)) {
       throw error
     }
     warnMissingDealStageTransitionTable('customers.commands.deals.deleteTransitions')
   }
+}
+
+function removeDeal(em: EntityManager, deal: CustomerDeal): Promise<void> {
+  return withAtomicFlush(em, [async () => {
+    await deleteDealStageTransitions(em, deal)
+    await em.nativeDelete(CustomerDealPersonLink, { deal })
+    await em.nativeDelete(CustomerDealCompanyLink, { deal })
+    await em.nativeDelete(CustomFieldValue, {
+      entityId: DEAL_ENTITY_ID,
+      recordId: deal.id,
+      $or: [{ tenantId: deal.tenantId }, { tenantId: null }],
+    })
+    em.remove(deal)
+  }], { transaction: true })
 }
 
 async function restoreDealStageTransitions(
@@ -350,6 +373,7 @@ type DealSnapshot = {
     ownerUserId: string | null
     createdByUserId: string | null
     source: string | null
+    dealType?: string | null
     closureOutcome: string | null
     lossReasonId: string | null
     lossNotes: string | null
@@ -430,6 +454,7 @@ async function loadDealSnapshot(
       ownerUserId: deal.ownerUserId ?? null,
       createdByUserId: deal.createdByUserId ?? null,
       source: deal.source ?? null,
+      dealType: deal.dealType ?? null,
       closureOutcome: deal.closureOutcome ?? null,
       lossReasonId: deal.lossReasonId ?? null,
       lossNotes: deal.lossNotes ?? null,
@@ -634,8 +659,11 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     const parsed = withExactAmounts(parsedInput, rawInput, ['valueAmount'] as const)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, parsed.tenantId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
+    await requireInteractionUsersInScope(em, parsed, { ownerUserId: parsed.ownerUserId })
     const createdByUserId = resolveCreatorUserId(ctx, { tenantId: parsed.tenantId })
     const normalizedTransitionAuthorUserId = normalizeAuthorUserId(null, ctx.auth)
     let deal!: CustomerDeal
@@ -680,7 +708,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
           tenantId: parsed.tenantId,
           title: parsed.title,
           description: parsed.description ?? null,
-          status: parsed.status ?? 'open',
+          status: canonicalDealStatus(parsed.status ?? 'open', vocabulary),
           pipelineStage: pipelineStageValue,
           pipelineId: pipelineAssignment.pipelineId,
           pipelineStageId: pipelineAssignment.pipelineStageId,
@@ -691,6 +719,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
           ownerUserId: parsed.ownerUserId ?? null,
           createdByUserId,
           source: parsed.source ?? null,
+          dealType: parsed.dealType ?? null,
           closureOutcome: parsed.closureOutcome ?? null,
           lossReasonId: parsed.lossReasonId ?? null,
           lossNotes: parsed.lossNotes ?? null,
@@ -766,13 +795,20 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     const dealId = logEntry?.resourceId
     if (!dealId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const deal = await findOneWithDecryption(em, CustomerDeal, { id: dealId })
+    const deal = await findOneWithDecryption(em, CustomerDeal, { id: dealId, ...commandScopeWhere(ctx) })
     if (!deal) return
-    await deleteDealStageTransitions(em, deal)
-    await em.nativeDelete(CustomerDealPersonLink, { deal })
-    await em.nativeDelete(CustomerDealCompanyLink, { deal })
-    em.remove(deal)
-    await em.flush()
+    ensureTenantScope(ctx, deal.tenantId)
+    ensureOrganizationScope(ctx, deal.organizationId)
+    const de = (ctx.container.resolve('dataEngine') as DataEngine)
+    await removeDeal(em, deal)
+    await emitCrudUndoSideEffects({
+      dataEngine: de,
+      action: 'deleted',
+      entity: deal,
+      identifiers: { id: deal.id, organizationId: deal.organizationId, tenantId: deal.tenantId },
+      indexer: dealCrudIndexer,
+      events: dealCrudEvents,
+    })
   },
   redo: async ({ logEntry, ctx }) => {
     const after = resolveRedoSnapshot<DealSnapshot>(logEntry)
@@ -805,6 +841,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
         ownerUserId: after.deal.ownerUserId,
         createdByUserId: after.deal.createdByUserId ?? null,
         source: after.deal.source,
+        dealType: after.deal.dealType ?? null,
         closureOutcome: after.deal.closureOutcome,
         lossReasonId: after.deal.lossReasonId,
         lossNotes: after.deal.lossNotes,
@@ -884,6 +921,7 @@ const updateDealCommand = {
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
 
+    const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, record.tenantId)
     let previousStatus = record.status
     let previousPipelineStageId = record.pipelineStageId ?? null
     const normalizedTransitionAuthorUserId = normalizeAuthorUserId(null, ctx.auth)
@@ -921,7 +959,8 @@ const updateDealCommand = {
       phases: [
         async () => {
           let reopenPipelineId: string | null = null
-          if (reopen) {
+          requestedClosureOutcome = resolveRequestedClosureOutcome(parsed, vocabulary)
+          if (reopen || parsed.status !== undefined || parsed.closureOutcome !== undefined) {
             const { translate } = await resolveTranslations()
             const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
             const current = await findOneWithDecryption(em, CustomerDeal, {
@@ -931,6 +970,34 @@ const updateDealCommand = {
             }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
             if (!current) throw notFound(translate('customers.deals.reopen.notFound', 'Deal not found.'))
             record = current
+            if (!reopen) {
+              if (isDealClosedForReopen(record, vocabulary)) {
+                const nextStatus = parsed.status ?? record.status
+                const clearsOutcome = parsed.status !== undefined
+                  && !requestedClosureOutcome
+                  && !isClosedDealStatus(canonicalDealStatus(parsed.status, vocabulary), vocabulary)
+                const nextOutcome = parsed.closureOutcome !== undefined
+                  ? parsed.closureOutcome
+                  : requestedClosureOutcome && parsed.pipelineStageId === undefined
+                    ? requestedClosureOutcome
+                    : clearsOutcome ? null : record.closureOutcome
+                if (!isDealClosedForReopen({ status: nextStatus, closureOutcome: nextOutcome }, vocabulary)) {
+                  await ensureReopenAccess(ctx, em, record)
+                }
+              }
+              await enforceCommandOptimisticLockWithGuards(ctx.container, {
+                resourceKind: 'customers.deal',
+                resourceId: record.id,
+                current: record.updatedAt,
+                request: ctx.request ?? null,
+              })
+            }
+            previousStatus = record.status
+            previousPipelineStageId = record.pipelineStageId ?? null
+          }
+          if (reopen) {
+            const { translate } = await resolveTranslations()
+            const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
             await ensureReopenAccess(ctx, em, record)
             await enforceCommandOptimisticLockWithGuards(ctx.container, {
               resourceKind: 'customers.deal',
@@ -938,7 +1005,7 @@ const updateDealCommand = {
               current: record.updatedAt,
               request: ctx.request ?? null,
             })
-            if (!isDealClosedForReopen(record)) {
+            if (!isDealClosedForReopen(record, vocabulary)) {
               throw conflict(translate('customers.deals.reopen.alreadyOpen', 'The deal is already open.'))
             }
             reopenPipelineId = record.pipelineId ?? (await resolveEffectivePipelineStage(em, record, scope))?.pipelineId ?? null
@@ -950,7 +1017,10 @@ const updateDealCommand = {
             await ctx.beforeTransactionalWrite?.(em, reopen)
           }
 
-          requestedClosureOutcome = resolveRequestedClosureOutcome(parsed)
+          if (parsed.ownerUserId && parsed.ownerUserId !== record.ownerUserId) {
+            await requireInteractionUsersInScope(em, record, { ownerUserId: parsed.ownerUserId })
+          }
+
           const requestedPipelineId = reopen
             ? reopenPipelineId
             : parsed.pipelineId !== undefined ? parsed.pipelineId ?? null : record.pipelineId ?? null
@@ -959,6 +1029,7 @@ const updateDealCommand = {
               ? await loadClosurePipelineStageSnapshot(em, {
                 pipelineId: requestedPipelineId,
                 closureOutcome: requestedClosureOutcome,
+                vocabulary,
                 tenantId: record.tenantId,
                 organizationId: record.organizationId,
               })
@@ -978,7 +1049,7 @@ const updateDealCommand = {
               ? await loadPipelineStageSnapshot(em, requestedPipelineStageId, record.tenantId, record.organizationId, reopen ? LockMode.PESSIMISTIC_READ : undefined)
               : null
           )
-          if (reopen && nextStageSnapshot && isTerminalPipelineOutcomeLabel(nextStageSnapshot.label)) {
+          if (reopen && nextStageSnapshot && isTerminalPipelineOutcomeLabel(nextStageSnapshot.label, vocabulary)) {
             const { translate } = await resolveTranslations()
             throw badRequest(translate('customers.deals.reopen.invalidStage', 'Choose an open stage in this deal’s pipeline.'))
           }
@@ -1015,7 +1086,7 @@ const updateDealCommand = {
         () => {
           if (parsed.title !== undefined) record.title = parsed.title
           if (parsed.description !== undefined) record.description = parsed.description ?? null
-          if (parsed.status !== undefined) record.status = parsed.status ?? record.status
+          if (parsed.status !== undefined) record.status = canonicalDealStatus(parsed.status ?? record.status, vocabulary)
           if (requestedPipelineStageValue !== undefined) record.pipelineStage = requestedPipelineStageValue
           if (reopen || parsed.pipelineId !== undefined || (pipelineStageAssignmentChanged && nextStageSnapshot)) {
             record.pipelineId = nextPipelineAssignment.pipelineId
@@ -1033,6 +1104,7 @@ const updateDealCommand = {
           if (parsed.expectedCloseAt !== undefined) record.expectedCloseAt = parsed.expectedCloseAt ?? null
           if (parsed.ownerUserId !== undefined) record.ownerUserId = parsed.ownerUserId ?? null
           if (parsed.source !== undefined) record.source = parsed.source ?? null
+          if (parsed.dealType !== undefined) record.dealType = parsed.dealType ?? null
           if (parsed.closureOutcome !== undefined) record.closureOutcome = parsed.closureOutcome ?? null
           // Derive the outcome only when the status spelling alone drives the closure —
           // the same condition that triggers the terminal-stage move below — so an
@@ -1048,7 +1120,7 @@ const updateDealCommand = {
             // Canonicalize first: `dealClosureOutcomeFromStatus` above already matches
             // case-insensitively, so matching `closed` exactly would let `Closed` through
             // this guard and null the operator's loss notes.
-            !isClosedDealStatus(canonicalDealStatus(parsed.status)) &&
+            !isClosedDealStatus(canonicalDealStatus(parsed.status, vocabulary), vocabulary) &&
             record.closureOutcome !== null
           ) {
             record.closureOutcome = null
@@ -1120,7 +1192,7 @@ const updateDealCommand = {
     // null-scoped event before trigger matching.
     const newStatus = record.status
     // `loose` stays mapped here for deals written before the 0.7.1 rename.
-    const normalizedStatus = newStatus === 'win' ? 'won' : newStatus === 'loose' ? 'lost' : newStatus
+    const normalizedStatus = dealClosureOutcomeFromStatus(newStatus, vocabulary)
     if (previousStatus !== newStatus && (normalizedStatus === 'won' || normalizedStatus === 'lost')) {
       const closureEvent = normalizedStatus === 'won' ? 'customers.deal.won' : 'customers.deal.lost'
       try {
@@ -1181,6 +1253,8 @@ const updateDealCommand = {
     const payload = extractUndoPayload<DealUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    ensureTenantScope(ctx, before.deal.tenantId)
+    ensureOrganizationScope(ctx, before.deal.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const normalizedTransitionAuthorUserId = normalizeAuthorUserId(null, ctx.auth)
     const revertedStageSnapshot = before.deal.pipelineStageId
@@ -1188,9 +1262,12 @@ const updateDealCommand = {
       : null
     const restoredPipelineStageId = revertedStageSnapshot ? before.deal.pipelineStageId : null
     const restoredPipelineStageValue = await resolveLegacyPipelineStageValue(em, before.deal.pipelineStage, before.deal)
-    let deal = await findOneWithDecryption(em, CustomerDeal, { id: before.deal.id })
-    const isNewDeal = deal === null
-    if (!deal) {
+    const scope = { tenantId: before.deal.tenantId, organizationId: before.deal.organizationId }
+    const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, scope.tenantId)
+    const existingDeal = await findOneWithDecryption(em, CustomerDeal, { id: before.deal.id, ...scope })
+    const isNewDeal = existingDeal === null
+    let deal: CustomerDeal
+    if (!existingDeal) {
       deal = em.create(CustomerDeal, {
         id: before.deal.id,
         organizationId: before.deal.organizationId,
@@ -1208,11 +1285,14 @@ const updateDealCommand = {
         ownerUserId: before.deal.ownerUserId,
         createdByUserId: before.deal.createdByUserId ?? null,
         source: before.deal.source,
+        dealType: before.deal.dealType ?? null,
         closureOutcome: before.deal.closureOutcome,
         lossReasonId: before.deal.lossReasonId,
         lossNotes: before.deal.lossNotes,
       })
       em.persist(deal)
+    } else {
+      deal = existingDeal
     }
     const existingTransition = before.deal.pipelineStageId
       ? before.transitions.find((transition) => transition.stageId === before.deal.pipelineStageId) ?? null
@@ -1224,6 +1304,21 @@ const updateDealCommand = {
       !!(revertedStageSnapshot?.label ?? before.deal.pipelineStage ?? existingTransition?.stageLabel)
 
     await withAtomicFlush(em, [
+      async () => {
+        if (isNewDeal) return
+        const current = await findOneWithDecryption(em, CustomerDeal, {
+          id: before.deal.id,
+          ...scope,
+        }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
+        if (!current) {
+          const { translate } = await resolveTranslations()
+          throw notFound(translate('customers.deals.reopen.notFound', 'Deal not found.'))
+        }
+        deal = current
+        if (isDealClosedForReopen(deal, vocabulary) && !isDealClosedForReopen(before.deal, vocabulary)) {
+          await ensureReopenAccess(ctx, em, deal)
+        }
+      },
       () => {
         deal.title = before.deal.title
         deal.description = before.deal.description
@@ -1237,6 +1332,7 @@ const updateDealCommand = {
         deal.expectedCloseAt = coerceSnapshotDate(before.deal.expectedCloseAt, 'expectedCloseAt')
         deal.ownerUserId = before.deal.ownerUserId
         deal.source = before.deal.source
+        if (before.deal.dealType !== undefined) deal.dealType = before.deal.dealType ?? null
         deal.closureOutcome = before.deal.closureOutcome
         deal.lossReasonId = before.deal.lossReasonId
         deal.lossNotes = before.deal.lossNotes
@@ -1331,14 +1427,8 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       if (!record) throw notFound('Deal not found')
       ensureTenantScope(ctx, record.tenantId)
       ensureOrganizationScope(ctx, record.organizationId)
-      await deleteDealStageTransitions(em, record)
-      await em.nativeDelete(CustomerDealPersonLink, { deal: record })
-      await em.nativeDelete(CustomerDealCompanyLink, { deal: record })
-      await em.nativeDelete(CustomFieldValue, { entityId: DEAL_ENTITY_ID, recordId: record.id })
-      em.remove(record)
-      await em.flush()
-
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
+      await removeDeal(em, record)
       await emitCrudSideEffects({
         dataEngine: de,
         action: 'deleted',
@@ -1375,49 +1465,61 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       const payload = extractUndoPayload<DealUndoPayload>(logEntry)
       const before = payload?.before
       if (!before) return
+      const { id, tenantId, organizationId } = before.deal
+      ensureTenantScope(ctx, tenantId)
+      ensureOrganizationScope(ctx, organizationId)
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      let deal = await findOneWithDecryption(em, CustomerDeal, { id: before.deal.id })
-      const isNewDeal = deal === null
-      if (!deal) {
-        deal = em.create(CustomerDeal, {
-          id: before.deal.id,
-          organizationId: before.deal.organizationId,
-          tenantId: before.deal.tenantId,
-          title: before.deal.title,
-          description: before.deal.description,
-          status: before.deal.status,
-          pipelineStage: await resolveLegacyPipelineStageValue(em, before.deal.pipelineStage, before.deal),
-          pipelineId: before.deal.pipelineId,
-          pipelineStageId: await resolveRestorablePipelineStageId(
-            em,
-            before.deal.pipelineStageId,
-            before.deal.tenantId,
-            before.deal.organizationId,
-          ),
-          valueAmount: before.deal.valueAmount,
-          valueCurrency: before.deal.valueCurrency,
-          probability: before.deal.probability,
-          expectedCloseAt: coerceSnapshotDate(before.deal.expectedCloseAt, 'expectedCloseAt'),
-          ownerUserId: before.deal.ownerUserId,
-          createdByUserId: before.deal.createdByUserId ?? null,
-          source: before.deal.source,
-          closureOutcome: before.deal.closureOutcome,
-          lossReasonId: before.deal.lossReasonId,
-          lossNotes: before.deal.lossNotes,
-        })
-        em.persist(deal)
-      }
+      const de = (ctx.container.resolve('dataEngine') as DataEngine)
+      const resetValues = buildCustomFieldResetMap(before.custom, undefined)
+      let deal!: CustomerDeal
       await withAtomicFlush(em, [
         async () => {
-          if (!isNewDeal) await lockDealForLinkUpdate(em, deal)
-          await syncDealPeople(em, deal, before.people, before.primaryPersonEntityId)
+          const existing = await findOneWithDecryption(em, CustomerDeal, { id, tenantId, organizationId })
+          if (existing) {
+            await lockDealForLinkUpdate(em, existing)
+            deal = existing
+            return
+          }
+          deal = em.create(CustomerDeal, {
+            id,
+            tenantId,
+            organizationId,
+            title: before.deal.title,
+            description: before.deal.description,
+            status: before.deal.status,
+            pipelineStage: await resolveLegacyPipelineStageValue(em, before.deal.pipelineStage, before.deal),
+            pipelineId: before.deal.pipelineId,
+            pipelineStageId: await resolveRestorablePipelineStageId(em, before.deal.pipelineStageId, tenantId, organizationId),
+            valueAmount: before.deal.valueAmount,
+            valueCurrency: before.deal.valueCurrency,
+            probability: before.deal.probability,
+            expectedCloseAt: coerceSnapshotDate(before.deal.expectedCloseAt, 'expectedCloseAt'),
+            ownerUserId: before.deal.ownerUserId,
+            createdByUserId: before.deal.createdByUserId ?? null,
+            source: before.deal.source,
+            dealType: before.deal.dealType ?? null,
+            closureOutcome: before.deal.closureOutcome,
+            lossReasonId: before.deal.lossReasonId,
+            lossNotes: before.deal.lossNotes,
+          })
+          em.persist(deal)
         },
+        () => syncDealPeople(em, deal, before.people, before.primaryPersonEntityId),
         () => syncDealCompanies(em, deal, before.companies),
         () => deleteDealStageTransitions(em, deal),
         () => restoreDealStageTransitions(em, deal, before.transitions),
+        () => setCustomFieldsIfAny({
+          dataEngine: de,
+          transactionalEm: em,
+          entityId: DEAL_ENTITY_ID,
+          recordId: deal.id,
+          organizationId: deal.organizationId,
+          tenantId: deal.tenantId,
+          values: resetValues,
+          notify: false,
+        }),
       ], { transaction: true })
 
-      const de = (ctx.container.resolve('dataEngine') as DataEngine)
       await emitCrudUndoSideEffects({
         dataEngine: de,
         action: 'created',
@@ -1430,19 +1532,6 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
         indexer: dealCrudIndexer,
         events: dealCrudEvents,
       })
-
-      const resetValues = buildCustomFieldResetMap(before.custom, undefined)
-      if (Object.keys(resetValues).length) {
-        await setCustomFieldsIfAny({
-          dataEngine: de,
-          entityId: DEAL_ENTITY_ID,
-          recordId: deal.id,
-          organizationId: deal.organizationId,
-          tenantId: deal.tenantId,
-          values: resetValues,
-          notify: false,
-        })
-      }
     },
   }
 

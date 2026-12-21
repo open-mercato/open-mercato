@@ -33,6 +33,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] `tenantId` and `organizationId` supplied to decryption helpers
 - [ ] No hand-rolled AES/KMS — use `TenantDataEncryptionService`
 - [ ] GDPR-relevant fields update encryption defaults in `src/modules/entities/lib/encryptionDefaults.ts`
+- [ ] Every new database table is registered in the owning module's `privacy.ts` (`dataClasses` or `exemptTables` with a reason), and `privacy-coverage-baseline.json` did not grow
 - [ ] No sensitive fields (passwords, tokens, SSNs, bank accounts) exposed in search indexes
 - [ ] `fieldPolicy.excluded` defined for sensitive fields in search config
 - [ ] `fieldPolicy.hashOnly` used for PII needing exact-match but not fuzzy search
@@ -40,8 +41,8 @@ Apply every applicable section based on which files changed. Skip sections that 
 
 ## 3. Data Integrity & ORM
 
-- [ ] No hand-written migrations — entities updated, `yarn db:generate` used
-- [ ] When entities changed, corresponding generated migration file is included in the diff
+- [ ] `yarn db:generate` is the default for entity schema changes; targeted scoped SQL migrations (e.g., data migrations or avoiding unrelated generator churn) are permitted; schema changes must come with an updated `migrations/.snapshot-open-mercato.json` (per `packages/core/AGENTS.md`)
+- [ ] When entities changed, the corresponding migration file and updated `.snapshot-open-mercato.json` are included in the diff
 - [ ] UUID primary keys with `defaultRaw: 'gen_random_uuid()'`
 - [ ] Standard columns present: `id`, `created_at`, `updated_at`, `organization_id`, `tenant_id`
 - [ ] Soft delete via `deleted_at` (not hard delete for historical records)
@@ -63,7 +64,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] `metadata` exported with auth guard declarations
 - [ ] `makeCrudRoute` used with `indexer: { entityType }` for query index coverage
 - [ ] Zod validation on all request inputs
-- [ ] Tenant scoping applied in all queries
+- [ ] Tenant scoping applied in all queries, in the organization the user selected: custom handlers use `resolveAuthorizedOrganizationIdForRequest` / `resolveOrganizationScopeForRequest`, never raw `auth.orgId` or `resolveActiveOrganizationId(auth)` (both give a non-superadmin the home organization); a superadmin branch that drops scope filters states why
 - [ ] Public request/OpenAPI schemas do not accept or require runtime `tenantId` / `organizationId`; handlers derive scope from trusted context and ignore same-named payload fields
 - [ ] `apiCall`/`apiCallOrThrow` used — no raw `fetch`
 - [ ] `readJsonSafe(response, fallback)` for JSON parsing — no `.json().catch()`
@@ -167,6 +168,10 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] `pageSize` <= 100
 - [ ] Exports: `buildCrudExportUrl` + `exportOptions` on `DataTable`
 
+### Data loading
+- [ ] No org data in module-level caches, globals or a private `QueryClient` unless keyed by `useOrganizationScopeVersion()`; shell chrome outside page content has the hook in its deps (page content remounts on an organization switch)
+- [ ] Browser-side bulk loops use `runBulkDelete` / `runClientBulkOperation`, not a page-local loop
+
 ### Feedback & States
 - [ ] `flash()` for all user feedback — never `alert()` or custom toast
 - [ ] `LoadingMessage` and `ErrorMessage` from `@open-mercato/ui/backend/detail`
@@ -249,11 +254,14 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] Standalone Jest files import `describe` / `it` or `test` / `expect` / `jest` from `@jest/globals` when the app `tsconfig` does not provide Jest globals, and the focused test command discovers and executes them
 - [ ] Concurrency-sensitive commands have an executable two-contender test plus deterministic-retry assertion; lifecycle tests distinguish create-undo from delete-undo
 - [ ] New API behavior is covered by route-level integration tests
+- [ ] Tests of selected-organization-dependent behavior include a non-superadmin case where selected organization ≠ home organization (`createMultiOrgAdmin`); tests of code with a superadmin-specific branch also keep a superadmin case (missing either is a finding)
 - [ ] Missing test coverage is explicitly called out in review findings with proposed test files/cases
 
 ## 21. Backward Compatibility (Critical)
 
 Every item below refers to `BACKWARD_COMPATIBILITY.md` (linked from root `AGENTS.md`). A violation is **Critical** unless the deprecation protocol is fully followed.
+
+Modules listed under "Pre-GA Modules Exemption" in `BACKWARD_COMPATIBILITY.md` are exempt from this section for their own surfaces, except the `upgrade-notes/unreleased/` fragment, which is still required; shared/core contracts they touch are not exempt.
 
 ### Convention Files & Auto-Discovery
 - [ ] No convention file renamed or removed (`index.ts`, `acl.ts`, `setup.ts`, `ce.ts`, `search.ts`, `events.ts`, `translations.ts`, `notifications.ts`, `di.ts`, `cli.ts`, etc.)
@@ -327,7 +335,7 @@ Every item below refers to `BACKWARD_COMPATIBILITY.md` (linked from root `AGENTS
 ### Deprecation Protocol (when changing any of the above)
 - [ ] `@deprecated` JSDoc added with migration guidance and `earliest-removal=X.Y.Z`
 - [ ] Bridge provided (re-export, alias, or dual-emit) for at least one minor version
-- [ ] Documented in UPGRADE_NOTES.md
+- [ ] Documented in `upgrade-notes/unreleased/` (plus `upgrade-notes/compatibility-records/` for contract-surface records or `upgrade-notes/security-exceptions/` for Emergency Security Exceptions; never edit `UPGRADE_NOTES.md` directly or append dated entries / manual index links to `BACKWARD_COMPATIBILITY.md` in feature/fix PRs)
 - [ ] Spec in `.ai/specs/` with "Migration & Backward Compatibility" section
 
 ## 23. Observability & Error Reporting
@@ -355,6 +363,7 @@ Flag any of these patterns as violations:
 | Contract surface change without spec + migration section | Critical | Create spec with "Migration & Backward Compatibility" section |
 | Direct ORM relationships between modules | Critical | Use FK IDs, fetch separately |
 | Missing `organization_id` filter on tenant queries | Critical | Add tenant scoping |
+| Custom route scoped to raw `auth.orgId` / `resolveActiveOrganizationId(auth)` (home organization) | High | `resolveAuthorizedOrganizationIdForRequest` (single organization) or `resolveOrganizationScopeForRequest` (lists) |
 | Raw `em.find`/`em.findOne` without decryption | High | Use `findWithDecryption` |
 | Missing `openApi` export on API route | High | Add OpenAPI spec export |
 | Missing `metadata` export on subscriber/worker | High | Add metadata with required fields |
@@ -363,7 +372,7 @@ Flag any of these patterns as violations:
 | Custom table instead of `DataTable` | Medium | Refactor to use `DataTable` |
 | `any` type | Medium | Use zod + `z.infer` |
 | Hardcoded user-facing string | Medium | Use i18n translation key |
-| Hand-written migration | Medium | Delete and run `yarn db:generate` |
+| Unsynced or unscoped hand-written migration (schema change without a `.snapshot-open-mercato.json` update) | Medium | Run `yarn db:generate` or update the module's `.snapshot-open-mercato.json` to match the scoped SQL migration |
 | Behavior change without unit/integration test coverage | High | Add focused unit/integration tests for changed paths |
 | `alert()` or custom toast | Medium | Use `flash()` |
 | One-letter variable name | Low | Use descriptive name |

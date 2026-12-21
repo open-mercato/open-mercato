@@ -11,6 +11,7 @@ import { bootstrap, bootstrapProcessRoot, finalizeProcessRoot } from '../bootstr
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/db/mikro', () => ({ getOrm: jest.fn() }))
 jest.mock('@open-mercato/events/index', () => jest.requireActual('../../../events/src/index'), { virtual: true })
 jest.mock('@open-mercato/cache', () => ({ createCacheService: () => ({ close: jest.fn().mockResolvedValue(undefined) }) }))
 jest.mock('@open-mercato/shared/lib/ratelimit/service', () => ({
@@ -58,6 +59,25 @@ beforeEach(() => {
   modulesMock.mockReturnValue([])
 })
 
+it('can replay the legacy encryption registration after disposing the first caller', async () => {
+  const first = createContainer().register({ em: asValue({ id: 'first' }) })
+  await bootstrap(first)
+  const service = first.resolve('tenantEncryptionService')
+  const registration = first.registrations.tenantEncryptionService
+  await first.dispose()
+  const second = createContainer().register({
+    em: asValue({ id: 'second' }),
+    cache: asValue({}),
+    tenantEncryptionService: registration,
+  })
+  try {
+    expect(second.resolve('tenantEncryptionService')).not.toBe(service)
+    expect(second.resolve('tenantEncryptionService').em).toBe(second.resolve('em'))
+  } finally {
+    await second.dispose()
+  }
+})
+
 it('keeps process infrastructure across generations and encryption bound to the resolving caller', async () => {
   const firstRoot = createContainer()
   const secondRoot = createContainer()
@@ -102,6 +122,33 @@ it('closes the KMS driver and preserves default termination or an existing shutd
     if (onExit) process.removeListener('beforeExit', onExit[1])
     delete (globalThis as Record<symbol, unknown>)[Symbol.for('@open-mercato/core/kms-driver-shutdown')]
     jest.restoreAllMocks()
+  }
+})
+
+it('probes the deployment KMS binding once per process and refuses a fenced database without a selected driver', async () => {
+  const { getOrm } = jest.requireMock('@open-mercato/shared/lib/db/mikro') as { getOrm: jest.Mock }
+  const execute = jest.fn(async () => [{ status: 'fenced', maintenance_fence_reason: 'rewrap-in-progress' }])
+  getOrm.mockResolvedValue({ em: { getConnection: () => ({ execute }) } })
+  const previousUrl = process.env.DATABASE_URL
+  const previousSelector = process.env.OM_KMS_DRIVER
+  process.env.DATABASE_URL = 'postgres://kms-binding-probe.invalid/app'
+  delete process.env.OM_KMS_DRIVER
+  await kmsDriver.resetKmsDriverStateForTests()
+  try {
+    await expect(bootstrapProcessRoot(createContainer())).rejects.toMatchObject({ code: 'maintenance_fenced' })
+    expect(execute).toHaveBeenCalledTimes(2)
+    expect(String(execute.mock.calls[0]?.[0])).toContain('enterprise_kms_bindings')
+    expect(String(execute.mock.calls[1]?.[0])).toContain("to_regclass('module_configs')")
+
+    execute.mockResolvedValue([])
+    await prepareProcessRoot(createContainer())
+    await prepareProcessRoot(createContainer())
+    expect(execute).toHaveBeenCalledTimes(4)
+  } finally {
+    if (previousUrl === undefined) delete process.env.DATABASE_URL
+    else process.env.DATABASE_URL = previousUrl
+    if (previousSelector !== undefined) process.env.OM_KMS_DRIVER = previousSelector
+    await kmsDriver.resetKmsDriverStateForTests()
   }
 })
 
@@ -199,6 +246,21 @@ it('an explicit queued-job resolver preserves the active job context', async () 
   expect(seen).toEqual(['job'])
 })
 
+
+it('a targeted queued retry through the bootstrapped bus runs only the named subscribers', async () => {
+  const root = createContainer()
+  const seen: string[] = []
+  registerProcessEventSetup(root, (bus) => {
+    bus.on('probe.retried', () => { seen.push('webhook') }, { persistent: true, id: 'probe.webhook' })
+    bus.on('probe.retried', () => { seen.push('failed') }, { persistent: true, id: 'probe.failed' })
+  })
+  await prepareProcessRoot(root)
+  const job = root.createScope().register({ identity: asValue('job') })
+  await job.resolve<EventBus>('eventBus')
+    .dispatchQueued!('probe.retried', {}, undefined, job.resolve.bind(job), job, ['probe.failed'])
+  expect(seen).toEqual(['failed'])
+  await Promise.all([job.dispose(), root.dispose()])
+})
 
 it('includes late app event hooks once and delivers them with each caller context', async () => {
   const root = createContainer()

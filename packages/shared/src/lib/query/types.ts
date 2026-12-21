@@ -1,5 +1,6 @@
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { Profiler } from '../profiler'
+import type { AccessSubject, RowAccessTerm } from '../access/types'
 import type { CiphertextSearchWarning } from './ciphertext-search-warning'
 import type { ResolvedCustomFieldDefinitions } from '../crud/custom-field-definition-index'
 
@@ -93,6 +94,8 @@ export type QueryJoinEdge = {
   to: {
     field: string
   }
+  /** Disable organization scoping for a tenant-wide joined entity. */
+  organizationScoped?: false
   type?: 'left' | 'inner'
 }
 
@@ -117,6 +120,12 @@ export type QueryOptions = {
   // Accept classic array syntax or Mongo-style object syntax
   filters?: Filter[] | Where
   sort?: Sort[]
+  /**
+   * Optional ordered list of candidate record IDs used for pre-slice relevance
+   * ranking when no explicit sort is requested. Ties or rows outside the list
+   * fall back to `id ASC`.
+   */
+  preferredIdOrder?: string[]
   page?: Page
   organizationId?: string // enforce multi-tenant scope
   tenantId?: string // enforce tenant scope
@@ -170,6 +179,18 @@ export type QueryOptions = {
    * reader and ignores it.
    */
   forceCustomEntityStorage?: boolean
+  /**
+   * Who is reading. Required by both engines for every entity that a registered
+   * `accessScopeQueryHook` governs; ignored when no hook is registered.
+   */
+  accessSubject?: AccessSubject
+  /**
+   * Extra row-access terms for the root entity, ANDed with the `accessScopeQueryHook`
+   * decision through the same term compiler (see `narrowRowAccessDecision`). They only
+   * narrow: a `deny` decision stays `deny`, and without a hook (or for an ungoverned
+   * entity) they apply on their own. An empty array changes nothing. Both engines honor it.
+   */
+  accessTerms?: RowAccessTerm[]
   // Optional UMES query extensions context. When provided, the engine will
   // emit sync lifecycle events and apply query-level enrichers.
   extensions?: QueryExtensionsConfig
@@ -209,6 +230,25 @@ export type QueryResultMeta = {
   partialIndexWarning?: PartialIndexWarning
   encryptedSortRowCapWarning?: EncryptedSortRowCapWarning
   listCountCapWarning?: ListCountCapWarning
+}
+
+export const PREFERRED_ID_ORDER_SYMBOL = Symbol.for('open-mercato.query.preferredIdOrder')
+
+export function attachPreferredIdOrder<T extends Record<string, unknown>>(filters: T, ids: string[]): T {
+  if (ids.length > 0) {
+    Object.defineProperty(filters, PREFERRED_ID_ORDER_SYMBOL, {
+      value: ids,
+      enumerable: false,
+      configurable: true,
+    })
+  }
+  return filters
+}
+
+export function readPreferredIdOrder(filters: unknown): string[] | undefined {
+  if (!filters || typeof filters !== 'object') return undefined
+  const value = (filters as Record<PropertyKey, unknown>)[PREFERRED_ID_ORDER_SYMBOL]
+  return Array.isArray(value) && value.length > 0 ? (value as string[]) : undefined
 }
 
 export type QueryResult<T = any> = {

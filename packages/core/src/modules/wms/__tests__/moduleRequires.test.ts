@@ -7,7 +7,7 @@ describe('wms module requires (#9216)', () => {
     expect(metadata.requires).not.toContain('feature_toggles')
   })
 
-  it('keeps catalog and sales as hard dependencies', () => {
-    expect(metadata.requires).toEqual(expect.arrayContaining(['catalog', 'sales']))
+  it('runs inventory with Catalog as its only hard business dependency', () => {
+    expect(metadata.requires).toEqual(['catalog'])
   })
 })

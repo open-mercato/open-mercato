@@ -2,11 +2,12 @@ import { expect, test, type APIRequestContext } from '@playwright/test';
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures';
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
+import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import {
   RequestCostUnavailableError,
   expectWithinBudget,
   measureRequest,
+  readRequestCost,
   type RequestBudget,
 } from '@open-mercato/core/helpers/integration/requestBudget';
 
@@ -26,13 +27,17 @@ export const integrationMeta = { dependsOnModules: ['customers', 'directory', 'e
  */
 // Measured warm with the OSS modules. `statements` excludes encryption-policy reads;
 // `encryptionPolicyReads` is the highest count seen, because it varies by one between runs.
+// Company lists always bypass the response cache to keep the VAT mirror fresh.
+const crudCacheEnabled = parseBooleanToken(process.env.ENABLE_CRUD_API_CACHE) === true;
 const BUDGETS = {
   // The one schema probe is the per-request `search_tokens` table check in
   // `packages/shared/src/lib/search/availability.ts`; #8991 removes it, then this drops to 0.
   list: { statements: 20, encryptionPolicyReads: 21, containers: 3, schemaProbes: 1 },
-  lookup: { statements: 36, encryptionPolicyReads: 26, containers: 3 },
+  lookup: { statements: crudCacheEnabled ? 36 : 43, encryptionPolicyReads: 26, containers: 3 },
   create: { statements: 56, encryptionPolicyReads: 28, containers: 3 },
-  update: { statements: 60, encryptionPolicyReads: 27, containers: 3 },
+  // Raised 60 -> 64 (72 with enterprise hooks): compact_v2 writes require 2 shadow-locked
+  // transactions (START / pg_advisory_xact_lock / COMMIT) after folding unchanged compare to 1 query.
+  update: { statements: 64, encryptionPolicyReads: 27, containers: 3 },
 } satisfies Record<string, RequestBudget>;
 
 async function writeBudget(request: APIRequestContext, token: string, operation: 'create' | 'update'): Promise<RequestBudget> {
@@ -75,6 +80,18 @@ test.describe('TC-CUSTOMERS-BUDGET-001: company route request budgets', () => {
     }
   }
 
+  test.beforeAll(async ({ request }) => {
+    const fixtureToken = await getAuthToken(request, 'admin');
+    const name = `QA Budget Profile Warmup ${Date.now()}`;
+    const response = await apiRequest(request, 'POST', COMPANIES_PATH, {
+      token: fixtureToken,
+      data: { displayName: name, legalName: name },
+    });
+    expect(response.ok(), 'Could not warm the company profile search-token dictionary').toBeTruthy();
+    const id = expectId(await readCreatedId(response), 'Expected the profile warm-up company ID');
+    await deleteEntityIfExists(request, fixtureToken, COMPANIES_PATH, id);
+  });
+
   test.beforeEach(async ({ request }) => {
     token = await getAuthToken(request, 'admin');
   });
@@ -84,9 +101,12 @@ test.describe('TC-CUSTOMERS-BUDGET-001: company route request budgets', () => {
       for (let index = 0; index < 3; index += 1) {
         createdIds.push(await createCompanyFixture(request, token, `QA Budget List ${Date.now()}-${index}`));
       }
-      const cost = await measureOrSkip('GET /api/customers/companies', () =>
-        apiRequest(request, 'GET', `${COMPANIES_PATH}?page=1&pageSize=10`, { token }),
-      );
+      const cost = await measureOrSkip('GET /api/customers/companies', async () => {
+        const response = await apiRequest(request, 'GET', `${COMPANIES_PATH}?page=1&pageSize=10`, { token });
+        expect(response.headers()['x-om-cache']).toBeUndefined();
+        expect(readRequestCost(response)?.byTable.customer_company_identifiers ?? 0).toBe(0);
+        return response;
+      });
       expectWithinBudget('GET /api/customers/companies?pageSize=10', cost, BUDGETS.list);
     } finally {
       await cleanup(request);

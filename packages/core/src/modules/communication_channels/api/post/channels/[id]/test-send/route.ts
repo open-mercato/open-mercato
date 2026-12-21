@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -20,6 +21,7 @@ import {
 } from '../../../../../lib/outbound-recipient'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 import { resolveChannelCredentials } from '../../../../../lib/channel-credentials'
+import { isChannelEmailDeliveryDisabled } from '../../../../../lib/email-delivery-policy'
 
 type RbacServiceLike = {
   loadAcl: (
@@ -199,6 +201,14 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   })
   if ('response' in guard) return guard.response
 
+  if (isChannelEmailDeliveryDisabled(channel)) {
+    const { t } = await resolveTranslations()
+    return NextResponse.json(
+      { error: t('communication_channels.errors.emailDeliveryDisabled', 'Email delivery is disabled') },
+      { status: 503 },
+    )
+  }
+
   const adapter = getChannelAdapter(channel.providerKey)
   if (!adapter) {
     return NextResponse.json(
@@ -281,8 +291,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       providerError: result.error ?? null,
     })
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'send failed'
-    return NextResponse.json({ status: 'failed', error: message }, { status: 502 })
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'communication_channels',
+      code: 'communication_channels.test_send_failed',
+      status: 502,
+      body: (message) => ({ status: 'failed', error: message }),
+    })
   }
 }
 
@@ -301,6 +316,7 @@ export const openApi = {
         { status: 409, description: 'Channel not connected' },
         { status: 422, description: 'Invalid request body' },
         { status: 502, description: 'Provider error' },
+        { status: 503, description: 'Email delivery is disabled' },
       ],
     },
   },

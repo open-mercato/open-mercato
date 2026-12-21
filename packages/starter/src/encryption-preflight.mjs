@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import { parseEnv } from 'node:util'
 
 const FAILURE = '[setup] Encryption compatibility could not be verified; database writes are blocked. Restore the original TENANT_DATA_ENCRYPTION settings and encryption keys, and check Vault/KMS access (including historical tenant keys and FORMS_ENCRYPTION_MASTER_KEY). Do not regenerate keys or reinstall this database. Confirm DATABASE_URL targets the intended database and matching application packages are installed and built. Inspect permissions and unsupported encrypted stores with your administrator, or select a separate empty database. No preflight database or KMS writes were performed.'
+const PUBLISHED_KEY_EXIT = 78
 const BUDGET_FAILURES = {
   'timed-out': '[setup] Encryption compatibility check timed out or its database query was canceled; database writes are blocked. Check database load and retry setup after resolving the resource bottleneck, or raise OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS for a large database. No preflight database or KMS writes were performed.',
   'invalid-timeout': '[setup] OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS must be a whole number of milliseconds between 1000 and 3600000; database writes are blocked. Correct or remove the value and retry setup. No preflight database or KMS writes were performed.',
@@ -16,7 +17,12 @@ const SAMPLE_ROWS_PER_SCOPE = 5
 const ENVELOPE_MARKER = '==:v'
 const ENVELOPE_PATTERN = `[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]*={0,2}:[A-Za-z0-9+/]{22}${ENVELOPE_MARKER}[0-9]+`
 const ENVELOPE_CANDIDATE = new RegExp(`^${ENVELOPE_PATTERN}$`)
-const OPAQUE_BINARY_COLUMNS = new Set(['document_contents.yjs_state', 'document_versions.yjs_snapshot'])
+const OPAQUE_BINARY_COLUMNS = new Set([
+  'document_contents.yjs_state',
+  'document_versions.yjs_snapshot',
+  'enterprise_kms_dek_envelopes.wrapped_dek_blob',
+])
+const SEARCH_TOKEN_TABLES = new Set(['search_tokens', 'search_tokens_v2', 'search_tokens_legacy'])
 const SCALAR_TEXT_TYPES = new Set(['text', 'varchar', 'bpchar'])
 const SCALAR_NON_ENVELOPE_TYPES = new Set(['uuid', 'timestamp', 'timestamptz', 'date', 'int2', 'int4', 'int8', 'bool'])
 const MAX_BYTES = 64 * 1024 * 1024
@@ -34,7 +40,7 @@ async function importFrom(projectDir, name) {
   return import(pathToFileURL(requireFrom(projectDir).resolve(name)).href)
 }
 
-const FILE_KEY_NAMES = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY']
+const FILE_KEY_NAMES = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'OM_SEARCH_TOKEN_INSTANCE_KEY', 'LOOKUP_HASH_PEPPER', 'FORMS_ENCRYPTION_MASTER_KEY']
 
 function settingsFor(projectDir, envFiles, env) {
   const settings = {}
@@ -55,8 +61,8 @@ function settingsFor(projectDir, envFiles, env) {
 }
 
 class EncryptionCompatibilityError extends Error {
-  constructor(reason) {
-    super(Object.hasOwn(BUDGET_FAILURES, reason) ? BUDGET_FAILURES[reason] : FAILURE)
+  constructor(reason, message) {
+    super(message ?? (Object.hasOwn(BUDGET_FAILURES, reason) ? BUDGET_FAILURES[reason] : FAILURE))
     this.name = 'EncryptionCompatibilityError'
     this.reason = reason
   }
@@ -68,6 +74,12 @@ export function resolvePreflightTimeoutMs(env) {
   const value = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
   if (!(value >= MIN_TIMEOUT_MS && value <= MAX_TIMEOUT_MS)) throw new EncryptionCompatibilityError('invalid-timeout')
   return value
+}
+
+export function resolveDatabaseSslConfig(env) {
+  const databaseUrl = env.DATABASE_URL ?? ''
+  const requireSsl = databaseUrl.includes('sslmode=require') || databaseUrl.includes('ssl=true') || env.DB_SSL === 'true'
+  return requireSsl ? { rejectUnauthorized: env.DB_SSL_REJECT_UNAUTHORIZED !== 'false' } : undefined
 }
 
 export async function assertEncryptionCompatible({ projectDir = process.cwd(), envFiles = [], env = process.env, runProbe = runIsolatedProbe } = {}) {
@@ -91,16 +103,21 @@ function runIsolatedProbe(projectDir, settings) {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     })
     let status
+    let publishedKeyMessage
     let timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
       child.kill('SIGKILL')
     }, resolvePreflightTimeoutMs(settings) + PROCESS_TIMEOUT_GRACE_MS)
-    child.on('message', message => { if (typeof message === 'string') status = message })
+    child.on('message', message => {
+      if (typeof message === 'string') status = message
+      else if (typeof message?.publishedKeyMessage === 'string') publishedKeyMessage = message.publishedKeyMessage
+    })
     child.once('error', () => { clearTimeout(timer); reject(new Error(FAILURE)) })
     child.once('exit', code => {
       clearTimeout(timer)
       if (timedOut) reject(new EncryptionCompatibilityError('timed-out'))
+      else if (code === PUBLISHED_KEY_EXIT && publishedKeyMessage) reject(new EncryptionCompatibilityError('published-key', publishedKeyMessage))
       else if (code === 0 && status) resolve(status)
       else reject(new Error(FAILURE))
     })
@@ -123,7 +140,7 @@ function byteBuffer(value) {
   return Buffer.from(value.slice(2), 'hex')
 }
 
-export async function inspectEncryptionCompatibility({ client, kms, decrypt, resolveKeyId, loadForms, encryptionEnabled = true, maxRows = MAX_ROWS, maxBytes = MAX_BYTES, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export async function inspectEncryptionCompatibility({ client, kms, decrypt, resolveKeyId, loadForms, encryptionEnabled = true, searchEnabled = true, assertSearchTokenKeyConfigured, maxRows = MAX_ROWS, maxBytes = MAX_BYTES, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   let rowsRead = 0
   let bytesRead = 0
   let ciphertexts = 0
@@ -189,9 +206,13 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
       if (['bytea', '_bytea'].includes(column.type)) inventory.get(id).binary.push(column.column)
     }
     for (const [table, metadata] of inventory) {
-      const { rows: presence } = await client.query(`SELECT EXISTS(SELECT 1 FROM ${table}) AS populated`)
+      const presenceSql = metadata.name === 'search_token_backfill_state' && metadata.columns.includes('scope_key')
+        ? `SELECT EXISTS(SELECT 1 FROM ${table} WHERE ${quote('scope_key')} <> '__migration__') AS populated`
+        : `SELECT EXISTS(SELECT 1 FROM ${table}) AS populated`
+      const { rows: presence } = await client.query(presenceSql)
       if (!presence[0]?.populated) continue
       if (!metadata.name.startsWith('mikro_orm_migrations')) applicationRows += 1
+      if (SEARCH_TOKEN_TABLES.has(metadata.name)) continue
       if (metadata.columns.includes('tenant_id') && metadata.name !== 'onboarding_requests') {
         const scopesQuery = metadata.types.get('tenant_id') === 'uuid'
           ? `SELECT tenant_id::text AS scope FROM (SELECT DISTINCT tenant_id FROM ${table} WHERE tenant_id IS NOT NULL) AS distinct_scopes`
@@ -249,6 +270,9 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
       }
       await client.query('CLOSE encryption_preflight')
     }
+    if (applicationRows && searchEnabled && typeof assertSearchTokenKeyConfigured === 'function') {
+      assertSearchTokenKeyConfigured(kms)
+    }
     if (applicationRows && encryptionEnabled) {
       for (const scope of scopes) {
         if (!keys.has(scope) && !await kms.getTenantDek(scope)) throw new Error(FAILURE)
@@ -262,10 +286,12 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
 }
 
 async function probe(projectDir) {
+  const { assertEncryptionKeyPolicy } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/keyPolicy')
+  assertEncryptionKeyPolicy()
   if (!process.env.DATABASE_URL?.trim()) throw new Error(FAILURE)
   const { Client } = createRequire(requireFrom(projectDir).resolve('@open-mercato/cli'))('pg')
   const timeoutMs = resolvePreflightTimeoutMs(process.env)
-  const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000, query_timeout: timeoutMs + CLIENT_TIMEOUT_GRACE_MS })
+  const client = new Client({ connectionString: process.env.DATABASE_URL, ssl: resolveDatabaseSslConfig(process.env), connectionTimeoutMillis: 5000, query_timeout: timeoutMs + CLIENT_TIMEOUT_GRACE_MS })
   client.on('error', () => {})
   let closeDriver
   try {
@@ -281,8 +307,12 @@ async function probe(projectDir) {
     const { decryptWithAesGcm } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/aes')
     const { resolveEncryptionKeyId } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/tenantDataEncryptionService')
     const { isTenantDataEncryptionEnabled } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/toggles')
+    const { parseBooleanWithDefault } = await importFrom(projectDir, '@open-mercato/shared/lib/boolean')
+    const { assertSearchTokenKeyConfigured } = await importFrom(projectDir, '@open-mercato/shared/lib/search/tokenKey')
     return await inspectEncryptionCompatibility({
       encryptionEnabled: isTenantDataEncryptionEnabled(),
+      searchEnabled: parseBooleanWithDefault(process.env.OM_SEARCH_ENABLED, true),
+      assertSearchTokenKeyConfigured,
       timeoutMs,
       client, kms: createKmsService(), decrypt: decryptWithAesGcm, resolveKeyId: resolveEncryptionKeyId,
       loadForms: async () => {
@@ -311,15 +341,21 @@ function isEntryPoint() {
 
 if (isEntryPoint() && process.argv[2] === '--encryption-probe') {
   let status
+  let exitCode = 0
   try {
     status = await probe(process.argv[3])
   } catch (error) {
-    if (!(error instanceof EncryptionCompatibilityError) || !Object.hasOwn(BUDGET_FAILURES, error.reason)) process.exit(1)
-    status = error.reason
+    if (error?.[Symbol.for('@open-mercato/shared/encryption/PublishedEncryptionKeyError')] === true) {
+      status = { publishedKeyMessage: error.message }
+      exitCode = PUBLISHED_KEY_EXIT
+    } else {
+      if (!(error instanceof EncryptionCompatibilityError) || !Object.hasOwn(BUDGET_FAILURES, error.reason)) process.exit(1)
+      status = error.reason
+    }
   }
   try {
     await new Promise((resolve, reject) => process.send(status, error => error ? reject(error) : resolve()))
-    process.exit(0)
+    process.exit(exitCode)
   }
   catch { process.exit(1) }
 }

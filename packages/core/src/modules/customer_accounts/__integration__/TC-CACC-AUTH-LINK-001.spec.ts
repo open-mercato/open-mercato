@@ -11,6 +11,7 @@ import {
 } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { createCompanyFixture, createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { MAGIC_LINK_DELIVERY_QUEUE, PASSWORD_RESET_DELIVERY_QUEUE } from '../lib/authLinkQueue'
 
 /**
  * TC-CACC-AUTH-LINK-001: password-reset and magic-link tokens are delivered by email (#5959)
@@ -124,6 +125,7 @@ test.describe('TC-CACC-AUTH-LINK-001: portal auth links are delivered and redeem
       expect(requestRes.status()).toBe(200)
       expect(JSON.stringify(await requestRes.json()), 'raw token must not be returned by the API').not.toContain('token')
 
+      await drainIntegrationQueue(PASSWORD_RESET_DELIVERY_QUEUE)
       const token = await waitForLinkToken(email, '/reset-password')
 
       const confirmRes = await postJson(request, '/api/customer_accounts/password/reset-confirm', { token, password: newPassword })
@@ -154,6 +156,7 @@ test.describe('TC-CACC-AUTH-LINK-001: portal auth links are delivered and redeem
       const requestRes = await postJson(request, '/api/customer_accounts/magic-link/request', { email, tenantId })
       expect(requestRes.status()).toBe(200)
 
+      await drainIntegrationQueue(MAGIC_LINK_DELIVERY_QUEUE)
       const token = await waitForLinkToken(email, '/magic-link')
 
       const verifyRes = await postJson(request, '/api/customer_accounts/magic-link/verify', { token })

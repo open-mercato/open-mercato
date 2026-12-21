@@ -166,6 +166,66 @@ describe('adminDeleteChannelCommand behaviour', () => {
     })
   })
 
+  it('batches channel inbox state cleanup per organization and does not fail delete on cleanup error', async () => {
+    const channel = {
+      id: validInput.channelId,
+      userId: null as string | null,
+      tenantId: validInput.scope.tenantId,
+      organizationId: null as string | null,
+      credentialsRef: null as string | null,
+      providerKey: 'imap',
+      channelType: 'email',
+      externalIdentifier: 'team@example.com',
+      isPrimary: false,
+      deletedAt: null as Date | null,
+    }
+    const clearForThreads = jest.fn(async () => undefined)
+    const clearForThread = jest.fn(async () => undefined)
+    const em = {
+      findOne: jest.fn(async () => channel),
+      find: jest.fn(async () => [
+        { messageThreadId: 'thread-1', organizationId: 'org-a' },
+        { messageThreadId: 'thread-2', organizationId: 'org-a' },
+        { messageThreadId: 'thread-1', organizationId: 'org-a' },
+        { messageThreadId: 'thread-3', organizationId: null },
+      ]),
+      flush: jest.fn(async () => undefined),
+    }
+    const ctx = {
+      container: {
+        resolve: ((name: string) => {
+          if (name === 'em') return { fork: () => em }
+          if (name === 'messagesClearChannelInboxStates') return { clearForThread, clearForThreads }
+          return null
+        }) as <T>(name: string) => T,
+      },
+      auth: null,
+      organizationScope: null,
+      selectedOrganizationId: null,
+      organizationIds: null,
+    } as never
+
+    const result = await adminDeleteChannelCommand.execute(validInput, ctx)
+    expect(result).toMatchObject({ status: 'deleted', channelId: channel.id })
+    expect(clearForThreads).toHaveBeenCalledTimes(2)
+    expect(clearForThreads).toHaveBeenCalledWith(
+      em,
+      { tenantId: validInput.scope.tenantId, organizationId: 'org-a' },
+      ['thread-1', 'thread-2'],
+    )
+    expect(clearForThreads).toHaveBeenCalledWith(
+      em,
+      { tenantId: validInput.scope.tenantId, organizationId: null },
+      ['thread-3'],
+    )
+    expect(clearForThread).not.toHaveBeenCalled()
+
+    channel.deletedAt = null
+    clearForThreads.mockRejectedValueOnce(new Error('cleanup failed'))
+    const resilient = await adminDeleteChannelCommand.execute(validInput, ctx)
+    expect(resilient).toMatchObject({ status: 'deleted', channelId: channel.id })
+  })
+
   it('undo() clears deletedAt to restore the row', async () => {
     const channel = { id: validInput.channelId, deletedAt: new Date() as Date | null, isPrimary: false }
     const em = { findOne: jest.fn(async () => channel), find: jest.fn(async () => []), flush: jest.fn(async () => undefined) }

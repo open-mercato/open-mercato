@@ -16,8 +16,6 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 const ownerA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const ownerB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
-const overdueDealId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
-const stuckDealId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 
 const executeMock = jest.fn()
 const getRatesMock = jest.fn()
@@ -26,8 +24,9 @@ const storedRatesMock = jest.fn(async (params: { requests: Array<{ organizationI
   new Map(params.requests.map(({ organizationId }) => [organizationId, ratesForOrganization(organizationId)])),
 )
 const resolveBaseCurrencyMock = jest.fn()
-const fetchStuckDealIdsMock = jest.fn()
 const getAuthFromRequestMock = jest.fn()
+const resolveDealStatusVocabularyMock = jest.fn()
+const resolveOrganizationScopeForRequestMock = jest.fn()
 
 const em = {
   getConnection: () => ({ execute: executeMock }),
@@ -53,20 +52,15 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => ({
-    tenantId,
-    filterIds: [organizationId],
-  })),
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeForRequestMock(...args),
 }))
 
-jest.mock('../../../../lib/stuckDeals', () => ({
-  fetchStuckDealIds: (...args: unknown[]) => fetchStuckDealIdsMock(...args),
+jest.mock('../../../../lib/dealStatusVocabulary', () => ({
+  resolveDealStatusVocabulary: (...args: unknown[]) => resolveDealStatusVocabularyMock(...args),
 }))
 
 import { GET } from '../route'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 
-const resolveScopeMock = resolveOrganizationScopeForRequest as jest.Mock
 const usdOrganizationId = '44444444-4444-4444-8444-444444444444'
 const eurOrganizationId = '55555555-5555-4555-8555-555555555555'
 
@@ -192,10 +186,16 @@ describe('customers deals summary route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({ tenantId, filterIds: [organizationId] })
+    resolveDealStatusVocabularyMock.mockResolvedValue({
+      vocabulary: { won: ['win', 'won'], lost: ['lost', 'loose'], closed: ['closed'] },
+      source: 'default',
+      updatedAt: null,
+    })
+    getRatesMock.mockResolvedValue(new Map())
     exchangeRateServiceStub = { getRates: getRatesMock, getStoredRatesForOrganizations: storedRatesMock }
     ratesForOrganization.mockReturnValue(new Map())
     resolveBaseCurrencyMock.mockResolvedValue({ status: 'resolved', code: 'USD' })
-    fetchStuckDealIdsMock.mockResolvedValue([])
     jest.useFakeTimers()
     // Fix "today" so the trailing-window bucketing is deterministic.
     jest.setSystemTime(new Date('2026-02-15T12:00:00Z'))
@@ -210,6 +210,40 @@ describe('customers deals summary route', () => {
     const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
     expect(response.status).toBe(401)
     expect(executeMock).not.toHaveBeenCalled()
+    expect(resolveDealStatusVocabularyMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['tenant', 'env'])('resolves %s outcome vocabulary for the effective authenticated tenant', async (source) => {
+    const effectiveTenantId = '44444444-4444-4444-8444-444444444444'
+    resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId: effectiveTenantId, filterIds: [organizationId] })
+    resolveDealStatusVocabularyMock.mockResolvedValueOnce({
+      vocabulary: { won: ['signed'], lost: ['declined'], closed: ['archived'] },
+      source,
+      updatedAt: null,
+    })
+    executeMock.mockResolvedValue([])
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/summary?tenantId=untrusted'))
+
+    expect(response.status).toBe(200)
+    expect(resolveDealStatusVocabularyMock).toHaveBeenCalledWith(container, effectiveTenantId)
+    expect(executeMock.mock.calls[2][1]).toEqual(expect.arrayContaining([effectiveTenantId, organizationId, 'signed', 'win', 'won']))
+    expect(executeMock.mock.calls[3][1]).toContain('declined')
+    expect(executeMock.mock.calls[4][1]).toContain('signed')
+    expect(executeMock.mock.calls[0][1]).toEqual([effectiveTenantId, organizationId, 'open', 'in_progress'])
+  })
+
+  it('passes built-in aliases to summary queries so historical won rows agree with other readers', async () => {
+    executeMock.mockResolvedValue([])
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
+
+    expect(response.status).toBe(200)
+    expect(String(executeMock.mock.calls[2][0])).toContain('LOWER(BTRIM(status,')
+    expect(String(executeMock.mock.calls[2][0])).toContain("IN (?,?) OR closure_outcome = 'won'")
+    expect(String(executeMock.mock.calls[3][0])).toContain("IN (?,?) OR closure_outcome = 'lost'")
+    expect(executeMock.mock.calls[2][1]).toEqual(expect.arrayContaining(['win', 'won']))
+    expect(executeMock.mock.calls[4][1]).toEqual(['win', 'won', 'lost', 'loose', tenantId, organizationId, '2025-09-01T00:00:00.000Z'])
   })
 
   // A null `orgId` is how an all-organizations selection reaches this route (the super-admin
@@ -229,7 +263,6 @@ describe('customers deals summary route', () => {
         ['EUR/USD', { rates: [rate('1.20')], fromCurrencyCode: 'EUR', toCurrencyCode: 'USD', requestedDate: new Date(), actualDate: new Date() }],
       ]),
     )
-    fetchStuckDealIdsMock.mockResolvedValue([stuckDealId, overdueDealId])
 
     executeMock
       // 1) open pipeline rows (stage/currency/total/count/owner)
@@ -259,10 +292,8 @@ describe('customers deals summary route', () => {
       .mockResolvedValueOnce([])
       // 5c) won value series (deals won per trailing month)
       .mockResolvedValueOnce([])
-      // 6) overdue open deal ids
-      .mockResolvedValueOnce([{ id: overdueDealId }])
-      // 7) open-status intersection for the stuck ids (both seeded ids resolve as open here)
-      .mockResolvedValueOnce([{ id: stuckDealId }, { id: overdueDealId }])
+      // 6) count of deals matching either attention condition
+      .mockResolvedValueOnce([{ count: '2' }])
 
     const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
     expect(response.status).toBe(200)
@@ -293,7 +324,7 @@ describe('customers deals summary route', () => {
     // Active deals: total open count = 2 + 1 + 1 = 4; distinct owners = 2.
     expect(body.activeDeals.value).toBe(4)
     expect(body.activeDeals.ownersCount).toBe(2)
-    // Need attention = overdue {overdueDealId} ∪ (stuck ∩ open) {stuckDealId, overdueDealId} = 2.
+    // The SQL count arrives as a PostgreSQL bigint string.
     expect(body.activeDeals.needAttention).toBe(2)
     expect(body.activeDeals.delta).toEqual({ value: 100, direction: 'up' })
     // Owners ranked by open-deal count: ownerA (3) before ownerB (1).
@@ -492,41 +523,6 @@ describe('customers deals summary route', () => {
     expect(body.wonThisQuarter.avgDealExact).toBe('33.3333')
   })
 
-  it('excludes terminal (non-open) stuck deals from need-attention via the open-status intersection', async () => {
-    // fetchStuckDealIds does not filter status, so it can return won/lost/closed deals. The route
-    // intersects them with the open (OPEN_STATUSES) set: only still-open stuck deals must count.
-    const openStuckId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
-    fetchStuckDealIdsMock.mockResolvedValue([openStuckId, stuckDealId])
-
-    executeMock
-      // 1) open pipeline rows
-      .mockResolvedValueOnce([
-        { organization_id: organizationId, stage: 'qualification', currency: 'USD', total: '500', count: '1', owner_user_id: ownerA },
-      ])
-      // 2) inflow
-      .mockResolvedValueOnce([])
-      // 3) won
-      .mockResolvedValueOnce([])
-      // 4) win/loss
-      .mockResolvedValueOnce([{ current_won: '0', current_lost: '0', previous_won: '0', previous_lost: '0' }])
-      // 5) series
-      .mockResolvedValueOnce([])
-      // 5b) pipeline inflow series (open deals created per trailing month)
-      .mockResolvedValueOnce([])
-      // 5c) won value series (deals won per trailing month)
-      .mockResolvedValueOnce([])
-      // 6) overdue (none)
-      .mockResolvedValueOnce([])
-      // 7) open-status intersection: only `openStuckId` is still open; `stuckDealId` is terminal → excluded
-      .mockResolvedValueOnce([{ id: openStuckId }])
-
-    const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
-    expect(response.status).toBe(200)
-    const body = (await response.json()) as { activeDeals: { needAttention: number } }
-    // Only the open stuck deal counts; the terminal stuck deal is filtered out by the intersection.
-    expect(body.activeDeals.needAttention).toBe(1)
-  })
-
   describe('range parameter', () => {
     type MonthlyRow = { organization_id: string; period: string; currency: string | null; count: string; total: string }
     type RangeBody = {
@@ -653,7 +649,8 @@ describe('customers deals summary route', () => {
       expect(windowValues(1).slice(0, 2)).toEqual(['2026-01-01T00:00:00.000Z', '2026-04-01T00:00:00.000Z'])
       expect(windowValues(1).slice(4, 6)).toEqual(['2025-10-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'])
       expect(windowValues(2).slice(0, 2)).toEqual(['2026-01-01T00:00:00.000Z', '2026-04-01T00:00:00.000Z'])
-      expect(windowValues(3).slice(0, 2)).toEqual(['2026-01-01T00:00:00.000Z', '2026-04-01T00:00:00.000Z'])
+      expect(windowValues(3).slice(0, 2)).toEqual(['win', 'won'])
+      expect(windowValues(3).slice(2, 4)).toEqual(['2026-01-01T00:00:00.000Z', '2026-04-01T00:00:00.000Z'])
       expect(body.pipelineValue.series.map((point) => point.period)).toEqual(['2025-09', '2025-10', '2025-11', '2025-12', '2026-01', '2026-02'])
       expect(body.pipelineValue.series[5]).toEqual({ period: '2026-02', value: 1120, valueExact: '1120' })
       expect(body.wonThisQuarter.series[5]).toEqual({ period: '2026-02', value: 560, valueExact: '560' })
@@ -683,7 +680,7 @@ describe('customers deals summary route', () => {
       })
 
       for (const filterIds of [[usdOrganizationId, eurOrganizationId], [eurOrganizationId, usdOrganizationId]]) {
-        resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds })
+        resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds })
         executeMock
           .mockResolvedValueOnce([
             { organization_id: usdOrganizationId, stage: 'qualification', currency: 'USD', total: '1000', count: '1', owner_user_id: ownerA },
@@ -704,7 +701,7 @@ describe('customers deals summary route', () => {
     })
 
     it('converts each organization\'s deals with the rates entered in that organization', async () => {
-      resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
       ratesForOrganization.mockImplementation((organizationId) =>
         new Map([['EUR/USD', eurRate(organizationId === usdOrganizationId ? '1.10' : '1.20')]]),
       )
@@ -739,7 +736,7 @@ describe('customers deals summary route', () => {
     })
 
     it('discloses a currency as missing when only another organization has a rate for it', async () => {
-      resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
       ratesForOrganization.mockImplementation((organizationId) =>
         organizationId === usdOrganizationId ? new Map([['EUR/USD', eurRate('1.10')]]) : new Map(),
       )
@@ -762,7 +759,7 @@ describe('customers deals summary route', () => {
 
     it('looks up missing rates for every organization in one batched call instead of one per organization', async () => {
       const organizationIds = [usdOrganizationId, eurOrganizationId, organizationId]
-      resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds: organizationIds })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds: organizationIds })
       executeMock
         .mockResolvedValueOnce(organizationIds.map((id) => (
           { organization_id: id, stage: 'qualification', currency: 'EUR', total: '100', count: '1', owner_user_id: ownerA }
@@ -786,7 +783,7 @@ describe('customers deals summary route', () => {
 
     it('falls back to per-organization getRates when an overriding exchange-rate service has no batched lookup', async () => {
       exchangeRateServiceStub = { getRates: getRatesMock }
-      resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
       getRatesMock.mockImplementation(async ({ scope }: { scope: { organizationId: string } }) =>
         new Map([['EUR/USD', eurRate(scope.organizationId === usdOrganizationId ? '1.10' : '1.20')]]),
       )
@@ -809,7 +806,7 @@ describe('customers deals summary route', () => {
     })
 
     it('rounds once after combining organization subtotals for pipeline, won and deltas', async () => {
-      resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
       executeMock
         .mockResolvedValueOnce([
           { organization_id: usdOrganizationId, stage: 'qualification', currency: 'USD', total: '0.40', count: '1', owner_user_id: ownerA },
@@ -842,7 +839,7 @@ describe('customers deals summary route', () => {
     })
 
     it('converts the trend series per organization with its own rates and rounds each point once', async () => {
-      resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
       ratesForOrganization.mockImplementation((organizationId) =>
         new Map([['EUR/USD', eurRate(organizationId === usdOrganizationId ? '1.123456789012345678' : '1.20')]]),
       )

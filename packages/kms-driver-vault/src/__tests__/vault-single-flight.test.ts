@@ -202,6 +202,26 @@ describe('VaultKmsClient single-flight key reads (#11821)', () => {
     }
   })
 
+  it.each(['legacy', 'strict'])('drops an invalidated %s provisioning lookup before it can create a key', async (mode) => {
+    const vault = installGatedVault('absent')
+    const kms = client()
+    const pending = settle(mode === 'legacy'
+      ? kms.createTenantDek(TENANT_A)
+      : kms.resolveTenantWriteDek(TENANT_A, { createIfMissing: true }))
+    await flush()
+    kms.invalidateDek(TENANT_A)
+    vault.ungate()
+
+    const result = await pending
+    if (mode === 'legacy') expect(result).toEqual({ value: null })
+    else expect(errorCodeOf(result)).toBe('unavailable')
+    expect(vault.writes()).toBe(0)
+    expect(kms.getCachedTenantDek(TENANT_A)).toBeNull()
+
+    vault.setAnswer('key')
+    expect((await kms.resolveTenantWriteDek(TENANT_A))?.key).toBe(KEY_A)
+  })
+
   it('clears the entry when the read settles, so a later lookup after the key expires reads again', async () => {
     const vault = installGatedVault('key')
     vault.ungate()

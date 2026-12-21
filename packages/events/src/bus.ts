@@ -1,10 +1,16 @@
 import { resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createQueue } from '@open-mercato/queue'
-import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { createRoutedQueueProducer, getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { QueueDriverError } from '@open-mercato/queue/driver'
+import { closeQueueProviders, isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
+import { getBullMQPrefix } from '@open-mercato/queue/bullmqOptions'
 import type { Queue } from '@open-mercato/queue'
+import { databaseTenantInferred, eventScopeProvenanceVersion, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isDeferredShutdownEnabled, registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import { isSingleDeliveryRequested } from './single-delivery'
 import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
 import {
@@ -79,9 +85,11 @@ function hasTrustedTenantScope(options?: EmitOptions): boolean {
 
 function readSubscriberEventScope(options?: EmitOptions): SubscriberContext['eventScope'] {
   if (options?.tenantId === undefined) return undefined
+  const hasOrganizationList = Array.isArray(options.organizationIds) && options.organizationIds.length > 0
   return {
     tenantId: options.tenantId,
     organizationId: options.organizationId,
+    ...(hasOrganizationList ? { hasOrganizationList: true } : {}),
     ...(options.tenantId === null && options.allowAllTenants === true ? { allowAllTenants: true } : {}),
   }
 }
@@ -238,6 +246,8 @@ type EventJobData = {
   event: string
   payload: EventPayload
   options?: EmitOptions
+  /** Attests that this producer distinguishes database-inferred tenants from explicit routing scope. */
+  scopeProvenance: typeof eventScopeProvenanceVersion
   /**
    * Set by the producer when it already ran the persistent subscribers inline
    * (single-delivery reconciled off). The worker skips such jobs, so the app and
@@ -246,6 +256,12 @@ type EventJobData = {
    * existed, which keeps their behavior unchanged.
    */
   persistentDeliveredInline?: boolean
+  /**
+   * When present and non-empty, dispatch only the named persistent subscriber IDs.
+   * Used when isolating partial fan-out failures so already-succeeded sibling
+   * subscribers (webhooks, workflows, etc.) are not replayed on retry.
+   */
+  targetSubscriberIds?: string[]
 }
 
 // Process-wide cache of the async (BullMQ) persistent-events producer queue.
@@ -259,6 +275,11 @@ type EventJobData = {
 // base dir is cwd-relative, so it stays per-bus.
 const EVENTS_PRODUCER_QUEUE_KEY = '__openMercatoEventsProducerQueues__'
 const EVENTS_PRODUCER_SHUTDOWN_KEY = '__openMercatoEventsProducerShutdown__'
+const EVENTS_PRODUCER_SHUTDOWN_HOOK_ID = 'events:producer'
+const EVENTS_ROUTED_PRODUCER_ACTIVE_KEY = '__openMercatoEventsRoutedProducerActive__'
+const EVENTS_ROUTED_PRODUCER_FLUSH_PROMISE_KEY = '__openMercatoEventsRoutedProducerFlushPromise__'
+const EVENTS_ROUTED_PRODUCER_SHUTDOWN_HOOK_ID = 'events:routed-producer'
+const EVENTS_ROUTED_FLUSH_DEADLINE_MS = 10_000
 const BROADCAST_COALESCER_SHUTDOWN_KEY = '__openMercatoBroadcastCoalescerShutdown__'
 
 function isSharedProducerEnabled(): boolean {
@@ -277,15 +298,22 @@ function getProducerQueueRegistry(): Map<string, Queue<EventJobData>> {
 
 function registerProducerShutdownHook(): void {
   if ((globalThis as Record<string, unknown>)[EVENTS_PRODUCER_SHUTDOWN_KEY]) return
-  const shutdown = () => {
+  const shutdown = async () => {
     const registry = getProducerQueueRegistry()
-    for (const sharedQueue of registry.values()) {
-      Promise.resolve(sharedQueue.close()).catch(() => {})
-    }
+    const queues = [...registry.values()]
     registry.clear()
+    delete (globalThis as Record<string, unknown>)[EVENTS_PRODUCER_SHUTDOWN_KEY]
+    await Promise.allSettled(
+      queues.map((sharedQueue) => {
+        try {
+          return Promise.resolve(sharedQueue.close()).catch(() => {})
+        } catch {
+          return Promise.resolve()
+        }
+      }),
+    )
   }
-  process.once('SIGTERM', shutdown)
-  process.once('SIGINT', shutdown)
+  registerDeferredShutdownHook(EVENTS_PRODUCER_SHUTDOWN_HOOK_ID, shutdown)
   ;(globalThis as Record<string, unknown>)[EVENTS_PRODUCER_SHUTDOWN_KEY] = true
 }
 
@@ -316,10 +344,48 @@ function registerProducerShutdownHook(): void {
  * alongside it. Every flush here is capped at BROADCAST_FLUSH_DEADLINE_MS, so a
  * hung dispatch cannot hold a stop until SIGKILL.
  */
+function flushRoutedEventsProducer(deadlineMs = EVENTS_ROUTED_FLUSH_DEADLINE_MS): Promise<void> {
+  const scope = globalThis as Record<string, unknown>
+  const existing = scope[EVENTS_ROUTED_PRODUCER_FLUSH_PROMISE_KEY] as Promise<void> | undefined
+  if (existing) return existing
+  if (!scope[EVENTS_ROUTED_PRODUCER_ACTIVE_KEY]) return Promise.resolve()
+  delete scope[EVENTS_ROUTED_PRODUCER_ACTIVE_KEY]
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const flush = Promise.race([
+    Promise.resolve().then(() => closeQueueProviders()).catch(() => {
+      const code = 'events.routed_queue_close_failed'
+      logger.warn('Failed to close routed event queue providers', { code })
+      reportTelemetryError(new Error('Failed to close routed event queue providers'), { module: 'events', code })
+    }),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, deadlineMs)
+      timer.unref?.()
+    }),
+  ])
+    .finally(() => {
+      if (timer) clearTimeout(timer)
+      if (scope[EVENTS_ROUTED_PRODUCER_FLUSH_PROMISE_KEY] === flush) {
+        delete scope[EVENTS_ROUTED_PRODUCER_FLUSH_PROMISE_KEY]
+      }
+    })
+  scope[EVENTS_ROUTED_PRODUCER_FLUSH_PROMISE_KEY] = flush
+  return flush
+}
+
+function registerRoutedProducerShutdownHook(): void {
+  if ((globalThis as Record<string, unknown>)[EVENTS_ROUTED_PRODUCER_ACTIVE_KEY]) return
+  ;(globalThis as Record<string, unknown>)[EVENTS_ROUTED_PRODUCER_ACTIVE_KEY] = true
+  registerDeferredShutdownHook(EVENTS_ROUTED_PRODUCER_SHUTDOWN_HOOK_ID, () => flushRoutedEventsProducer())
+}
+
 function registerBroadcastCoalescerShutdownHook(): void {
   if ((globalThis as Record<string, unknown>)[BROADCAST_COALESCER_SHUTDOWN_KEY]) return
+  const flushAllImmediate = () => Promise.allSettled([
+    flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS }),
+    ...(isDeferredShutdownEnabled() ? [] : [flushRoutedEventsProducer()]),
+  ])
   const handleSignal = (signal: NodeJS.Signals) => {
-    void flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS })
+    void flushAllImmediate()
       .catch(() => {})
       .finally(() => {
         if (process.listenerCount(signal) === 0) {
@@ -330,7 +396,7 @@ function registerBroadcastCoalescerShutdownHook(): void {
   process.once('SIGTERM', () => handleSignal('SIGTERM'))
   process.once('SIGINT', () => handleSignal('SIGINT'))
   process.once('beforeExit', () => {
-    void flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS }).catch(() => {})
+    void flushAllImmediate().catch(() => {})
   })
   ;(globalThis as Record<string, unknown>)[BROADCAST_COALESCER_SHUTDOWN_KEY] = true
 }
@@ -417,6 +483,10 @@ function createEventBusWithState(
   const queueStrategy = opts.queueStrategy ??
     (resolveQueueStrategySetting() === 'async' ? 'async' : 'local')
 
+  function isExternallyRoutedEvents(): boolean {
+    return opts.queueStrategy === undefined && isExternalQueueSelected(EVENTS_QUEUE_NAME)
+  }
+
   /**
    * Gets or creates the queue instance for persistent events.
    *
@@ -437,7 +507,10 @@ function createEventBusWithState(
 
     const connection = getQueueRedisConnectionOptions()
     const registry = getProducerQueueRegistry()
-    const cacheKey = `async:${JSON.stringify(connection)}`
+    const bullPrefix = getBullMQPrefix()
+    const cacheKey = bullPrefix
+      ? `async:${bullPrefix}:${JSON.stringify(connection)}`
+      : `async:${JSON.stringify(connection)}`
     let shared = registry.get(cacheKey)
     if (!shared) {
       shared = createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async', {
@@ -494,6 +567,7 @@ function createEventBusWithState(
               tenantId: options?.tenantId ?? null,
               organizationId: options?.organizationId ?? null,
               eventScope: readSubscriberEventScope(options),
+              ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
             }),
           )
         } catch (error) {
@@ -529,16 +603,19 @@ function createEventBusWithState(
    * had single-delivery on, or the emit was enqueue-only (`deliverInline: false`,
    * documented as "every subscriber to the event is persistent").
    */
-  function selectQueuedSubscribers(event: string): RegisteredSubscriber[] {
+  function selectQueuedSubscribers(event: string, targetSubscriberIds?: string[]): RegisteredSubscriber[] {
+    const targetSet = Array.isArray(targetSubscriberIds) && targetSubscriberIds.length > 0
+      ? new Set(targetSubscriberIds)
+      : null
     const matched: RegisteredSubscriber[] = []
     for (const [pattern, handlers] of listenerEntries()) {
       if (!matchEventPattern(event, pattern)) {
         continue
       }
       for (const subscriber of handlers) {
-        if (subscriber.persistent) {
-          matched.push(subscriber)
-        }
+        if (!subscriber.persistent) continue
+        if (targetSet && !targetSet.has(subscriber.id ?? subscriber.event)) continue
+        matched.push(subscriber)
       }
     }
     return matched
@@ -566,8 +643,9 @@ function createEventBusWithState(
     options?: EmitOptions,
     resolve?: <T = unknown>(name: string) => T,
     container?: ScopedResolveContainer,
+    targetSubscriberIds?: string[],
   ): Promise<QueuedDispatchResult[]> {
-    const subscribers = selectQueuedSubscribers(event)
+    const subscribers = selectQueuedSubscribers(event, targetSubscriberIds)
     if (subscribers.length === 0) {
       return []
     }
@@ -595,6 +673,7 @@ function createEventBusWithState(
             tenantId: options?.tenantId ?? null,
             organizationId: options?.organizationId ?? null,
             eventScope: readSubscriberEventScope(options),
+            ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
           }),
         ),
       ),
@@ -655,12 +734,14 @@ function createEventBusWithState(
     options?: EmitOptions
   ): Promise<void> {
     const execution = await resolveCurrentDatabaseExecutionContext()
+    const inferTenant = execution?.kind === 'tenant' && options?.tenantId == null
     if (execution?.kind === 'tenant') {
       if (options?.tenantId != null && options.tenantId.toLowerCase() !== execution.tenantId) {
         throw new Error('[internal] Event tenant conflicts with its database invocation')
       }
       options = { ...options, tenantId: execution.tenantId }
     }
+    const subscriberOptions = inferTenant ? { ...options, ...databaseTenantInferred } : options
     const validateInvocation = async (): Promise<void> => {
       if (!execution) return
       const current = await resolveCurrentDatabaseExecutionContext()
@@ -745,7 +826,7 @@ function createEventBusWithState(
       || (Boolean(options?.persistent) && singleDelivery)
     let inlinePersistentFailed = false
     if (!enqueueOnly) {
-      const delivered = await deliver(event, payload, options, skipPersistentInline, validateInvocation)
+      const delivered = await deliver(event, payload, subscriberOptions, skipPersistentInline, validateInvocation)
       inlinePersistentFailed = delivered.persistentFailures > 0
     }
 
@@ -758,11 +839,11 @@ function createEventBusWithState(
     // If persistent, also enqueue for async processing
     if (options?.persistent) {
       await validateInvocation()
-      const q = getQueue()
-      await q.enqueue({
+      const jobData: EventJobData = {
         event,
         payload,
-        options,
+        options: subscriberOptions,
+        scopeProvenance: eventScopeProvenanceVersion,
         // Only record the inline run as complete when every persistent
         // subscriber actually succeeded. Inline delivery logs-and-continues, so a
         // handler that threw has no retry of its own; leaving the job unstamped
@@ -771,7 +852,39 @@ function createEventBusWithState(
         // `mercato server` guard can do automatically) silently downgrades
         // persistent delivery to at-most-once.
         persistentDeliveredInline: !enqueueOnly && !skipPersistentInline && !inlinePersistentFailed,
-      }, ...(options.enqueue ? [options.enqueue] : []))
+      }
+      if (isExternallyRoutedEvents()) {
+        registerRoutedProducerShutdownHook()
+        const producer = createRoutedQueueProducer<EventJobData>(EVENTS_QUEUE_NAME)
+        await producer.enqueue(jobData, ...(options.enqueue ? [options.enqueue] : []))
+      } else {
+        const q = getQueue()
+        await q.enqueue(jobData, ...(options.enqueue ? [options.enqueue] : []))
+      }
+    }
+  }
+
+  async function enqueueQueuedRetry(
+    event: string,
+    payload: EventPayload,
+    options?: EmitOptions,
+    targetSubscriberIds?: string[],
+  ): Promise<void> {
+    const jobData: EventJobData = {
+      event,
+      payload,
+      options,
+      scopeProvenance: eventScopeProvenanceVersion,
+      persistentDeliveredInline: false,
+      ...(Array.isArray(targetSubscriberIds) && targetSubscriberIds.length > 0 ? { targetSubscriberIds } : {}),
+    }
+    if (isExternallyRoutedEvents()) {
+      registerRoutedProducerShutdownHook()
+      const producer = createRoutedQueueProducer<EventJobData>(EVENTS_QUEUE_NAME)
+      await producer.enqueue(jobData)
+    } else {
+      const q = getQueue()
+      await q.enqueue(jobData)
     }
   }
 
@@ -779,6 +892,9 @@ function createEventBusWithState(
    * Clears all events from the persistent queue.
    */
   async function clearQueue(): Promise<{ removed: number }> {
+    if (isExternallyRoutedEvents()) {
+      throw new QueueDriverError('unsupported_operation', { queueName: EVENTS_QUEUE_NAME })
+    }
     const q = getQueue()
     return q.clear()
   }
@@ -792,6 +908,7 @@ function createEventBusWithState(
     on,
     registerModuleSubscribers,
     dispatchQueued,
+    enqueueQueuedRetry,
     clearQueue,
   }
 }

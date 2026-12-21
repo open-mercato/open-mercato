@@ -35,6 +35,16 @@ function strictClient(): VaultKmsClient {
 }
 
 describe('package metadata', () => {
+  it('accepts a file-only configuration and gives a configured file precedence', () => {
+    const vaultTokenFile = '/run/secrets/vault-token'
+    for (const vaultToken of [undefined, VAULT_TOKEN]) {
+      expect(vaultKmsDriverSettingsSchema.safeParse({ vaultAddr: VAULT_ADDR, vaultToken, vaultTokenFile }))
+        .toMatchObject({ success: true, data: { vaultToken: '', vaultTokenFile } })
+    }
+    expect(vaultKmsDriverSettingsSchema.safeParse({ vaultAddr: VAULT_ADDR, vaultToken: VAULT_TOKEN, vaultTokenFile: 42 }))
+      .toMatchObject({ success: false, error: { issues: [{ path: ['vaultTokenFile'], code: 'invalid_type' }] } })
+  })
+
   it('declares the static driver identity that registrations read before loading code', () => {
     expect(packageMetadata.name).toBe('@open-mercato/kms-driver-vault')
     expect(packageMetadata.openMercato.kmsDriver).toEqual({ contractVersion: 1, id: VAULT_KMS_DRIVER_ID, edition: 'oss' })
@@ -55,6 +65,16 @@ describe('vaultKmsDriverSettingsSchema', () => {
       success: true,
       data: { vaultAddr: VAULT_ADDR, vaultToken: VAULT_TOKEN, mountPath: 'secret/data', requestTimeoutMs: 2500, recoveryCooldownMs: 30_000 },
     })
+  })
+
+  it.each([999, 900_001, 1_000.5, '1000ms', null])('rejects invalid DEK cache lifetime %p', (dekCacheTtlMs) => {
+    expect(vaultKmsDriverSettingsSchema.safeParse({ vaultAddr: VAULT_ADDR, vaultToken: VAULT_TOKEN, dekCacheTtlMs }))
+      .toEqual({ success: false, error: { issues: [{ path: ['dekCacheTtlMs'], code: 'invalid_duration' }] } })
+  })
+
+  it.each([['1000', 1_000], [900_000, 900_000]])('accepts DEK cache lifetime %p', (dekCacheTtlMs, expected) => {
+    expect(vaultKmsDriverSettingsSchema.safeParse({ vaultAddr: VAULT_ADDR, vaultToken: VAULT_TOKEN, dekCacheTtlMs }))
+      .toMatchObject({ success: true, data: { dekCacheTtlMs: expected } })
   })
 
   it('reports missing credentials, bad durations and unknown keys without echoing values', () => {
@@ -151,18 +171,38 @@ describe('strict client (explicit selection)', () => {
     expect(calls.filter((call) => call.init?.method === 'POST')).toHaveLength(0)
   })
 
-  it('creates with CAS 0 and adopts the stored winner after a conflict', async () => {
+  it.each([400, 403])('creates with CAS 0 and adopts the stored winner after HTTP %s', async (status) => {
+    const vault = new VaultKmsClient({ vaultAddr: VAULT_ADDR, vaultToken: VAULT_TOKEN })
     let reads = 0
     const calls = installFetch((call) => {
-      if (call.init?.method === 'POST') return json(400)
+      if (call.init?.method === 'POST') return json(status)
       reads += 1
       return reads === 1 ? json(404, { errors: [] }) : json(200, keyBody)
     })
-    const dek = await strictClient().createTenantDek('tenant-1')
+    const dek = await vault.createTenantDek('tenant-1')
     expect(dek).toMatchObject({ tenantId: 'tenant-1', key: KEY })
-    const write = calls.find((call) => call.init?.method === 'POST')
+    expect(vault.getCachedTenantDek('tenant-1')).toBe(dek)
+    expect(vault.isHealthy()).toBe(true)
+    expect(calls.map((call) => call.init?.method)).toEqual(['GET', 'POST', 'GET'])
+    expect(calls.map((call) => call.url)).toEqual(Array(3).fill(`${VAULT_ADDR}/v1/secret/data/tenant_key_tenant-1`))
+    expect(calls.map((call) => new Headers(call.init?.headers).get('X-Vault-Token'))).toEqual(Array(3).fill(VAULT_TOKEN))
+    const write = calls[1]
     expect(JSON.parse(String(write?.init?.body))).toMatchObject({ options: { cas: 0 } })
-    expect(write?.url).toBe(`${VAULT_ADDR}/v1/secret/data/tenant_key_tenant-1`)
+  })
+
+  it.each([false, true])('discards an invalid winner after a refused create (strict: %s)', async (strict) => {
+    const vault = new VaultKmsClient({ vaultAddr: VAULT_ADDR, vaultToken: VAULT_TOKEN, strict })
+    let reads = 0
+    const calls = installFetch((call) => {
+      if (call.init?.method === 'POST') return json(403)
+      return reads++ === 0 ? json(404, { errors: [] }) : json(200, { data: { data: { key: 'too-short' } } })
+    })
+    const create = vault.createTenantDek('tenant-1')
+    if (strict) await expect(create).rejects.toMatchObject({ code: 'not_provisioned' })
+    else await expect(create).resolves.toBeNull()
+    expect(vault.getCachedTenantDek('tenant-1')).toBeNull()
+    expect(vault.isHealthy()).toBe(false)
+    expect(calls.map((call) => call.init?.method)).toEqual(['GET', 'POST', 'GET'])
   })
 
   it('reconciles an uncertain write by re-reading and throws when the slot stays empty', async () => {
