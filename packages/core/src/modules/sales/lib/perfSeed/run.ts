@@ -14,14 +14,17 @@ import {
   ENCRYPTION_ENTITY_BY_TABLE,
   idNamespace,
   orderIdForIndex,
+  orderNumberForIndex,
   parseAnchorDate,
   quoteIdForIndex,
+  quoteNumberForIndex,
   resolveOrderCount,
   resolveQuoteCount,
   type GeneratedOrderBatch,
   type GeneratedQuoteBatch,
 } from './generator'
 import {
+  countByColumnValues,
   insertRows,
   loadTableSchema,
   selectRowsByIds,
@@ -377,7 +380,21 @@ async function runDatabaseSeed(input: {
       const existingQuotes = baseline.quotes > 0 ? await selectRowsByIds(db, 'sales_quotes', scope, [firstQuoteId]) : []
       if (existingOrders.length || existingQuotes.length) {
         deps.writeError(
-          '[sales:seed-perf] This profile and seed already have rows in the selected scope. Resume their original checkpoint or choose another seed.',
+          '[sales:seed-perf] This profile and seed already have rows in the selected scope. Resume their original checkpoint or target a fresh tenant/organization.',
+        )
+        return SEED_PERF_EXIT.usage
+      }
+      const existingOrderNumberCount =
+        baseline.orders > 0
+          ? await countByColumnValues(db, 'sales_orders', 'order_number', scope, [orderNumberForIndex(0)])
+          : 0
+      const existingQuoteNumberCount =
+        baseline.quotes > 0
+          ? await countByColumnValues(db, 'sales_quotes', 'quote_number', scope, [quoteNumberForIndex(0)])
+          : 0
+      if (existingOrderNumberCount > 0 || existingQuoteNumberCount > 0) {
+        deps.writeError(
+          `[sales:seed-perf] Perf document numbers (${orderNumberForIndex(0)} / ${quoteNumberForIndex(0)}) already exist in the selected scope. Resume the original checkpoint or target a fresh tenant/organization.`,
         )
         return SEED_PERF_EXIT.usage
       }

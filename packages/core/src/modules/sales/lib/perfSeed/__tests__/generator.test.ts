@@ -89,6 +89,7 @@ describe('sales perfSeed generator', () => {
           unitPriceGross: Number(line.unit_price_gross),
           discountPercent: Number(line.discount_percent),
           taxRate: Number(line.tax_rate),
+          taxAmount: Number(line.tax_amount),
         })),
         adjustments: adjs.map((adj) => ({
           id: String(adj.id),
@@ -115,6 +116,7 @@ describe('sales perfSeed generator', () => {
       expect(Number(order.subtotal_net_amount)).toBeCloseTo(calc.totals.subtotalNetAmount, 2)
       expect(Number(order.subtotal_gross_amount)).toBeCloseTo(calc.totals.subtotalGrossAmount, 2)
       expect(Number(order.discount_total_amount)).toBeCloseTo(calc.totals.discountTotalAmount, 2)
+      expect(Number(order.tax_total_amount)).toBeCloseTo(calc.totals.taxTotalAmount, 2)
       expect(Number(order.shipping_net_amount)).toBeCloseTo(calc.totals.shippingNetAmount, 2)
       expect(Number(order.shipping_gross_amount)).toBeCloseTo(calc.totals.shippingGrossAmount, 2)
       expect(Number(order.surcharge_total_amount)).toBeCloseTo(calc.totals.surchargeTotalAmount, 2)
@@ -168,13 +170,27 @@ describe('sales perfSeed generator', () => {
     expect(batch.rows.sales_credit_memos.length).toBeGreaterThan(0)
     expect(batch.rows.sales_document_addresses.length).toBe(300)
 
-    // Returned fulfilled orders must have refunded payments reconciled to 0.00 outstanding
+    // Returned fulfilled orders must have refunded payments reconciled to 0.00 outstanding,
+    // and any invoice issued for a returned order must preserve pre-return invoice totals (paid <= grandTotalGross)
     const returnedOrderIds = new Set(batch.rows.sales_returns.map((row) => String(row.order_id)))
+    const invoiceByOrderId = new Map(batch.rows.sales_invoices.map((row) => [String(row.order_id), row]))
+    let invoicedReturnsChecked = 0
     for (const order of batch.rows.sales_orders) {
       if (returnedOrderIds.has(String(order.id))) {
         expect(Number(order.refunded_total_amount)).toBeGreaterThan(0)
         expect(order.outstanding_amount).toBe('0.00')
+        const invoice = invoiceByOrderId.get(String(order.id))
+        if (invoice) {
+          invoicedReturnsChecked += 1
+          expect(Number(invoice.paid_total_amount)).toBeLessThanOrEqual(Number(invoice.grand_total_gross_amount))
+          expect(invoice.grand_total_gross_amount).toBe(order.paid_total_amount)
+          expect(invoice.outstanding_amount).toBe('0.00')
+        }
       }
+    }
+    expect(invoicedReturnsChecked).toBeGreaterThan(0)
+    for (const invoice of batch.rows.sales_invoices) {
+      expect(Number(invoice.paid_total_amount)).toBeLessThanOrEqual(Number(invoice.grand_total_gross_amount))
     }
 
     const orderById = new Map(batch.rows.sales_orders.map((row) => [String(row.id), row]))

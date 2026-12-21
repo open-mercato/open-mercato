@@ -868,6 +868,7 @@ export function buildOrderBatch(ctx: GeneratorContext, start: number, end: numbe
       }
     }
 
+    const preReturnGrandTotalNet = runningNet
     const preReturnGrandTotalGross = runningGross
     // Optional Return (subset of fulfilled orders)
     const returnedByLine = new Map<string, number>()
@@ -1063,7 +1064,9 @@ export function buildOrderBatch(ctx: GeneratorContext, start: number, end: numbe
         })
       }
 
-      const invoiceOutstanding = maxMoney(subtractMoney(grandTotalGross, paidTotal), zero)
+      const invoiceGrandTotalNet = hasReturn ? preReturnGrandTotalNet : grandTotalNet
+      const invoiceGrandTotalGross = hasReturn ? preReturnGrandTotalGross : grandTotalGross
+      const invoiceOutstanding = maxMoney(subtractMoney(invoiceGrandTotalGross, paidTotal), zero)
       const invoiceStatus =
         Number(moneyToFixed(invoiceOutstanding)) === 0
           ? 'paid'
@@ -1080,12 +1083,12 @@ export function buildOrderBatch(ctx: GeneratorContext, start: number, end: numbe
         issue_date: invoiceIssueDate,
         due_date: dueDate,
         currency_code: currency.code,
-        subtotal_net_amount: moneyToFixed(grandTotalNet),
-        subtotal_gross_amount: moneyToFixed(grandTotalGross),
+        subtotal_net_amount: moneyToFixed(invoiceGrandTotalNet),
+        subtotal_gross_amount: moneyToFixed(invoiceGrandTotalGross),
         discount_total_amount: moneyToFixed(discountTotal),
         tax_total_amount: moneyToFixed(taxTotal),
-        grand_total_net_amount: moneyToFixed(grandTotalNet),
-        grand_total_gross_amount: moneyToFixed(grandTotalGross),
+        grand_total_net_amount: moneyToFixed(invoiceGrandTotalNet),
+        grand_total_gross_amount: moneyToFixed(invoiceGrandTotalGross),
         paid_total_amount: moneyToFixed(paidTotal),
         outstanding_amount: moneyToFixed(invoiceOutstanding),
         metadata: JSON.stringify({ seed: 'sales.perf' }),

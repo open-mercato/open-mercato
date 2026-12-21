@@ -132,6 +132,24 @@ describe('sales perfSeed runPerfSeed', () => {
       )
       expect(nonEmptyExit).toBe(SEED_PERF_EXIT.usage)
       expect(errors.some((line) => line.includes('--allow-non-empty'))).toBe(true)
+
+      // Fresh run with --allow-non-empty and a different seed must fail cleanly when SO-PERF-0000001 already exists
+      jest.spyOn(insertModule, 'selectRowsByIds').mockResolvedValue([])
+      jest.spyOn(insertModule, 'countByColumnValues').mockImplementation(async (_db, table) => (table === 'sales_orders' ? 1 : 0))
+      const collisionErrors: string[] = []
+      const collisionExit = await runPerfSeed(
+        [
+          '--tenant', TEST_SCOPE.tenantId,
+          '--org', TEST_SCOPE.organizationId,
+          '--tier', 'XS',
+          '--seed', '99',
+          '--allow-non-empty',
+          '--out-dir', dir,
+        ],
+        { createContainer: async () => container, writeLine: jest.fn(), writeError: (line) => collisionErrors.push(line) },
+      )
+      expect(collisionExit).toBe(SEED_PERF_EXIT.usage)
+      expect(collisionErrors.some((line) => line.includes('SO-PERF-0000001'))).toBe(true)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

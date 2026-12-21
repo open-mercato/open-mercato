@@ -98,7 +98,7 @@ export async function countScopedRows(db: PerfSeedDb, table: string, scope: Seed
 export async function countByColumnValues(
   db: PerfSeedDb,
   table: string,
-  column: 'code' | 'slug',
+  column: 'code' | 'slug' | 'order_number' | 'quote_number',
   scope: SeedScope,
   values: readonly string[],
 ): Promise<number> {
