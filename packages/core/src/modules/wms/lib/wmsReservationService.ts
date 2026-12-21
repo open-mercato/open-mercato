@@ -653,6 +653,7 @@ function requireSufficientAvailability(remaining: number) {
  * Every wms writer locks the warehouse row before its balances (`requireScopedWarehouse`,
  * `requireWarehouse`, warehouse archiving). The gate reads its candidate warehouses without a
  * lock, then locks them ordered by id, so it never holds a balance while waiting for a warehouse.
+ * Only active warehouses contribute stock to the gate.
  */
 async function lockCandidateWarehouses(
   em: EntityManager,
@@ -676,14 +677,14 @@ async function lockCandidateWarehouses(
     em,
     Warehouse,
     { id: { $in: candidateIds }, ...scopePredicate(scope), deletedAt: null },
-    { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true },
     scope,
   )
   for (const warehouse of warehouses) {
     ensureTenantScope(ctx, warehouse.tenantId)
     ensureOrganizationScope(ctx, warehouse.organizationId)
   }
-  return warehouses.map((warehouse) => warehouse.id)
+  return warehouses.filter((warehouse) => warehouse.isActive).map((warehouse) => warehouse.id)
 }
 
 /**
@@ -800,7 +801,7 @@ type GateLockPlan = {
   poolRows: SafetyStockProfileRow[]
   rollups: Array<{ productId: string; variantIds: string[] }>
   lockVariantIds: string[]
-  lockedWarehouseIds: string[]
+  activeWarehouseIds: string[]
 }
 
 /**
@@ -833,8 +834,8 @@ async function lockGateWarehouses(
   const lockVariantIds = Array.from(
     new Set([...lineVariantIds, ...rollups.flatMap((rollup) => rollup.variantIds)]),
   ).sort(compareIds)
-  const lockedWarehouseIds = await lockCandidateWarehouses(em, ctx, scope, lockVariantIds, warehouseIds)
-  return { lineVariantIds, poolRows, rollups, lockVariantIds, lockedWarehouseIds }
+  const activeWarehouseIds = await lockCandidateWarehouses(em, ctx, scope, lockVariantIds, warehouseIds)
+  return { lineVariantIds, poolRows, rollups, lockVariantIds, activeWarehouseIds }
 }
 
 /** The gate's input to the §4.2 sellable computation: the locked rows, eligible lots only, summed per variant. */
@@ -1262,14 +1263,14 @@ export class WmsReservationService {
       }
       const now = new Date()
 
-      const { lineVariantIds, poolRows, rollups, lockVariantIds, lockedWarehouseIds } = await lockGateWarehouses(
+      const { lineVariantIds, poolRows, rollups, lockVariantIds, activeWarehouseIds } = await lockGateWarehouses(
         innerTrx,
         ctx,
         scope,
         lines,
         warehouseIds,
       )
-      const lockedBalances = await lockCandidateBalances(innerTrx, ctx, scope, lockVariantIds, lockedWarehouseIds)
+      const lockedBalances = await lockCandidateBalances(innerTrx, ctx, scope, lockVariantIds, activeWarehouseIds)
       const variantProfileRows = await loadVariantSafetyStockRows(innerTrx, scope, lockVariantIds)
       const sellable = computeSellableQuantities(
         { balances: aggregateAvailableByVariant(lockedBalances, now), profiles: [...variantProfileRows, ...poolRows] },

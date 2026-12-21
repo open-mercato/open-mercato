@@ -980,6 +980,32 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
     return fixture
   }
 
+  it('plans checkout reservations using stock at active warehouses', async () => {
+    const fixture = await seedTwoWarehouseConversionFixture()
+    const em = activeOrm().em.fork()
+    const warehouse = await em.findOneOrFail(Warehouse, { id: fixture.warehouseId })
+    warehouse.isActive = false
+    warehouse.isPrimary = false
+    await em.flush()
+
+    const scope = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+    const result = await em.transactional((trx) => service.reserveLinesForCheckout(trx as EntityManager, buildContext(fixture), {
+      scope,
+      lines: [{ key: 'line-1', catalogProductId: fixture.catalogProductId, catalogVariantId: fixture.catalogVariantId, quantity: 3, mode: 'exact' }],
+      sourceType: 'checkout',
+      sourceId: randomUUID(),
+      holdId: randomUUID(),
+    }))
+
+    expect(result).toMatchObject({
+      ok: true,
+      lines: [{ key: 'line-1', sellable: 5, heldQuantity: 3 }],
+    })
+    const state = await readState(fixture)
+    expect(state.quantityReserved).toBe(0)
+    expect(state.reservations.map((reservation) => reservation.warehouse.id)).toEqual([fixture.warehouseBId])
+  })
+
   it('never holds more than the order needs when a standalone conversion races the order reserve across two warehouses', async () => {
     for (let iteration = 0; iteration < 6; iteration += 1) {
       const fixture = await seedTwoWarehouseConversionFixture()
