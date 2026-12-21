@@ -831,4 +831,63 @@ describe('catalog AI mutation tools — price updates (issue #7505)', () => {
       error: { code: 'all_records_failed' },
     })
   })
+
+  it('enforces per-organization catalog.pricing.manage in All-organizations mode', async () => {
+    const ORG_A = 'org-a'
+    const ORG_B = 'org-b'
+    const productA = makeProduct({ id: PRODUCT_A, organizationId: ORG_A })
+    const productB = makeProduct({ id: PRODUCT_B, organizationId: ORG_B })
+    const priceA = makePrice({ id: PRICE_A, product: PRODUCT_A, organizationId: ORG_A })
+    const priceB = makePrice({ id: PRICE_B, product: PRODUCT_B, organizationId: ORG_B })
+    const priceAAfter = makePrice({ id: PRICE_A, product: PRODUCT_A, organizationId: ORG_A, unitPriceGross: '12.50' })
+
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === CatalogProduct && where.id === PRODUCT_A) return productA
+      if (entity === CatalogProduct && where.id === PRODUCT_B) return productB
+      if (entity === CatalogProductPrice && where.id === PRICE_A) return priceAAfter
+      return null
+    })
+    findWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === CatalogProductPrice && where.product === PRODUCT_A) return [priceA]
+      if (entity === CatalogProductPrice && where.product === PRODUCT_B) return [priceB]
+      return []
+    })
+
+    const userHasAllFeatures = jest.fn(async (_subject: string, _features: string[], scope: { organizationId: string | null }) =>
+      scope.organizationId === ORG_A,
+    )
+    const ctx = {
+      ...makeCtx({ userFeatures: ['catalog.products.manage', 'catalog.pricing.manage'], userHasAllFeatures }),
+      organizationId: null,
+      allowedOrganizationIds: [ORG_A, ORG_B],
+    }
+
+    const result = (await findTool('catalog.bulk_update_products').handler(
+      {
+        records: [
+          { recordId: PRODUCT_A, price: { amount: 12.5, currencyCode: 'USD', priceKindId: PRICE_KIND_REGULAR } },
+          { recordId: PRODUCT_B, price: { amount: 15, currencyCode: 'USD', priceKindId: PRICE_KIND_REGULAR } },
+        ],
+      } as never,
+      ctx as never,
+    )) as Record<string, unknown>
+
+    expect(ctx.commandBus.execute).toHaveBeenCalledTimes(1)
+    expect(runRouteMutationGuardsMock.mock.calls[0][0].auth).toMatchObject({
+      organizationId: ORG_A,
+      organizationScope: {
+        selectedId: ORG_A,
+        filterIds: [ORG_A],
+        allowedIds: [ORG_A, ORG_B],
+        tenantId: TENANT_ID,
+      },
+    })
+    expect(result).toMatchObject({
+      failedRecordIds: [PRODUCT_B],
+      records: [
+        { recordId: PRODUCT_A, status: 'updated' },
+        { recordId: PRODUCT_B, status: 'failed', error: { code: 'pricing_permission_denied' } },
+      ],
+    })
+  })
 })

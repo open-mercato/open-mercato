@@ -805,6 +805,7 @@ async function applyProductAndPricePatch(params: {
       delete effectivePricePayload.variantId
       delete effectivePricePayload.offerId
       if (pricePlan.operation === 'update') {
+        delete effectivePricePayload.productId
         delete effectivePricePayload.priceKindId
         delete effectivePricePayload.currencyCode
       }
