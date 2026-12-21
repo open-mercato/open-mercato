@@ -1,3 +1,4 @@
+import { RawQueryFragment } from '@mikro-orm/postgresql'
 import {
   AiAgentRun,
   AiAgentRunStep,
@@ -62,8 +63,59 @@ function compare(actual: unknown, operator: string, expected: unknown): boolean 
   throw new Error(`[internal] unsupported operator ${operator}`)
 }
 
+function evaluateRawFragment(row: Row, fragment: { sql: string; params: readonly unknown[] }): boolean {
+  const { sql, params } = fragment
+  if (sql.includes('from "ai_chat_conversations" as "conv"')) {
+    const conversationId = row.conversationId ?? null
+    if (typeof conversationId !== 'string') return false
+    const hasNullConvOrg = sql.includes('"conv"."organization_id" is null')
+    const hasNullPartOrg = sql.includes('"p"."organization_id" is null')
+    let idx = 0
+    const tenantId = params[idx++] as string
+    const convOrgId = hasNullConvOrg ? null : (params[idx++] as string)
+    const ownerUserId = params[idx++] as string
+    const partOrgId = hasNullPartOrg ? null : (params[idx++] as string)
+    const partUserId = params[idx++] as string
+    if (idx !== params.length) throw new Error(`[internal] unexpected raw param count: ${idx} vs ${params.length}`)
+    return conversations.some((conv) => {
+      if (conv.conversationId !== conversationId) return false
+      if (conv.tenantId !== tenantId) return false
+      if ((conv.organizationId ?? null) !== convOrgId) return false
+      if ((conv.deletedAt ?? null) !== null) return false
+      if (conv.ownerUserId === ownerUserId) return true
+      return participants.some(
+        (p) =>
+          p.conversationId === conv.conversationId &&
+          p.tenantId === conv.tenantId &&
+          (p.organizationId ?? null) === partOrgId &&
+          p.userId === partUserId &&
+          (p.deletedAt ?? null) === null,
+      )
+    })
+  }
+  if (sql.includes('from "ai_chat_conversation_participants" as "p"')) {
+    const conversationId = row.conversationId ?? null
+    if (typeof conversationId !== 'string') return false
+    const hasNullPartOrg = sql.includes('"p"."organization_id" is null')
+    let idx = 0
+    const tenantId = params[idx++] as string
+    const partOrgId = hasNullPartOrg ? null : (params[idx++] as string)
+    const partUserId = params[idx++] as string
+    if (idx !== params.length) throw new Error(`[internal] unexpected raw param count: ${idx} vs ${params.length}`)
+    return participants.some(
+      (p) =>
+        p.conversationId === conversationId &&
+        p.tenantId === tenantId &&
+        (p.organizationId ?? null) === partOrgId &&
+        p.userId === partUserId &&
+        (p.deletedAt ?? null) === null,
+    )
+  }
+  throw new Error(`[internal] unexpected raw SQL fragment: ${sql}`)
+}
+
 function matches(row: Row, where: Where): boolean {
-  return Object.entries(where).every(([key, expected]) => {
+  const stringOk = Object.entries(where).every(([key, expected]) => {
     if (key === '$or') return (expected as Where[]).some((branch) => matches(row, branch))
     if (key === '$and') return (expected as Where[]).every((branch) => matches(row, branch))
     const actual = row[key] ?? null
@@ -71,6 +123,15 @@ function matches(row: Row, where: Where): boolean {
       return Object.entries(expected as Where).every(([operator, value]) => compare(actual, operator, value))
     }
     return actual === expected
+  })
+  if (!stringOk) return false
+  return Object.getOwnPropertySymbols(where).every((symbol) => {
+    if (!RawQueryFragment.isKnownFragmentSymbol(symbol)) {
+      throw new Error(`[internal] unsupported symbol in where: ${String(symbol)}`)
+    }
+    const fragment = RawQueryFragment.getKnownFragment(symbol)
+    if (!fragment) throw new Error('[internal] missing raw fragment metadata')
+    return evaluateRawFragment(row, fragment)
   })
 }
 
@@ -304,9 +365,9 @@ describe('AI agent runs API', () => {
   })
 
   describe('GET /runs', () => {
-    it('lists own runs plus shared-participant and org-visible conversation runs, never others', async () => {
+    it('lists own runs plus shared-participant conversation runs, never org-visible or other users runs', async () => {
       const ids = await listIds()
-      expect(ids.sort()).toEqual([ownRun.id, sharedRun.id, orgVisibleRun.id].sort())
+      expect(ids.sort()).toEqual([ownRun.id, sharedRun.id].sort())
     })
 
     it('lists every run of the tenant/org with runs.view_all, never other orgs, tenants or deleted rows', async () => {
@@ -315,10 +376,52 @@ describe('AI agent runs API', () => {
       expect(ids.sort()).toEqual([ownRun.id, otherPrivateRun.id, sharedRun.id, orgVisibleRun.id].sort())
     })
 
-    it('scopes a participant to their conversations', async () => {
+    it('scopes a participant to their conversations, excluding unjoined org-visible runs', async () => {
       signIn(USER_C)
-      expect(await listIds()).toEqual(expect.arrayContaining([otherPrivateRun.id, orgVisibleRun.id]))
+      expect(await listIds()).toEqual([otherPrivateRun.id])
+      expect(await listIds()).not.toContain(orgVisibleRun.id)
       expect(await listIds()).not.toContain(ownRun.id)
+    })
+
+    it('uses a scoped EXISTS subquery without $in even with many participated conversations', async () => {
+      for (let i = 0; i < 1500; i += 1) {
+        participants.push({
+          tenantId: TENANT,
+          organizationId: ORG,
+          conversationId: `conv-bulk-${i}`,
+          userId: USER_A,
+          deletedAt: null,
+        })
+      }
+      await listIds()
+      expect(findMock).not.toHaveBeenCalled()
+      const where = findAndCountMock.mock.calls.at(-1)?.[2] as Where
+      const serialized = JSON.stringify(where)
+      expect(serialized).not.toContain('$in')
+      expect(serialized).not.toContain('visibility')
+      const orBranches = where.$or as Where[]
+      expect(orBranches).toHaveLength(2)
+      const [existsSymbol] = Object.getOwnPropertySymbols(orBranches[1])
+      expect(RawQueryFragment.isKnownFragmentSymbol(existsSymbol)).toBe(true)
+    })
+
+    it('allows org-visible conversation runs only when the caller is an active participant', async () => {
+      const participant = {
+        tenantId: TENANT,
+        organizationId: ORG,
+        conversationId: 'conv-b-org',
+        userId: USER_A,
+        deletedAt: null as Date | null,
+      }
+      participants.push(participant)
+      expect(await listIds()).toContain(orgVisibleRun.id)
+      expect((await detail(orgVisibleRun.id as string)).status).toBe(200)
+      expect((await conversationRuns('conv-b-org')).status).toBe(200)
+
+      participant.deletedAt = new Date()
+      expect(await listIds()).not.toContain(orgVisibleRun.id)
+      expect((await detail(orgVisibleRun.id as string)).status).toBe(404)
+      expect((await conversationRuns('conv-b-org')).status).toBe(404)
     })
 
     it('omits content fields and returns updatedAt', async () => {
@@ -369,12 +472,20 @@ describe('AI agent runs API', () => {
       participants = []
       await listIds(`?userId=${USER_B}`)
       const where = findAndCountMock.mock.calls.at(-1)?.[2] as Where
-      expect(where).toEqual({
+      expect(where).toMatchObject({
         $and: [
-          { tenantId: TENANT, organizationId: ORG, deletedAt: null, userId: USER_A },
+          {
+            tenantId: TENANT,
+            organizationId: ORG,
+            deletedAt: null,
+            $or: [{ userId: USER_A }, {}],
+          },
           { userId: USER_B },
         ],
       })
+      const andBranches = where.$and as Where[]
+      const orBranches = andBranches[0].$or as Where[]
+      expect(Object.getOwnPropertySymbols(orBranches[1])).toHaveLength(1)
     })
 
     it('cannot widen scope through the conversationId filter', async () => {
@@ -420,9 +531,9 @@ describe('AI agent runs API', () => {
       expect((await detail(otherPrivateRun.id as string)).status).toBe(404)
     })
 
-    it('returns 200 for runs of shared (participant) and org-visible conversations', async () => {
+    it('returns 200 for runs of shared (participant) conversations and 404 for unjoined org-visible conversations', async () => {
       expect((await detail(sharedRun.id as string)).status).toBe(200)
-      expect((await detail(orgVisibleRun.id as string)).status).toBe(200)
+      expect((await detail(orgVisibleRun.id as string)).status).toBe(404)
     })
 
     it('returns 200 for any in-scope run with runs.view_all', async () => {
@@ -453,9 +564,9 @@ describe('AI agent runs API', () => {
       expect(body.items[0]).not.toHaveProperty('inputText')
     })
 
-    it('allows participants and org-visible conversations', async () => {
+    it('allows participants and returns 404 for unjoined org-visible conversations', async () => {
       expect((await conversationRuns('conv-b-shared')).status).toBe(200)
-      expect((await conversationRuns('conv-b-org')).status).toBe(200)
+      expect((await conversationRuns('conv-b-org')).status).toBe(404)
     })
 
     it('returns 404 for a conversation the caller cannot read', async () => {

@@ -271,6 +271,24 @@ export async function deleteModerationFlagsInDb(tenantId: string | null): Promis
 }
 
 /**
+ * Updates `visibility` directly on a conversation row (no public API sets
+ * `visibility: 'organization'` yet). Lets access-control tests verify fail-closed
+ * behavior for organization-visible conversations.
+ */
+export async function setConversationVisibilityInDb(input: {
+  tenantId: string;
+  conversationId: string;
+  visibility: 'private' | 'shared' | 'organization';
+}): Promise<void> {
+  await withClient(async (client) => {
+    await client.query(
+      'update ai_chat_conversations set visibility = $3 where tenant_id = $1 and conversation_id = $2',
+      [input.tenantId, input.conversationId, input.visibility],
+    );
+  });
+}
+
+/**
  * Hard-deletes a conversation and its participant + message rows by the
  * client-facing `conversation_id`. The DELETE route only soft-deletes, so this
  * gives specs a true teardown for the rows they created.

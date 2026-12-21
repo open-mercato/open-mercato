@@ -1,4 +1,4 @@
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { raw, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { NextResponse } from 'next/server'
 import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -10,7 +10,6 @@ import {
   AiAgentRunStep,
   AiAgentRunToolCall,
   AiChatConversation,
-  AiChatConversationParticipant,
 } from '../data/entities'
 import type { AiAgentRunListQuery } from '../data/validators'
 import { hasRequiredFeatures } from './auth'
@@ -86,37 +85,61 @@ function decryptionScope(ctx: AiAgentRunAccessContext) {
   return { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
 }
 
+function activeParticipantExistsPredicate(
+  ctx: AiAgentRunAccessContext,
+  conversationIdExpr: (alias: string) => string,
+) {
+  const params: unknown[] = [ctx.tenantId]
+  const orgClause =
+    ctx.organizationId === null
+      ? 'and "p"."organization_id" is null'
+      : (params.push(ctx.organizationId), 'and "p"."organization_id" = ?')
+  params.push(ctx.userId)
+  return raw(
+    (alias) =>
+      `exists (select 1 from "ai_chat_conversation_participants" as "p" where "p"."conversation_id" = ${conversationIdExpr(alias)} and "p"."tenant_id" = ? ${orgClause} and "p"."user_id" = ? and "p"."deleted_at" is null)`,
+    params,
+  )
+}
+
+function readableConversationExistsPredicate(ctx: AiAgentRunAccessContext) {
+  const params: unknown[] = [ctx.tenantId]
+  const convOrgClause =
+    ctx.organizationId === null
+      ? 'and "conv"."organization_id" is null'
+      : (params.push(ctx.organizationId), 'and "conv"."organization_id" = ?')
+  params.push(ctx.userId)
+  const participantOrgClause =
+    ctx.organizationId === null
+      ? 'and "p"."organization_id" is null'
+      : (params.push(ctx.organizationId), 'and "p"."organization_id" = ?')
+  params.push(ctx.userId)
+  return raw(
+    (alias) =>
+      `exists (select 1 from "ai_chat_conversations" as "conv" where "conv"."conversation_id" = ${alias}."conversation_id" and "conv"."tenant_id" = ? ${convOrgClause} and "conv"."deleted_at" is null and ("conv"."owner_user_id" = ? or exists (select 1 from "ai_chat_conversation_participants" as "p" where "p"."conversation_id" = "conv"."conversation_id" and "p"."tenant_id" = "conv"."tenant_id" ${participantOrgClause} and "p"."user_id" = ? and "p"."deleted_at" is null)))`,
+    params,
+  )
+}
+
 /**
  * Conversation ids whose runs the caller may read: conversations the caller
- * owns, conversations with an active participant row for the caller, and
- * organization-visible conversations — all inside the caller's tenant/org.
+ * owns or has an active participant row in — all inside the caller's
+ * tenant/org.
+ *
+ * Fail closed (#8920): `visibility: 'organization'` does not grant run-trace
+ * access because conversation read access (`getById`) does not honor it yet.
+ * Active participation is checked via a scoped database `EXISTS` subquery
+ * instead of materializing an unbounded `$in` list.
  */
 export async function listReadableConversationIds(
   em: EntityManager,
   ctx: AiAgentRunAccessContext,
   restrictTo?: string,
 ): Promise<string[]> {
-  const participantRows = await findWithDecryption<AiChatConversationParticipant>(
-    em,
-    AiChatConversationParticipant,
-    {
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      userId: ctx.userId,
-      deletedAt: null,
-      ...(restrictTo ? { conversationId: restrictTo } : {}),
-    } as FilterQuery<AiChatConversationParticipant>,
-    {},
-    decryptionScope(ctx),
+  const participantPredicate = activeParticipantExistsPredicate(
+    ctx,
+    (alias) => `${alias}."conversation_id"`,
   )
-  const participantIds = participantRows.map((row) => row.conversationId)
-  const visibilityBranches: FilterQuery<AiChatConversation>[] = [
-    { ownerUserId: ctx.userId },
-    { visibility: 'organization' },
-  ]
-  if (participantIds.length > 0) {
-    visibilityBranches.push({ conversationId: { $in: participantIds } })
-  }
   const conversations = await findWithDecryption<AiChatConversation>(
     em,
     AiChatConversation,
@@ -125,9 +148,12 @@ export async function listReadableConversationIds(
       organizationId: ctx.organizationId,
       deletedAt: null,
       ...(restrictTo ? { conversationId: restrictTo } : {}),
-      $or: visibilityBranches,
+      $or: [{ ownerUserId: ctx.userId }, { [participantPredicate]: [] }],
     } as FilterQuery<AiChatConversation>,
-    {},
+    {
+      fields: ['conversationId'] as never,
+      ...(restrictTo ? { limit: 1 } : {}),
+    },
     decryptionScope(ctx),
   )
   return Array.from(new Set(conversations.map((row) => row.conversationId)))
@@ -159,11 +185,15 @@ export async function canReadConversationRuns(
 
 /**
  * Scope filter for `ai_agent_runs`: tenant + organization + not deleted, and —
- * without `runs.view_all` — only the caller's own runs or runs of readable
- * conversations.
+ * without `runs.view_all` — only the caller's own runs or runs of
+ * conversations the caller owns or actively participates in (checked via a
+ * scoped database `EXISTS` subquery, never an unbounded `$in` list).
+ *
+ * Fail closed (#8920): `visibility: 'organization'` does not grant full-trace
+ * access while conversation read access does not honor it.
  */
 export async function buildAgentRunScopeFilter(
-  em: EntityManager,
+  _em: EntityManager,
   ctx: AiAgentRunAccessContext,
 ): Promise<FilterQuery<AiAgentRun>> {
   const base = {
@@ -172,13 +202,12 @@ export async function buildAgentRunScopeFilter(
     deletedAt: null,
   }
   if (ctx.canViewAll) return base as FilterQuery<AiAgentRun>
-  const conversationIds = await listReadableConversationIds(em, ctx)
-  if (conversationIds.length === 0) {
-    return { ...base, userId: ctx.userId } as FilterQuery<AiAgentRun>
-  }
   return {
     ...base,
-    $or: [{ userId: ctx.userId }, { conversationId: { $in: conversationIds } }],
+    $or: [
+      { userId: ctx.userId },
+      { [readableConversationExistsPredicate(ctx)]: [] },
+    ],
   } as FilterQuery<AiAgentRun>
 }
 
