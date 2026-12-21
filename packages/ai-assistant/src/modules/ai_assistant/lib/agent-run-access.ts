@@ -112,7 +112,7 @@ export async function listReadableConversationIds(
       ...scopeWhere,
       ownerUserId: ctx.userId,
     } as FilterQuery<AiChatConversation>,
-    { fields: ['conversationId'] as any },
+    { fields: ['conversationId'] },
     decryptionScope(ctx),
   )
   const readableIds = new Set<string>(ownedConversations.map((row) => row.conversationId))
@@ -127,7 +127,7 @@ export async function listReadableConversationIds(
       ...scopeWhere,
       userId: ctx.userId,
     } as FilterQuery<AiChatConversationParticipant>,
-    { fields: ['conversationId'] as any },
+    { fields: ['conversationId'] },
     decryptionScope(ctx),
   )
   const participantIds = Array.from(
@@ -145,7 +145,7 @@ export async function listReadableConversationIds(
         deletedAt: null,
         conversationId: { $in: chunk },
       } as FilterQuery<AiChatConversation>,
-      { fields: ['conversationId'] as any },
+      { fields: ['conversationId'] },
       decryptionScope(ctx),
     )
     for (const row of conversations) readableIds.add(row.conversationId)
