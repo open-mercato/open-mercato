@@ -148,6 +148,7 @@
   "messages.errors.senderRequiresExternalRecipient": "Ein Absender-Postfach lässt sich nur für eine Nachricht an einen externen Empfänger verwenden.",
   "messages.errors.senderUnavailable": "Der Versand aus dem eigenen Postfach ist nicht verfügbar.",
   "messages.errors.stateChangeFailed": "Nachrichtenstatus konnte nicht aktualisiert werden.",
+  "messages.errors.terminalActionNotUndoable": "Diese Aktion kann nicht rückgängig gemacht werden.",
   "messages.errors.uploadAttachmentFailed": "Anhang konnte nicht hochgeladen werden.",
   "messages.externalEmail": "Externe E-Mail",
   "messages.externalName": "Externer Name",

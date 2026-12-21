@@ -14,35 +14,10 @@ import {
 } from '@open-mercato/core/modules/core/__integration__/helpers/optimisticLockUi'
 
 /**
- * TC-SALES-2453-DOC — sales document update persists scalar columns even when
- * the command performs an interleaved read inside `withAtomicFlush`.
- *
- * Spec: .ai/specs/implemented/2026-05-25-oss-optimistic-locking.md +
- *       packages/core/AGENTS.md → "Entity Update Safety — `withAtomicFlush`"
- *
- * Regression guard for the #2453-class bug. `sales.orders.update` /
- * `sales.quotes.update` (packages/core/src/modules/sales/commands/documents.ts)
- * apply a scalar mutation (e.g. `comment`) and then, when the payload also
- * changes a recalc-triggering field (`currencyCode` flips
- * `shouldRecalculateTotals` true), run an interleaved `em.find` over the
- * document's lines/adjustments BEFORE the terminal flush. Under MikroORM v7 that
- * interleaved query silently discards pending scalar changes on the entity, so
- * the pre-fix behaviour was: HTTP 200 + `updated_at` bumped, but the changed
- * scalar columns (`comment`) reverted to their previous value on the next read.
- *
- * The fix flushes the scalar mutations BEFORE the recalc read (the explicit
- * `await em.flush()` between the two `withAtomicFlush` phases). This test proves
- * the changed scalar column actually round-trips after a re-GET — not merely
- * that the PUT returned 200.
- *
- * TRIGGER (critical): every PUT here changes BOTH `comment` (the scalar we
- * assert) AND `currencyCode` (forces the interleaved totals-recalc read). For
- * the order we also attach a real line so the recalc `em.find` returns rows;
- * the quote relies on the same currency-driven recalc path.
- *
- * Runs as `admin`, which the sales module grants `sales.*` to in setup.ts
- * (`defaultRoleFeatures`). On dev databases whose role ACLs were never synced
- * the spec self-skips via `canManageSalesOrders`.
+ * TC-SALES-2453-DOC: scalar updates survive the real totals-recalculation read.
+ * Supplying currencyCode forces shouldRecalculateTotals even when unchanged.
+ * A populated document cannot relabel USD amounts as EUR; that rejection must
+ * roll back the preceding scalar update and preserve its optimistic version.
  */
 
 const ORDERS_API_BASE = '/api/sales/orders'
@@ -75,7 +50,7 @@ async function readDocument(
 }
 
 test.describe('TC-SALES-2453-DOC: document scalar update survives interleaved recalc read', () => {
-  test('order: comment + currency update persists after an interleaved totals recalc', async ({
+  test('order: same-currency comment update persists after an interleaved totals recalc', async ({
     request,
   }) => {
     let token: string | null = null
@@ -98,14 +73,11 @@ test.describe('TC-SALES-2453-DOC: document scalar update survives interleaved re
 
       const newComment = `QA 2453 order comment ${Date.now()}`
 
-      // PUT changes BOTH a scalar (comment) AND currencyCode. The currency change
-      // flips shouldRecalculateTotals → the interleaved em.find runs before the
-      // terminal flush. Pre-fix: 200 + updated_at bumped, but comment reverts.
       const put = await putWithLock(
         request,
         token,
         ORDERS_API_BASE,
-        { id: orderId, comment: newComment, currencyCode: 'EUR' },
+        { id: orderId, comment: newComment, currencyCode: 'USD' },
         t0,
       )
       expect(
@@ -126,7 +98,18 @@ test.describe('TC-SALES-2453-DOC: document scalar update survives interleaved re
       expect(
         after.currencyCode,
         'order currencyCode must persist after the interleaved recalc read',
-      ).toBe('EUR')
+      ).toBe('USD')
+
+      const denied = await putWithLock(request, token, ORDERS_API_BASE,
+        { id: orderId, comment: 'Must roll back', currencyCode: 'EUR' }, t1)
+      expect(denied.status()).toBe(400)
+      const unchanged = await readDocument(request, token, ORDERS_API_BASE, orderId)
+      expect(unchanged.comment).toBe(newComment)
+      expect(unchanged.currencyCode).toBe('USD')
+      expect(await readUpdatedAt(request, token, ORDERS_API_BASE, orderId)).toBe(t1)
+      for (const field of ['subtotalNetAmount', 'subtotalGrossAmount', 'taxTotalAmount', 'grandTotalNetAmount', 'grandTotalGrossAmount']) {
+        expect(unchanged[field], field).toEqual(after[field])
+      }
     } finally {
       await deleteSalesEntityIfExists(request, token, ORDER_LINES_API_BASE, lineId)
       await deleteSalesEntityIfExists(request, token, ORDERS_API_BASE, orderId)
