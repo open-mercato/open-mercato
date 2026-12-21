@@ -670,15 +670,24 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
   }
 
   const activeMapCache = new Map<string, boolean>()
-  const hasActiveEncryptionMap = async (tenantId: string, entityId: string): Promise<boolean> => {
-    const cacheKey = `${tenantId}|${entityId}`
+  const hasActiveEncryptionMap = async (
+    tenantId: string,
+    organizationId: string | null,
+    entityId: string,
+  ): Promise<boolean> => {
+    const cacheKey = `${tenantId}|${organizationId ?? ''}|${entityId}`
     const cached = activeMapCache.get(cacheKey)
     if (cached !== undefined) return cached
     try {
-      const rows = await options.query(
-        `SELECT 1 FROM "public"."encryption_maps" WHERE "tenant_id" = ? AND "entity_id" = ? AND "is_active" = true AND "deleted_at" IS NULL LIMIT 1`,
-        [tenantId, entityId],
-      )
+      const rows = organizationId
+        ? await options.query(
+          `SELECT 1 FROM "public"."encryption_maps" WHERE "tenant_id" = ? AND ("organization_id" = ? OR "organization_id" IS NULL) AND "entity_id" = ? AND "is_active" = true AND "deleted_at" IS NULL LIMIT 1`,
+          [tenantId, organizationId, entityId],
+        )
+        : await options.query(
+          `SELECT 1 FROM "public"."encryption_maps" WHERE "tenant_id" = ? AND "organization_id" IS NULL AND "entity_id" = ? AND "is_active" = true AND "deleted_at" IS NULL LIMIT 1`,
+          [tenantId, entityId],
+        )
       const exists = rows.length > 0
       activeMapCache.set(cacheKey, exists)
       return exists
@@ -689,15 +698,25 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
   }
 
   const activeCustomFieldCache = new Map<string, boolean>()
-  const hasActiveCustomFieldDef = async (tenantId: string, entityType: string, fieldKey: string): Promise<boolean> => {
-    const cacheKey = `${tenantId}|${entityType}|${fieldKey}`
+  const hasActiveCustomFieldDef = async (
+    tenantId: string,
+    organizationId: string | null,
+    entityType: string,
+    fieldKey: string,
+  ): Promise<boolean> => {
+    const cacheKey = `${tenantId}|${organizationId ?? ''}|${entityType}|${fieldKey}`
     const cached = activeCustomFieldCache.get(cacheKey)
     if (cached !== undefined) return cached
     try {
-      const rows = await options.query(
-        `SELECT 1 FROM "public"."custom_field_defs" WHERE "tenant_id" = ? AND "entity_id" = ? AND "key" = ? AND "deleted_at" IS NULL LIMIT 1`,
-        [tenantId, entityType, fieldKey],
-      )
+      const rows = organizationId
+        ? await options.query(
+          `SELECT 1 FROM "public"."custom_field_defs" WHERE "tenant_id" = ? AND ("organization_id" = ? OR "organization_id" IS NULL) AND "entity_id" = ? AND "key" = ? AND "is_active" = true AND "deleted_at" IS NULL LIMIT 1`,
+          [tenantId, organizationId, entityType, fieldKey],
+        )
+        : await options.query(
+          `SELECT 1 FROM "public"."custom_field_defs" WHERE "tenant_id" = ? AND "organization_id" IS NULL AND "entity_id" = ? AND "key" = ? AND "is_active" = true AND "deleted_at" IS NULL LIMIT 1`,
+          [tenantId, entityType, fieldKey],
+        )
       const exists = rows.length > 0
       activeCustomFieldCache.set(cacheKey, exists)
       return exists
@@ -906,15 +925,15 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
         continue
       }
 
+      if (tenantIdFilter && !table.hasTenantId) {
+        continue
+      }
+
       if (table.pkColumns.length !== 1) {
         incomplete.push({
           store: qualifiedName,
           reason: 'Table has no single-column orderable primary key',
         })
-        continue
-      }
-
-      if (tenantIdFilter && !table.hasTenantId) {
         continue
       }
 
@@ -1237,8 +1256,8 @@ async function recordRemediationForHit(params: {
   isModuleConfigs: boolean
   isCustomEntitiesStorage: boolean
   addRemediation: (item: KmsReadinessRemediationItem) => void
-  hasActiveEncryptionMap: (tenantId: string, entityId: string) => Promise<boolean>
-  hasActiveCustomFieldDef: (tenantId: string, entityType: string, fieldKey: string) => Promise<boolean>
+  hasActiveEncryptionMap: (tenantId: string, organizationId: string | null, entityId: string) => Promise<boolean>
+  hasActiveCustomFieldDef: (tenantId: string, organizationId: string | null, entityType: string, fieldKey: string) => Promise<boolean>
 }): Promise<void> {
   if (params.cls === 'vault') return
   if (params.meta.invalidKey) {
@@ -1285,10 +1304,13 @@ async function recordRemediationForHit(params: {
   const tenantId = typeof params.row.tenant_id === 'string' && params.row.tenant_id.trim()
     ? params.row.tenant_id.trim()
     : null
+  const organizationId = typeof params.row.organization_id === 'string' && params.row.organization_id.trim()
+    ? params.row.organization_id.trim()
+    : null
 
   if (params.entityMeta && params.entityMeta.encryptedColumns.has(params.columnName)) {
     if (tenantId) {
-      const hasMap = await params.hasActiveEncryptionMap(tenantId, params.entityMeta.entityId)
+      const hasMap = await params.hasActiveEncryptionMap(tenantId, organizationId, params.entityMeta.entityId)
       if (!hasMap) {
         params.addRemediation({ category: 'missing_map', store: params.store, count: 1, tenantId })
         return
@@ -1299,6 +1321,11 @@ async function recordRemediationForHit(params: {
   }
 
   if (params.tableName.toLowerCase() === 'integration_credentials' && params.columnName === 'credentials' && tenantId) {
+    const hasMap = await params.hasActiveEncryptionMap(tenantId, organizationId, 'integrations:integration_credentials')
+    if (!hasMap) {
+      params.addRemediation({ category: 'missing_map', store: params.store, count: 1, tenantId })
+      return
+    }
     params.addRemediation({ category: 'rotate_tenant', store: params.store, count: 1, tenantId })
     return
   }
@@ -1307,7 +1334,7 @@ async function recordRemediationForHit(params: {
   if (params.isCustomEntitiesStorage && tenantId && params.jsonPath.length >= 1) {
     const entityType = typeof params.row.entity_type === 'string' ? params.row.entity_type : null
     if (entityType) {
-      hasActiveDef = await params.hasActiveCustomFieldDef(tenantId, entityType, params.jsonPath[0]!)
+      hasActiveDef = await params.hasActiveCustomFieldDef(tenantId, organizationId, entityType, params.jsonPath[0]!)
     }
   }
 

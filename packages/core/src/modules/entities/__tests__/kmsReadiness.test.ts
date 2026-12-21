@@ -29,8 +29,8 @@ type FakeTableDef = {
 function createFakeQuery(
   tables: FakeTableDef[],
   opts: {
-    encryptionMaps?: Array<{ tenant_id: string; entity_id: string; is_active: boolean; deleted_at: string | null }>
-    customFieldDefs?: Array<{ tenant_id: string; entity_id: string; key: string; deleted_at: string | null }>
+    encryptionMaps?: Array<{ tenant_id: string; organization_id?: string | null; entity_id: string; is_active: boolean; deleted_at: string | null }>
+    customFieldDefs?: Array<{ tenant_id: string; organization_id?: string | null; entity_id: string; key: string; is_active?: boolean; deleted_at: string | null }>
     artifactProbeHits?: Record<string, boolean>
   } = {},
 ) {
@@ -54,17 +54,33 @@ function createFakeQuery(
       })))
     }
     if (normalized.includes('FROM "public"."encryption_maps"')) {
-      const [tenantId, entityId] = params
+      const hasOrgFilter = normalized.includes('"organization_id" = ?')
+      const tenantId = params[0]
+      const orgId = hasOrgFilter ? params[1] : null
+      const entityId = hasOrgFilter ? params[2] : params[1]
       return (opts.encryptionMaps ?? []).some(
-        (m) => m.tenant_id === tenantId && m.entity_id === entityId && m.is_active && m.deleted_at === null,
+        (m) => m.tenant_id === tenantId
+          && m.entity_id === entityId
+          && m.is_active
+          && m.deleted_at === null
+          && (orgId === null ? (m.organization_id ?? null) === null : ((m.organization_id ?? null) === orgId || (m.organization_id ?? null) === null)),
       )
         ? [{ '?column?': 1 }]
         : []
     }
     if (normalized.includes('FROM "public"."custom_field_defs"')) {
-      const [tenantId, entityId, key] = params
+      const hasOrgFilter = normalized.includes('"organization_id" = ?')
+      const tenantId = params[0]
+      const orgId = hasOrgFilter ? params[1] : null
+      const entityId = hasOrgFilter ? params[2] : params[1]
+      const key = hasOrgFilter ? params[3] : params[2]
       return (opts.customFieldDefs ?? []).some(
-        (d) => d.tenant_id === tenantId && d.entity_id === entityId && d.key === key && d.deleted_at === null,
+        (d) => d.tenant_id === tenantId
+          && d.entity_id === entityId
+          && d.key === key
+          && d.is_active !== false
+          && d.deleted_at === null
+          && (orgId === null ? (d.organization_id ?? null) === null : ((d.organization_id ?? null) === orgId || (d.organization_id ?? null) === null)),
       )
         ? [{ '?column?': 1 }]
         : []
@@ -454,13 +470,10 @@ describe('entities check-kms-readiness', () => {
     expect(fullRun.tenantStatuses[TENANT_B]).toBe('key_deleted')
     expect(fullRun.incomplete.map((i) => i.store).sort()).toEqual(['public.disabled_module_table', 'public.no_pk_table'])
 
-    // --tenant skips deployment-wide unowned-table probing, still PARTIAL and exits 1.
+    // --tenant skips deployment-wide unowned-table probing and tenant-less tables with no single-column PK, still PARTIAL and exits 1.
     const tenantRun = await runKmsReadinessCheck({
       ...baseOpts,
       tenantId: TENANT_A,
-      entityMetadata: [
-        { schemaName: 'public', tableName: 'customer_people', entityId: 'customers:customer_person_profile', encryptedColumns: new Set(['first_name']) },
-      ],
       createVaultReader: () => makeFakeVaultReader({
         [TENANT_A]: { status: 'ok', key: validKey },
       }),

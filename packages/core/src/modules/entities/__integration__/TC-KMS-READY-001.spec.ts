@@ -158,7 +158,7 @@ test.describe('TC-KMS-READY: entities check-kms-readiness', () => {
           [personId, tenantId, orgId, encryptWithAesGcm('Fallback Person', derivedKey).raw, nowIso],
         )
         await client.query(
-          `INSERT INTO "custom_field_values" ("id", "tenant_id", "organization_id", "entity_id", "record_id", "field_key", "value_text", "created_at", "updated_at") VALUES ($1, $2, $3, 'customers:customer_entity', $4, 'secret_note', $5, $6, $6)`,
+          `INSERT INTO "custom_field_values" ("id", "tenant_id", "organization_id", "entity_id", "record_id", "field_key", "value_text", "created_at") VALUES ($1, $2, $3, 'customers:customer_entity', $4, 'secret_note', $5, $6)`,
           [customFieldValueId, tenantId, orgId, personId, encryptWithAesGcm('Fallback CF', derivedKey).raw, nowIso],
         )
         const innerBlob = encryptWithAesGcm(JSON.stringify({ apiKey: 'sk-fallback' }), derivedKey).raw
