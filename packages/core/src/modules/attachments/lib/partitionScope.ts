@@ -4,6 +4,12 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AttachmentPartition } from '../data/entities'
 import type { AttachmentScope } from './access'
 
+export type AttachmentPartitionManager = {
+  tenantId?: string | null
+  organizationId?: string | null
+  isSuperAdmin?: boolean
+} | null | undefined
+
 export function canUseAttachmentPartition(
   partition: Pick<AttachmentPartition, 'tenantId' | 'organizationId'>,
   scope: AttachmentScope | undefined,
@@ -11,6 +17,38 @@ export function canUseAttachmentPartition(
   if (partition.tenantId == null) return partition.organizationId == null
   if (partition.tenantId !== scope?.tenantId) return false
   return partition.organizationId == null || partition.organizationId === scope.organizationId
+}
+
+export function canManageAttachmentPartition(
+  partition: Pick<AttachmentPartition, 'tenantId' | 'organizationId'>,
+  manager: AttachmentPartitionManager,
+): boolean {
+  if (!manager?.tenantId) return false
+  if (partition.tenantId == null) {
+    return partition.organizationId == null && manager.isSuperAdmin === true
+  }
+  if (partition.tenantId !== manager.tenantId) return false
+  if (manager.isSuperAdmin === true) return true
+  return Boolean(manager.organizationId) && partition.organizationId === manager.organizationId
+}
+
+export function attachmentPartitionManagementFilter(
+  manager: AttachmentPartitionManager,
+): ObjectQuery<AttachmentPartition> | null {
+  if (!manager?.tenantId) return null
+  if (manager.isSuperAdmin === true) {
+    return {
+      $or: [
+        { tenantId: null, organizationId: null },
+        { tenantId: manager.tenantId },
+      ],
+    }
+  }
+  if (!manager.organizationId) return null
+  return {
+    tenantId: manager.tenantId,
+    organizationId: manager.organizationId,
+  }
 }
 
 export function attachmentPartitionVisibility(
