@@ -1064,11 +1064,13 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
           })
           const entryById = new Map(entryRows.map((row) => [row.id, row]))
 
-          // Locking a running timer freezes it at 0 minutes and leaves the employee
-          // unable to stop it (409 time_entry_locked) or start another one (409).
+          // Freezing a running timer — even one already locked by an earlier closed report —
+          // records 0 minutes and keeps the employee unable to stop it (409 time_entry_locked)
+          // or start another one (409); for a re-reported entry, unlocking the earlier report
+          // would also transfer the lock to this report instead of freeing the timer.
           const runningEntryIds = included
             .map((entry) => entryById.get(entry.id) ?? null)
-            .filter((row): row is StaffTimeEntry => Boolean(row && !row.lockedReportId && row.startedAt && !row.endedAt))
+            .filter((row): row is StaffTimeEntry => Boolean(row && row.startedAt && !row.endedAt))
             .map((row) => row.id)
           if (runningEntryIds.length > 0) {
             throw reportHasRunningTimerError(translate, runningEntryIds)

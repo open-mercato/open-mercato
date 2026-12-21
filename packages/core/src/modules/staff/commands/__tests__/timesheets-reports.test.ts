@@ -798,7 +798,7 @@ describe('staff.timesheets.reports.close (US-G3)', () => {
     expect(outOfPeriodRunning.lockedReportId).toBeNull()
   })
 
-  it('does not block re-reporting an already-locked entry when includeAlreadyReported is enabled', async () => {
+  it('refuses to close even when an included running timer is already locked by an earlier closed report', async () => {
     const { commands, entities } = await load()
     const reportRow = report({ includeAlreadyReported: true })
     const alreadyLockedRunning = entry({
@@ -836,6 +836,64 @@ describe('staff.timesheets.reports.close (US-G3)', () => {
         ],
       ],
     ])
+    const { em, persisted } = makeEm(rows)
+
+    await expect(
+      commands['staff.timesheets.reports.close'].execute({ id: REPORT_ID }, createCtx(em)),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: expect.objectContaining({
+        code: 'report_has_running_timer',
+        runningEntryIds: ['e-legacy-locked'],
+      }),
+    })
+
+    expect(reportRow.status).toBe('draft')
+    expect(alreadyLockedRunning.lockedReportId).toBe(EARLIER_REPORT_ID)
+    expect(persisted).toHaveLength(0)
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(em.commit).not.toHaveBeenCalled()
+    expect(mockEmitStaffEvent).not.toHaveBeenCalled()
+  })
+
+  it('still allows re-reporting an already-locked entry whose timer has stopped when includeAlreadyReported is enabled', async () => {
+    const { commands, entities } = await load()
+    const reportRow = report({ includeAlreadyReported: true })
+    const alreadyLockedStopped = entry({
+      id: 'e-legacy-stopped',
+      lockedReportId: EARLIER_REPORT_ID,
+      startedAt: new Date('2026-06-10T09:00:00.000Z'),
+      endedAt: new Date('2026-06-10T10:00:00.000Z'),
+      durationMinutes: 60,
+      roundedMinutes: 60,
+    })
+    const rows: Rows = new Map([
+      [
+        entities.StaffTimeReport,
+        [reportRow, report({ id: EARLIER_REPORT_ID, reference: 'RAP-2026-0041', status: 'closed' })],
+      ],
+      [entities.StaffTimeReportProject, [{ reportId: REPORT_ID, timeProjectId: PROJECT_ID, tenantId: TENANT_ID, organizationId: ORG_ID }]],
+      [entities.StaffTimeProject, [project()]],
+      [entities.StaffTimeEntry, [alreadyLockedStopped]],
+      [entities.StaffTimeTask, []],
+      [
+        entities.StaffTimeReportEntry,
+        [
+          {
+            reportId: EARLIER_REPORT_ID,
+            timeEntryId: 'e-legacy-stopped',
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            frozenRawMinutes: 60,
+            frozenRoundedMinutes: 60,
+            frozenRateAmount: '300.0000',
+            frozenCurrencyCode: 'PLN',
+            frozenAmount: '300.00',
+            frozenIsBillable: true,
+          },
+        ],
+      ],
+    ])
     const { em } = makeEm(rows)
 
     const result = (await commands['staff.timesheets.reports.close'].execute(
@@ -845,7 +903,96 @@ describe('staff.timesheets.reports.close (US-G3)', () => {
 
     expect(result.lockedEntryCount).toBe(0)
     expect(reportRow.status).toBe('closed')
-    expect(alreadyLockedRunning.lockedReportId).toBe(EARLIER_REPORT_ID)
+    expect(alreadyLockedStopped.lockedReportId).toBe(EARLIER_REPORT_ID)
+  })
+
+  it('recovers from a legacy locked running timer once the earlier report is unlocked and the timer stops', async () => {
+    const { commands, entities } = await load()
+    const earlierReportRow = report({
+      id: EARLIER_REPORT_ID,
+      reference: 'RAP-2026-0041',
+      status: 'closed',
+      closedAt: new Date('2026-06-10T12:00:00.000Z'),
+      closedByUserId: 'user-1',
+      totalAmount: '0.00',
+      totalBillableMinutes: 0,
+    })
+    const reportRow = report({ includeAlreadyReported: true })
+    const legacyRunning = entry({
+      id: 'e-legacy-recovery',
+      lockedReportId: EARLIER_REPORT_ID,
+      lockedAt: new Date('2026-06-10T12:00:00.000Z'),
+      startedAt: new Date('2026-06-10T09:00:00.000Z'),
+      endedAt: null,
+      durationMinutes: 0,
+      roundedMinutes: 0,
+    })
+    const legacyFreeze = {
+      id: 'freeze-legacy-1',
+      reportId: EARLIER_REPORT_ID,
+      timeEntryId: 'e-legacy-recovery',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      frozenRawMinutes: 0,
+      frozenRoundedMinutes: 0,
+      frozenRateAmount: '300.0000',
+      frozenCurrencyCode: 'PLN',
+      frozenAmount: '0.00',
+      frozenIsBillable: true,
+    }
+    const freezeRows: Array<Record<string, unknown>> = [legacyFreeze]
+    const rows: Rows = new Map([
+      [entities.StaffTimeReport, [reportRow, earlierReportRow]],
+      [
+        entities.StaffTimeReportProject,
+        [
+          { reportId: REPORT_ID, timeProjectId: PROJECT_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
+          { reportId: EARLIER_REPORT_ID, timeProjectId: PROJECT_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
+        ],
+      ],
+      [entities.StaffTimeProject, [project()]],
+      [entities.StaffTimeEntry, [legacyRunning]],
+      [entities.StaffTimeTask, []],
+      [entities.StaffTimeReportEntry, freezeRows],
+    ])
+    const { em, removed } = makeEm(rows)
+
+    // 1. A second report must NOT freeze the already-locked running timer.
+    await expect(
+      commands['staff.timesheets.reports.close'].execute({ id: REPORT_ID }, createCtx(em)),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: expect.objectContaining({
+        code: 'report_has_running_timer',
+        runningEntryIds: ['e-legacy-recovery'],
+      }),
+    })
+    expect(reportRow.status).toBe('draft')
+
+    // 2. Unlocking the legacy report actually frees the timer (no transfer to the second report).
+    const unlockResult = (await commands['staff.timesheets.reports.unlock'].execute(
+      { id: EARLIER_REPORT_ID, reason: 'Free legacy locked running timer' },
+      createCtx(em),
+    )) as { unlockedEntryCount: number; transferredLockCount: number }
+    expect(unlockResult).toMatchObject({ unlockedEntryCount: 1, transferredLockCount: 0 })
+    expect(legacyRunning.lockedReportId).toBeNull()
+    expect(legacyRunning.lockedAt).toBeNull()
+    expect(removed).toContain(legacyFreeze)
+
+    // Reflect the removed freeze record in the in-memory store, then stop the timer.
+    freezeRows.splice(0, freezeRows.length)
+    legacyRunning.endedAt = new Date('2026-06-10T10:30:00.000Z')
+    legacyRunning.durationMinutes = 90
+    legacyRunning.roundedMinutes = 90
+
+    // 3. Closing the new report now succeeds and locks the stopped entry.
+    const closeResult = (await commands['staff.timesheets.reports.close'].execute(
+      { id: REPORT_ID },
+      createCtx(em),
+    )) as { lockedEntryCount: number }
+    expect(closeResult.lockedEntryCount).toBe(1)
+    expect(reportRow.status).toBe('closed')
+    expect(legacyRunning.lockedReportId).toBe(REPORT_ID)
   })
 
   it('never reaches outside the caller tenant', async () => {
