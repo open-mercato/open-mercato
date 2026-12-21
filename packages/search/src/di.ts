@@ -33,6 +33,7 @@ import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encry
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { createPresenterEnricher } from './lib/presenter-enricher'
 import { createEncryptionMapResolver } from './lib/encryption-map-resolver'
+import { resolveFulltextEncryptionPolicy } from './lib/fulltext-encryption'
 import {
   createEncryptedCustomFieldKeysResolver,
   type CustomFieldDefinitionsDatabase,
@@ -69,16 +70,6 @@ type GenerationFulltextDriverCache = SearchModuleGlobals & {
 
 function getSearchModuleGlobals(): SearchModuleGlobals {
   return globalThis as unknown as SearchModuleGlobals
-}
-
-/**
- * Check if encrypted fields should be excluded from search indexing.
- * Controlled by SEARCH_EXCLUDE_ENCRYPTED_FIELDS environment variable.
- * Default: false (index all fields including decrypted data)
- */
-function shouldExcludeEncryptedFields(): boolean {
-  const raw = (process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS ?? '').toLowerCase()
-  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on'
 }
 
 function createUnavailableEncryptedCustomFieldKeysResolver(): EncryptedCustomFieldKeysResolver {
@@ -260,7 +251,7 @@ function createSearchServices(
   if (!options?.skipFulltext && options?.fulltextProvider) {
     const { driver, definition } = options.fulltextProvider
     let encryptionMapResolver: ((entityId: EntityId) => Promise<EncryptionMapEntry[]>) | undefined
-    if (shouldExcludeEncryptedFields()) {
+    if (resolveFulltextEncryptionPolicy().value) {
       try {
         const em = container.resolve<EntityManager>('em')
         encryptionMapResolver = createEncryptionMapResolver(em.getKysely())
@@ -274,7 +265,7 @@ function createSearchServices(
       encryptionMapResolver,
     }, definition.capabilities, options.fulltextProvider.probe))
   } else if (!options?.skipFulltext && options?.fulltextProvider === undefined) {
-    const excludeEncrypted = shouldExcludeEncryptedFields()
+    const excludeEncrypted = resolveFulltextEncryptionPolicy().value
     const singletonCacheEnabled = (cacheFulltextDriver || !!generationFulltextDriverCache)
       && process.env.SEARCH_DISABLE_SINGLETON_CACHE !== '1'
     const g = generationFulltextDriverCache ?? getSearchModuleGlobals()

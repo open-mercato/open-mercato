@@ -27,7 +27,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import type { FilterOption } from '@open-mercato/ui/backend/FilterOverlay'
 import type { FilterFieldDef, FilterOption as AdvancedFilterOption } from '@open-mercato/shared/lib/query/advanced-filter'
 import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
-import { createEmptyTree, makeRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+import { createEmptyTree, makeRuleTree, treeToFlat } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { deserializeAdvancedFilter, deserializeTree, flatToTree, mapDictionaryColorToTone, serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
@@ -45,6 +45,12 @@ import {
   COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND,
   normalizeCompanyRelationshipToken,
 } from '../../../lib/companyRelationshipTypeConstants'
+import {
+  normalizeRelationshipHealth,
+  RELATIONSHIP_HEALTH_LEGACY_CF_KEY,
+  RELATIONSHIP_HEALTH_ROUTE_KIND,
+} from '../../../lib/relationshipHealthConstants'
+import { findRelationshipHealthEntry, resolveEffectiveRelationshipHealth } from '../../../components/detail/relationshipHealthDisplay'
 import { useCustomFieldDefinitionsPayload, type CustomFieldDefDto } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import {
   mapCustomFieldKindToFilterType,
@@ -126,6 +132,7 @@ type CompanyRow = {
   taxId?: string | null
   status?: string | null
   lifecycleStage?: string | null
+  relationshipHealth: string | null
   relationshipType: string[]
   nextInteractionAt?: string | null
   nextInteractionName?: string | null
@@ -134,6 +141,7 @@ type CompanyRow = {
   organizationId?: string | null
   source?: string | null
   ownerUserId?: string | null
+  last_contacted_at?: string | null
   createdAt?: string | null
 } & Record<string, unknown>
 
@@ -208,6 +216,7 @@ function mapApiItem(item: Record<string, unknown>): CompanyRow | null {
     taxId,
     status,
     lifecycleStage,
+    relationshipHealth: normalizeRelationshipHealth(item.relationship_health),
     relationshipType,
     nextInteractionAt,
     nextInteractionName,
@@ -216,6 +225,9 @@ function mapApiItem(item: Record<string, unknown>): CompanyRow | null {
     organizationId,
     source,
     ownerUserId,
+    ...(typeof item.last_contacted_at === 'string' || item.last_contacted_at === null
+      ? { last_contacted_at: item.last_contacted_at }
+      : {}),
     createdAt,
     ...customFields,
   }, item)
@@ -334,6 +346,7 @@ export default function CustomersCompaniesPage() {
       statuses: toOptions(dictionaryMaps.statuses),
       sources: toOptions(dictionaryMaps.sources),
       lifecycleStages: toOptions(dictionaryMaps['lifecycle-stages']),
+      relationshipHealth: toOptions(dictionaryMaps[RELATIONSHIP_HEALTH_ROUTE_KIND]),
       relationshipTypes: toOptions(dictionaryMaps[COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND]),
     }
   }, [dictionaryMaps])
@@ -368,6 +381,7 @@ export default function CustomersCompaniesPage() {
       fetchDictionaryEntries('statuses'),
       fetchDictionaryEntries('sources'),
       fetchDictionaryEntries('lifecycle-stages'),
+      fetchDictionaryEntries(RELATIONSHIP_HEALTH_ROUTE_KIND),
       fetchDictionaryEntries(COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND),
     ])
     return () => {
@@ -375,9 +389,13 @@ export default function CustomersCompaniesPage() {
     }
   }, [queryClient, scopeVersion, reloadToken, dictionaryAttempt])
 
-  const { data: fieldDefinitions, isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefinitionsPayload(
+  const { data: allFieldDefinitions, isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefinitionsPayload(
     FIELD_DEFINITION_ENTITY_IDS,
   )
+  const fieldDefinitions = React.useMemo(() => allFieldDefinitions && ({
+    ...allFieldDefinitions,
+    items: allFieldDefinitions.items?.filter((definition) => definition.key !== RELATIONSHIP_HEALTH_LEGACY_CF_KEY),
+  }), [allFieldDefinitions])
   const customFieldDefs = fieldDefinitions?.items ?? EMPTY_CUSTOM_FIELD_DEFINITIONS
   const currentUserId = useCurrentUserId()
   const activeOrgId = useCurrentOrganization()?.id ?? null
@@ -754,6 +772,34 @@ export default function CustomersCompaniesPage() {
         cell: ({ row }) => renderDictionaryCell('lifecycle-stages', row.original.lifecycleStage),
       },
       {
+        accessorKey: 'relationshipHealth',
+        header: t('customers.relationshipHealth.label'),
+        enableSorting: false,
+        meta: {
+          filterType: 'select',
+          filterOptions: dictionaryOptions.relationshipHealth,
+          columnChooserGroup: t('customers.columnGroups.basicInfo'),
+          filterKey: 'relationship_health',
+          filterGroup: t('customers.columnGroups.crm'),
+          maxWidth: 'max-w-sm',
+        },
+        cell: ({ row }) => {
+          const { value, source } = resolveEffectiveRelationshipHealth({
+            native: row.original.relationshipHealth,
+            legacy: row.original.cf_relationship_health,
+          })
+          if (!value) return noValue
+          const entry = findRelationshipHealthEntry(dictionaryMaps[RELATIONSHIP_HEALTH_ROUTE_KIND], value)
+          const display = entry ? renderDictionaryCell(RELATIONSHIP_HEALTH_ROUTE_KIND, entry.value) : value
+          return source === 'legacy' ? (
+            <span className="inline-flex items-center gap-2">
+              <Tag variant="warning" className="shrink-0">{t('customers.relationshipHealth.notReconciled')}</Tag>
+              {display}
+            </span>
+          ) : display
+        },
+      },
+      {
         accessorKey: 'relationshipType',
         header: t('customers.companies.relationshipTypes.list.column'),
         enableSorting: false,
@@ -803,6 +849,20 @@ export default function CustomersCompaniesPage() {
               </div>
             )
             : noValue,
+      },
+      {
+        accessorKey: 'last_contacted_at',
+        header: t('customers.lastContacted.label', 'Last contacted'),
+        enableSorting: false,
+        meta: {
+          hidden: true,
+          filterable: false,
+          columnChooserGroup: t('customers.columnGroups.dates', 'Dates'),
+        },
+        cell: ({ row }) => {
+          const value = row.original.last_contacted_at
+          return value === undefined ? null : formatDate(value, '—', locale)
+        },
       },
       {
         accessorKey: 'createdAt',
@@ -1086,13 +1146,18 @@ export default function CustomersCompaniesPage() {
             },
           }}
           activeFilterChips={(
-            <ActiveFilterChips
-              tree={filterPanel.appliedTree}
-              fields={advancedFilterFields}
-              popoverOpen={filtersOpen}
-              onRemoveNode={(id) => filterPanel.dispatch({ type: 'removeNode', nodeId: id })}
-              onOpen={() => setFiltersOpen(true)}
-            />
+            <>
+              <ActiveFilterChips
+                tree={filterPanel.appliedTree}
+                fields={advancedFilterFields}
+                popoverOpen={filtersOpen}
+                onRemoveNode={(id) => filterPanel.dispatch({ type: 'removeNode', nodeId: id })}
+                onOpen={() => setFiltersOpen(true)}
+              />
+              {treeToFlat(advancedFilterState).conditions.some((rule) => rule.field === 'relationship_health') ? (
+                <p className="px-4 py-2 text-sm text-muted-foreground">{t('customers.relationshipHealth.filterHelp')}</p>
+              ) : null}
+            </>
           )}
           filterAwareEmptyState={{
             active: advancedFilterState.root.children.length > 0,

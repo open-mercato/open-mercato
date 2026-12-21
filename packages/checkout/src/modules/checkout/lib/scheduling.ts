@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { stableScheduleUuidV5 } from '@open-mercato/shared/lib/retention/schedule'
 import { CHECKOUT_EXPIRE_SESSIONS_QUEUE } from '../workers/expire-checkout-sessions.worker'
 
 export type CheckoutScheduleScope = { tenantId: string; organizationId: string }
@@ -30,13 +30,7 @@ type SchedulerServiceLike = {
   register: (registration: CheckoutScheduleRegistration, options?: CheckoutScheduleTransactionOptions) => Promise<void>
 }
 
-export function stableUuidFromString(input: string): string {
-  const bytes = createHash('sha256').update(input).digest().subarray(0, 16)
-  bytes[6] = (bytes[6] & 0x0f) | 0x50
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = Buffer.from(bytes).toString('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
+export { stableScheduleUuidV5 as stableUuidFromString }
 
 /** The scheduler service, or null when the scheduler module is not enabled (schedules stay optional). */
 export function resolveCheckoutScheduler(container: import('awilix').AwilixContainer | undefined): SchedulerServiceLike | null {
@@ -59,7 +53,7 @@ export async function ensureCheckoutSessionSchedules(
   const schedulerService = resolveCheckoutScheduler(container)
   if (!schedulerService) return false
   const registration: CheckoutScheduleRegistration = {
-    id: stableUuidFromString(`checkout:expire-checkout-sessions:${scope.tenantId}:${scope.organizationId}`),
+    id: stableScheduleUuidV5(`checkout:expire-checkout-sessions:${scope.tenantId}:${scope.organizationId}`),
     name: 'Checkout session expiry',
     description: 'Expires open and awaiting-approval checkout sessions past their expiry time.',
     scopeType: 'organization',

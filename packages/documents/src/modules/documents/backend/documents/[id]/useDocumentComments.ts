@@ -65,10 +65,13 @@ export function useDocumentComments({ documentId, editor, canComment, canShare }
     resourceId: string
     retryLastMutation: () => Promise<boolean>
   }>({ contextId: mutationContextId, blockedMessage: t('ui.forms.flash.saveBlocked') })
-  const activePendingMentions = React.useMemo(
-    () => pendingMentions.filter((mention) => bodyContainsPendingMention(body, mention)),
-    [body, pendingMentions],
-  )
+  const activePendingMentions = React.useMemo(() => {
+    const recipients = new Map<string, PendingMention>()
+    for (const mention of pendingMentions) {
+      if (bodyContainsPendingMention(body, mention)) recipients.set(mention.userId.toLowerCase(), mention)
+    }
+    return [...recipients.values()]
+  }, [body, pendingMentions])
 
   const reload = React.useCallback(async () => {
     const reloadId = ++reloadSequence.current
@@ -175,7 +178,7 @@ export function useDocumentComments({ documentId, editor, canComment, canShare }
   const resolveGrantAccessTo = React.useCallback(async (
     isCurrentSubmission: () => boolean,
   ): Promise<GrantAccessResolution> => {
-    const userIds = Array.from(new Set(activePendingMentions.map((mention) => mention.userId.toLowerCase())))
+    const userIds = activePendingMentions.map((mention) => mention.userId.toLowerCase())
     if (userIds.length === 0) return { cancelled: false }
     // Intentionally outside useGuardedMutation: access-check is read-shaped
     // (a POST only to carry the user-id list in the body) and mutates nothing.
@@ -198,7 +201,10 @@ export function useDocumentComments({ documentId, editor, canComment, canShare }
       return { cancelled: false, grantAccessTo: [], hasUnnotifiedMentions: true }
     }
     const pendingMentionNames = new Map(
-      activePendingMentions.map((mention) => [mention.userId.toLowerCase(), mention.name]),
+      activePendingMentions.map((mention) => [
+        mention.userId.toLowerCase(),
+        mention.secondary ? `${mention.name} (${mention.secondary})` : mention.name,
+      ]),
     )
     const decision = await requestGrantAccess(shareableUsers.map((user) => (
       pendingMentionNames.get(user.userId) ?? user.label ?? labelFor(user.userId)

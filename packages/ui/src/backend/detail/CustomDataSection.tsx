@@ -113,6 +113,7 @@ export type CustomDataSectionProps = {
   loadFields?: (
     entityIds: string[],
   ) => Promise<{ fields: CrudField[]; definitions: CustomFieldDefDto[] }>
+  loadFieldsKey?: string
   labels: CustomDataLabels
   definitionHref?: string
 }
@@ -265,6 +266,7 @@ function CustomDataSectionImpl({
   title,
   scopeVersion: scopeVersionProp,
   loadFields,
+  loadFieldsKey,
   labels,
   definitionHref: explicitDefinitionHref,
 }: CustomDataSectionProps) {
@@ -311,7 +313,7 @@ function CustomDataSectionImpl({
   }, [entityId, entityIds])
   const primaryEntityId = resolvedEntityIds.length ? resolvedEntityIds[0] : undefined
   const customFieldFormsQuery = useQuery({
-    queryKey: ['customFieldForms', resolvedScopeVersion, ...resolvedEntityIds],
+    queryKey: ['customFieldForms', resolvedScopeVersion, ...resolvedEntityIds, ...(loadFieldsKey ? [{ loadFieldsKey }] : [])],
     enabled: resolvedEntityIds.length > 0,
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,

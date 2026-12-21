@@ -18,6 +18,7 @@ export type CustomerPurchaseApprovalActorType = 'customer_user' | 'staff_user'
 export type CustomerPurchaseApprovalSubjectType = 'cart' | 'quote'
 export type CustomerPurchaseApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'withdrawn'
 export type CustomerPurchaseApprovalSlotDecision = 'pending' | 'approved' | 'rejected' | 'not_required'
+export type CustomerPurchaseApprovalEmailKind = 'requested' | 'approved' | 'rejected' | 'expired'
 export type CustomerPurchaseApprovalWithdrawnReason =
   | 'requester'
   | 'cart_merged'
@@ -551,4 +552,42 @@ export class CustomerPurchaseApproval {
 
   @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
   updatedAt: Date = new Date()
+}
+
+// One row per approval e-mail sent to one recipient (spec §5.6a). Written only after
+// `sendEmail` resolves and read before sending, so it is the only redelivery gate.
+// Append-only: no `updated_at` or `deleted_at`.
+@Entity({ tableName: 'customer_purchase_approval_email_deliveries' })
+@Unique({
+  name: 'customer_purchase_approval_email_deliveries_recipient_unique',
+  properties: ['tenantId', 'approvalId', 'kind', 'recipientKey'],
+})
+@Index({ name: 'customer_purchase_approval_email_deliveries_approval_idx', properties: ['approvalId'] })
+@Check({
+  name: 'customer_purchase_approval_email_deliveries_kind_chk',
+  expression: `"kind" in ('requested', 'approved', 'rejected', 'expired')`,
+})
+export class CustomerPurchaseApprovalEmailDelivery {
+  [OptionalProps]?: 'createdAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @ManyToOne(() => CustomerPurchaseApproval, { fieldName: 'approval_id', deleteRule: 'cascade', mapToPk: true })
+  approvalId!: string
+
+  @Property({ type: 'text' })
+  kind!: CustomerPurchaseApprovalEmailKind
+
+  @Property({ name: 'recipient_key', type: 'text' })
+  recipientKey!: string
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
 }

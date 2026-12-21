@@ -18,7 +18,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import type { SubmissionService } from '../../../../../services/submission-service'
+import { executeSubmissionCommand, submissionContext } from '../../../../../lib/submission-commands'
 import type { DistributionService } from '../../../../../services/distribution-service'
 import { FormDistribution, FormInvitation } from '../../../../../data/entities'
 import { submissionSubmitInputSchema } from '../../../../../data/validators'
@@ -66,12 +66,12 @@ export async function POST(
 
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
-  const service = container.resolve('formsSubmissionService') as SubmissionService
 
   const principal = await resolveRuntimePrincipal({ req, submissionId, em })
   if (!principal) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
   try {
+    const ctx = submissionContext(container, req, principal)
     let distribution: FormDistribution | null = null
 
     if (principal.source === 'token') {
@@ -94,14 +94,14 @@ export async function POST(
       const distributionService = container.resolve('formsDistributionService') as DistributionService
       // Reserve BEFORE submitting — a capped distribution must 410 without
       // mutating the submission.
-      await distributionService.reserveResponseSlot({
+      ctx.beforeSubmissionWrite = () => distributionService.reserveResponseSlot({
         distributionId: invitation.distributionId,
         organizationId: principal.organizationId,
         tenantId: principal.tenantId,
       })
     }
 
-    const submission = await service.submit({
+    const submission = await executeSubmissionCommand(ctx, 'submit', {
       organizationId: principal.organizationId,
       tenantId: principal.tenantId,
       submissionId,
