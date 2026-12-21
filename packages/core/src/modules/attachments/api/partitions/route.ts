@@ -12,7 +12,7 @@ import {
   attachmentPartitionVisibility,
   canManageAttachmentPartition,
 } from '../../lib/partitionScope'
-import { resolveAttachmentRequestScope } from '../../lib/requestScope'
+import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveDefaultAttachmentOcrEnabled } from '../../lib/ocrConfig'
 import {
@@ -68,8 +68,25 @@ export const metadata = {
 async function resolvePartitionContext(req: Request, auth: NonNullable<AuthLike>) {
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
-  const requestScope = await resolveAttachmentRequestScope(container, auth as AuthContext, req)
-  return { em, requestScope }
+  const featureContext = await resolveFeatureCheckContext({
+    container,
+    auth: auth as AuthContext,
+    request: req,
+    requiredFeatures: ['attachments.manage'],
+  })
+  const allowedIds = featureContext.scope.allowedIds
+  const hasEmptyScope = Array.isArray(allowedIds) && allowedIds.length === 0
+  const hasUnauthorizedCandidate =
+    Boolean(featureContext.organizationId) &&
+    Array.isArray(allowedIds) &&
+    !allowedIds.includes(featureContext.organizationId!)
+  if (hasEmptyScope || hasUnauthorizedCandidate) {
+    return { em, requestScope: { denied: true, organizationId: null as string | null } }
+  }
+  return {
+    em,
+    requestScope: { denied: false, organizationId: featureContext.organizationId ?? null },
+  }
 }
 
 export async function GET(req: Request) {

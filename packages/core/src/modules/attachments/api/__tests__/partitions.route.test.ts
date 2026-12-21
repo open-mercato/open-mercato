@@ -30,7 +30,10 @@ type AuthFixture = {
 }
 
 let currentAuth: AuthFixture | null = { sub: 'u1', tenantId: 'tenantA', orgId: 'orgA' }
-let currentRequestScope: { denied: boolean; organizationId: string | null } | null = null
+let currentFeatureContext: {
+  organizationId: string | null
+  allowedIds?: string[] | null
+} | null = null
 let currentLocked = false
 
 jest.mock('@open-mercato/core/modules/attachments/lib/partitions', () => ({
@@ -44,10 +47,34 @@ jest.mock('@open-mercato/core/modules/attachments/lib/partitions', () => ({
   isPartitionSettingsLocked: () => currentLocked,
 }))
 
-jest.mock('@open-mercato/core/modules/attachments/lib/requestScope', () => ({
-  resolveAttachmentRequestScope: jest.fn(async (_container: unknown, auth: AuthFixture | null) =>
-    currentRequestScope ?? { denied: false, organizationId: auth?.orgId ?? null },
-  ),
+const mockResolveFeatureCheckContext = jest.fn(async ({ auth }: { auth: AuthFixture | null }) => {
+  if (currentFeatureContext) {
+    return {
+      organizationId: currentFeatureContext.organizationId,
+      scope: {
+        selectedId: currentFeatureContext.organizationId,
+        filterIds: currentFeatureContext.allowedIds ?? null,
+        allowedIds: currentFeatureContext.allowedIds ?? null,
+        tenantId: auth?.tenantId ?? null,
+      },
+      allowedOrganizationIds: currentFeatureContext.allowedIds ?? null,
+    }
+  }
+  const orgId = auth?.orgId ?? null
+  return {
+    organizationId: orgId,
+    scope: {
+      selectedId: orgId,
+      filterIds: orgId ? [orgId] : null,
+      allowedIds: orgId ? [orgId] : null,
+      tenantId: auth?.tenantId ?? null,
+    },
+    allowedOrganizationIds: orgId ? [orgId] : null,
+  }
+})
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveFeatureCheckContext: (input: { auth: AuthFixture | null }) => mockResolveFeatureCheckContext(input),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -220,7 +247,7 @@ describe('attachment partitions API — tenant scoping', () => {
     jest.clearAllMocks()
     resetStore()
     currentAuth = { sub: 'u1', tenantId: 'tenantA', orgId: 'orgA' }
-    currentRequestScope = null
+    currentFeatureContext = null
     currentLocked = false
   })
 
@@ -478,7 +505,7 @@ describe('attachment partitions API — tenant scoping', () => {
     })
 
     it('explicitly denied request scope fails closed on every verb', async () => {
-      currentRequestScope = { denied: true, organizationId: null }
+      currentFeatureContext = { organizationId: null, allowedIds: [] }
       const { GET, POST, PUT, DELETE: del } = await loadHandlers()
 
       expect((await GET(buildRequest('GET', null))).status).toBe(403)
@@ -489,8 +516,20 @@ describe('attachment partitions API — tenant scoping', () => {
       expect(mockEm.remove).not.toHaveBeenCalled()
     })
 
-    it('uses resolved active organization from request scope', async () => {
-      currentRequestScope = { denied: false, organizationId: 'orgB' }
+    it('fails closed when resolved organizationId is outside allowedIds', async () => {
+      currentFeatureContext = { organizationId: 'orgA', allowedIds: ['orgB'] }
+      const { GET, POST, PUT, DELETE: del } = await loadHandlers()
+
+      expect((await GET(buildRequest('GET', null))).status).toBe(403)
+      expect((await POST(buildRequest('POST', { code: 'deniedOrg', title: 'Denied', storageDriver: 'local' }))).status).toBe(403)
+      expect((await PUT(buildRequest('PUT', { id: '22222222-2222-4222-8222-222222222222', code: 'tenantAPriv', title: 'Denied' }))).status).toBe(404)
+      expect((await del(buildRequest('DELETE', null, '?id=22222222-2222-4222-8222-222222222222'))).status).toBe(404)
+      expect(mockEm.flush).not.toHaveBeenCalled()
+      expect(mockEm.remove).not.toHaveBeenCalled()
+    })
+
+    it('uses dispatcher-authorized organization from feature check context', async () => {
+      currentFeatureContext = { organizationId: 'orgB', allowedIds: ['orgB'] }
       const { GET, PUT } = await loadHandlers()
 
       const listBody = await (await GET(buildRequest('GET', null))).json()
@@ -501,6 +540,9 @@ describe('attachment partitions API — tenant scoping', () => {
       ])
       expect((await PUT(buildRequest('PUT', { id: siblingOrgId, code: 'tenantAOrgBPriv', title: 'Updated Org B' }))).status).toBe(200)
       expect((await PUT(buildRequest('PUT', { id: '22222222-2222-4222-8222-222222222222', code: 'tenantAPriv', title: 'Blocked Org A' }))).status).toBe(404)
+      expect(mockResolveFeatureCheckContext).toHaveBeenCalledWith(
+        expect.objectContaining({ requiredFeatures: ['attachments.manage'] }),
+      )
     })
 
     it('locked partition settings reject writes with 403 before mutating', async () => {
