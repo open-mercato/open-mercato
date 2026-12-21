@@ -417,10 +417,7 @@ export function ActivitiesSection({
         runGuardedMutation,
         operation,
         { id: activityId, status: 'done', operation: 'completeActivity' },
-        async () => {
-          await loadActivities()
-          await Promise.resolve(onDataRefresh?.())
-        },
+        refreshAfterActivityChange,
         'ActivitiesSection',
       )
       flash(t('customers.activities.actions.markDoneSuccess', 'Activity marked done'), 'success')

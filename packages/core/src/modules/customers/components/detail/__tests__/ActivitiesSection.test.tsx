@@ -508,7 +508,7 @@ describe('Customer ActivitiesSection wrapper', () => {
       expect(onDataRefresh).not.toHaveBeenCalled()
     })
 
-    it('refreshes the list and its siblings when the conflict UI later retries a rejected completion', async () => {
+    it.each(['standalone', 'keyed'])('refreshes %s history and counts once after a successful conflict retry', async (host) => {
       let replayOnSuccess: (() => void | Promise<void>) | undefined
       const runGuardedMutation = jest.fn(async (
         _operation: () => Promise<unknown>,
@@ -518,8 +518,27 @@ describe('Customer ActivitiesSection wrapper', () => {
         replayOnSuccess = onSuccess
         throw new Error('[internal] blocked by a mutation guard')
       })
-      const onDataRefresh = jest.fn(async () => undefined)
-      await renderSection({ runGuardedMutation, onDataRefresh })
+      const onDataRefresh = jest.fn()
+      function Host() {
+        const [key, setKey] = React.useState(0)
+        return (
+          <CustomerActivitiesSection
+            entityId="record-1"
+            useCanonicalInteractions
+            addActionLabel="Log activity"
+            emptyState={{ title: 'No activities logged yet' }}
+            runGuardedMutation={runGuardedMutation}
+            refreshKey={host === 'keyed' ? key : undefined}
+            onDataRefresh={() => {
+              onDataRefresh()
+              if (host === 'keyed') setKey((previous) => previous + 1)
+            }}
+          />
+        )
+      }
+      readApiResultOrThrowMock.mockResolvedValue({ items: [plannedActivity] })
+      renderWithProviders(<Host />)
+      await waitFor(() => expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(1))
       await act(async () => {
         await latestOnMarkDone()('activity-1')
       })
@@ -530,7 +549,8 @@ describe('Customer ActivitiesSection wrapper', () => {
         await replayOnSuccess?.()
       })
 
-      expect(readApiResultOrThrowMock).toHaveBeenCalled()
+      expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(1)
+      expect(activityTimelineFiltersMock.mock.calls.at(-1)?.[0].refreshKey).toBe(1)
       expect(onDataRefresh).toHaveBeenCalledTimes(1)
     })
 
