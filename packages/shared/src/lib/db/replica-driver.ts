@@ -314,7 +314,9 @@ export class ReplicaPostgreSqlConnection extends PostgreSqlConnection {
       if (pool && pool.ended !== true && typeof pool.end === 'function') {
         try {
           await pool.end()
-        } catch {}
+        } catch (err) {
+          logger.debug('Failed to end replica pool during close', { replica: this.health?.id, err })
+        }
       }
       this.disposePoolInstrumentation?.()
       this.disposePoolInstrumentation = undefined

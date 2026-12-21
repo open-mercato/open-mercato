@@ -46,7 +46,7 @@ describe('search module read-replica routing', () => {
     jest.clearAllMocks()
   })
 
-  it('does not eagerly call em.getKysely() during registerSearchModule', () => {
+  it('does not eagerly call em.getKysely() during registerSearchModule', async () => {
     const primaryDb = { kind: 'primary' }
     const readDb = { kind: 'replica' }
     const em = {
@@ -56,7 +56,7 @@ describe('search module read-replica routing', () => {
     container.register({ em: asValue(em) })
 
     registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
-    withReadReplica(async () => {
+    await withReadReplica(async () => {
       registerSearchModule(container as never, { skipVector: true, skipFulltext: true, moduleConfigs: [] })
       expect(isReadReplicaEligible()).toBe(true)
     }, { source: 'api', module: 'catalog' })

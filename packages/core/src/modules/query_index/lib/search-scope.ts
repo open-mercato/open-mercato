@@ -138,10 +138,7 @@ export async function filterQueryIndexSearchRecords<RecordType extends SearchRec
   const unknown = records.filter((record) => !known.has(record.entityId) && !scope.registeredSourceTypes?.includes(record.entityId))
   if (!scope.customEntityStorage || !unknown.length) return records.filter((record) => known.has(record.entityId))
   const rows = await runReadWithFallback(async () => {
-    const source = db ?? (() => {
-      return undefined
-    })()
-    const resolvedSource = source ?? await (async () => {
+    const resolvedSource = db ?? await (async () => {
       const em = (await (await import('@open-mercato/shared/lib/db/mikro')).getOrm()).em
       return isReadReplicaEligible()
         ? em.getKysely<CustomStorageDatabase>({ type: 'read' })
