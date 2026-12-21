@@ -180,8 +180,16 @@ export function RolesSection({ entityType, entityId, entityName }: RolesSectionP
     return [...configuredCards, ...extraAssignedCards]
   }, [getRoleTypeLabel, roleTypes, roles])
 
+  const sectionRef = React.useRef<HTMLDivElement>(null)
+  const triggerRef = React.useRef<HTMLElement | null>(null)
+  const restoreDialogFocus = React.useCallback(() => {
+    const target = triggerRef.current?.isConnected ? triggerRef.current : sectionRef.current?.querySelector<HTMLElement>('button:not([disabled])')
+    target?.focus()
+    return Boolean(target)
+  }, [])
   const openDialog = React.useCallback((roleType?: string | null) => {
     if (!hasConfiguredRoleTypes) return
+    triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setInitialRoleType(roleType ?? null)
     setDialogOpen(true)
   }, [hasConfiguredRoleTypes])
@@ -206,7 +214,7 @@ export function RolesSection({ entityType, entityId, entityName }: RolesSectionP
       : t('customers.roles.groupTitle.person', 'My roles with {{name}}', { name: resolvedEntityName })
 
   return (
-    <div className="space-y-4">
+    <div ref={sectionRef} className="space-y-4">
       <div className="space-y-1">
         <div className="text-sm font-semibold">{groupTitle}</div>
         <p className="text-xs text-muted-foreground">
@@ -330,6 +338,7 @@ export function RolesSection({ entityType, entityId, entityName }: RolesSectionP
         existingAssignments={roles}
         initialRoleType={initialRoleType}
         canManageRoleTypes={canManageRoleTypes}
+        onRestoreFocus={restoreDialogFocus}
       />
     </div>
   )

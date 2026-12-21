@@ -1,4 +1,6 @@
 {
+  "audit_logs.error.undo_token_unavailable": "Rückgängig-Token ist nicht verfügbar",
+  "audit_logs.error.invalid_undo_token": "Ungültiges Rückgängig-Token",
   "audit_logs.access.columns.access": "Zugriff",
   "audit_logs.access.columns.fields": "Felder",
   "audit_logs.access.columns.organization": "Organisation",

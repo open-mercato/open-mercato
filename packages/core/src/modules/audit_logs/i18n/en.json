@@ -1,4 +1,6 @@
 {
+  "audit_logs.error.undo_token_unavailable": "Undo token not available",
+  "audit_logs.error.invalid_undo_token": "Invalid undo token",
   "audit_logs.access.columns.access": "Access",
   "audit_logs.access.columns.fields": "Fields",
   "audit_logs.access.columns.organization": "Organization",

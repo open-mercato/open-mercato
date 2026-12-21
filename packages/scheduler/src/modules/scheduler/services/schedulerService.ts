@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/core'
 import { ScheduledJob } from '../data/entities.js'
 import { calculateNextRunForWrite } from '../lib/nextRunCalculator.js'
@@ -38,6 +40,14 @@ export class SchedulerService {
    * Register a new schedule (upsert)
    */
   async register(registration: ScheduleRegistration): Promise<void> {
+    return this.writeSchedule(registration, false)
+  }
+
+  async ensureModuleSchedule(registration: ScheduleRegistration): Promise<void> {
+    return this.writeSchedule({ ...registration, sourceType: 'module' }, true)
+  }
+
+  private async writeSchedule(registration: ScheduleRegistration, preserveState: boolean): Promise<void> {
     const em = this.em().fork()
     
     // Validate scope consistency
@@ -63,6 +73,28 @@ export class SchedulerService {
     
     // Check if schedule already exists
     let schedule = await em.findOne(ScheduledJob, { id: registration.id })
+    const reseeding = preserveState && Boolean(schedule)
+    if (preserveState && schedule) {
+      if (schedule.name === registration.name
+        && schedule.description === (registration.description || null)
+        && schedule.sourceModule === (registration.sourceModule || null)
+        && schedule.sourceType === registration.sourceType
+        && schedule.scopeType === registration.scopeType
+        && schedule.organizationId === (registration.organizationId || null)
+        && schedule.tenantId === (registration.tenantId || null)
+        && schedule.targetType === registration.targetType
+        && schedule.targetCommand === (registration.targetCommand || null)
+        && schedule.targetQueue === (registration.targetQueue || null)
+        && schedule.requireFeature === (registration.requireFeature || null)
+        && isDeepStrictEqual(schedule.targetPayload, registration.targetPayload || null)) return
+      registration = {
+        ...registration,
+        isEnabled: schedule.isEnabled,
+        scheduleType: schedule.scheduleType,
+        scheduleValue: schedule.scheduleValue,
+        timezone: schedule.timezone,
+      }
+    }
     const nextTenantId = registration.tenantId || null
     const nextIsEnabled = registration.isEnabled !== undefined ? registration.isEnabled : (schedule?.isEnabled ?? true)
     const tenantChanged = schedule ? (schedule.tenantId || null) !== nextTenantId : false
@@ -88,7 +120,7 @@ export class SchedulerService {
       schedule.sourceType = registration.sourceType || 'user'
       schedule.sourceModule = registration.sourceModule || null
       schedule.isEnabled = registration.isEnabled !== undefined ? registration.isEnabled : schedule.isEnabled
-      schedule.nextRunAt = nextRunAt
+      if (!preserveState) schedule.nextRunAt = nextRunAt
       schedule.updatedAt = new Date()
     } else {
       // Create new
@@ -123,11 +155,13 @@ export class SchedulerService {
     if (this.bullmqService && schedule) {
       try {
         if (schedule.isEnabled) {
-          await this.bullmqService.register(schedule)
+          if (reseeding) await this.bullmqService.register(schedule, { skipNextRunUpdate: true })
+          else await this.bullmqService.register(schedule)
         } else {
           await this.bullmqService.unregister(schedule.id)
         }
       } catch (error: unknown) {
+        getTelemetryRuntime()?.reportError(error, { module: 'scheduler', code: 'scheduler.module_schedule_sync_failed' })
         logger.error('Failed to sync with BullMQ', { scheduleId: schedule.id, err: error })
         // Don't throw - DB is source of truth, BullMQ sync is best-effort
       }

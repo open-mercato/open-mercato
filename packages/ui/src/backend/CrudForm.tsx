@@ -266,6 +266,7 @@ export type CrudBuiltinField = CrudFieldBase & {
   displayFormat?: string
   closeOnSelect?: boolean
   locale?: Locale
+  parseValue?: (raw: string, locale?: string) => number | undefined
 }
 
 export type CrudCustomFieldRenderProps = {
@@ -4236,12 +4237,14 @@ function TextInput({
 
 // Local-buffer number input to avoid focus loss when parent re-renders
 function NumberInput({
+  parseValue,
   value,
   onChange,
   placeholder,
   autoFocus,
   onSubmit,
 }: {
+  parseValue?: (raw: string, locale?: string) => number | undefined
   value: number | string | null | undefined
   onChange: (v: number | undefined) => void
   placeholder?: string
@@ -4257,9 +4260,9 @@ function NumberInput({
   const parse = React.useCallback(
     (raw: string): number | undefined => {
       if (raw === '') return undefined
-      return parseLocaleNumber(raw, locale) ?? undefined
+      return (parseValue ?? parseLocaleNumber)(raw, locale) ?? undefined
     },
-    [locale],
+    [locale, parseValue],
   )
   const commitIfChanged = React.useCallback(() => {
     if (local === serializedValue) return
@@ -4713,6 +4716,7 @@ const FieldControl = React.memo(function FieldControlImpl({
       )}
       {field.type === 'number' && (
         <NumberInput
+          parseValue={builtin?.parseValue}
           value={typeof value === 'number' || typeof value === 'string' ? value : null}
           placeholder={placeholder}
           onChange={fieldSetValue}

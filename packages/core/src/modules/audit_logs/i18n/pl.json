@@ -1,4 +1,6 @@
 {
+  "audit_logs.error.undo_token_unavailable": "Token cofania jest niedostępny",
+  "audit_logs.error.invalid_undo_token": "Nieprawidłowy token cofania",
   "audit_logs.access.columns.access": "Dostęp",
   "audit_logs.access.columns.fields": "Pola",
   "audit_logs.access.columns.organization": "Organizacja",

@@ -14,6 +14,7 @@ import { Input } from '@open-mercato/ui/primitives/input'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -42,6 +43,7 @@ interface AssignRoleDialogProps {
   existingAssignments?: RoleAssignment[]
   initialRoleType?: string | null
   canManageRoleTypes?: boolean
+  onRestoreFocus?: () => boolean
 }
 
 type StepId = 1 | 2 | 3
@@ -64,11 +66,22 @@ export function AssignRoleDialog({
   existingAssignments = [],
   initialRoleType = null,
   canManageRoleTypes = false,
+  onRestoreFocus,
 }: AssignRoleDialogProps) {
   const t = useT()
   const activeOrgId = useCurrentOrganization()?.id ?? null
   const [step, setStep] = React.useState<StepId>(1)
   const [selectedRoleType, setSelectedRoleType] = React.useState('')
+  const previousFocusRef = React.useRef<HTMLElement | null>(null)
+  const wasOpenRef = React.useRef(false)
+
+  React.useLayoutEffect(() => {
+    if (open && !wasOpenRef.current) {
+      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    }
+    wasOpenRef.current = open
+  }, [open])
+
   const [selectedUser, setSelectedUser] = React.useState<StaffMember | null>(null)
   const [searchQuery, setSearchQuery] = React.useState('')
   const [users, setUsers] = React.useState<StaffMember[]>([])
@@ -331,7 +344,7 @@ export function AssignRoleDialog({
                   variant="outline"
                   className="rounded-full border-status-error-border bg-status-error-bg px-2 py-0.5 text-xs font-semibold text-status-error-text"
                 >
-                  {t('customers.roles.dialog.conflict', 'Conflict: {{roles}}', {
+                  {t('customers.roles.dialog.alreadyAssigned', 'Assigned roles: {{roles}}', {
                     roles: selectedUserConflict.join(', '),
                   })}
                 </Badge>
@@ -352,16 +365,24 @@ export function AssignRoleDialog({
       <DialogContent
         className="min-h-0 max-h-[min(90vh,760px)] overflow-hidden p-0 sm:max-w-[580px]"
         onKeyDown={handleKeyDown}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          const restored = onRestoreFocus?.() ?? false
+          if (!restored && previousFocusRef.current?.isConnected) {
+            previousFocusRef.current.focus()
+          }
+          previousFocusRef.current = null
+        }}
       >
         <DialogHeader className="border-b border-border/70 px-6 py-5">
           <DialogTitle className="text-2xl font-semibold leading-none">
             {t('customers.roles.dialog.title', 'Assign role')}
           </DialogTitle>
-          <p className="mt-2 text-sm text-muted-foreground">
+          <DialogDescription className="mt-2 text-sm text-muted-foreground">
             {t('customers.roles.dialog.subtitle', 'Multi-role assignment for {{name}}', {
               name: entityName,
             })}
-          </p>
+          </DialogDescription>
         </DialogHeader>
 
         <div className="border-b border-border/70 px-6 py-4">
@@ -451,13 +472,13 @@ export function AssignRoleDialog({
             {step === 2 ? (
               <div className="space-y-4">
                 <div className="rounded-lg bg-muted/30 px-4 py-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
                       <p className="text-overline font-semibold uppercase tracking-[0.12em] text-muted-foreground">
                         {t('customers.roles.dialog.roleTypeLabel', 'Role type')}
                       </p>
-                      <div className="mt-1 flex items-center gap-2">
-                        <span className="text-lg font-semibold text-foreground">
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        <span className="break-words text-lg font-semibold text-foreground">
                           {selectedRole?.label ?? selectedRoleType}
                         </span>
                         <Badge
@@ -557,6 +578,7 @@ export function AssignRoleDialog({
                       return (
                         <Button
                           key={user.id}
+                          aria-pressed={isSelected}
                           type="button"
                           variant="ghost"
                           onClick={() => setSelectedUser(user)}
@@ -585,7 +607,7 @@ export function AssignRoleDialog({
                                   variant="outline"
                                   className="rounded-full border-status-error-border bg-status-error-bg px-2 py-0.5 text-xs font-semibold text-status-error-text"
                                 >
-                                  {t('customers.roles.dialog.conflict', 'Conflict: {{roles}}', {
+                                  {t('customers.roles.dialog.alreadyAssigned', 'Assigned roles: {{roles}}', {
                                     roles: userConflicts.join(', '),
                                   })}
                                 </Badge>
@@ -635,7 +657,7 @@ export function AssignRoleDialog({
                 <p className="text-sm text-muted-foreground">
                   {t(
                     'customers.roles.dialog.constraint',
-                    'One person per role. The assignment can be changed at any time.',
+                    'Each role has one assignee. The assignment can be changed at any time.',
                   )}
                 </p>
               </div>
@@ -650,7 +672,7 @@ export function AssignRoleDialog({
             <p className="text-xs text-muted-foreground sm:max-w-2xs">
               {t(
                 'customers.roles.dialog.footerNote',
-                'One person per role · can be changed at any time',
+                'Each role has one assignee. Can be changed at any time.',
               )}
             </p>
           }

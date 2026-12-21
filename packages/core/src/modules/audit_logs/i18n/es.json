@@ -1,4 +1,6 @@
 {
+  "audit_logs.error.undo_token_unavailable": "Token de deshacer no disponible",
+  "audit_logs.error.invalid_undo_token": "Token de deshacer no válido",
   "audit_logs.access.columns.access": "Acceso",
   "audit_logs.access.columns.fields": "Campos",
   "audit_logs.access.columns.organization": "Organización",
