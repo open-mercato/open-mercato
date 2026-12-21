@@ -732,11 +732,14 @@ async function lockCandidateBalances(
  * variants that are still live; a missing or soft-deleted variant is a shortfall line (§4.1).
  */
 async function lockLiveLineVariants(em: EntityManager, scope: Scope, variantIds: string[]): Promise<Set<string>> {
-  const live = new Set<string>()
-  for (const catalogVariantId of [...variantIds].sort(compareIds)) {
-    if (await lockCatalogVariantForStockWrite(em, scope, catalogVariantId)) live.add(catalogVariantId)
-  }
-  return live
+  const variantClause = buildSqlInClause('id', [...variantIds].sort(compareIds))
+  const rows = await em.execute<Array<{ id: string }>>(
+    `select id from catalog_product_variants
+     where ${variantClause.sql} and organization_id = ? and tenant_id = ? and deleted_at is null
+     order by id for key share`,
+    [...variantClause.params, scope.organizationId, scope.tenantId],
+  )
+  return new Set(rows.map((row) => row.id))
 }
 
 type SafetyStockProfileRow = {

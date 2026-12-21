@@ -53,9 +53,11 @@ function createEm(options: { activeVariants?: Row[]; warehouseRows?: Row[] } = {
   const execute = jest.fn(async (sql: string, params: unknown[] = []) => {
     if (sql.includes('catalog_product_variants')) {
       if (!sql.includes('for key share')) return activeVariants
-      const [variantId, organizationId, tenantId] = params
+      const organizationId = params.at(-2)
+      const tenantId = params.at(-1)
       if (organizationId !== ORG || tenantId !== TENANT) return []
-      return activeVariants.filter((variant) => variant.id === variantId)
+      const variantIds = params.slice(0, -2)
+      return activeVariants.filter((variant) => variantIds.includes(variant.id))
     }
     if (sql.includes('wms_inventory_balances')) return options.warehouseRows ?? [{ warehouse_id: WAREHOUSE_A }]
     return []
@@ -238,7 +240,10 @@ describe('WmsReservationService.reserveLinesForCheckout', () => {
     const variantLocks = execute.mock.calls
       .map(([sql, params], index) => ({ sql: String(sql), params: params as unknown[], order: execute.mock.invocationCallOrder[index] }))
       .filter((call) => call.sql.includes('for key share'))
-    expect(variantLocks.map((call) => call.params[0])).toEqual([VARIANT_ID, VARIANT_TWO])
+    expect(variantLocks).toHaveLength(1)
+    expect(variantLocks[0].params).toEqual([VARIANT_ID, VARIANT_TWO, ORG, TENANT])
+    expect(variantLocks[0].sql).toContain('order by id for key share')
+    expect(variantLocks[0].sql).toContain('deleted_at is null')
     const balanceLockIndex = findWithDecryption.mock.calls.findIndex(([, entity]) => entity === InventoryBalance)
     expect(variantLocks[0].order).toBeGreaterThan(findWithDecryption.mock.invocationCallOrder[balanceLockIndex])
   })
