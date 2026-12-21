@@ -17,6 +17,7 @@ import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/qu
 
 export const integrationMeta = { dependsOnModules: ['query_index', 'customers', 'search'] }
 
+const CUSTOMER_ENTITY = 'customers:customer_entity'
 const PERSON_PROFILE = 'customers:customer_person_profile'
 const REINDEX_TIMEOUT_MS = 90_000
 
@@ -83,7 +84,10 @@ async function liveProjectionCount(profileId: string): Promise<number> {
 async function tokenCount(profileId: string): Promise<number> {
   return withClient(async (client) => {
     const result = await client.query<{ count: string }>(
-      'select count(*)::text as count from search_tokens where entity_type = $1 and entity_id = $2',
+      `select count(*)::text as count
+         from search_tokens st
+         join search_token_entity_types et on et.id = st.entity_type
+        where et.name = $1 and st.entity_id = $2::uuid`,
       [PERSON_PROFILE, profileId],
     )
     return Number(result.rows[0]?.count ?? 0)
@@ -99,11 +103,13 @@ async function searchHitIds(request: APIRequestContext, token: string, query: st
 }
 
 async function forceReindex(request: APIRequestContext, token: string): Promise<void> {
-  const response = await apiRequest(request, 'POST', '/api/query_index/reindex', {
-    token,
-    data: { entityType: PERSON_PROFILE, force: true },
-  })
-  expect(response.ok(), `POST /api/query_index/reindex: ${response.status()}`).toBeTruthy()
+  for (const entityType of [CUSTOMER_ENTITY, PERSON_PROFILE]) {
+    const response = await apiRequest(request, 'POST', '/api/query_index/reindex', {
+      token,
+      data: { entityType, force: true },
+    })
+    expect(response.ok(), `POST /api/query_index/reindex (${entityType}): ${response.status()}`).toBeTruthy()
+  }
   await drainIntegrationQueue('events')
 }
 
