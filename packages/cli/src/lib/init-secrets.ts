@@ -64,7 +64,7 @@ export function resolveInitDerivedSecrets(options: {
     // Non-production (dev/test/staging defaults): seed the documented demo
     // password so `yarn dev` / `mercato init` workflows stay predictable.
     // Production: generate a fresh random secret so credentials are never
-    // hardcoded and the operator-facing CLI prints the value once.
+    // hardcoded. Operators can supply known credentials through environment overrides.
     return isProduction ? randomSecret() : DEMO_DERIVED_PASSWORD
   }
 
@@ -118,4 +118,10 @@ export function resolveStandaloneDevSuperadminWarning(
 
   if (variables.length === 0) return null
   return createInitTranslator(env)('cli.init.messages.standaloneDevSuperadminConfig', { variables: variables.join(', ') })
+}
+
+export function resolveInitSuperadminDisplayPassword(password: string, env: NodeJS.ProcessEnv = process.env): string {
+  return (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+    ? createInitTranslator(env)('cli.init.passwordProvided')
+    : password
 }

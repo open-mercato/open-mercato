@@ -245,4 +245,25 @@ export class CustomerSessionService {
       { sessionsRevokedAt: now },
     )
   }
+
+  /** @internal Operator maintenance command. The caller owns the transaction. */
+  async revokeSessionsInScope(tenantId: string | null, em: EntityManager): Promise<number> {
+    const now = new Date()
+    const scope = tenantId === null ? {} : { tenantId }
+    const revoked = await em.nativeUpdate(
+      CustomerUserSession,
+      { deletedAt: null, ...(tenantId === null ? {} : { user: scope }) },
+      { deletedAt: now },
+    )
+    await em.nativeUpdate(
+      CustomerUser,
+      {
+        ...scope,
+        deletedAt: null,
+        $or: [{ sessionsRevokedAt: null }, { sessionsRevokedAt: { $lt: now } }],
+      },
+      { sessionsRevokedAt: now },
+    )
+    return revoked
+  }
 }

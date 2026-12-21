@@ -206,6 +206,11 @@ jobs:
       - name: Install Playwright
         run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install --with-deps chromium
 
+      - name: Generate test encryption key
+        run: |
+          encryption_key=$(openssl rand -hex 32)
+          printf 'OM_STANDALONE_TEST_ENCRYPTION_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
+
       - name: Run published standalone integration suite
         id: standalone
         env:

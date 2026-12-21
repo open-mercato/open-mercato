@@ -15,6 +15,7 @@ const apiCallOrThrowMock = jest.fn()
 const confirmMock = jest.fn()
 const groupSetValueMock = jest.fn()
 const fetchCalendarCandidatesMock = jest.fn()
+const afterSaveMock = jest.fn(async (_id: string) => {})
 let renderGroups = false
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -22,6 +23,10 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
+  InjectionSpot: ({ context }: { context: { registerAfterSave: (handler: typeof afterSaveMock) => () => void } }) => {
+    React.useEffect(() => context.registerAfterSave(afterSaveMock), [context])
+    return null
+  },
   useInjectionWidgets: () => ({ widgets: [], loading: false, error: null }),
 }))
 
@@ -179,6 +184,9 @@ describe('CalendarEventEditor catalog host', () => {
   })
 
   it('submits a meeting with no related record', async () => {
+    renderGroups = true
+    afterSaveMock.mockClear()
+    apiCallOrThrowMock.mockResolvedValueOnce({ result: { id: 'saved-meeting-id' } })
     catalogState = { status: 'ready', items: [meetingType] }
     renderWithProviders(<CalendarEventEditor open mode="create" onOpenChange={() => {}} onSaved={() => {}} />)
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
@@ -188,6 +196,7 @@ describe('CalendarEventEditor catalog host', () => {
       await submit({ ...(props.initialValues as Record<string, unknown>), title: 'Internal standup' })
     })
     expect(apiCallOrThrowMock).toHaveBeenCalledWith('/api/customers/interactions', expect.objectContaining({ method: 'POST' }))
+    expect(afterSaveMock).toHaveBeenCalledWith('saved-meeting-id')
     expect(JSON.parse(apiCallOrThrowMock.mock.calls[0]?.[1].body)).toMatchObject({
       title: 'Internal standup',
       entityId: null,

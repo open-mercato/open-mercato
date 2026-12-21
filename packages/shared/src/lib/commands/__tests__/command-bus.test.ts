@@ -209,6 +209,34 @@ describe('CommandBus', () => {
     expect(persistedJson).not.toContain('passwordHash')
   })
 
+  it('keeps explicit audit metadata without logging non-undoable command input', async () => {
+    const commandId = 'test.password.change'
+    const log = jest.fn(async (entry: Record<string, unknown>) => ({ id: 'log-password-change', ...entry }))
+    registerCommand({
+      id: commandId,
+      execute: jest.fn(async () => ({ ok: true })),
+      buildLog: () => ({ payload: { reason: 'password changed' } }),
+    })
+
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    container.register({ actionLogService: asValue({ log }) })
+    await new CommandBus().execute(commandId, {
+      input: { currentPassword: 'fixture-current', newPassword: 'fixture-new' },
+      ctx: {
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+      },
+    })
+
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({
+      commandPayload: { reason: 'password changed' },
+    }))
+    expect(JSON.stringify(log.mock.calls[0]?.[0])).not.toMatch(/fixture-current|fixture-new|__redoInput/)
+  })
+
   it('persists a redacted redoInput without dropping the undo token', async () => {
     // A credential-bearing create must keep the secret out of `action_logs`
     // WITHOUT losing undo: undoing a create only deletes the row, so suppressing

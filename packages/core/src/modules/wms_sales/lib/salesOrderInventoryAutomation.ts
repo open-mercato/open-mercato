@@ -129,7 +129,7 @@ async function isInventoryAutomationEnabled(ctx: EventContext, tenantId: string)
   return readWmsIntegrationToggle(ctx, 'wms_integration_sales_order_inventory', tenantId)
 }
 
-async function loadOrderViaQueryEngine(
+export async function loadOrderViaQueryEngine(
   ctx: EventContext,
   orderId: string,
   scope: Scope,
@@ -161,8 +161,10 @@ export async function isSalesOrderCancelled(
     tenantId: payload.tenantId,
     organizationId: payload.organizationId,
   })
-  return isCancelledOrderStatus(order?.status)
+  return isCancelledOrderStatus(order?.status) || isCancelledOrderStatus(order?.fulfillment_status)
 }
+
+const ORDER_LINE_PAGE_SIZE = 1000
 
 async function loadOrderLinesViaQueryEngine(
   ctx: EventContext,
@@ -170,16 +172,23 @@ async function loadOrderLinesViaQueryEngine(
   scope: Scope,
 ): Promise<SalesOrderLineRow[]> {
   const queryEngine = ctx.resolve<QueryEngine>('queryEngine')
-  const result = await queryEngine.query<SalesOrderLineRow>(E.sales.sales_order_line, {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    accessSubject: systemAccessSubject(scope.tenantId, 'wms-sales-order-inventory-automation'),
-    filters: { order_id: { $eq: orderId } },
-    fields: ['id', 'kind', 'product_variant_id', 'quantity', 'line_number'],
-    sort: [{ field: 'line_number', dir: 'asc' as never }],
-    page: { page: 1, pageSize: 1000 },
-  })
-  return result.items
+  const lines: SalesOrderLineRow[] = []
+  let page = 1
+  for (;;) {
+    const result = await queryEngine.query<SalesOrderLineRow>(E.sales.sales_order_line, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      accessSubject: systemAccessSubject(scope.tenantId, 'wms-sales-order-inventory-automation'),
+      filters: { order_id: { $eq: orderId } },
+      fields: ['id', 'kind', 'product_variant_id', 'quantity', 'line_number'],
+      sort: [{ field: 'line_number', dir: 'asc' as never }],
+      page: { page, pageSize: ORDER_LINE_PAGE_SIZE },
+    })
+    lines.push(...result.items)
+    if (result.items.length < ORDER_LINE_PAGE_SIZE) break
+    page += 1
+  }
+  return lines
 }
 
 function buildRequiredQuantityByVariant(lines: SalesOrderLineRow[]): Map<string, number> {
@@ -205,6 +214,14 @@ function buildReservedQuantityByVariant(reservations: WarehouseInventoryReservat
     )
   }
   return quantities
+}
+
+function buildReservationCountByVariant(reservations: WarehouseInventoryReservation[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const reservation of reservations) {
+    counts.set(reservation.catalogVariantId, (counts.get(reservation.catalogVariantId) ?? 0) + 1)
+  }
+  return counts
 }
 
 function buildWarehouseAvailability(
@@ -298,14 +315,16 @@ async function reserveMissingOrderHolds(
   const orderId = order.id
   const orderNumber = typeof order.order_number === 'string' ? order.order_number : null
 
-  const [lines, activeReservations] = await Promise.all([
+  const [lines, orderReservations] = await Promise.all([
     loadOrderLinesViaQueryEngine(ctx, orderId, scope),
-    loadInventoryReservations(em, 'order', orderId, scope, 'active'),
+    loadInventoryReservations(em, 'order', orderId, scope),
   ])
   const requiredByVariant = buildRequiredQuantityByVariant(lines)
   if (requiredByVariant.size === 0) return
 
+  const activeReservations = orderReservations.filter((reservation) => reservation.status === 'active')
   const reservedByVariant = buildReservedQuantityByVariant(activeReservations)
+  const reservationCountByVariant = buildReservationCountByVariant(orderReservations)
   const balances = await loadInventoryBalances(em, Array.from(requiredByVariant.keys()), scope)
   const availabilityByVariant = buildWarehouseAvailability(balances)
   const [primaryWarehouseId, assignedWarehouseId] = await Promise.all([
@@ -331,6 +350,7 @@ async function reserveMissingOrderHolds(
       preferredWarehouseId,
     )
     let reservedForVariant = 0
+    let priorReservationCount = reservationCountByVariant.get(variantId) ?? 0
     try {
       for (const bucket of warehouseAvailability) {
         if (remainingQuantity <= 0) break
@@ -346,6 +366,8 @@ async function reserveMissingOrderHolds(
             quantity: reserveQuantity,
             sourceType: 'order',
             sourceId: orderId,
+            priorReservationCount,
+            requiredQuantity,
             metadata: {
               automation: options.automation,
               orderId,
@@ -358,9 +380,11 @@ async function reserveMissingOrderHolds(
 
         remainingQuantity -= reserveQuantity
         reservedForVariant += reserveQuantity
+        priorReservationCount += 1
         bucket.available -= reserveQuantity
       }
     } catch (error) {
+      if (isCrudHttpError(error) && error.status === 409 && error.body?.error === 'reservation_demand_already_covered') continue
       if (!isInsufficientStockError(error)) throw error
     }
 
@@ -594,7 +618,7 @@ function resolveLifecycleTarget(
 }
 
 async function runOrderHoldLifecycleHandler(
-  eventId: 'sales.order.deleted' | 'sales.order.revived',
+  eventId: 'sales.order.deleted' | 'sales.order.revived' | 'sales.document.totals.calculated',
   payload: SalesOrderLifecyclePayload,
   ctx: EventContext,
   work: (orderId: string, scope: Scope) => Promise<void>,
@@ -717,4 +741,93 @@ export async function releaseInventoryForCancelledOrder(
     if (order && !isCancelledOrderStatus(order.status) && !isCancelledOrderStatus(order.fulfillment_status)) return
     await releaseActiveOrderHolds(ctx, scope, orderId, { reason: 'sales.order.cancelled' })
   })
+}
+
+type SalesDocumentTotalsPayload = {
+  documentKind?: string | null
+  documentId?: string | null
+  tenantId?: string | null
+  organizationId?: string | null
+}
+
+function isAllocatedReservation(reservation: WarehouseInventoryReservation): boolean {
+  const metadata = reservation.metadata
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false
+  return (metadata as { allocationState?: unknown }).allocationState === 'allocated'
+}
+
+export async function reconcileInventoryForUpdatedOrder(
+  payload: SalesDocumentTotalsPayload,
+  ctx: EventContext,
+): Promise<void> {
+  if (payload.documentKind !== 'order') return
+  await runOrderHoldLifecycleHandler(
+    'sales.document.totals.calculated',
+    { ...payload, orderId: payload.documentId },
+    ctx,
+    (orderId, scope) => trimExcessOrderHolds(ctx, scope, orderId),
+  )
+}
+
+async function trimExcessOrderHolds(ctx: EventContext, scope: Scope, orderId: string): Promise<void> {
+  const em = ctx.resolve<EntityManager>('em').fork()
+  const activeReservations = await loadInventoryReservations(em, 'order', orderId, scope, 'active')
+  if (activeReservations.length === 0) return
+
+  const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
+  if (!order || typeof order.id !== 'string') return
+  if (!isReservableOrderStatus(order.status)) return
+
+  const lines = await loadOrderLinesViaQueryEngine(ctx, orderId, scope)
+  const requiredByVariant = buildRequiredQuantityByVariant(lines)
+  const reservedByVariant = buildReservedQuantityByVariant(activeReservations)
+  const allocatedVariantIds = new Set(
+    activeReservations.filter(isAllocatedReservation).map((reservation) => reservation.catalogVariantId),
+  )
+  const excessByVariant = new Map<string, number>()
+  for (const [variantId, reservedQuantity] of reservedByVariant.entries()) {
+    if (allocatedVariantIds.has(variantId)) continue
+    const excess = reservedQuantity - (requiredByVariant.get(variantId) ?? 0)
+    if (excess > 0.000001) excessByVariant.set(variantId, excess)
+  }
+  if (excessByVariant.size === 0) return
+
+  const commandBus = ctx.resolve<CommandBus>('commandBus')
+  const commandCtx = buildCommandContext(ctx, scope)
+  /**
+   * Trim each over-reserved reservation down to exactly what the order still needs instead
+   * of releasing it in full and re-reserving the remainder: a full release would drop the
+   * still-needed stock for the moment between the release and the replacement reservation,
+   * during which another order (or a picker allocating this very reservation) could take it.
+   * Passing `rejectIfAllocated` makes the release command recheck allocation state under the
+   * same lock it takes on the reservation row, so a reservation that gets allocated in that
+   * window is left alone rather than released.
+   */
+  for (const reservation of activeReservations) {
+    const excessRemaining = excessByVariant.get(reservation.catalogVariantId) ?? 0
+    if (excessRemaining <= 0.000001) continue
+
+    const reservationQuantity = toNumber(reservation.quantity)
+    const trimQuantity = Math.min(reservationQuantity, excessRemaining)
+    try {
+      await commandBus.execute('wms.inventory.release', {
+        input: {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          reservationId: reservation.id,
+          reason: 'sales.order.lines_changed',
+          quantity: trimQuantity < reservationQuantity ? trimQuantity : undefined,
+          rejectIfAllocated: true,
+          metadata: {
+            automation: 'sales.document.totals.calculated',
+            orderId,
+          },
+        },
+        ctx: commandCtx,
+      })
+      excessByVariant.set(reservation.catalogVariantId, excessRemaining - trimQuantity)
+    } catch (error) {
+      if (!isInvalidReservationStateError(error) && !isBalanceIntegrityViolationError(error)) throw error
+    }
+  }
 }

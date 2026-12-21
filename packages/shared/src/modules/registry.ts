@@ -176,9 +176,21 @@ export type ModuleApi = ModuleApiLegacy | ModuleApiRouteFile
 
 export type RouteMatchParams = Record<string, string | string[]>
 
+export type FrontendRouteMetadataInput = {
+  params: RouteMatchParams
+  searchParams?: Promise<Record<string, string | string[] | undefined>>
+}
+
+export type FrontendRouteGenerateMetadata = (
+  input: FrontendRouteMetadataInput,
+  parent: unknown,
+) => unknown
+
 export type FrontendRouteManifestEntry = Omit<ModuleRoute, 'Component'> & {
   moduleId: string
   load: () => Promise<ModuleRoute['Component']>
+  /** Present only when the page module exports `generateMetadata`; resolves to that export. */
+  loadMetadata?: () => Promise<FrontendRouteGenerateMetadata | undefined>
 }
 
 export type BackendRouteManifestEntry = Omit<ModuleRoute, 'Component'> & {

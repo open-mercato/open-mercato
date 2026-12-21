@@ -1,3 +1,4 @@
+import { assertEncryptionKeyPolicy } from './keyPolicy'
 import crypto from 'node:crypto'
 import { writeKmsWarning } from './kms-warning-presentation'
 import { hashForLookup } from './aes'
@@ -15,6 +16,7 @@ import { VaultKmsClient, type VaultPreflightResult } from '@open-mercato/kms-dri
 import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
 import { notifyDekInvalidated, registerDekInvalidationListener } from './dekInvalidation'
 import { recordDekCacheMetric } from './metrics'
+import { refuseNoopKmsInProduction } from './keyRequirement'
 
 export { notifyDekInvalidated, registerDekInvalidationListener, type DekInvalidationListener } from './dekInvalidation'
 
@@ -877,12 +879,17 @@ function fingerprintImplicitKmsConfiguration(memo: KmsServiceMemo): string {
  * unchanged settings call {@link resetKmsServiceForTests}.
  */
 export function createKmsService(): KmsService {
+  const encryptionEnabled = isTenantDataEncryptionEnabled()
+  if (encryptionEnabled) assertEncryptionKeyPolicy()
   const selected = getSelectedKmsDriverService()
   if (selected) return selected
   const memo = readKmsServiceMemo()
   const fingerprint = fingerprintImplicitKmsConfiguration(memo)
   const entry = memo.entry
-  if (entry?.fingerprint === fingerprint && entry.vault?.isConfigured() !== false) return entry.service
+  if (entry?.fingerprint === fingerprint && entry.vault?.isConfigured() !== false) {
+    if (encryptionEnabled && entry.service instanceof NoopKmsService) refuseNoopKmsInProduction()
+    return entry.service
+  }
   const built = buildImplicitKmsService()
   memo.entry = { fingerprint, ...built }
   return built.service
@@ -913,6 +920,7 @@ function buildImplicitKmsService(): ImplicitKmsService {
       }
     }
     if (primary.isConfigured()) return { service: primary, vault: primary }
+    refuseNoopKmsInProduction()
     warnMissingVaultTokenOnce('VAULT_ADDR is set but VAULT_TOKEN is empty and no fallback secret is provided; falling back to noop KMS')
     return { service: new NoopKmsService(), vault: null }
   }
@@ -921,6 +929,7 @@ function buildImplicitKmsService(): ImplicitKmsService {
     logDerivedKeyFallbackBanner(derived, 'env-key')
     return { service: fallback, vault: null }
   }
+  refuseNoopKmsInProduction()
   logger.warn('Vault not configured (missing VAULT_ADDR) and no fallback secret provided; falling back to noop KMS')
   return { service: new NoopKmsService(), vault: null }
 }

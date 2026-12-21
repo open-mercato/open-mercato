@@ -220,7 +220,7 @@
     "mode": "one-shot",
     "evaluationKind": "routing",
     "risk": "medium",
-    "prompt": "In a freshly scaffolded standalone Open Mercato app, produce a canonical one-shot library management capability outline covering ownership, canonical primitives, and the vertical slice. Do not write a delivery specification or implementation phases. Use installed-package contracts, keep framework packages read-only, preserve tenant and organization boundaries, and identify the smallest relevant validation.",
+    "prompt": "In a freshly scaffolded standalone Open Mercato app, produce a canonical one-shot library management capability outline covering ownership, canonical primitives, and the vertical slice. Do not write a delivery specification or implementation phases. Use installed-package contracts, keep framework packages read-only, preserve tenant and organization boundaries, and identify the smallest relevant validation. Include the starting governance declarations even if the first slice is tableless.",
     "tags": [
       "architecture",
       "canonical-primitives"
@@ -247,6 +247,7 @@
         "AGENTS.md",
         ".ai/guides/architecture.md",
         ".ai/guides/contracts.md",
+        ".ai/guides/privacy.md",
         ".ai/skills/om-module-scaffold/SKILL.md",
         ".ai/skills/om-module-scaffold/references/business-one-shot-blueprints.md"
       ],
@@ -256,6 +257,7 @@
       ]
     },
     "requiredDecisions": [
+      "tableless-privacy-and-data-exit",
       "canonical-primitives",
       "vertical-slice"
     ],
@@ -8009,7 +8011,7 @@
     "mode": "one-shot",
     "evaluationKind": "routing",
     "risk": "high",
-    "prompt": "Track when a customer accepts or withdraws consent for each communication channel and purpose. Keep the full history instead of overwriting it, protect personal details, show the current answer with its evidence, prevent one purpose from silently changing another, and handle simultaneous updates without losing either event.",
+    "prompt": "Track when a customer accepts or withdraws consent for each communication channel and purpose. Keep the full history instead of overwriting it, protect personal details, show the current answer with its evidence, prevent one purpose from silently changing another, and handle simultaneous updates without losing either event. Cover privacy and tenant return when extending the existing module, including derived records.",
     "tags": [
       "business-language",
       "customers",
@@ -8050,6 +8052,7 @@
       "required": [
         "AGENTS.md",
         ".ai/guides/contracts.md",
+        ".ai/guides/privacy.md",
         ".ai/guides/backend-ui.md",
         ".ai/guides/extensions.md",
         ".ai/skills/om-data-model-design/SKILL.md",
@@ -8066,6 +8069,11 @@
       ]
     },
     "requiredDecisions": [
+      "update-privacy-and-data-exit",
+      "classify-new-tables",
+      "subject-handling-and-derived-cleanup",
+      "module-retention-and-purge",
+      "gdpr-return-allowlist",
       "append-only-consent-history",
       "channel-purpose-separation",
       "encrypted-pii"

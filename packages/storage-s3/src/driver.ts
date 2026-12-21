@@ -112,7 +112,8 @@ function mergeS3SettingsAndConfig(
 ): Record<string, unknown> {
   const definedConfig = stripUndefinedEntries(config)
   const hasConfigCredentials = Boolean(
-    definedConfig.credentialsEnvPrefix ||
+    definedConfig.credentialSource === 'tenant_integration' ||
+      definedConfig.credentialsEnvPrefix ||
       definedConfig.accessKeyId ||
       definedConfig.secretAccessKey ||
       definedConfig.sessionToken ||

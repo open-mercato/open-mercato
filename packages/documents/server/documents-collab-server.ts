@@ -77,7 +77,7 @@ import {
   assertDocumentYjsStateByteLength,
   DOCUMENTS_COLLAB_MAX_PAYLOAD_BYTES,
 } from '@open-mercato/documents/modules/documents/lib/resourceLimits'
-import { COLLAB_CONTENT_RESET_CLOSE_EVENT } from '@open-mercato/documents/modules/documents/lib/collabCloseEvents'
+import { COLLAB_CONTENT_RESET_CLOSE_EVENT, readCollaborationGeneration } from '@open-mercato/documents/modules/documents/lib/collabCloseEvents'
 
 export { htmlToYDoc, yDocToContent }
 
@@ -2730,9 +2730,17 @@ export function createCollabHooks(deps: CollabHooksDeps) {
       type: number
       payload: Uint8Array
       document: Y.Doc
-      connection: { readOnly: boolean; close?: () => void }
+      connection: { readOnly: boolean; request?: Request; close?: (event?: { code: number; reason: string }) => void }
       context?: CollabContext
     }): Promise<void> {
+      // Check the actual loaded room, including a reset racing token mint.
+      // Reject even SyncStep1, before either peer exchanges document updates.
+      // Only this stale connection should restart, never the healthy room.
+      const generation = loadedCollaborationGenerations.get(data.document)
+      if (generation !== undefined && generation !== readCollaborationGeneration(data.connection.request?.url)) {
+        data.connection.close?.(COLLAB_CONTENT_RESET_CLOSE_EVENT)
+        throw new Error('[internal] documents collab: client document generation has changed')
+      }
       // SyncStep1 contains only a state vector. Read-only SyncStep2/updates are
       // dropped by Hocuspocus and must not consume the writable room budget.
       if (data.connection.readOnly || (data.type !== 1 && data.type !== 2)) return
@@ -3148,6 +3156,8 @@ function isMainModule(): boolean {
 }
 
 export async function main(): Promise<void> {
+  const { assertEncryptionKeyPolicy } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
+  assertEncryptionKeyPolicy()
   const [
     { Connection, Server },
     { bootstrapFromAppRoot },

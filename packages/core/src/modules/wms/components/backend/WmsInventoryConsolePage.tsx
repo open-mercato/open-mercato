@@ -32,6 +32,7 @@ import {
   inventoryReferenceTypeLabel,
   inventoryReservationSourceTypeLabel,
   inventoryReservationStatusLabel,
+  resolveInventoryReservationDisplayStatus,
 } from '../../lib/inventoryDisplayUi'
 import { parseInventoryQuantity } from '../../lib/inventoryMutationUi'
 import { ReservationNotActiveError } from '../../lib/reservationMutationError'
@@ -96,6 +97,7 @@ type InventoryReservationRow = {
   source_id?: string | null
   source_label?: string | null
   status?: string | null
+  allocation_state?: string | null
 }
 
 type InventoryMovementRow = {
@@ -143,6 +145,7 @@ const movementStatusMap: Record<string, StatusBadgeVariant> = {
 
 const reservationStatusMap: Record<string, StatusBadgeVariant> = {
   active: 'info',
+  allocated: 'success',
   released: 'neutral',
   fulfilled: 'success',
 }
@@ -327,9 +330,11 @@ function InventoryDataTableSection<T extends RowData>({
     return urlParams.toString()
   }, [extraParams, lowStock, lotId, page, search, sorting, variantId, warehouseId])
 
+  const extraParamsKey = extraParams ? new URLSearchParams(extraParams).toString() : ''
+
   React.useEffect(() => {
     setPage(1)
-  }, [warehouseId, variantId, lotId, lowStock])
+  }, [warehouseId, variantId, lotId, lowStock, extraParamsKey])
 
   const query = useQuery({
     queryKey: ['wms-inventory-console', sectionQueryKey, params],
@@ -502,6 +507,8 @@ function InventoryScopeBar({
   )
 }
 
+const HIDE_EMPTY_BALANCES_PARAMS: Record<string, string> = { hideEmpty: 'true' }
+
 export function InventoryBalancesSection({
   searchState,
   access,
@@ -523,6 +530,7 @@ export function InventoryBalancesSection({
   const [movePreset, setMovePreset] = React.useState<InventoryBalanceRow | null>(null)
   const [receiveOpen, setReceiveOpen] = React.useState(false)
   const [importOpen, setImportOpen] = React.useState(false)
+  const [showEmpty, setShowEmpty] = React.useState(false)
 
   const openMoveDialog = React.useCallback((row: InventoryBalanceRow) => {
     setMovePreset(row)
@@ -691,8 +699,16 @@ export function InventoryBalancesSection({
         searchFallback="Search balances"
         emptyTitleKey="wms.backend.inventory.balances.empty.title"
         emptyTitleFallback="No balance buckets"
-        emptyDescriptionKey="wms.backend.inventory.balances.empty.description"
-        emptyDescriptionFallback="Balances appear after receipts, adjustments, or moves create inventory buckets."
+        emptyDescriptionKey={
+          showEmpty
+            ? 'wms.backend.inventory.balances.empty.description'
+            : 'wms.backend.inventory.balances.empty.descriptionEmptyHidden'
+        }
+        emptyDescriptionFallback={
+          showEmpty
+            ? 'Balances appear after receipts, adjustments, or moves create inventory buckets.'
+            : 'No balances with stock. Choose Show empty to include emptied buckets.'
+        }
         tableId={extensionPoints.hosts.balancesTable.tableId}
         entityId={E.wms.inventory_balance}
         icon={<Boxes className="size-5" />}
@@ -702,6 +718,19 @@ export function InventoryBalancesSection({
         variantId={variantId}
         lotId={lotId}
         lowStock={lowStock}
+        extraParams={showEmpty ? undefined : HIDE_EMPTY_BALANCES_PARAMS}
+        toolbarActions={
+          <Button
+            type="button"
+            variant={showEmpty ? 'ghost' : 'outline'}
+            size="sm"
+            onClick={() => setShowEmpty((prev) => !prev)}
+          >
+            {showEmpty
+              ? t('wms.backend.inventory.balances.filter.hideEmpty', 'Hide empty')
+              : t('wms.backend.inventory.balances.filter.showEmpty', 'Show empty')}
+          </Button>
+        }
         emptyStateAction={
           access.canReceive || access.canImport ? (
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -762,6 +791,7 @@ export function InventoryReservationsSection({
   const t = useT()
   const queryClient = useQueryClient()
   const { quantityFormatter } = useInventoryDisplayFormatters()
+  const canAllocate = access.canAllocate && access.scopeReady
   const [releaseOpen, setReleaseOpen] = React.useState(false)
   const [releasePreset, setReleasePreset] = React.useState<InventoryReservationRow | null>(null)
   const [activeOnly, setActiveOnly] = React.useState(true)
@@ -815,7 +845,9 @@ export function InventoryReservationsSection({
           return
         }
         flash(t('wms.backend.inventory.allocate.errors.submit', 'Failed to allocate reservation.'), 'error')
+        return
       }
+      await queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] })
     },
     [access.organizationId, access.tenantId, allocateMutationContext, queryClient, runAllocateMutation, t],
   )
@@ -886,9 +918,9 @@ export function InventoryReservationsSection({
           'wms.backend.inventory.reservations.columns.status',
           'Status',
         ),
-        enableSorting: true,
+        enableSorting: false,
         cell: ({ row }) => {
-          const status = row.original.status?.trim()
+          const status = resolveInventoryReservationDisplayStatus(row.original)
           if (!status) return '—'
           return (
             <StatusBadge variant={reservationStatusMap[status] ?? 'neutral'} dot>
@@ -906,7 +938,7 @@ export function InventoryReservationsSection({
       const status = (row.status ?? '').trim().toLowerCase()
       const isSystemOnlySource = row.source_type?.trim() === 'checkout'
       const items = []
-      if (access.canAllocate && status === 'active' && !isSystemOnlySource) {
+      if (canAllocate && status === 'active' && row.allocation_state === 'reserved' && !isSystemOnlySource) {
         items.push({
           id: 'allocate',
           label: t('wms.backend.inventory.reservations.actions.allocate', 'Allocate'),
@@ -924,7 +956,7 @@ export function InventoryReservationsSection({
       if (items.length === 0) return null
       return <RowActions items={items} />
     },
-    [access.canAllocate, access.canRelease, handleAllocate, openReleaseDialog, t],
+    [access.canRelease, canAllocate, handleAllocate, openReleaseDialog, t],
   )
 
   return (

@@ -87,6 +87,8 @@ export default async function handler(
   }
   const organizationId = ('organizationId' in ctx ? ctx.organizationId : undefined) ?? undefined
   if (organizationId !== undefined && (typeof organizationId !== 'string' || organizationId.trim().length === 0)) return
+  if (!organizationId && 'eventScope' in ctx && ctx.eventScope
+    && 'hasOrganizationList' in ctx.eventScope && ctx.eventScope.hasOrganizationList === true) return
   const signInAttemptId = readStaffSignInAttemptId(eventId, payload)
   if (signInAttemptId && (!organizationId || tenantId !== payload.tenantId || organizationId !== payload.organizationId)) return
 

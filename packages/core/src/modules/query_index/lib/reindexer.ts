@@ -320,6 +320,13 @@ export async function reindexEntity(
     })
     return { processed: 0, total: 0, tenantScopes: [], scopes: [], refused: 'column-probe-failed' }
   }
+  if (!columns.has('id')) {
+    logger.debug('Skipping query index reindex for table without single `id` column', {
+      entityType,
+      table,
+    })
+    return { processed: 0, total: 0, tenantScopes: [], scopes: [] }
+  }
   const hasOrgCol = columns.has('organization_id')
   const hasTenantCol = columns.has('tenant_id')
   const hasDeletedCol = columns.has('deleted_at')

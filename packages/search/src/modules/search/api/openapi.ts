@@ -583,14 +583,17 @@ export const indexOpenApi: OpenApiRouteDoc = {
   },
 }
 
+const fulltextSettingsDescription =
+  'Returns full-text provider configuration status, capabilities, and diagnostics. SEARCH_EXCLUDE_ENCRYPTED_FIELDS defaults to the tenant data encryption setting. Its value reflects any explicit override. Setting it to false permits decrypted fields in the index.'
+
 export const fulltextSettingsOpenApi: OpenApiRouteDoc = {
   tag: 'Search',
   summary: 'Get fulltext search configuration',
-  description: 'Returns full-text provider configuration status, capabilities, and diagnostics.',
+  description: fulltextSettingsDescription,
   methods: {
     GET: {
       summary: 'Get fulltext search configuration',
-      description: 'Returns full-text provider configuration status, capabilities, and diagnostics.',
+      description: fulltextSettingsDescription,
       tags: ['Search'],
       responses: [
         { status: 200, description: 'Fulltext settings', schema: fulltextSettingsResponseSchema },
@@ -640,7 +643,15 @@ export const embeddingsOpenApi: OpenApiRouteDoc = {
         { status: 200, description: 'Updated settings', schema: embeddingsSettingsResponseSchema },
         { status: 400, description: 'Invalid request', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
-        { status: 409, description: 'Auto-indexing disabled via environment', schema: errorResponseSchema },
+        {
+          status: 409,
+          description: 'Stale configuration version, incompatible provider dimension, unavailable provider, or auto-indexing disabled via environment',
+          schema: errorResponseSchema.extend({
+            code: z.string().optional(),
+            currentUpdatedAt: z.string().optional(),
+            expectedUpdatedAt: z.string().optional(),
+          }),
+        },
         { status: 500, description: 'Update failed', schema: errorResponseSchema },
         { status: 503, description: 'Configuration service unavailable', schema: errorResponseSchema },
       ],
@@ -660,6 +671,11 @@ export const embeddingsReindexOpenApi: OpenApiRouteDoc = {
       requestBody: { schema: vectorReindexRequestSchema },
       responses: [
         { status: 200, description: 'Reindex result', schema: vectorReindexResponseSchema },
+        {
+          status: 400,
+          description: 'The saved tenant Ollama destination is disallowed',
+          schema: errorResponseSchema.extend({ reason: z.string() }),
+        },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 409, description: 'Reindex already in progress', schema: reindexConflictResponseSchema },
         { status: 500, description: 'Reindex failed', schema: errorResponseSchema },

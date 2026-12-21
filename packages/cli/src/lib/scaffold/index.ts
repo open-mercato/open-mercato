@@ -49,6 +49,8 @@ import {
   listMetaTemplate,
   listPageTemplate,
   moduleIndexTemplate,
+  privacyTemplate,
+  dataExitTemplate,
   setupTemplate,
   statusMapTemplate,
   validatorsTemplate,
@@ -373,17 +375,21 @@ export function buildScaffoldPlan(options: ScaffoldOptions, target: ScaffoldTarg
   }
   push('data/validators.ts', 'validators', validatorsTemplate)
 
-  // acl.ts / setup.ts / index.ts are generated only when absent — the UI slice
-  // must reference real feature ids; an existing module is never appended to.
   const skipped: string[] = []
   const backbone: Array<[string, string, string]> = [
+    ['privacy.ts', 'privacy', privacyTemplate],
+    ['data-exit.ts', 'data-exit', dataExitTemplate],
     ['acl.ts', 'acl', aclTemplate],
     ['setup.ts', 'setup', setupTemplate],
     ['index.ts', 'module-index', moduleIndexTemplate],
   ]
   for (const [relPath, templateName, template] of backbone) {
-    if (fs.existsSync(path.join(target.moduleDir, relPath))) {
-      skipped.push(relPath)
+    const filenames = relPath === 'privacy.ts'
+      ? ['privacy.ts', 'privacy.mts', 'privacy.js', 'privacy.mjs']
+      : [relPath]
+    const existing = filenames.find((filename) => fs.existsSync(path.join(target.moduleDir, filename)))
+    if (existing) {
+      skipped.push(existing)
     } else {
       push(relPath, templateName, template)
     }
@@ -423,7 +429,8 @@ function printNextSteps(logger: Logger, target: ScaffoldTarget, options: Scaffol
   )
   logger.log('  2. Regenerate registries:  yarn generate')
   logger.log('  3. Wire the backend:       add data/entities.ts + api/ CRUD route, then yarn db:generate')
-  logger.log('  4. Verify DS compliance:   yarn lint:ds')
+  logger.log('  4. Update privacy.ts and data-exit.ts for all data added by the backend.')
+  logger.log('  5. Verify DS compliance:   yarn lint:ds')
 }
 
 // ---------------------------------------------------------------------------

@@ -327,6 +327,33 @@ describe('persistent cache record sealing', () => {
     await cache.close?.()
   })
 
+  it('reports missing read keys as key_unavailable for existing sealed records', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const { sealer } = createKeys()
+    const options = { strategy: 'jsonfile' as const, jsonFilePath: join(directory, 'cache.json') }
+    const writer = createCacheService({ ...options, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, () => writer.set(logicalKey, response))
+    await writer.close?.()
+
+    const onSealingIssue = jest.fn()
+    const reader = createCacheService({
+      ...options,
+      recordSealer: createTenantCacheRecordSealer(async () => ({
+        requireWriteDek: async () => null,
+        getCurrentReadDek: async () => null,
+        getReadDeks: async () => [],
+      })),
+      onSealingIssue,
+    })
+    await runWithCacheTenant(tenantId, () => expect(reader.get(logicalKey)).resolves.toBeNull())
+    expect(onSealingIssue).toHaveBeenCalledWith(expect.objectContaining({
+      operation: 'open',
+      reason: 'key_unavailable',
+      strategy: 'jsonfile',
+    }))
+    await reader.close?.()
+  })
+
   it('ignores a throwing sealing hook', async () => {
     process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
     const cache = createCacheService({

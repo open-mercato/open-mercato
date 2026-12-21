@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -23,15 +25,7 @@ export const metadata = {
 
 type RouteContext = {
   params: Promise<{ messageId: string; reactionId: string }> | { messageId: string; reactionId: string }
-  auth?: {
-    sub?: string
-    tenantId?: string
-    /**
-     * AuthContext (`packages/shared/src/lib/auth/server.ts`) exposes the
-     * selected organization as `orgId`, not `organizationId`. Round-2 F3 fix.
-     */
-    orgId?: string | null
-  } | null
+  auth?: AuthContext
 }
 
 async function reactionNotFoundResponse(): Promise<Response> {
@@ -42,7 +36,7 @@ async function reactionNotFoundResponse(): Promise<Response> {
   )
 }
 
-export async function DELETE(_req: Request, context: RouteContext): Promise<Response> {
+export async function DELETE(req: Request, context: RouteContext): Promise<Response> {
   const { messageId, reactionId } = await context.params
   if (
     !messageId ||
@@ -59,11 +53,15 @@ export async function DELETE(_req: Request, context: RouteContext): Promise<Resp
   }
 
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+    container, auth, request: req, allowAllOrganizations: true,
+  })
+  const scopedAuth = { ...auth, orgId: organizationId }
 
   const guard = await validateRouteMutationGuard({
     container,
-    req: _req,
-    auth,
+    req,
+    auth: scopedAuth,
     input: {
       resourceKind: 'communication_channels.message',
       resourceId: messageId,
@@ -81,10 +79,10 @@ export async function DELETE(_req: Request, context: RouteContext): Promise<Resp
       id: reactionId,
       messageId,
       tenantId: auth.tenantId,
-      organizationId: auth.orgId ?? null,
+      organizationId,
     },
     undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
+    { tenantId: auth.tenantId, organizationId },
   )
   if (!reaction) {
     return reactionNotFoundResponse()
@@ -99,7 +97,7 @@ export async function DELETE(_req: Request, context: RouteContext): Promise<Resp
     reactedByUserId: auth.sub,
     scope: {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId ?? null,
+      organizationId,
     },
   }
 
@@ -110,10 +108,10 @@ export async function DELETE(_req: Request, context: RouteContext): Promise<Resp
     input,
     ctx: {
       container,
-      auth: auth as never,
+      auth: scopedAuth,
       organizationScope: null,
-      selectedOrganizationId: auth.orgId ?? null,
-      organizationIds: auth.orgId ? [auth.orgId] : null,
+      selectedOrganizationId: organizationId,
+      organizationIds: organizationId ? [organizationId] : null,
     },
   })
 
@@ -121,7 +119,8 @@ export async function DELETE(_req: Request, context: RouteContext): Promise<Resp
     return reactionNotFoundResponse()
   }
   if (result.status === 'no_channel_link') {
-    return NextResponse.json({ error: result.reason }, { status: 409 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('communication_channels.errors.reactionUnavailable') }, { status: 409 })
   }
   // 'removed'
   await guard.afterSuccess()
@@ -138,8 +137,10 @@ export const openApi = {
         { status: 204, description: 'Reaction removed' },
         { status: 400, description: 'Invalid params' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Organization access is denied' },
         { status: 404, description: 'Reaction not found or not accessible' },
         { status: 409, description: 'Message not channel-linked' },
+        { status: 422, description: 'Selected organization is no longer available' },
       ],
     },
   },

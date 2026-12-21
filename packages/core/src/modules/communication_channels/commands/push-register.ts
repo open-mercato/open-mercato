@@ -9,7 +9,8 @@ import { getChannelAdapterRegistry } from '../lib/adapter-registry-singleton'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { emitCommunicationChannelsEvent } from '../events'
 import { sameSyncState, syncState, withLockedChannel } from '../lib/channel-state-write'
-import { PUSH_STATE_KEYS } from '../lib/push-state'
+import { channelOrgScopeWhere } from '../lib/access-control'
+import { isPushStateKey } from '../lib/push-state'
 import { readStoredInboundSources } from '../lib/inbound-sources'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../lib/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -105,6 +106,7 @@ export interface PushRegisterResult {
   channelId: string
   pushStatus: 'active' | 'failed'
   channelState: Record<string, unknown>
+  skipped?: boolean
   error?: { code: string; message: string }
 }
 
@@ -140,7 +142,7 @@ export async function pushRegister(params: {
   const { container, scope } = params
 
   const em = (container.resolve('em') as EntityManager).fork()
-  const dscope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
+  const dscope = { tenantId: scope.tenantId, organizationId: null as string | null }
 
   const channel = await findOneWithDecryption(
     em,
@@ -148,7 +150,7 @@ export async function pushRegister(params: {
     {
       id: input.channelId,
       tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
+      ...channelOrgScopeWhere(scope.organizationId),
       deletedAt: null,
     },
     undefined,
@@ -218,15 +220,39 @@ export async function pushRegister(params: {
   )
   credentials = refreshed.credentials
 
-  // Per-provider provider config.
+  // Per-provider provider config and notification URL gate.
   let providerConfig: Record<string, unknown> | undefined
   let notificationUrl = ''
 
-  if (channel.providerKey === 'gmail') {
+  if (typeof adapter.resolvePushNotificationUrl === 'function') {
+    const resolvedUrl = adapter.resolvePushNotificationUrl({
+      scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    })
+    if (resolvedUrl === null) {
+      return {
+        channelId: channel.id,
+        pushStatus: 'failed',
+        skipped: true,
+        channelState: (channel.channelState as Record<string, unknown> | null) ?? {},
+        error: { code: 'push_not_configured', message: 'Push notifications are not configured for this provider' },
+      }
+    }
+    notificationUrl = resolvedUrl
+  } else if (channel.providerKey === 'gmail') {
     const topic = process.env.OM_GMAIL_PUBSUB_TOPIC
     providerConfig = { pubsubTopic: topic ?? '' }
     notificationUrl = '' // Gmail does not use a per-call URL; Pub/Sub subscription is preconfigured.
   }
+
+  const extraPushStateKeys = adapter.pushStateKeys
+  const channelLockTarget = {
+    id: channel.id,
+    tenantId: channel.tenantId,
+    organizationId: channel.organizationId ?? null,
+  }
+  const previousPushState = structuredClone(
+    (channel.channelState as Record<string, unknown> | null) ?? {},
+  )
 
   // Gmail keeps one watch per mailbox, so the label set registered last wins.
   // A save of the inbound sources (or a renewal) that read an older setting
@@ -235,7 +261,7 @@ export async function pushRegister(params: {
   // watch (bounded; the last attempt is persisted as is).
   let sources = readStoredInboundSources(channel.inboundSources)
   let sourcesVersion = channel.inboundSourcesUpdatedAt?.getTime() ?? null
-  let startingCursor = structuredClone(syncState(channel.channelState))
+  let startingCursor = structuredClone(syncState(channel.channelState, extraPushStateKeys))
   let registration: PushRegistration | null = null
   let persistedState: Record<string, unknown> | null | undefined
   let abandoned = false
@@ -248,6 +274,7 @@ export async function pushRegister(params: {
         scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
         notificationUrl,
         providerConfig,
+        channelState: previousPushState,
         ...(sources ? { inboundSources: sources } : {}),
       })
     } catch (err) {
@@ -255,7 +282,7 @@ export async function pushRegister(params: {
       // Gmail may now hold the older labels: leave the channel marked for
       // reconciliation instead of relying on the next renewal days later.
       if (attempt > 1) {
-        await markReconcilePending(em, { ...channel, ...dscope })
+        await markReconcilePending(em, channelLockTarget)
         await scheduleWatchReconciliation(channel, scope)
       }
       const message = err instanceof Error ? err.message : 'registerPush threw'
@@ -267,7 +294,7 @@ export async function pushRegister(params: {
     }
     registration = attemptRegistration
     const isLastAttempt = attempt === PUSH_REGISTER_MAX_SOURCE_ATTEMPTS
-    const outcome = await withLockedChannel(em, { ...channel, ...dscope }, async (current, transaction) => {
+    const outcome = await withLockedChannel(em, channelLockTarget, async (current, transaction) => {
       const pushStillWanted = (current.channelState as Record<string, unknown> | null)?.pushStatus === 'active'
       if (params.options?.preserveSyncCursor === true && !pushStillWanted) {
         return { abandoned: true as const, state: current.channelState ?? {} }
@@ -278,14 +305,17 @@ export async function pushRegister(params: {
           retry: {
             sources: readStoredInboundSources(current.inboundSources),
             version: currentVersion,
-            cursor: structuredClone(syncState(current.channelState)),
+            cursor: structuredClone(syncState(current.channelState, extraPushStateKeys)),
           },
         }
       }
       const patch = { ...attemptRegistration.channelStatePatch }
-      if (params.options?.preserveSyncCursor === true || !sameSyncState(startingCursor, current.channelState)) {
+      if (
+        params.options?.preserveSyncCursor === true ||
+        !sameSyncState(startingCursor, current.channelState, extraPushStateKeys)
+      ) {
         for (const key of Object.keys(patch)) {
-          if (!PUSH_STATE_KEYS.some((pushKey) => pushKey === key)) delete patch[key]
+          if (!isPushStateKey(key, extraPushStateKeys)) delete patch[key]
         }
       }
       const reconcilePending = currentVersion !== sourcesVersion
@@ -349,6 +379,32 @@ export async function pushRegister(params: {
   }
 
   if (registration.status === 'active') {
+    // Stop a superseded non-Gmail watch ONLY after the new watch state has committed,
+    // so a renewal never leaves the stored state pointing at a stopped subscription.
+    if (
+      channel.providerKey !== 'gmail' &&
+      previousPushState.pushStatus === 'active' &&
+      typeof adapter.unregisterPush === 'function'
+    ) {
+      const prevWatchId = previousPushState.watchChannelId ?? previousPushState.watchId ?? null
+      const nextWatchId = persistedState.watchChannelId ?? persistedState.watchId ?? null
+      if (prevWatchId && prevWatchId !== nextWatchId) {
+        try {
+          await adapter.unregisterPush({
+            channelId: channel.id,
+            credentials,
+            scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
+            channelState: previousPushState,
+          })
+        } catch (stopErr) {
+          logger.warn('best-effort stop of superseded push subscription failed', {
+            channelId: channel.id,
+            err: stopErr,
+          })
+        }
+      }
+    }
+
     await emitCommunicationChannelsEvent(
       'communication_channels.push.registered',
       {

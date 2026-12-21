@@ -93,11 +93,19 @@ export async function PATCH(req: Request, context: RouteContext): Promise<Respon
       resourceKind: 'customers.interaction',
       resourceId: id,
       operation: 'custom',
+      mutationPayload: body,
     },
     legacyOperation: 'custom',
   })
   if (!guardResult.ok) {
     return guardResult.response
+  }
+  if (guardResult.modifiedPayload) {
+    const guarded = bodySchema.safeParse(guardResult.modifiedPayload)
+    if (!guarded.success) {
+      return NextResponse.json({ error: guarded.error.message }, { status: 422 })
+    }
+    body = guarded.data
   }
 
   // No-op: visibility is already at the requested value.

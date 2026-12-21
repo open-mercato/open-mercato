@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'cart.carts',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'The controller sets cart retention according to active shopping and abandoned-cart needs.',
+      },
       subjectKinds: ['customers:person', 'customer_accounts:user'],
       identifierKinds: ['person_id', 'portal_user_id', 'email'],
       tables: [

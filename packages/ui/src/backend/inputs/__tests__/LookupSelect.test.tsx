@@ -782,3 +782,34 @@ describe('LookupSelect after clearing a pick', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 })
+
+describe('LookupSelect item badge rendering', () => {
+  const BADGED_ITEMS = [
+    { id: 'price-1', title: '$85.50 • Net', subtitle: 'Contract', badge: 'Price for this customer' },
+    { id: 'price-2', title: '$100.00 • Gross', subtitle: 'List' },
+  ]
+
+  it('renders item badges in the open listbox and preserves them on the collapsed summary row', async () => {
+    function Harness() {
+      const [value, setValue] = React.useState<string | null>(null)
+      return (
+        <LookupSelect
+          defaultOpen
+          value={value}
+          onChange={setValue}
+          fetchItems={async () => BADGED_ITEMS}
+          minQuery={0}
+        />
+      )
+    }
+
+    render(<Harness />)
+    const badgedOption = await screen.findByRole('option', { name: /\$85\.50/ })
+    expect(badgedOption).toHaveTextContent('Price for this customer')
+
+    fireEvent.click(badgedOption)
+    const summary = await screen.findByTestId('lookup-select-selected')
+    expect(summary).toHaveTextContent('$85.50 • Net')
+    expect(summary).toHaveTextContent('Price for this customer')
+  })
+})
