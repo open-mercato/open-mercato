@@ -1564,6 +1564,10 @@ function SidebarPreview({
   pickFirstActive: boolean
 }) {
   const t = useT()
+  const [shellLogo, setShellLogo] = React.useState<Window['__omShellLogo']>(null)
+  React.useEffect(() => {
+    setShellLogo(window.__omShellLogo ?? null)
+  }, [])
   // Pre-compute the first visible item so we can render it as the "active" preview state.
   // This shows the user what the active state of their sidebar will look like.
   const activeKey = React.useMemo<string | null>(() => {
@@ -1585,11 +1589,14 @@ function SidebarPreview({
         <div className="mb-2 px-3">
           <div className="flex items-center gap-3 rounded-xl p-3">
             <Image
-              src="/open-mercato.svg"
+              src={shellLogo?.src ?? '/open-mercato.svg'}
               alt={productName}
-              width={40}
+              width={shellLogo?.preserveAspectRatio ? 120 : 40}
               height={40}
-              className="rounded-full shrink-0"
+              unoptimized={shellLogo?.unoptimized ? true : undefined}
+              className={shellLogo?.preserveAspectRatio
+                ? 'h-10 max-w-[120px] w-auto shrink-0 object-contain'
+                : 'rounded-full shrink-0 object-cover'}
             />
             <span className="text-sm font-medium text-foreground truncate">{productName}</span>
           </div>
