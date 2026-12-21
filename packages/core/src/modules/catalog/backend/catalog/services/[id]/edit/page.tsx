@@ -6,6 +6,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { extractCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-fields-client'
 import {
@@ -109,16 +110,19 @@ export default function EditCatalogServicePage({ params }: { params?: { id?: str
   const [isNotFound, setIsNotFound] = React.useState(false)
   const [canManage, setCanManage] = React.useState(false)
   const [canViewCategories, setCanViewCategories] = React.useState<boolean | null>(null)
+  const scopeVersion = useOrganizationScopeVersion()
 
   React.useEffect(() => {
     let cancelled = false
+    setCanManage(false)
+    setCanViewCategories(null)
     apiCall<{ granted?: string[] }>('/api/auth/feature-check', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ features: [SERVICES_MANAGE_FEATURE, CATEGORIES_VIEW_FEATURE] }),
     })
       .then((call) => {
-        const granted = Array.isArray(call.result?.granted) ? call.result.granted : []
+        const granted = call.ok && Array.isArray(call.result?.granted) ? call.result.granted : []
         if (!cancelled) {
           setCanManage(hasFeature(granted, SERVICES_MANAGE_FEATURE))
           setCanViewCategories(hasFeature(granted, CATEGORIES_VIEW_FEATURE))
@@ -133,7 +137,7 @@ export default function EditCatalogServicePage({ params }: { params?: { id?: str
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [scopeVersion])
 
   React.useEffect(() => {
     if (!serviceId) return

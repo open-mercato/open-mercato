@@ -227,6 +227,28 @@ describe('ServiceForm category permission handling', () => {
     expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
   })
 
+  it('fails closed when the self feature-check returns ok: false even if granted is populated', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: false,
+      status: 500,
+      result: { ok: false, granted: ['catalog.categories.view'] },
+    })
+
+    render(
+      <ServiceForm
+        title="Create service"
+        submitLabel="Create"
+        initialValues={createServiceInitialValues({ title: 'New Service' })}
+        onSubmit={jest.fn()}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Assigning or changing categories requires the catalog.categories.view permission.')).toBeInTheDocument()
+    })
+    expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
+  })
+
   it('does not fetch categories while parent permission check is still loading (canViewCategories=null)', () => {
     render(
       <ServiceForm

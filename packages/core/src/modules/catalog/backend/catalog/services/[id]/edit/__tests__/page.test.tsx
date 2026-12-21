@@ -144,4 +144,23 @@ describe('catalog service edit page access', () => {
     expect(lastFormProps().readOnly).toBe(true)
     expect(lastFormProps().onDelete).toBeUndefined()
   })
+
+  it('fails closed when feature-check returns ok: false even if granted is populated', async () => {
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url === '/api/auth/feature-check') {
+        return {
+          ok: false,
+          status: 500,
+          result: { ok: false, granted: ['catalog.services.manage', 'catalog.categories.view'] },
+        }
+      }
+      return { ok: true, status: 200, result: { items: [{ id: SERVICE_ID, title: 'Workshop', updated_at: '2026-11-06T00:00:00.000Z' }] } }
+    })
+
+    render(<EditCatalogServicePage params={{ id: SERVICE_ID }} />)
+
+    await waitFor(() => expect(lastFormProps()?.canViewCategories).toBe(false))
+    expect(lastFormProps().readOnly).toBe(true)
+    expect(lastFormProps().onDelete).toBeUndefined()
+  })
 })

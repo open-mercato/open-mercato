@@ -10,6 +10,7 @@ import { AMOUNT_CURRENCIES } from '@open-mercato/ui/primitives/amount-input'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { parseLocaleDecimal, parseLocaleNumber, resolveLocaleNumberSeparators } from '@open-mercato/shared/lib/number'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { E } from '#generated/entities.ids.generated'
 import {
@@ -358,17 +359,19 @@ export function ServiceForm({
   const t = useT()
   const locale = useLocale()
   const [fetchedCanViewCategories, setFetchedCanViewCategories] = React.useState<boolean | null>(null)
+  const scopeVersion = useOrganizationScopeVersion()
 
   React.useEffect(() => {
     if (canViewCategories !== undefined) return
     let cancelled = false
+    setFetchedCanViewCategories(null)
     apiCall<{ granted?: string[] }>('/api/auth/feature-check', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ features: [CATEGORIES_VIEW_FEATURE] }),
     })
       .then((call) => {
-        const granted = Array.isArray(call.result?.granted) ? call.result.granted : []
+        const granted = call.ok && Array.isArray(call.result?.granted) ? call.result.granted : []
         if (!cancelled) setFetchedCanViewCategories(hasFeature(granted, CATEGORIES_VIEW_FEATURE))
       })
       .catch(() => {
@@ -377,7 +380,7 @@ export function ServiceForm({
     return () => {
       cancelled = true
     }
-  }, [canViewCategories])
+  }, [canViewCategories, scopeVersion])
 
   const resolvedCanViewCategories = canViewCategories === undefined
     ? fetchedCanViewCategories
