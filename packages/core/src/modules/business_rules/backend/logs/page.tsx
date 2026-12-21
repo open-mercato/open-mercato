@@ -14,6 +14,8 @@ import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 type RuleExecutionLog = {
   id: string
   ruleId: string
+  ruleName?: string | null
+  ruleType?: string | null
   rule?: {
     id: string
     ruleId: string
@@ -164,27 +166,43 @@ export default function ExecutionLogsPage() {
     {
       id: 'rule',
       header: t('business_rules.logs.fields.rule'),
-      cell: ({ row }) => (
-        <div>
-          {row.original.rule ? (
-            <Link
-              href={`/backend/rules/${row.original.rule.id}`}
-              className="text-blue-600 hover:text-blue-800 hover:underline font-medium"
-            >
-              {row.original.rule.ruleName}
-            </Link>
-          ) : (
-            <span className="text-muted-foreground text-sm">
-              {t('business_rules.logs.ruleDeleted')}
-            </span>
-          )}
-          {row.original.rule && (
-            <div className="text-xs text-muted-foreground mt-0.5">
-              {row.original.rule.ruleType}
-            </div>
-          )}
-        </div>
-      ),
+      cell: ({ row }) => {
+        const rule = row.original.rule
+          ? {
+              id: row.original.rule.id,
+              ruleName: row.original.rule.ruleName,
+              ruleType: row.original.rule.ruleType,
+            }
+          : row.original.ruleId && row.original.ruleName
+            ? {
+                id: row.original.ruleId,
+                ruleName: row.original.ruleName,
+                ruleType: row.original.ruleType ?? null,
+              }
+            : null
+
+        return (
+          <div>
+            {rule ? (
+              <Link
+                href={`/backend/rules/${rule.id}`}
+                className="text-blue-600 hover:text-blue-800 hover:underline font-medium"
+              >
+                {rule.ruleName}
+              </Link>
+            ) : (
+              <span className="text-muted-foreground text-sm">
+                {t('business_rules.logs.ruleDeleted')}
+              </span>
+            )}
+            {rule?.ruleType && (
+              <div className="text-xs text-muted-foreground mt-0.5">
+                {rule.ruleType}
+              </div>
+            )}
+          </div>
+        )
+      },
     },
     {
       id: 'entity',
