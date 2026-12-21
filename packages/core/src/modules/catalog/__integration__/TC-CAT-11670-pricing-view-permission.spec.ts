@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth';
 import {
   createRoleFixture,
   createUserFixture,
@@ -31,23 +32,6 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:3000';
 const PRICE_AMOUNT = '123.45';
 const PRICE_CURRENCY = 'EUR';
 
-async function loginTokenForCredentials(
-  request: APIRequestContext,
-  email: string,
-  password: string,
-): Promise<string> {
-  const response = await request.fetch(`${BASE_URL}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    data: { email, password },
-  });
-  expect(response.status(), `Login for ${email} should succeed`).toBe(200);
-  const body = await readJsonSafe<{ token?: string; accessToken?: string }>(response);
-  const token = body?.token ?? body?.accessToken;
-  expect(typeof token === 'string' && token.length > 0, `Login for ${email} should return a token`).toBe(true);
-  return token as string;
-}
-
 async function loginUiWithCredentials(
   page: Page,
   email: string,
@@ -55,10 +39,9 @@ async function loginUiWithCredentials(
   locale: 'en' | 'pl',
 ): Promise<void> {
   await page.context().clearCookies();
+  await acknowledgeGlobalNotices(page, BASE_URL);
   await page.context().addCookies([
     { name: 'locale', value: locale, url: BASE_URL, sameSite: 'Lax' },
-    { name: 'om_demo_notice_ack', value: 'ack', url: BASE_URL, sameSite: 'Lax' },
-    { name: 'om_cookie_notice_ack', value: 'ack', url: BASE_URL, sameSite: 'Lax' },
   ]);
   await page.goto('/login', { waitUntil: 'domcontentloaded' });
   await page.locator('input[type="email"], input[name="email"]').first().fill(email);
@@ -74,7 +57,7 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
   }) => {
     const adminToken = await getAuthToken(request, 'admin');
     const scope = getTokenContext(adminToken);
-    const stamp = `${Date.now()}_${randomUUID().replace(/-/g, '').slice(0, 8)}`;
+    const stamp = `${Date.now()}-${randomUUID().replace(/-/g, '').slice(0, 8)}`;
     const password = `Pw!${randomUUID().replace(/-/g, '').slice(0, 12)}9a`;
 
     const copywriterEmail = `qa_copywriter_${stamp}@example.com`;
@@ -187,9 +170,9 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
         }),
       );
 
-      const copywriterToken = await loginTokenForCredentials(request, copywriterEmail, password);
-      const viewerToken = await loginTokenForCredentials(request, viewerEmail, password);
-      const legacyToken = await loginTokenForCredentials(request, legacyManagerEmail, password);
+      const copywriterToken = await getAuthToken(request, copywriterEmail, password);
+      const viewerToken = await getAuthToken(request, viewerEmail, password);
+      const legacyToken = await getAuthToken(request, legacyManagerEmail, password);
 
       // --- API assertions ---
       const copywriterPrices = await apiRequest(
@@ -290,6 +273,8 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
       for (const locale of ['en', 'pl'] as const) {
         const priceHeader = locale === 'pl' ? 'Cena' : 'Price';
         const variantsPricesHeader = locale === 'pl' ? 'Ceny' : 'Prices';
+        const priceHeaderPattern = new RegExp(`^${priceHeader}(?:\\s|$)`);
+        const variantsPricesHeaderPattern = new RegExp(`^${variantsPricesHeader}(?:\\s|$)`);
         const priceRulesTitle = locale === 'pl' ? 'Reguły cenowe' : 'Price rules';
 
         // Copywriter (no catalog.pricing.view)
@@ -315,7 +300,7 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
           expect(productsCheckBody.ok).toBe(false);
           expect(productsCheckBody.granted ?? []).not.toContain('catalog.pricing.view');
           await expect(page.getByText(productTitle)).toBeVisible({ timeout: 30_000 });
-          await expect(page.getByRole('columnheader', { name: priceHeader, exact: true })).toHaveCount(0);
+          await expect(page.getByRole('columnheader', { name: priceHeaderPattern })).toHaveCount(0);
           await expect(page.getByText(PRICE_AMOUNT)).toHaveCount(0);
 
           const detailFeatureCheck = page.waitForResponse(
@@ -326,11 +311,12 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
           const detailCheckBody = (await (await detailFeatureCheck).json()) as { granted?: string[] };
           expect(detailCheckBody.granted ?? []).not.toContain('catalog.pricing.view');
           await expect(page.getByText(variantName)).toBeVisible({ timeout: 30_000 });
-          await expect(page.getByRole('columnheader', { name: variantsPricesHeader, exact: true })).toHaveCount(0);
+          await expect(page.getByRole('columnheader', { name: variantsPricesHeaderPattern })).toHaveCount(0);
           await expect(page.getByText(PRICE_AMOUNT)).toHaveCount(0);
           expect(priceApiCalls, `copywriter UI (${locale}) must not call /api/catalog/prices`).toEqual([]);
 
           await page.goto('/backend/catalog/prices', { waitUntil: 'domcontentloaded' });
+          await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true', { timeout: 30_000 });
           await expect(page.locator('main')).toBeVisible({ timeout: 30_000 });
           await expect(page.getByRole('heading', { name: priceRulesTitle })).toHaveCount(0);
           await expect(page.getByText(PRICE_AMOUNT)).toHaveCount(0);
@@ -346,12 +332,12 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
           await loginUiWithCredentials(page, viewerEmail, password, locale);
           await page.goto(`/backend/catalog/products?search=${encodeURIComponent(productSku)}`, { waitUntil: 'domcontentloaded' });
           await expect(page.getByText(productTitle)).toBeVisible({ timeout: 30_000 });
-          await expect(page.getByRole('columnheader', { name: priceHeader, exact: true })).toBeVisible({ timeout: 15_000 });
+          await expect(page.getByRole('columnheader', { name: priceHeaderPattern })).toBeVisible({ timeout: 15_000 });
           await expect(page.getByText(new RegExp(PRICE_AMOUNT.replace('.', '\\.')))).toBeVisible();
 
           await page.goto(`/backend/catalog/products/${productId}`, { waitUntil: 'domcontentloaded' });
           await expect(page.getByText(variantName)).toBeVisible({ timeout: 30_000 });
-          await expect(page.getByRole('columnheader', { name: variantsPricesHeader, exact: true })).toBeVisible({ timeout: 15_000 });
+          await expect(page.getByRole('columnheader', { name: variantsPricesHeaderPattern })).toBeVisible({ timeout: 15_000 });
           await expect(page.getByText(new RegExp(PRICE_AMOUNT.replace('.', '\\.')))).toBeVisible();
 
           await page.goto('/backend/catalog/prices', { waitUntil: 'domcontentloaded' });
