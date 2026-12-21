@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import type { ReactNode } from 'react'
-import { act, fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
@@ -182,4 +182,53 @@ it('keeps saved definitions readable and Run now available with the separate run
     expect((screen.getByDisplayValue(value) as HTMLInputElement).readOnly).toBe(true)
   }
   expect(screen.getAllByRole('switch').every((control) => (control as HTMLButtonElement).disabled)).toBe(true)
+})
+
+it.each([
+  ['view-only', [view]],
+  ['view + run', [view, run]],
+  ['processes wildcard without workflow view', ['agent_orchestrator.processes.*']],
+  ['view + workflow view (read-only detail)', [view, 'workflows.definitions.view']],
+])('does not query /api/workflows/definitions on the detail page for %s', async (_label, features) => {
+  const workflowBound = { ...definition, workflowId: 'claims.intake' }
+  jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features })
+  jest.mocked(apiCall).mockImplementation(async (path) => {
+    const result = path === `/api/agent_orchestrator/processes/${workflowBound.id}`
+      ? { definition: workflowBound }
+      : { items: [] }
+    return { ok: true, status: 200, result } as Awaited<ReturnType<typeof apiCall>>
+  })
+
+  renderWithProviders(<ProcessDefinitionDetailPage params={{ id: workflowBound.id }} />)
+  await screen.findByRole('heading', { name: workflowBound.name })
+
+  const calledUrls = jest.mocked(apiCall).mock.calls.map(([url]) => String(url))
+  expect(calledUrls.some((url) => url.startsWith('/api/workflows/definitions'))).toBe(false)
+})
+
+it('queries /api/workflows/definitions on the detail page when the user can manage processes and view workflows', async () => {
+  const workflowBound = { ...definition, workflowId: 'claims.intake' }
+  jest.mocked(useBackendChromePolicy).mockReturnValue({
+    state: 'ready',
+    features: [view, manage, 'workflows.definitions.view'],
+  })
+  jest.mocked(apiCall).mockImplementation(async (path) => {
+    const result = path === `/api/agent_orchestrator/processes/${workflowBound.id}`
+      ? { definition: workflowBound }
+      : String(path).startsWith('/api/workflows/definitions')
+        ? { data: [{ workflowId: 'claims.intake', definition: { steps: [{ stepId: 's1', milestone: 'processed' }] } }] }
+        : { items: [] }
+    return { ok: true, status: 200, result } as Awaited<ReturnType<typeof apiCall>>
+  })
+
+  renderWithProviders(<ProcessDefinitionDetailPage params={{ id: workflowBound.id }} />)
+  await screen.findByRole('heading', { name: workflowBound.name })
+
+  await waitFor(() => {
+    const workflowCall = jest.mocked(apiCall).mock.calls.find(([url]) =>
+      String(url).startsWith('/api/workflows/definitions'),
+    )
+    expect(workflowCall?.[0]).toBe('/api/workflows/definitions?workflowId=claims.intake&limit=1')
+    expect(new Headers((workflowCall?.[1] as RequestInit | undefined)?.headers).get('x-om-forbidden-redirect')).toBe('0')
+  })
 })
