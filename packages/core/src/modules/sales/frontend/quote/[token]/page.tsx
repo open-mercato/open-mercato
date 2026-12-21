@@ -17,6 +17,18 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 
 const logger = createLogger('sales')
 
+type AcceptError = { kind: 'started' } | { kind: 'failed'; message: string }
+
+function readRefusalMessage(err: unknown): string | null {
+  if (!(err instanceof Error)) return null
+  const status = 'status' in err ? (err as { status?: unknown }).status : undefined
+  if (typeof status !== 'number' || status < 400 || status >= 500) return null
+  const message = err.message.trim()
+  if (!message || message.startsWith('[internal]')) return null
+  if (message === `Request failed (${status})`) return null
+  return message
+}
+
 type PublicQuoteResponse = {
   quote: {
     quoteNumber: string
@@ -81,7 +93,7 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
   const [accepting, setAccepting] = React.useState(false)
   const [data, setData] = React.useState<PublicQuoteResponse | null>(null)
   const [error, setError] = React.useState<string | null>(null)
-  const [acceptError, setAcceptError] = React.useState<'started' | 'failed' | null>(null)
+  const [acceptError, setAcceptError] = React.useState<AcceptError | null>(null)
   const [acceptedOrder, setAcceptedOrder] = React.useState<{ orderId: string; orderNumber: string } | null>(null)
 
   React.useEffect(() => {
@@ -130,16 +142,21 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
       setAcceptedOrder(call.result ?? null)
     } catch (err) {
       if (err instanceof Error && 'code' in err && err.code === 'recurring_quote_started') {
-        setAcceptError('started')
-      } else {
-        logger.error('sales.quotes.accept', { err })
-        reportTelemetryError(err, { module: 'sales', code: 'sales.public_quote_accept_failed' })
-        setAcceptError('failed')
+        setAcceptError({ kind: 'started' })
+        return
       }
+      const refusal = readRefusalMessage(err)
+      if (refusal) {
+        setAcceptError({ kind: 'failed', message: refusal })
+        return
+      }
+      logger.error('sales.quotes.accept', { err })
+      reportTelemetryError(err, { module: 'sales', code: 'sales.public_quote_accept_failed' })
+      setAcceptError({ kind: 'failed', message: t('sales.quotes.public.acceptFailed') })
     } finally {
       setAccepting(false)
     }
-  }, [token])
+  }, [token, t])
 
   if (loading) {
     return (
@@ -175,7 +192,7 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
     )
   }
 
-  const recurrenceStarted = data.isRecurrenceStarted || acceptError === 'started'
+  const recurrenceStarted = data.isRecurrenceStarted || acceptError?.kind === 'started'
 
   return (
     <main className="mx-auto max-w-3xl p-6 space-y-6">
@@ -270,9 +287,9 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
         </div>
       </section>
 
-      {acceptError === 'failed' ? (
+      {acceptError?.kind === 'failed' ? (
         <Alert status="error">
-          <AlertDescription>{t('sales.quotes.public.acceptFailed')}</AlertDescription>
+          <AlertDescription>{acceptError.message}</AlertDescription>
         </Alert>
       ) : null}
       {!data.isExpired && !recurrenceStarted ? (

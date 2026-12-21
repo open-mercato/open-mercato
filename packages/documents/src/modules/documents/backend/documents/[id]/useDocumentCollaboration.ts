@@ -13,12 +13,13 @@ import {
   normalizeCollaborationColor,
   resolveCollaborationUserColor,
 } from '../../../lib/collaborationAwareness'
-import { isCollabContentResetCloseEvent } from '../../../lib/collabCloseEvents'
+import { isCollabContentResetCloseEvent, readCollaborationGeneration } from '../../../lib/collabCloseEvents'
 import {
   readNumber,
   readRecord,
   readString,
   type CollabResources,
+  type CollaborationDraftScope,
   type CollabState,
   type CollabTokenUser,
   type ConnectionStatus,
@@ -285,6 +286,7 @@ export function useDocumentCollaboration(documentId: string): CollabState {
     let active = true
     let terminal = false
     let local: CollabResources | null = null
+    let draftScope: CollaborationDraftScope | undefined
     let initialTimer: TimeoutHandle | null = null
     let initialRetryTimer: TimeoutHandle | null = null
     let tokenRetryTimer: TimeoutHandle | null = null
@@ -313,25 +315,12 @@ export function useDocumentCollaboration(documentId: string): CollabState {
       removeResumeListeners = null
       if (local && resourcesRef.current === local) { resourcesRef.current = null; destroy(local) }
       local = null
-      setState({ mode: 'fallback', readOnly })
+      // Following a reset the page's original HTML is also stale. Never make
+      // it editable if the new socket cannot synchronize.
+      setState({ mode: 'fallback', readOnly: readOnly || sessionEpoch > 0, draftScope })
     }
     const fetchToken = async (): Promise<CollabTokenAttempt> => {
       return fetchCollabTokenAttempt(documentId, fallbackUserLabel)
-    }
-    const freshToken = async () => {
-      const next = await fetchToken()
-      if (next.kind === 'ok') {
-        lastTokenFailure = null
-        if (active && !terminal && local && resourcesRef.current === local) {
-          const serverReadOnly = next.token.readOnly || !next.token.canEdit
-          setState((current) => current.mode === 'collab' && current.resources === local
-            ? { ...current, serverReadOnly }
-            : current)
-        }
-        return next.token.token
-      }
-      lastTokenFailure = next.kind
-      throw new Error(`[internal] Collaboration token refresh ${next.kind}`)
     }
     const start = async (): Promise<void> => {
       const initial = await fetchToken()
@@ -343,10 +332,44 @@ export function useDocumentCollaboration(documentId: string): CollabState {
         }, COLLABORATION_PROVIDER_RETRY.delay)
         return
       }
-      if (initial.kind === 'fatal') { fallback(true); return }
+      if (initial.kind === 'fatal' || initial.token.documentId !== documentId) { fallback(true); return }
       if (!initial.token.url) {
         fallback(initial.token.readOnly || !initial.token.canEdit)
         return
+      }
+      const generation = readCollaborationGeneration(initial.token.url)
+      if (generation === null) { fallback(true); return }
+      draftScope = { documentId, generation, userId: initial.token.user.id }
+      const reset = () => {
+        if (!active || terminal || resourcesRef.current !== resources) return
+        terminal = true
+        clearInitialTimers()
+        clearTokenRetryTimer()
+        socketLifecycle?.dispose()
+        statusController?.dispose()
+        provider.configuration.websocketProvider.disconnect()
+        setSessionEpoch((current) => current + 1)
+      }
+      const freshToken = async (): Promise<string> => {
+        const next = await fetchToken()
+        if (!active || terminal) throw new Error('[internal] Collaboration session ended')
+        if (next.kind !== 'ok') {
+          lastTokenFailure = next.kind
+          throw new Error(`[internal] Collaboration token refresh ${next.kind}`)
+        }
+        lastTokenFailure = null
+        // A disconnected tab can miss the reset close event. Never authorize
+        // the retained Y.Doc under a different user, document or generation.
+        if (!next.token.url || next.token.documentId !== documentId || next.token.user.id !== initial.token.user.id
+          || readCollaborationGeneration(next.token.url) !== generation) {
+          reset()
+          throw new Error('[internal] Collaboration session changed')
+        }
+        const serverReadOnly = next.token.readOnly || !next.token.canEdit
+        setState((current) => current.mode === 'collab' && current.resources === resources
+          ? { ...current, serverReadOnly }
+          : current)
+        return next.token.token
       }
       const ydoc = new Y.Doc()
       const provider = new HocuspocusProvider({
@@ -380,7 +403,25 @@ export function useDocumentCollaboration(documentId: string): CollabState {
         window.removeEventListener('pageshow', resume)
         document.removeEventListener('visibilitychange', resumeWhenVisible)
       }
-      const updatePresence = () => setState((current) => current.mode === 'collab' && current.resources === resources ? { ...current, presenceUsers: readCollaborationPresence(provider, fallbackUserLabel) } : current)
+      let presenceUsers = readCollaborationPresence(provider, fallbackUserLabel)
+      let presenceQueued = false
+      const updatePresence = () => {
+        // The caret extension initializes local awareness during child render.
+        if (presenceQueued) return
+        presenceQueued = true
+        queueMicrotask(() => {
+          presenceQueued = false
+          if (!active || terminal || resourcesRef.current !== resources) return
+          const next = readCollaborationPresence(provider, fallbackUserLabel)
+          if (next.length === presenceUsers.length && next.every(({ key, name, color }, index) => (
+            key === presenceUsers[index]?.key && name === presenceUsers[index]?.name && color === presenceUsers[index]?.color
+          ))) return
+          presenceUsers = next
+          setState((current) => current.mode === 'collab' && current.resources === resources
+            ? { ...current, presenceUsers: next }
+            : current)
+        })
+      }
       provider.on('status', (payload: unknown) => {
         const record = readRecord(payload)
         if (readString(record ?? {}, 'status') === 'connected') socketLifecycle?.connected()
@@ -393,13 +434,18 @@ export function useDocumentCollaboration(documentId: string): CollabState {
         statusController?.connected()
       })
       provider.on('authenticationFailed', () => {
+        if (!active || terminal) return
         const tokenFailure = lastTokenFailure
         lastTokenFailure = null
         // A freshly minted token can still hit the sidecar's short-lived room
         // drain fence after a share/unshare rollover. Only a definitive token
         // endpoint rejection is fatal; sidecar auth rejection with a valid
         // token must keep retrying until the old room has drained.
-        if (tokenFailure === 'fatal') { fallback(true); return }
+        if (tokenFailure === 'fatal') {
+          draftScope = undefined
+          fallback(true)
+          return
+        }
         statusController?.disconnected()
         clearTokenRetryTimer()
         tokenRetryTimer = setTimeout(() => {
@@ -416,15 +462,7 @@ export function useDocumentCollaboration(documentId: string): CollabState {
       provider.on('close', (payload: unknown) => {
         const closeEvent = readRecord(payload)?.event
         if (isCollabContentResetCloseEvent(closeEvent)) {
-          if (!active || terminal || resourcesRef.current !== resources) return
-          // Stop every reconnect path for this session first: the provider's
-          // own retry and the socket lifecycle would otherwise rejoin the
-          // room with the stale document before the fresh session starts.
-          terminal = true
-          socketLifecycle?.dispose()
-          statusController?.dispose()
-          provider.configuration.websocketProvider.disconnect()
-          setSessionEpoch((current) => current + 1)
+          reset()
           return
         }
         statusController?.disconnected()
@@ -433,9 +471,10 @@ export function useDocumentCollaboration(documentId: string): CollabState {
       provider.awareness?.on('change', updatePresence)
       setState({
         mode: 'collab',
+        draftScope,
         resources,
         connectionStatus: 'connecting',
-        presenceUsers: readCollaborationPresence(provider, fallbackUserLabel),
+        presenceUsers,
         serverReadOnly: initial.token.readOnly || !initial.token.canEdit,
       })
     }
@@ -454,5 +493,8 @@ export function useDocumentCollaboration(documentId: string): CollabState {
       if (resourcesRef.current === local) resourcesRef.current = null
     }
   }, [documentId, fallbackUserLabel, sessionEpoch])
+  if (state.mode !== 'connecting' && state.draftScope && state.draftScope.documentId !== documentId) {
+    return { mode: 'connecting' }
+  }
   return state
 }

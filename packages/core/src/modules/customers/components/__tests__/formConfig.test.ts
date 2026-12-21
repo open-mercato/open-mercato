@@ -75,16 +75,15 @@ describe('detail page zone1 group layouts', () => {
     expect(groups.every((group) => group.column === 1)).toBe(true)
   })
 
-  it('keeps selected custom select values and omits untouched undefined custom fields', () => {
+  it('keeps unrelated custom selects, omitting legacy health and untouched undefined custom fields', () => {
     const company = buildCompanyPayload({
       displayName: 'Acme',
       cf_relationship_health: 'monitor',
-      cf_renewal_quarter: undefined,
+      cf_renewal_quarter: 'Q3',
+      cf_executive_notes: undefined,
     })
 
-    expect(company.customFields).toEqual({
-      relationship_health: 'monitor',
-    })
+    expect(company.customFields).toEqual({ renewal_quarter: 'Q3' })
   })
 
   it('submits explicit custom select clears as null', () => {
@@ -128,7 +127,9 @@ describe('detail page zone1 group layouts', () => {
       },
     } as any)
 
-    expect(values.cf_relationship_health).toBe('healthy')
+    expect(values).not.toHaveProperty('cf_relationship_health')
+    expect(values.legacyRelationshipHealth).toBe('healthy')
+    expect(values.relationshipHealth).toBeNull()
     expect(values.cf_renewal_quarter).toBe('Q3')
     expect(values.cf_customer_marketing_case).toBe(true)
   })

@@ -26,7 +26,7 @@ import {
 } from './driver'
 import { validateEnqueueOptions } from './publication'
 import { attachTraceMetadata, runJobInTrace } from './tracing'
-import { attachTenantMetadata, runWithJobTenant } from './attribution'
+import { attachTenantMetadata, readJobTenant, runWithJobTenant } from './attribution'
 import type { EnqueueOptions, JobHandler, QueueOptions, QueueStrategyType } from './types'
 
 const logger = createLogger('queue').child({ component: 'external-worker' })
@@ -649,6 +649,7 @@ export async function startExternalQueueWorker<Payload = unknown>(
         startedAtMs,
         durationMs,
         outcome,
+        tenantId: readJobTenant(metadata) ?? null,
       })
       inflight -= 1
     }

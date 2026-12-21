@@ -2,8 +2,9 @@ import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { apiRequestWithSelectedOrg, createOrganizationFixture } from '@open-mercato/core/helpers/integration/authFixtures'
 import { login } from '@open-mercato/core/helpers/integration/auth'
-import { deleteGeneralEntityIfExists, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deleteGeneralEntityIfExists, getTokenContext, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { deserializeOperationMetadata, type OperationMetadataPayload } from '@open-mercato/shared/lib/commands/operationMetadata'
+import { workspaceStorageKey } from '@open-mercato/ui/backend/utils/workspaceStorage'
 
 test('TC-AUD-8200: identify and undo the intended organization from a laptop audit table', async ({ page, request }, testInfo) => {
   const token = await getAuthToken(request, 'superadmin')
@@ -105,7 +106,7 @@ test('TC-AUD-8200: identify and undo the intended organization from a laptop aud
 
 test('TC-AUD-8865: banner expiry does not offer older operations', async ({ page, request }, testInfo) => {
   const token = await getAuthToken(request, 'superadmin')
-  const { tenantId } = getTokenContext(token)
+  const { tenantId, userId } = getTokenScope(token)
   const recordIds: string[] = []
   const operations: OperationMetadataPayload[] = []
   let scopeId: string | null = null
@@ -130,12 +131,14 @@ test('TC-AUD-8865: banner expiry does not offer older operations', async ({ page
       { name: 'locale', value: 'en', url: new URL(page.url()).origin },
       { name: 'om_selected_org', value: scopeId, url: new URL(page.url()).origin },
     ])
-    await page.evaluate((entries) => {
-      window.localStorage.setItem('om:last-operations:v1', JSON.stringify({
+    const storageKey = workspaceStorageKey('last-operations:v1', userId, { tenantId, organizationId: scopeId })
+    expect(storageKey).toBeTruthy()
+    await page.evaluate(({ key, entries }) => {
+      window.localStorage.setItem(key, JSON.stringify({
         stack: entries.map((entry, index) => ({ ...entry, receivedAt: Date.now() + index })),
         undone: [],
       }))
-    }, operations)
+    }, { key: storageKey!, entries: operations })
     await page.clock.install()
     await page.goto('/backend/audit-logs')
     const banner = page.getByRole('status').filter({ hasText: 'Last operation:' })

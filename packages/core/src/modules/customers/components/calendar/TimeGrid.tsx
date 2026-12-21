@@ -14,11 +14,13 @@ import { useDateLocaleSettings, useDisplayTimeZone, useWeekStartsOn } from '@ope
 import { useIsMobile } from '@open-mercato/ui/hooks/useIsMobile'
 import {
   collapseDenseClusters,
+  PACKED_COLUMN_GAP_PX,
   packOverlaps,
   packedColumnGeometry,
   resolveMaxPackedColumns,
 } from '../../lib/calendar/layout'
 import { formatTimeLabel } from '../../lib/calendar/format'
+import { pluralCategory } from '../../lib/calendar/labels'
 import { getVisibleRange } from '../../lib/calendar/range'
 import {
   applyWeekendVisibility,
@@ -43,6 +45,7 @@ const BLOCK_INSET_PX = 8
 const SLOT_MINUTES = 30
 const LAST_SLOT_START_MINUTES = HOURS_PER_DAY * 60 - SLOT_MINUTES
 const COMPACT_SLOT_MAX_WIDTH_PX = 110
+const OVERFLOW_FULL_LABEL_MIN_WIDTH_PX = 76
 
 const NON_WORKING_HATCH_BACKGROUND =
   'repeating-linear-gradient(45deg, transparent 0px, transparent 8px, var(--border) 8px, var(--border) 9px)'
@@ -65,6 +68,7 @@ type PositionedOverflow = {
   height: number
   insetInlineStart: string
   width: string
+  compact: boolean
 }
 
 type DayColumnData = {
@@ -149,14 +153,19 @@ function buildDayColumn(
     compact: columns > 1 && usableWidthPx != null && usableWidthPx / columns < COMPACT_SLOT_MAX_WIDTH_PX,
   }))
 
-  const overflows: PositionedOverflow[] = overflow.map((entry) => ({
-    key: `${dayStartMs}-${entry.cluster}-${entry.group}`,
-    items: entry.items.map((clone) => originalByClone.get(clone) ?? clone),
-    start: new Date(Math.max(dayStartMs, Math.min(...entry.items.map((clone) => (originalByClone.get(clone) ?? clone).start.getTime())))),
-    end: new Date(Math.min(dayEndMs, Math.max(...entry.items.map((clone) => (originalByClone.get(clone) ?? clone).end.getTime())))),
-    ...geometry(entry.start, entry.end),
-    ...packedColumnGeometry(entry.column, entry.columns),
-  }))
+  const overflows: PositionedOverflow[] = overflow.map((entry) => {
+    const slotWidthPx =
+      usableWidthPx == null ? null : (usableWidthPx - (entry.columns - 1) * PACKED_COLUMN_GAP_PX) / entry.columns
+    return {
+      key: `${dayStartMs}-${entry.cluster}-${entry.group}`,
+      items: entry.items.map((clone) => originalByClone.get(clone) ?? clone),
+      start: new Date(Math.max(dayStartMs, Math.min(...entry.items.map((clone) => (originalByClone.get(clone) ?? clone).start.getTime())))),
+      end: new Date(Math.min(dayEndMs, Math.max(...entry.items.map((clone) => (originalByClone.get(clone) ?? clone).end.getTime())))),
+      ...geometry(entry.start, entry.end),
+      ...packedColumnGeometry(entry.column, entry.columns),
+      compact: slotWidthPx != null && slotWidthPx < OVERFLOW_FULL_LABEL_MIN_WIDTH_PX,
+    }
+  })
 
   return { dayStart, allDayItems, blocks, overflows }
 }
@@ -165,10 +174,24 @@ type ConflictBadgeProps = { count: number }
 
 function ConflictBadge({ count }: ConflictBadgeProps) {
   const t = useT()
-  const label =
+  const locale = useLocale()
+  const category = pluralCategory(locale, count)
+  const fallback =
     count === 1
       ? t('customers.calendar.grid.conflictCount', '1 conflict')
       : t('customers.calendar.grid.conflictsCount', '{count} conflicts', { count })
+  const label = (() => {
+    switch (category) {
+      case 'one':
+        return t('customers.calendar.grid.conflictsCount.one', fallback, { count })
+      case 'few':
+        return t('customers.calendar.grid.conflictsCount.few', fallback, { count })
+      case 'many':
+        return t('customers.calendar.grid.conflictsCount.many', fallback, { count })
+      default:
+        return t('customers.calendar.grid.conflictsCount.other', fallback, { count })
+    }
+  })()
   return (
     <span className="pointer-events-none absolute left-2 top-1 z-40 inline-flex items-center gap-1 rounded-full bg-status-error-bg px-2 py-0.5 text-overline font-medium uppercase tracking-wide text-status-error-text">
       <span aria-hidden className="size-1.5 rounded-full bg-status-error-icon" />
@@ -306,6 +329,7 @@ export function TimeGrid({
       dayNumber: new Intl.DateTimeFormat(locale, { timeZone, day: '2-digit' }),
       weekdayShort: new Intl.DateTimeFormat(locale, { timeZone, weekday: 'short' }),
       weekdayLong: new Intl.DateTimeFormat(locale, { timeZone, weekday: 'long' }),
+      overflowDay: new Intl.DateTimeFormat(locale, { timeZone, weekday: 'long', month: 'long', day: 'numeric' }),
     }),
     [locale, timeZone],
   )
@@ -666,6 +690,8 @@ export function TimeGrid({
                       height={overflow.height}
                       insetInlineStart={overflow.insetInlineStart}
                       width={overflow.width}
+                      compact={overflow.compact}
+                      dayLabel={formatters.overflowDay.format(dayStart)}
                       open={openOverflowKey === overflow.key}
                       conflictIds={conflictIds}
                       conflictDescriptions={conflictDescriptions}

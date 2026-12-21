@@ -24,6 +24,7 @@ import { normalizeDocumentContent, normalizeDocumentDetail, type DocumentContent
 import { CommentsRail } from './CommentsRail'
 import type { CommentAnchor } from './CommentAnchorNavigation'
 import { ExportMenu } from './ExportMenu'
+import type { EditorSaveState } from './editorTypes'
 import { RelatedRecordsPanel } from './RelatedRecordsPanel'
 import { DocumentNavigator } from './DocumentNavigator'
 import { DocumentEditorErrorBoundary } from './DocumentEditorErrorBoundary'
@@ -79,10 +80,12 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
   const scrollVersionsIntoView = React.useRef(false)
   const [editorEpoch, setEditorEpoch] = React.useState(0)
   const [editor, setEditor] = React.useState<Editor | null>(null)
-  const contentSaveRef = React.useRef<{ documentId: string; save: () => Promise<boolean> } | null>(null)
+  const [archiving, setArchiving] = React.useState(false)
+  const archivePending = React.useRef(false)
+  const contentSaveRef = React.useRef<{ documentId: string; save: () => Promise<boolean>; state?: EditorSaveState } | null>(null)
   const displayedDocumentId = state.status === 'ready' ? state.document.id : null
-  const registerContentSave = React.useCallback((save: (() => Promise<boolean>) | null) => {
-    contentSaveRef.current = save && displayedDocumentId ? { documentId: displayedDocumentId, save } : null
+  const registerContentSave = React.useCallback((save: (() => Promise<boolean>) | null, state?: EditorSaveState) => {
+    contentSaveRef.current = save && displayedDocumentId ? { documentId: displayedDocumentId, save, state } : null
   }, [displayedDocumentId])
   const saveBeforeSnapshot = React.useCallback(async () => {
     const registered = contentSaveRef.current
@@ -90,6 +93,12 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
     const saved = await registered.save()
     return saved && contentSaveRef.current === registered
   }, [documentId])
+  const prepareExport = React.useCallback(async () => {
+    // The collaboration service can revoke edit rights without a page reload.
+    const registered = contentSaveRef.current
+    if (registered?.documentId === documentId && registered.state?.readOnly) return 'stored' as const
+    return saveBeforeSnapshot()
+  }, [documentId, saveBeforeSnapshot])
   const [commentFocusRequest, setCommentFocusRequest] = React.useState<CommentFocusRequest | null>(null)
   const requestSequence = React.useRef(0)
   const mutationContextId = `documents-detail:${documentId}`
@@ -155,11 +164,17 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
     setEditorEpoch((current) => current + 1)
   }, [documentId, t])
 
-  const handleContentConflict = React.useCallback(() => {
-    void reloadEditor().catch((error) => {
+  const handleContentConflict = React.useCallback(async () => {
+    const activeEditor = contentSaveRef.current
+    if (!activeEditor || !await confirm({
+      title: t('documents.editor.conflict.confirmReload'),
+      confirmText: t('documents.editor.conflict.reload'),
+      variant: 'destructive',
+    }) || contentSaveRef.current !== activeEditor) return
+    await reloadEditor().catch((error) => {
       flash(error instanceof Error ? error.message : t('documents.editor.error.loadContent'), 'error')
     })
-  }, [reloadEditor, t])
+  }, [confirm, reloadEditor, t])
 
   const retryEditorIsland = React.useCallback(() => {
     setEditor(null)
@@ -255,10 +270,20 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
   }, [documentId, mutationContextId, retryLastMutation, router, runMutation, state.status, t])
 
   const handleArchiveToggle = React.useCallback(async () => {
-    if (state.status !== 'ready' || !state.document.capabilities.canArchive) return
+    if (state.status !== 'ready' || !state.document.capabilities.canArchive || archivePending.current) return
     const archived = state.document.archivedAt !== null
     const action = archived ? 'unarchive' : 'archive'
+    if (!archived && contentSaveRef.current?.state?.hasPendingInsertions()) {
+      flash(t('documents.editor.error.insertionPending'), 'warning')
+      return
+    }
+    archivePending.current = true
+    setArchiving(true)
     try {
+      if (!archived && state.document.capabilities.canEdit && !await saveBeforeSnapshot()) {
+        flash(t('documents.editor.error.save'), 'error')
+        return
+      }
       await runMutation({
         operation: () => withScopedApiRequestHeaders(
           buildOptimisticLockHeader(state.document.updatedAt),
@@ -278,8 +303,11 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
       if (!surfaceRecordConflict(error, t, { onRefresh: () => { void loadDocument() } })) {
         flash(error instanceof Error ? error.message : t('documents.archive.error'), 'error')
       }
+    } finally {
+      archivePending.current = false
+      setArchiving(false)
     }
-  }, [documentId, loadDocument, mutationContextId, retryLastMutation, runMutation, state, t])
+  }, [documentId, loadDocument, mutationContextId, retryLastMutation, runMutation, saveBeforeSnapshot, state, t])
 
   const handleDelete = React.useCallback(async () => {
     if (state.status !== 'ready' || !state.document.capabilities.canDelete) return
@@ -372,14 +400,19 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
           <Button type="button" variant={showVersions ? 'secondary' : 'outline'} onClick={toggleVersions} aria-pressed={showVersions}>
             <History />{t('documents.actions.versions')}
           </Button>
-          <ExportMenu documentId={document.id} editor={editor} />
+          <ExportMenu
+            documentId={document.id}
+            editor={editor}
+            savedContentHtml={content.contentHtml}
+            onBeforeExport={capabilities.canEdit && !document.archivedAt ? prepareExport : undefined}
+          />
           {capabilities.canDuplicate ? (
             <Button type="button" variant="outline" disabled={isDuplicating} onClick={() => void handleDuplicate()}>
               <Copy />{t('documents.actions.duplicate')}
             </Button>
           ) : null}
           {capabilities.canArchive ? (
-            <Button type="button" variant="outline" onClick={() => void handleArchiveToggle()}>
+            <Button type="button" variant="outline" disabled={archiving} onClick={() => void handleArchiveToggle()}>
               {document.archivedAt ? <ArchiveRestore /> : <Archive />}
               {t(document.archivedAt ? 'documents.actions.unarchive' : 'documents.actions.archive')}
             </Button>
@@ -396,7 +429,7 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
           >
             <span>{t('documents.archive.banner')}</span>
             {capabilities.canArchive ? (
-              <Button type="button" variant="outline" onClick={() => void handleArchiveToggle()}>
+              <Button type="button" variant="outline" disabled={archiving} onClick={() => void handleArchiveToggle()}>
                 <ArchiveRestore />{t('documents.actions.unarchive')}
               </Button>
             ) : null}
@@ -422,6 +455,7 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
                 contentUpdatedAt={content.updatedAt}
                 documentUpdatedAt={document.updatedAt}
                 readOnly={!capabilities.canEdit}
+                archiving={archiving}
                 onEditorReady={setEditor}
                 onSaveReady={registerContentSave}
                 onContentConflict={handleContentConflict}
