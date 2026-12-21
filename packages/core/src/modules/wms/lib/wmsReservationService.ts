@@ -57,6 +57,7 @@ import {
   type InventoryStrategyBucket,
 } from './inventoryPolicy'
 import { buildReservationIdempotencyKey } from './inventoryIdempotency'
+import { emitLowStockEventSafely } from './lowStockEvents'
 import { buildSqlInClause } from './sqlInClause'
 import { computeSellableQuantities } from './availabilityCalculation'
 import {
@@ -65,7 +66,6 @@ import {
   type WarehouseAvailability,
 } from './primaryWarehousePolicy'
 import {
-  emitLowStockEventSafely,
   ensureOrganizationScope,
   ensureTenantScope,
   getAvailableQuantity,
