@@ -1,5 +1,5 @@
 import { createCipheriv, hkdfSync, randomBytes } from 'node:crypto'
-import { createTenantCacheRecordSealer } from '../tenant-record-sealer'
+import { createKmsTenantKeys, createTenantCacheRecordSealer } from '../tenant-record-sealer'
 import { encryptWithAesGcm, generateDek } from '../../encryption/aes'
 
 describe('tenant cache record sealer key resolution', () => {
@@ -130,5 +130,25 @@ describe('tenant cache record envelopes', () => {
       getDek: async () => null,
     }))
     await expect(keyless.open(tenantId, 'not-openable')).rejects.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+  })
+
+  it('caches KMS DEKs in memory with a 15-minute TTL via createKmsTenantKeys', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const getTenantDek = jest.fn(async (id: string) => ({
+      tenantId: id,
+      key: generateDek(),
+      fetchedAt: Date.now(),
+    }))
+    const keys = createKmsTenantKeys({ getTenantDek })
+    const first = await keys.getDek('tenant-1')
+    const second = await keys.getDek('tenant-1')
+    expect(second).toBe(first)
+    expect(getTenantDek).toHaveBeenCalledTimes(1)
+
+    jest.setSystemTime(15 * 60 * 1000 + 1)
+    await keys.getDek('tenant-1')
+    expect(getTenantDek).toHaveBeenCalledTimes(2)
+    await expect(keys.getDek(null)).resolves.toBeNull()
+    jest.useRealTimers()
   })
 })

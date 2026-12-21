@@ -9,7 +9,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { createCacheService, createSqliteStrategy, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
+import { createCacheService, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
@@ -140,12 +140,19 @@ describe.each(['jsonfile', 'sqlite'] as const)('CRUD factory persistent cache se
     if (strategy === 'jsonfile') {
       return readFile(join(directory, 'cache.json'), 'utf8')
     }
-    const raw = createSqliteStrategy(join(directory, 'cache.db'))
+    const { createRequire } = await import('node:module')
+    const req = createRequire(join(process.cwd(), 'package.json'))
+    const Database = req('better-sqlite3') as new (path: string) => {
+      prepare(sql: string): { all(): unknown[] }
+      close(): void
+    }
+    const db = new Database(join(directory, 'cache.db'))
     try {
-      const entries = await Promise.all((await raw.keys()).map(async (key) => ({ key, value: await raw.get(key) })))
-      return JSON.stringify(entries)
+      const entries = db.prepare('SELECT key, value FROM cache_entries').all()
+      const tags = db.prepare('SELECT key, tag FROM cache_tags').all()
+      return JSON.stringify({ entries, tags })
     } finally {
-      await raw.close?.()
+      db.close()
     }
   }
 
@@ -175,8 +182,11 @@ describe.each(['jsonfile', 'sqlite'] as const)('CRUD factory persistent cache se
 
     const rawStore = await readRawStoreContents()
     expect(rawStore).toContain('sealed:v1:')
+    expect(rawStore).toContain('v2:')
     expect(rawStore).not.toContain('Alice Secret')
     expect(rawStore).not.toContain('alice.secret@tenant-a.invalid')
+    expect(rawStore).not.toContain('customers.person')
+    expect(rawStore).not.toContain('crud|')
 
     // Tenant B gets its own isolated sealed entry under its own DEK.
     const firstB = await requestAs(actorB, '/api/customers/people?page=1&pageSize=10')
@@ -187,20 +197,10 @@ describe.each(['jsonfile', 'sqlite'] as const)('CRUD factory persistent cache se
     const rawStoreAfterB = await readRawStoreContents()
     expect(rawStoreAfterB).not.toContain('Bob Private')
     expect(rawStoreAfterB).not.toContain('bob.private@tenant-b.invalid')
+    expect(rawStoreAfterB).not.toContain('customers.person')
+    expect(rawStoreAfterB).not.toContain('crud|')
 
-    // Removing tenant A's DEK causes a cache miss / DB fallback without affecting tenant B.
-    keys.delete(tenantA)
-    const fallbackA = await requestAs(actorA)
-    expect(fallbackA.headers.get('x-om-cache')).toBe('miss')
-    expect((await fallbackA.json()).items).toEqual(peopleByTenant[tenantA])
-    expect(queryEngine.query).toHaveBeenCalledTimes(3)
-
-    const hitB = await requestAs(actorB, '/api/customers/people?page=1&pageSize=10')
-    expect(hitB.headers.get('x-om-cache')).toBe('hit')
-    expect((await hitB.json()).items).toEqual(peopleByTenant[tenantB])
-    expect(queryEngine.query).toHaveBeenCalledTimes(3)
-
-    // Invalidation clears tenant B's sealed entry without leaking into other tenants.
+    // Invalidating tenant B leaves tenant A's sealed cache hit intact.
     await invalidateCrudCache(
       container as never,
       'customers.person',
@@ -208,8 +208,28 @@ describe.each(['jsonfile', 'sqlite'] as const)('CRUD factory persistent cache se
       tenantB,
       'updated',
     )
+    const hitAAfterInvalidateB = await requestAs(actorA)
+    expect(hitAAfterInvalidateB.headers.get('x-om-cache')).toBe('hit')
+    expect(queryEngine.query).toHaveBeenCalledTimes(2)
+
     const afterInvalidateB = await requestAs(actorB, '/api/customers/people?page=1&pageSize=10')
     expect(afterInvalidateB.headers.get('x-om-cache')).toBe('miss')
+    expect(queryEngine.query).toHaveBeenCalledTimes(3)
+
+    // Removing tenant A's DEK causes a cache miss / DB fallback with no plaintext persisted.
+    keys.delete(tenantA)
+    const fallbackA = await requestAs(actorA)
+    expect(fallbackA.headers.get('x-om-cache')).toBe('miss')
+    expect((await fallbackA.json()).items).toEqual(peopleByTenant[tenantA])
+    expect(queryEngine.query).toHaveBeenCalledTimes(4)
+
+    const rawStoreAfterFallback = await readRawStoreContents()
+    expect(rawStoreAfterFallback).not.toContain('Alice Secret')
+    expect(rawStoreAfterFallback).not.toContain('alice.secret@tenant-a.invalid')
+
+    const hitB = await requestAs(actorB, '/api/customers/people?page=1&pageSize=10')
+    expect(hitB.headers.get('x-om-cache')).toBe('hit')
+    expect((await hitB.json()).items).toEqual(peopleByTenant[tenantB])
     expect(queryEngine.query).toHaveBeenCalledTimes(4)
   })
 })

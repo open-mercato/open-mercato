@@ -209,8 +209,10 @@ describe('persistent cache record sealing', () => {
       await runWithCacheTenant(tenantId, async () => {
         await cache.set(logicalKey, response)
         await expect(cache.get(logicalKey)).resolves.toEqual(response)
-        const records = await Promise.all((await storage.keys()).map((key) => storage.get(key)))
-        expect(records).toHaveLength(2)
+        const storedKeys = await storage.keys()
+        expect(storedKeys).toHaveLength(2)
+        expect(storedKeys.join('\n')).not.toContain(logicalKey)
+        const records = await Promise.all(storedKeys.map((key) => storage.get(key)))
         expect(records).toEqual([
           expect.objectContaining({ ciphertext: expect.any(String) }),
           expect.objectContaining({ ciphertext: expect.any(String) }),
@@ -341,6 +343,69 @@ describe('persistent cache record sealing', () => {
       strategy: 'jsonfile',
     }))
     await reader.close?.()
+  })
+
+  it('clears a shadowed sealed entry when overwritten in read-only mode', async () => {
+    const jsonFilePath = join(directory, 'cache.json')
+    const options = { strategy: 'jsonfile' as const, jsonFilePath }
+    const { sealer } = createKeys()
+
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const writer = createCacheService({ ...options, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await writer.set(logicalKey, { version: 'sealed-old' })
+      await expect(writer.get(logicalKey)).resolves.toEqual({ version: 'sealed-old' })
+    })
+    await writer.close?.()
+
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'read-only'
+    const compat = createCacheService({ ...options, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await compat.set(logicalKey, { version: 'legacy-new' })
+      await expect(compat.get(logicalKey)).resolves.toEqual({ version: 'legacy-new' })
+      await expect(compat.keys('nav:*')).resolves.toEqual([logicalKey])
+    })
+    await compat.close?.()
+
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const readerAfterRollback = createCacheService({ ...options, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await expect(readerAfterRollback.get(logicalKey)).resolves.toBeNull()
+    })
+    await readerAfterRollback.close?.()
+  })
+
+  it('serves a clean miss on getDek-only key rotation (v0.9 single-DEK contract)', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    let activeKey = { tenantId, key: generateDek(), fetchedAt: 0 }
+    const sealer = createTenantCacheRecordSealer(async () => ({
+      getDek: async () => activeKey,
+    }))
+    const cache = createCacheService({ strategy: 'jsonfile', jsonFilePath: join(directory, 'cache.json'), recordSealer: sealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await cache.set(logicalKey, response)
+      await expect(cache.get(logicalKey)).resolves.toEqual(response)
+      activeKey = { tenantId, key: generateDek(), fetchedAt: 1 }
+      await expect(cache.get(logicalKey)).resolves.toBeNull()
+      await expect(cache.has(logicalKey)).resolves.toBe(false)
+    })
+    await cache.close?.()
+  })
+
+  it('leaves entries unsealed when CACHE_PERSISTENCE_ENCRYPTION_MODE=off even if a sealer is passed', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'off'
+    const jsonFilePath = join(directory, 'cache.json')
+    const { keys, sealer } = createKeys()
+    const cache = createCacheService({ strategy: 'jsonfile', jsonFilePath, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await cache.set(logicalKey, response)
+      await expect(cache.get(logicalKey)).resolves.toEqual(response)
+    })
+    expect(keys.getDek).not.toHaveBeenCalled()
+    const stored = await readFile(jsonFilePath, 'utf8')
+    expect(stored).not.toContain('sealed:v1:')
+    expect(stored).toContain(logicalKey)
+    await cache.close?.()
   })
 
   it('throws loudly on an invalid CACHE_PERSISTENCE_ENCRYPTION_MODE for persistent backends', () => {

@@ -7,7 +7,7 @@ import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { createCacheService } from '@open-mercato/cache'
 import { readCacheSealingMode } from '@open-mercato/cache/record-sealing'
 import type { CacheSealingIssue, CacheStrategy } from '@open-mercato/cache'
-import { createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/tenant-record-sealer'
+import { createKmsTenantKeys, createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/tenant-record-sealer'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -96,14 +96,12 @@ function reportCacheSealingIssue(issue: CacheSealingIssue): void {
 }
 
 function createTenantCacheRecordSealerForApp() {
-  return createTenantCacheRecordSealer(async () => {
-    const { getOrm } = await import('@open-mercato/shared/lib/db/mikro')
-    const orm = await getOrm()
-    return new TenantDataEncryptionService(orm.em, { kms: createKmsService(), defaultEncryptionMaps: [] })
-  })
+  return createTenantCacheRecordSealer(async () => createKmsTenantKeys(createKmsService()))
 }
 
 function warnOnSealingWithoutEncryption(sealingMode: 'read-only' | 'write'): void {
+  const strategy = process.env.CACHE_STRATEGY?.trim().toLowerCase() || 'memory'
+  if (strategy === 'memory') return
   if (sealingMode !== 'write' || cacheSealingWithoutEncryptionWarned || isTenantDataEncryptionEnabled()) return
   cacheSealingWithoutEncryptionWarned = true
   logger.warn(

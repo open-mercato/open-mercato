@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer'
 import { createDecipheriv, hkdfSync, randomBytes } from 'node:crypto'
 import type { CacheRecordSealer } from '@open-mercato/cache'
 import { encryptWithAesGcm } from '../encryption/aes'
-import type { TenantDek } from '../encryption/kms'
+import type { KmsService, TenantDek } from '../encryption/kms'
 import type { TenantDataEncryptionService } from '../encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 
@@ -10,6 +10,7 @@ type TenantKeys = Pick<TenantDataEncryptionService, 'getDek'> & {
   getReadDeks?: (tenantId: string) => Promise<TenantDek[]>
 }
 
+const DEK_CACHE_TTL_MS = 15 * 60 * 1000
 const KEY_RESOLUTION_RETRY_MS = 1_000
 const CACHE_SALT_BYTES = 32
 const AES_GCM_IV_BYTES = 12
@@ -63,6 +64,29 @@ function decryptUtf8Payload(payload: string, keyBase64: string): string | null {
     return plaintext.toString('utf8')
   } catch {
     return null
+  }
+}
+
+/**
+ * Adapts a KMS service into the read-only `getDek` contract required by
+ * {@link createTenantCacheRecordSealer} with a 15-minute in-memory TTL cache
+ * (matching `TenantDataEncryptionService`), without opening a database/ORM
+ * connection.
+ */
+export function createKmsTenantKeys(
+  kms: Pick<KmsService, 'getTenantDek'>,
+): Pick<TenantDataEncryptionService, 'getDek'> {
+  const dekCache = new Map<string, TenantDek>()
+  return {
+    async getDek(tenantId) {
+      if (!tenantId) return null
+      const cached = dekCache.get(tenantId)
+      if (cached && Date.now() - cached.fetchedAt <= DEK_CACHE_TTL_MS) return cached
+      if (cached) dekCache.delete(tenantId)
+      const dek = await kms.getTenantDek(tenantId)
+      if (dek) dekCache.set(tenantId, dek)
+      return dek
+    },
   }
 }
 

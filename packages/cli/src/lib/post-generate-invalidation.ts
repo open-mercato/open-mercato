@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { purgeConfiguredCachePatternsAcrossTenantScopes } from '@open-mercato/shared/lib/cache/maintenance'
-import { createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/tenant-record-sealer'
+import { createKmsTenantKeys, createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/tenant-record-sealer'
 
 const STRUCTURAL_CACHE_PATTERNS = [
   'nav:*',
@@ -53,13 +53,8 @@ export async function runPostGenerateStructuralInvalidation(
 
   try {
     const recordSealer = createTenantCacheRecordSealer(async () => {
-      const { loadBootstrapData } = await import('@open-mercato/shared/lib/bootstrap/dynamicLoader')
-      const { getOrm, registerOrmEntities } = await import('@open-mercato/shared/lib/db/mikro')
-      const { TenantDataEncryptionService } = await import('@open-mercato/shared/lib/encryption/tenantDataEncryptionService')
-      const { entities } = await loadBootstrapData(appDir)
-      registerOrmEntities(entities)
-      const orm = await getOrm()
-      return new TenantDataEncryptionService(orm.em, { defaultEncryptionMaps: [] })
+      const { createKmsService } = await import('@open-mercato/shared/lib/encryption/kms')
+      return createKmsTenantKeys(createKmsService())
     })
     cacheEntriesDeleted = await purgeConfiguredCachePatternsAcrossTenantScopes(STRUCTURAL_CACHE_PATTERNS, { recordSealer })
   } catch (error) {

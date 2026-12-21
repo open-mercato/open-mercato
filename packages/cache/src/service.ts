@@ -257,6 +257,11 @@ function createTenantAwareWrapper(
       await base.set(physicalMetaKey, sealedMetadata, { ttl, tags: hashedTags })
       return
     }
+    if (sealedReads && !keepsLegacyFormat(key, prefixes)) {
+      const staleSealed = sealedPrefixes(prefixes)
+      await base.delete(storageKey(key, staleSealed))
+      await base.delete(metaKey(key, staleSealed))
+    }
     await base.set(physicalKey, value, nextOptions)
     await base.set(physicalMetaKey, metaPayload, {
       ttl,

@@ -11,6 +11,10 @@ jest.mock('@open-mercato/shared/lib/logger', () => ({
   registerLoggerExtension: () => () => {},
 }))
 jest.mock('@open-mercato/shared/lib/db/mikro', () => ({ getOrm: jest.fn(async () => ({ em: {} })) }))
+jest.mock('@open-mercato/shared/lib/encryption/kms', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/encryption/kms')
+  return { ...actual, createKmsService: jest.fn(() => actual.createKmsService()) }
+})
 jest.mock('@open-mercato/events/index', () => ({ createEventBus: jest.fn() }), { virtual: true })
 jest.mock('@open-mercato/search', () => ({
   registerSearchModule: jest.fn(),
@@ -23,6 +27,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { getOrm } from '@open-mercato/shared/lib/db/mikro'
+import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import {
   registerTelemetryRuntime,
   resetTelemetryRuntime,
@@ -88,7 +93,7 @@ describe('core bootstrap persistent cache sealing', () => {
     expect(stored).toContain('sealed:v1:')
     expect(stored).not.toContain('nav:sealed')
     expect(stored).not.toContain(response.items[0].email)
-    expect(getOrm).toHaveBeenCalledTimes(1)
+    expect(getOrm).not.toHaveBeenCalled()
   })
 
   it('throws loudly on an invalid CACHE_PERSISTENCE_ENCRYPTION_MODE', () => {
@@ -127,8 +132,19 @@ describe('core bootstrap persistent cache sealing', () => {
     expect(stored).not.toContain(response.items[0].email)
   })
 
+  it('does not warn about missing TENANT_DATA_ENCRYPTION when CACHE_STRATEGY=memory', () => {
+    process.env.CACHE_STRATEGY = 'memory'
+    process.env.TENANT_DATA_ENCRYPTION = 'no'
+    getCachedCacheService()
+    const warnings = loggerStub.warn.mock.calls.filter(([message]) => String(message).includes('needs TENANT_DATA_ENCRYPTION'))
+    expect(warnings).toHaveLength(0)
+  })
+
   it('reports a sealer failure to the telemetry runtime with a stable code, throttles repeats, and leaks no tenant id', async () => {
-    jest.mocked(getOrm).mockRejectedValue(new Error('database unavailable'))
+    const actualKms = jest.requireActual('@open-mercato/shared/lib/encryption/kms')
+    jest.mocked(createKmsService).mockImplementation(() => {
+      throw new Error('kms unavailable')
+    })
     const { reportError } = installTelemetry()
     const cache = getCachedCacheService()!
     await runWithCacheTenant(tenantId, async () => {
@@ -142,7 +158,7 @@ describe('core bootstrap persistent cache sealing', () => {
       attributes: { operation: 'seal', reason: 'error', strategy: 'jsonfile' },
     }))
     expect(JSON.stringify(reportError.mock.calls)).not.toContain(tenantId)
-    jest.mocked(getOrm).mockResolvedValue({ em: {} } as never)
+    jest.mocked(createKmsService).mockImplementation(() => actualKms.createKmsService())
   })
 
   it('validates sealing mode during bootstrap() even when OM_CACHE_SINGLETON=off', async () => {

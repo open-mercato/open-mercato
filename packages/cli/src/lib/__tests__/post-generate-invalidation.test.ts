@@ -7,23 +7,16 @@ import { runPostGenerateStructuralInvalidation } from '../post-generate-invalida
 jest.mock('@open-mercato/shared/lib/cache/maintenance', () => ({
   purgeConfiguredCachePatternsAcrossTenantScopes: jest.fn(),
 }))
-jest.mock('@open-mercato/shared/lib/bootstrap/dynamicLoader', () => ({
-  loadBootstrapData: jest.fn(async () => ({ entities: [class GeneratedEntity {}] })),
-}))
-jest.mock('@open-mercato/shared/lib/db/mikro', () => {
-  const actual = jest.requireActual('@open-mercato/shared/lib/db/mikro')
-  return {
-    registerOrmEntities: actual.registerOrmEntities,
-    getOrm: jest.fn(async () => {
-      actual.getOrmEntities()
-      return { em: {} }
-    }),
-  }
-})
-jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () => ({
-  TenantDataEncryptionService: jest.fn().mockImplementation(() => ({
-    getDek: jest.fn(async () => null),
+jest.mock('@open-mercato/shared/lib/encryption/kms', () => ({
+  createKmsService: jest.fn(() => ({
+    getTenantDek: jest.fn(async () => null),
+    createTenantDek: jest.fn(async () => null),
+    isHealthy: () => true,
   })),
+}))
+jest.mock('@open-mercato/shared/lib/db/mikro', () => ({
+  getOrm: jest.fn(async () => { throw new Error('must not open DB') }),
+  registerOrmEntities: jest.fn(),
 }))
 
 const purgeCache = jest.mocked(purgeConfiguredCachePatternsAcrossTenantScopes)
@@ -110,10 +103,10 @@ describe('runPostGenerateStructuralInvalidation', () => {
     }
   })
 
-  it('resolves tenant keys with the generated ORM entities registered, as generate runs bootstrap-free', async () => {
+  it('resolves tenant keys directly from KMS without opening the ORM or database', async () => {
     const priorEncryption = process.env.TENANT_DATA_ENCRYPTION
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
-    const { loadBootstrapData } = jest.requireMock('@open-mercato/shared/lib/bootstrap/dynamicLoader')
+    const { createKmsService } = jest.requireMock('@open-mercato/shared/lib/encryption/kms')
     const { getOrm } = jest.requireMock('@open-mercato/shared/lib/db/mikro')
     const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'post-generate-invalidation-keys-'))
     try {
@@ -123,8 +116,8 @@ describe('runPostGenerateStructuralInvalidation', () => {
       if (!sealer) throw new Error('expected a record sealer')
 
       await expect(sealer.seal('c801ef04-baca-4ac0-a6a4-4aebccbc760d', '{}')).resolves.toBeNull()
-      expect(loadBootstrapData).toHaveBeenCalledWith(appDir)
-      expect(getOrm).toHaveBeenCalledTimes(1)
+      expect(createKmsService).toHaveBeenCalledTimes(1)
+      expect(getOrm).not.toHaveBeenCalled()
     } finally {
       if (priorEncryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
       else process.env.TENANT_DATA_ENCRYPTION = priorEncryption
