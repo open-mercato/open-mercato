@@ -25,17 +25,13 @@ import { ActivityTimelineFilters } from './ActivityTimelineFilters'
 import { ActivityTimeline } from './ActivityTimeline'
 import { useActivityDelete } from './hooks/useActivityDelete'
 import { useInteractionUndoRefresh } from './hooks/useInteractionUndoRefresh'
+import { runGuardedActivityWrite, type RetryAwareMutationRunner } from './activityRefresh'
 import { resolveAuthorUserNames } from './authorUserLookup'
 import type { ActivitySummary, InteractionSummary } from './types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
-
-type GuardedMutationRunner = <T>(
-  operation: () => Promise<T>,
-  mutationPayload?: Record<string, unknown>,
-) => Promise<T>
 
 export type ActivitiesSectionProps = {
   entityId: string | null
@@ -50,7 +46,7 @@ export type ActivitiesSectionProps = {
   dealOptions?: Array<{ id: string; label: string }>
   entityOptions?: Array<{ id: string; label: string }>
   defaultEntityId?: string | null
-  runGuardedMutation?: GuardedMutationRunner
+  runGuardedMutation?: RetryAwareMutationRunner
   refreshKey?: number
   onEditActivity?: (activity: InteractionSummary) => void
   /** Hides the row write actions for a user who cannot manage interactions. */
@@ -401,15 +397,16 @@ export function ActivitiesSection({
             body: JSON.stringify({ id: activityId, occurredAt: new Date().toISOString() }),
           }),
         )
-      if (runGuardedMutation) {
-        await runGuardedMutation(operation, {
-          id: activityId,
-          status: 'done',
-          operation: 'completeActivity',
-        })
-      } else {
-        await operation()
-      }
+      await runGuardedActivityWrite(
+        runGuardedMutation,
+        operation,
+        { id: activityId, status: 'done', operation: 'completeActivity' },
+        async () => {
+          await loadActivities()
+          await Promise.resolve(onDataRefresh?.())
+        },
+        'ActivitiesSection',
+      )
       flash(t('customers.activities.actions.markDoneSuccess', 'Activity marked done'), 'success')
       await loadActivities()
     } catch (err) {
