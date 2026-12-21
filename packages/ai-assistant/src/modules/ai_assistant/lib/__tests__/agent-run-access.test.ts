@@ -140,4 +140,48 @@ describe('agent-run-access SQL compilation', () => {
       USER_ID,
     ])
   })
+
+  it('compiles listReadableConversationIds with IS NULL org scoping, restrictTo, and limit 1', async () => {
+    const captured: Array<{ where: FilterQuery<AiChatConversation>; options: Record<string, unknown> }> = []
+    const realEm = orm.em.fork()
+    const fakeEm = {
+      find: async (_entity: unknown, where: FilterQuery<AiChatConversation>, options: Record<string, unknown>) => {
+        captured.push({ where, options })
+        return [{ conversationId: 'conv-1' }]
+      },
+    } as unknown as EntityManager
+
+    const ctx: AiAgentRunAccessContext = {
+      tenantId: TENANT_ID,
+      organizationId: null,
+      userId: USER_ID,
+      canViewAll: false,
+    }
+    const ids = await listReadableConversationIds(fakeEm, ctx, 'conv-1')
+    expect(ids).toEqual(['conv-1'])
+    expect(captured).toHaveLength(1)
+    expect(captured[0].options).toMatchObject({ fields: ['conversationId'], limit: 1 })
+
+    const compiled = realEm
+      .createQueryBuilder(AiChatConversation, 'c')
+      .select('c.conversationId')
+      .where(captured[0].where)
+      .limit(1)
+      .toQuery()
+
+    expect(compiled.sql).toContain('"c"."organization_id" is null')
+    expect(compiled.sql).toContain('"c"."conversation_id" = ?')
+    expect(compiled.sql).toContain('"p"."organization_id" is null')
+    expect(compiled.sql).toContain('limit ?')
+    expect(compiled.sql).not.toMatch(/\bvisibility\b/i)
+    expect(compiled.sql).not.toMatch(/\bin\s*\(/i)
+    expect(compiled.params).toEqual([
+      TENANT_ID,
+      'conv-1',
+      USER_ID,
+      TENANT_ID,
+      USER_ID,
+      1,
+    ])
+  })
 })

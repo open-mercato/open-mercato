@@ -151,7 +151,7 @@ export async function listReadableConversationIds(
       $or: [{ ownerUserId: ctx.userId }, { [participantPredicate]: [] }],
     } as FilterQuery<AiChatConversation>,
     {
-      fields: ['conversationId'] as never,
+      fields: ['conversationId'],
       ...(restrictTo ? { limit: 1 } : {}),
     },
     decryptionScope(ctx),

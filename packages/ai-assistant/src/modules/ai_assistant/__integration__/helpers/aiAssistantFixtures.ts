@@ -277,14 +277,31 @@ export async function deleteModerationFlagsInDb(tenantId: string | null): Promis
  */
 export async function setConversationVisibilityInDb(input: {
   tenantId: string;
+  organizationId?: string | null;
   conversationId: string;
   visibility: 'private' | 'shared' | 'organization';
 }): Promise<void> {
   await withClient(async (client) => {
-    await client.query(
-      'update ai_chat_conversations set visibility = $3 where tenant_id = $1 and conversation_id = $2',
-      [input.tenantId, input.conversationId, input.visibility],
-    );
+    const result =
+      input.organizationId === undefined
+        ? await client.query(
+            'update ai_chat_conversations set visibility = $3 where tenant_id = $1 and conversation_id = $2 and deleted_at is null',
+            [input.tenantId, input.conversationId, input.visibility],
+          )
+        : input.organizationId === null
+          ? await client.query(
+              'update ai_chat_conversations set visibility = $3 where tenant_id = $1 and organization_id is null and conversation_id = $2 and deleted_at is null',
+              [input.tenantId, input.conversationId, input.visibility],
+            )
+          : await client.query(
+              'update ai_chat_conversations set visibility = $4 where tenant_id = $1 and organization_id = $2 and conversation_id = $3 and deleted_at is null',
+              [input.tenantId, input.organizationId, input.conversationId, input.visibility],
+            );
+    if (result.rowCount !== 1) {
+      throw new Error(
+        `[internal] Expected setConversationVisibilityInDb to update 1 row for conversation "${input.conversationId}", updated ${result.rowCount ?? 0}`,
+      );
+    }
   });
 }
 

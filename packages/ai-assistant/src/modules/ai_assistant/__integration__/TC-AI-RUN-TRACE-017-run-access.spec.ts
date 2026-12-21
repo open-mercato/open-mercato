@@ -252,6 +252,7 @@ test.describe('TC-AI-RUN-TRACE-017: agent run access', () => {
       });
       await setConversationVisibilityInDb({
         tenantId,
+        organizationId,
         conversationId: orgConversationId,
         visibility: 'organization',
       });
@@ -306,7 +307,15 @@ test.describe('TC-AI-RUN-TRACE-017: agent run access', () => {
         `/api/ai_assistant/ai/conversations/${encodeURIComponent(orgConversationId)}/participants/${encodeURIComponent(viewerId)}`,
         { token: adminToken },
       );
-      expect(revoke.status(), 'revoking viewer participant').toBe(200);
+      expect(revoke.status(), 'revoking viewer participant').toBe(204);
+      // Revoking the sole non-owner participant resets visibility to 'private';
+      // restore 'organization' so post-revoke checks still test org-visible denial.
+      await setConversationVisibilityInDb({
+        tenantId,
+        organizationId,
+        conversationId: orgConversationId,
+        visibility: 'organization',
+      });
       expect(await listRunIds(request, viewerToken, agentId), 'revoked participant loses org-visible run').toEqual([]);
       expect(
         (await apiRequest(request, 'GET', `${AGENT_RUNS_API}/${orgRunId}`, { token: viewerToken })).status(),
