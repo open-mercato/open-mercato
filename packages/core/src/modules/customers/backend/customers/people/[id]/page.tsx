@@ -42,6 +42,7 @@ import {
 import { DetailFieldsSection, type DetailFieldConfig } from '@open-mercato/ui/backend/detail'
 import { isValidSocialUrl, isDetailNotFoundStatus } from '@open-mercato/core/modules/customers/lib/detailHelpers'
 import type { ActivitySummary, DealSummary, TagSummary, TodoLinkSummary } from '../../../../components/detail/types'
+import { RELATIONSHIP_HEALTH_ROUTE_KIND } from '../../../../lib/relationshipHealthConstants'
 import { CustomDataSection } from '../../../../components/detail/CustomDataSection'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { normalizeCustomFieldSubmitValue } from '../../../../components/detail/customFieldUtils'
@@ -65,6 +66,7 @@ type PersonOverview = {
     primaryPhone?: string | null
     status?: string | null
     lifecycleStage?: string | null
+    relationshipHealth?: string | null
     source?: string | null
     nextInteractionAt?: string | null
     nextInteractionName?: string | null
@@ -608,6 +610,30 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
                   person: { ...prev.person, lifecycleStage: next && next.length ? next : null },
                 })
               )
+            }}
+            selectClassName="h-9 w-full rounded border px-3 text-sm"
+            variant="muted"
+            activateOnClick
+          />
+        ),
+      },
+      {
+        key: 'relationshipHealth',
+        kind: 'custom',
+        label: t('customers.relationshipHealth.label'),
+        emptyLabel: t('customers.people.detail.noValue'),
+        render: () => (
+          <InlineDictionaryEditor
+            label={t('customers.relationshipHealth.label')}
+            value={person.relationshipHealth ?? null}
+            emptyLabel={t('customers.people.detail.noValue')}
+            kind={RELATIONSHIP_HEALTH_ROUTE_KIND}
+            onSave={async (next) => {
+              const relationshipHealth = next && next.trim().length ? next : null
+              await savePerson({ relationshipHealth }, (previous) => ({
+                ...previous,
+                person: { ...previous.person, relationshipHealth },
+              }))
             }}
             selectClassName="h-9 w-full rounded border px-3 text-sm"
             variant="muted"

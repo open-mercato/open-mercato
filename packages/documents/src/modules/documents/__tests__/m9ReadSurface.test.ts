@@ -11,6 +11,7 @@ import type { DocumentEntityLink } from '../data/entities'
 
 type QueryDouble = {
   select: jest.Mock
+  leftJoin: jest.Mock
   where: jest.Mock
   andWhere: jest.Mock
   orderBy: jest.Mock
@@ -23,6 +24,7 @@ type QueryDouble = {
 function makeQueryDouble(rows: Array<Record<string, unknown>> = []): QueryDouble {
   const query = {} as QueryDouble
   query.select = jest.fn(() => query)
+  query.leftJoin = jest.fn(() => query)
   query.where = jest.fn(() => query)
   query.andWhere = jest.fn(() => query)
   query.orderBy = jest.fn(() => query)
