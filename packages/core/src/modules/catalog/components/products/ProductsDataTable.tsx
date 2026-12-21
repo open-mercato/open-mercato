@@ -28,6 +28,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { E } from '#generated/entities.ids.generated'
 import { ProductImageCell } from './ProductImageCell'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 type PricingScope = {
   variant_id?: string | null
@@ -645,7 +646,8 @@ export default function ProductsDataTable({
             call?.result?.ok === true &&
             granted.includes('catalog.pricing.view'),
         )
-      } catch {
+      } catch (error) {
+        reportTelemetryError(error, { module: 'catalog', code: 'catalog.products_pricing_feature_check_failed' })
         if (!cancelled) setCanViewPrices(false)
       }
     }

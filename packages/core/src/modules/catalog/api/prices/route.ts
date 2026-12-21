@@ -34,6 +34,7 @@ import {
 } from "@open-mercato/shared/lib/encryption/find";
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { isAclFeatureRemoved } from '@open-mercato/shared/security/featurePolicy'
 
 const logger = createLogger('catalog')
 
@@ -505,7 +506,13 @@ const crud = makeCrudRoute({
   },
 });
 
-export const GET = crud.GET;
+export const GET: typeof crud.GET = async (...args) => {
+  if (isAclFeatureRemoved('catalog.pricing.view')) {
+    const { translate } = await resolveTranslations();
+    return Response.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 });
+  }
+  return crud.GET(...args);
+};
 export const POST = crud.POST;
 export const PUT = crud.PUT;
 export const DELETE = crud.DELETE;

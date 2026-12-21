@@ -474,7 +474,8 @@ export default function EditCatalogProductPage({
           canManageVariants: granted.includes("catalog.variants.manage"),
           canViewPrices: granted.includes("catalog.pricing.view"),
         };
-      } catch {
+      } catch (error) {
+        reportTelemetryError(error, { module: 'catalog', code: 'catalog.product_features_check_failed' });
         if (featureCheckScopeRef.current === requestScopeVersion) {
           featureCheckPromiseRef.current = null;
         }

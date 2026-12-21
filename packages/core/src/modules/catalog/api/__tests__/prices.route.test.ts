@@ -7,11 +7,23 @@ import {
   buildPriceFilters,
   buildPriceListFilters,
   buildPriceSearchFilter,
+  GET,
   metadata,
   openApi,
 } from '../prices/route'
 
 const mockReportTelemetryError = jest.fn()
+const mockCrudGet = jest.fn()
+const mockIsAclFeatureRemoved = jest.fn().mockReturnValue(false)
+
+jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
+  makeCrudRoute: jest.fn(() => ({ GET: (...args: unknown[]) => mockCrudGet(...args) })),
+}))
+
+jest.mock('@open-mercato/shared/security/featurePolicy', () => ({
+  ...jest.requireActual('@open-mercato/shared/security/featurePolicy'),
+  isAclFeatureRemoved: (...args: unknown[]) => mockIsAclFeatureRemoved(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
@@ -34,6 +46,22 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 describe('catalog prices route helpers', () => {
+  it('rejects removed pricing-view features before a bridged caller can read prices', async () => {
+    mockCrudGet.mockClear()
+    mockIsAclFeatureRemoved.mockReturnValueOnce(true)
+    const response = await GET(new Request('http://localhost/api/catalog/prices'))
+    expect(response.status).toBe(403)
+    expect(mockCrudGet).not.toHaveBeenCalled()
+  })
+
+  it('preserves the authorized CRUD handler when pricing-view is active', async () => {
+    const response = Response.json({ items: [] })
+    const request = new Request('http://localhost/api/catalog/prices')
+    mockCrudGet.mockResolvedValueOnce(response)
+    await expect(GET(request)).resolves.toBe(response)
+    expect(mockCrudGet).toHaveBeenLastCalledWith(request)
+  })
+
   it('guards GET with catalog.pricing.view and keeps the deprecated catalog.pricing.manage bridge', () => {
     expect(metadata.GET).toEqual({
       requireAuth: true,
