@@ -233,8 +233,9 @@ test('conflict and incoming-changes notifications project dotted changesJson key
       token: companyLockToken,
       baseLogId: companyBaseLogId,
     })
-    expect(companyValidate.status()).toBe(409)
-    const companyConflict = await readJsonSafe<{ code?: string; conflict?: { id?: string; incomingActionLogId?: string } }>(companyValidate)
+    expect(companyValidate.status()).toBe(200)
+    const companyConflict = await readJsonSafe<{ ok?: boolean; code?: string; conflict?: { id?: string; incomingActionLogId?: string } }>(companyValidate)
+    expect(companyConflict?.ok).toBe(false)
     expect(companyConflict?.code).toBe('record_lock_conflict')
     const companyConflictId = companyConflict?.conflict?.id ?? null
     expect(companyConflictId).toBeTruthy()
@@ -280,8 +281,9 @@ test('conflict and incoming-changes notifications project dotted changesJson key
       token: dealLockToken,
       baseLogId: dealBaseLogId,
     })
-    expect(dealValidate.status()).toBe(409)
-    const dealConflict = await readJsonSafe<{ code?: string; conflict?: { id?: string; incomingActionLogId?: string } }>(dealValidate)
+    expect(dealValidate.status()).toBe(200)
+    const dealConflict = await readJsonSafe<{ ok?: boolean; code?: string; conflict?: { id?: string; incomingActionLogId?: string } }>(dealValidate)
+    expect(dealConflict?.ok).toBe(false)
     expect(dealConflict?.code).toBe('record_lock_conflict')
     const dealConflictId = dealConflict?.conflict?.id ?? null
     const dealIncomingActionLogId = dealConflict?.conflict?.incomingActionLogId ?? null
