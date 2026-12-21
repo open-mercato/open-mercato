@@ -69,6 +69,40 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
     return mockForm!
   }
 
+  if (mode === 'edit') {
+    it('ignores bulk and customer-scoped prices when loading and saving the variant base price (#6418)', async () => {
+      jest.mocked(apiCall).mockImplementation(async (url) => {
+        const path = String(url)
+        const items = path.includes('/catalog/variants?')
+          ? [{ id: 'variant-1', product_id: 'product-1', name: 'Variant', option_values: {}, updated_at: '2026-11-19T10:00:00.000Z' }]
+          : path.includes('/catalog/prices?')
+            ? [
+                { id: 'price-public', price_kind_id: 'retail', unit_price_gross: '199.0000', min_quantity: 1, starts_at: '2026-11-18T09:00:00.000Z', updated_at: priceVersion },
+                { id: 'price-bulk', price_kind_id: 'retail', unit_price_gross: '150.0000', min_quantity: 10, updated_at: '2026-11-18T11:00:00.000Z' },
+                { id: 'price-customer', price_kind_id: 'retail', unit_price_gross: '140.0000', customer_id: 'cust-1', updated_at: '2026-11-18T12:00:00.000Z' },
+              ]
+            : path.includes('/catalog/products?') ? [{ id: 'product-1', title: 'Product' }] : []
+        return { ok: true, result: { items } } as never
+      })
+      const form = await loadForm()
+      expect(form.initialValues.prices?.retail).toMatchObject({ priceId: 'price-public', amount: '199.0000' })
+      await act(async () => form.onSubmit({
+        ...form.initialValues,
+        name: 'Variant',
+        prices: {
+          ...form.initialValues.prices,
+          retail: { ...form.initialValues.prices?.retail, amount: '189' },
+        },
+      }))
+      expect(updateCrud).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({
+        id: 'price-public',
+        unitPriceGross: '189',
+      }))
+      expect(updateCrud).not.toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ id: 'price-bulk' }))
+      expect(updateCrud).not.toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ id: 'price-customer' }))
+    })
+  }
+
   it.each([
     ['149,99', '149.99'], ['149.99', '149.99'], ['0', '0'],
     ['12345678901234,123456789', '12345678901234.123456789'],

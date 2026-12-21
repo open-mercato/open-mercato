@@ -3,6 +3,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CatalogOmnibusService } from '../services/catalogOmnibusService'
 import type { OmnibusBlock, OmnibusConfig, OmnibusResolutionRequest } from './omnibusTypes'
+import { isOmnibusTrackedPrice } from './omnibus'
 import { isPromotionPriceKind, resolveOmnibusPresentedEntries } from './omnibusPresentedEntry'
 import {
   resolvePriceChannelId,
@@ -53,10 +54,41 @@ async function loadEnabledConfigs(
   return enabled
 }
 
-function selectPresentedPrice(entry: OmnibusProductListEntry, presentedPriceKindId: string | null): PriceRow | null {
-  if (!presentedPriceKindId || presentedPriceKindId === resolvePriceKindId(entry.best)) return entry.best
-  return selectBestPrice(entry.candidates, {
-    ...entry.context,
+function isPublicPricingContext(context: PricingContext): boolean {
+  return (
+    context.quantity === 1 &&
+    !context.userId &&
+    !context.userGroupId &&
+    !context.customerId &&
+    !(context.customerIds?.length) &&
+    !context.customerGroupId &&
+    !(context.customerGroupIds?.length)
+  )
+}
+
+function selectPresentedPrice(
+  entry: OmnibusProductListEntry,
+  channelId: string | null,
+  presentedPriceKindId: string | null,
+): PriceRow | null {
+  if (
+    isPublicPricingContext(entry.context) &&
+    isOmnibusTrackedPrice(entry.best) &&
+    (!presentedPriceKindId || presentedPriceKindId === resolvePriceKindId(entry.best))
+  ) {
+    return entry.best
+  }
+  const publicCandidates = entry.candidates.filter(
+    (row) =>
+      isOmnibusTrackedPrice(row) &&
+      (!presentedPriceKindId || resolvePriceKindId(row) === presentedPriceKindId),
+  )
+  if (!publicCandidates.length) return null
+  return selectBestPrice(publicCandidates, {
+    channelId,
+    offerId: entry.context.offerId ?? null,
+    quantity: 1,
+    date: entry.context.date,
     priceKindId: presentedPriceKindId,
     currencyCode: entry.best.currencyCode,
   })
@@ -75,14 +107,17 @@ export async function attachProductListOmnibusBlocks(params: AttachProductListOm
     for (const entry of entries) {
       const config = configs.get(entry.best.organizationId)
       if (!config) continue
-      const channelId = entry.context.channelId ?? resolvePriceChannelId(entry.best) ?? null
+      const channelId =
+        entry.context.channelId ??
+        (isOmnibusTrackedPrice(entry.best) ? resolvePriceChannelId(entry.best) : null) ??
+        null
       const presentedPriceKindId = service.resolvePresentedPriceKindId(config, channelId, resolvePriceKindId(entry.best))
       enabled.push({
         ...entry,
         config,
         channelId,
         presentedPriceKindId,
-        presentedPrice: selectPresentedPrice(entry, presentedPriceKindId),
+        presentedPrice: selectPresentedPrice(entry, channelId, presentedPriceKindId),
       })
     }
     if (!enabled.length) return

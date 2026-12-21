@@ -10,6 +10,8 @@ import { formatTimeLabel, formatTimeRangeLabel } from '../../lib/calendar/format
 import type { CalendarItem, CalendarPlatform } from './types'
 
 const SHOW_TIME_MIN_HEIGHT_PX = 44
+// 2 lines of leading-4 (32px) + gap-0.5 (2px) + time line (16px) + sm:py-2 (16px) = 66px; keep slack for subpixel/ring.
+const COMPACT_WRAP_TITLE_MIN_HEIGHT_PX = 72
 const SHOW_META_MIN_HEIGHT_PX = 96
 const WRAP_TITLE_MIN_HEIGHT_PX = 128
 const MAX_VISIBLE_AVATARS = 3
@@ -183,6 +185,7 @@ export const EventBlock = React.forwardRef<HTMLButtonElement, EventBlockProps>(f
   const fullLabel = `${title}, ${timeRange}`
   const showTime = height >= SHOW_TIME_MIN_HEIGHT_PX
   const wrapTitle = height >= WRAP_TITLE_MIN_HEIGHT_PX
+  const canWrapTitle = wrapTitle || (compact && height >= COMPACT_WRAP_TITLE_MIN_HEIGHT_PX)
   const hasMetaContent = item.participants.length > 0 || (item.location !== null && item.locationKind !== null)
   const showMeta = height >= SHOW_META_MIN_HEIGHT_PX && hasMetaContent
   const visibleParticipants = item.participants.slice(0, MAX_VISIBLE_AVATARS)
@@ -211,7 +214,7 @@ export const EventBlock = React.forwardRef<HTMLButtonElement, EventBlockProps>(f
       {...buttonProps}
     >
       <EventAccentBar color={tone.accentColor ?? null} />
-      <span className={cn('w-full text-xs font-semibold leading-4', wrapTitle || compact ? 'line-clamp-2' : 'truncate', tone.titleClassName)}>
+      <span className={cn('w-full text-xs font-semibold leading-4', canWrapTitle ? 'line-clamp-2' : 'truncate', tone.titleClassName)}>
         {title}
       </span>
       {showTime ? (
