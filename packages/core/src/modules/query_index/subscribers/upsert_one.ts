@@ -127,7 +127,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
           await acquireQueryIndexRefreshLock(trx, { entityType, recordId, tenantId, organizationId })
         }
         if (translationRefresh && !await lockLiveTranslationOwner(trx, source, recordId, { tenantId, organizationId })) {
-          return false
+          return null
         }
         const result = await upsertIndexRow(em, {
           entityType,
@@ -156,6 +156,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
 
           if (indexDelta === undefined) {
             if (isActive && (result.created || result.revived)) indexDelta = 1
+            else if (!doc && result.existed && !result.wasDeleted) indexDelta = -1
             else indexDelta = 0
           }
 
@@ -179,14 +180,18 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
             await applyCoverageAdjustments(em, adjustments, { trx })
           }
         }
-        return true
+        return { doc: result.doc }
       })
       if (!projected || excludedEntity) return
 
       const bus = ctx.resolve<any>('eventBus')
       const eventScope = { entityType, recordId, organizationId, tenantId }
-      await bus.emitEvent('query_index.vectorize_one', eventScope, { rethrowHandlerErrors: true })
-      await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true, ...searchEventScope })
+      if (projected.doc) {
+        await bus.emitEvent('query_index.vectorize_one', eventScope, { rethrowHandlerErrors: true })
+        await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true, ...searchEventScope })
+      } else {
+        await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true, ...searchEventScope })
+      }
       if (!suppressCoverage && coverageDelayMs !== undefined && coverageDelayMs >= 0) {
         await bus.emitEvent('query_index.coverage.refresh', {
           entityType,
@@ -224,6 +229,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
 
       if (indexDelta === undefined) {
         if (isActive && (result.created || result.revived)) indexDelta = 1
+        else if (!doc && result.existed && !result.wasDeleted) indexDelta = -1
         else indexDelta = 0
       }
 
@@ -284,8 +290,12 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
       }
       if (!excludedEntity) {
         const bus = ctx.resolve<any>('eventBus')
-        await bus.emitEvent('query_index.vectorize_one', eventScope)
-        await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, searchEventScope)
+        if (resolvedDoc) {
+          await bus.emitEvent('query_index.vectorize_one', eventScope)
+          await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, searchEventScope)
+        } else {
+          await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId }, searchEventScope)
+        }
       }
     } catch (error) {
       await recordIndexerError(

@@ -413,6 +413,7 @@ function extractApiKey(req: Request): string | null {
 
 async function resolveCanonicalInteractiveAuthContext(
   auth: AuthContext,
+  verifiedToken: string,
   existingContainer?: AppContainer,
 ): Promise<AuthContext> {
   if (!auth || auth.isApiKey) return auth
@@ -429,7 +430,7 @@ async function resolveCanonicalInteractiveAuthContext(
         ])
         const container = existingContainer ?? await createRequestContainer()
         const em = container.resolve('em') as EntityManager
-        return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'))
+        return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'), verifiedToken)
       } catch (err) {
         // A thrown error here means we could not check the token against the
         // database (DB down, pool exhausted, timeout). This is NOT the same as the
@@ -452,7 +453,7 @@ export async function resolveAuthFromCookiesDetailed(container?: AppContainer): 
     // MFA-pending tokens are provisional: pages never complete the second factor, so they
     // must not resolve to an authenticated context anywhere in the RSC/page flow.
     if (isMfaPendingJwtPayload(payload)) return { auth: null, status: 'invalid' }
-    const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, container)
+    const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, token, container)
     if (!canonicalAuth) return { auth: null, status: 'invalid' }
     const tenantCookie = cookieStore.get(SELECTED_TENANT_COOKIE)?.value
     const orgCookie = cookieStore.get(SELECTED_ORGANIZATION_COOKIE)?.value
@@ -505,7 +506,7 @@ export async function resolveAuthFromRequestDetailed(req: Request): Promise<Auth
         }
       }
       if (payload) {
-        const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload)
+        const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, token)
         if (canonicalAuth) {
           return {
             auth: applySuperAdminScope(canonicalAuth, tenantCookie, orgCookie),

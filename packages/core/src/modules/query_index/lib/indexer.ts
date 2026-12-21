@@ -32,7 +32,18 @@ import {
   resolveCiphertextGuard,
   resolveEncryptedFieldsForTokenPolicy,
 } from './search-tokens'
-import { attachAggregateSearchField, filterIndexDocumentForStorage, omitCustomerLookupHashes, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
+import {
+  attachAggregateSearchField,
+  doesCustomerProfileParentMatchScope,
+  filterIndexDocumentForStorage,
+  isCustomerProfileEntityType,
+  isCustomerProfileParentVerifiedActive,
+  markCustomerProfileParentVerifiedActive,
+  omitCustomerLookupHashes,
+  omitCustomerPhoneLookupField,
+  readCustomerProfileScope,
+  rebuildAggregateSearchField,
+} from './document'
 import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { applyIndexDocEnrichers } from './doc-enrichers'
 import {
@@ -109,19 +120,20 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
 
   // Attach the core customer entity when indexing customer profiles so search tokens see the combined row
   let parentEntityRow: Record<string, any> | null = null
-  if (params.entityType === 'customers:customer_person_profile' || params.entityType === 'customers:customer_company_profile') {
+  if (isCustomerProfileEntityType(params.entityType)) {
     const entityId = (baseRow as any).entity_id ?? (baseRow as any).entityId
-    if (entityId) {
-      const entityRow = await db
-        .selectFrom('customer_entities' as any)
-        .selectAll()
-        .where('id' as any, '=', entityId)
-        .executeTakeFirst() as Record<string, any> | undefined
-      if (entityRow) {
-        docSources.push(entityRow)
-        parentEntityRow = entityRow
-      }
-    }
+    const profileScope = readCustomerProfileScope(baseRow)
+    if (!entityId || !profileScope.tenantId || !profileScope.organizationId) return null
+    const entityRow = await db
+      .selectFrom('customer_entities' as any)
+      .selectAll()
+      .where('id' as any, '=', entityId)
+      .where('tenant_id' as any, '=', profileScope.tenantId)
+      .where('organization_id' as any, '=', profileScope.organizationId)
+      .executeTakeFirst() as Record<string, any> | undefined
+    if (!entityRow || entityRow.deleted_at != null || !doesCustomerProfileParentMatchScope(baseRow, entityRow)) return null
+    docSources.push(entityRow)
+    parentEntityRow = entityRow
   }
   void parentEntityRow
 
@@ -347,7 +359,11 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     throw error
   }
 
-  return omitCustomerLookupHashes(doc, params.entityType)
+  const finalDoc = omitCustomerLookupHashes(doc, params.entityType)
+  if (parentEntityRow) {
+    markCustomerProfileParentVerifiedActive(finalDoc)
+  }
+  return finalDoc
 }
 
 export type UpsertIndexResult = {
@@ -649,6 +665,9 @@ export async function reindexSearchTokensForRecord(
     decryptStatus,
   )
   const guardCiphertext = resolveCiphertextGuard(encryption, decryptStatus)
+  if (isCustomerProfileEntityType(args.entityType) && isCustomerProfileParentVerifiedActive(args.doc)) {
+    markCustomerProfileParentVerifiedActive(tokenDoc)
+  }
   const gates = resolveSearchTokenIndexGates(args.entityType)
   if (gates.length) {
     const allowed = await passesSearchTokenIndexGates(args.entityType, gates, {

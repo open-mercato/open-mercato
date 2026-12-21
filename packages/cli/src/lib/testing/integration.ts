@@ -4314,13 +4314,17 @@ export function buildEphemeralAppBuildEnvironment(environment: NodeJS.ProcessEnv
 }
 
 // `c8 report` holds every process's raw V8 coverage in memory at once, and each extra app server a
-// spec starts adds about 200 MB. Shard 15 outgrew Node's ~4 GB default heap (#11703).
+// spec starts adds about 200 MB. Shard 15 now exceeds 8 GB on GitHub Actions.
 const COVERAGE_REPORT_HEAP_OPTION = '--max-old-space-size=8192'
+const GITHUB_COVERAGE_REPORT_HEAP_OPTION = '--max-old-space-size=12288'
 
 export function buildCoverageReportEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const heapOption = environment.GITHUB_ACTIONS === 'true'
+    ? GITHUB_COVERAGE_REPORT_HEAP_OPTION
+    : COVERAGE_REPORT_HEAP_OPTION
   return {
     ...environment,
-    NODE_OPTIONS: [environment.NODE_OPTIONS, COVERAGE_REPORT_HEAP_OPTION].filter(Boolean).join(' '),
+    NODE_OPTIONS: [environment.NODE_OPTIONS, heapOption].filter(Boolean).join(' '),
   }
 }
 
