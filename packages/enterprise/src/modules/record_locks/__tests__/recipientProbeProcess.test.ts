@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { PassThrough, Readable } from 'node:stream'
 import { readRecipientProbeInput, startRecipientProbe } from '../__integration__/helpers/recipientProbeProcess'
 
@@ -8,10 +9,15 @@ type Completion = (error: Error | null, stdout: string, stderr: string) => void
 const mockedExecFile = jest.mocked(execFile)
 
 function processFixture() {
-  let complete!: Completion
+  let callback!: Completion
   const stdin = new PassThrough()
   const end = jest.spyOn(stdin, 'end')
-  const child = {
+  const close = (code: number | null, signal: string | null = null) => {
+    child.exitCode = code
+    child.signalCode = signal
+    child.emit('close', code, signal)
+  }
+  const child = Object.assign(new EventEmitter(), {
     pid: 12345,
     exitCode: null as number | null,
     signalCode: null as string | null,
@@ -19,16 +25,19 @@ function processFixture() {
     stdin,
     kill: jest.fn((signal: string) => {
       child.killed = true
-      child.signalCode = signal
-      complete(new Error('owned probe terminated'), '', '')
+      callback(new Error('owned probe terminated'), '', '')
+      close(null, signal)
       return true
     }),
+  })
+  mockedExecFile.mockImplementation((...args: unknown[]) => { callback = args[3] as Completion; return child as never })
+  return { child, end, close,
+    callback(error: Error | null, stdout = '', stderr = '') { callback(error, stdout, stderr) },
+    complete(error: Error | null, stdout = '', stderr = '') {
+      callback(error, stdout, stderr)
+      close(error ? 1 : 0)
+    },
   }
-  mockedExecFile.mockImplementation((...args: unknown[]) => { complete = args[3] as Completion; return child as never })
-  return { child, end, complete(error: Error | null, stdout = '', stderr = '') {
-    child.exitCode = error ? 1 : 0
-    complete(error, stdout, stderr)
-  } }
 }
 
 beforeEach(() => { mockedExecFile.mockReset() })
@@ -151,4 +160,61 @@ it('waits for the owned child callback to settle before cleanup completes', asyn
   fixture.complete(new Error('owned child finished cancellation'))
   await stopped
   expect(settled).toBe(true)
+})
+
+it('waits for actual close after an early AbortError callback before allowing fixture deletion', async () => {
+  const fixture = processFixture()
+  const probe = startRecipientProbe({ appRoot: '/owned/app', probePath: '/owned/probe.ts' })
+  const aborted = Object.assign(new Error('existing deadline aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
+  fixture.child.killed = true
+  fixture.callback(aborted, 'bootstrap output', 'abort diagnostic')
+  await expect(probe.result).rejects.toBe(aborted)
+  let cleanupFinished = false
+  const cleanup = probe.stop().then(() => { cleanupFinished = true })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  expect(cleanupFinished).toBe(false)
+  expect(fixture.child.kill).not.toHaveBeenCalled()
+  fixture.close(null, 'SIGTERM')
+  await cleanup
+  expect(cleanupFinished).toBe(true)
+})
+
+it('handles asynchronous EPIPE after send, preserves diagnostics and waits for owned-child close', async () => {
+  const fixture = processFixture()
+  fixture.child.kill.mockImplementation(() => { fixture.child.killed = true; return true })
+  const probe = startRecipientProbe({ appRoot: '/owned/app', probePath: '/owned/probe.ts' })
+  probe.send({ resourceId: 'target' })
+  const brokenPipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+  await Promise.resolve()
+  expect(() => fixture.child.stdin.emit('error', brokenPipe)).not.toThrow()
+  expect(fixture.child.kill).toHaveBeenCalledTimes(1)
+  expect(fixture.child.kill).toHaveBeenCalledWith('SIGTERM')
+  const terminated = new Error('owned child terminated after broken input')
+  fixture.callback(terminated, 'partial output', 'write diagnostic')
+  await expect(probe.result).rejects.toBe(brokenPipe)
+  expect(brokenPipe).toMatchObject({ code: 'EPIPE', stdout: 'partial output', stderr: 'write diagnostic', processError: terminated })
+  let cleanupFinished = false
+  const cleanup = probe.stop().then(() => { cleanupFinished = true })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  expect(cleanupFinished).toBe(false)
+  fixture.close(null, 'SIGTERM')
+  await cleanup
+  expect(cleanupFinished).toBe(true)
+})
+
+it('retains the original abort diagnostics when stdin fails after the early callback', async () => {
+  const fixture = processFixture()
+  const probe = startRecipientProbe({ appRoot: '/owned/app', probePath: '/owned/probe.ts' })
+  probe.send({ resourceId: 'target' })
+  const aborted = Object.assign(new Error('deadline aborted'), { name: 'AbortError', code: 'ABORT_ERR' })
+  fixture.child.killed = true
+  fixture.callback(aborted, 'original output', 'original diagnostic')
+  const streamFailure = new Error('stdin closed after abort')
+  await Promise.resolve()
+  expect(() => fixture.child.stdin.emit('error', streamFailure)).not.toThrow()
+  await expect(probe.result).rejects.toBe(aborted)
+  expect(aborted).toMatchObject({ code: 'ABORT_ERR', stdout: 'original output', stderr: 'original diagnostic', stdinError: streamFailure })
+  expect(fixture.child.kill).not.toHaveBeenCalled()
+  fixture.close(null, 'SIGTERM')
+  await probe.stop()
 })
