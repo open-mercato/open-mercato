@@ -50,6 +50,10 @@ async function loginUiWithCredentials(
   await expect(page).toHaveURL(/\/backend/, { timeout: 30_000 });
 }
 
+async function capturePricingCheckpoint(page: Page, name: string): Promise<void> {
+  await test.info().attach(name, { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' });
+}
+
 test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
   test('hides prices in API and EN/PL UI for copywriter roles while keeping viewer and legacy manage roles working', async ({
     browser,
@@ -302,6 +306,7 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
           await expect(page.getByText(productTitle)).toBeVisible({ timeout: 30_000 });
           await expect(page.getByRole('columnheader', { name: priceHeaderPattern })).toHaveCount(0);
           await expect(page.getByText(PRICE_AMOUNT)).toHaveCount(0);
+          await capturePricingCheckpoint(page, `${locale}-copywriter-products`);
 
           const detailFeatureCheck = page.waitForResponse(
             (res) => res.url().includes('/api/auth/feature-check') && res.request().postData()?.includes('catalog.pricing.view') === true,
@@ -314,6 +319,7 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
           await expect(page.getByRole('columnheader', { name: variantsPricesHeaderPattern })).toHaveCount(0);
           await expect(page.getByText(PRICE_AMOUNT)).toHaveCount(0);
           expect(priceApiCalls, `copywriter UI (${locale}) must not call /api/catalog/prices`).toEqual([]);
+          await capturePricingCheckpoint(page, `${locale}-copywriter-product-detail`);
 
           await page.goto('/backend/catalog/prices', { waitUntil: 'domcontentloaded' });
           await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true', { timeout: 30_000 });
@@ -321,6 +327,7 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
           await expect(page.getByRole('heading', { name: priceRulesTitle })).toHaveCount(0);
           await expect(page.getByText(PRICE_AMOUNT)).toHaveCount(0);
           expect(priceApiStatuses.filter((status) => status === 200)).toEqual([]);
+          await capturePricingCheckpoint(page, `${locale}-copywriter-prices`);
         } finally {
           await copyCtx.close();
         }
@@ -334,15 +341,18 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
           await expect(page.getByText(productTitle)).toBeVisible({ timeout: 30_000 });
           await expect(page.getByRole('columnheader', { name: priceHeaderPattern })).toBeVisible({ timeout: 15_000 });
           await expect(page.getByText(new RegExp(PRICE_AMOUNT.replace('.', '\\.')))).toBeVisible();
+          await capturePricingCheckpoint(page, `${locale}-viewer-products`);
 
           await page.goto(`/backend/catalog/products/${productId}`, { waitUntil: 'domcontentloaded' });
           await expect(page.getByText(variantName)).toBeVisible({ timeout: 30_000 });
           await expect(page.getByRole('columnheader', { name: variantsPricesHeaderPattern })).toBeVisible({ timeout: 15_000 });
           await expect(page.getByText(new RegExp(PRICE_AMOUNT.replace('.', '\\.')))).toBeVisible();
+          await capturePricingCheckpoint(page, `${locale}-viewer-product-detail`);
 
           await page.goto('/backend/catalog/prices', { waitUntil: 'domcontentloaded' });
           await expect(page.getByRole('heading', { name: priceRulesTitle })).toBeVisible({ timeout: 30_000 });
           await expect(page.getByText(new RegExp(PRICE_AMOUNT.replace('.', '\\.')))).toBeVisible();
+          await capturePricingCheckpoint(page, `${locale}-viewer-prices`);
         } finally {
           await viewerCtx.close();
         }
