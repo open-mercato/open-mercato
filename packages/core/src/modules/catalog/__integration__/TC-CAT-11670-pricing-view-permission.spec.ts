@@ -214,6 +214,15 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
       expect(copywriterProduct?.pricing).toBeNull();
       expect(copywriterProduct?.omnibus).toBeUndefined();
 
+      const copywriterCsv = await apiRequest(
+        request,
+        'GET',
+        `/api/catalog/products?id=${encodeURIComponent(productId)}&format=csv`,
+        { token: copywriterToken },
+      );
+      expect(copywriterCsv.status()).toBe(200);
+      expect(await copywriterCsv.text(), 'copywriter CSV export must not contain price amount').not.toContain(PRICE_AMOUNT);
+
       const viewerPrices = await apiRequest(
         request,
         'GET',
@@ -235,6 +244,15 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
         (item) => item.id === productId,
       );
       expect(viewerProduct?.pricing).toBeTruthy();
+
+      const viewerCsv = await apiRequest(
+        request,
+        'GET',
+        `/api/catalog/products?id=${encodeURIComponent(productId)}&format=csv`,
+        { token: viewerToken },
+      );
+      expect(viewerCsv.status()).toBe(200);
+      expect(await viewerCsv.text(), 'price viewer CSV export should contain price amount').toContain(PRICE_AMOUNT);
 
       const viewerMutatePrice = await apiRequest(request, 'POST', '/api/catalog/prices', {
         token: viewerToken,
@@ -280,8 +298,12 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
         try {
           const page = await copyCtx.newPage();
           const priceApiCalls: string[] = [];
+          const priceApiStatuses: number[] = [];
           page.on('request', (req) => {
             if (req.url().includes('/api/catalog/prices')) priceApiCalls.push(req.url());
+          });
+          page.on('response', (res) => {
+            if (res.url().includes('/api/catalog/prices')) priceApiStatuses.push(res.status());
           });
 
           await loginUiWithCredentials(page, copywriterEmail, password, locale);
@@ -290,7 +312,9 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
           );
           await page.goto(`/backend/catalog/products?search=${encodeURIComponent(productSku)}`, { waitUntil: 'domcontentloaded' });
           await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true', { timeout: 30_000 });
-          await productsFeatureCheck;
+          const productsCheckBody = (await (await productsFeatureCheck).json()) as { granted?: string[]; ok?: boolean };
+          expect(productsCheckBody.ok).toBe(false);
+          expect(productsCheckBody.granted ?? []).not.toContain('catalog.pricing.view');
           await expect(page.getByText(productTitle)).toBeVisible({ timeout: 30_000 });
           await expect(page.getByRole('columnheader', { name: priceHeader, exact: true })).toHaveCount(0);
           await expect(page.getByText(PRICE_AMOUNT)).toHaveCount(0);
@@ -300,16 +324,18 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
           );
           await page.goto(`/backend/catalog/products/${productId}`, { waitUntil: 'domcontentloaded' });
           await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true', { timeout: 30_000 });
-          await detailFeatureCheck;
+          const detailCheckBody = (await (await detailFeatureCheck).json()) as { granted?: string[] };
+          expect(detailCheckBody.granted ?? []).not.toContain('catalog.pricing.view');
           await expect(page.getByText(variantName)).toBeVisible({ timeout: 30_000 });
           await expect(page.getByRole('columnheader', { name: variantsPricesHeader, exact: true })).toHaveCount(0);
           await expect(page.getByText(PRICE_AMOUNT)).toHaveCount(0);
           expect(priceApiCalls, `copywriter UI (${locale}) must not call /api/catalog/prices`).toEqual([]);
 
           await page.goto('/backend/catalog/prices', { waitUntil: 'domcontentloaded' });
-          await page.waitForLoadState('networkidle');
+          await expect(page.locator('main')).toBeVisible({ timeout: 30_000 });
           await expect(page.getByRole('heading', { name: priceRulesTitle })).toHaveCount(0);
           await expect(page.getByText(PRICE_AMOUNT)).toHaveCount(0);
+          expect(priceApiStatuses.filter((status) => status === 200)).toEqual([]);
         } finally {
           await copyCtx.close();
         }

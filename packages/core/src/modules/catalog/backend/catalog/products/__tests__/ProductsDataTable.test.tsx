@@ -219,12 +219,32 @@ describe('ProductsDataTable', () => {
     })
     unmount()
 
-    pricingViewGranted = false
+    let resolveFeatureCheck!: (value: unknown) => void
+    const deferredFeatureCheck = new Promise((resolve) => {
+      resolveFeatureCheck = resolve
+    })
+    ;(apiCall as jest.Mock).mockImplementation((url: string) => {
+      if (url === '/api/auth/feature-check') return deferredFeatureCheck
+      return Promise.resolve({
+        ok: true,
+        cacheStatus: 'hit',
+        result: {
+          items: [{ id: 'prod-1', title: 'Mock product', sku: 'SKU-001' }],
+          total: 1,
+          totalPages: 1,
+        },
+      })
+    })
     render(<ProductsDataTable />)
     await waitFor(() => {
       expect(apiCall).toHaveBeenCalledWith('/api/auth/feature-check', expect.anything())
     })
     expect(mockLatestColumns.some((col) => col.accessorKey === 'pricing')).toBe(false)
+    resolveFeatureCheck({ ok: true, result: { ok: false, granted: [] } })
+    await Promise.resolve()
+    await waitFor(() => {
+      expect(mockLatestColumns.some((col) => col.accessorKey === 'pricing')).toBe(false)
+    })
   })
 
   it('re-checks catalog.pricing.view when organization scope changes', async () => {

@@ -58,6 +58,7 @@ import {
   type ProductBundleResult,
 } from './_shared'
 import { emitCatalogCitations, toCategoryCitation, toProductCitation } from './_citations'
+import { resolveCatalogPricingViewAccess } from '../lib/pricingAccess'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 
@@ -190,10 +191,24 @@ async function queryProductsWithFilters(
   }
 
   if (input.priceMin !== undefined || input.priceMax !== undefined) {
+    const pricingAccess = await resolveCatalogPricingViewAccess({
+      container: ctx.container,
+      userId: ctx.userId,
+      tenantId: scope.tenantId,
+      organizationIds: scope.organizationIds ?? null,
+      fallbackOrganizationId: scope.organizationId,
+      telemetryCode: 'catalog.ai_search_products_pricing_acl_failed',
+    })
+    if (pricingAccess.allowedOrganizationIds.size === 0) {
+      return { items: [], total: 0 }
+    }
     const priceRows = await findWithDecryption<CatalogProductPrice>(
       em,
       CatalogProductPrice,
-      scope.where,
+      {
+        ...scope.where,
+        organizationId: { $in: Array.from(pricingAccess.allowedOrganizationIds) },
+      },
       undefined,
       scope,
     )

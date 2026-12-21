@@ -238,7 +238,7 @@ describe('catalog.get_product', () => {
       .mockResolvedValueOnce([{ id: 'att-1', tenantId: 'tenant-1', organizationId: 'org-1', entityId: 'catalog:catalog_product', recordId: existingId, fileName: 'a.jpg', mimeType: 'image/jpeg', fileSize: 100, url: '/a' }])
       .mockResolvedValueOnce([{ id: 'uc-1', tenantId: 'tenant-1', unitCode: 'kg', toBaseFactor: '1', sortOrder: 0, isActive: true }])
     loadCustomFieldValuesMock.mockResolvedValue({ [existingId]: { note: 'vip' } })
-    const ctx = makeCtx()
+    const ctx = makeCtx({ userFeatures: ['catalog.products.view', 'catalog.pricing.view'] })
     const result = (await tool.handler({ productId: existingId, includeRelated: true }, ctx as any)) as Record<string, unknown>
     expect(result.found).toBe(true)
     const related = result.related as Record<string, unknown>
@@ -252,5 +252,25 @@ describe('catalog.get_product', () => {
     expect((related.media as any[])[0].fileName).toBe('a.jpg')
     expect((related.unitConversions as any[])[0].unitCode).toBe('kg')
     expect(result.customFields).toEqual({ note: 'vip' })
+  })
+
+  it('includeRelated: true omits prices without querying them when catalog.pricing.view is absent', async () => {
+    findOneWithDecryptionMock.mockResolvedValue({
+      id: existingId,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      title: 'Blue Widget',
+      productType: 'simple',
+      isActive: true,
+      createdAt: new Date('2024-01-01'),
+      updatedAt: new Date('2024-01-02'),
+    })
+    findWithDecryptionMock.mockResolvedValue([])
+    loadCustomFieldValuesMock.mockResolvedValue({})
+    const ctx = makeCtx({ userFeatures: ['catalog.products.view'] })
+    const result = (await tool.handler({ productId: existingId, includeRelated: true }, ctx as any)) as Record<string, unknown>
+    const related = result.related as Record<string, unknown>
+    expect(related.prices).toEqual([])
+    expect(findWithDecryptionMock).toHaveBeenCalledTimes(5)
   })
 })

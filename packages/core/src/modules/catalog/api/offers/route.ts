@@ -18,6 +18,10 @@ import {
 } from '../openapi'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import {
+  canViewCatalogPricingForOrg,
+  resolveCatalogPricingViewAccess,
+} from '../../lib/pricingAccess'
 
 const rawBodySchema = z.object({}).passthrough()
 
@@ -112,6 +116,32 @@ export async function decorateOffersWithDetails(
   if (scopeOrgIds.length === 1) scopeWhere.organizationId = scopeOrgIds[0]
   else if (scopeOrgIds.length > 1) scopeWhere.organizationId = { $in: scopeOrgIds }
   const scope = { tenantId: scopeTenantId, organizationId: scopeOrgIds.length === 1 ? scopeOrgIds[0] : null }
+  const readOfferOrgId = (item: Record<string, unknown>): string | null => {
+    if (typeof item?.organizationId === 'string' && item.organizationId.trim()) return item.organizationId
+    if (typeof item?.organization_id === 'string' && item.organization_id.trim()) return item.organization_id
+    return null
+  }
+  const pricingAccess = await resolveCatalogPricingViewAccess({
+    container: ctx.container,
+    userId: ctx.auth?.sub,
+    tenantId: scopeTenantId,
+    organizationIds: items.map(readOfferOrgId).filter((id): id is string => !!id),
+    fallbackOrganizationId: ctx.selectedOrganizationId ?? (scopeOrgIds.length === 1 ? scopeOrgIds[0] : null),
+    selectionRejected: ctx.organizationScope?.selectionRejected,
+    telemetryCode: 'catalog.offers_pricing_acl_check_failed',
+  })
+  const allowedItems = items.filter((item) => canViewCatalogPricingForOrg(readOfferOrgId(item), pricingAccess))
+  const allowedOfferIds = allowedItems
+    .map((item) => (item?.id ? String(item.id) : null))
+    .filter((value): value is string => !!value)
+  const allowedProductIds = allowedItems
+    .map((item) => (item?.productId ? String(item.productId) : null))
+    .filter((value): value is string => !!value)
+  const allowedOrgFilter =
+    scope.organizationId === null && pricingAccess.allowedOrganizationIds.size > 0
+      ? { organizationId: { $in: Array.from(pricingAccess.allowedOrganizationIds) } }
+      : {}
+  const priceScopeWhere = { ...scopeWhere, ...allowedOrgFilter }
   const [products, prices, defaultVariants] = await Promise.all([
     productIds.length
       ? em.find(
@@ -122,19 +152,19 @@ export async function decorateOffersWithDetails(
           },
         )
       : [],
-    offerIds.length
+    allowedOfferIds.length
       ? findWithDecryption(
           em,
           CatalogProductPrice,
-          { offer: { $in: offerIds }, ...scopeWhere },
+          { offer: { $in: allowedOfferIds }, ...priceScopeWhere },
           { populate: ['priceKind'] },
           scope,
         )
       : [],
-    productIds.length
+    allowedProductIds.length
       ? em.find(
           CatalogProductVariant,
-          { product: { $in: productIds }, isDefault: true, ...scopeWhere },
+          { product: { $in: allowedProductIds }, isDefault: true, ...priceScopeWhere },
           { fields: ['id', 'product'] },
         )
       : [],
@@ -236,7 +266,7 @@ export async function decorateOffersWithDetails(
   ))
   const channelFilterValues = channelIds.length ? [...channelIds, null] : [null]
   const fallbackTargets: Array<Record<string, unknown>> = []
-  if (productIds.length) fallbackTargets.push({ product: { $in: productIds } })
+  if (allowedProductIds.length) fallbackTargets.push({ product: { $in: allowedProductIds } })
   const defaultVariantIds = Array.from(variantToProductMap.keys())
   if (defaultVariantIds.length) fallbackTargets.push({ variant: { $in: defaultVariantIds } })
   const fallbackEntries = fallbackTargets.length
@@ -245,7 +275,7 @@ export async function decorateOffersWithDetails(
         CatalogProductPrice,
         {
           offer: null,
-          ...scopeWhere,
+          ...priceScopeWhere,
           $and: [
             { $or: fallbackTargets },
             channelFilterValues.includes(null)
@@ -324,6 +354,12 @@ export async function decorateOffersWithDetails(
   items.forEach((item) => {
     const productId = String(item?.productId ?? '')
     item.product = productId ? productMap.get(productId) ?? null : null
+    if (!canViewCatalogPricingForOrg(readOfferOrgId(item), pricingAccess)) {
+      item.prices = []
+      item.productChannelPrice = null
+      item.productDefaultPrices = []
+      return
+    }
     item.prices = priceMap.get(String(item?.id ?? '')) ?? []
     const rowChannelId = typeof item?.channelId === 'string'
       ? item.channelId

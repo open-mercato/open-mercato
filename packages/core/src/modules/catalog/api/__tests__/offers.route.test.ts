@@ -107,12 +107,17 @@ describe('catalog offers route helpers', () => {
         return []
       }),
     }
+    const loadOrganizationAcls = jest.fn(async () => new Map([
+      ['org-1', { features: ['catalog.pricing.view'], isSuperAdmin: false }],
+    ]))
     const ctx = {
       query: { channelId: 'channel-1' },
-      auth: { tenantId: 'tenant-1', orgId: 'org-1' },
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
       selectedOrganizationId: 'org-1',
       organizationIds: null,
-      container: { resolve: jest.fn().mockReturnValue(em) },
+      container: {
+        resolve: jest.fn((key: string) => (key === 'rbacService' ? { loadOrganizationAcls } : em)),
+      },
     } as any
 
     await decorateOffersWithDetails(items, ctx)
@@ -170,25 +175,60 @@ describe('catalog offers route helpers', () => {
   })
 
   it('scopes every catalog read by tenant and organization', async () => {
-    const items: any[] = [{ id: 'offer-1', productId: 'prod-1', channelId: 'channel-1' }]
+    const items: any[] = [{ id: 'offer-1', productId: 'prod-1', channelId: 'channel-1', organizationId: 'org-a' }]
     const em = { find: jest.fn(async () => []) }
+    const loadOrganizationAcls = jest.fn(async () => new Map([
+      ['org-a', { features: ['catalog.pricing.view'], isSuperAdmin: false }],
+      ['org-b', { features: ['catalog.products.view'], isSuperAdmin: false }],
+    ]))
     const ctx = {
       query: { channelId: 'channel-1' },
-      auth: { tenantId: 'tenant-9', orgId: 'org-fallback' },
+      auth: { sub: 'user-1', tenantId: 'tenant-9', orgId: 'org-fallback' },
       selectedOrganizationId: null,
       organizationIds: ['org-a', 'org-b'],
-      container: { resolve: jest.fn().mockReturnValue(em) },
+      container: { resolve: jest.fn((key: string) => (key === 'rbacService' ? { loadOrganizationAcls } : em)) },
     } as any
 
     await decorateOffersWithDetails(items, ctx)
 
     expect(em.find).toHaveBeenCalled()
-    for (const call of em.find.mock.calls) {
-      const where = call[1] as Record<string, unknown>
+    for (const [entity, whereArg] of em.find.mock.calls) {
+      const where = whereArg as Record<string, unknown>
       expect(where.tenantId).toBe('tenant-9')
-      // Multi-org scope (organizationIds set, no selected org) → $in over the allowed set.
-      expect(where.organizationId).toEqual({ $in: ['org-a', 'org-b'] })
+      if (entity === CatalogProduct) {
+        expect(where.organizationId).toEqual({ $in: ['org-a', 'org-b'] })
+      } else {
+        expect(where.organizationId).toEqual({ $in: ['org-a'] })
+      }
     }
+  })
+
+  it('omits offer prices when caller lacks catalog.pricing.view', async () => {
+    const items: any[] = [{ id: 'offer-1', productId: 'prod-1', channelId: 'channel-1', organizationId: 'org-1' }]
+    const em = {
+      find: jest.fn(async (entity) => {
+        if (entity === CatalogProduct) return [{ id: 'prod-1', title: 'Sneakers', sku: 'SKU-1' }]
+        return []
+      }),
+    }
+    const loadOrganizationAcls = jest.fn(async () => new Map([
+      ['org-1', { features: ['sales.channels.manage'], isSuperAdmin: false }],
+    ]))
+    const ctx = {
+      query: { channelId: 'channel-1' },
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
+      selectedOrganizationId: 'org-1',
+      organizationIds: null,
+      container: { resolve: jest.fn((key: string) => (key === 'rbacService' ? { loadOrganizationAcls } : em)) },
+    } as any
+
+    await decorateOffersWithDetails(items, ctx)
+
+    expect(items[0].product).toEqual(expect.objectContaining({ id: 'prod-1', title: 'Sneakers' }))
+    expect(items[0].prices).toEqual([])
+    expect(items[0].productChannelPrice).toBeNull()
+    expect(items[0].productDefaultPrices).toEqual([])
+    expect(em.find.mock.calls.some(([entity]) => entity === CatalogProductPrice)).toBe(false)
   })
 
   it('hard-fails when tenant scope is missing instead of issuing unscoped reads', async () => {

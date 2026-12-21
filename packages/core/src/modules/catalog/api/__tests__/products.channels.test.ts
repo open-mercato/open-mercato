@@ -11,6 +11,7 @@ import {
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
 import { salesCatalogCommerceLookup } from '@open-mercato/core/modules/sales/services/salesCatalogCommerceLookup'
 import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
+import * as featurePolicy from '@open-mercato/shared/security/featurePolicy'
 import { attachProductListOmnibusBlocks } from '../../lib/omnibusProductListEnrichment'
 
 const mockMakeCrudRoute = jest.fn((_config: unknown) => ({ metadata: {}, GET: jest.fn(), POST: jest.fn(), PUT: jest.fn(), DELETE: jest.fn() }))
@@ -50,10 +51,12 @@ function createRequest({
   driver = {},
   driverOptions = {},
   featuresByOrg,
+  isSuperAdmin = false,
   selectedOrganizationId = 'selected-org',
   organizationIds = ['selected-org', 'other-org'],
   hasRbac = true,
   rbacError = null,
+  exportFormat,
 }: {
   salesEnabled?: boolean
   transactional?: boolean
@@ -62,10 +65,12 @@ function createRequest({
   driver?: object
   driverOptions?: object
   featuresByOrg?: Record<string, string[]>
+  isSuperAdmin?: boolean
   selectedOrganizationId?: string | null
   organizationIds?: string[]
   hasRbac?: boolean
   rbacError?: Error | null
+  exportFormat?: 'csv' | 'json' | 'xml' | 'markdown'
 } = {}) {
   const has = jest.fn().mockReturnValue(salesEnabled)
   const em = {
@@ -82,7 +87,7 @@ function createRequest({
     for (const orgId of candidateIds) {
       map.set(orgId, {
         features: featuresByOrg ? (featuresByOrg[orgId] ?? []) : ['catalog.pricing.view'],
-        isSuperAdmin: false,
+        isSuperAdmin,
       })
     }
     return map
@@ -99,6 +104,7 @@ function createRequest({
     selectedOrganizationId,
     organizationIds,
     query,
+    ...(exportFormat ? { exportFormat } : {}),
   } as unknown as CrudCtx
   return { ctx, fork, em, has, resolve, resolvePriceMany, loadOrganizationAcls }
 }
@@ -469,6 +475,7 @@ describe('catalog product-list decoration', () => {
 
     const priceCall = mockFindWithDecryption.mock.calls.find(([, entity]) => entity === CatalogProductPrice)
     expect(priceCall?.[2]).toMatchObject({
+      organizationId: { $in: ['org-a'] },
       $or: [
         { product: { $in: ['product-a'] } },
         { variant: { $in: ['var-a'] } },
@@ -518,5 +525,64 @@ describe('catalog product-list decoration', () => {
     expect(itemFailing.pricing).toBeNull()
     expect(itemFailing.omnibus).toBeUndefined()
     expect(failing.resolvePriceMany).not.toHaveBeenCalled()
+  })
+
+  it('allows pricing for catalog.* wildcard and superadmin when feature is not removed', async () => {
+    const price = {
+      id: 'price-1',
+      product: { id: 'product-1' },
+      priceKind: { id: 'kind-1', code: 'retail' },
+      currencyCode: 'EUR',
+      unitPriceNet: '30.00',
+      minQuantity: 1,
+    }
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) =>
+      entity === CatalogProductPrice ? [price] : [],
+    )
+    const wildcard = createRequest({
+      selectedOrganizationId: 'selected-org',
+      featuresByOrg: { 'selected-org': ['catalog.*'] },
+    })
+    wildcard.resolvePriceMany.mockResolvedValue([price])
+    const wildcardItem: Product = { id: 'product-1', organization_id: 'selected-org' }
+    await afterList({ items: [wildcardItem] }, wildcard.ctx)
+    expect(wildcardItem.pricing).toEqual(expect.objectContaining({ unit_price_net: '30.00' }))
+
+    const admin = createRequest({
+      isSuperAdmin: true,
+      selectedOrganizationId: 'other-org',
+      featuresByOrg: { 'other-org': [] },
+    })
+    admin.resolvePriceMany.mockResolvedValue([price])
+    const adminItem: Product = { id: 'product-1', organization_id: 'other-org' }
+    await afterList({ items: [adminItem] }, admin.ctx)
+    expect(adminItem.pricing).toEqual(expect.objectContaining({ unit_price_net: '30.00' }))
+  })
+
+  it('denies pricing when catalog.pricing.view is removed by ACL override even with catalog.pricing.manage or superadmin', async () => {
+    jest.spyOn(featurePolicy, 'isAclFeatureRemoved').mockImplementation((id) => id === 'catalog.pricing.view')
+    const { ctx, resolvePriceMany } = createRequest({
+      isSuperAdmin: true,
+      featuresByOrg: { 'selected-org': ['catalog.*', 'catalog.pricing.manage'] },
+    })
+    mockFindWithDecryption.mockResolvedValue([])
+    const item: Product = { id: 'product-1', organization_id: 'selected-org', omnibus: { lowestPrice: '10.00' } }
+    await afterList({ items: [item] }, ctx)
+    expect(item.pricing).toBeNull()
+    expect(item.omnibus).toBeUndefined()
+    expect(resolvePriceMany).not.toHaveBeenCalled()
+  })
+
+  it('strips pricing and omnibus during CSV export when unauthorized', async () => {
+    const { ctx, resolvePriceMany } = createRequest({
+      exportFormat: 'csv',
+      featuresByOrg: { 'selected-org': ['catalog.products.view'] },
+    })
+    mockFindWithDecryption.mockResolvedValue([])
+    const item: Product = { id: 'product-1', organization_id: 'selected-org', omnibus: { lowestPrice: '10.00' } }
+    await afterList({ items: [item] }, ctx)
+    expect(item.pricing).toBeNull()
+    expect(item.omnibus).toBeUndefined()
+    expect(resolvePriceMany).not.toHaveBeenCalled()
   })
 })

@@ -46,6 +46,10 @@ export function makeCtx(overrides: Partial<FakeCtx & { organizationId: string | 
   const organizations = overrides.allowedOrganizationIds ?? null
   const rbacService = {
     loadAcl: jest.fn().mockResolvedValue({ isSuperAdmin, organizations, features: userFeatures }),
+    loadOrganizationAcls: jest.fn(async (_userId: string, _tenantId: string, orgIds: readonly string[] | null) => {
+      const targets = orgIds ?? ['org-1']
+      return new Map(targets.map((orgId) => [orgId, { isSuperAdmin, organizations, features: userFeatures }]))
+    }),
     getEffectiveFeatures: jest.fn().mockResolvedValue(userFeatures),
   }
   const container = {

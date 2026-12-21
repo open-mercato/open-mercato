@@ -389,6 +389,7 @@ export default function EditCatalogProductPage({
     canViewPrices: boolean;
   }> | null>(null);
   const featureCheckScopeRef = React.useRef<number | null>(null);
+  const variantsRequestIdRef = React.useRef(0);
   const offerSnapshotsRef = React.useRef<OfferSnapshot[]>([]);
   const versionedOffersRef = React.useRef(false);
   const initialConversionsRef = React.useRef<ProductUnitConversionDraft[]>([]);
@@ -474,6 +475,9 @@ export default function EditCatalogProductPage({
           canViewPrices: granted.includes("catalog.pricing.view"),
         };
       } catch {
+        if (featureCheckScopeRef.current === requestScopeVersion) {
+          featureCheckPromiseRef.current = null;
+        }
         return { canManageVariants: false, canViewPrices: false };
       }
     })();
@@ -498,6 +502,7 @@ export default function EditCatalogProductPage({
   }, [checkCatalogFeatures]);
 
   const loadVariants = React.useCallback(async (id: string, includePrices?: boolean) => {
+    const requestId = ++variantsRequestIdRef.current;
     try {
       const variantsPromise = apiCall<VariantListResponse>(
         `/api/catalog/variants?productId=${encodeURIComponent(id)}&page=1&pageSize=100`,
@@ -512,6 +517,7 @@ export default function EditCatalogProductPage({
             )
           : Promise.resolve(null),
       ]);
+      if (variantsRequestIdRef.current !== requestId) return;
       if (!variantsRes.ok) {
         setVariants([]);
         setVariantMediaGroups([]);
@@ -577,6 +583,7 @@ export default function EditCatalogProductPage({
           };
         })
         .filter((entry): entry is VariantSummary => Boolean(entry));
+      if (variantsRequestIdRef.current !== requestId) return;
       setVariants(mapped);
 
       if (!mapped.length) {
@@ -625,16 +632,19 @@ export default function EditCatalogProductPage({
               if (result) groups.push(result);
             }
           }
+          if (variantsRequestIdRef.current !== requestId) return;
           setVariantMediaGroups(groups);
         } catch (err) {
           logger.error('catalog.variants.media.fetch failed', { err });
-          setVariantMediaGroups([]);
+          if (variantsRequestIdRef.current === requestId) setVariantMediaGroups([]);
         }
       })();
     } catch (err) {
       logger.error('catalog.variants.fetch failed', { err });
-      setVariants([]);
-      setVariantMediaGroups([]);
+      if (variantsRequestIdRef.current === requestId) {
+        setVariants([]);
+        setVariantMediaGroups([]);
+      }
     }
   }, [checkCatalogFeatures]);
 
@@ -902,6 +912,7 @@ export default function EditCatalogProductPage({
             tags: tagOptions,
           });
         }
+        if (cancelled) return;
         await loadVariants(productId!);
       } catch (err) {
         logger.error('catalog.products.edit.load failed', { err });

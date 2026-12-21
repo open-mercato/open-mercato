@@ -640,7 +640,11 @@ export default function ProductsDataTable({
         })
         if (cancelled) return
         const granted = Array.isArray(call?.result?.granted) ? call.result.granted : []
-        setCanViewPrices(call?.ok !== false && granted.includes('catalog.pricing.view'))
+        setCanViewPrices(
+          call?.ok === true &&
+            call?.result?.ok === true &&
+            granted.includes('catalog.pricing.view'),
+        )
       } catch {
         if (!cancelled) setCanViewPrices(false)
       }
