@@ -132,7 +132,7 @@ async function ensureSalesSettingsAndSequences(em: EntityManager, scope: SeedSco
   }
 
   const usesCounter = isDatabaseRuntimeEnabled()
-  const sequenceIdsToCreate: string[] = []
+  const sequencesToEnsure: SalesDocumentSequence[] = []
   for (const kind of ['order', 'quote', 'return', 'invoice', 'credit_memo'] as const) {
     let seq = await em.findOne(SalesDocumentSequence, {
       tenantId: scope.tenantId,
@@ -151,10 +151,10 @@ async function ensureSalesSettingsAndSequences(em: EntityManager, scope: SeedSco
       })
       em.persist(seq)
     }
-    if (!seq.usesCounter) sequenceIdsToCreate.push(seq.id)
+    if (!seq.usesCounter) sequencesToEnsure.push(seq)
   }
   await em.flush()
-  return sequenceIdsToCreate
+  return sequencesToEnsure.map((seq) => seq.id)
 }
 
 async function ensurePerfChannels(em: EntityManager, scope: SeedScope, profile: PerfProfile, now: Date): Promise<ChannelRef[]> {
@@ -169,7 +169,7 @@ async function ensurePerfChannels(em: EntityManager, scope: SeedScope, profile: 
   for (const row of existing) {
     if (row.code) byCode.set(row.code.toLowerCase(), row)
   }
-  const refs: ChannelRef[] = []
+  const records: Array<{ record: SalesChannel; fallbackCode: string }> = []
   for (const spec of profile.channels) {
     let record = byCode.get(spec.code.toLowerCase())
     if (!record) {
@@ -196,10 +196,14 @@ async function ensurePerfChannels(em: EntityManager, scope: SeedScope, profile: 
       em.persist(record)
       byCode.set(spec.code.toLowerCase(), record)
     }
-    refs.push({ id: record.id, code: record.code ?? spec.code, name: record.name })
+    records.push({ record, fallbackCode: spec.code })
   }
   await em.flush()
-  return refs
+  return records.map(({ record, fallbackCode }) => ({
+    id: record.id,
+    code: record.code ?? fallbackCode,
+    name: record.name,
+  }))
 }
 
 async function ensurePerfShippingMethods(
@@ -216,7 +220,7 @@ async function ensurePerfShippingMethods(
   })
   const byCode = new Map<string, SalesShippingMethod>()
   for (const row of existing) byCode.set(row.code.toLowerCase(), row)
-  const refs: ShippingMethodRef[] = []
+  const records: Array<{ record: SalesShippingMethod; fallbackCurrency: string }> = []
   for (const spec of profile.shippingMethods) {
     let record = byCode.get(spec.code.toLowerCase())
     if (!record) {
@@ -241,19 +245,19 @@ async function ensurePerfShippingMethods(
       em.persist(record)
       byCode.set(spec.code.toLowerCase(), record)
     }
-    refs.push({
-      id: record.id,
-      code: record.code,
-      name: record.name,
-      carrierCode: record.carrierCode ?? null,
-      serviceLevel: record.serviceLevel ?? null,
-      baseRateNet: record.baseRateNet,
-      baseRateGross: record.baseRateGross,
-      currencyCode: record.currencyCode ?? spec.currencyCode,
-    })
+    records.push({ record, fallbackCurrency: spec.currencyCode })
   }
   await em.flush()
-  return refs
+  return records.map(({ record, fallbackCurrency }) => ({
+    id: record.id,
+    code: record.code,
+    name: record.name,
+    carrierCode: record.carrierCode ?? null,
+    serviceLevel: record.serviceLevel ?? null,
+    baseRateNet: record.baseRateNet,
+    baseRateGross: record.baseRateGross,
+    currencyCode: record.currencyCode ?? fallbackCurrency,
+  }))
 }
 
 async function ensurePerfDeliveryWindows(
@@ -269,7 +273,7 @@ async function ensurePerfDeliveryWindows(
   })
   const byCode = new Map<string, SalesDeliveryWindow>()
   for (const row of existing) byCode.set(row.code.toLowerCase(), row)
-  const refs: DeliveryWindowRef[] = []
+  const records: SalesDeliveryWindow[] = []
   for (const spec of profile.deliveryWindows) {
     let record = byCode.get(spec.code.toLowerCase())
     if (!record) {
@@ -290,17 +294,17 @@ async function ensurePerfDeliveryWindows(
       em.persist(record)
       byCode.set(spec.code.toLowerCase(), record)
     }
-    refs.push({
-      id: record.id,
-      code: record.code,
-      name: record.name,
-      leadTimeDays: record.leadTimeDays ?? null,
-      cutoffTime: record.cutoffTime ?? null,
-      timezone: record.timezone ?? null,
-    })
+    records.push(record)
   }
   await em.flush()
-  return refs
+  return records.map((record) => ({
+    id: record.id,
+    code: record.code,
+    name: record.name,
+    leadTimeDays: record.leadTimeDays ?? null,
+    cutoffTime: record.cutoffTime ?? null,
+    timezone: record.timezone ?? null,
+  }))
 }
 
 async function ensurePerfPaymentMethods(
@@ -317,7 +321,7 @@ async function ensurePerfPaymentMethods(
   })
   const byCode = new Map<string, SalesPaymentMethod>()
   for (const row of existing) byCode.set(row.code.toLowerCase(), row)
-  const refs: PaymentMethodRef[] = []
+  const records: SalesPaymentMethod[] = []
   for (const spec of profile.paymentMethods) {
     let record = byCode.get(spec.code.toLowerCase())
     if (!record) {
@@ -337,16 +341,16 @@ async function ensurePerfPaymentMethods(
       em.persist(record)
       byCode.set(spec.code.toLowerCase(), record)
     }
-    refs.push({
-      id: record.id,
-      code: record.code,
-      name: record.name,
-      providerKey: record.providerKey ?? null,
-      terms: record.terms ?? null,
-    })
+    records.push(record)
   }
   await em.flush()
-  return refs
+  return records.map((record) => ({
+    id: record.id,
+    code: record.code,
+    name: record.name,
+    providerKey: record.providerKey ?? null,
+    terms: record.terms ?? null,
+  }))
 }
 
 async function ensurePerfTaxRates(
@@ -364,7 +368,7 @@ async function ensurePerfTaxRates(
   })
   const byCode = new Map<string, SalesTaxRate>()
   for (const row of existing) byCode.set(row.code.toLowerCase(), row)
-  const refs: TaxRateRef[] = []
+  const records: SalesTaxRate[] = []
   for (const spec of profile.taxRates) {
     let record = byCode.get(spec.code.toLowerCase())
     if (!record) {
@@ -385,16 +389,16 @@ async function ensurePerfTaxRates(
       em.persist(record)
       byCode.set(spec.code.toLowerCase(), record)
     }
-    refs.push({
-      id: record.id,
-      code: record.code,
-      name: record.name,
-      rate: record.rate,
-      countryCode: record.countryCode ?? null,
-    })
+    records.push(record)
   }
   await em.flush()
-  return refs
+  return records.map((record) => ({
+    id: record.id,
+    code: record.code,
+    name: record.name,
+    rate: record.rate,
+    countryCode: record.countryCode ?? null,
+  }))
 }
 
 async function ensurePerfTags(
@@ -409,7 +413,7 @@ async function ensurePerfTags(
   })
   const bySlug = new Map<string, SalesDocumentTag>()
   for (const row of existing) bySlug.set(row.slug.toLowerCase(), row)
-  const refs: TagRef[] = []
+  const records: SalesDocumentTag[] = []
   for (const spec of perfTagSpecs(profile)) {
     let record = bySlug.get(spec.slug.toLowerCase())
     if (!record) {
@@ -426,10 +430,10 @@ async function ensurePerfTags(
       em.persist(record)
       bySlug.set(spec.slug.toLowerCase(), record)
     }
-    refs.push({ id: record.id, slug: record.slug, label: record.label })
+    records.push(record)
   }
   await em.flush()
-  return refs
+  return records.map((record) => ({ id: record.id, slug: record.slug, label: record.label }))
 }
 
 async function loadStatusEntries(
