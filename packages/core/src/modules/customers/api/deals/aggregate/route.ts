@@ -1,3 +1,5 @@
+import { getApiInterceptorsForRoute } from '@open-mercato/shared/lib/crud/interceptor-registry'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -182,6 +184,50 @@ function restrictToIds(where: string[], values: Array<string | number | null>, i
   values.push(...ids)
 }
 
+const dealListPage = z.object({
+  items: z.array(z.object({ id: z.string().uuid() })),
+  page: z.number().int().positive(),
+  totalPages: z.number().int().nonnegative(),
+})
+
+async function resolveBoardDealIds(
+  request: Request,
+  query: AggregateQuery,
+  em: CoreEntityManager,
+  where: string[],
+  values: Array<string | number | null>,
+): Promise<string[] | Response> {
+  const { GET: listDeals } = await import('../route')
+  const url = new URL('/api/customers/deals', request.url)
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined) continue
+    for (const token of Array.isArray(value) ? value : [value]) url.searchParams.append(key, String(token))
+  }
+  url.searchParams.set('pageSize', '100')
+  const stages = query.pipelineId
+    ? await em.getConnection().execute<Array<{ pipeline_stage_id: string | null }>>(
+      `SELECT DISTINCT pipeline_stage_id FROM customer_deals WHERE ${where.join(' AND ')}`,
+      values,
+    )
+    : []
+  const ids = new Set<string>()
+  for (const stage of stages.length ? stages : [null]) {
+    if (stage) url.searchParams.set('pipelineStageId', stage.pipeline_stage_id ?? '__unassigned')
+    let page = 1
+    for (;;) {
+      url.searchParams.set('page', String(page))
+      const response = await listDeals(new Request(url, { headers: request.headers, signal: request.signal }))
+      if (!response.ok) return response
+      const result = dealListPage.safeParse(await readJsonSafe(response))
+      if (!result.success || result.data.page !== page) return new Response(null, { status: 502 })
+      for (const item of result.data.items) ids.add(item.id)
+      if (page >= result.data.totalPages || result.data.items.length === 0) break
+      page += 1
+    }
+  }
+  return [...ids]
+}
+
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth?.tenantId) {
@@ -219,7 +265,9 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
-  const aggregateCache = isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
+  const hasListInterceptors = getApiInterceptorsForRoute('customers/deals', 'GET')
+    .some(({ interceptor }) => typeof interceptor.before === 'function')
+  const aggregateCache = !hasListInterceptors && isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
     ? resolveCrudCache(container)
     : null
   const aggregateCacheKey = aggregateCache
@@ -280,97 +328,104 @@ export async function GET(req: Request) {
     where.push('pipeline_id = ?')
     values.push(parsed.data.pipelineId)
   }
-  const search = parsed.data.search?.trim()
-  if (search) {
-    const searchCtx: CrudCtx = {
-      container,
-      auth,
-      organizationScope: scope,
-      selectedOrganizationId: orgFilterIds[0],
-      organizationIds: orgFilterIds,
-      request: req,
+  if (hasListInterceptors) {
+    const ids = await resolveBoardDealIds(req, parsed.data, em, where, values)
+    if (ids instanceof Response) return ids
+    where.push('id = ANY(?::uuid[])')
+    values.push(`{${ids.join(',')}}`)
+  } else {
+    const search = parsed.data.search?.trim()
+    if (search) {
+      const searchCtx: CrudCtx = {
+        container,
+        auth,
+        organizationScope: scope,
+        selectedOrganizationId: orgFilterIds[0],
+        organizationIds: orgFilterIds,
+        request: req,
+      }
+      const matchingIds = await findMatchingEntityIdsBySearchTokensAcrossSources({
+        ctx: searchCtx,
+        query: search,
+        sources: [
+          {
+            entityType: E.customers.customer_deal,
+            fields: [
+              'title',
+              'description',
+              'status',
+              'pipeline_stage',
+              'source',
+              'value_amount',
+              'value_currency',
+              'cf:competitive_risk',
+              'cf:implementation_complexity',
+            ],
+          },
+        ],
+      })
+      if (matchingIds !== null && matchingIds.length > 0) {
+        restrictToIds(where, values, matchingIds)
+      } else if (isTenantDataEncryptionEnabled()) {
+        // `customers:customer_deal.title` and `.description` are declared in
+        // `encryption.ts` as encrypted columns. A raw `ILIKE` over the ciphertext would
+        // silently match nothing on encrypted tenants and produce misleading lane totals,
+        // so we collapse the result to zero rows instead — consistent with the list
+        // endpoint's behavior when the token index has nothing to offer.
+        restrictToIds(where, values, [])
+      } else {
+        const searchPattern = `%${escapeLikePattern(search)}%`
+        where.push("(title ILIKE ? ESCAPE '\\' OR description ILIKE ? ESCAPE '\\')")
+        values.push(searchPattern, searchPattern)
+      }
     }
-    const matchingIds = await findMatchingEntityIdsBySearchTokensAcrossSources({
-      ctx: searchCtx,
-      query: search,
-      sources: [
-        {
-          entityType: E.customers.customer_deal,
-          fields: [
-            'title',
-            'description',
-            'status',
-            'pipeline_stage',
-            'source',
-            'value_amount',
-            'value_currency',
-            'cf:competitive_risk',
-            'cf:implementation_complexity',
-          ],
-        },
-      ],
-    })
-    if (matchingIds !== null && matchingIds.length > 0) {
-      restrictToIds(where, values, matchingIds)
-    } else if (isTenantDataEncryptionEnabled()) {
-      // `customers:customer_deal.title` and `.description` are declared in
-      // `encryption.ts` as encrypted columns. A raw `ILIKE` over the ciphertext would
-      // silently match nothing on encrypted tenants and produce misleading lane totals,
-      // so we collapse the result to zero rows instead — consistent with the list
-      // endpoint's behavior when the token index has nothing to offer.
-      restrictToIds(where, values, [])
-    } else {
-      const searchPattern = `%${escapeLikePattern(search)}%`
-      where.push("(title ILIKE ? ESCAPE '\\' OR description ILIKE ? ESCAPE '\\')")
-      values.push(searchPattern, searchPattern)
+    if (parsed.data.status && parsed.data.status.length) {
+      // Non-empty input always expands to a non-empty set, so this always narrows.
+      const expandedStatuses = expandDealStatusAliases(parsed.data.status)
+      const placeholders = expandedStatuses.map(() => '?').join(',')
+      where.push(`status IN (${placeholders})`)
+      values.push(...expandedStatuses)
     }
-  }
-  if (parsed.data.status && parsed.data.status.length) {
-    // Non-empty input always expands to a non-empty set, so this always narrows.
-    const expandedStatuses = expandDealStatusAliases(parsed.data.status)
-    const placeholders = expandedStatuses.map(() => '?').join(',')
-    where.push(`status IN (${placeholders})`)
-    values.push(...expandedStatuses)
-  }
-  if (parsed.data.ownerUserId && parsed.data.ownerUserId.length) {
-    const placeholders = parsed.data.ownerUserId.map(() => '?').join(',')
-    where.push(`owner_user_id IN (${placeholders})`)
-    values.push(...parsed.data.ownerUserId)
-  }
-  if (parsed.data.expectedCloseAtFrom) {
-    where.push('expected_close_at >= ?')
-    values.push(parsed.data.expectedCloseAtFrom)
-  }
-  if (parsed.data.expectedCloseAtTo) {
-    where.push('expected_close_at <= ?')
-    values.push(parsed.data.expectedCloseAtTo)
-  }
-  if (parsed.data.isOverdue) {
-    // Mirror the list route's precedence: the caller-supplied status filter wins, and
-    // status='open' is injected only when none was provided.
-    const hasCallerStatus = !!parsed.data.status?.length
-    if (hasCallerStatus) {
-      where.push('expected_close_at < CURRENT_DATE')
-    } else {
-      where.push("expected_close_at < CURRENT_DATE AND status = 'open'")
+    if (parsed.data.ownerUserId && parsed.data.ownerUserId.length) {
+      const placeholders = parsed.data.ownerUserId.map(() => '?').join(',')
+      where.push(`owner_user_id IN (${placeholders})`)
+      values.push(...parsed.data.ownerUserId)
     }
-  }
-  if (parsed.data.isStuck) {
-    // Reuse the list endpoint's stuck-deal lookup so kanban headers, lane counts, and the
-    // cards rendered inside each lane agree on the same definition of "stuck". Empty result
-    // → narrow to a sentinel UUID so the WHERE clause collapses to zero rows.
-    const stuckIds = await fetchStuckDealIds(em as unknown as PgEntityManager, orgFilterIds[0], effectiveTenantId)
-    restrictToIds(where, values, stuckIds)
-  }
-  if (parsed.data.personId && parsed.data.personId.length) {
-    const placeholders = parsed.data.personId.map(() => '?').join(',')
-    where.push(`EXISTS (SELECT 1 FROM customer_deal_people dp WHERE dp.deal_id = customer_deals.id AND dp.person_entity_id IN (${placeholders}))`)
-    values.push(...parsed.data.personId)
-  }
-  if (parsed.data.companyId && parsed.data.companyId.length) {
-    const placeholders = parsed.data.companyId.map(() => '?').join(',')
-    where.push(`EXISTS (SELECT 1 FROM customer_deal_companies dc WHERE dc.deal_id = customer_deals.id AND dc.company_entity_id IN (${placeholders}))`)
-    values.push(...parsed.data.companyId)
+    if (parsed.data.expectedCloseAtFrom) {
+      where.push('expected_close_at >= ?')
+      values.push(parsed.data.expectedCloseAtFrom)
+    }
+    if (parsed.data.expectedCloseAtTo) {
+      where.push('expected_close_at <= ?')
+      values.push(parsed.data.expectedCloseAtTo)
+    }
+    if (parsed.data.isOverdue) {
+      // Mirror the list route's precedence: the caller-supplied status filter wins, and
+      // status='open' is injected only when none was provided.
+      const hasCallerStatus = !!parsed.data.status?.length
+      if (hasCallerStatus) {
+        where.push('expected_close_at < CURRENT_DATE')
+      } else {
+        where.push("expected_close_at < CURRENT_DATE AND status = 'open'")
+      }
+    }
+    if (parsed.data.isStuck) {
+      // Reuse the list endpoint's stuck-deal lookup so kanban headers, lane counts, and the
+      // cards rendered inside each lane agree on the same definition of "stuck". Empty result
+      // → narrow to a sentinel UUID so the WHERE clause collapses to zero rows.
+      const stuckIds = await fetchStuckDealIds(em as unknown as PgEntityManager, orgFilterIds[0], effectiveTenantId)
+      restrictToIds(where, values, stuckIds)
+    }
+    if (parsed.data.personId && parsed.data.personId.length) {
+      const placeholders = parsed.data.personId.map(() => '?').join(',')
+      where.push(`EXISTS (SELECT 1 FROM customer_deal_people dp WHERE dp.deal_id = customer_deals.id AND dp.person_entity_id IN (${placeholders}))`)
+      values.push(...parsed.data.personId)
+    }
+    if (parsed.data.companyId && parsed.data.companyId.length) {
+      const placeholders = parsed.data.companyId.map(() => '?').join(',')
+      where.push(`EXISTS (SELECT 1 FROM customer_deal_companies dc WHERE dc.deal_id = customer_deals.id AND dc.company_entity_id IN (${placeholders}))`)
+      values.push(...parsed.data.companyId)
+    }
   }
 
   const whereSql = where.join(' AND ')
