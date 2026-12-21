@@ -18,6 +18,8 @@ export type SharesResponse = {
   items?: unknown[]
   data?: unknown[]
   shares?: unknown[]
+  truncated?: boolean
+  nextCursor?: string
 }
 
 export const SHARE_PERMISSIONS: DocumentSharePermission[] = ['viewer', 'commenter', 'editor']
