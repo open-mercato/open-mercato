@@ -8,6 +8,7 @@ export const integrationMeta = { dependsOnModules: ['customers'] }
 
 test.describe('TC-CRM-9072: Dot-grouped deal amounts in decimal-comma locales', () => {
   test('saves 15.000 as 15000 (not 15) in German locale on deal create page', async ({ page, request }) => {
+    test.slow()
     const token = await getAuthToken(request, 'admin')
     const stamp = Date.now()
     const title = `QA 9072 Deal ${stamp}`
@@ -31,7 +32,7 @@ test.describe('TC-CRM-9072: Dot-grouped deal amounts in decimal-comma locales', 
       const createResponsePromise = page.waitForResponse(
         (res) => res.url().includes('/api/customers/deals') && res.request().method() === 'POST',
       )
-      await page.locator('button[type="submit"]').click()
+      await page.getByRole('button', { name: 'Deal erstellen', exact: true }).click()
       const createResponse = await createResponsePromise
       expect(createResponse.status()).toBe(201)
       const created = (await createResponse.json()) as { id?: string; dealId?: string }

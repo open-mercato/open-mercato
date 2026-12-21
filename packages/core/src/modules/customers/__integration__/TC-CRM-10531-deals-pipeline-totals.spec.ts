@@ -147,11 +147,13 @@ test.describe('TC-CRM-10531: deals pipeline board totals match effective status 
       // UI verification on the deals pipeline board.
       await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
       await page.setViewportSize({ width: 1440, height: 900 })
-      await page.goto(`/backend/customers/deals/pipeline?pipelineId=${encodeURIComponent(pipelineId)}`, {
+      await page.goto('/backend/customers/deals/pipeline', {
         waitUntil: 'domcontentloaded',
       })
 
       const main = page.getByRole('main')
+      await main.getByText('Pipeline', { exact: true }).locator('..').getByRole('combobox').click()
+      await page.getByRole('option', { name: `TC-CRM-10531 Pipeline ${stamp}`, exact: true }).click()
       await expect(main.getByText(`Stage ${stamp}`)).toBeVisible({ timeout: 20_000 })
       await expect(main.getByText('28 deals', { exact: true })).toBeVisible({ timeout: 15_000 })
 

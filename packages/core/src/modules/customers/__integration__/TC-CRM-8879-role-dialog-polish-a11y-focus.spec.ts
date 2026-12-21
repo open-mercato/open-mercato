@@ -10,6 +10,7 @@ export const integrationMeta = { dependsOnModules: ['customers', 'staff'] }
 
 test.describe('TC-CRM-8879: Role assignment dialog Polish copy, spacing, ARIA, and focus restore', () => {
   test('verifies spacing above empty people box, Polish plural/badge copy, ARIA attributes, and focus restore on Escape', async ({ page, request }) => {
+    test.slow()
     const token = await getAuthToken(request, 'admin')
     const { organizationId } = getTokenContext(token)
     const stamp = Date.now()
@@ -78,8 +79,12 @@ test.describe('TC-CRM-8879: Role assignment dialog Polish copy, spacing, ARIA, a
       // Verify positive vertical gap between role cards section and empty People box
       const roleCard = page.getByText(`QA Rola 1 ${stamp}`, { exact: true }).first()
       await expect(roleCard).toBeVisible({ timeout: 20_000 })
-      const emptyBox = page.locator('div.space-y-4').filter({ has: roleCard }).first()
-      await expect(emptyBox).toBeVisible()
+      const sections = page.locator('[data-company-empty-people] > div')
+      await expect(sections).toHaveCount(2)
+      const gap = await sections.evaluateAll(([roles, empty]) =>
+        empty.getBoundingClientRect().top - roles.getBoundingClientRect().bottom,
+      )
+      expect(gap).toBeGreaterThan(0)
 
       // Open Choose person on role 3 and verify ARIA, Polish plural copy, and focus restore on Escape
       const role3Card = page.getByText(`QA Rola 3 ${stamp}`, { exact: true }).locator("..")

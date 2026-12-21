@@ -45,8 +45,8 @@ test.describe('TC-AGENT-5979: Agent Orchestrator Polish residual labels', () => 
     }
     const agentFilter = page.getByRole('button', { name: 'Wszyscy agenci' })
     await agentFilter.click()
-    await expect(page.getByRole('checkbox', { name: knownAgent.label })).toBeVisible()
-    await expect(page.getByRole('checkbox', { name: 'Nazwa agenta niedostępna' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: knownAgent.label, exact: true }).getByRole('checkbox')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Nazwa agenta niedostępna', exact: true })).toHaveCount(0)
     await page.keyboard.press('Escape')
     await testInfo.attach('caseload-missing-agent-name', {
       body: await page.getByRole('table').filter({ has: rows[0] }).screenshot(),
