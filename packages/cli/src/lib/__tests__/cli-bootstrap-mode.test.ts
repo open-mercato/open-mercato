@@ -71,9 +71,6 @@ describe('CLI binary bootstrap', () => {
         export const hasTelemetryMetricConsumer = () => false
         export const recordTelemetryJobExecution = () => false
         export const recordTelemetryMetric = () => false
-        export const hasTelemetryJobObserver = () => false
-        export const hasTelemetryMetricConsumer = () => false
-        export const recordTelemetryJobExecution = () => false
         export const reportTelemetryError = () => {}
       `,
       '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook': 'export const installNextSubpathResolveHook = () => {}',
