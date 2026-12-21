@@ -25,9 +25,10 @@ type OrgListBody = { items?: Array<{ id: string; tenantId?: string }>; error?: s
  * Verifies:
  * 1. A tenant-scoped non-super-admin cannot read another tenant's organization via `?ids=`
  *    (returns empty list, no foreign org leaked) or pivot with `?tenantId=` + `?ids=` (403).
- * 2. A super-admin requesting `?ids=` spanning multiple tenants receives 400 Tenant scope required.
- * 3. Uppercase UUIDs in `?ids=` match organizations consistently across options and manage views.
- * 4. A super-admin can still discover an organization's tenant via `?ids=`.
+ * 2. Mixed own + foreign `?ids=` (including uppercase UUIDs) only returns the caller's org.
+ * 3. Super-admin aggregate `manage` view (no `tenantId`) matches uppercase UUIDs across tenants.
+ * 4. Super-admin explicit single-tenant `options` and `manage` views match uppercase UUIDs.
+ * (Tenantless non-super-admin refusal and multi-tenant ambiguous `?ids=` 400 are covered in unit tests.)
  */
 test.describe('TC-DIR-020: Organizations ?ids= scoped tenant derivation (#2826)', () => {
   test('isolates cross-tenant ?ids= requests and preserves super-admin discovery', async ({ request }) => {

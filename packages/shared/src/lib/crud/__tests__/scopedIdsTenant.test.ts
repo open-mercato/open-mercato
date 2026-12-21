@@ -73,6 +73,7 @@ describe('resolveTenantFromScopedIds', () => {
 
     expect(findRecords).toHaveBeenCalledTimes(1)
     expect(findRecords).toHaveBeenCalledWith([allowedOrgId])
+    expect(enforceTenantSelection).toHaveBeenCalledTimes(1)
     expect(enforceTenantSelection).toHaveBeenCalledWith(tenantA)
     expect(result).toEqual({ status: 'resolved', tenantId: tenantA })
   })
@@ -167,6 +168,25 @@ describe('resolveTenantFromScopedIds', () => {
     })
 
     expect(result).toEqual({ status: 'ambiguous' })
+  })
+
+  it('deduplicates discovered tenant ids case-insensitively without false ambiguity', async () => {
+    const enforceTenantSelection = jest.fn(async (tenantId: string) => tenantId)
+    const result = await resolveTenantFromScopedIds<FakeRecord>({
+      ids: [allowedOrgId, foreignOrgId],
+      isSuperAdmin: true,
+      resolveAllowedIds: async () => null,
+      findRecords: async () => [
+        { id: allowedOrgId, tenantId: tenantA.toUpperCase() },
+        { id: foreignOrgId, tenantId: tenantA },
+      ],
+      extractTenantId: (record) => record.tenantId,
+      enforceTenantSelection,
+    })
+
+    expect(enforceTenantSelection).toHaveBeenCalledTimes(1)
+    expect(enforceTenantSelection).toHaveBeenCalledWith(tenantA.toUpperCase())
+    expect(result).toEqual({ status: 'resolved', tenantId: tenantA.toUpperCase() })
   })
 
   it('returns none when discovered records have no valid tenant id', async () => {

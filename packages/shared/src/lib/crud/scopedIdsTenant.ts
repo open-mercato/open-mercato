@@ -23,7 +23,7 @@ export type ResolveTenantFromScopedIdsResult =
   | { status: 'resolved'; tenantId: string }
   | { status: 'none' }
   | { status: 'ambiguous' }
-  | { status: 'denied'; httpStatus: number; body: unknown }
+  | { status: 'denied'; httpStatus: number; body: Record<string, unknown> }
 
 function normalizeNonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null
@@ -85,10 +85,12 @@ export async function resolveTenantFromScopedIds<TRecord>(
   }
 
   const records = await options.findRecords(scopedIds)
-  const tenantCandidates = new Set<string>()
+  const tenantCandidates = new Map<string, string>()
   for (const record of records) {
     const candidate = normalizeNonEmptyString(options.extractTenantId(record))
-    if (candidate) tenantCandidates.add(candidate)
+    if (!candidate) continue
+    const key = candidate.toLowerCase()
+    if (!tenantCandidates.has(key)) tenantCandidates.set(key, candidate)
   }
 
   if (tenantCandidates.size === 0) {
@@ -98,13 +100,14 @@ export async function resolveTenantFromScopedIds<TRecord>(
     return { status: 'ambiguous' }
   }
 
-  const candidateTenantId = Array.from(tenantCandidates)[0]!
+  const candidateTenantId = Array.from(tenantCandidates.values())[0]!
   try {
     const enforced = normalizeNonEmptyString(await options.enforceTenantSelection(candidateTenantId))
     return enforced ? { status: 'resolved', tenantId: enforced } : { status: 'none' }
   } catch (error) {
     if (isCrudHttpError(error)) {
-      return { status: 'denied', httpStatus: error.status, body: error.body }
+      const body: Record<string, unknown> = error.body && typeof error.body === 'object' ? error.body : { error: error.message }
+      return { status: 'denied', httpStatus: error.status, body }
     }
     throw error
   }
