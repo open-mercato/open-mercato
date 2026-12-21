@@ -34,6 +34,7 @@ import {
   lastServedDay,
   readErrorDetails,
   resolveBilledState,
+  resolveBillingEndsOn,
   translateRecurringError,
   type RecurrenceDetail,
   type RecurringPeriodRow,
@@ -146,6 +147,7 @@ export default function RecurrenceSectionWidget({
   const nextInvoiceOn = detail ? detail.recurrence.nextInvoiceOn : recurrence?.nextInvoiceOn ?? null
   const showNextInvoice = Boolean(nextInvoiceOn) && (status === null || isLiveRecurrenceStatus(status))
   const billingEndsOn = status === 'cancelling' ? lastServedDay(detail?.recurrence.cancelEffectiveOn) : null
+  const endsOn = resolveBillingEndsOn(status, recurrence?.endsOn, detail?.recurrence.cancelEffectiveOn)
   const showSchedulerBanner = Boolean(detail)
     && isLiveRecurrenceStatus(status)
     && (detail?.schedulerAvailable === false || detail?.scheduleActive === false)
@@ -284,8 +286,8 @@ export default function RecurrenceSectionWidget({
             ) : null}
             <dt className="text-muted-foreground">{t('sales.recurring.section.endsOn', 'Ends on')}</dt>
             <dd data-testid="sales-recurrence-ends-on">
-              {recurrence.endsOn
-                ? formatRecurrenceDate(recurrence.endsOn, locale)
+              {endsOn
+                ? formatRecurrenceDate(endsOn, locale)
                 : t('sales.recurring.form.noEnd', 'No end date')}
             </dd>
             {detail ? (

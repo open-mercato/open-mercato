@@ -1,6 +1,7 @@
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import {
   addDays,
+  compareIsoDates,
   isIsoDate,
   periodBounds,
   type SalesOrderRecurrenceStatus,
@@ -79,6 +80,18 @@ export function isLiveRecurrenceStatus(status: SalesOrderRecurrenceStatus | null
 export function lastServedDay(effectiveOn: string | null | undefined): string | null {
   if (!effectiveOn || !isIsoDate(effectiveOn)) return null
   return addDays(effectiveOn, -1)
+}
+
+export function resolveBillingEndsOn(
+  status: SalesOrderRecurrenceStatus | null | undefined,
+  scheduleEndsOn: string | null | undefined,
+  cancelEffectiveOn: string | null | undefined,
+): string | null {
+  const scheduleEnd = scheduleEndsOn && isIsoDate(scheduleEndsOn) ? scheduleEndsOn : null
+  const cancelEnd = status === 'cancelling' || status === 'cancelled' ? lastServedDay(cancelEffectiveOn) : null
+  if (!cancelEnd) return scheduleEnd
+  if (!scheduleEnd) return cancelEnd
+  return compareIsoDates(cancelEnd, scheduleEnd) < 0 ? cancelEnd : scheduleEnd
 }
 
 export function formatPeriodRange(start: string, end: string, t: TranslateWithFallbackFn, locale?: string): string {

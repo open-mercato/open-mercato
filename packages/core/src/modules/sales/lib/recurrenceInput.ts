@@ -3,6 +3,7 @@ import {
   SALES_RECURRENCE_FREQUENCIES,
   SALES_RECURRING_CANCEL_SETTLEMENTS,
   anniversary,
+  compareIsoDates,
   isAnchorDayValid,
   isIsoDate,
 } from './recurrence'
@@ -47,7 +48,14 @@ export const recurrenceInputSchema = z
 
 export type RecurrenceInput = z.infer<typeof recurrenceInputSchema>
 
-const isoDateSchema = z.string().trim().refine(isIsoDate, { message: 'sales.recurring.errors.invalidEffectiveOn' })
+const SALES_RECURRING_LATEST_EFFECTIVE_ON = '9998-12-31'
+
+const isoDateSchema = z
+  .string()
+  .trim()
+  .refine((value) => isIsoDate(value) && compareIsoDates(value, SALES_RECURRING_LATEST_EFFECTIVE_ON) <= 0, {
+    message: 'sales.recurring.errors.invalidEffectiveOn',
+  })
 
 export const recurringCancelSettlementSchema = z.enum(SALES_RECURRING_CANCEL_SETTLEMENTS)
 

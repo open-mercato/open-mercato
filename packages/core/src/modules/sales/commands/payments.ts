@@ -885,6 +885,9 @@ const createPaymentCommand: CommandHandler<
             ensureSameScope(allocationInvoice, input.organizationId, input.tenantId)
             invoiceCache.set(allocation.invoiceId, allocationInvoice)
           }
+          if (!allocationOrder && resolveRefId(allocationInvoice.order) === order.id) {
+            allocationOrder = order
+          }
         }
         const entity = tx.create(SalesPaymentAllocation, {
           id: randomUUID(),

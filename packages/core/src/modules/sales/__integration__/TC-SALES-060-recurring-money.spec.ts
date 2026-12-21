@@ -65,6 +65,39 @@ test.describe('TC-SALES-060: recurring order money', () => {
     }
   })
 
+  test('an allocation naming only an invoice pays that invoice, not the oldest one', async ({ request }) => {
+    test.setTimeout(240_000)
+    const token = await getAuthToken(request, 'admin')
+    let orderId: string | null = null
+    try {
+      orderId = await createRecurringOrder(request, token, { startsOn: monthlyStartMonthsAgo(1), label: 'TC-SALES-060 allocation' })
+      runRecurringInvoicing(orderId)
+      const invoices = await readOrderInvoices(orderId)
+      expect(invoices).toHaveLength(2)
+      const perPeriod = decimal(invoices[0].grand_total_gross_amount)
+
+      const payment = await apiRequest(request, 'POST', '/api/sales/payments', {
+        token,
+        data: {
+          orderId,
+          amount: 50,
+          capturedAmount: 50,
+          currencyCode: 'USD',
+          allocations: [{ invoiceId: invoices[1].id, amount: 50, currencyCode: 'USD' }],
+        },
+      })
+      expect(payment.status(), await payment.text()).toBe(201)
+
+      const paidInvoices = await readOrderInvoices(orderId)
+      expect(decimal(paidInvoices[0].outstanding_amount), 'the oldest invoice stays unpaid').toBe(perPeriod)
+      expect(decimal(paidInvoices[1].paid_total_amount), 'the named invoice is paid').toBe(50)
+      expect(decimal(paidInvoices[1].outstanding_amount)).toBe(decimal(perPeriod - 50))
+      expect(decimal((await readOrder(request, token, orderId)).outstandingAmount)).toBe(decimal(perPeriod * 2 - 50))
+    } finally {
+      await deleteRecurringOrderGraph(request, token, orderId)
+    }
+  })
+
   test('a credit memo lowers a regular invoice outstanding and its delete gives it back', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     let invoiceId: string | null = null

@@ -250,6 +250,52 @@ describe('recurring billing section — billing details and cancellation', () =>
     await waitFor(() => expect(lastPreviewBody()).toEqual({ effectiveOn: localToday(), settlement: 'credit_full' }))
   })
 
+  it.each([
+    ['a cancelled open-ended order', { periodCount: null, endsOn: null }, 'cancelled' as const, '2026-12-21', '2026-12-20'],
+    ['a pending cancellation before the schedule end', {}, 'cancelling' as const, '2027-02-01', '2027-01-31'],
+    ['a cancellation after the schedule end', {}, 'cancelled' as const, '2027-12-01', '2027-09-30'],
+  ])('shows the billing end date for %s', async (_label, schedule, status, cancelEffectiveOn, expectedEnd) => {
+    route({ detail: () => ({ ok: true, status: 200, result: buildDetail({}, { ...schedule, status, cancelEffectiveOn }) }) })
+    renderOrder({ ...order, recurrence: { ...order.recurrence, ...schedule } })
+
+    await waitFor(() =>
+      expect(screen.getByTestId('sales-recurrence-ends-on')).toHaveTextContent(formatRecurrenceDate(expectedEnd, 'en')),
+    )
+  })
+
+  it('keeps Confirm disabled while the preview is calculating', async () => {
+    let resolvePreview: (call: MockCall) => void = () => {}
+    route({ preview: () => ({ ok: true, status: 200, result: preview }) })
+    mockApiCall.mockImplementation(async (...args: unknown[]) => {
+      const url = String(args[0])
+      if (url.endsWith('/recurrence/cancel/preview')) return new Promise<MockCall>((resolve) => { resolvePreview = resolve })
+      if (url.endsWith('/recurrence')) return { ok: true, status: 200, result: buildDetail() }
+      return { ok: false, status: 404, result: null }
+    })
+    renderOrder()
+    await openCancelDialog()
+
+    const confirmButton = screen.getByTestId('sales-recurrence-cancel-confirm')
+    expect(confirmButton).toBeDisabled()
+    fireEvent.click(confirmButton)
+    expect(mockApiCallOrThrow).not.toHaveBeenCalled()
+
+    await act(async () => resolvePreview({ ok: true, status: 200, result: preview }))
+    await waitFor(() => expect(confirmButton).toBeEnabled())
+  })
+
+  it('keeps Confirm disabled after the preview failed', async () => {
+    route({ preview: () => ({ ok: false, status: 503, result: { error: 'Service unavailable' } }) })
+    renderOrder()
+    await openCancelDialog()
+
+    await screen.findByTestId('sales-recurrence-cancel-preview-error')
+    const confirmButton = screen.getByTestId('sales-recurrence-cancel-confirm')
+    expect(confirmButton).toBeDisabled()
+    fireEvent.keyDown(screen.getByTestId('sales-recurrence-cancel-dialog'), { key: 'Enter', metaKey: true })
+    expect(mockApiCallOrThrow).not.toHaveBeenCalled()
+  })
+
   it('shows preview refusals inline', async () => {
     route({
       preview: () => ({

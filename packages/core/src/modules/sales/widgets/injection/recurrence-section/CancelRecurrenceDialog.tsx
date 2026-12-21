@@ -128,10 +128,10 @@ function CancelRecurrenceForm({ orderId, detail, runDocumentMutation, onCancelle
     }
   }, [effectiveOn, effectiveOnValid, orderId, scheduleVersion, settlement, t])
 
-  const canSubmit = effectiveOnValid && !submitting
+  const canSubmit = effectiveOnValid && !submitting && !previewLoading && !previewError && preview !== null
 
   const submit = React.useCallback(async () => {
-    if (!effectiveOnValid || submitting) return
+    if (!canSubmit) return
     setSubmitting(true)
     setSubmitError(null)
     const payload = { effectiveOn, settlement, idempotencyKey, scheduleVersion }
@@ -168,7 +168,7 @@ function CancelRecurrenceForm({ orderId, detail, runDocumentMutation, onCancelle
     } finally {
       setSubmitting(false)
     }
-  }, [effectiveOn, effectiveOnValid, idempotencyKey, locale, onCancelled, onStale, orderId, runDocumentMutation, scheduleVersion, settlement, submitting, t])
+  }, [canSubmit, effectiveOn, idempotencyKey, locale, onCancelled, onStale, orderId, runDocumentMutation, scheduleVersion, settlement, t])
 
   const handleKeyDown = useDialogKeyHandler({ onConfirm: () => { void submit() }, disabled: !canSubmit })
 
