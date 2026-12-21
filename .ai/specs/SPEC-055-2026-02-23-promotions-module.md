@@ -1101,10 +1101,19 @@ Response:
 
 - Server-side paginated list (default page size 50, max 100); server-side filter bar: name search, date range, active state, cumulative state, tag filter
 - Card layout: header (drag handle + name + date badges + tag chips), footer (Active toggle, Cumulative toggle, Edit, Delete)
-- Drag-and-drop reorder via dnd-kit operates on the current filtered/paginated set; keyboard Up/Down arrow buttons as accessible alternative
-- Pending changes (order or toggle) highlighted — Save button shows accent border; changes not persisted until explicit Save
+- Drag-and-drop reorder via dnd-kit operates on the current filtered/paginated set. A named handle supports keyboard and pointer sorting and appears when at least two rows can be reordered.
+- Pending changes still require an explicit save. The list shows a save control only when there is a staged change and names the operation as saving order, settings, or both.
+- Cards show the rule, benefit and linked-code counts and current promotion uses. The detail page shows current uses and a per-code breakdown where the caller has code-management access.
+
+- When a save includes both order and settings changes for the same row, its settings write uses that row's version returned by the reorder. A stale reorder still blocks that row without blocking others.
 - Warning banner when saving with active filter: *"Saving while filtered may reorder promotions outside the current page"*
 - Delete: confirm dialog if promotion has a non-empty rule tree
+
+### Admin promotion summaries
+
+`GET /api/promotions/summaries?ids=<comma-separated UUIDs>` accepts at most 100 IDs and requires `promotions.view`. It returns an item per visible promotion with the rule, benefit, and linked-code counts and the number of active usage ledger entries. Each item's optional `codes` array is scoped to organizations where the principal also has `promotions.codes.manage`; it lists linked code names and counts current uses from the code-usage ledger. A generated pool is listed under its admin name with the pool’s use count. The read omits coupon values and order or customer data. A cancelled order stops counting when its usage reversal commits. A revived order counts again when its usage is reinstated. Read the current scoped rows without a summary cache.
+
+TC-PROM-076 exercises accessible keyboard reorder, the contextual Save action and persisted ordering. TC-PROM-092 verifies the summary on list and detail, one-use registration, cancellation and reinstatement. The summary route tests cover input limits and organization and feature scoping.
 
 ### Promotion Form (`/backend/promotions/[id]`)
 
