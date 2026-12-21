@@ -17,6 +17,7 @@ The `sales` module stores invoices and credit memos and exposes CRUD APIs for th
 | D5 — Issuing | Whole-order invoices only (every order line, order adjustments applied). Partial invoicing (chosen lines and quantities, invoiced-quantity tracking) is a possible future phase, not in this spec. A credit memo issued from the UI credits its invoice in full; partial credits follow partial invoicing. |
 | D6 — Line editing | Header-only editing in Phases 1–3. Line editing is Phase 4, which starts only after PR #13627 (invoice `replaceLines`) has merged and #8067 (credit-memo line updates) is fixed. |
 | D7 — Out of scope | PDF rendering and printing, emailing documents to customers, and a cross-order invoice register with accounting filters (ageing, GL export). |
+| D8 — Read gates outside `sales` | This spec moves only the API routes and notes to *view*. Custom fields (`entities` ACL), search results (`search` config) and attachments on invoice and credit-memo notes (attachments parent-feature reader) stay on *manage*: none of them can accept alternative feature sets today. **Target:** all three accept *view* with *manage* as a deprecated alternative, through additive optional fields in the `entities`, `search` and attachments contracts. That target is delivered by a separate follow-up spec (see Follow-ups), not here. |
 
 ## 📝 Problem Statement
 
@@ -30,7 +31,7 @@ The `sales` module stores invoices and credit memos and exposes CRUD APIs for th
 
 ## 📝 Proposed Solution
 
-1. **Read features and read routes.** Add `sales.invoices.view` and `sales.credit_memos.view`. Every read surface of the two documents (list and detail routes, attachments, notes, custom fields, search) requires *view* and keeps accepting *manage* through the deprecated legacy-feature bridge (`legacyRequireFeatures`, `earliest-removal=0.13.0`, as `customers/api/todos` does for #11279), so no existing role, user or API key loses read access. New detail routes return a document with its lines and related documents in one call.
+1. **Read features and read routes.** Add `sales.invoices.view` and `sales.credit_memos.view`. The list and detail routes and the notes route require *view* and keep accepting *manage* through the deprecated legacy-feature bridge (`legacyRequireFeatures` / `checkFeatureSetsWithLegacy`, `earliest-removal=0.13.0`, as `customers/api/todos` does for #11279), so no existing role, user or API key loses read access. Custom fields, search results and note attachments stay on *manage* in this spec (D8). New detail routes return a document with its lines and related documents in one call.
 2. **Standalone pages** for both document types (list + detail), reached from the Sales sidebar group and from every link in the product.
 3. **Reusable billing-documents section** (`OrderBillingDocumentsSection`) — two `DataTable`s (invoices, credit memos) scoped to one order with row and toolbar actions — rendered as the order detail page's *Invoices* tab (#100).
 4. **Server-built documents.** `POST /api/sales/orders/{id}/invoices` issues a whole-order invoice and `POST /api/sales/invoices/{id}/credit-memos` credits an invoice in full. Both build the document on the server with `salesCalculationService` and dispatch the existing `sales.invoices.create` / `sales.credit_memos.create` commands, so numbering, undo, events, indexing and the recurring protections stay where they are. The order builder is `buildRecurringDocumentInput` (`lib/recurringDocuments.ts`), which already defaults to factor `1`; it is re-exported under the neutral name `buildOrderDocumentInput` from `lib/orderDocuments.ts`, with no behaviour change.
@@ -60,7 +61,8 @@ lib/orderDocuments.ts                      buildOrderDocumentInput (generalized 
 ```
 
 - **Reused unchanged:** the four existing CRUD routes for writes, `sales.invoices.*` / `sales.credit_memos.*` commands and their undo, numbering (`salesDocumentNumberGenerator`, kinds `invoice` / `credit_memo`), status dictionaries, `recurring_invoice` protection (R5/R10 of the recurring spec), the R13 credit-memo outstanding rule, attachments (`lib/attachment-parent-feature.ts`).
-- **Changed (read gates, each *view* with *manage* as the legacy alternative):** `GET` metadata on the two list routes; `lib/attachment-parent-feature.ts` (`view` action); `api/notes/route.ts` (`noteFeatureByContext` `view` for invoice and credit memo); `entities/lib/entityAcl.ts` `view` for `sales_invoice`, `sales_invoice_line`, `sales_credit_memo`, `sales_credit_memo_line`; `search.ts` `aclFeatures` for invoice and credit-memo results, whose `resolveUrl` now points at the new detail pages instead of the order. `entityAcl` and search configs have no alternative-set field today; Phase 1 adds an optional, additive `legacyView` / `legacyAclFeatures` (alternative all-of sets, evaluated like `checkFeatureSetsWithLegacy`). This touches the `entities` and `search` modules and needs maintainer confirmation.
+- **Changed (read gates, each *view* with *manage* as the legacy alternative):** `GET` metadata on the two list routes; `api/notes/route.ts` (`view` for invoice and credit-memo notes, checked with `checkFeatureSetsWithLegacy`). Search results for invoices and credit memos keep their *manage* gate, but `resolveUrl` now points at the new detail pages instead of the order.
+- **Unchanged until the follow-up spec (D8):** `lib/attachment-parent-feature.ts`, `entities/lib/entityAcl.ts` and the `search.ts` `aclFeatures` for invoices, credit memos and their lines stay on *manage*. Detail pages render custom fields, note attachments and search shortcuts only for users with *manage*, so a view-only user sees no broken section.
 - **Changed (other):** `acl.ts`, `setup.ts`, the recurrence `GET` response (two additive booleans), the order detail page (one tab, added to the hard-coded `tabButtons`).
 - **New:** two detail read routes, two issue routes plus an issue-preview route, four pages, one section component, `lib/orderDocuments.ts`, i18n under `sales.billing.*`.
 - **Write path for issue routes:** the route builds the command context from the request (`ctx.auth`, the request container), not a system-actor context, so audit, command interceptors and undo attribute the write to the user; it holds the container write-key pin for the whole write (`packages/shared/AGENTS.md`, `runWithContainerWritePin`). Inside one transaction it locks the parent row `FOR UPDATE` (the order for *Issue invoice*, the invoice for *Credit in full*), re-checks the refusals, builds the input, dispatches the create command in ambient mode on the same transaction (as `recurringInvoicing.ts` does), commits, then returns the created id and the command's undo token (`x-om-operation`). A double click therefore creates one document and the second request gets the matching `409`.
@@ -93,7 +95,7 @@ The generic `POST /api/sales/invoices` keeps accepting any number of invoices pe
 
 **ACL (`acl.ts`, additive):** `sales.invoices.view` (`dependsOn: ['sales.orders.view']`) and `sales.credit_memos.view` (`dependsOn: ['sales.invoices.view']`); `sales.invoices.manage` and `sales.credit_memos.manage` gain `dependsOn` on their *view* feature. `setup.ts` grants both *view* features to `employee` (`admin` has `sales.*`). Existing tenants: `yarn mercato auth sync-role-acls`.
 
-**Legacy bridge:** every read surface listed under Architecture → Changed accepts `[['sales.invoices.manage']]` (resp. `[['sales.credit_memos.manage']]`) as a deprecated alternative, `earliest-removal=0.13.0`. An `upgrade-notes/unreleased/` fragment lists each read surface, the legacy grant accepted and the declared grant to migrate to, in the format of the #11279 note (`2026-12-10-customer-task-and-dashboard-analytics-grants.md`).
+**Legacy bridge:** the read surfaces listed under Architecture → Changed accept `[['sales.invoices.manage']]` (resp. `[['sales.credit_memos.manage']]`) as a deprecated alternative, `earliest-removal=0.13.0`. An `upgrade-notes/unreleased/` fragment lists each read surface, the legacy grant accepted and the declared grant to migrate to, in the format of the #11279 note (`2026-12-10-customer-task-and-dashboard-analytics-grants.md`).
 
 ## 📝 UI/UX
 
@@ -127,16 +129,20 @@ The generic `POST /api/sales/invoices` keeps accepting any number of invoices pe
 | Risk | Area | Severity | Mitigation | Residual |
 |---|---|---|---|---|
 | Read gate change locks out principals holding only *manage* | API, RBAC | High | `legacyRequireFeatures` bridge on every read surface until 0.13.0; upgrade note; `dependsOn` keeps the ACL editor consistent | Low — after 0.13.0 only for principals not migrated |
-| A read surface is missed and stays *manage*-only | RBAC | Medium | Surfaces enumerated in Architecture; TC-SALES-064 reads every one with a view-only role | Low |
+| View-only users miss custom fields, note attachments and search results | RBAC, UX | Low | Deliberate (D8); the sections are hidden instead of failing; the follow-up spec moves them to *view* | Low until the follow-up lands |
 | Whole-order invoice differs from the order total | money | Medium | Same `salesCalculationService` builder the recurring worker uses; integration test asserts equality with the order totals | Low |
 | Issue route double-bills via the generic `POST /api/sales/invoices` | money | Medium | The generic route is unchanged by design; the UI only uses the guarded issue route | Medium — accepted, matches today |
 | The neutral builder name drifts from the recurring one | recurring | Low | A re-export, not a copy; TC-SALES-058/062 unchanged and green | Low |
 | Large orders (hundreds of lines) slow the detail route | performance | Low | One query per relation, no N+1; lines are not paginated (documents are bounded) | Low |
 
+## Follow-ups
+
+- **Read gates outside `sales` (D8 target) — separate spec, to be written.** Add optional alternative-feature-set fields to the `entities` ACL requirement, the `search` entity config and the attachments parent-feature reader, all additive; then move invoice and credit-memo custom fields, search results and note attachments to *view* with *manage* as the deprecated alternative, and drop the *manage*-only hiding on the detail pages.
+
 ## Migration & Backward Compatibility
 
-- Additive: two ACL features, routes, pages, response fields, optional `legacyView` / `legacyAclFeatures` fields on entity-ACL and search configs. No schema change.
-- Behaviour change: the invoice and credit-memo read surfaces declare *view* instead of *manage*. *Manage* stays accepted through the deprecated legacy bridge (`earliest-removal=0.13.0`), documented in `upgrade-notes/unreleased/`.
+- Additive: two ACL features, routes, pages, response fields. No schema change.
+- Behaviour change: the invoice and credit-memo list routes and notes declare *view* instead of *manage*. *Manage* stays accepted through the deprecated legacy bridge (`earliest-removal=0.13.0`), documented in `upgrade-notes/unreleased/`.
 - Search results for invoices and credit memos open the new detail pages instead of the order.
 - No event, spot id, DI name, import path or command id is renamed or removed; `buildRecurringDocumentInput` stays exported.
 
@@ -152,7 +158,7 @@ The generic `POST /api/sales/invoices` keeps accepting any number of invoices pe
 
 ### Phase 1 — Read
 1. ACL and grants: `acl.ts` *view* features and `dependsOn`, `setup.ts` employee grants, upgrade note. *Unit:* `acl.ts` / `setup.ts` consistency test.
-2. Read gates with the legacy bridge: list routes, attachments, notes, entity ACL (`legacyView`), search (`legacyAclFeatures`, `resolveUrl`). *Unit:* `legacyView` / `legacyAclFeatures` accept the alternative set and nothing else. *Integration (TC-SALES-064):* a view-only role lists invoices and credit memos and reads their attachments, notes and custom fields, and gets `403` on `POST`/`PUT`/`DELETE`; a manage-only role still reads all of them; a role with neither gets `403`.
+2. Read gates with the legacy bridge: list routes and notes; search `resolveUrl` to the detail pages. *Unit:* the notes permission accepts *view* or *manage* for invoice and credit-memo notes and nothing else. *Integration (TC-SALES-064):* a view-only role lists invoices and credit memos and reads their notes, and gets `403` on `POST`/`PUT`/`DELETE`; a manage-only role still reads all of them; a role with neither gets `403`.
 3. List route extras: `credited`, `status` / issue-date filters, order-number search. *Integration (TC-SALES-064):* filters narrow results; cross-tenant ids return nothing.
 4. Detail routes. *Integration (TC-SALES-064):* lines, credit memos, totals (credited, paid, outstanding), `recurringPeriod` and `protected` for a generated invoice; `404` for another organization's id.
 5. Pages and sidebar. *Playwright (TC-SALES-065):* list → detail → order link → back; view-only user sees no actions; an invoice without an order renders.
@@ -180,10 +186,11 @@ The generic `POST /api/sales/invoices` keeps accepting any number of invoices pe
 | ui AGENTS.md | `DataTable`, `CrudForm`, `apiCall`, guarded mutations, dialog shortcuts, DS tokens, i18n | Compliant | — |
 | root AGENTS.md | Integration coverage for every new API and UI path | Planned | TC-SALES-064–068 |
 | BACKWARD_COMPATIBILITY.md | Deprecation protocol for the read-gate change | Compliant | `legacyRequireFeatures` bridge, `earliest-removal=0.13.0`, upgrade-note table |
-| root AGENTS.md | Ask before contract changes or touching several modules | Pending | New ACL features, the read-gate change, and the additive `legacyView` (`entities`) and `legacyAclFeatures` (`search`) fields need maintainers' confirmation on the PR |
+| root AGENTS.md | Ask before contract changes or touching several modules | Pending | New ACL features and the read-gate change need maintainers' confirmation on the PR; the spec stays inside `sales` (D8 defers the `entities`, `search` and attachments changes to a follow-up spec) |
 
 ## Changelog
 
 ### 2026-12-21
 - Created from issue #100 as the follow-up of the recurring orders spec (#13504). Decisions D1–D7 recorded from the author's answers: one phased spec; standalone pages plus an order tab; new *view* features; recurring links to detail pages; whole-order invoicing only (partial is future); line editing waits for PR #13627 and #8067; PDF, email and an accounting register are out of scope.
 - Revised after an independent review: the read-gate change uses the `legacyRequireFeatures` bridge instead of an upgrade action; attachments, notes, custom fields and search join the read surfaces moved to *view*; *Credit in full* refuses any invoice that already has a credit memo and locks the invoice row; an invoice credited in full no longer blocks issuing a new one; the issue preview is its own route; issue routes run with the request's command context and the write-key pin; the builder is re-exported, not generalized; PR #12879 is a precondition for every phase.
+- D8: this spec moves only the API routes and notes to *view*; custom fields, search results and note attachments stay on *manage* until a separate follow-up spec adds alternative feature sets to the `entities`, `search` and attachments contracts (the target).

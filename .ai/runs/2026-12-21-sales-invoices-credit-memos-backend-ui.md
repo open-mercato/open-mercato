@@ -22,8 +22,8 @@ Let staff find and open invoices and credit memos in the backend, with a read-on
 
 ### Phase 1: Read
 1. ACL: `sales.invoices.view`, `sales.credit_memos.view`, `dependsOn`, `setup.ts` grants, upgrade note.
-2. Read gates on list routes, attachments and notes: *view*, with *manage* as the legacy alternative.
-3. Entity-ACL `legacyView` and search `legacyAclFeatures` (additive); sales entries and search `resolveUrl` use them.
+2. Read gates on list routes and notes: *view*, with *manage* as the legacy alternative.
+3. Search results open the new detail pages (`resolveUrl`); custom fields, search and note attachments stay on *manage* (spec D8).
 4. List-route extras: `credited`, status and issue-date filters, order-number search.
 5. Detail routes `GET /api/sales/invoices/{id}` and `GET /api/sales/credit-memos/{id}`.
 6. Invoice and credit-memo list pages and sidebar entries.
@@ -37,7 +37,7 @@ Let staff find and open invoices and credit memos in the backend, with a read-on
 
 ## Risks
 
-- The read-gate change touches `entities` and `search` (additive fields); maintainers confirm on the PR.
+- View-only users do not see custom fields, note attachments or search results until the D8 follow-up spec lands.
 - The PR diff includes #12879's commits until #12879 merges.
 
 ## Progress
@@ -47,8 +47,8 @@ Let staff find and open invoices and credit memos in the backend, with a read-on
 ### Phase 1: Read
 
 - [ ] 1.1 ACL view features, grants and upgrade note
-- [ ] 1.2 Read gates on list routes, attachments and notes
-- [ ] 1.3 Entity ACL and search legacy alternatives
+- [ ] 1.2 Read gates on list routes and notes
+- [ ] 1.3 Search result links to detail pages
 - [ ] 1.4 List route filters and credited amount
 - [ ] 1.5 Invoice and credit memo detail routes
 - [ ] 1.6 List pages and sidebar
