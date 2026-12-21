@@ -471,6 +471,76 @@ describe('resolveOrganizationScope', () => {
       expect(result.filterIds).toBeNull()
       expect(result.selectedId).toBeNull()
     })
+
+    it('does not trust raw auth.isSuperAdmin when RBAC returns a restricted non-superadmin ACL (#5580)', async () => {
+      const em = createMockEm(ALL_ORGS)
+      const rbac = createMockRbac({
+        isSuperAdmin: false,
+        features: ['*'],
+        organizations: [ORG_A_ID],
+      })
+      const result = await resolveOrganizationScope({
+        em,
+        rbac,
+        auth: createAuth({ sub: 'user-scoped', isSuperAdmin: true, orgId: ORG_A_ID }),
+        selectedId: ALL_ORGANIZATIONS_COOKIE_VALUE,
+      })
+
+      expect(result.tenantId).toBe('tenant-1')
+      expect(result.allowedIds).toEqual([ORG_A_ID])
+      expect(result.filterIds).toEqual([ORG_A_ID])
+      expect(result.selectedId).toBe(ORG_A_ID)
+    })
+
+    it('clamps cross-tenant override back to the actor tenant when RBAC denies superadmin (#5580)', async () => {
+      const em = createMockEm(ALL_ORGS)
+      const rbac = {
+        loadAcl: jest.fn(async (_sub: string, scope: { tenantId: string | null }) => {
+          if (scope.tenantId === 'tenant-2') {
+            return { isSuperAdmin: false, features: [], organizations: [] }
+          }
+          return { isSuperAdmin: false, features: ['*'], organizations: [HOME_ID] }
+        }),
+      } as unknown as RbacService
+
+      const result = await resolveOrganizationScope({
+        em,
+        rbac,
+        auth: createAuth({ sub: 'user-scoped', tenantId: 'tenant-1', orgId: HOME_ID, isSuperAdmin: true }),
+        tenantId: 'tenant-2',
+        selectedId: ORG_B_ID,
+      })
+
+      expect(rbac.loadAcl).toHaveBeenNthCalledWith(1, 'user-scoped', { tenantId: 'tenant-2', organizationId: null })
+      expect(rbac.loadAcl).toHaveBeenNthCalledWith(2, 'user-scoped', { tenantId: 'tenant-1', organizationId: HOME_ID })
+      expect(result.tenantId).toBe('tenant-1')
+      expect(result.allowedIds).toEqual([HOME_ID, 'org-home-child'])
+      expect(result.filterIds).toEqual([HOME_ID, 'org-home-child'])
+      expect(result.selectionRejected).toBe(true)
+    })
+
+    it('fails closed and clamps to actor tenant when rbac.loadAcl throws for auth.isSuperAdmin (#5580)', async () => {
+      const em = createMockEm(ALL_ORGS)
+      const rbac = {
+        loadAcl: jest.fn().mockRejectedValue(new Error('rbac unavailable')),
+      } as unknown as RbacService
+
+      const result = await resolveOrganizationScope({
+        em,
+        rbac,
+        auth: createAuth({ sub: 'user-1', tenantId: 'tenant-1', orgId: HOME_ID, isSuperAdmin: true }),
+        tenantId: 'tenant-2',
+        selectedId: ORG_B_ID,
+      })
+
+      expect(result).toEqual({
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+        tenantId: 'tenant-1',
+        selectionRejected: true,
+      })
+    })
   })
 
   // Regression for issue #2228: scope resolution previously issued one
@@ -588,6 +658,58 @@ describe('resolveOrganizationScopeForRequest', () => {
       filterIds: [TARGET_ORG_ID, 'org-1-child'],
       allowedIds: null,
       tenantId: 'target-tenant',
+    })
+  })
+
+  it('clamps cross-tenant cookie override to the actor tenant when RBAC denies auth.isSuperAdmin (#5580)', async () => {
+    const em = createMockEm([ORG_HOME, ORG_A])
+    const rbac = {
+      loadAcl: jest.fn(async (_sub: string, scope: { tenantId: string | null }) => {
+        if (scope.tenantId === 'target-tenant') {
+          return { isSuperAdmin: false, features: [], organizations: [] }
+        }
+        return { isSuperAdmin: false, features: ['*'], organizations: [HOME_ID] }
+      }),
+    }
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        if (name === 'rbacService') return rbac
+        throw new Error(`Unexpected dependency: ${name}`)
+      },
+    }
+
+    const scope = await resolveOrganizationScopeForRequest({
+      container: container as unknown as AwilixContainer,
+      auth: {
+        sub: 'org-scoped-user',
+        tenantId: 'actor-tenant',
+        orgId: HOME_ID,
+        isSuperAdmin: true,
+        roles: ['superadmin'],
+      } as unknown as AuthContext,
+      request: {
+        headers: {
+          get: (name: string) => name === 'cookie'
+            ? `om_selected_tenant=target-tenant; om_selected_org=${ALL_ORGANIZATIONS_COOKIE_VALUE}`
+            : null,
+        },
+      },
+    })
+
+    expect(rbac.loadAcl).toHaveBeenNthCalledWith(1, 'org-scoped-user', {
+      tenantId: 'target-tenant',
+      organizationId: null,
+    })
+    expect(rbac.loadAcl).toHaveBeenNthCalledWith(2, 'org-scoped-user', {
+      tenantId: 'actor-tenant',
+      organizationId: HOME_ID,
+    })
+    expect(scope).toEqual({
+      selectedId: HOME_ID,
+      filterIds: [HOME_ID, 'org-home-child'],
+      allowedIds: [HOME_ID, 'org-home-child'],
+      tenantId: 'actor-tenant',
     })
   })
 })

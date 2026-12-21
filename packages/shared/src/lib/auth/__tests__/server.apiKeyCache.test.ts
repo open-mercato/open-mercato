@@ -1013,6 +1013,57 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
 
       expect(auth).toMatchObject({ isApiKey: true, isSuperAdmin: true })
     })
+
+    it('withholds it from a tenant-less API key without querying RoleAcl (#5580)', async () => {
+      const { Role, RoleAcl } = await import('@open-mercato/core/modules/auth/data/entities')
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      findApiKeyBySecret.mockResolvedValue({
+        id: 'key-no-tenant',
+        name: 'tenantless key',
+        tenantId: null,
+        organizationId: null,
+        rolesJson: ['role-super'],
+        sessionTokenHash: null,
+        sessionUserId: null,
+        sessionSecretEncrypted: null,
+        opencodeSessionId: null,
+        createdBy: null,
+        expiresAt: null,
+        lastUsedAt: null,
+      })
+      emFind.mockImplementation(async (entity: unknown) => {
+        if (entity === Role) return [{ id: 'role-super', name: 'privileged', deletedAt: null }]
+        if (entity === RoleAcl) return [{ isSuperAdmin: true, organizationsJson: null }]
+        return []
+      })
+
+      const auth = await getAuthFromRequest(buildRequest('super-no-tenant'))
+
+      expect(auth).toMatchObject({ isApiKey: true, isSuperAdmin: false, tenantId: null })
+      expect(emFind.mock.calls.some(([entity]) => entity === RoleAcl)).toBe(false)
+    })
+
+    it('scopes the RoleAcl super-admin probe by the key tenantId on both RoleAcl and Role (#5580)', async () => {
+      const { RoleAcl } = await import('@open-mercato/core/modules/auth/data/entities')
+      await resolveWithSuperAdminRole({
+        secret: 'super-tenant-scoped-probe',
+        keyId: 'key-tenant-scoped-probe',
+        keyOrganizationId: null,
+        aclOrganizations: null,
+      })
+
+      const roleAclCall = emFind.mock.calls.find(([entity]) => entity === RoleAcl)
+      expect(roleAclCall?.[1]).toMatchObject({
+        tenantId: 'tenant-1',
+        isSuperAdmin: true,
+        deletedAt: null,
+        role: {
+          id: { $in: ['role-super'] },
+          tenantId: 'tenant-1',
+          deletedAt: null,
+        },
+      })
+    })
   })
 
   it.each([false, true])('projects super-admin only from a live role (deleted: %s)', async (deleted) => {
