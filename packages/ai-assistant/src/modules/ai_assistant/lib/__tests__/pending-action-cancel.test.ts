@@ -8,6 +8,7 @@ import type {
   AiActionCancelledPayload,
   AiActionExpiredPayload,
 } from '../../events'
+import { AiPendingActionStateError } from '../pending-action-types'
 import type { AiPendingAction } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
@@ -75,8 +76,10 @@ function makeRepoStub(initialRow: AiPendingAction) {
       return row as AiPendingAction
     },
   )
+  const getByIdForApprover = jest.fn(async () => row)
   return {
     setStatus,
+    getByIdForApprover,
     get current() {
       return row
     },
@@ -249,5 +252,144 @@ describe('executePendingActionCancel', () => {
     expect(result.status).toBe('cancelled')
     expect(consoleWarnSpy).toHaveBeenCalled()
     consoleWarnSpy.mockRestore()
+  })
+
+  it('passes expectedStatus=pending on cancel so concurrent state changes are caught atomically', async () => {
+    const repo = makeRepoStub(makeAction())
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+    const clock = new Date('2026-04-18T10:05:00.000Z')
+
+    await executePendingActionCancel({
+      action: makeAction(),
+      ctx: makeCtx(),
+      repo: repo as unknown as never,
+      emitEvent,
+      now: clock,
+    })
+
+    const [, nextStatus, , extra] = repo.setStatus.mock.calls[0]
+    expect(nextStatus).toBe('cancelled')
+    expect(extra).toMatchObject({ expectedStatus: 'pending' })
+  })
+
+  it('returns cancelled without re-emitting when another cancel wins the race', async () => {
+    const cancelledRow = makeAction({
+      status: 'cancelled' as never,
+      executionResult: { error: { code: 'cancelled_by_user', message: 'First cancel' } } as never,
+    })
+    const repo = makeRepoStub(cancelledRow)
+    repo.setStatus.mockRejectedValueOnce(new AiPendingActionStateError('cancelled', 'cancelled'))
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+    const clock = new Date('2026-04-18T10:05:00.000Z')
+
+    const result = await executePendingActionCancel({
+      action: makeAction(),
+      ctx: makeCtx(),
+      repo: repo as unknown as never,
+      emitEvent,
+      now: clock,
+    })
+
+    expect(result).toEqual({ row: cancelledRow, status: 'cancelled' })
+    expect(emitEvent).not.toHaveBeenCalled()
+  })
+
+  it('returns expired without re-emitting when expiry wins the race against cancel', async () => {
+    const expiredRow = makeAction({ status: 'expired' as never })
+    const repo = makeRepoStub(expiredRow)
+    repo.setStatus.mockRejectedValueOnce(new AiPendingActionStateError('expired', 'cancelled'))
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+    const clock = new Date('2026-04-18T10:05:00.000Z')
+
+    const result = await executePendingActionCancel({
+      action: makeAction(),
+      ctx: makeCtx(),
+      repo: repo as unknown as never,
+      emitEvent,
+      now: clock,
+    })
+
+    expect(result).toEqual({ row: expiredRow, status: 'expired' })
+    expect(emitEvent).not.toHaveBeenCalled()
+  })
+
+  it('rethrows AiPendingActionStateError when confirm wins the race against cancel', async () => {
+    const confirmedRow = makeAction({ status: 'confirmed' as never })
+    const repo = makeRepoStub(confirmedRow)
+    repo.setStatus.mockRejectedValueOnce(new AiPendingActionStateError('confirmed', 'cancelled'))
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+    const clock = new Date('2026-04-18T10:05:00.000Z')
+
+    await expect(
+      executePendingActionCancel({
+        action: makeAction(),
+        ctx: makeCtx(),
+        repo: repo as unknown as never,
+        emitEvent,
+        now: clock,
+      }),
+    ).rejects.toBeInstanceOf(AiPendingActionStateError)
+    expect(emitEvent).not.toHaveBeenCalled()
+  })
+
+  it('reconciles a concurrent cancel or expiry when the expired short-circuit loses the lock', async () => {
+    const expiredRow = makeAction({ status: 'expired' as never })
+    const repo = makeRepoStub(expiredRow)
+    repo.setStatus.mockRejectedValueOnce(new AiPendingActionStateError('expired', 'expired'))
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+    const clock = new Date('2026-04-18T10:05:00.000Z')
+
+    const result = await executePendingActionCancel({
+      action: makeAction({ expiresAt: new Date('2020-01-01T00:00:00.000Z') }),
+      ctx: makeCtx(),
+      repo: repo as unknown as never,
+      emitEvent,
+      now: clock,
+    })
+
+    expect(result).toEqual({ row: expiredRow, status: 'expired' })
+    expect(emitEvent).not.toHaveBeenCalled()
+  })
+
+  it('rethrows AiPendingActionStateError when confirm wins the lock against an expired cancel attempt', async () => {
+    const confirmedRow = makeAction({ status: 'confirmed' as never })
+    const repo = makeRepoStub(confirmedRow)
+    repo.setStatus.mockRejectedValueOnce(new AiPendingActionStateError('confirmed', 'expired'))
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+    const clock = new Date('2026-04-18T10:05:00.000Z')
+
+    await expect(
+      executePendingActionCancel({
+        action: makeAction({ expiresAt: new Date('2020-01-01T00:00:00.000Z') }),
+        ctx: makeCtx(),
+        repo: repo as unknown as never,
+        emitEvent,
+        now: clock,
+      }),
+    ).rejects.toBeInstanceOf(AiPendingActionStateError)
+    expect(emitEvent).not.toHaveBeenCalled()
+  })
+
+  it('passes canApproveAny for non-agent rows when reconciling a lost cancel race', async () => {
+    const mcpRow = makeAction({ channel: 'mcp' as never, status: 'expired' as never })
+    const repo = makeRepoStub(mcpRow)
+    repo.setStatus.mockRejectedValueOnce(new AiPendingActionStateError('expired', 'cancelled'))
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+    const clock = new Date('2026-04-18T10:05:00.000Z')
+
+    const result = await executePendingActionCancel({
+      action: makeAction({ channel: 'mcp' as never }),
+      ctx: makeCtx(),
+      repo: repo as unknown as never,
+      emitEvent,
+      now: clock,
+    })
+
+    expect(result).toEqual({ row: mcpRow, status: 'expired' })
+    expect(repo.getByIdForApprover).toHaveBeenCalledWith(
+      'pa_1',
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+      { userId: 'user-1', canApproveAny: true },
+    )
   })
 })
