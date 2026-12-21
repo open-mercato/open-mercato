@@ -153,7 +153,7 @@ Ship both phases in one implementation PR after local end-to-end verification.
 
 1. **Characterize the current behavior.** Run the template, token and CSP tests named under Delta against existing behavior. Add missing baseline assertions for template defaults and nullable endpoints before changing them.
 2. **Resolve configuration and launch the service.** Test the mode matrix, absent module, compiled app resolution, secret handling, failed startup, port collision, readiness and signal cleanup. Verify doctor output and redaction, then enable the fresh scaffold default.
-3. **Wire runtime discovery and deployment.** Test token and CSP parity, the actual proxy upgrade with original origin and query, generation after restore, rejected origins, 503 readiness and production startup without a secret. Verify an endpoint change on the same build.
+3. **Wire runtime discovery and deployment.** Test token and CSP parity, the actual proxy upgrade with original origin and query, generation after restore, rejected origins, 503 readiness and production startup without a secret. Verify two endpoint changes and explicit off on the same build in `TC-DOCUMENTS-032.spec.ts`.
 
 ### Phase 2 — Recovery
 
@@ -179,7 +179,17 @@ Ship both phases in one implementation PR after local end-to-end verification.
 | Core, shared and UI guidance | Existing authorization, guarded content writes, i18n and lazy editor boundaries retained. No new entities, event contracts, caches or CRUD surface. |
 | Specs and QA AGENTS | Scoped integration fixtures, lifecycle tests and rollback specified. Execution evidence belongs to the implementation. |
 
+## Implementation and verification
+
+- Startup uses the installed Documents package, a bounded IPC readiness handshake and one supervised child. A busy default development port triggers a retry on a free loopback port. An explicit port stays fixed. The supervisor retries unexpected exits up to three times. The development marker contains only a PID and port and is withdrawn when shutdown begins.
+- The editor remounts the collaboration session after the latest guarded save and a fresh content read. It cancels recovery on intervening edits, navigation or conflict. Already synchronized providers keep their existing reconnection path.
+- The generated standalone app was tested using locally packed packages, a disposable PostgreSQL instance and the template configuration. TC-DOCUMENTS-031 exercised delayed sync, fallback editing, retry, a named cursor, two-way edits, persistence after reload and a downgrade to viewer. The Nginx example was checked with a local TLS upgrade and a test upstream that recorded the original Origin and generation query.
+- Repeating the standalone run with 4101 occupied verified automatic port selection, doctor discovery, two-editor recovery, marker removal and socket release. The production integration run passed TC-DOCUMENTS-031 and TC-DOCUMENTS-032. The native app typecheck and Documents bundle budgets passed against that build.
+- [Runtime capability](capabilities/documents-collaboration-runtime.md) and [deployment guide](../../packages/documents/README.md#realtime-collaboration-sidecar-m2).
+
 ## Changelog
+
+- 2026-12-21 — Implemented the two phases together and added TC-DOCUMENTS-031 and TC-DOCUMENTS-032.
 
 - 2026-12-21 — Specified managed development startup, production routing, diagnostics and recovery for #13685.
 
