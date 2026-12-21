@@ -7,6 +7,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import CustomerRoleDetailPage from '../page'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CrudFormGroupComponentProps } from '@open-mercato/ui/backend/CrudForm'
 
 const readApiResultOrThrowMock = jest.fn()
@@ -211,5 +212,29 @@ describe('customer role detail page portal permissions', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Built-in permissions are still available.')
     expect(screen.getByText('View orders')).toBeTruthy()
     expect(screen.queryByText('Time reports')).toBeNull()
+  })
+
+  it('reports a rejected catalog request while keeping built-in permissions available', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ id: 'role-123', name: 'Buyers', features: [], isDefault: false })
+    const requestError = new Error('Catalog request failed')
+    jest.mocked(apiCall).mockRejectedValueOnce(requestError)
+    const reportError = jest.fn()
+    const unregisterReporter = registerTelemetryErrorReporter(reportError)
+
+    try {
+      const props = await renderRolePage('role-123')
+      const PermissionsEditor = permissionsEditorOf(props)
+      renderWithProviders(<PermissionsEditor values={{ features: [] }} setValue={jest.fn()} errors={{}} />)
+
+      expect((await screen.findByRole('alert')).textContent).toContain('Built-in permissions are still available.')
+      expect(screen.getByText('View orders')).toBeTruthy()
+      expect(screen.queryByText('Time reports')).toBeNull()
+      expect(reportError).toHaveBeenCalledWith(requestError, {
+        module: 'customer_accounts',
+        code: 'customer_accounts.portal_feature_catalog_load_failed',
+      })
+    } finally {
+      unregisterReporter()
+    }
   })
 })

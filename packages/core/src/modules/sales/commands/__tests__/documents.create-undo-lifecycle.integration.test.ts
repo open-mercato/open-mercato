@@ -262,13 +262,25 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
     })
     const createdLog = await persistedEntry(created.logEntry!.id!, scope, false, true)
     const createdId = created.result[documentKey]
+    const original = await orm.em.fork().findOneOrFail<SalesInvoice | SalesCreditMemo>(document, { ...scope, id: createdId })
+    const originalNumber = original instanceof SalesInvoice ? original.invoiceNumber : original.creditMemoNumber
     await bus.undo(createdLog.undoToken!, buildCtx(scope))
     expect(await orm.em.fork().findOne<SalesInvoice | SalesCreditMemo>(document, { ...scope, id: createdId })).toBeNull()
+
+    const generate = jest.fn(async () => ({ number: 'Unexpected next number' }))
+    const redoContext = buildCtx(scope)
+    redoContext.container.register({ salesDocumentNumberGenerator: asValue({ generate }) })
+    const undoneEntry = await orm.em.fork().findOneOrFail(ActionLog, { id: createdLog.id, ...scope })
     const recreated = await bus.execute<Record<string, unknown>, Record<string, string>>(`${commands}.create`, {
-      input: createInput, ctx: buildCtx(scope), redoLogEntry: createdLog,
+      input: createInput, ctx: redoContext, redoLogEntry: undoneEntry,
     })
     const id = recreated.result[documentKey]
+    expect(id).toBe(createdId)
+    expect(generate).not.toHaveBeenCalled()
     const scopedId = { ...scope, id }
+    const restored = await orm.em.fork().findOneOrFail<SalesInvoice | SalesCreditMemo>(document, scopedId)
+    const numberField = kind === 'invoice' ? 'invoiceNumber' : 'creditMemoNumber'
+    expect(restored).toMatchObject({ [numberField]: originalNumber, issueDate: original.issueDate })
 
     const updated = await bus.execute(`${commands}.update`, {
       input: { ...scopedId, metadata: { note: 'Edited document' } }, ctx: buildCtx(scope),
@@ -292,6 +304,59 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
       expect(restored.metadata).toEqual({ note: 'Edited document' })
     }
     for (const entry of [createdLog, updatedLog, deletedLog]) expect(entry.commandPayload).not.toHaveProperty('undo')
+  }, 60_000)
+
+  it.each([
+    ['order', 'update'],
+    ['order', 'lines.upsert'],
+    ['order', 'lines.delete'],
+    ['quote', 'update'],
+    ['quote', 'lines.upsert'],
+    ['quote', 'lines.delete'],
+  ] as const)('refuses %s %s undo if another editor saved a later header change', async (kind, command) => {
+    const { scope } = await seed()
+    const bus = new CommandBus()
+    const documentKey = kind === 'order' ? 'orderId' : 'quoteId'
+    const prefix = 'sales.' + kind + 's'
+    const original = await bus.execute<Record<string, unknown>, CreateResult>(prefix + '.create', {
+      input: { ...scope, currencyCode: 'USD', lines: [...lineInputs(), { ...lineInputs()[0], name: 'Item B' }] },
+      ctx: buildCtx(scope),
+    })
+    const id = original.result[documentKey]!
+    const header = kind === 'order' ? SalesOrder : SalesQuote
+    const line = kind === 'order' ? SalesOrderLine : SalesQuoteLine
+    const parent = { ...scope, [kind]: id }
+    const editedLine = await orm.em.fork().findOneOrFail<SalesOrderLine | SalesQuoteLine>(line, { ...parent, name: 'Item B' })
+    const firstInput = command === 'update'
+      ? { ...scope, id, comment: 'First edit' }
+      : { body: {
+        ...scope, [documentKey]: id, id: editedLine.id,
+        ...(command === 'lines.upsert' ? { ...lineInputs()[0], name: 'Revised item B' } : {}),
+      } }
+    const earlier = await bus.execute(prefix + '.' + command, { input: firstInput, ctx: buildCtx(scope) })
+    const entry = await persistedEntry(earlier.logEntry!.id!, scope, true, true)
+
+    const laterContext = {
+      ...buildCtx(scope),
+      auth: { sub: randomUUID(), tenantId: scope.tenantId, orgId: scope.organizationId },
+    }
+    await bus.execute(prefix + '.update', {
+      input: { ...scope, id, comment: 'Saved by the next editor' },
+      ctx: laterContext,
+    })
+    const readLines = async () => {
+      const records = await orm.em.fork().find<SalesOrderLine | SalesQuoteLine>(line, parent, { orderBy: { id: 'asc' } })
+      return records.map(({ id: lineId, name, quantity }) => ({ id: lineId, name, quantity }))
+    }
+    const laterLines = await readLines()
+
+    await expect(bus.undo(entry.undoToken!, buildCtx(scope))).rejects.toMatchObject({ status: 409 })
+    const reader = orm.em.fork()
+    expect(await reader.findOneOrFail<SalesOrder | SalesQuote>(header, { ...scope, id }))
+      .toMatchObject({ comments: 'Saved by the next editor' })
+    expect(await readLines()).toEqual(laterLines)
+    expect(await reader.findOneOrFail(ActionLog, { id: entry.id, ...scope }))
+      .toMatchObject({ executionState: 'done' })
   }, 60_000)
 
   function lifecycle(): LifecycleEvent[] {
