@@ -421,6 +421,7 @@ test.describe('TC-CAT-043: catalog bulk-delete organization scope (#6523)', () =
           'catalog.products.manage',
           'currencies.view',
           'dictionaries.view',
+          'progress.view',
         ],
         organizations: [orgAId, orgBId],
       });

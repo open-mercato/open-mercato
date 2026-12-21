@@ -31,7 +31,14 @@ export type CatalogProductBulkDeleteSummary = {
 const BULK_DELETE_CACHE_ALIASES = ['catalog.products', 'catalog.price']
 
 function normalizeOrganizationIds(ids: readonly string[]): string[] {
-  return Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.trim().length > 0)))
+  return Array.from(
+    new Set(
+      ids
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0),
+    ),
+  )
 }
 
 type NormalizedBulkDeleteScope = {

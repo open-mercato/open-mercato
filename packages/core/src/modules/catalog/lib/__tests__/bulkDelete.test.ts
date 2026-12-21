@@ -388,7 +388,7 @@ describe('deleteCatalogProductsWithProgress', () => {
     const { container, progressService } = buildContainer(execute)
     const scope = {
       organizationId: 'org-parent',
-      organizationIds: ['org-parent', 'org-child', 'org-parent', '  '],
+      organizationIds: ['  org-parent  ', 'org-child', 'org-parent', '  '],
       tenantId: 'tenant-1',
       userId: 'user-1',
     }
