@@ -12,6 +12,8 @@ Risks: privileged event must never execute fork code. Keep release-automation ap
 ### Phase 1: Repair and validate
 
 - [x] 1.1 Confirm fork event admission and explicit fork exclusion.
-- [ ] 1.2 Implement trusted merged-fork eligibility and security regression cases.
+- [x] 1.2 Implement trusted merged-fork eligibility and security regression cases.
 - [ ] 1.3 Run focused checks and inspect release patch prerequisites statically.
 - [ ] 1.4 Obtain review and publish main repair if permitted; report remaining release steps.
+
+Local runner: focused Node test command (release-workflow, fork-gated-workflows, workflow-cache-poisoning) passed 29/29. No dependency installation, app build, DB, browser or budgeted QA.
