@@ -1,3 +1,4 @@
+import { isEntityIndexStrategyAllowed } from '../lib/entity-strategy-policy'
 import type { SearchService } from '../service'
 import type {
   SearchModuleConfig,
@@ -8,6 +9,7 @@ import type {
   SearchResultLink,
 } from '../types'
 import type { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
+import { VECTOR_SOURCE_EXCLUDED } from '../strategies/vector.strategy'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { Queue } from '@open-mercato/queue'
@@ -248,10 +250,12 @@ export class SearchIndexer {
     let url: string | undefined
     let links: SearchResultLink[] | undefined
     let checksumSource: unknown | undefined
+    let vectorSourceExcluded = false
 
     if (config.buildSource) {
       try {
         const source = await config.buildSource(buildContext)
+        vectorSourceExcluded = source === null
         if (source) {
           text = source.text ?? []
           if (source.presenter) presenter = source.presenter
@@ -321,6 +325,7 @@ export class SearchIndexer {
       links,
       text,
       checksumSource,
+      ...(vectorSourceExcluded ? { [VECTOR_SOURCE_EXCLUDED]: true } : {}),
     }
   }
 
@@ -562,6 +567,14 @@ export class SearchIndexer {
             await this.searchService.bulkIndex(records)
             result.recordsIndexed += records.length
           } catch (error) {
+            if (result.success) {
+              result.success = false
+              result.errors.push({
+                entityId: params.entityId,
+                error: error instanceof Error ? error.message : String(error),
+              })
+            }
+            reportSearchError('SearchIndexer', error, 'search.reindex_write_failed', { entityId: params.entityId })
             searchDebugWarn('SearchIndexer', 'Failed to bulk index records', {
               entityId: params.entityId,
               recordCount: records.length,
@@ -681,6 +694,8 @@ export class SearchIndexer {
       jobsEnqueued: 0,
       errors: [],
     }
+
+    if (!isEntityIndexStrategyAllowed(params.entityId, 'fulltext', this.moduleConfigs)) return result
 
     const fulltext = this.getFulltextStrategy()
     if (!fulltext) {
@@ -911,6 +926,8 @@ export class SearchIndexer {
       errors: [],
     }
 
+    if (!isEntityIndexStrategyAllowed(params.entityId, 'vector', this.moduleConfigs)) return result
+
     // If useQueue is requested but no queue is available, return error
     if (params.useQueue !== false && !this.vectorQueue) {
       result.success = false
@@ -1022,6 +1039,14 @@ export class SearchIndexer {
                 })
                 totalProcessed++
               } catch (error) {
+                if (result.success) {
+                  result.success = false
+                  result.errors.push({
+                    entityId,
+                    error: error instanceof Error ? error.message : String(error),
+                  })
+                }
+                reportSearchError('SearchIndexer', error, 'search.reindex_write_failed', { entityId, strategy: 'vector' })
                 searchDebugWarn('SearchIndexer', 'Failed to index record to vector', {
                   entityId,
                   recordId,
@@ -1168,10 +1193,12 @@ export class SearchIndexer {
       let url: string | undefined
       let links: SearchResultLink[] | undefined
       let checksumSource: unknown | undefined
+      let vectorSourceExcluded = false
 
       if (config.buildSource) {
         try {
           const source = await config.buildSource(buildContext)
+          vectorSourceExcluded = source === null
           if (source) {
             text = source.text ?? []
             if (source.presenter) presenter = source.presenter
@@ -1229,6 +1256,7 @@ export class SearchIndexer {
         links,
         text,
         checksumSource,
+        ...(vectorSourceExcluded ? { [VECTOR_SOURCE_EXCLUDED]: true } : {}),
       })
     }
 
