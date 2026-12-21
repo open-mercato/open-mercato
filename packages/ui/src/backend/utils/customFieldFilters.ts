@@ -87,20 +87,16 @@ export function buildFilterDefsFromCustomFields(defs: CustomFieldDefDto[]): Filt
       }
       f.push(base)
     } else if (d.kind === 'text' && d.multi) {
-      // Multi-text custom field → use tags input in filters
       const base: FilterDef = {
         id: `${id}In`,
         label,
         type: 'tags',
-        // If static options provided, pass them for suggestions
         options: normalizeOptions(d.options),
-      } as any
-      // Enable async suggestions when optionsUrl provided
-      if (d.optionsUrl) {
-        ;(base as any).loadOptions = async (query?: string) => {
-          const url = buildOptionsUrl(d.optionsUrl!, query)
-          return loadRemoteOptions(url)
-        }
+        allowCustomValues: true,
+      }
+      const optionsUrl = d.optionsUrl
+      if (optionsUrl) {
+        base.loadOptions = async (query?: string) => loadRemoteOptions(buildOptionsUrl(optionsUrl, query))
       }
       f.push(base)
     } else {
