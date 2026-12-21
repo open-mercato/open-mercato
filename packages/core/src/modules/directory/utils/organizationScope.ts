@@ -394,7 +394,7 @@ export async function resolveOrganizationScope({
     || (effectiveSuperAdmin && noOrgSelection)
   const initialSelected =
     normalizedSelectedId
-    ?? (widenToAllOrgs ? null : accountOrgId ?? null)
+    ?? (explicitAllOrgsChoice || widenToAllOrgs ? null : accountOrgId ?? null)
   // A selection is only honored when it resolves to a real, non-deleted org for
   // this tenant. `orgDescendants` holds exactly the existing orgs among the
   // candidate ids, so a stale/dead id (e.g. a selected-org cookie or JWT org
