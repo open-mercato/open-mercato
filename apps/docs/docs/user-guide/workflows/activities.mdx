@@ -350,11 +350,15 @@ Provide `duration` or `until` — a WAIT activity with neither is rejected when 
 saved. Prefer `"async": true` so the delay is scheduled on the queue instead of blocking the
 worker.
 
-A synchronous WAIT longer than one minute that is the **last** activity of its transition is
-scheduled on the queue automatically, exactly as if it were marked async, so a wait of weeks or
-months (for example `"P90D"`) holds the run for its full length. A synchronous WAIT longer than
-~24.8 days that is followed by other activities is refused with an error rather than resolving
-early — move it to the end of the transition, mark it async, or use a `WAIT_FOR_TIMER` step.
+A synchronous WAIT that is the **last** activity of its transition is scheduled on the queue
+automatically once it exceeds the inline threshold (one minute by default, or lower when
+`DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` is tighter — e.g. 22.5 s with a 30 s database timeout), so a
+wait of minutes, weeks, or months (for example `"P90D"`) holds the run for its full length without
+keeping a database transaction open. A synchronous WAIT that cannot be queued (followed by other
+activities, or inside an `AUTOMATED` step) is refused immediately when it — or consecutive inline
+WAITs in the same activity batch — would outlive the safe database idle-in-transaction limit or
+Node's ~24.8-day timer ceiling; move it to the end of the transition, mark it async, or use a
+`WAIT_FOR_TIMER` step.
 
 ## Execution Modes
 
