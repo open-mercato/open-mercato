@@ -6,6 +6,11 @@ import path from 'node:path'
  * (`@open-mercato/shared`, DI seams such as `organizationScopeService` and
  * `organizationHierarchyService`) and imports no other core module.
  * Tests and integration specs are excluded; they may use shared core fixtures.
+ *
+ * `ALLOWED_CROSS_MODULE_IMPORTS` lists the known exceptions. The currencies list
+ * route resolves the feature-scoped selected organization through directory's
+ * `resolveAuthorizedOrganizationIdForRequest` (#13109) until a host contract
+ * exposes the same 403/422 semantics.
  */
 
 const MODULE_ROOT = path.resolve(__dirname, '..')
@@ -18,6 +23,9 @@ const SIBLING_MODULES = new Set(
 )
 const SPECIFIER_PATTERN = /(?:from\s+|import\s*\(\s*|require\s*\(\s*|import\s+)['"]([^'"]+)['"]/g
 const PACKAGE_MODULE_PATTERN = /^@open-mercato\/core\/modules\/([^/]+)/
+const ALLOWED_CROSS_MODULE_IMPORTS = new Set([
+  `${path.join('api', 'currencies', 'route.ts')} -> directory (@open-mercato/core/modules/directory/utils/organizationScope)`,
+])
 
 function collectSourceFiles(dir: string, acc: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -50,7 +58,9 @@ function findCrossModuleImports(files: string[]): string[] {
     const source = fs.readFileSync(file, 'utf8')
     for (const match of source.matchAll(SPECIFIER_PATTERN)) {
       const owner = foreignModuleOf(file, match[1])
-      if (owner) offenders.push(`${path.relative(MODULE_ROOT, file)} -> ${owner} (${match[1]})`)
+      if (!owner) continue
+      const offender = `${path.relative(MODULE_ROOT, file)} -> ${owner} (${match[1]})`
+      if (!ALLOWED_CROSS_MODULE_IMPORTS.has(offender)) offenders.push(offender)
     }
   }
   return offenders
