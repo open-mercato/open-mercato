@@ -4,7 +4,12 @@ import type { RateLimitResult } from '@open-mercato/shared/lib/ratelimit/types'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import {
   buildCheckoutRateLimitKey,
+  buildCheckoutSessionScopedRateLimitKey,
   checkoutPasswordRateLimitConfig,
+  checkoutSessionCreateRateLimitConfig,
+  checkoutSessionMutateIpRateLimitConfig,
+  checkoutSessionMutateSessionRateLimitConfig,
+  checkoutSessionOtherGetRateLimitConfig,
   checkoutPublicViewRateLimitConfig,
   checkoutStatusRateLimitConfig,
   checkoutSubmitRateLimitConfig,
@@ -459,5 +464,106 @@ describe('checkout password limits', () => {
     expect(keys[1]).toMatch(/^checkout-password:link:[a-f0-9]{64}$/)
     expect(keys[1]).not.toBe(`checkout-password:link:${createHash('sha256').update('morning').digest('hex')}`)
     expect(keys[3]).toBe('checkout-password:global')
+  })
+})
+
+describe('enforceCheckoutRateLimit keyOverride (session buckets)', () => {
+  const allowed: RateLimitResult = { allowed: true, remainingPoints: 59, msBeforeNext: 0, consumedPoints: 1 }
+  const rejected: RateLimitResult = { allowed: false, remainingPoints: 0, msBeforeNext: 10_000, consumedPoints: 61 }
+
+  beforeEach(() => {
+    jest.mocked(resolveTranslations).mockRejectedValue(new Error('outside a request scope'))
+  })
+
+  function containerWith(consume: jest.Mock | null) {
+    return {
+      hasRegistration: (name: string) => name !== 'rateLimiterService' || consume !== null,
+      resolve: (name: string) => {
+        if (name === 'rateLimiterService' && consume) return { trustProxyDepth: 1, consume }
+        throw new Error(`Unknown dependency: ${name}`)
+      },
+    }
+  }
+
+  const req = () => new Request('https://shop.example/api/checkout/sessions/current', {
+    method: 'PATCH',
+    headers: { 'x-forwarded-for': '203.0.113.10' },
+  })
+
+  it('keys the bucket by the override alone, never by the IP or a resource', async () => {
+    const consume = jest.fn().mockResolvedValue(allowed)
+    const resolveResource = jest.fn()
+    const key = buildCheckoutSessionScopedRateLimitKey('checkout-session-mutate', 'a'.repeat(64))
+    const result = await enforceCheckoutRateLimit({
+      req: req(),
+      container: containerWith(consume),
+      config: checkoutSessionMutateSessionRateLimitConfig,
+      namespace: 'checkout-session-mutate',
+      errorMessage: 'Rate limited',
+      posture: 'fail-closed',
+      keyOverride: key,
+      resolveResource,
+    })
+    expect(result).toBeNull()
+    expect(consume).toHaveBeenCalledTimes(1)
+    expect(consume.mock.calls[0][0]).toBe(`checkout-session-mutate:session:${'a'.repeat(64)}`)
+    expect(resolveResource).not.toHaveBeenCalled()
+  })
+
+  it('answers 429 from the override bucket and 503 fail-closed without a limiter', async () => {
+    const limited = await enforceCheckoutRateLimit({
+      req: req(),
+      container: containerWith(jest.fn().mockResolvedValue(rejected)),
+      config: checkoutSessionMutateSessionRateLimitConfig,
+      namespace: 'checkout-session-mutate',
+      errorMessage: 'Rate limited',
+      posture: 'fail-closed',
+      keyOverride: 'checkout-session-mutate:session:hash',
+    })
+    expect(limited?.status).toBe(429)
+
+    const unavailable = await enforceCheckoutRateLimit({
+      req: req(),
+      container: containerWith(null),
+      config: checkoutSessionMutateSessionRateLimitConfig,
+      namespace: 'checkout-session-mutate',
+      errorMessage: 'Rate limited',
+      posture: 'fail-closed',
+      keyOverride: 'checkout-session-mutate:session:hash',
+    })
+    expect(unavailable?.status).toBe(503)
+  })
+
+  it('lets a fail-open read through without a limiter', async () => {
+    const result = await enforceCheckoutRateLimit({
+      req: req(),
+      container: containerWith(null),
+      config: checkoutSessionOtherGetRateLimitConfig,
+      namespace: 'checkout-session-other-get',
+      errorMessage: 'Rate limited',
+      posture: 'fail-open',
+      keyOverride: 'checkout-session-other-get:session:hash',
+    })
+    expect(result).toBeNull()
+  })
+
+  it('refuses keyOverride combined with checkoutSlug as a programming error', async () => {
+    await expect(enforceCheckoutRateLimit({
+      req: req(),
+      container: containerWith(jest.fn().mockResolvedValue(allowed)),
+      config: checkoutSessionMutateSessionRateLimitConfig,
+      namespace: 'checkout-session-mutate',
+      errorMessage: 'Rate limited',
+      posture: 'fail-closed',
+      keyOverride: 'checkout-session-mutate:session:hash',
+      checkoutSlug: 'donate',
+    })).rejects.toThrow('[internal]')
+  })
+
+  it('ships the §13 session budgets', () => {
+    expect(checkoutSessionCreateRateLimitConfig).toMatchObject({ points: 20, duration: 60 })
+    expect(checkoutSessionMutateSessionRateLimitConfig).toMatchObject({ points: 60, duration: 60 })
+    expect(checkoutSessionMutateIpRateLimitConfig).toMatchObject({ points: 120, duration: 60 })
+    expect(checkoutSessionOtherGetRateLimitConfig).toMatchObject({ points: 120, duration: 60 })
   })
 })

@@ -16,7 +16,7 @@ const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000';
 const BRANDING_API = '/api/directory/organization-branding';
 const ORGANIZATIONS_API = '/api/directory/organizations';
 const WIDE_PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAeAAAAB4CAIAAACl9LZYAAABv0lEQVR4nO3UQQ3AIAAAMYQgAE2TM00IXMKb/+7RpBo65rNTFgDH+H1kQQNcCRogStAAUYIGiBI0QJSgAaIEDRAlaIAoQQNECRogStAAUYIGiBI0QJSgAaIEDRAlaIAoQQNECRogStAAUYIGiBI0QJSgAaIEDRAlaIAoQQNECRogStAAUYIGiBI0QJSgAaIEDRAlaIAoQQNECRogStAAUYIGiBI0QJSgAaIEDRAlaIAoQQNECRogStAAUYIGiBI0QJSgAaIEDRAlaIAoQQNECRogStAAUWO+O2UBcAgaIErQAFGCBogSNECUoAGiBA0QJWiAKEEDRAkaIErQAFGCBogSNECUoAGiBA0QJWiAKEEDRAkaIErQAFGCBogSNECUoAGiBA0QJWiAKEEDRAkaIErQAFGCBogSNECUoAGiBA0QJWiAKEEDRAkaIErQAFGCBogSNECUoAGiBA0QJWiAKEEDRAkaIErQAFGCBogSNECUoAGiBA0QJWiAKEEDRAkaIErQAFGCBoj6ALkNDPDERRVMAAAAAElFTkSuQmCC',
+  'iVBORw0KGgoAAAANSUhEUgAAAeAAAAB4CAIAAACl9LZYAAAB/UlEQVR42u3UQQkAMAwAsSrpe8ImrCImbBKqoZ/BIBAJx0XuAzBya/FASA0waIMGDBqDBgzaoAGDxqABgzZoAIM2aMCgMWjAoA0aMGgMGjBogwYwaIMGDBqDBgzaoAGDxqABgzZowKAxaMCgDRrAoA0aMGgMGjBogwYMGoMGDNqgAQzaoAGDxqABgzZowKAxaMCgDRowaAwaMGiDBjBogwYMGoMGDNqgAYPGoAGDNmgAgzZowKAxaMCgDRowaAwaMGiDBjBogwYM2qDVBhi0QQMGjUEDBm3QgEFj0IBBGzSAQRs0YNAYNGDQBg0YNAYNGLRBAxi0QQMGjUEDBm3QgEFj0IBBGzRg0Bg0YNAGDWDQBg0YNAYNGLRBAwaNQQMGbdAABm3QgEFj0IBBGzRg0Bg0YNAGDRg0Bg0YtEEDGLRBAwaNQQMGbdCAQWPQgEEbNIBBGzRg0Bg0YNAGDRg0Bg0YtEEDGLRBAwZt0GoDDNqgAYPGoAGDNmjAoDFowKANGsCgDRowaAwaMGiDBgwagwYM2qABDNqgAYPGoAGDNmjAoDFowKANGjBoDBowaIMGMGiDBgwagwYM2qABg8agAYM2aACDNmjAoDFowKANGjBoDBowaIMGDBqDBgzaoAEM2qABg8agAYM2aMCgMWjAoA0awKANGjBoDBow6D80BlsYJAfyzBIAAAAASUVORK5CYII=',
   'base64',
 );
 
@@ -138,8 +138,9 @@ test.describe('TC-DIR-015: Sidebar logo aspect-ratio rendering', () => {
       await expect(sidebarLogo).toHaveClass(/object-contain/);
       await expect(sidebarLogo).not.toHaveClass(/rounded-full/);
 
-      const metrics = await sidebarLogo.evaluate((img) => {
+      const metrics = await sidebarLogo.evaluate(async (img) => {
         const element = img as HTMLImageElement;
+        await element.decode();
         const box = element.getBoundingClientRect();
         return {
           width: box.width,

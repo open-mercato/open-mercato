@@ -8,6 +8,10 @@ export const features = [
   { id: 'customer_groups.credit.view', title: 'View credit accounts', module: 'customer_groups' },
   { id: 'customer_groups.credit.manage', title: 'Manage credit limits', module: 'customer_groups', dependsOn: ['customer_groups.credit.view'] },
   { id: 'customer_groups.credit.adjust', title: 'Post credit adjustments', module: 'customer_groups', dependsOn: ['customer_groups.credit.view'] },
+  { id: 'customer_groups.approvals.view', title: 'View purchase approvals', module: 'customer_groups' },
+  { id: 'customer_groups.approvals.decide', title: 'Decide purchase approvals', module: 'customer_groups', dependsOn: ['customer_groups.approvals.view'] },
+  { id: 'customer_groups.portal.approvals.view', title: 'View purchase approvals (portal)', module: 'customer_groups' },
+  { id: 'customer_groups.portal.approvals.decide', title: 'Decide purchase approvals (portal)', module: 'customer_groups', dependsOn: ['customer_groups.portal.approvals.view'] },
 ]
 
 export default features

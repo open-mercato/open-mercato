@@ -1210,7 +1210,7 @@ async function main(): Promise<void> {
     const initializeExitCode = await runCompactStage(
       'Initializing app against ephemeral PostgreSQL',
       'yarn',
-      ['initialize', '--', '--reinstall', `--ephemeral-database-guard=${guardPath}`],
+      ['initialize', '--', '--reinstall', '--yes', `--ephemeral-database-guard=${guardPath}`],
       {
         env: initEnvironment,
         phase: 'Ephemeral dev environment is starting...',

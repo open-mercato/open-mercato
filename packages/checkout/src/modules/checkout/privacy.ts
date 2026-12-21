@@ -14,6 +14,7 @@ export const privacy: PrivacyModuleDeclaration = {
       supportedEraseModes: ['anonymize', 'hard_delete'],
       capabilities: ['export', 'erase', 'retention'],
       retentionSetting: 'checkout.retention.completedPaymentsDays',
+      labelKey: 'checkout.privacy.classes.transactions',
     },
     {
       id: 'checkout.sessions',
@@ -26,6 +27,10 @@ export const privacy: PrivacyModuleDeclaration = {
       eraseOrder: 30,
       supportedEraseModes: ['anonymize'],
       capabilities: ['export', 'erase'],
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Merchants determine checkout session retention based on their operational and legal obligations. Subject erasure remains available through the checkout session privacy handler.',
+      },
     },
   ],
   exemptTables: {

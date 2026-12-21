@@ -637,14 +637,14 @@ describe('catalogOmnibusService edge cases', () => {
     expect(result.lowestRow?.id).toBe(earliest.id)
   })
 
-  it('uses the channel lookback and the channel presented price kind', async () => {
+  it('uses the channel lookback and presented kind when no explicit kind is requested', async () => {
     const config = baseConfig({
       channels: { [CH_PL]: { presentedPriceKindId: CHANNEL_KIND, countryCode: 'PL', lookbackDays: 7 } },
     })
     addRow({ gross: '50.00', recordedAt: '2026-05-20T00:00:00.000Z', priceKindId: PRICE_KIND })
     addRow({ gross: '99.00', recordedAt: '2026-06-01T00:00:00.000Z', priceKindId: CHANNEL_KIND })
     addRow({ gross: '89.00', recordedAt: '2026-06-05T00:00:00.000Z', priceKindId: CHANNEL_KIND })
-    const block = await buildService(config).resolveOmnibusBlock(em, ctx(), null, true)
+    const block = await buildService(config).resolveOmnibusBlock(em, ctx({ priceKindId: null }), null, true)
     expect(block).toMatchObject({
       presentedPriceKindId: CHANNEL_KIND,
       lookbackDays: 7,
@@ -652,6 +652,56 @@ describe('catalogOmnibusService edge cases', () => {
       lowestPriceGross: '89.0000',
       previousPriceGross: '99.0000',
     })
+  })
+
+  it.each([false, true])('preserves configured history for existing consumers (storefront=%s)', async (isStorefront) => {
+    addRow({ gross: '20.00', recordedAt: '2026-06-01T00:00:00.000Z' })
+    addRow({ gross: '50.00', recordedAt: '2026-06-01T00:00:00.000Z', priceKindId: CHANNEL_KIND })
+    const config = baseConfig({ channels: { [CH_PL]: { presentedPriceKindId: CHANNEL_KIND, countryCode: 'PL', lookbackDays: 7 } } })
+    const block = await buildService(config).resolveOmnibusBlock(em, ctx({ channelId: CH_PL, priceKindId: PRICE_KIND, isStorefront }))
+    expect(block).toMatchObject({ presentedPriceKindId: CHANNEL_KIND, lowestPriceGross: '50.0000' })
+  })
+
+  it.each([null, CH_PL])('keeps Sale and Regular histories separate using explicit preview config with channel %s', async (channelId) => {
+    addRow({ gross: '20.00', recordedAt: '2026-06-01T00:00:00.000Z' })
+    const saleNow = addRow({ gross: '10.00', recordedAt: '2026-06-05T00:00:00.000Z' })
+    addRow({
+      gross: '50.00', recordedAt: '2026-06-01T00:00:00.000Z',
+      priceKindId: CHANNEL_KIND, priceId: PROMO_PRICE_ROW,
+    })
+    const regularNow = addRow({
+      gross: '30.00', recordedAt: '2026-06-05T00:00:00.000Z',
+      priceKindId: CHANNEL_KIND, priceId: PROMO_PRICE_ROW,
+    })
+    const service = buildService(baseConfig(), createCacheService({ strategy: 'memory' }))
+    const requests = [saleNow, regularNow].map((row) => ({
+      context: ctx({ channelId, priceKindId: row.priceKindId }),
+      presentedEntry: presentedFrom(row),
+    }))
+    const expected = [
+      { presentedPriceKindId: PRICE_KIND, lowestPriceGross: '20.0000' },
+      { presentedPriceKindId: CHANNEL_KIND, lowestPriceGross: '50.0000' },
+    ]
+    const resolvePreview = async () => Promise.all(requests.map(async (request) => {
+      const config = baseConfig({
+        defaultPresentedPriceKindId: request.context.priceKindId,
+        channels: channelId ? { [channelId]: { presentedPriceKindId: request.context.priceKindId, countryCode: 'PL' } } : {},
+      })
+      const [block] = await service.resolveOmnibusBlocks(em, [request], { scope: request.context, value: config })
+      return block
+    }))
+    const blocks = await resolvePreview()
+    blocks.forEach((block, index) => expect(block).toMatchObject(expected[index]))
+    const cached = await resolvePreview()
+    expect(cached).toEqual(blocks)
+    expect(windowIdsMock.mock.calls.flatMap((call) => call[1].map((lookup) => lookup.priceKindId))).toEqual([PRICE_KIND, CHANNEL_KIND])
+  })
+
+  it('uses the global presented kind for history when the requested kind is omitted', async () => {
+    addRow({ gross: '20.00', recordedAt: '2026-06-01T00:00:00.000Z' })
+    addRow({ gross: '50.00', recordedAt: '2026-06-01T00:00:00.000Z', priceKindId: CHANNEL_KIND })
+    const block = await buildService().resolveOmnibusBlock(em, ctx({ channelId: null, priceKindId: undefined }))
+    expect(block).toMatchObject({ presentedPriceKindId: PRICE_KIND, lowestPriceGross: '20.0000' })
   })
 
   it('falls back to defaultPresentedPriceKindId and then to the requested kind', () => {

@@ -25,7 +25,9 @@ import {
 import {
   AUTH_DEVICE_COOKIE,
   buildAuthDeviceCookieOptions,
+  expireLegacyAuthDeviceCookie,
   resolveOrCreateLoginDevice,
+  resolveVerifiedDeviceId,
 } from '@open-mercato/core/modules/auth/lib/deviceCookie'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
@@ -227,7 +229,7 @@ async function handleLoginRequest(req: Request) {
   }
   async function emitLoginEvent(
     event: 'auth.login.success' | 'auth.login.failed',
-    payload: { email: string; id?: string; userId?: string | null; reason?: string; deviceId?: string | null },
+    payload: { email: string; id?: string; userId?: string | null; reason?: string; deviceId?: string | null; mfaPending?: boolean },
     attemptId: string,
   ): Promise<void> {
     try {
@@ -379,18 +381,6 @@ async function handleLoginRequest(req: Request) {
       { status: interceptedResponse.statusCode, headers: interceptedResponse.headers },
     )
   }
-  const loginDevice = resolveOrCreateLoginDevice(req)
-  const successPayload = { id: String(user.id), email: sessionEmail }
-  if (signInEventsEnabled) {
-    void emitLoginEvent(
-      'auth.login.success',
-      { ...successPayload, ...(loginDevice ? { deviceId: loginDevice.deviceId } : {}) },
-      String(loginSession.id),
-    )
-  } else {
-    void emitAuthEvent('auth.login.success', { ...successPayload, ...loginScope }, loginScope).catch(() => undefined)
-  }
-
   const interceptedBody = interceptedResponse.body
   const authTokenForCookie = typeof interceptedBody.token === 'string' && interceptedBody.token.length > 0
     ? interceptedBody.token
@@ -403,7 +393,25 @@ async function handleLoginRequest(req: Request) {
   // `mfa_pending` token) has not completed authentication. Any `session_token` still in the
   // browser from an earlier login would let `GET /api/auth/session/refresh` mint a full staff
   // token and skip the outstanding second factor, so it is cleared alongside the swap.
+  // Device identity issuance and adoption are likewise deferred until authentication completes.
   const authTokenReplacedByInterceptor = authTokenForCookie !== token
+  const loginDevice = authTokenReplacedByInterceptor ? null : resolveOrCreateLoginDevice(req)
+  const existingVerifiedDeviceId = authTokenReplacedByInterceptor ? resolveVerifiedDeviceId(req) : null
+  const eventDeviceId = loginDevice ? loginDevice.deviceId : existingVerifiedDeviceId
+  const successPayload = { id: String(user.id), email: sessionEmail }
+  if (signInEventsEnabled) {
+    void emitLoginEvent(
+      'auth.login.success',
+      {
+        ...successPayload,
+        ...(eventDeviceId ? { deviceId: eventDeviceId } : {}),
+        ...(authTokenReplacedByInterceptor ? { mfaPending: true } : {}),
+      },
+      String(loginSession.id),
+    )
+  } else {
+    void emitAuthEvent('auth.login.success', { ...successPayload, ...loginScope }, loginScope).catch(() => undefined)
+  }
 
   const res = NextResponse.json(interceptedBody, { status: interceptedResponse.statusCode, headers: interceptedResponse.headers })
   res.cookies.set('auth_token', authTokenForCookie, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: accessTokenMaxAgeSeconds })
@@ -437,6 +445,7 @@ async function handleLoginRequest(req: Request) {
   } else if (authTokenReplacedByInterceptor) {
     res.cookies.set('session_token', '', { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 0 })
   }
+  if (loginDevice && !loginDevice.isNew) expireLegacyAuthDeviceCookie(res)
   return res
 }
 

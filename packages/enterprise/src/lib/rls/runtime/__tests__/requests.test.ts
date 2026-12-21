@@ -16,8 +16,8 @@ jest.mock('react', () => ({
     return memo.get(callback)
   },
 }))
-jest.mock('next/server', () => ({ after: (callback: () => void) => mockAfter(callback) }))
-jest.mock('next/headers', () => ({ headers: () => mockHeaders() }))
+jest.mock('next/server.js', () => ({ after: (callback: () => void) => mockAfter(callback) }))
+jest.mock('next/headers.js', () => ({ headers: () => mockHeaders() }))
 jest.mock('@open-mercato/shared/lib/db/declarations', () => ({ resolveDeclaredDatabaseRequestContext: (input: unknown) => mockIdentity(input) }))
 
 import { createTenantRequestResolver, registerTenantBoundaryRequestResolver } from '../requests'

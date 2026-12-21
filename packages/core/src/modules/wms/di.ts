@@ -16,6 +16,7 @@ import {
 } from './data/entities'
 import { WMS_AVAILABILITY_PROVIDER_ID, wmsAvailabilityProvider } from './lib/availabilityProvider'
 import { WmsReservationService } from './lib/wmsReservationService'
+import { assertNoStockForCatalogDeletion } from './commands/interceptors'
 
 function registerWithActivation(container: AppContainer, activate: (callback: () => void) => void) {
   container.register({
@@ -31,6 +32,7 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
     InventoryReservation: asValue(InventoryReservation),
     InventoryMovement: asValue(InventoryMovement),
     wmsReservationService: asFunction(() => new WmsReservationService()).scoped().proxy(),
+    catalogDeleteStockGuard: asValue(assertNoStockForCatalogDeletion),
   })
 
   activate(() => {

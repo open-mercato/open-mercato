@@ -1,5 +1,6 @@
 import { OptionalProps } from '@mikro-orm/core'
 import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import type { DataExitProfile } from '@open-mercato/shared/modules/data-exit'
 import type {
   PrivacyEraseBlocker,
   PrivacyEraseMode,
@@ -17,6 +18,8 @@ import type {
   DataExitItemStatus,
   DataExitRunStatus,
 } from '../lib/constants'
+import type { DataExitGdprReturnSummary } from '../lib/gdprReturn'
+import type { ManifestExternalObjectEntry, ManifestUnresolvedSource } from '../lib/manifest'
 
 export type DataExitRunTotals = {
   records: number
@@ -25,10 +28,22 @@ export type DataExitRunTotals = {
   parts: number
 }
 
+export type DataExitGdprReturnCheckpointState = {
+  writtenExternalObjectKeys?: string[]
+  completedExternalSources?: string[]
+  externalObjectResults?: ManifestExternalObjectEntry[]
+  runtimeUnresolvedSources?: ManifestUnresolvedSource[]
+  runtimeOmittedColumns?: Record<string, string[]>
+  runtimeOmittedNestedPaths?: Record<string, string[]>
+}
+
 export type DataExitRunCheckpointState = {
   failedFiles: Array<{ attachmentId: string; reason: string }>
   pendingAttachmentIds?: string[]
   pendingPartUploads?: string[]
+  profile?: DataExitProfile
+  gdprReturn?: DataExitGdprReturnCheckpointState
+  gdprReturnSummary?: DataExitGdprReturnSummary | null
 }
 
 export type DataExitRunKind = 'scope' | 'subject' | 'subject_anonymize' | 'subject_delete'
@@ -63,7 +78,7 @@ export type DataExitErasureReport = {
   identifierKinds: string[]
   escalatedSubjects: PrivacySubject[]
   classes: DataExitErasureReportClassEntry[]
-  notCovered: Array<{ moduleId: string; reason: string }>
+  notCovered: Array<{ moduleId: string; reason: string; tables?: string[] }>
   knownLimits: string[]
   backupRestoreNotice: string
   totals: {
@@ -90,7 +105,7 @@ export type DataExitErasureCheckpoint = {
   effectsStarted?: boolean
   domainEffectsCommitted: boolean
   blockers?: PrivacyEraseBlocker[]
-  notCovered?: Array<{ moduleId: string; reason: string }>
+  notCovered?: Array<{ moduleId: string; reason: string; tables?: string[] }>
 }
 
 export type DataExitRunItemErasureCheckpoint = {

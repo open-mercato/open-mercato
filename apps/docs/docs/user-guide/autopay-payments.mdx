@@ -44,7 +44,14 @@ If the check fails, double-check that the Payment Initiation URL's host matches 
 
 ## Step 3 — Set the return address
 
-After paying, Autopay sends the payer back to the return address configured on your Partner Service, appending `ServiceID`, `OrderID` and a signed `Hash`. Open Mercato ships a return page for this: it verifies the signature, reads the real payment status from Autopay, and sends the payer to the matching shop page (success or cancel).
+After paying, Autopay sends the payer back to the return address configured on your Partner Service, appending `ServiceID`, `OrderID` and a signed `Hash`. Open Mercato ships a return page for this: it verifies the signature, reads the real payment status from Autopay, and sends the payer to the matching shop page.
+
+Where the payer lands depends on the status Autopay reports at that moment:
+
+- **Paid, or still pending** — the shop's success page. Autopay returns the payer as soon as they finish on its page, so a bank transfer can still be pending at that point. The built-in checkout success page keeps checking the status and shows "Payment processing" until Autopay confirms it. If you pass your own `successUrl` when creating the payment session, that page must read the payment status through the API instead of assuming the payment is complete.
+- **Failed, cancelled or expired** — the shop's cancel page.
+- **A status Open Mercato does not recognize** — a neutral "Payment not confirmed yet" page with a link back to the shop, never the success page.
+- **No success or cancel address stored** — a short page that says whether the payment is in progress, not completed, or settled.
 
 Set the return address of your Autopay Partner Service to:
 

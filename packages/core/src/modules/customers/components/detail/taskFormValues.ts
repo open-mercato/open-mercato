@@ -1,6 +1,7 @@
 import type { TodoLinkSummary } from './types'
 import type { TaskFormPayload } from './hooks/usePersonTasks'
 import type { InteractionUpdatePayload } from './hooks/useInteractions'
+import { resolveTaskTitle } from './taskTitle'
 
 const RESERVED_TASK_CUSTOM_KEYS = new Set(['priority', 'description', 'due_at', 'dueAt'])
 
@@ -10,7 +11,7 @@ export function buildTaskFormInitialValues(
 ): Record<string, unknown> | undefined {
   if (!task) return undefined
   const values: Record<string, unknown> = {
-    title: task.title ?? '',
+    title: resolveTaskTitle(task.title, task.description),
     is_done: task.isDone ?? false,
     description: task.description ?? '',
     priority: task.priority ?? '',

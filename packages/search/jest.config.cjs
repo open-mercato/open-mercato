@@ -14,6 +14,7 @@ module.exports = {
     '^@open-mercato/core$': '<rootDir>/../core/src/index.ts',
     '^@open-mercato/core/(.*)$': '<rootDir>/../core/src/$1',
     '^@open-mercato/queue$': '<rootDir>/../queue/src/index.ts',
+    '^@open-mercato/queue/worker$': '<rootDir>/../queue/src/worker/runner.ts',
     '^@open-mercato/queue/(.*)$': '<rootDir>/../queue/src/$1',
   },
   transform: {

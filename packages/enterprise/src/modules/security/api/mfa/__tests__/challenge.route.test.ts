@@ -8,6 +8,7 @@ import { POST as verifyChallenge, openApi as verifyOpenApi } from '../verify/rou
 import { POST as verifyRecovery } from '../recovery/route'
 import { MfaVerificationService } from '../../../services/MfaVerificationService'
 import {
+  completeMfaDeviceRecognition,
   issueVerifiedMfaToken,
   mapMfaError,
   resolveMfaRequestContext,
@@ -15,6 +16,7 @@ import {
 } from '../_shared'
 
 jest.mock('../_shared', () => ({
+  completeMfaDeviceRecognition: jest.fn(async () => undefined),
   issueVerifiedMfaToken: jest.fn(() => 'verified-token'),
   mapMfaError: jest.fn((error: unknown) => {
     if (error instanceof Error && 'statusCode' in error) {
@@ -182,6 +184,7 @@ describe('security MFA challenge routes', () => {
     )
     expect(mockedIssueVerifiedMfaToken).toHaveBeenCalledWith(context.auth, ['totp', 'otp_email'])
     expect(mockedSetAuthCookie).toHaveBeenCalledWith(expect.any(NextResponse), 'verified-token')
+    expect(completeMfaDeviceRecognition).toHaveBeenCalledWith(expect.any(Request), response, context)
   })
 
   test('verify route surfaces 404 when service rejects a cross-user challenge', async () => {
@@ -201,6 +204,7 @@ describe('security MFA challenge routes', () => {
     expect(response.status).toBe(404)
     expect(mockedIssueVerifiedMfaToken).not.toHaveBeenCalled()
     expect(mockedSetAuthCookie).not.toHaveBeenCalled()
+    expect(completeMfaDeviceRecognition).not.toHaveBeenCalled()
   })
 
   test('prepare route forwards the authenticated user as the scope argument', async () => {
@@ -268,6 +272,7 @@ describe('security MFA challenge routes', () => {
       tenantId: 'tenant-1', sessionId: 'session-1',
     })
     expect(mockedSetAuthCookie).toHaveBeenCalledWith(expect.any(NextResponse), 'verified-token')
+    expect(completeMfaDeviceRecognition).toHaveBeenCalledWith(expect.any(Request), response, context)
   })
 
   test('recovery route completes authentication when audit challenge transaction fails after code consumption', async () => {
@@ -306,6 +311,7 @@ describe('security MFA challenge routes', () => {
     expect(em.transactional).toHaveBeenCalledTimes(1)
     expect(mockedIssueVerifiedMfaToken).toHaveBeenCalledWith(context.auth, ['totp'])
     expect(mockedSetAuthCookie).toHaveBeenCalledWith(expect.any(NextResponse), 'verified-token')
+    expect(completeMfaDeviceRecognition).toHaveBeenCalledWith(expect.any(Request), response, context)
     expect(mockedMapMfaError).not.toHaveBeenCalled()
   })
 

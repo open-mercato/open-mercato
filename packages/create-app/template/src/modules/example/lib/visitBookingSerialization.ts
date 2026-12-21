@@ -5,10 +5,11 @@ import type {
   CommandExecuteResult,
 } from '@open-mercato/shared/lib/commands'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import { getRecordAccess } from '@open-mercato/shared/lib/access/facade'
 import type { CalendarEventTypeBehavior } from './calendarEventTypeContract'
-import { evaluateVisitAvailability, type VisitAvailabilitySubject } from './visitAvailability'
+import { evaluateVisitAvailability, resolveVisitService, type VisitAvailabilitySubject } from './visitAvailability'
 import { visitAvailabilityAccessSubject } from './visitBookings'
 import {
   VISIT_INTERACTION_FIELDS,
@@ -93,7 +94,13 @@ function scopedOrganizationIds(options: CommandExecutionOptions<unknown>): strin
 
 function createLockedQueryEngine(em: EntityManager, options: CommandExecutionOptions<unknown>): BasicQueryEngine {
   const access = getRecordAccess(options.ctx.container)
-  return new BasicQueryEngine(em, undefined, undefined, () => access.queryHook, () => access.fieldHook)
+  return new BasicQueryEngine(
+    em,
+    undefined,
+    () => resolveVisitService<TenantDataEncryptionService>(options.ctx.container, 'tenantEncryptionService'),
+    () => access.queryHook,
+    () => access.fieldHook,
+  )
 }
 
 async function loadInteraction(

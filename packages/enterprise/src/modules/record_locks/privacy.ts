@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'record_locks.locks',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Active locks expire through the lock lifecycle. The controller manages retained conflict history.',
+      },
       subjectKinds: ['auth:user'],
       tables: ['record_locks', 'record_lock_conflicts'],
       handler: 'recordLocksPrivacyHandler',
