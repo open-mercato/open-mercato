@@ -2,7 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
-import { createCustomEntity, saveFieldDefinitions, uniqueEntityId } from './helpers/entitiesApi'
+import {
+  createCustomEntity,
+  deleteCustomEntityIfExists,
+  deleteRecordIfExists,
+  saveFieldDefinitions,
+  uniqueEntityId,
+} from './helpers/entitiesApi'
 
 /**
  * TC-ENTITIES-11871: the records list filter for a multi-value text custom field
@@ -16,11 +22,8 @@ test.describe('TC-ENTITIES-11871: multi-text custom field filter accepts typed v
       { recordId: randomUUID(), title: 'Alpha record', labels: ['alpha'] },
       { recordId: randomUUID(), title: 'Beta record', labels: ['beta'] },
     ]
-    let entityCreated = false
-    let fieldsCreated = false
     try {
       expect((await createCustomEntity(request, token, { entityId, label: 'QA multi-text filter' })).status()).toBe(200)
-      entityCreated = true
       const fields = await saveFieldDefinitions(request, token, entityId, [
         { key: 'title', kind: 'text', configJson: { label: 'Title', formEditable: true, listVisible: true } },
         {
@@ -30,7 +33,6 @@ test.describe('TC-ENTITIES-11871: multi-text custom field filter accepts typed v
         },
       ])
       expect(fields.status()).toBe(200)
-      fieldsCreated = true
       for (const { recordId, title, labels } of records) {
         const record = await apiRequest(request, 'POST', '/api/entities/records', {
           token,
@@ -60,17 +62,13 @@ test.describe('TC-ENTITIES-11871: multi-text custom field filter accepts typed v
       await filteredRequest
       await expect(page.getByText('Beta record')).toHaveCount(0)
     } finally {
-      if (entityCreated) {
-        for (const { recordId } of records) {
-          await apiRequest(request, 'DELETE', '/api/entities/records', { token, data: { entityId, recordId } })
-        }
-        if (fieldsCreated) {
-          for (const key of ['title', 'labels']) {
-            await apiRequest(request, 'DELETE', '/api/entities/definitions', { token, data: { entityId, key } })
-          }
-        }
-        await apiRequest(request, 'DELETE', '/api/entities/entities', { token, data: { entityId } })
-      }
+      await Promise.allSettled([
+        ...records.map(({ recordId }) => deleteRecordIfExists(request, token, entityId, recordId)),
+        ...['title', 'labels'].map((key) =>
+          apiRequest(request, 'DELETE', '/api/entities/definitions', { token, data: { entityId, key } }),
+        ),
+      ])
+      await deleteCustomEntityIfExists(request, token, entityId)
     }
   })
 })
