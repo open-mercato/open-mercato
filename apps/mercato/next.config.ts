@@ -12,6 +12,7 @@ import { stripeContentSecurityPolicy } from '@open-mercato/gateway-stripe/conten
 import { resolveDocumentsCollaborationCspOrigins } from '@open-mercato/documents/contentSecurityPolicy'
 import { openMercatoServerExternalPackages } from '@open-mercato/shared/lib/nextjs/server-external-packages'
 import { resolveGuidedTourFrameAncestors } from '@open-mercato/shared/lib/guided-tours/frame-ancestors'
+import { normalizeBasePath } from '@open-mercato/shared/lib/url/basePath'
 
 const isDevelopment = process.env.NODE_ENV !== 'production'
 const isCiGateBuild = process.env.OM_SKIP_NEXT_BUILD_TYPECHECK === '1'
@@ -105,7 +106,12 @@ function buildSecurityHeaders({ allowLoopbackFraming, extraFrameAncestorOrigins 
   ]
 }
 
+// OM_BASE_PATH serves the whole app under a path prefix (for example `/app`).
+// Empty (the default) keeps the app at the origin root.
+const omBasePath = normalizeBasePath(process.env.OM_BASE_PATH)
+
 const nextConfig: NextConfig & { agentRules?: boolean } = {
+  ...(omBasePath ? { basePath: omBasePath } : {}),
   distDir: '.mercato/next',
   // Next 16.3+ has `next dev` auto-generate AGENTS.md/CLAUDE.md pointing agents
   // at node_modules/next/dist/docs. This repo owns its own agent-instruction
@@ -159,6 +165,7 @@ const nextConfig: NextConfig & { agentRules?: boolean } = {
   env: {
     OM_SEARCH_MIN_LEN: process.env.OM_SEARCH_MIN_LEN,
     OM_DEV_SERVER_LOOPBACK_FRAMING: '',
+    NEXT_PUBLIC_OM_BASE_PATH: omBasePath,
   },
   async headers() {
     return buildSecurityHeaders({ allowLoopbackFraming: false, extraFrameAncestorOrigins: resolveGuidedTourFrameAncestors(process.env) })

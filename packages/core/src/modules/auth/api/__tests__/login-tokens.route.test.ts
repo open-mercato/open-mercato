@@ -123,6 +123,14 @@ describe('POST /api/auth/login-tokens', () => {
     }))
   })
 
+  test('returns an exchange path that carries the configured base path', async () => {
+    process.env.OM_BASE_PATH = '/app'
+    const res = await issue(issueRequest({ userId: USER_ID }))
+    expect(res.status).toBe(201)
+    const body = await res.json()
+    expect(body.exchangePath).toBe(`/app/api/auth/login-tokens/exchange?token=${RAW_TOKEN}`)
+  })
+
   test('refuses interactive sessions of non-super-admin users', async () => {
     getAuthMock.mockResolvedValue({ sub: 'admin-user', tenantId: TENANT_ID, orgId: ORG_ID })
     const res = await issue(issueRequest({ userId: USER_ID }))

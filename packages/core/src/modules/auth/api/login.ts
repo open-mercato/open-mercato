@@ -40,6 +40,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
+import { withBasePath } from '@open-mercato/shared/lib/url/basePath'
 
 const logger = createLogger('auth.api')
 
@@ -419,7 +420,7 @@ async function handleLoginRequest(req: Request) {
   if (rateLimitClientToken) {
     res.cookies.set(AUTH_RATE_LIMIT_CLIENT_COOKIE, rateLimitClientToken, {
       httpOnly: true,
-      path: '/api/auth',
+      path: withBasePath('/api/auth'),
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',
       maxAge: AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,

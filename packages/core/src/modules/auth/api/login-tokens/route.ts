@@ -28,6 +28,7 @@ import {
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
+import { withBasePath } from '@open-mercato/shared/lib/url/basePath'
 
 const logger = createLogger('auth').child({ component: 'login-tokens' })
 
@@ -174,7 +175,7 @@ export async function POST(req: Request) {
     token,
     expiresAt: record.expiresAt.toISOString(),
     sessionExpiresAt: record.sessionExpiresAt ? record.sessionExpiresAt.toISOString() : null,
-    exchangePath: buildLoginTokenExchangePath(token),
+    exchangePath: withBasePath(buildLoginTokenExchangePath(token)),
   }, { status: 201, headers: noStoreHeaders })
 }
 

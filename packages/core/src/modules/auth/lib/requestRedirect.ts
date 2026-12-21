@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getSecurityEmailBaseUrl } from '@open-mercato/shared/lib/url'
+import { withBasePath } from '@open-mercato/shared/lib/url/basePath'
 
 function toRelativeRedirectPath(path: string): string {
   // Strip any scheme/authority so the value is always treated as a path on the
@@ -8,7 +9,7 @@ function toRelativeRedirectPath(path: string): string {
   // cross-origin target supplied by a spoofed Host / X-Forwarded-Host.
   const withoutBackslashes = path.replace(/\\/g, '/')
   const rooted = withoutBackslashes.startsWith('/') ? withoutBackslashes : `/${withoutBackslashes}`
-  return rooted.replace(/^\/+/, '/')
+  return withBasePath(rooted.replace(/^\/+/, '/'))
 }
 
 export function resolveTrustedRedirectBase(req: Request): string | null {
