@@ -93,6 +93,44 @@ async function adjustViaApi(
 }
 
 test.describe('TC-CGRP-037: credit panel on customer pages', () => {
+  test('credit sections receive the viewed customer after a successful read', async ({ page, request }, testInfo) => {
+    const token = await getAuthToken(request, 'admin');
+    const companyId = await createCompanyFixture(request, token, `QA Credit section ${uniqueStamp()}`);
+    try {
+      await page.addInitScript(() => {
+        const widgetId = 'customer_groups.injection.credit-section-probe';
+        const moduleId = 'customer_groups';
+        const appendFixture = (name: string, fixture: object) => {
+          let registry: unknown[] | undefined;
+          Object.defineProperty(window, name, {
+            configurable: true,
+            get: () => registry,
+            set: (entries: unknown[]) => {
+              registry = entries.includes(fixture) ? entries : [...entries, fixture];
+            },
+          });
+        };
+        appendFixture('__openMercatoCoreInjectionTables__', {
+          moduleId, table: { 'detail:customer_groups.credit:sections': [widgetId] },
+        });
+        appendFixture('__openMercatoCoreInjectionWidgetEntries__', {
+          moduleId, key: widgetId, widgetId, source: 'app',
+          loader: async () => ({
+            metadata: { id: widgetId, title: 'Credit section probe', features: ['customer_groups.credit.view'] },
+            Widget: ({ context }: { context: { customerId: string } }) => `Credit section for ${context.customerId}`,
+          }),
+        });
+      });
+      await setAuthSessionCookies(page, token, { locale: 'en' });
+      await openCustomerCredit(page, `/backend/customers/companies-v2/${companyId}`);
+      await expect(page.getByText('No credit account', { exact: true })).toBeVisible();
+      await expect(page.getByText(`Credit section for ${companyId}`, { exact: true })).toBeVisible();
+      await attachScreenshot(page, testInfo, 'company-credit-section');
+    } finally {
+      await deleteEntityIfExists(request, token, COMPANIES_PATH, companyId);
+    }
+  });
+
   test('company: create, adjust with undo bar, decimal comma, warnings, edit validation, conflict and hold', async ({
     page,
     request,
