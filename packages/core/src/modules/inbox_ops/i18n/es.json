@@ -85,6 +85,7 @@
   "inbox_ops.edit_dialog.estimated_delivery": "Entrega estimada",
   "inbox_ops.edit_dialog.form_view": "Vista de formulario",
   "inbox_ops.edit_dialog.invalid_json": "JSON inválido",
+  "inbox_ops.edit_dialog.invalid_price": "Introduce un precio válido y no negativo en la línea {line}.",
   "inbox_ops.edit_dialog.json_view": "Vista JSON",
   "inbox_ops.edit_dialog.kind": "Tipo",
   "inbox_ops.edit_dialog.line_item": "Línea de pedido",

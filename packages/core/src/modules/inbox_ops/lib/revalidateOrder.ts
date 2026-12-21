@@ -61,7 +61,6 @@ export async function revalidateOrder(
   { edited = false } = {},
 ) {
   const scope = { tenantId, organizationId }
-  const owner = { ...scope, proposalId: action.proposalId, actionId: action.id }
   const issues: Issues = []
   let payload = action.payload
   if (edited) {
@@ -86,6 +85,19 @@ export async function revalidateOrder(
   const orders = [{ actionType: action.actionType, index: 0, payload }]
   const salesOrderClass = edited ? tryResolve<EntityClass<SalesOrder>>(ctx, 'SalesOrder') : undefined
   if (salesOrderClass) issues.push(...await detectDuplicateOrders(em, orders, scope, salesOrderClass))
+  if (edited) action.payload = payload
+  await revalidateDependencies(em, [action], scope, ctx, { edited, issues, checkDuplicates: Boolean(salesOrderClass) })
+}
+
+// The caller holds the proposal lock. Read prices and prior discrepancies once
+// for all affected orders, then let the transaction flush the changes together.
+export async function revalidateDependencies(
+  em: EntityManager, actions: Order[], scope: Scope, ctx: SoftResolver,
+  { edited = false, issues = [], checkDuplicates = false }: { edited?: boolean; issues?: Issues; checkDuplicates?: boolean } = {},
+) {
+  if (!actions.length) return
+  const orders = actions.map(({ actionType, payload }, index) => ({ actionType, payload, index }))
+  const owner = { ...scope, proposalId: actions[0].proposalId }
   const catalogProductPriceClass = tryResolve<PriceValidatorDeps['catalogProductPriceClass']>(ctx, 'CatalogProductPrice')
   const catalogPricingService = tryResolve<PriceValidatorDeps['catalogPricingService']>(ctx, 'catalogPricingService')
   issues.push(...await validatePrices(em, orders, scope,
@@ -93,18 +105,19 @@ export async function revalidateOrder(
   ))
 
   const previous = await findWithDecryption(em, InboxDiscrepancy, {
-    ...owner, resolved: false, deletedAt: null,
+    ...owner, actionId: actions.length === 1 ? actions[0].id : { $in: actions.map((action) => action.id) },
+    resolved: false, deletedAt: null,
   }, undefined, scope)
   for (const issue of previous) {
     const pricing = issue.type === 'price_mismatch' || issue.type === 'currency_mismatch'
       || issue.description === 'inbox_ops.discrepancy.desc.price_unavailable'
     const identity = issue.type === 'product_not_found'
-      || (salesOrderClass && issue.type === 'duplicate_order')
+      || (checkDuplicates && issue.type === 'duplicate_order')
       || ['customer_conflict', 'product_conflict', 'no_channel'].some((key) => issue.description === `inbox_ops.discrepancy.desc.${key}`)
     if (pricing || (edited && identity)) issue.resolved = true
   }
-  if (edited) action.payload = payload
-  for (const { type, severity, description, expectedValue, foundValue } of issues) {
-    em.persist(em.create(InboxDiscrepancy, { ...owner, type, severity, description, expectedValue, foundValue }))
+  for (const { actionIndex, type, severity, description, expectedValue, foundValue } of issues) {
+    const actionId = actions[actionIndex ?? 0].id
+    em.persist(em.create(InboxDiscrepancy, { ...owner, actionId, type, severity, description, expectedValue, foundValue }))
   }
 }

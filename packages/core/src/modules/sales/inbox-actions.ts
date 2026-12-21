@@ -162,7 +162,8 @@ async function executeUpdateOrderAction(
   const orderLines = changes.length ? await loadOrderLineItems(hCtx, order.id) : []
   const lines = changes.map((change) => {
     const id = change.lineItemId ?? matchLineItemByName(orderLines, change.lineItemName)
-    if (!id || !orderLines.some((line) => line.id === id)) {
+    const line = orderLines.find((item) => item.id === id)
+    if (!id || !line || line.name?.trim().toLowerCase() !== change.lineItemName.trim().toLowerCase()) {
       throw new ExecutionError(`Cannot resolve line item "${change.lineItemName}" uniquely on this order`)
     }
     const quantity = parseNumberToken(change.newQuantity, 'quantityChanges.newQuantity')

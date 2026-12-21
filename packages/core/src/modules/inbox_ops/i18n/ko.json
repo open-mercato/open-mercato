@@ -85,6 +85,7 @@
   "inbox_ops.edit_dialog.estimated_delivery": "예상 배송일",
   "inbox_ops.edit_dialog.form_view": "폼 보기",
   "inbox_ops.edit_dialog.invalid_json": "잘못된 JSON입니다",
+  "inbox_ops.edit_dialog.invalid_price": "{line}번 항목에 0 이상의 올바른 가격을 입력하세요.",
   "inbox_ops.edit_dialog.json_view": "JSON 보기",
   "inbox_ops.edit_dialog.kind": "종류",
   "inbox_ops.edit_dialog.line_item": "품목",

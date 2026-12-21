@@ -119,6 +119,17 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
     )
   })
 
+  it('clears stale shipment selectors without dropping the order or the replacement tracking number', async () => {
+    const action = {
+      id: 'action-1', proposalId: 'proposal-1', actionType: 'update_shipment', status: 'pending',
+      payload: { orderNumber: 'O1', statusLabel: 'Shipped', shipmentId: '11111111-1111-4111-8111-111111111111', shipmentNumber: 'S1' },
+    }
+    mockFindOneWithDecryption.mockResolvedValueOnce(action).mockResolvedValueOnce({ id: action.proposalId })
+    const response = await PATCH(makeRequest({ payload: { shipmentId: '', shipmentNumber: '', trackingNumbers: ['NEW'] } }))
+    expect(response.status).toBe(200)
+    expect(action.payload).toEqual({ orderNumber: 'O1', statusLabel: 'Shipped', trackingNumbers: ['NEW'] })
+  })
+
   it('merges payload and saves the action', async () => {
     const action = {
       id: 'action-1',

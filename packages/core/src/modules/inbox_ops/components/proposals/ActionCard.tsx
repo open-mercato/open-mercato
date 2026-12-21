@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatLocaleDecimalInput } from '@open-mercato/shared/lib/number'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import {
   CheckCircle,
@@ -126,6 +127,11 @@ export function ConfidenceBadge({ value }: { value: string }) {
 
 function OrderPreview({ payload }: { payload: Record<string, unknown> }) {
   const t = useT()
+  const locale = useLocale()
+  const formatDecimal = (value: unknown) => {
+    const raw = String(value ?? '')
+    return /^\d+(\.\d+)?$/.test(raw) ? formatLocaleDecimalInput(raw, locale) : raw
+  }
   const lineItems = (payload.lineItems as Record<string, unknown>[]) || []
   const customerName = (payload.customerName as string) || ''
   const address = payload.resolvedAddress as Record<string, unknown> | null
@@ -136,7 +142,7 @@ function OrderPreview({ payload }: { payload: Record<string, unknown> }) {
   const deliveryDate = (payload.requestedDeliveryDate as string) || ''
 
   return (
-    <div className="mt-2 space-y-2 text-xs">
+    <div className="mt-2 space-y-2 text-xs [overflow-wrap:anywhere]">
       {(customerName || typeof payload.customerEmail === 'string') && (
         <div className="flex flex-wrap gap-1">
           <span className="text-muted-foreground">{t('inbox_ops.preview.customer', 'Customer')}:</span>
@@ -154,7 +160,7 @@ function OrderPreview({ payload }: { payload: Record<string, unknown> }) {
         </div>
       )}
       {lineItems.length > 0 && (
-        <div className="border rounded overflow-hidden">
+        <div className="border rounded overflow-x-auto">
           <table className="w-full text-xs">
             <thead>
               <tr className="bg-muted/50">
@@ -166,15 +172,15 @@ function OrderPreview({ payload }: { payload: Record<string, unknown> }) {
             <tbody>
               {lineItems.map((item, index) => (
                 <tr key={index} className="border-t">
-                  <td className="px-2 py-1 break-words">
+                  <td className="px-2 py-1 [overflow-wrap:anywhere]">
                     {String(item.productName || item.name || '—')}
                     {typeof item.sku === 'string' && <span> · {item.sku}</span>}
                     {typeof item.productId === 'string' && (
                       <div className="text-muted-foreground break-all">{String(item.resolvedProductName ?? '')} {item.productId}</div>
                     )}
                   </td>
-                  <td className="px-2 py-1 text-right">{String(item.quantity ?? '')}</td>
-                  <td className="px-2 py-1 text-right">{item.unitPrice ? `${item.unitPrice} ${currencyCode}` : '—'}</td>
+                  <td className="px-2 py-1 text-right">{formatDecimal(item.quantity)}</td>
+                  <td className="px-2 py-1 text-right">{item.unitPrice != null && item.unitPrice !== '' ? `${formatDecimal(item.unitPrice)} ${currencyCode}` : '—'}</td>
                 </tr>
               ))}
             </tbody>

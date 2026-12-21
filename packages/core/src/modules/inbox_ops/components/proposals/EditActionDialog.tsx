@@ -14,6 +14,7 @@ import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 import { Loader2 } from 'lucide-react'
 import {
   Dialog,
@@ -54,11 +55,11 @@ function ShipmentPayloadEditor({
       <div className="grid grid-cols-2 gap-3">
         <div>
           <Label htmlFor="shipment-number">{t('inbox_ops.edit_dialog.shipment_number', 'Shipment number')}</Label>
-          <Input id="shipment-number" value={String(payload.shipmentNumber ?? '')} onChange={(event) => updateField('shipmentNumber', event.target.value || undefined)} />
+          <Input id="shipment-number" value={String(payload.shipmentNumber ?? '')} onChange={(event) => updateField('shipmentNumber', event.target.value)} />
         </div>
         <div>
           <Label htmlFor="shipment-id">{t('inbox_ops.edit_dialog.shipment_id', 'Shipment ID')}</Label>
-          <Input id="shipment-id" value={String(payload.shipmentId ?? '')} onChange={(event) => updateField('shipmentId', event.target.value || undefined)} />
+          <Input id="shipment-id" value={String(payload.shipmentId ?? '')} onChange={(event) => updateField('shipmentId', event.target.value)} />
         </div>
       </div>
       <div>
@@ -295,7 +296,8 @@ function OrderReviewEditor({ payload, updateField }: {
           ].map(([field, label]) => (
             <div key={field}>
               <Label htmlFor={`review-${field}-${index}`}>{label} {index + 1}</Label>
-              <Input id={`review-${field}-${index}`} value={String(line[field] ?? '')} onChange={(event) => {
+              <Input id={`review-${field}-${index}`} inputMode={field === 'unitPrice' ? 'decimal' : undefined}
+                value={String(line[field] ?? '')} onChange={(event) => {
                 const next = { ...line, [field]: event.target.value || undefined }
                 if (field !== 'unitPrice') {
                   delete next.productId
@@ -345,13 +347,14 @@ function UpdateOrderPayloadEditor({
               <div key={index} className="border rounded p-2 space-y-2">
                 <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <Label className="text-xs">{t('inbox_ops.edit_dialog.line_item', 'Line Item')}</Label>
+                    <Label className="text-xs" htmlFor={`line-item-${index}`}>{t('inbox_ops.edit_dialog.line_item', 'Line Item')}</Label>
                     <Input
+                      id={`line-item-${index}`}
                       className="h-8 text-sm"
                       value={(change.lineItemName as string) || ''}
                       onChange={(event) => {
                         const arr = [...quantityChanges]
-                        arr[index] = { ...arr[index], lineItemName: event.target.value }
+                        arr[index] = { ...arr[index], lineItemName: event.target.value, lineItemId: undefined }
                         updateField('quantityChanges', arr)
                       }}
                     />
@@ -517,6 +520,21 @@ export function EditActionDialog({
         setJsonError(t('inbox_ops.edit_dialog.invalid_json', 'Invalid JSON'))
         return
       }
+    }
+
+    if ((action.actionType === 'create_order' || action.actionType === 'create_quote') && Array.isArray(finalPayload?.lineItems)) {
+      const lineItems = []
+      for (const [index, line] of finalPayload.lineItems.entries()) {
+        const raw = String(line?.unitPrice ?? '').trim()
+        const unitPrice = raw ? parseLocaleDecimal(raw) : undefined
+        if (unitPrice === null || unitPrice?.startsWith('-')) {
+          flash(t('inbox_ops.edit_dialog.invalid_price', 'Enter a valid nonnegative price for line {line}.')
+            .replace('{line}', String(index + 1)), 'error')
+          return
+        }
+        lineItems.push({ ...line, unitPrice })
+      }
+      finalPayload = { ...finalPayload, lineItems }
     }
 
     setIsSaving(true)

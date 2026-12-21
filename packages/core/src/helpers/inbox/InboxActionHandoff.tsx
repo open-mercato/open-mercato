@@ -165,7 +165,7 @@ function LinkedForm({ source, children }: { source: Source; children: RenderForm
       <Page><PageBody>
         <div className="space-y-3">
           <ErrorMessage label={t('inbox_ops.action.verify_product', 'Product creation could not be confirmed. Check Catalog before releasing this action.')} />
-          <Button type="button" disabled={retrying} onClick={async () => {
+          <Button type="button" className="h-auto max-w-full whitespace-normal py-2" disabled={retrying} onClick={async () => {
             setRetrying(true)
             if (await release()) router.push(back)
             setRetrying(false)

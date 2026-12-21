@@ -56,6 +56,7 @@ export async function POST(req: Request) {
 
     const response = NextResponse.json({
       ok: true,
+      ...(result.warning && { warning: result.warning }),
       action: freshAction ? {
         id: freshAction.id,
         status: freshAction.status,

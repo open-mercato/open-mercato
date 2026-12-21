@@ -85,6 +85,7 @@
   "inbox_ops.edit_dialog.estimated_delivery": "Szacowana dostawa",
   "inbox_ops.edit_dialog.form_view": "Widok formularza",
   "inbox_ops.edit_dialog.invalid_json": "Nieprawidłowy JSON",
+  "inbox_ops.edit_dialog.invalid_price": "Wprowadź poprawną, nieujemną cenę w pozycji {line}.",
   "inbox_ops.edit_dialog.json_view": "Widok JSON",
   "inbox_ops.edit_dialog.kind": "Rodzaj",
   "inbox_ops.edit_dialog.line_item": "Pozycja",

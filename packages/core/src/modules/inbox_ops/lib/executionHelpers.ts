@@ -201,6 +201,7 @@ export async function resolveOrderByReference(
   }
   if (orderId) {
     where.id = orderId
+    if (orderNumber?.trim()) where.orderNumber = orderNumber.trim()
   } else if (orderNumber && orderNumber.trim().length > 0) {
     where.orderNumber = orderNumber.trim()
   } else {
@@ -492,7 +493,7 @@ export async function resolveProductDiscrepanciesInProposal(
   sku?: string,
 ): Promise<void> {
   const { InboxDiscrepancy, InboxProposalAction } = await import('../data/entities')
-  const { normalized, findCatalogCandidates, resolveProduct } = await import('./productMatching')
+  const { normalized, findCatalogCandidates } = await import('./productMatching')
   const discrepancies = await findWithDecryption(
     em, InboxDiscrepancy,
     { ...scope, proposalId, type: 'product_not_found', resolved: false, deletedAt: null },
@@ -509,27 +510,31 @@ export async function resolveProductDiscrepanciesInProposal(
       actionType: { $in: ['create_order', 'create_quote'] }, status: { $in: ['pending', 'failed'] },
     }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope,
   )
-  const candidates = await findCatalogCandidates(em, scope, [{ productName: productTitle, productId, sku }], container)
-  const { revalidateOrder } = await import('./revalidateOrder')
+  // The reviewed Catalog form may have corrected the SKU or title. Match
+  // dependencies by the original proposal, then copy the scoped saved product.
+  const candidates = await findCatalogCandidates(em, scope, [{ productId, sku }], container)
+  const product = candidates.find((candidate) => candidate.id === productId && !candidate.variantId)
+  if (!product) throw new ExecutionError('The saved product is not yet available for linking.', 503)
+  const variant = candidates.find((candidate) => candidate.id === productId && candidate.variantId
+    && normalized(sku) && normalized(candidate.sku) === normalized(sku))
+  const { revalidateDependencies } = await import('./revalidateOrder')
+  const updated: typeof orders = []
   for (const order of orders) {
     if (!Array.isArray(order.payload.lineItems)) continue
     const issues = affected.filter((item) => item.actionId === order.id)
     let changed = false
     const lineItems = order.payload.lineItems.map((item: Record<string, unknown>) => {
-      if (item.productId) return item
-      const { match } = resolveProduct(item, candidates)
-      if (match?.id !== productId) return item
+      if (item.productId || item.kind === 'service') return item
       const matching = issues.filter((issue) => normalized(issue.foundValue) === normalized(item.productName)
-        && (!item.sku || normalized(item.sku) === normalized(sku)))
+        && (!item.sku || normalized(item.sku) === normalized(issue.expectedValue)))
       if (!matching.length) return item
       for (const issue of matching) issue.resolved = true
       changed = true
-      return { ...item, productId, ...(match.variantId && { variantId: match.variantId }) }
+      return { ...item, productId, productName: product.name, sku: variant?.sku ?? product.sku, variantId: variant?.variantId }
     })
     if (!changed) continue
     order.payload = { ...order.payload, lineItems }
-    await em.flush()
-    await revalidateOrder(em, order, scope, container)
-    await em.flush()
+    updated.push(order)
   }
+  await revalidateDependencies(em, updated, scope, container)
 }

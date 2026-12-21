@@ -8,6 +8,7 @@ import type { StartedTestContainer } from 'testcontainers'
 import { InboxEmail, InboxSettings, InboxProposal, InboxProposalAction, InboxDiscrepancy } from '../../../../../data/entities'
 import { executeAction } from '../../../../../lib/executionEngine'
 import { POST as receive } from '../../../../webhook/inbound'
+import { PATCH as complete } from '../../../../proposals/[id]/actions/[actionId]/complete/route'
 import { POST as reprocess } from '../route'
 
 const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
@@ -130,6 +131,40 @@ describeWithPostgres('Inbox delivery and retirement concurrency', () => {
     const failed = await em.fork().findOneOrFail(InboxEmail, { ...scope, id: abandoned.id })
     expect(failed.status).toBe('failed')
     expect(failed.metadata).toEqual({ source: 'text_extract' })
+  })
+
+  it.each(['order', 'product'])('reserves one %s form across creation, reprocessing and receipt replay', async (kind) => {
+    const em = orm.em.fork()
+    const email = em.create(InboxEmail, {
+      ...scope, id: randomUUID(), subject: 'Review', receivedAt: new Date(), status: 'needs_review',
+      rawText: '10 crates', forwardedByAddress: 'sender@example.test', toAddress: 'ops@example.test',
+    })
+    const proposal = em.create(InboxProposal, {
+      ...scope, id: randomUUID(), inboxEmailId: email.id, summary: 'Review', participants: [], confidence: '0.95',
+    })
+    const action = em.create(InboxProposalAction, {
+      ...scope, id: randomUUID(), proposalId: proposal.id, actionType: kind === 'order' ? 'create_order' : 'create_product',
+      sortOrder: 0, description: 'Review', confidence: '0.95', payload: { title: 'Crate' },
+    })
+    await em.flush()
+    const url = `http://localhost/api/inbox_ops/proposals/${proposal.id}/actions/${action.id}/complete`
+    const patch = (body: Record<string, unknown>) => complete(new Request(url, {
+      method: 'PATCH', body: JSON.stringify({ expectedUpdatedAt: action.updatedAt.toISOString(), ...body }),
+    }))
+    const owners = [randomUUID(), randomUUID()]
+    const attempts = await Promise.all(owners.map((reservationId) => patch({ operation: 'reserve', reservationId })))
+    expect(attempts.map(({ status }) => status).sort()).toEqual([200, 409])
+    const reservationId = owners[attempts.findIndex(({ status }) => status === 200)]
+    // Pause the winning form between claiming the action and submitting its receipt.
+    const retired = await reprocess(new Request(`http://localhost/api/inbox_ops/emails/${email.id}/reprocess`, { method: 'POST' }))
+    expect(retired.status).toBe(409)
+    const receipt = { reservationId, createdEntityId: randomUUID(), createdEntityType: kind === 'order' ? 'sales_order' : 'catalog_product' }
+    expect((await patch(receipt)).status).toBe(200)
+    expect((await patch(receipt)).status).toBe(200)
+    expect((await patch({ ...receipt, createdEntityId: randomUUID() })).status).toBe(409)
+    expect(await em.fork().findOneOrFail(InboxProposalAction, action.id)).toMatchObject({
+      status: 'executed', createdEntityId: receipt.createdEntityId, executionError: null,
+    })
   })
 
   it('makes a concurrent acceptance wait for retirement, then rejects the stale claim', async () => {

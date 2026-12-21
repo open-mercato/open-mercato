@@ -228,6 +228,7 @@ export async function executeAction(
 
 export async function reconcileCompletedAction(action: InboxProposalAction, ctx: ExecutionContext) {
   const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+  // The execution has already committed. Reload dependent actions in a fresh identity map.
   const em = ctx.em.fork()
   await em.transactional(async (transaction) => {
     if (!await lockActiveProposal(transaction, action.proposalId, scope)) {
@@ -257,15 +258,15 @@ export async function reconcileCompletedAction(action: InboxProposalAction, ctx:
             actionType: { $in: ['create_order', 'create_quote'] },
           }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope,
         )
+        const changed: InboxProposalAction[] = []
         for (const order of orders) {
           const buyer = order.payload.customerEmail
           if (order.payload.customerEntityId || typeof buyer !== 'string' || buyer.trim().toLowerCase() !== email.trim().toLowerCase()) continue
-          const { revalidateOrder } = await import('./revalidateOrder')
           order.payload = { ...order.payload, customerEntityId: contact.id }
-          await transaction.flush()
-          await revalidateOrder(transaction, order, scope, ctx.container)
-          await transaction.flush()
+          changed.push(order)
         }
+        const { revalidateDependencies } = await import('./revalidateOrder')
+        await revalidateDependencies(transaction, changed, scope, ctx.container)
         return
       }
     }

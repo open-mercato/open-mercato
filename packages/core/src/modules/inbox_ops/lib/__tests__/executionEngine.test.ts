@@ -16,6 +16,7 @@ import { REQUIRED_FEATURES_MAP } from '../constants'
 
 const mockRevalidateOrder = jest.fn()
 jest.mock('../revalidateOrder', () => ({
+  revalidateDependencies: (...args: unknown[]) => mockRevalidateOrder(...args),
   revalidateOrder: (...args: unknown[]) => mockRevalidateOrder(...args),
 }))
 
@@ -168,25 +169,29 @@ describe('executionEngine', () => {
       })
       const order = makeAction({
         id: 'order',
-        payload: { lineItems: ['A', 'A', 'B'].map((sku) => ({ productName: 'Coffee', sku })) },
+        payload: { lineItems: [
+          ...['A', 'A', 'B'].map((sku) => ({ productName: 'Coffee', sku })),
+          { productName: 'Coffee', kind: 'service' },
+        ] },
       })
       const issue = { actionId: order.id, foundValue: 'Coffee', expectedValue: 'A', resolved: false }
       const unrelated = { ...issue, expectedValue: 'B' }
       mockFindWithDecryption.mockImplementation(async (_manager, entity, where) => {
-        if (entity === Product) return [{ id: VALID_UUID, title: 'Coffee', sku: 'A' }]
+        if (entity === Product) return [{ id: VALID_UUID, title: 'Coffee beans', sku: 'CORRECTED' }]
         if (where.type === 'product_not_found') return [issue, unrelated]
         if (where.actionType) return [order]
         return []
       })
       await reconcileCompletedAction(product, ctx)
       expect(order.payload.lineItems).toEqual([
-        { productName: 'Coffee', sku: 'A', productId: VALID_UUID },
-        { productName: 'Coffee', sku: 'A', productId: VALID_UUID },
+        { productName: 'Coffee beans', sku: 'CORRECTED', productId: VALID_UUID },
+        { productName: 'Coffee beans', sku: 'CORRECTED', productId: VALID_UUID },
         { productName: 'Coffee', sku: 'B' },
+        { productName: 'Coffee', kind: 'service' },
       ])
       expect(issue.resolved).toBe(true)
       expect(unrelated.resolved).toBe(false)
-      expect(mockRevalidateOrder).toHaveBeenCalledWith(em, order, expect.anything(), mockContainer)
+      expect(mockRevalidateOrder).toHaveBeenCalledWith(em, [order], expect.anything(), mockContainer)
     })
 
     it('does not execute after retirement wins the proposal row lock', async () => {
@@ -1107,6 +1112,21 @@ describe('executionEngine', () => {
   })
 
   describe('executeAction — update_order', () => {
+    it('refuses a stale line ID that no longer names the reviewed item', async () => {
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      const action = makeAction({ actionType: 'update_order', payload: {
+        orderNumber: 'O1', quantityChanges: [{ lineItemId: VALID_UUID, lineItemName: 'Second', newQuantity: '4' }],
+      } })
+      const ctx = makeCtx(em)
+      ctx.entities.SalesOrderLine = class {}
+      mockFindOneWithDecryption.mockResolvedValueOnce(action).mockResolvedValueOnce({ id: VALID_UUID, currencyCode: 'EUR' })
+      mockFindWithDecryption.mockResolvedValueOnce([{ id: VALID_UUID, name: 'First' }, { id: 'two', name: 'Second' }])
+      const result = await executeAction(action, ctx)
+      expect(result.error).toContain('Cannot resolve line item')
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    })
+
     it.each([true, false])('resolves every named line before a combined update (ambiguous %s)', async (ambiguous) => {
       const em = createMockEm()
       em.nativeUpdate.mockResolvedValue(1)

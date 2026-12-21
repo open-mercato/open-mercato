@@ -2,7 +2,7 @@
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { InboxDiscrepancy } from '../../data/entities'
-import { revalidateOrder } from '../revalidateOrder'
+import { revalidateDependencies, revalidateOrder } from '../revalidateOrder'
 
 const mockFind = jest.fn()
 const mockFindOne = jest.fn()
@@ -67,6 +67,17 @@ describe('revalidateOrder', () => {
     expect(unavailable.resolved).toBe(true)
     expect(unmatched.resolved).toBe(true)
     expect(duplicate.resolved).toBe(false)
+  })
+
+  it.each([1, 20])('uses one price read and one discrepancy read for %i dependent orders', async (count) => {
+    mockFind.mockImplementation(async (_em, cls) => cls === 'CatalogProductPrice' ? [price] : [])
+    const orders = Array.from({ length: count }, (_, index) => ({
+      id: String(index), proposalId: 'proposal', actionType: 'create_order' as const,
+      payload: { currencyCode: 'EUR', lineItems: [{ productId, variantId, productName: 'Lamp', unitPrice: '1' }] },
+    }))
+    await revalidateDependencies(em, orders, scope, container)
+    expect(mockFind.mock.calls.map((call) => call[1])).toEqual(['CatalogProductPrice', InboxDiscrepancy])
+    expect(persist.mock.calls.map(([issue]) => issue.actionId)).toEqual(orders.map((order) => order.id))
   })
 
   it('only replaces pricing checks after a dependency changes', async () => {

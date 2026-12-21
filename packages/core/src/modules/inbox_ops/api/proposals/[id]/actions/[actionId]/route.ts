@@ -70,6 +70,13 @@ export async function PATCH(req: Request) {
 
       const mergePayload = (payload: Record<string, unknown>) => {
         const merged = { ...action.payload as Record<string, unknown>, ...payload }
+        if (action.actionType === 'update_shipment') {
+          if (merged.shipmentId === '') delete merged.shipmentId
+          if (merged.shipmentNumber === '') delete merged.shipmentNumber
+        }
+        if (action.actionType === 'update_order' || action.actionType === 'update_shipment') {
+          if (merged.orderId === '') delete merged.orderId
+        }
         if (action.actionType === 'create_order' || action.actionType === 'create_quote') {
           if (merged.customerEmail === '') delete merged.customerEmail
           if (merged.customerEmail !== action.payload.customerEmail || merged.customerName !== action.payload.customerName) {

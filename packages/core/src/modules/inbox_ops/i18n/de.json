@@ -85,6 +85,7 @@
   "inbox_ops.edit_dialog.estimated_delivery": "Voraussichtliche Lieferung",
   "inbox_ops.edit_dialog.form_view": "Formularansicht",
   "inbox_ops.edit_dialog.invalid_json": "Ungültiges JSON",
+  "inbox_ops.edit_dialog.invalid_price": "Geben Sie für Position {line} einen gültigen, nicht negativen Preis ein.",
   "inbox_ops.edit_dialog.json_view": "JSON-Ansicht",
   "inbox_ops.edit_dialog.kind": "Art",
   "inbox_ops.edit_dialog.line_item": "Position",
