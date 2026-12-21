@@ -149,6 +149,34 @@ describe('encryption/indexDoc', () => {
       expect.any(Object),
       't1',
       'org1',
+      { requireEncryption: true },
+    )
+  })
+
+  test('encryptIndexDocForStorage delegates to encryptEntityPayload with requireEncryption even when service.isEnabled() is false', async () => {
+    const err = new Error('encryption unavailable')
+    const service = {
+      isEnabled: () => false,
+      encryptEntityPayload: jest.fn(async () => {
+        throw err
+      }),
+    }
+
+    await expect(
+      encryptIndexDocForStorage(
+        'vector:vector_search',
+        { resultTitle: 'plain' },
+        { tenantId: 't1', organizationId: 'org1' },
+        service as any,
+      ),
+    ).rejects.toBe(err)
+
+    expect(service.encryptEntityPayload).toHaveBeenCalledWith(
+      'vector:vector_search',
+      expect.any(Object),
+      't1',
+      'org1',
+      { requireEncryption: true },
     )
   })
 })
