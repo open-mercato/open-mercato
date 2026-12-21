@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import * as nativeArgon2 from '@node-rs/argon2'
 import { randomUUID } from 'crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
@@ -845,13 +846,14 @@ describe('account enumeration hardening (issue #2242)', () => {
   })
 })
 
-describe('POST /api/auth/login — password work profile across rejections', () => {
+describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/auth/login — password work profile across rejections (%s)', (scheduleMode) => {
   const realVerify = (user: unknown, password: string) =>
     new AuthService({} as never).verifyPassword(user as never, password)
   let storedHash = ''
 
   beforeAll(async () => {
     storedHash = await bcryptHash('secret', 4)
+    if (scheduleMode === 'schedule-historical') storedHash = await nativeArgon2.hash('secret', { memoryCost: 1024, timeCost: 1, parallelism: 2, version: 0, salt: Buffer.alloc(8, 7), outputLen: 64 })
   })
 
   beforeEach(() => {
@@ -868,11 +870,21 @@ describe('POST /api/auth/login — password work profile across rejections', () 
 
   function installCountingHasher() {
     const argon2 = {
-      hash: jest.fn(async () => '$argon2id$v=19$m=1024,t=1,p=1$AQEBAQEBAQEBAQEBAQEBAQ$AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI'),
-      verify: jest.fn(async () => false),
+      hash: jest.fn(async (...args: Parameters<typeof nativeArgon2.hash>) => scheduleMode === 'padding' ? '$argon2id$v=19$m=1024,t=1,p=1$AQEBAQEBAQEBAQEBAQEBAQ$AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI' : nativeArgon2.hash(...args)),
+      verify: jest.fn(async (...args: Parameters<typeof nativeArgon2.verify>) => scheduleMode === 'padding' ? false : nativeArgon2.verify(...args)),
     }
     setPasswordHasher(createPasswordHasher(
-      { algorithm: 'argon2id', bcryptCost: 4, argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 } },
+      { algorithm: 'argon2id', bcryptCost: 4, argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 },
+        ...(scheduleMode !== 'padding' ? { verificationSchedule: {
+          profiles: [
+            { algorithm: 'bcrypt' as const, cost: 4 },
+            { algorithm: 'argon2id' as const, version: 19 as const, memoryCost: 1024, timeCost: 1, parallelism: 1, saltLength: 16, outputLength: 32 },
+            { algorithm: 'argon2id' as const, version: 16 as const, memoryCost: 1024, timeCost: 1, parallelism: 2, saltLength: 8, outputLength: 64 },
+          ],
+          budgets: { maxProfileCount: 3, maxMemoryKiB: 1024, maxWorkKiBPasses: 8192, maxBcryptWork: 48,
+            maxSaltLength: 16, maxOutputLength: 64, maxConcurrency: 1, maxQueue: 1, maxConcurrentMemoryKiB: 1024 },
+        } } : {}),
+      },
       { loadArgon2: async () => argon2 },
     ))
     return argon2
@@ -913,7 +925,7 @@ describe('POST /api/auth/login — password work profile across rejections', () 
       mockTenantLookup.mockResolvedValueOnce(null as never)
     }, 'secret')
 
-    expect(wrongPassword).toEqual({ status: 401, work: { argon2Hash: 1, argon2Verify: 1, bcrypt: 1 } })
+    expect(wrongPassword).toEqual({ status: 401, work: { argon2Hash: scheduleMode === 'padding' ? 1 : 2, argon2Verify: scheduleMode === 'padding' ? 1 : 2, bcrypt: 1 } })
     expect(unknownAccount).toEqual(wrongPassword)
     expect(deactivated).toEqual(wrongPassword)
     expect(inactiveTenant).toEqual(wrongPassword)

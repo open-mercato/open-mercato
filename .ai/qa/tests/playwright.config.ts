@@ -71,6 +71,7 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/core/src/modules/auth/__integration__/TC-AUTH-048-user-delete-undo-consent-untouched.spec.ts': 90_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-049-consent-idempotency.spec.ts': 90_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-12644-erasure-consent-log.spec.ts': 90_000,
+  'packages/core/src/modules/auth/__integration__/TC-AUTH-11489-serving-schedule.spec.ts': 180_000,
   'packages/content/src/modules/content/__integration__/TC-CONTENT-006-legal-import-cli.spec.ts': 60_000,
   'packages/core/src/modules/customer_accounts/__integration__/TC-AI-INJECT-010-portal-inject.spec.ts': 120_000,
   'packages/core/src/modules/catalog/__integration__/TC-CAT-OMNI-007-variant-persistence-ui.spec.ts': 60_000,
