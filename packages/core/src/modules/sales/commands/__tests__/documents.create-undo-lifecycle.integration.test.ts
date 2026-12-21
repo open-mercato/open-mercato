@@ -262,13 +262,25 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
     })
     const createdLog = await persistedEntry(created.logEntry!.id!, scope, false, true)
     const createdId = created.result[documentKey]
+    const original = await orm.em.fork().findOneOrFail<SalesInvoice | SalesCreditMemo>(document, { ...scope, id: createdId })
+    const originalNumber = original instanceof SalesInvoice ? original.invoiceNumber : original.creditMemoNumber
     await bus.undo(createdLog.undoToken!, buildCtx(scope))
     expect(await orm.em.fork().findOne<SalesInvoice | SalesCreditMemo>(document, { ...scope, id: createdId })).toBeNull()
+
+    const generate = jest.fn(async () => ({ number: 'Unexpected next number' }))
+    const redoContext = buildCtx(scope)
+    redoContext.container.register({ salesDocumentNumberGenerator: asValue({ generate }) })
+    const undoneEntry = await orm.em.fork().findOneOrFail(ActionLog, { id: createdLog.id, ...scope })
     const recreated = await bus.execute<Record<string, unknown>, Record<string, string>>(`${commands}.create`, {
-      input: createInput, ctx: buildCtx(scope), redoLogEntry: createdLog,
+      input: createInput, ctx: redoContext, redoLogEntry: undoneEntry,
     })
     const id = recreated.result[documentKey]
+    expect(id).toBe(createdId)
+    expect(generate).not.toHaveBeenCalled()
     const scopedId = { ...scope, id }
+    const restored = await orm.em.fork().findOneOrFail<SalesInvoice | SalesCreditMemo>(document, scopedId)
+    const numberField = kind === 'invoice' ? 'invoiceNumber' : 'creditMemoNumber'
+    expect(restored).toMatchObject({ [numberField]: originalNumber, issueDate: original.issueDate })
 
     const updated = await bus.execute(`${commands}.update`, {
       input: { ...scopedId, metadata: { note: 'Edited document' } }, ctx: buildCtx(scope),
