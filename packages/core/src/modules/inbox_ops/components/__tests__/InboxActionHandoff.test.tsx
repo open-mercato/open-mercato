@@ -12,7 +12,12 @@ jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
   useSearchParams: () => mockParams,
 }))
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => (_: string, fallback: string) => fallback }))
+// The host's legacy order-only message overrides module dictionaries and omits the receipt.
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useT: () => (key: string, fallback: string) => key === 'inbox_ops.flash.complete_failed'
+    ? 'Order created but failed to update inbox action status.'
+    : fallback,
+}))
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({ useOrganizationScopeVersion: () => 1 }))
 jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({ useModuleEnabled: () => true }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: (...args: unknown[]) => mockApi(...args) }))
@@ -79,7 +84,7 @@ it.each(['quote', 'product'] as const)('retries only the link for a %s after a 5
   await screen.findByText('First')
   await draft.beforeCreate()
   await React.act(async () => { expect(await draft.complete('saved-id')).toBe(false) })
-  await screen.findByText(/saved-id/)
+  await screen.findByText('Record saved-id was created, but linking it to the inbox failed.')
   view.unmount()
   const saved = { ...action, actionType: `create_${kind}`, status: 'executed', createdEntityId: 'saved-id', executionError: 'pending', updatedAt: '2026-03-01T10:00:00.000Z' }
   mockApi.mockResolvedValueOnce(response(saved)).mockResolvedValueOnce({ ok: true, result: { ok: true } })

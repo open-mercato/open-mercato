@@ -129,7 +129,7 @@
   "inbox_ops.flash.action_reject_failed": "Failed to reject action",
   "inbox_ops.flash.action_rejected": "Action rejected",
   "inbox_ops.flash.bulk_result": "{succeeded} executed, {failed} failed, {untouched} untouched",
-  "inbox_ops.flash.complete_failed": "Record {id} was created, but linking it to the inbox failed.",
+  "inbox_ops.flash.created_link_failed": "Record {id} was created, but linking it to the inbox failed.",
   "inbox_ops.flash.load_failed": "Failed to load proposals",
   "inbox_ops.flash.reprocessing_started": "Reprocessing started",
   "inbox_ops.flash.save_failed": "Failed to save",

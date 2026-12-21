@@ -185,7 +185,7 @@ function LinkedForm({ source, children }: { source: Source; children: RenderForm
         <div className="space-y-3">
           {receipt && !linked ? (
             <>
-              <ErrorMessage label={t('inbox_ops.flash.complete_failed', 'Record {id} was created, but linking it to the inbox failed.').replace('{id}', receipt.createdEntityId)} />
+              <ErrorMessage label={t('inbox_ops.flash.created_link_failed', 'Record {id} was created, but linking it to the inbox failed.').replace('{id}', receipt.createdEntityId)} />
               {(sameEntity || (editable && action.updatedAt === receipt.expectedUpdatedAt)) && (
                 <Button type="button" disabled={retrying} onClick={async () => {
                   setRetrying(true)

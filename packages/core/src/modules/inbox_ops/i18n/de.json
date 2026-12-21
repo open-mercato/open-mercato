@@ -129,7 +129,7 @@
   "inbox_ops.flash.action_reject_failed": "Ablehnung fehlgeschlagen",
   "inbox_ops.flash.action_rejected": "Aktion abgelehnt",
   "inbox_ops.flash.bulk_result": "{succeeded} ausgeführt, {failed} fehlgeschlagen, {untouched} unbearbeitet",
-  "inbox_ops.flash.complete_failed": "Datensatz {id} wurde erstellt, konnte aber nicht mit dem Posteingang verknüpft werden.",
+  "inbox_ops.flash.created_link_failed": "Datensatz {id} wurde erstellt, konnte aber nicht mit dem Posteingang verknüpft werden.",
   "inbox_ops.flash.load_failed": "Vorschläge konnten nicht geladen werden",
   "inbox_ops.flash.reprocessing_started": "Neuverarbeitung gestartet",
   "inbox_ops.flash.save_failed": "Speichern fehlgeschlagen",

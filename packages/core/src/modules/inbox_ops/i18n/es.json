@@ -129,7 +129,7 @@
   "inbox_ops.flash.action_reject_failed": "No se pudo rechazar la acción",
   "inbox_ops.flash.action_rejected": "Acción rechazada",
   "inbox_ops.flash.bulk_result": "Ejecutadas: {succeeded}, fallidas: {failed}, sin procesar: {untouched}",
-  "inbox_ops.flash.complete_failed": "Se creó el registro {id}, pero no se pudo vincular a la bandeja de entrada.",
+  "inbox_ops.flash.created_link_failed": "Se creó el registro {id}, pero no se pudo vincular a la bandeja de entrada.",
   "inbox_ops.flash.load_failed": "No se pudieron cargar las propuestas",
   "inbox_ops.flash.reprocessing_started": "Reprocesamiento iniciado",
   "inbox_ops.flash.save_failed": "No se pudo guardar",

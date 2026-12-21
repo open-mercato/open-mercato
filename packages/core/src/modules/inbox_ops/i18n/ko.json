@@ -129,7 +129,7 @@
   "inbox_ops.flash.action_reject_failed": "작업을 거부하지 못했습니다",
   "inbox_ops.flash.action_rejected": "작업이 거부되었습니다",
   "inbox_ops.flash.bulk_result": "실행 {succeeded}개, 실패 {failed}개, 미처리 {untouched}개",
-  "inbox_ops.flash.complete_failed": "레코드 {id}을(를) 만들었지만 받은 편지함에 연결하지 못했습니다.",
+  "inbox_ops.flash.created_link_failed": "레코드 {id}을(를) 만들었지만 받은 편지함에 연결하지 못했습니다.",
   "inbox_ops.flash.load_failed": "받은편지함 작업을 불러오지 못했습니다.",
   "inbox_ops.flash.reprocessing_started": "재처리가 시작되었습니다",
   "inbox_ops.flash.save_failed": "저장하지 못했습니다",

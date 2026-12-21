@@ -165,8 +165,8 @@ function OrderPreview({ payload }: { payload: Record<string, unknown> }) {
             <thead>
               <tr className="bg-muted/50">
                 <th className="text-left px-2 py-1 font-medium">{t('inbox_ops.preview.product', 'Product')}</th>
-                <th className="text-right px-2 py-1 font-medium">{t('inbox_ops.preview.qty', 'Qty')}</th>
-                <th className="text-right px-2 py-1 font-medium">{t('inbox_ops.preview.price', 'Price')}</th>
+                <th className="text-right px-2 py-1 font-medium whitespace-nowrap">{t('inbox_ops.preview.qty', 'Qty')}</th>
+                <th className="text-right px-2 py-1 font-medium whitespace-nowrap">{t('inbox_ops.preview.price', 'Price')}</th>
               </tr>
             </thead>
             <tbody>
@@ -179,8 +179,8 @@ function OrderPreview({ payload }: { payload: Record<string, unknown> }) {
                       <div className="text-muted-foreground break-all">{String(item.resolvedProductName ?? '')} {item.productId}</div>
                     )}
                   </td>
-                  <td className="px-2 py-1 text-right">{formatDecimal(item.quantity)}</td>
-                  <td className="px-2 py-1 text-right">{item.unitPrice != null && item.unitPrice !== '' ? `${formatDecimal(item.unitPrice)} ${currencyCode}` : '—'}</td>
+                  <td className="px-2 py-1 text-right whitespace-nowrap">{formatDecimal(item.quantity)}</td>
+                  <td className="px-2 py-1 text-right whitespace-nowrap">{item.unitPrice != null && item.unitPrice !== '' ? `${formatDecimal(item.unitPrice)} ${currencyCode}` : '—'}</td>
                 </tr>
               ))}
             </tbody>

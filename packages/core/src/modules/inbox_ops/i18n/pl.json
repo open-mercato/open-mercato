@@ -129,7 +129,7 @@
   "inbox_ops.flash.action_reject_failed": "Nie udało się odrzucić akcji",
   "inbox_ops.flash.action_rejected": "Akcja odrzucona",
   "inbox_ops.flash.bulk_result": "Wykonane: {succeeded}, nieudane: {failed}, pominięte: {untouched}",
-  "inbox_ops.flash.complete_failed": "Utworzono rekord {id}, ale nie udało się powiązać go ze skrzynką odbiorczą.",
+  "inbox_ops.flash.created_link_failed": "Utworzono rekord {id}, ale nie udało się powiązać go ze skrzynką odbiorczą.",
   "inbox_ops.flash.load_failed": "Nie udało się załadować propozycji",
   "inbox_ops.flash.reprocessing_started": "Ponowne przetwarzanie rozpoczęte",
   "inbox_ops.flash.save_failed": "Nie udało się zapisać",
