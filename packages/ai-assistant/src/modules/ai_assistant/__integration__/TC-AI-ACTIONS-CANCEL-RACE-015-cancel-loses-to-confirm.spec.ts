@@ -291,11 +291,11 @@ test.describe('TC-AI-ACTIONS-CANCEL-RACE-015: approval card race outcomes (#8875
 
       const confirmResponse = await confirmResponsePromise;
       expect(confirmResponse.status()).toBe(200);
-      const confirmBody = await readJsonSafe<{
+      const confirmBody = JSON.parse(await confirmResponse.text()) as {
         ok?: boolean;
         pendingAction?: { status: string };
         mutationResult?: { error?: { code?: string; message?: string } };
-      }>(confirmResponse);
+      };
       expect(confirmBody?.ok).toBe(false);
       expect(confirmBody?.pendingAction?.status).toBe('expired');
       expect(confirmBody?.mutationResult?.error?.code).toBe('invalid_status');

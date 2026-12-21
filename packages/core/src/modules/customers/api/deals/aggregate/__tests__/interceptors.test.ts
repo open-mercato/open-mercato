@@ -346,7 +346,7 @@ describe('GET /api/customers/deals/aggregate — deals list before interceptors 
       expect(options.tenantId).toBe(tenantId)
       expect(options.organizationIds).toEqual([organizationId])
       seenFilters.push(options.filters)
-      const filter = options.filters?.value_currency as { $eq: string }
+      const filter = (options.filters as { value_currency: { $eq: string } }).value_currency
       const candidateId = filter.$eq === 'EUR' ? dealOneId : filter.$eq === 'GBP' ? dealTwoId : null
       const statement = sql`select ${candidateId}::uuid as id`
       const ids = await readIds?.(batchDb, statement, 'id', async () => candidateId ? [candidateId] : [])

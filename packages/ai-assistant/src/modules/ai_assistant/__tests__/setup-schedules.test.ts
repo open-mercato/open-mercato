@@ -42,7 +42,7 @@ describe('ai_assistant setup schedules', () => {
   })
 
   it('uses ensureModuleSchedule for the three AI Assistant system schedules when available (#11109)', async () => {
-    const ensureModuleSchedule = jest.fn(async () => {})
+    const ensureModuleSchedule = jest.fn(async (_registration: Record<string, unknown>) => {})
     const register = jest.fn(async () => {})
     const container = {
       hasRegistration(name: string) {
