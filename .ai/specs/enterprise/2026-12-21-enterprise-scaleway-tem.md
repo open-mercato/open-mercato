@@ -40,7 +40,7 @@ Reuse CommunicationChannel and encrypted integration credentials scoped by tenan
 
 ## 📝 UI/UX
 
-Reuse Integrations credentials, health status and Communications Hub channel selection with localized provider metadata. No new screen or interaction. Show outbound-only capability and actionable translated configuration or size errors. Preserve existing permission checks and conflict handling.
+Reuse Integrations credentials and health status with localized provider metadata. The panel manages scoped credentials only for this setup. Register the module in modules.ts and set SYSTEM_EMAIL_PROVIDER=scaleway on app and workers, then restart both. A tenant channel pin takes precedence. Pre-tenant delivery requires environment credentials. No new screen or interaction. Show outbound-only capability and actionable translated configuration or size errors. Preserve existing permission checks and conflict handling.
 
 ## Migration & Backward Compatibility
 
