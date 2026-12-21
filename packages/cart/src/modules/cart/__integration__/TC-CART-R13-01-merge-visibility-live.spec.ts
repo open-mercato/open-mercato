@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { bootstrapFromAppRoot } from '@open-mercato/shared/lib/bootstrap/dynamicLoader';
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container';
 import type { CommandBus } from '@open-mercato/shared/lib/commands';
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures';
 import {
   CART_LINES_PATH,
@@ -15,6 +17,7 @@ import {
   createCartProductFixture,
   createCartStorefrontFixture,
   createStorefrontCart,
+  deleteCartRowIfExists,
   readLatestCartMergeLog,
   updateChannelBindingAssortmentScope,
   uniqueStamp,
@@ -245,5 +248,170 @@ test.describe('TC-CART-R13-01: a restricted line merged from an exempt-channel c
     expect(undoBody.cart.lines).toHaveLength(1);
     expect(undoBody.cart.lines[0].productId).toBe(visibleProduct.productId);
     expect(Number(undoBody.cart.lines[0].quantity)).toBe(1);
+  });
+
+  test('merging preserves source actor attribution on new lines and leaves summed target and undo actors intact (#8554)', async ({ request }) => {
+    const agentActorId = randomUUID();
+    let unionProduct: CartProductFixture | null = null;
+    let sourceCartId: string | null = null;
+    let targetCartId: string | null = null;
+
+    const readLineActors = async (cartId: string) =>
+      withClient(async (client) => {
+        const result = await client.query<{
+          id: string;
+          productId: string;
+          quantity: string;
+          configuration: Record<string, unknown> | null;
+          addedByActorType: string;
+          addedByActorId: string | null;
+          deletedAt: string | null;
+        }>(
+          `select id, product_id as "productId", quantity, configuration,
+                  added_by_actor_type as "addedByActorType",
+                  added_by_actor_id as "addedByActorId",
+                  deleted_at as "deletedAt"
+             from cart_lines
+            where cart_id = $1`,
+          [cartId],
+        );
+        return (result as unknown as {
+          rows: Array<{
+            id: string;
+            productId: string;
+            quantity: string;
+            configuration: Record<string, unknown> | null;
+            addedByActorType: string;
+            addedByActorId: string | null;
+            deletedAt: string | null;
+          }>;
+        }).rows;
+      });
+
+    try {
+      unionProduct = await createCartProductFixture(request, adminToken, {
+        stamp: uniqueStamp(),
+        label: 'r13-actor-union',
+        salesChannelId: store.salesChannelId,
+        categoryId: visibleProduct.categoryId,
+      });
+
+      const createdSource = await execCommand<Record<string, unknown>, { cartId: string; token: string }>('cart.create', {
+        channel: 'agent',
+        storeId: store.storeId,
+        salesChannelId: store.salesChannelId,
+        currencyCode: 'EUR',
+        locale: 'en-US',
+        taxMode: 'net',
+        customerId: null,
+        customerUserId: null,
+        email: null,
+      });
+      sourceCartId = createdSource.cartId;
+
+      const repUnionAdd = await execCommand<Record<string, unknown>, { status: string; line?: { id: string } }>('cart.lines.add', {
+        cartId: sourceCartId,
+        tenantId: adminScope.tenantId,
+        organizationId: adminScope.organizationId,
+        productId: unionProduct.productId,
+        quantity: '1',
+        addedByActorType: 'rep',
+        addedByActorId: adminScope.userId,
+      });
+      expect(repUnionAdd.status).toBe('added');
+
+      const agentConflictAdd = await execCommand<Record<string, unknown>, { status: string; line?: { id: string } }>('cart.lines.add', {
+        cartId: sourceCartId,
+        tenantId: adminScope.tenantId,
+        organizationId: adminScope.organizationId,
+        productId: visibleProduct.productId,
+        quantity: '1',
+        configuration: { engraving: 'actor-check' },
+        addedByActorType: 'ai_agent',
+        addedByActorId: agentActorId,
+      });
+      expect(agentConflictAdd.status).toBe('added');
+
+      const repSumAdd = await execCommand<Record<string, unknown>, { status: string; line?: { id: string } }>('cart.lines.add', {
+        cartId: sourceCartId,
+        tenantId: adminScope.tenantId,
+        organizationId: adminScope.organizationId,
+        productId: visibleProduct.productId,
+        quantity: '1',
+        addedByActorType: 'rep',
+        addedByActorId: adminScope.userId,
+      });
+      expect(repSumAdd.status).toBe('added');
+
+      const target = await createStorefrontCart(store.hostname);
+      targetCartId = target.cartId;
+      const targetSeed = await cartStorefrontRequest(store.hostname, CART_LINES_PATH, {
+        method: 'POST',
+        cartToken: target.token,
+        body: { productId: visibleProduct.productId, quantity: '1' },
+      });
+      expect(targetSeed.status, targetSeed.text).toBe(201);
+      const targetLinesBefore = await readLineActors(targetCartId);
+      const targetSeedLineId = targetLinesBefore[0].id;
+
+      const mergeResponse = await cartStorefrontRequest(store.hostname, CART_MERGE_PATH, {
+        method: 'POST',
+        cartToken: target.token,
+        body: { sourceToken: createdSource.token },
+      });
+      expect(mergeResponse.status, mergeResponse.text).toBe(200);
+      const mergeBody = mergeResponse.body as { cart: { token: string } };
+
+      const targetLinesAfterMerge = await readLineActors(targetCartId);
+      const mergedUnionLine = targetLinesAfterMerge.find((line) => line.productId === unionProduct!.productId && line.deletedAt === null);
+      expect(mergedUnionLine).toMatchObject({ addedByActorType: 'rep', addedByActorId: adminScope.userId });
+
+      const mergedConflictLine = targetLinesAfterMerge.find(
+        (line) => line.productId === visibleProduct.productId && line.configuration?.engraving === 'actor-check' && line.deletedAt === null,
+      );
+      expect(mergedConflictLine).toMatchObject({ addedByActorType: 'ai_agent', addedByActorId: agentActorId });
+
+      const summedTargetLine = targetLinesAfterMerge.find((line) => line.id === targetSeedLineId);
+      expect(Number(summedTargetLine?.quantity)).toBe(2);
+      expect(summedTargetLine).toMatchObject({ addedByActorType: 'buyer', addedByActorId: null });
+
+      const undoResponse = await cartStorefrontRequest(store.hostname, CART_UNDO_MERGE_PATH, {
+        method: 'POST',
+        cartToken: mergeBody.cart.token,
+        body: {},
+      });
+      expect(undoResponse.status, undoResponse.text).toBe(200);
+
+      const targetLinesAfterUndo = await readLineActors(targetCartId);
+      expect(targetLinesAfterUndo.find((line) => line.id === mergedUnionLine!.id)).toMatchObject({
+        addedByActorType: 'rep',
+        addedByActorId: adminScope.userId,
+        deletedAt: expect.any(String),
+      });
+      expect(targetLinesAfterUndo.find((line) => line.id === mergedConflictLine!.id)).toMatchObject({
+        addedByActorType: 'ai_agent',
+        addedByActorId: agentActorId,
+        deletedAt: expect.any(String),
+      });
+      const restoredTargetLine = targetLinesAfterUndo.find((line) => line.id === targetSeedLineId);
+      expect(Number(restoredTargetLine?.quantity)).toBe(1);
+      expect(restoredTargetLine).toMatchObject({ addedByActorType: 'buyer', addedByActorId: null, deletedAt: null });
+
+      const sourceLinesAfterUndo = await readLineActors(sourceCartId);
+      expect(sourceLinesAfterUndo.find((line) => line.id === repUnionAdd.line!.id)).toMatchObject({
+        addedByActorType: 'rep',
+        addedByActorId: adminScope.userId,
+      });
+    } finally {
+      if (targetCartId || sourceCartId) {
+        await withClient(async (client) => {
+          const cartIds = [targetCartId, sourceCartId].filter((id): id is string => Boolean(id));
+          await client.query(`delete from cart_merge_logs where target_cart_id = any($1::uuid[]) or source_cart_id = any($1::uuid[])`, [cartIds]);
+        });
+      }
+      if (targetCartId) await deleteCartRowIfExists(targetCartId);
+      if (sourceCartId) await deleteCartRowIfExists(sourceCartId);
+      if (unionProduct) await cleanupCartProductFixture(request, adminToken, { ...unionProduct, categoryIdOwned: false });
+    }
   });
 });
