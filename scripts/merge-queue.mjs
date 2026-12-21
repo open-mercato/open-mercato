@@ -23,7 +23,7 @@ export function canonicalTriage(comments, head, coreTeam, trustedAuthors) {
     for (const line of lines.slice(0, -1)) {
       const token = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
       if (!htmlComment && token && !fence) fence = token
-      else if (token && fence && token[0] === fence[0] && token.length >= fence.length) fence = null
+      else if (token && fence && token[0] === fence[0] && token.length >= fence.length && /^ {0,3}(?:`{3,}|~{3,})[ \t]*$/.test(line)) fence = null
       if (!fence) for (const match of line.matchAll(/<!--|-->/g)) htmlComment = match[0] === '<!--'
     }
     return !fence && !htmlComment && /^[0-9a-f]{40}$/i.test(head) && marker?.[1].toLowerCase() === head.toLowerCase()

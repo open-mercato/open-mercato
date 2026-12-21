@@ -237,3 +237,17 @@ test('triage policy is read from the exact target revision, never inherited from
   assert.ok(setup.calls.includes('/contents/.github/core-team.json?ref=target'))
   assert.ok(row.blockers.includes('Current-head trusted triage missing'))
 })
+
+for (const fence of ['```', '~~~']) {
+  test(`canonical triage requires a valid ${fence} closing fence before the final head marker`, () => {
+    const comment = { id: 1, user: { login: MAINTENANCE_BOT, type: 'Bot' } }
+    const accepts = (opening, closing) => canonicalTriage([{ ...comment, body: canonicalBody.replace('Decision', `${opening}text\nexample\n${closing}`) }], HEAD, new Set(), new Set([MAINTENANCE_BOT]))
+    for (const closing of [`${fence}not-a-closing-fence`, `${fence} trailing text`, `${fence}\ttrailing text`, `${fence}\u00a0`, fence.slice(0, 2), `    ${fence}`, fence === '```' ? '~~~' : '```']) {
+      assert.equal(accepts(fence, closing), false, JSON.stringify(closing))
+    }
+    assert.equal(accepts(`${fence}${fence[0]}`, fence), false, 'shorter matching fence')
+    for (const closing of [fence, `${fence}${fence[0]}`, `   ${fence} \t`]) {
+      assert.equal(accepts(fence, closing), true, JSON.stringify(closing))
+    }
+  })
+}
