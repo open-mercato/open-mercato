@@ -24,28 +24,501 @@ export interface EntityIdsOptions {
   quiet?: boolean
 }
 
-/**
- * Extract exported class names from a TypeScript source file without dynamic import.
- * This is used for @app modules since Node.js can't import TypeScript files directly.
- */
-function parseExportedClassNamesFromFile(filePath: string): string[] {
-  const src = fs.readFileSync(filePath, 'utf8')
-  const sf = ts.createSourceFile(filePath, src, ts.ScriptTarget.ES2020, true, ts.ScriptKind.TS)
-  const classNames: string[] = []
+interface ExportedClassSource {
+  exportName: string
+  className: string
+  sourceFilePath: string
+  declarationStart?: number
+}
 
-  sf.forEachChild((node) => {
-    // Check for exported class declarations
-    if (ts.isClassDeclaration(node) && node.name) {
-      const hasExport = node.modifiers?.some(
-        (m) => m.kind === ts.SyntaxKind.ExportKeyword
-      )
-      if (hasExport) {
-        classNames.push(node.name.text)
+const RELATIVE_MODULE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'] as const
+
+function getScriptKindForFile(filePath: string): ts.ScriptKind {
+  const extension = path.extname(filePath).toLowerCase()
+  if (extension === '.tsx') return ts.ScriptKind.TSX
+  if (extension === '.jsx') return ts.ScriptKind.JSX
+  if (extension === '.js' || extension === '.mjs' || extension === '.cjs') return ts.ScriptKind.JS
+  return ts.ScriptKind.TS
+}
+
+function isExistingFile(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
+function resolveRelativeModuleFile(fromFile: string, specifier: string): string | null {
+  if (
+    !specifier.startsWith('./') &&
+    !specifier.startsWith('../') &&
+    specifier !== '.' &&
+    specifier !== '..'
+  ) {
+    return null
+  }
+
+  const base = path.resolve(path.dirname(fromFile), specifier)
+  const extension = path.extname(base).toLowerCase()
+  const candidates: string[] = []
+
+  if ((RELATIVE_MODULE_EXTENSIONS as readonly string[]).includes(extension)) {
+    if (extension === '.js') {
+      const stem = base.slice(0, -3)
+      candidates.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.js`, `${stem}.jsx`)
+    } else if (extension === '.jsx') {
+      const stem = base.slice(0, -4)
+      candidates.push(`${stem}.tsx`, `${stem}.jsx`)
+    } else if (extension === '.mjs') {
+      candidates.push(`${base.slice(0, -4)}.mts`, base)
+    } else if (extension === '.cjs') {
+      candidates.push(`${base.slice(0, -4)}.cts`, base)
+    } else {
+      candidates.push(base)
+    }
+  } else {
+    candidates.push(base)
+    for (const candidateExtension of RELATIVE_MODULE_EXTENSIONS) {
+      candidates.push(`${base}${candidateExtension}`)
+    }
+    for (const candidateExtension of RELATIVE_MODULE_EXTENSIONS) {
+      candidates.push(path.join(base, `index${candidateExtension}`))
+    }
+  }
+
+  for (const candidate of candidates) {
+    if (isExistingFile(candidate)) return candidate
+  }
+
+  return null
+}
+
+interface ClassBinding {
+  kind: 'class'
+  className: string
+  sourceFilePath: string
+  declarationStart?: number
+}
+
+interface OtherBinding {
+  kind: 'other'
+  bindingId: string
+}
+
+type RuntimeBinding = ClassBinding | OtherBinding
+type ResolvedExport = RuntimeBinding | { kind: 'ambiguous' }
+
+function getRuntimeBindingId(binding: RuntimeBinding): string {
+  if (binding.kind === 'other') return binding.bindingId
+  if (binding.declarationStart !== undefined) {
+    return `class:${binding.sourceFilePath}\0@${binding.declarationStart}`
+  }
+  return `class:${binding.sourceFilePath}\0${binding.className}`
+}
+
+function createOtherBinding(bindingId: string): OtherBinding {
+  return { kind: 'other', bindingId }
+}
+
+interface LocalImportBinding {
+  modulePath: string | null
+  specifier: string
+  importedName: string
+}
+
+type ExplicitExport =
+  | { kind: 'local'; localName: string }
+  | { kind: 'reexport'; modulePath: string; importedName: string }
+  | { kind: 'binding'; binding: RuntimeBinding }
+
+interface ModuleMetadata {
+  filePath: string
+  localClasses: Map<string, ClassBinding>
+  localValues: Map<string, OtherBinding>
+  localImports: Map<string, LocalImportBinding>
+  explicitExports: Map<string, ExplicitExport>
+  starExports: string[]
+  directDefaultClassName?: string
+}
+
+function parseModuleMetadata(filePath: string): ModuleMetadata {
+  const resolvedPath = path.resolve(filePath)
+  const src = fs.readFileSync(resolvedPath, 'utf8')
+  const sf = ts.createSourceFile(
+    resolvedPath,
+    src,
+    ts.ScriptTarget.ES2020,
+    true,
+    getScriptKindForFile(resolvedPath),
+  )
+
+  const metadata: ModuleMetadata = {
+    filePath: resolvedPath,
+    localClasses: new Map(),
+    localValues: new Map(),
+    localImports: new Map(),
+    explicitExports: new Map(),
+    starExports: [],
+  }
+
+  const erasedNamespaces = new Set<string>()
+  const registerLocalValue = (name: string): OtherBinding => {
+    const existing = metadata.localValues.get(name)
+    if (existing) return existing
+    const binding = createOtherBinding(`value:${resolvedPath}\0${name}`)
+    metadata.localValues.set(name, binding)
+    return binding
+  }
+
+  const collectBindingIdentifiers = (name: ts.BindingName, names: string[]): void => {
+    if (ts.isIdentifier(name)) {
+      names.push(name.text)
+      return
+    }
+    for (const element of name.elements) {
+      if (ts.isBindingElement(element)) {
+        collectBindingIdentifiers(element.name, names)
       }
     }
-  })
+  }
 
-  return classNames
+  for (const node of sf.statements) {
+    if (ts.isImportDeclaration(node)) {
+      if (!ts.isStringLiteralLike(node.moduleSpecifier)) continue
+      const importClause = node.importClause
+      if (!importClause || importClause.isTypeOnly) continue
+      const specifier = node.moduleSpecifier.text
+      const modulePath = resolveRelativeModuleFile(resolvedPath, specifier)
+      if (importClause.name) {
+        metadata.localImports.set(importClause.name.text, {
+          modulePath,
+          specifier,
+          importedName: 'default',
+        })
+      }
+      const bindings = importClause.namedBindings
+      if (!bindings) continue
+      if (ts.isNamespaceImport(bindings)) {
+        metadata.localValues.set(
+          bindings.name.text,
+          createOtherBinding(`namespace:${specifier}\0${bindings.name.text}`),
+        )
+        continue
+      }
+      if (!ts.isNamedImports(bindings)) continue
+      for (const element of bindings.elements) {
+        if (element.isTypeOnly) continue
+        const importedName = element.propertyName?.text ?? element.name.text
+        metadata.localImports.set(element.name.text, {
+          modulePath,
+          specifier,
+          importedName,
+        })
+      }
+      continue
+    }
+
+    if (ts.isClassDeclaration(node)) {
+      const modifiers = node.modifiers ?? []
+      const hasExport = modifiers.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+      const hasDefault = modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)
+      if (node.name) {
+        const className = node.name.text
+        const binding: ClassBinding = {
+          kind: 'class',
+          className,
+          sourceFilePath: resolvedPath,
+        }
+        metadata.localClasses.set(className, binding)
+        if (hasExport) {
+          if (hasDefault) {
+            metadata.explicitExports.set('default', { kind: 'local', localName: className })
+            metadata.directDefaultClassName = className
+          } else {
+            metadata.explicitExports.set(className, { kind: 'local', localName: className })
+          }
+        }
+      } else if (hasExport && hasDefault) {
+        const binding: ClassBinding = {
+          kind: 'class',
+          className: '',
+          sourceFilePath: resolvedPath,
+          declarationStart: node.getStart(sf),
+        }
+        metadata.explicitExports.set('default', { kind: 'binding', binding })
+      }
+      continue
+    }
+
+    if (ts.isVariableStatement(node)) {
+      const hasExport = node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false
+      for (const declaration of node.declarationList.declarations) {
+        const names: string[] = []
+        collectBindingIdentifiers(declaration.name, names)
+        for (const name of names) {
+          registerLocalValue(name)
+          if (hasExport) {
+            metadata.explicitExports.set(name, { kind: 'local', localName: name })
+          }
+        }
+      }
+      continue
+    }
+
+    if (ts.isFunctionDeclaration(node) && node.name) {
+      const name = node.name.text
+      registerLocalValue(name)
+      const modifiers = node.modifiers ?? []
+      const hasExport = modifiers.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+      const hasDefault = modifiers.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword)
+      if (hasExport) {
+        if (hasDefault) {
+          metadata.explicitExports.set('default', { kind: 'local', localName: name })
+        } else {
+          metadata.explicitExports.set(name, { kind: 'local', localName: name })
+        }
+      }
+      continue
+    }
+
+    if (ts.isModuleDeclaration(node) && ts.isIdentifier(node.name)) {
+      const modifiers = node.modifiers ?? []
+      if (modifiers.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) {
+        erasedNamespaces.add(node.name.text)
+        continue
+      }
+      const emitted = ts.transpileModule(node.getText(sf), {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
+      }).outputText
+      const emittedFile = ts.createSourceFile('namespace.js', emitted, ts.ScriptTarget.ES2020, true, ts.ScriptKind.JS)
+      const hasRuntimeValue = emittedFile.statements.some((statement) =>
+        ts.isVariableStatement(statement) &&
+        statement.declarationList.declarations.some((declaration) =>
+          ts.isIdentifier(declaration.name) && declaration.name.text === node.name.text,
+        ),
+      )
+      if (!hasRuntimeValue) {
+        erasedNamespaces.add(node.name.text)
+        continue
+      }
+      const name = node.name.text
+      registerLocalValue(name)
+      if (modifiers.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
+        metadata.explicitExports.set(name, { kind: 'local', localName: name })
+      }
+      continue
+    }
+
+    if (ts.isEnumDeclaration(node)) {
+      const name = node.name.text
+      registerLocalValue(name)
+      const hasExport = node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false
+      if (hasExport) {
+        metadata.explicitExports.set(name, { kind: 'local', localName: name })
+      }
+      continue
+    }
+
+    if (ts.isExportAssignment(node) && !node.isExportEquals) {
+      if (ts.isIdentifier(node.expression)) {
+        metadata.explicitExports.set('default', {
+          kind: 'local',
+          localName: node.expression.text,
+        })
+      }
+    }
+  }
+
+  for (const node of sf.statements) {
+    if (!ts.isExportDeclaration(node) || node.isTypeOnly) continue
+
+    if (!node.exportClause) {
+      if (!node.moduleSpecifier || !ts.isStringLiteralLike(node.moduleSpecifier)) continue
+      const targetPath = resolveRelativeModuleFile(resolvedPath, node.moduleSpecifier.text)
+      if (targetPath) metadata.starExports.push(targetPath)
+      continue
+    }
+
+    if (ts.isNamespaceExport(node.exportClause)) {
+      const exportName = node.exportClause.name.text
+      const specifier =
+        node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)
+          ? node.moduleSpecifier.text
+          : ''
+      metadata.explicitExports.set(exportName, {
+        kind: 'binding',
+        binding: createOtherBinding(`namespace:${specifier}\0${exportName}`),
+      })
+      continue
+    }
+
+    if (!ts.isNamedExports(node.exportClause)) continue
+
+    if (node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      const specifier = node.moduleSpecifier.text
+      const targetPath = resolveRelativeModuleFile(resolvedPath, specifier)
+      for (const element of node.exportClause.elements) {
+        if (element.isTypeOnly) continue
+        const importedName = element.propertyName?.text ?? element.name.text
+        const exportName = element.name.text
+        if (targetPath) {
+          metadata.explicitExports.set(exportName, {
+            kind: 'reexport',
+            modulePath: targetPath,
+            importedName,
+          })
+        } else {
+          metadata.explicitExports.set(exportName, {
+            kind: 'binding',
+            binding: createOtherBinding(`external:${specifier}\0${importedName}`),
+          })
+        }
+      }
+      continue
+    }
+
+    for (const element of node.exportClause.elements) {
+      if (element.isTypeOnly) continue
+      const localName = element.propertyName?.text ?? element.name.text
+      const exportName = element.name.text
+      if (
+        erasedNamespaces.has(localName) &&
+        !metadata.localValues.has(localName) &&
+        !metadata.localClasses.has(localName) &&
+        !metadata.localImports.has(localName)
+      ) continue
+      metadata.explicitExports.set(exportName, {
+        kind: 'local',
+        localName,
+      })
+    }
+  }
+
+  return metadata
+}
+
+/**
+ * Recursively collect exported class declarations and re-exports from a TypeScript source file
+ * without dynamic import. Module declarations are cached, while export bindings are resolved
+ * recursively with module and export-name cycle tracking so aliases keep their exported names
+ * and fields are read from the original declaration.
+ * This is used for @app modules since Node.js can't import TypeScript files directly.
+ */
+function collectExportedClassSources(entryFile: string): ExportedClassSource[] {
+  const metadataCache = new Map<string, ModuleMetadata>()
+
+  const loadMetadata = (filePath: string): ModuleMetadata => {
+    const resolvedPath = path.resolve(filePath)
+    const cached = metadataCache.get(resolvedPath)
+    if (cached) return cached
+    const metadata = parseModuleMetadata(resolvedPath)
+    metadataCache.set(resolvedPath, metadata)
+    return metadata
+  }
+
+  const resolveExport = (
+    modulePath: string,
+    exportName: string,
+    resolving: Set<string>,
+  ): ResolvedExport | undefined => {
+    const resolvedPath = path.resolve(modulePath)
+    const key = `${resolvedPath}\0${exportName}`
+    if (resolving.has(key)) return undefined
+
+    const metadata = loadMetadata(resolvedPath)
+    const explicit = metadata.explicitExports.get(exportName)
+
+    if (explicit) {
+      resolving.add(key)
+      try {
+        if (explicit.kind === 'binding') return explicit.binding
+        if (explicit.kind === 'reexport') {
+          return resolveExport(explicit.modulePath, explicit.importedName, resolving)
+        }
+        const localClass = metadata.localClasses.get(explicit.localName)
+        if (localClass) return localClass
+        const localValue = metadata.localValues.get(explicit.localName)
+        if (localValue) return localValue
+        const imported = metadata.localImports.get(explicit.localName)
+        if (!imported) return undefined
+        if (!imported.modulePath) {
+          return createOtherBinding(`import:${imported.specifier}\0${imported.importedName}`)
+        }
+        return resolveExport(imported.modulePath, imported.importedName, resolving)
+      } finally {
+        resolving.delete(key)
+      }
+    }
+
+    if (exportName === 'default') return undefined
+
+    resolving.add(key)
+    try {
+      const matches = new Map<string, RuntimeBinding>()
+      for (const starPath of metadata.starExports) {
+        const resolved = resolveExport(starPath, exportName, resolving)
+        if (!resolved) continue
+        if (resolved.kind === 'ambiguous') return resolved
+        matches.set(getRuntimeBindingId(resolved), resolved)
+      }
+      if (matches.size > 1) return { kind: 'ambiguous' }
+      if (matches.size === 1) return Array.from(matches.values())[0]
+      return undefined
+    } finally {
+      resolving.delete(key)
+    }
+  }
+
+  const collectCandidateExportNames = (
+    modulePath: string,
+    visited: Set<string>,
+    names: Set<string>,
+  ): Set<string> => {
+    const resolvedPath = path.resolve(modulePath)
+    if (visited.has(resolvedPath)) return names
+    visited.add(resolvedPath)
+    const metadata = loadMetadata(resolvedPath)
+    for (const exportName of metadata.explicitExports.keys()) {
+      if (exportName !== 'default') names.add(exportName)
+    }
+    for (const starPath of metadata.starExports) {
+      collectCandidateExportNames(starPath, visited, names)
+    }
+    return names
+  }
+
+  const resolvedEntryPath = path.resolve(entryFile)
+  const entryMetadata = loadMetadata(resolvedEntryPath)
+  const collected = new Map<string, ExportedClassSource>()
+
+  if (entryMetadata.directDefaultClassName) {
+    const localClass = entryMetadata.localClasses.get(entryMetadata.directDefaultClassName)
+    if (localClass) {
+      collected.set(localClass.className, {
+        exportName: localClass.className,
+        className: localClass.className,
+        sourceFilePath: localClass.sourceFilePath,
+      })
+    }
+  }
+
+  const candidateNames = collectCandidateExportNames(resolvedEntryPath, new Set(), new Set())
+  for (const exportName of candidateNames) {
+    if (collected.has(exportName)) continue
+    const resolved = resolveExport(resolvedEntryPath, exportName, new Set())
+    if (!resolved || resolved.kind !== 'class') continue
+    collected.set(exportName, {
+      exportName,
+      className: resolved.className,
+      sourceFilePath: resolved.sourceFilePath,
+      ...(resolved.declarationStart !== undefined
+        ? { declarationStart: resolved.declarationStart }
+        : {}),
+    })
+  }
+
+  return Array.from(collected.values())
 }
 
 function unwrapObjectLiteralExpression(
@@ -175,11 +648,8 @@ function loadStandaloneGeneratedPackageEntities(
   return { entityNames, entityFieldMap }
 }
 
-function parseEntityFieldsFromFile(filePath: string, exportedClassNames: string[]): EntityFieldMap {
-  const src = fs.readFileSync(filePath, 'utf8')
-  const sf = ts.createSourceFile(filePath, src, ts.ScriptTarget.ES2020, true, ts.ScriptKind.TS)
-
-  const exported = new Set(exportedClassNames)
+function parseEntityFieldsFromExportedSources(exportedSources: ExportedClassSource[]): EntityFieldMap {
+  const sourceFileCache = new Map<string, ts.SourceFile>()
   const result: EntityFieldMap = {}
 
   function getDecoratorArgNameLiteral(dec: ts.Decorator | undefined): string | undefined {
@@ -202,13 +672,40 @@ function parseEntityFieldsFromFile(filePath: string, exportedClassNames: string[
     return toSnake(propertyName)
   }
 
-  sf.forEachChild((node) => {
-    if (!ts.isClassDeclaration(node) || !node.name) return
-    const clsName = node.name.text
-    if (!exported.has(clsName)) return
-    const entityKey = toSnake(clsName)
-    const fields: string[] = []
+  function loadSourceFile(filePath: string): ts.SourceFile {
+    const cached = sourceFileCache.get(filePath)
+    if (cached) return cached
+    const src = fs.readFileSync(filePath, 'utf8')
+    const sf = ts.createSourceFile(
+      filePath,
+      src,
+      ts.ScriptTarget.ES2020,
+      true,
+      getScriptKindForFile(filePath),
+    )
+    sourceFileCache.set(filePath, sf)
+    return sf
+  }
 
+  function findClassDeclaration(
+    sf: ts.SourceFile,
+    className: string,
+    declarationStart?: number,
+  ): ts.ClassDeclaration | undefined {
+    let found: ts.ClassDeclaration | undefined
+    sf.forEachChild((node) => {
+      if (found || !ts.isClassDeclaration(node)) return
+      if (declarationStart !== undefined) {
+        if (node.getStart(sf) === declarationStart) found = node
+        return
+      }
+      if (node.name?.text === className) found = node
+    })
+    return found
+  }
+
+  function extractFields(node: ts.ClassDeclaration): string[] {
+    const fields: string[] = []
     for (const member of node.members) {
       if (!ts.isPropertyDeclaration(member) || !member.name) continue
       const name = ts.isIdentifier(member.name)
@@ -232,8 +729,15 @@ function parseEntityFieldsFromFile(filePath: string, exportedClassNames: string[
       if (!dbName) dbName = normalizeDbName(name)
       fields.push(dbName)
     }
-    result[entityKey] = Array.from(new Set(fields))
-  })
+    return Array.from(new Set(fields))
+  }
+
+  for (const source of exportedSources) {
+    const sf = loadSourceFile(source.sourceFilePath)
+    const classDeclaration = findClassDeclaration(sf, source.className, source.declarationStart)
+    if (!classDeclaration) continue
+    result[toSnake(source.exportName)] = extractFields(classDeclaration)
+  }
 
   return result
 }
@@ -381,7 +885,8 @@ export async function generateEntityIds(options: EntityIdsOptions): Promise<Gene
       continue
     }
 
-    const exportNames = filePath ? parseExportedClassNamesFromFile(filePath) : []
+    const exportedClassSources = filePath ? collectExportedClassSources(filePath) : []
+    const exportNames = exportedClassSources.map((source) => source.exportName)
 
     const entityNames = standaloneGeneratedPackageEntities
       ? standaloneGeneratedPackageEntities.entityNames
@@ -406,7 +911,7 @@ export async function generateEntityIds(options: EntityIdsOptions): Promise<Gene
     // Parse entity fields from TypeScript source
     const entityFieldMap = standaloneGeneratedPackageEntities
       ? standaloneGeneratedPackageEntities.entityFieldMap
-      : parseEntityFieldsFromFile(filePath!, exportNames)
+      : parseEntityFieldsFromExportedSources(exportedClassSources)
     fieldsByGroup[group] = fieldsByGroup[group] || {}
     fieldsByGroup[group][modId] = entityFieldMap
   }
