@@ -264,6 +264,7 @@ type EphemeralEnvironmentState = {
   ownerPid?: number
   logPath?: string
   superadminPassword?: string
+  jwtSecret?: string
 }
 
 type PlaywrightRunOptions = Pick<InteractiveIntegrationOptions, 'verbose' | 'captureScreenshots' | 'workers' | 'retries'> & {
@@ -2130,9 +2131,13 @@ export async function writeEphemeralEnvironmentState(input: {
   ownerPid?: number
   logPath?: string
   superadminPassword?: string
+  jwtSecret?: string
 }): Promise<void> {
   const providedTenantKey = input.tenantEncryptionKey?.trim()
   const providedFormsKey = input.formsEncryptionMasterKey?.trim()
+  const providedJwtSecret = !isPreviewDeploymentEnvironment() && input.jwtSecret?.trim()
+    ? input.jwtSecret
+    : undefined
   const generatedKeys =
     !providedTenantKey || !providedFormsKey
       ? generateEphemeralEncryptionKeys()
@@ -2150,6 +2155,7 @@ export async function writeEphemeralEnvironmentState(input: {
     superadminPassword: input.superadminPassword ?? resolveEphemeralSuperadminPassword(),
     tenantEncryptionKey: providedTenantKey || generatedKeys!.tenantEncryptionKey,
     formsEncryptionMasterKey: providedFormsKey || generatedKeys!.formsEncryptionMasterKey,
+    ...(providedJwtSecret !== undefined ? { jwtSecret: providedJwtSecret } : {}),
     ...(typeof input.ownerPid === 'number' && Number.isInteger(input.ownerPid) && input.ownerPid > 0
       ? { ownerPid: input.ownerPid }
       : {}),
@@ -2236,6 +2242,12 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     typeof record.ownerPid === 'number' && Number.isInteger(record.ownerPid) && record.ownerPid > 0
       ? record.ownerPid
       : undefined
+  const jwtSecret =
+    !isPreviewDeploymentEnvironment() &&
+    typeof record.jwtSecret === 'string' &&
+    record.jwtSecret.trim().length > 0
+      ? record.jwtSecret
+      : undefined
   const logPath = typeof record.logPath === 'string' && record.logPath.length > 0 ? record.logPath : undefined
 
   return {
@@ -2251,6 +2263,7 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     superadminPassword: typeof record.superadminPassword === 'string' && record.superadminPassword.length > 0
       ? record.superadminPassword
       : undefined,
+    ...(jwtSecret !== undefined ? { jwtSecret } : {}),
     ...(tenantEncryptionKey !== undefined ? { tenantEncryptionKey } : {}),
     ...(formsEncryptionMasterKey !== undefined ? { formsEncryptionMasterKey } : {}),
     ...(ownerPid !== undefined ? { ownerPid } : {}),
@@ -3067,6 +3080,7 @@ function buildReusableEnvironment(
   captureScreenshots: boolean,
   superadminPassword: string,
   encryptionKeys: EphemeralEncryptionKeys,
+  jwtSecret?: string,
 ): NodeJS.ProcessEnv {
   const isPreview = isPreviewDeploymentEnvironment()
   const enterpriseModulesFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES ?? 'false'
@@ -3087,7 +3101,7 @@ function buildReusableEnvironment(
       // stale CRUD response until the TTL (TC-CRM-028/079, TC-SX-001).
       CACHE_STRATEGY: 'sqlite',
       CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
-      JWT_SECRET: resolveEphemeralJwtSecret(),
+      JWT_SECRET: !isPreview && jwtSecret ? jwtSecret : resolveEphemeralJwtSecret(),
       OM_SECURITY_MFA_SETUP_SECRET: resolveEphemeralSecretValue(
         'OM_SECURITY_MFA_SETUP_SECRET',
         'om-ephemeral-integration-mfa-setup-secret',
@@ -3285,6 +3299,7 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
       state.captureScreenshots,
       state.superadminPassword,
       storedEncryptionKeys,
+      state.jwtSecret,
     ),
     ownedByCurrentProcess: false,
     stop: async () => {},
@@ -5285,6 +5300,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         ownerPid: process.pid,
         logPath: process.env[DETACHED_EPHEMERAL_LOG_PATH_ENV_VAR]?.trim() || undefined,
         superadminPassword: commandEnvironment.OM_INIT_SUPERADMIN_PASSWORD,
+        jwtSecret: isPreview ? undefined : commandEnvironment.JWT_SECRET,
       })
       return {
         baseUrl: applicationBaseUrl,
