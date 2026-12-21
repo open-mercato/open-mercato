@@ -135,6 +135,7 @@ Exact transition map (`data/constants.ts`): `draft → submitted|cancelled`; `su
 
 - Transitions are validated in `warranty_claims.claim.transition`; illegal moves return 400 `warranty_claims.errors.invalidTransition`.
 - The header cannot enter `resolved` while any non-deleted line is outside `{resolved, rejected}`. Entering `rejected` requires a `rejectionReasonCode`.
+- Reopening a closed claim clears `resolvedAt` and `closedAt`. Resolving and closing it again records fresh timestamps. The claim timeline retains the prior resolve and close events, and undoing a reopen restores the previous timestamps.
 - Line statuses: `pending → approved|rejected`; `approved → received|resolved` (the `resolved` edge carries the credit-only / field-destroy flow); `received → inspected`; `inspected → resolved`.
 - `status` is never writable through the generic update route — only through `transition`. `claimType` is immutable after creation.
 
@@ -367,6 +368,7 @@ Playwright API-first specs in `packages/core/src/modules/warranty_claims/__integ
 | TC-WC-032 | Return window: setting round-trips; out-of-window returns flagged without blocking |
 | TC-WC-033 | Replacement-order bridge: unauthenticated rejected; zero-priced replacement order created from `replace`-disposition lines, duplicates blocked; ineligible statuses and no-`replace`-line claims rejected |
 | TC-WC-034 | Credit-memo bridge: unauthenticated rejected; receipt-capped, discount-aware memo at a 23% tax rate, duplicates blocked; restocking fees deducted, receipt evidence and status gates enforced, manual links validated |
+| TC-WC-038 | Order-reference integrity: claim and line create/update reject another customer's order lines even without a header order; rejected writes preserve complete records, lines and events; matching linkage and explicit detachment remain supported |
 | TC-WC-040 | Replacement-order undo after stock approval initialization, redo with the original body version, and translated refusal after a user edits the order |
 
 Unit coverage (`__tests__/`) pins the transition matrix, line rollups, number generation, command undo snapshots, `status`/`claimType` immutability, type-config resolution, grade→disposition gating, entitlement precedence, vendor-policy matching and auto-recovery idempotency, adjudication fallback, business-hours math and pause preservation, return-label `notConfigured`, enricher batch shape, decision-tree traversal, quantity gates, return-window math, the tracking subscriber (multi-match skip, absent table, infrastructure rethrow), and all three bridges (guards, header scrubbing, lost-race compensation, double-failure orphan precedence, the four undo branches, and the full credit amount contract).
@@ -493,11 +495,36 @@ Fully compliant — implemented and verified against the full validation gate.
 
 ## Migration & Backward Compatibility
 
+Portal detail controls reflect the effective wildcard-aware `portal.warranty_claims.manage` grant; viewers retain claim, attachment and timeline reads without unavailable write controls, and Replace/Delete controls are gated on both `canManage` and editable lifecycle statuses (`draft`, `submitted`, `info_requested`). Draft actions wrap at narrow widths in English and Polish. Action dialogs restore focus to the invoking button after cancellation or refused submission, and successful own comments refresh the claim version before the next lifecycle action. `portal-claim-tracker-page.test.tsx`, `portal-attachment-lifecycle-atomicity.test.ts`, and `TC-WC-9110-portal-role-features.spec.ts` cover these UI regressions, real viewer write refusals, atomic evidence-lock invariants, and no-conflict comment-to-submit recovery.
+
+### Portal customer-role enforcement (#9110)
+
+Portal claim reads now require `portal.warranty_claims.view`; create, submit, withdraw, comment and attachment writes require `portal.warranty_claims.manage` (claim creation requires both `portal.warranty_claims.view` and `portal.warranty_claims.manage`). The order picker and line lookup require `portal.orders.view`. All checks run live customer RBAC inside the tenant RLS database execution context before data access and keep the existing tenant/org/company predicates. Buyer defaults grant claim view/manage and viewer defaults grant view. Existing deployments must run `yarn mercato customer_accounts sync-customer-role-acls` and explicitly grant the new features to custom roles as appropriate; otherwise those users receive 403. This is an operator permission migration, with no schema, startup, environment variable or architecture change.
+
+The existing one-argument `resolveLinkedCustomerAuth(req)` export retains its identity-checking signature and behavior. Claim-scoped routes use `resolveAuthorizedLinkedCustomerAuth(req, requiredFeature, container)`. The organization-scoped options and troubleshooting reads require the view grant without requiring a CRM link. Warranty status and comment broadcasts also require the view grant alongside their tenant, organization and recipient checks. Existing HTTP URLs and success response schemas stay unchanged. Evidence replacement and deletion now refuse claims outside `draft`, `submitted`, and `info_requested` atomically under a `PESSIMISTIC_WRITE` row lock on `WarrantyClaim` acquired before locking `Attachment` (preventing concurrent evidence changes after a staff transition). After acquiring the attachment lock, the operation verifies the expected claim owner and customer visibility again. Clients must request staff assistance for evidence changes after review begins. New uploads retain their existing behavior.
+
+The removed unauthorized write behavior is the vulnerability: a compatibility switch allowing viewer writes would preserve the bypass. The narrowed authorization/lifecycle behavior is recorded as an Emergency Security Exception fragment (`upgrade-notes/security-exceptions/2026-12-16-warranty-claims-portal-permissions.md`, waived by `@pkarw`) with matching operator and client migration instructions in `upgrade-notes/unreleased/2026-12-16-warranty-claims-portal-permissions.md`.
+
 Live line numbers must be unique within a claim. Initial claim creation, explicit line creation/renumbering, and undo restoration reject collisions with HTTP 409, a localized `error`, and `code: warranty_claims.errors.duplicateLineNo`. Existing request/response fields, routes, database schema, events, and ACL identifiers remain unchanged. Automatic creation still uses the highest live number plus one; a delete undo refuses if that number was reused. Remove the occupying line or move it to a free number through the API, then retry the undo. Historical duplicate numbers are not repaired automatically; unrelated edits to those records remain possible.
 
 Number allocation, explicit renumbering, and line undo validation serialize on the tenant/org-scoped claim lock before checking live siblings or changing lines. Aggregate undo validates its projected live numbers before restoring any fields. The TC-WC-040 integration scenario covers delete/add/undo refusal and retry, explicit/batch duplicate input, and concurrent creates. Command tests also cover snapshot restoration, nonconflicting operations, and scope isolation.
 
 ## Changelog
+
+### 2026-12-16 — Portal customer-role enforcement and atomic evidence lock (#9110)
+- Add `portal.warranty_claims.view` / `portal.warranty_claims.manage` features with buyer/viewer defaults, 5-locale permission labels, customer role editor options, and RLS-safe live customer RBAC checks across all 15 portal route methods plus page metadata.
+- Require `portal.orders.view` for portal order/order-line lookups and enforce atomic `PESSIMISTIC_WRITE` claim locking (`WarrantyClaim -> Attachment`) on evidence replacement (`PUT`) and deletion (`DELETE`) so evidence cannot be modified once review begins.
+- Hide unavailable viewer mutations, gate Replace/Delete controls by both `canManage` and editable lifecycle status, wrap narrow actions, restore refused-dialog focus, and refresh claim version after own comments.
+
+### 2026-11-27 — Portal tracker for rejected and cancelled claims (#9272)
+- The portal claim tracker ends at the outcome: a rejected claim stops at Decision with the rejection date, a cancelled claim stops where it was cancelled, and the steps that will not happen are no longer listed. A rejected claim keeps this view after staff close it.
+- The rejection banner shows the message, the reason and the staff note on separate lines. Pending items of a rejected or cancelled claim show that outcome instead of Pending.
+- When the timeline cannot identify the current closure, the portal shows a neutral Closed row after Claim received, a neutral banner and Closed on pending items. The tracker shows the specific outcome once the current closure appears in the timeline.
+- Presentation only, derived from the claim status and the customer-visible timeline: no API, status, or line-status change. Covered by `TC-WC-9272` and the tracker page unit tests.
+
+### 2026-11-26 — Clear the resolution timestamp on reopen (#10705)
+
+- Claim responses return `resolvedAt: null` after a reopen until the claim is resolved again. Previously reopened claims keep their stored timestamps until a later transition updates them.
 
 ### 2026-10-13 — Claim line number uniqueness (#7306)
 - Refuse colliding line creates, renumbering, and undo restoration under the claim lock, preserving automatic allocation and atomic rollups.
@@ -558,3 +585,9 @@ Number allocation, explicit renumbering, and line undo validation serialize on t
 - Handler regression coverage in `portal-attachment-upload-limit.test.ts` checks both write methods, early rejection without reading the body or replacing existing storage, and isolation across tenant/principal keys. `TC-WC-6323-upload-throttle.spec.ts` exercises real shared POST/PUT buckets, 429 Retry-After, and independent customer buckets.
 
 The throttle integration case runs with real counters when the isolated runner receives `OM_TEST_RATE_LIMIT_MODE=enabled`; its normal integration-mode branch also checks the existing disabled-counter policy. The opt-in requires `OM_TEST_MODE=1` and never changes production configuration.
+
+### 2026-11-08 — Imported order-line customer integrity
+
+- Validate parent-order customer ownership on claim and line writes even without a header order; rejected writes preserve the aggregate.
+- Clear imported references on customer/order changes while preserving manual-line fields and the documented missing-reference edit path.
+- Extend TC-WC-038 to cover all four claim/line create/update boundaries and add customer-observer and historical-reference regressions.

@@ -4,7 +4,9 @@ export const analyticsConfig: AnalyticsModuleConfig = {
   entities: [
     {
       entityId: 'customers:entities',
-      requiredFeatures: ['customers.view'],
+      recordEntityId: 'customers:customer_entity',
+      requiredFeatures: ['customers.people.view', 'customers.companies.view'],
+      legacyRequiredFeatures: [['customers.view']],
       entityConfig: {
         tableName: 'customer_entities',
         dateField: 'created_at',
@@ -21,6 +23,7 @@ export const analyticsConfig: AnalyticsModuleConfig = {
     },
     {
       entityId: 'customers:deals',
+      recordEntityId: 'customers:customer_deal',
       requiredFeatures: ['customers.deals.view'],
       entityConfig: {
         tableName: 'customer_deals',

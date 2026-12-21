@@ -1,4 +1,5 @@
-import { request as playwrightRequest, type APIRequestContext } from '@playwright/test';
+import { request as playwrightRequest, type APIRequestContext, type APIResponse } from '@playwright/test';
+import { API_KEY_VERIFICATION_THROTTLE_HEADER } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit';
 import { DEFAULT_CREDENTIALS, type Role } from './auth';
 
 const BASE_URL = process.env.BASE_URL?.trim() || null;
@@ -26,6 +27,18 @@ export function clearAuthTokenCache(): void {
   tokenCache.clear();
 }
 
+async function holdsSelectedOrganization(request: APIRequestContext): Promise<boolean> {
+  const { cookies } = await request.storageState();
+  return cookies.some((cookie) => cookie.name === 'om_selected_org' && cookie.value !== '');
+}
+
+/**
+ * Returns a bearer token, cached per credential.
+ *
+ * Logging in through a `request` signs its cookie jar in. When the jar already holds a
+ * selected organization, the login runs in an isolated context instead, because the
+ * login response expires that selection.
+ */
 export async function getAuthToken(
   request: APIRequestContext,
   roleOrEmail: Role | string = 'admin',
@@ -52,6 +65,19 @@ export async function getAuthToken(
     return cached.token;
   }
 
+  const mint = async (loginContext: APIRequestContext): Promise<string> => {
+    const token = await requestAuthToken(loginContext, credentialAttempts);
+    tokenCache.set(cacheKey, { token, mintedAt: Date.now() });
+    return token;
+  };
+
+  return (await holdsSelectedOrganization(request)) ? withCredentialIsolatedRequest(mint) : mint(request);
+}
+
+async function requestAuthToken(
+  request: APIRequestContext,
+  credentialAttempts: Array<{ email: string; password: string }>,
+): Promise<string> {
   let lastStatus = 0;
 
   for (const attempt of credentialAttempts) {
@@ -79,7 +105,6 @@ export async function getAuthToken(
 
       lastStatus = response.status();
       if (response.ok() && body && typeof body.token === 'string' && body.token) {
-        tokenCache.set(cacheKey, { token: body.token, mintedAt: Date.now() });
         return body.token;
       }
       if (response.status() !== 429) break;
@@ -158,7 +183,7 @@ export async function postForm(
  * routing them through this helper fixed both.
  */
 export async function withCredentialIsolatedRequest<T>(
-  use: (request: APIRequestContext) => Promise<T>,
+  provideFixture: (request: APIRequestContext) => Promise<T>,
 ): Promise<T> {
   // A hand-built context does not inherit the project's `use.baseURL` the way the
   // `request` fixture does, so it has to repeat the config's own resolution — otherwise
@@ -168,8 +193,25 @@ export async function withCredentialIsolatedRequest<T>(
     baseURL: BASE_URL ?? 'http://localhost:3000',
   });
   try {
-    return await use(context);
+    return await provideFixture(context);
   } finally {
     await context.dispose();
   }
+}
+
+/** Retry only explicit capacity overload; authorization failures and races stay observable. */
+export async function retryApiKeyVerification(send: () => Promise<APIResponse>): Promise<APIResponse> {
+  let response = await send();
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    if (response.status() !== 429 || response.headers()[API_KEY_VERIFICATION_THROTTLE_HEADER] !== '1') {
+      return response;
+    }
+    const retryAfter = Number(response.headers()['retry-after']);
+    if (!Number.isFinite(retryAfter) || retryAfter <= 0) {
+      throw new Error('API-key capacity overload must include positive Retry-After');
+    }
+    await new Promise((resolve) => setTimeout(resolve, retryAfter * 1000));
+    response = await send();
+  }
+  return response;
 }

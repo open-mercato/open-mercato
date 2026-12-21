@@ -3,7 +3,7 @@
  */
 
 import { renderHook } from '@testing-library/react'
-import { useComposeSendOperation } from '../useMessageComposeOperations'
+import { useComposeSendOperation, useComposeDraftOperation, useUpdateDraftOperation, useSendDraftOperation } from '../useMessageComposeOperations'
 import type { MessageTypeItem } from '../message-composer.types'
 
 const messageType: MessageTypeItem = {
@@ -30,6 +30,7 @@ function buildParams(overrides: Partial<Parameters<typeof useComposeSendOperatio
     body: 'Body',
     bodyFormat: 'text' as const,
     sendViaEmail: false,
+    senderChannelId: '',
     contextObject: null,
     defaultValues: undefined,
     contextActionOptions: [],
@@ -71,5 +72,67 @@ describe('useComposeSendOperation payload sendViaEmail', () => {
 
     const request = result.current.buildRequest({ attachmentIds: [] })
     expect(request.payload.sendViaEmail).toBe(false)
+  })
+})
+
+it('pairs selected mailbox attachments with their compose upload record', () => {
+  const { result } = renderHook(() => useComposeSendOperation(buildParams({
+    visibility: 'public',
+    externalEmail: 'user@example.com',
+    senderChannelId: 'mailbox-1',
+    attachmentRecordId: 'messages-composer:session-1',
+  })))
+
+  expect(result.current.buildRequest({ attachmentIds: ['file-1'] }).payload).toMatchObject({
+    senderChannelId: 'mailbox-1',
+    attachmentRecordId: 'messages-composer:session-1',
+    attachmentIds: ['file-1'],
+  })
+})
+
+
+describe('existing draft visibility preservation', () => {
+  it.each([
+    ['compose draft', useComposeDraftOperation],
+    ['update draft', useUpdateDraftOperation],
+    ['send draft', useSendDraftOperation],
+  ] as const)('omits unchanged unspecified visibility during %s', (_name, useOperation) => {
+    const { result } = renderHook(() => useOperation({
+      ...buildParams({ defaultValues: { visibility: undefined } }),
+      messageId: 'legacy-draft',
+    }))
+    const request = result.current.buildRequest({ attachmentIds: [] })
+
+    expect(request.method).toBe('PATCH')
+    expect(JSON.parse(JSON.stringify(request.payload))).not.toHaveProperty('visibility')
+    expect(request.payload.subject).toBe('Subject')
+  })
+
+  it.each(['internal', 'public'] as const)('retains explicit %s visibility', (visibility) => {
+    const { result } = renderHook(() => useUpdateDraftOperation({
+      ...buildParams({ visibility, defaultValues: { visibility } }),
+      messageId: 'draft',
+    }))
+
+    expect(result.current.buildRequest({ attachmentIds: [] }).payload.visibility).toBe(visibility)
+  })
+
+  it('sends an intentional public visibility change on a legacy draft', () => {
+    const { result } = renderHook(() => useUpdateDraftOperation({
+      ...buildParams({ visibility: 'public', defaultValues: { visibility: undefined } }),
+      messageId: 'legacy-draft',
+    }))
+
+    expect(result.current.buildRequest({ attachmentIds: [] }).payload.visibility).toBe('public')
+  })
+
+  it('keeps the normal visibility default when creating a new draft', () => {
+    const { result } = renderHook(() => useComposeDraftOperation(
+      buildParams({ defaultValues: { visibility: undefined } }),
+    ))
+    const request = result.current.buildRequest({ attachmentIds: [] })
+
+    expect(request.method).toBe('POST')
+    expect(request.payload.visibility).toBe('internal')
   })
 })

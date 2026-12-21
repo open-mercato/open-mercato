@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { withRequiredFeatures } from './featureGuard'
@@ -46,6 +47,8 @@ import {
   buildAsnReceiveReferenceId,
   hasAsnDeleteBlockingLineActivity,
   isAsnCloseable,
+  hasAppliedReceiveAttempt,
+  rememberAppliedReceiveAttempt,
   resolveAsnReceiveAttempt,
   resolvePutawayQuantityForAlreadyAtTargetRetry,
   shouldEnsurePutawayOnAlreadyAtTarget,
@@ -56,6 +59,7 @@ import {
   computeUncommittedPutawaySourceQuantity,
   selectCoveringOpenPutawayTask,
 } from '../lib/putaway'
+import { buildSqlInClause } from '../lib/sqlInClause'
 import {
   applyInventoryReceiveInTransaction,
   emitInventoryReceiveSideEffects,
@@ -148,13 +152,16 @@ function iso(value: Date | string): string {
   return new Date(value).toISOString()
 }
 
+function asnWarehouseId(asn: Asn): string {
+  return typeof asn.warehouse === 'string' ? asn.warehouse : asn.warehouse.id
+}
+
 function snapshotAsn(record: Asn): AsnSnapshot {
-  const warehouseId = typeof record.warehouse === 'string' ? record.warehouse : record.warehouse.id
   return {
     id: record.id,
     organizationId: record.organizationId,
     tenantId: record.tenantId,
-    warehouseId,
+    warehouseId: asnWarehouseId(record),
     vendorId: record.vendorId ?? null,
     status: record.status,
     expectedAt: iso(record.expectedAt),
@@ -309,28 +316,81 @@ async function requireStagingLocation(
   locationId: string,
   warehouseId: string,
   scope: Scope,
+  options: { planned?: boolean; fields?: string[] } = {},
 ) {
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
-    { id: locationId, deletedAt: null },
+    { id: locationId, deletedAt: null, ...(options.planned ? scope : {}) },
     undefined,
     scope,
   )
-  if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
+  assertStagingLocation(ctx, location, warehouseId, options)
+  return location
+}
+
+function assertStagingLocation(
+  ctx: CommandRuntimeContext,
+  location: WarehouseLocation | null | undefined,
+  warehouseId: string,
+  options: { planned?: boolean; fields?: string[] },
+): asserts location is WarehouseLocation {
+  const reject = (status: number, error: string): never => {
+    const fieldErrors = options.fields?.length
+      ? Object.fromEntries(options.fields.map((field) => [field, error]))
+      : undefined
+    throw new CrudHttpError(status, { error, ...(fieldErrors ? { fieldErrors } : {}) })
+  }
+  if (!location) return reject(404, 'Warehouse location not found.')
   ensureTenantScope(ctx, location.tenantId)
   ensureOrganizationScope(ctx, location.organizationId)
   const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
   if (locationWarehouseId !== warehouseId) {
-    throw new CrudHttpError(422, { error: 'invalid_location' })
+    reject(422, 'invalid_location')
   }
   if (location.type !== 'staging' && location.type !== 'dock') {
-    throw new CrudHttpError(422, { error: 'invalid_staging_location' })
+    reject(422, 'invalid_staging_location')
   }
-  if (!location.isActive) {
+  if (!options.planned && !location.isActive) {
     throw new CrudHttpError(422, { error: 'inactive_location' })
   }
-  return location
+}
+
+async function validatePlannedStagingLocations(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  warehouseId: string,
+  scope: Scope,
+  fieldsByLocation: Map<string, string[]>,
+) {
+  if (fieldsByLocation.size === 0) return
+  const locations = await findWithDecryption(
+    em,
+    WarehouseLocation,
+    { ...scope, id: { $in: [...fieldsByLocation.keys()] }, deletedAt: null },
+    undefined,
+    scope,
+  )
+  const locationsById = new Map(locations.map((location) => [location.id, location]))
+  for (const [locationId, fields] of fieldsByLocation) {
+    assertStagingLocation(ctx, locationsById.get(locationId), warehouseId, { planned: true, fields })
+  }
+}
+
+async function validateAsnWarehouseChange(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  asn: Asn,
+  warehouseId: string,
+  lines: ReceivingLine[],
+  scope: Scope,
+) {
+  if (warehouseId.toLowerCase() === asnWarehouseId(asn)) return
+  const fieldsByLocation = new Map<string, string[]>()
+  for (const line of lines) {
+    if (line.targetStagingLocationId) fieldsByLocation.set(line.targetStagingLocationId.toLowerCase(), [])
+  }
+  await validatePlannedStagingLocations(em, ctx, warehouseId, scope, fieldsByLocation)
 }
 
 async function requireVendorIfPresent(
@@ -392,7 +452,7 @@ async function findCancelledPutawayForReceipt(
   return findOneWithDecryption(
     em,
     PutawayTask,
-    { id, deletedAt: null, status: 'cancelled' },
+    { id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null, status: 'cancelled' },
     undefined,
     scope,
   )
@@ -422,6 +482,8 @@ async function resolveUncommittedStagingPutawayQuantity(
     em,
     InventoryBalance,
     {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: input.warehouseId,
       location: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,
@@ -437,6 +499,8 @@ async function resolveUncommittedStagingPutawayQuantity(
     em,
     PutawayTask,
     {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: input.warehouseId,
       sourceLocationId: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,
@@ -546,7 +610,7 @@ async function emitAsnReceivePutawayCreatedSideEffects(
     quantity: putaway.quantity,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope(scope)).catch(() => undefined)
 }
 
 async function buildCrudLog(
@@ -627,6 +691,65 @@ function assertIncomingSerialsAreNew(
   }
 }
 
+function activeSerialLockKey(scope: Scope, catalogVariantId: string, serialNumber: string): string {
+  return [
+    'wms:active-serial',
+    scope.organizationId,
+    scope.tenantId,
+    catalogVariantId,
+    serialNumber,
+  ].join(':')
+}
+
+function compareSerialNumber(left: string, right: string): number {
+  if (left < right) return -1
+  if (left > right) return 1
+  return 0
+}
+
+/**
+ * Reject a serial that still has on-hand stock for this variant, including on another ASN.
+ * An empty list issues no statements. Any non-empty list issues exactly two, independent of
+ * how many serials arrived: one ordered advisory-lock batch, then one scoped balance read.
+ * em.execute keeps both inside the caller's transaction.
+ */
+async function assertNoActiveSerialBalance(
+  em: EntityManager,
+  scope: Scope,
+  catalogVariantId: string,
+  serialNumbers: string[],
+): Promise<void> {
+  if (serialNumbers.length === 0) return
+  const orderedSerials = [...serialNumbers].sort(compareSerialNumber)
+  const lockKeys = orderedSerials.map((serialNumber) =>
+    activeSerialLockKey(scope, catalogVariantId, serialNumber),
+  )
+  const lockRows = lockKeys.map(() => '(?)').join(', ')
+  await em.execute(
+    `select pg_advisory_xact_lock(hashtextextended(lock_key, 0))
+     from (values ${lockRows}) as lock_keys(lock_key)
+     order by lock_key`,
+    lockKeys,
+  )
+  const serials = buildSqlInClause('serial_number', orderedSerials)
+  const rows = await em.execute<Array<{ id: string }>>(
+    `select id
+     from wms_inventory_balances
+     where organization_id = ?
+       and tenant_id = ?
+       and catalog_variant_id = ?
+       and deleted_at is null
+       and quantity_on_hand > 0
+       and ${serials.sql}
+     limit 1
+     for update`,
+    [scope.organizationId, scope.tenantId, catalogVariantId, ...serials.params],
+  )
+  if (rows.length > 0) {
+    throw new CrudHttpError(422, { error: 'duplicate_serial' })
+  }
+}
+
 function mergeReceivedSerials(stored: string[] | null | undefined, incoming: string[]): string[] {
   const next = normalizeStoredSerials(stored)
   const seen = new Set(next)
@@ -700,8 +823,18 @@ const createAsnCommand: CommandHandler<AsnCreateInput, { asnId: string; lineIds:
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
     const scope = resolveScope(ctx, input)
-    await requireWarehouse(em, ctx, input.warehouseId, scope)
+    const warehouse = await requireWarehouse(em, ctx, input.warehouseId, scope)
     await requireVendorIfPresent(ctx, input.vendorId, scope)
+    const fieldsByLocation = new Map<string, string[]>()
+    for (const [index, line] of (input.lines ?? []).entries()) {
+      const locationId = line.targetStagingLocationId?.toLowerCase()
+      if (!locationId) continue
+      const field = `lines.${index}.targetStagingLocationId`
+      const fields = fieldsByLocation.get(locationId)
+      if (fields) fields.push(field)
+      else fieldsByLocation.set(locationId, [field])
+    }
+    await validatePlannedStagingLocations(em, ctx, warehouse.id, scope, fieldsByLocation)
     // Terminal received/closed are rejected by asnWritableStatusSchema at parse time.
     const status = input.status ?? 'draft'
 
@@ -764,7 +897,7 @@ const createAsnCommand: CommandHandler<AsnCreateInput, { asnId: string; lineIds:
       status: asn.status,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(scope)).catch(() => undefined)
 
     return { asnId: asn.id, lineIds: createdLines.map((line) => line.id) }
   },
@@ -877,8 +1010,9 @@ const updateAsnCommand: CommandHandler<AsnUpdateInput, { asnId: string }> = {
         throw new CrudHttpError(409, { error: 'invalid_receipt_state' })
       }
       if (input.warehouseId) {
-        await requireWarehouse(trx, ctx, input.warehouseId, scope)
-        asn.warehouse = trx.getReference(Warehouse, input.warehouseId)
+        const warehouse = await requireWarehouse(trx, ctx, input.warehouseId, scope)
+        await validateAsnWarehouseChange(trx, ctx, asn, warehouse.id, lines, scope)
+        asn.warehouse = warehouse
       }
       if (input.vendorId !== undefined) {
         await requireVendorIfPresent(ctx, input.vendorId, scope)
@@ -903,7 +1037,7 @@ const updateAsnCommand: CommandHandler<AsnUpdateInput, { asnId: string }> = {
       status: asn.status,
       tenantId: asn.tenantId,
       organizationId: asn.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(asn)).catch(() => undefined)
     return { asnId: asn.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -933,6 +1067,7 @@ const updateAsnCommand: CommandHandler<AsnUpdateInput, { asnId: string }> = {
       if (hasAsnDeleteBlockingLineActivity(lines)) {
         throw new CrudHttpError(409, { error: 'invalid_receipt_state' })
       }
+      await validateAsnWarehouseChange(trx, ctx, asn, before.warehouseId, lines, scope)
       asn.warehouse = trx.getReference(Warehouse, before.warehouseId)
       asn.vendorId = before.vendorId
       asn.status = before.status
@@ -1123,6 +1258,12 @@ const createReceivingLineCommand: CommandHandler<ReceivingLineCreateInput, { lin
     // cannot soft-delete the header after an unlocked snapshot and leave an orphan line.
     const line = await withLockedAsn(em, ctx, input.asnId, resolveScope(ctx, input), async (asn, trx) => {
       assertAsnMutable(asn)
+      if (input.targetStagingLocationId) {
+        const scope = { tenantId: asn.tenantId, organizationId: asn.organizationId }
+        await requireStagingLocation(trx, ctx, input.targetStagingLocationId, asnWarehouseId(asn), scope, {
+          planned: true,
+        })
+      }
       const created = trx.create(ReceivingLine, {
         organizationId: asn.organizationId,
         tenantId: asn.tenantId,
@@ -1252,6 +1393,14 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
       if (hasAsnDeleteBlockingLineActivity([locked])) {
         throw new CrudHttpError(409, { error: 'invalid_receipt_state' })
       }
+      if (
+        input.targetStagingLocationId &&
+        input.targetStagingLocationId.toLowerCase() !== locked.targetStagingLocationId?.toLowerCase()
+      ) {
+        await requireStagingLocation(trx, ctx, input.targetStagingLocationId, asnWarehouseId(asn), scope, {
+          planned: true,
+        })
+      }
       if (input.catalogVariantId !== undefined) locked.catalogVariantId = input.catalogVariantId
       if (input.expectedQty !== undefined) locked.expectedQty = toNumericString(input.expectedQty)
       if (input.lotNumber !== undefined) {
@@ -1298,6 +1447,14 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
         }
         if (hasAsnDeleteBlockingLineActivity([before])) {
           throw new CrudHttpError(409, { error: 'invalid_receipt_state' })
+        }
+        if (
+          before.targetStagingLocationId &&
+          (line.deletedAt || before.targetStagingLocationId.toLowerCase() !== line.targetStagingLocationId?.toLowerCase())
+        ) {
+          await requireStagingLocation(trx, ctx, before.targetStagingLocationId, asnWarehouseId(asn), scope, {
+            planned: true,
+          })
         }
         line.catalogVariantId = before.catalogVariantId
         line.expectedQty = before.expectedQty
@@ -1426,6 +1583,11 @@ const deleteReceivingLineCommand: CommandHandler<{ id: string }, { lineId: strin
         if (hasAsnDeleteBlockingLineActivity([before])) {
           throw new CrudHttpError(409, { error: 'invalid_receipt_state' })
         }
+        if (line.targetStagingLocationId) {
+          await requireStagingLocation(trx, ctx, line.targetStagingLocationId, asnWarehouseId(asn), scope, {
+            planned: true,
+          })
+        }
         line.deletedAt = null
         await trx.flush()
         return line
@@ -1548,6 +1710,8 @@ type ReceiveAsnLineResult = {
   lineId: string
   asnId: string
   receivedQty: number
+  appliedQty: number
+  attemptReplayed: boolean
   asnUpdatedAt: string
 }
 
@@ -1578,12 +1742,6 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         ensureTenantScope(ctx, asn.tenantId)
         ensureOrganizationScope(ctx, asn.organizationId)
         assertAsnMutable(asn)
-        await enforceCommandOptimisticLockWithGuards(ctx.container, {
-          resourceKind: WMS_ASN_RESOURCE,
-          resourceId: asn.id,
-          current: asn.updatedAt,
-          request: ctx.request ?? null,
-        })
 
         const line = await findOneWithDecryption(
           trx,
@@ -1600,6 +1758,25 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         if (lineAsnId !== asn.id) {
           throw new CrudHttpError(422, { error: 'line_asn_mismatch' })
         }
+        if (hasAppliedReceiveAttempt(line.appliedReceiveIdempotencyKeys, input.idempotencyKey)) {
+          const warehouseId = typeof asn.warehouse === 'string' ? asn.warehouse : asn.warehouse.id
+          return {
+            asn,
+            line,
+            warehouseId,
+            previousStatus: asn.status,
+            receivingStarted: false,
+            lineUpdated: false,
+            applyQty: 0,
+            attemptReplayed: true,
+          }
+        }
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: WMS_ASN_RESOURCE,
+          resourceId: asn.id,
+          current: asn.updatedAt,
+          request: ctx.request ?? null,
+        })
         assertAsnQcTransition(line.qcStatus, input.qcStatus)
 
         const priorReceivedQty = toNumber(line.receivedQty)
@@ -1618,8 +1795,16 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           if (serialNumbers.length > 0 && priorReceivedQty > 0.000001) {
             assertIncomingSerialsAreNew(serialNumbers, line.serialNumbers)
           }
+          if (serialNumbers.length > 0 && serialNumbers.length !== attempt.applyQty) {
+            throw new CrudHttpError(422, { error: 'tracking_required' })
+          }
           line.receivedQty = toNumericString(attempt.targetReceivedQty)
           line.qcStatus = 'failed'
+          const rememberedAttempt = rememberAppliedReceiveAttempt(
+            line.appliedReceiveIdempotencyKeys,
+            input.idempotencyKey,
+          )
+          if (rememberedAttempt) line.appliedReceiveIdempotencyKeys = rememberedAttempt
           line.rejectionReason =
             normalizeOptionalString(input.rejectionReason) ?? line.rejectionReason ?? null
           if (input.lotNumber !== undefined) {
@@ -1640,6 +1825,8 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           previousStatus,
           receivingStarted,
           lineUpdated,
+          applyQty: lineUpdated ? attempt.applyQty : 0,
+          attemptReplayed: false,
         }
       })
 
@@ -1655,7 +1842,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           warehouseId: locked.warehouseId,
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
-        }).catch(() => undefined)
+        }, organizationEventScope(scope)).catch(() => undefined)
       }
       // Identical absolute-target retry is a no-op (lineUpdated=false); do not re-emit.
       if (locked.lineUpdated) {
@@ -1668,7 +1855,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           rejectionReason: locked.line.rejectionReason,
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
-        }).catch(() => undefined)
+        }, organizationEventScope(scope)).catch(() => undefined)
       }
       return {
         movementIds: [],
@@ -1676,6 +1863,8 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         lineId: locked.line.id,
         asnId: locked.asn.id,
         receivedQty: toNumber(locked.line.receivedQty),
+        appliedQty: locked.applyQty,
+        attemptReplayed: locked.attemptReplayed,
         asnUpdatedAt: locked.asn.updatedAt.toISOString(),
       }
     }
@@ -1701,6 +1890,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       receivingStarted: boolean
       applyQty: number
       alreadyAtTarget: boolean
+      attemptReplayed?: true
       currentReceivedQty: number
     }
 
@@ -1716,12 +1906,6 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       ensureTenantScope(ctx, asn.tenantId)
       ensureOrganizationScope(ctx, asn.organizationId)
       assertAsnMutable(asn)
-      await enforceCommandOptimisticLockWithGuards(ctx.container, {
-        resourceKind: WMS_ASN_RESOURCE,
-        resourceId: asn.id,
-        current: asn.updatedAt,
-        request: ctx.request ?? null,
-      })
 
       const line = await findOneWithDecryption(
         trx,
@@ -1738,6 +1922,29 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       if (lineAsnId !== asn.id) {
         throw new CrudHttpError(422, { error: 'line_asn_mismatch' })
       }
+      if (hasAppliedReceiveAttempt(line.appliedReceiveIdempotencyKeys, input.idempotencyKey)) {
+        const warehouseId = typeof asn.warehouse === 'string' ? asn.warehouse : asn.warehouse.id
+        return {
+          movementResults: [],
+          putaways: [],
+          lineUpdated: false,
+          asn,
+          line,
+          warehouseId,
+          previousStatus: asn.status,
+          receivingStarted: false,
+          applyQty: 0,
+          alreadyAtTarget: true,
+          attemptReplayed: true,
+          currentReceivedQty: toNumber(line.receivedQty),
+        }
+      }
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: WMS_ASN_RESOURCE,
+        resourceId: asn.id,
+        current: asn.updatedAt,
+        request: ctx.request ?? null,
+      })
       assertAsnQcTransition(line.qcStatus, input.qcStatus)
 
       const warehouseId = typeof asn.warehouse === 'string' ? asn.warehouse : asn.warehouse.id
@@ -1868,6 +2075,9 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       if (serialNumbers.length > 0 && serialNumbers.length !== attempt.applyQty) {
         throw new CrudHttpError(422, { error: 'tracking_required' })
       }
+      if (serialNumbers.length > 0) {
+        await assertNoActiveSerialBalance(trx, scope, line.catalogVariantId, serialNumbers)
+      }
 
       const movementResults: InventoryReceiveMutationResult[] = []
       const receiveOnce = async (quantity: number, serialNumber?: string) => {
@@ -1942,6 +2152,11 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       if (currentReceived + 0.000001 < attempt.targetReceivedQty) {
         line.receivedQty = toNumericString(attempt.targetReceivedQty)
         line.qcStatus = 'passed'
+        const rememberedAttempt = rememberAppliedReceiveAttempt(
+          line.appliedReceiveIdempotencyKeys,
+          input.idempotencyKey,
+        )
+        if (rememberedAttempt) line.appliedReceiveIdempotencyKeys = rememberedAttempt
         line.targetStagingLocationId = input.targetStagingLocationId
         line.rejectionReason = null
         if (input.lotNumber !== undefined) {
@@ -1979,6 +2194,8 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         lineId: outcome.line.id,
         asnId: outcome.asn.id,
         receivedQty: outcome.currentReceivedQty,
+        appliedQty: 0,
+        attemptReplayed: outcome.attemptReplayed ?? false,
         asnUpdatedAt: outcome.asn.updatedAt.toISOString(),
       }
     }
@@ -2001,7 +2218,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           warehouseId: outcome.warehouseId,
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
-        }).catch(() => undefined)
+        }, organizationEventScope(scope)).catch(() => undefined)
       }
       void emitWmsEvent('wms.asn.line_received', {
         id: outcome.line.id,
@@ -2013,7 +2230,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         locationId: input.targetStagingLocationId,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
-      }).catch(() => undefined)
+      }, organizationEventScope(scope)).catch(() => undefined)
     }
 
     if (outcome.putaways.length === 0) {
@@ -2026,6 +2243,8 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       lineId: outcome.line.id,
       asnId: outcome.asn.id,
       receivedQty: toNumber(outcome.line.receivedQty),
+      appliedQty: outcome.applyQty,
+      attemptReplayed: false,
       asnUpdatedAt: outcome.asn.updatedAt.toISOString(),
     }
   },
@@ -2105,7 +2324,7 @@ const closeAsnCommand: CommandHandler<AsnCloseInput, { asnId: string; status: As
         closeWhenShort: !!input.closeWhenShort,
         tenantId: locked.asn.tenantId,
         organizationId: locked.asn.organizationId,
-      }).catch(() => undefined)
+      }, organizationEventScope(locked.asn)).catch(() => undefined)
     }
     return { asnId: locked.asn.id, status: locked.asn.status }
   },

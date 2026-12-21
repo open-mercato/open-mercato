@@ -4,6 +4,7 @@ import path from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { VALID_PRESET_IDS } from '../packages/create-app/src/lib/starter-presets'
 import { createAppBin, createStandaloneInstallEnv, ensureVerdaccioPublished, VERDACCIO_URL, runCommand } from './lib/verdaccio'
 import {
   assertDesignSystemActivation,
@@ -137,9 +138,15 @@ async function main(): Promise<void> {
   console.log(cyan(`Target app directory: ${appDir}`))
 
   try {
+    const presetIndex = process.argv.indexOf('--preset')
+    const preset = presetIndex === -1 ? undefined : process.argv[presetIndex + 1]
+    if (presetIndex !== -1 && (!preset || !VALID_PRESET_IDS.includes(preset))) {
+      throw new Error(`Expected --preset to be one of: ${VALID_PRESET_IDS.join(', ')}`)
+    }
     await ensureVerdaccioPublished(ROOT)
 
-    runCommand(process.execPath, [CREATE_APP_BIN, appDir, '--registry', VERDACCIO_URL, '--agents', 'all'], { cwd: ROOT })
+    const presetArgs = preset ? ['--preset', preset] : []
+    runCommand(process.execPath, [CREATE_APP_BIN, appDir, ...presetArgs, '--registry', VERDACCIO_URL, '--agents', 'all'], { cwd: ROOT })
 
     assertExists(path.join(appDir, 'package.json'), 'Scaffolded app package.json created')
     assertExists(path.join(appDir, 'src', 'modules.ts'), 'Scaffolded app modules.ts created')

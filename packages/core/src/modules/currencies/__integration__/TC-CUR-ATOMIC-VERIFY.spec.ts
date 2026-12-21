@@ -3,6 +3,8 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { generateUniqueCurrencyCode } from '@open-mercato/core/helpers/integration/currenciesFixtures';
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures';
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-CUR-ATOMIC-VERIFY: verifies the atomic-write refactor of the currencies
  * module (#2368) — and transitively the generic `makeCrudRoute` atomic

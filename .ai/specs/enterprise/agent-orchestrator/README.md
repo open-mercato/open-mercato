@@ -40,9 +40,7 @@ into the implemented baseline, the roadmap (`next/`), and historical material (`
 Each overlay builds **on top of** the implemented baseline; align its entities/APIs/events with
 the shipped module before implementing. Design backing for each lives in `next/gap-analysis/`.
 
-> **What's actually built?** See [`next/IMPLEMENTATION-TRACE.md`](./next/IMPLEMENTATION-TRACE.md) — a
-> code-grounded status matrix (✅/🟡/⬜) for every `next/` spec. As of 2026-06-24: trace+eval (#2) is
-> shipped, the operations cockpit (#+) is partial, and everything else is not started.
+> **What's actually built?** See [`next/IMPLEMENTATION-TRACE.md`](./next/IMPLEMENTATION-TRACE.md) for historical tracking, and treat `packages/enterprise/src/modules/agent_orchestrator/AGENTS.md` + `.ai/docs/agent-orchestrator/` as the live code-grounded reference. As of **2026-12-11**, `agent_orchestrator` is **Pre-GA** (gated behind `OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true`), uses standard stacked MikroORM migrations (retiring the earlier squash-only / zero-DDL policy), and ships guardrails, full-fidelity trace/OTel export, eval reports/workbench/regression dashboard, TDCR context bundles, agent principals/tool ACL intersection, unified `WorkflowInstance`-backed processes, and read-only web egress (`web_search`/`web_fetch`).
 
 Suggested implementation order (dependencies first):
 

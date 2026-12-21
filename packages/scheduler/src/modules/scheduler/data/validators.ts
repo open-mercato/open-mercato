@@ -6,6 +6,16 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isSchedulerSafeCommandId } from '../lib/scheduler-safe-commands'
 import { isSchedulerSafeQueue, validateSchedulerTargetPayload } from '../lib/safeQueueTargets'
 
+export const occurrenceIncidentListSchema = z.object({
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+})
+
+export const occurrenceIncidentResolutionSchema = z.object({
+  id: z.guid(),
+  outcome: z.enum(['confirmed_completed', 'confirmed_no_effect', 'unconfirmed']),
+})
+
 /**
  * Validate that a command exists in the command registry
  */

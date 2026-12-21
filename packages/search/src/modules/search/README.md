@@ -4,7 +4,7 @@ The search module provides unified search capabilities across all entities in Op
 
 ## Features
 
-- **Multi-strategy search**: Combines full-text search (Meilisearch), vector-based semantic search, and token matching
+- **Multi-strategy search**: Combines full-text search (Meilisearch), vector-based semantic search, and compact keyed `HMAC-SHA256 → int8` token matching (`search_tokens` with declarative `tokenParentSource` merging)
 - **Automatic indexing**: Subscribes to entity events for real-time index updates
 - **Queue-based processing**: Supports async batch processing via Redis/BullMQ for high-volume indexing
 - **Topbar progress integration**: Fulltext and vector reindex operations create `progress_jobs` entries and stream updates to the global progress bar
@@ -458,13 +458,14 @@ yarn mercato search worker fulltext-indexing --concurrency=5
 | `OM_SEARCH_DEBUG` | Enable debug logging for search module | `false` |
 | `OM_SEARCH_MIN_LEN` | Minimum token length for the Postgres `search_tokens` index; also the floor of prefix expansion (token strategy only) | `3` |
 | `OM_SEARCH_ENABLE_PARTIAL` | Prefix/partial expansion for `search_tokens` (indexing "john" stores hashes for `joh`,`john`). Token/Postgres only — Meilisearch unaffected. Increases `search_tokens` size ~5–6× | `true` |
-| `OM_SEARCH_HASH_ALGO` | Hash algorithm for `search_tokens` tokens (`sha256`/`sha1`/`md5`); token strategy only | `sha256` |
-| `OM_SEARCH_STORE_RAW_TOKENS` | Store plaintext token alongside the hash in `search_tokens` — **security-sensitive** (retains plaintext of otherwise-hashed values); token strategy only | `false` |
-| `OM_SEARCH_FIELD_BLOCKLIST` | Comma-separated field-name substrings excluded from per-field tokens and aggregate `search_text` (merged with built-in `password,token,secret,hash`); prefix an entry with `entityType@` to scope it to one entity and reindex affected entities after changes; token strategy only | - |
+| `OM_SEARCH_HASH_ALGO` | **Deprecated (`earliest-removal=0.13.0`, ignored on `compact_v2`)** — legacy hash algorithm (`sha256`/`sha1`/`md5`); token strategy only | `sha256` |
+| `OM_SEARCH_STORE_RAW_TOKENS` | **Deprecated (`earliest-removal=0.13.0`, ignored on `compact_v2`)** — legacy raw-token debug flag (`compact_v2` never stores raw tokens); token strategy only | `false` |
+| `OM_SEARCH_FIELD_BLOCKLIST` | Comma-separated, case-insensitive field-name substrings excluded from tokenization, merged with built-in `password,token,secret,hash,private_key,credential`. Prefix with `entityType@` to scope a pattern to one entity. Run `yarn mercato query_index reindex --entity <entityType>` for each affected entity after changes. | - |
 | `OM_SEARCH_MAX_FIELD_CHARS` | Maximum input characters considered per field value before splitting or prefix expansion; `0` disables the limit; token strategy only | `20000` |
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | Maximum distinct token rows across all values of one field; `0` disables the limit; token strategy only | `5000` |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | Maximum token rows across all fields in one indexed record; `0` disables the limit; token strategy only | `20000` |
-| `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` | Exclude encrypted fields from Meilisearch indexing | `false` |
+| `OM_SEARCH_MAX_QUERY_TERMS` | Maximum distinct query words the `tokens` strategy looks up; later words are ignored; `0` disables the limit | `10` |
+| `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` | Exclude mapped encrypted fields from full-text indexing | Follows tenant data encryption |
 | `QUEUE_STRATEGY` | Queue strategy (`local` or `async`) | `local` |
 | `REDIS_URL` | Redis connection URL for async queues | - |
 | `QUEUE_REDIS_URL` | Alternative Redis URL for queues | - |
@@ -479,11 +480,7 @@ OM_SEARCH_DEBUG=true
 
 ### Encrypted Field Exclusion
 
-By default, all fields (including decrypted values of encrypted fields) are indexed into Meilisearch for full-text search. For security-sensitive deployments, you can exclude encrypted fields from indexing by setting:
-
-```env
-SEARCH_EXCLUDE_ENCRYPTED_FIELDS=true
-```
+When tenant data encryption is enabled, full-text indexing excludes mapped fields by default. Set `SEARCH_EXCLUDE_ENCRYPTED_FIELDS=true` to force exclusion or `false` to restore legacy behavior, which can store decrypted values. A blank or unrecognized value inherits the tenant encryption setting.
 
 When enabled, fields defined in `encryption_maps` are automatically excluded from the Meilisearch index. This includes fields like:
 - Customer PII: `display_name`, `primary_email`, `primary_phone`
@@ -492,7 +489,9 @@ When enabled, fields defined in `encryption_maps` are automatically excluded fro
 - Comments and activities: `body`, `subject`
 - And other fields configured in the encryption maps
 
-**Note:** This only affects Meilisearch indexing. Vector search uses its own field configuration via `buildSource`. Consider adjusting your `buildSource` implementation if you also need to exclude sensitive fields from vector embeddings.
+Exclusion also removes presenter titles and subtitles and replaces descriptive link labels. Keep `tokens` enabled to match encrypted names. Authorized search results recover display names at query time. Vector search uses its own `buildSource` configuration.
+
+After changing policy, restart web and worker processes and rebuild full-text indexes in each affected scope with `POST /api/search/reindex`. The CLI `search reindex` command handles the query index and embeddings separately. Review historical snapshots and dumps for retained plaintext.
 
 ## Configuring Entities for Search
 
@@ -546,11 +545,11 @@ export const searchConfig: SearchModuleConfig = {
         }
       },
 
-      // FOR MEILISEARCH: fieldPolicy controls full-text indexing
+      // Plaintext field selection for fulltext and vector fallback text
       fieldPolicy: {
         searchable: ['name', 'description', 'notes'],  // Indexed for full-text
-        hashOnly: ['email', 'phone'],                   // Hashed, not searchable
-        excluded: ['password', 'secret'],               // Never indexed
+        hashOnly: ['email', 'phone'],                   // Omitted from plaintext fields
+        excluded: ['password', 'secret'],               // Omitted from fulltext and vector field selection
       },
 
       // Optional: Custom presenter formatting
@@ -581,6 +580,8 @@ export default searchConfig
 ```
 
 ### Search Strategies Comparison
+
+The query index uses its own token policy. Use `OM_SEARCH_FIELD_BLOCKLIST` to exclude a field from `search_tokens` when you also exclude it from plaintext field selection.
 
 | Aspect | Full-Text (fulltext) | Vector Search (vector) | Token Search (tokens) |
 |--------|----------------------|------------------------|----------------------|
@@ -713,3 +714,28 @@ packages/search/
 │   ├── strategies/           # Search strategy implementations
 │   └── vector/               # Vector index service
 ```
+
+## Full-text provider registration
+
+New apps register the stock `@open-mercato/fulltext-meilisearch` package in
+`src/providers/fulltext.ts`. Upgraded apps continue to use Meilisearch when
+`MEILISEARCH_HOST` is set. `MEILISEARCH_API_KEY` is optional for servers that
+permit unauthenticated access. Existing indexes and the synchronous Meilisearch
+factory imports continue to work.
+
+To switch providers, install the provider package in the app and add a registration
+with its exported `package.json`, a literal lazy import, and a settings callback.
+Use `defineFulltextProviderRegistration` from
+`@open-mercato/search/fulltext/provider` or the commercial package's gated
+registration helper. Select the canonical ID with `FULLTEXT_DRIVER`, run
+`yarn generate`, deploy the app and workers with the same configuration, and check
+**Settings → Search → Fulltext Search** or `yarn mercato search status`.
+
+Quiesce queued indexing before a provider switch. Reindex from the application
+after verifying connectivity and resume workers against the new provider.
+The previous backend keeps its indexes, which allows a rollback by restoring
+the previous selection and rebuilding any data changed since the switch.
+
+Enterprise search packages require both `OM_ENABLE_ENTERPRISE_MODULES=true`
+and `OM_ENABLE_ENTERPRISE_MODULES_SEARCH_PROVIDERS=true`. Consult each
+package's runbook for least-privilege access and profile qualification.

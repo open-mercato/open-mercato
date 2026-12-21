@@ -66,11 +66,13 @@ Package `dist/` volumes are **auto-generated** by `scripts/generate-compose-volu
 ### .env Strategy
 
 ```
-.env.example ──(setup-env.sh)──→ .env  (auto-generated, overwritten on rebuild)
+.env.example ──(setup-env.sh)──→ .env  (auto-generated, overwritten on rebuild; encryption key and pepper kept)
                                   .env.local  (manual overrides, never overwritten)
 ```
 
 `setup-env.sh` always regenerates `apps/mercato/.env` from `.env.example`, rewriting `localhost` references to container hostnames. **Do not edit `.env` directly** — your changes will be lost on rebuild. Use `apps/mercato/.env.local` for personal overrides (Next.js native priority).
+
+Three values are the exception: `setup-env.sh` keeps the non-empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `TENANT_DATA_ENCRYPTION_KEY` and `LOOKUP_HASH_PEPPER` of an existing `.env`, because the `postgres_data` volume outlives a rebuild and data encrypted with the key is unreadable without it. On a fresh database `mercato init` fills an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` in `.env`; that key is then kept. Do not set the encryption key in `.env.local`: `.env` is loaded first, and its empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` line already defines the variable, so a value in `.env.local` is not used.
 
 ### Host → Container Forwarding
 
@@ -100,7 +102,7 @@ Homebrew is available in all terminal sessions (bash, zsh). Install tools as nee
 | `init: true` on workspace | Proper signal forwarding and zombie process reaping for the complex process tree (`yarn dev` spawns turbo + watchers + Next.js + workers) |
 | `WATCHPACK_POLLING` + `CHOKIDAR_USEPOLLING` | macOS Docker bind mounts don't support native filesystem events — polling is required |
 | 12 GB Docker Desktop memory | Turbopack compilation + 14 package watchers + workers spike to ~8-10 GB during page compilation |
-| Always regenerate `.env` | New keys from `.env.example` appear automatically on rebuild; personal overrides live in `.env.local` |
+| Always regenerate `.env`, keeping the encryption key and pepper | New keys from `.env.example` appear automatically on rebuild; personal overrides live in `.env.local`; the tenant encryption key and `LOOKUP_HASH_PEPPER` stay with the persistent database |
 
 ## Personal Overrides (Sibling Repos, Extra Mounts)
 
@@ -165,7 +167,7 @@ When the project evolves, the Dev Container setup may need updates. Here's when 
 | OOM / app dies during page compilation | Docker Desktop memory too low | Set to 12 GB+ in Docker Desktop → Settings → Resources |
 | `EACCES` on `yarn install` | Named volume owned by root | Handled by `post-create.sh` (`sudo chown`); if persists, rebuild container |
 | Postgres password rejected | Stale `postgres_data` volume | Wipe DB: `docker volume rm open-mercato_devcontainer_postgres_data` then reopen |
-| `.env` changes lost after rebuild | Edited `.env` instead of `.env.local` | Use `apps/mercato/.env.local` for overrides |
+| `.env` changes lost after rebuild | Edited `.env` instead of `.env.local` | Use `apps/mercato/.env.local` for overrides; only `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `TENANT_DATA_ENCRYPTION_KEY` and `LOOKUP_HASH_PEPPER` are kept in `.env` (set the encryption key there, not in `.env.local`) |
 | New system tool needed | Not in Dockerfile | Edit `Dockerfile`, then Command Palette → **Rebuild Container** |
 | Migration fails after rebase ("relation already exists") | Database has tables from old branch; new migrations conflict | Wipe DB: `docker volume rm open-mercato_devcontainer_postgres_data` then reopen. Only needed when rebasing across branches with new DB migrations. |
 | `brew: command not found` | Shell profile not loaded | Run `eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"` or open a new terminal |

@@ -9,10 +9,12 @@
 import {
   canShareConversation,
   listGrantsForViewer,
+  loadConversationVisibilityForViewers,
   listGrantsForViewerOnPerson,
   listSharedChannelIds,
   loadLiveInteractionAuthority,
   LIVE_INTERACTION_ARM_MAX,
+  SHARE_ARM_MAX,
   SHARED_CHANNEL_ARM_MAX,
 } from '../conversationShares'
 
@@ -104,6 +106,25 @@ describe('listSharedChannelIds scoping', () => {
     const manager = em({ find: jest.fn(async () => many) })
     const ids = await listSharedChannelIds(manager, SCOPE, 'me')
     expect(ids).toHaveLength(SHARED_CHANNEL_ARM_MAX)
+  })
+})
+
+describe('conversation visibility in multiple organizations', () => {
+  it.each([
+    { load: listGrantsForViewer, limit: SHARE_ARM_MAX },
+    { load: listSharedChannelIds, limit: SHARED_CHANNEL_ARM_MAX },
+  ])('filters $load.name before applying the row limit', async ({ load, limit }) => {
+    const find = jest.fn(async () => [])
+    const scope = { tenantId: 'tenant-1', organizationId: null, organizationIds: ['org-1', 'org-2'] }
+
+    await load(em({ find }), scope, 'viewer')
+
+    expect(find).toHaveBeenCalledTimes(1)
+    expect(find).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tenantId: 'tenant-1', organizationId: { $in: ['org-1', 'org-2'] } }),
+      expect.objectContaining({ limit: limit + 1 }),
+    )
   })
 })
 
@@ -235,5 +256,37 @@ describe('loadLiveInteractionAuthority', () => {
       .mockRejectedValueOnce(new Error('[internal] authority lookup failed'))
     await expect(loadLiveInteractionAuthority(em({ find }), SCOPE, ids)).resolves.toEqual(new Map())
     expect(find).toHaveBeenCalledTimes(2)
+  })
+})
+
+
+describe('batched conversation visibility', () => {
+  it('uses two scoped queries and applies each viewer cap independently before shared-channel own exclusion', async () => {
+    const execute = jest.fn(async () => [
+      ...Array.from({ length: SHARE_ARM_MAX + 1 }, (_, index) => ({ viewer_id: 'a', person_entity_id: `a-${index}`, owner_user_id: 'b' })),
+      { viewer_id: 'b', person_entity_id: 'b-first-after-own-exclusion', owner_user_id: 'a' },
+    ])
+    const find = jest.fn(async () => [{ id: 'a-own', userId: 'a' }, { id: 'b-own', userId: 'b' }])
+    const result = await loadConversationVisibilityForViewers(em({ getConnection: () => ({ execute }), find }), SCOPE, ['a', 'b', 'a', 'api_key:x'])
+    expect(result.get('a')!.sharedConversations).toHaveLength(SHARE_ARM_MAX)
+    expect(result.get('b')!.sharedConversations).toEqual([{ personEntityId: 'b-first-after-own-exclusion', ownerUserId: 'a' }])
+    expect(result.get('a')!.sharedChannelIds).toEqual(['b-own'])
+    expect(result.get('b')!.sharedChannelIds).toEqual(['a-own'])
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(find).toHaveBeenCalledTimes(1)
+    const [query, parameters] = execute.mock.calls[0] as unknown as [string, unknown[]]
+    expect(query).toContain('cross join lateral')
+    expect(query.indexOf('share.owner_user_id::text <> viewer.value')).toBeLessThan(query.indexOf('limit ?'))
+    expect(parameters).toEqual([JSON.stringify(['a', 'b']), SCOPE.tenantId, SCOPE.organizationId, SHARE_ARM_MAX + 1])
+  })
+
+  it('propagates required grant failures to the canonical fail-closed boundary and retains empty organization scoping', async () => {
+    const execute = jest.fn().mockRejectedValue(new Error('offline'))
+    const find = jest.fn().mockRejectedValue(new Error('offline'))
+    await expect(loadConversationVisibilityForViewers(em({ getConnection: () => ({ execute }), find }), {
+      tenantId: SCOPE.tenantId, organizationId: null, organizationIds: [],
+    }, ['viewer'])).rejects.toThrow('offline')
+    expect(execute.mock.calls[0][1]).toEqual([JSON.stringify(['viewer']), SCOPE.tenantId, '[]', SHARE_ARM_MAX + 1])
+    expect(find).not.toHaveBeenCalled()
   })
 })

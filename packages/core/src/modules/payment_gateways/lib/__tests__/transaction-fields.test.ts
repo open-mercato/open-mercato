@@ -8,7 +8,7 @@ type DecryptFieldsService = {
   decryptFields: (
     obj: Record<string, unknown>,
     fields: { field: string }[],
-    dek: { key: string },
+    deks: readonly { key: string }[],
   ) => Record<string, unknown>
 }
 
@@ -89,7 +89,7 @@ describe('encrypted gateway transaction fields survive the decryption round-trip
     const decrypted = service.decryptFields(
       stored,
       [{ field: 'client_secret' }, { field: 'gateway_metadata' }, { field: 'webhook_log' }],
-      { key: fixedKey } as never,
+      [{ key: fixedKey }] as never,
     )
 
     // The existing decryption helper returns decrypted strings (entity fields are never auto-parsed).

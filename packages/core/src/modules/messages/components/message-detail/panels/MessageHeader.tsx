@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { FormHeader, type ActionItem } from '@open-mercato/ui/backend/forms'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import {
@@ -25,6 +25,8 @@ type MessageHeaderProps = {
   updatingState: boolean
   isArchived: boolean
   showSubject?: boolean
+  canCompose: boolean
+  canUseMessageActions: boolean
   onReply: () => void
   onForward: () => void
   onEdit: () => void
@@ -39,13 +41,14 @@ type MessageHeaderProps = {
 
 export function MessageHeader(props: MessageHeaderProps) {
   const t = useT()
+  const locale = useLocale()
   const showSubject = props.showSubject !== false
-  const canReply = !props.detail.isDraft && props.detail.typeDefinition.allowReply
+  const canReply = props.canCompose && !props.detail.isDraft && props.detail.typeDefinition.allowReply
   const senderLabel = getMessageParticipantLabel(props.detail)
   const actionItems = React.useMemo(() => {
     const items: ActionItem[] = []
 
-    if (props.detail.isDraft && props.detail.canEditDraft) {
+    if (props.canCompose && props.detail.isDraft && props.detail.canEditDraft) {
       items.push({
         id: 'edit',
         label: t('messages.actions.edit', 'Edit'),
@@ -54,7 +57,7 @@ export function MessageHeader(props: MessageHeaderProps) {
       })
     }
 
-    if (!props.detail.isDraft && props.detail.typeDefinition.allowForward) {
+    if (props.canCompose && !props.detail.isDraft && props.detail.typeDefinition.allowForward) {
       items.push({
         id: 'forward',
         label: t('messages.forward', 'Forward'),
@@ -63,7 +66,7 @@ export function MessageHeader(props: MessageHeaderProps) {
       })
     }
 
-    if (!props.detail.isDraft) {
+    if (props.canUseMessageActions && !props.detail.isDraft && props.detail.canArchive) {
       items.push({
         id: 'toggle-read',
         label: props.detail.isRead
@@ -75,7 +78,7 @@ export function MessageHeader(props: MessageHeaderProps) {
       })
     }
 
-    if (!props.detail.isDraft && props.detail.canArchive) {
+    if (props.canUseMessageActions && !props.detail.isDraft && props.detail.canArchive) {
       items.push({
         id: 'toggle-archive',
         label: props.isArchived
@@ -87,13 +90,15 @@ export function MessageHeader(props: MessageHeaderProps) {
       })
     }
 
-    items.push({
-      id: 'delete',
-      label: t('messages.actions.delete', 'Delete'),
-      icon: Trash2,
-      onSelect: props.onDelete,
-      disabled: props.updatingState,
-    })
+    if (props.canUseMessageActions) {
+      items.push({
+        id: 'delete',
+        label: t('messages.actions.delete', 'Delete'),
+        icon: Trash2,
+        onSelect: props.onDelete,
+        disabled: props.updatingState,
+      })
+    }
 
     return items
   }, [props, t])
@@ -126,7 +131,7 @@ export function MessageHeader(props: MessageHeaderProps) {
           subtitle={`${t('messages.detail.from', 'From')}: ${senderLabel}`}
           statusBadge={<p className="text-xs text-muted-foreground">{props.detail.isDraft
             ? '—'
-            : formatDateTime(props.detail.sentAt, t('messages.unknownDate', 'Unknown date'))}</p>}
+            : formatDateTime(props.detail.sentAt, t('messages.unknownDate', 'Unknown date'), locale)}</p>}
           utilityActions={canReply ? (
             <IconButton
               type="button"

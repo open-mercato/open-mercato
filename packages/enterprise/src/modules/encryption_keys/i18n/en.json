@@ -1,0 +1,8 @@
+{
+  "encryption_keys.cli.discarded": "Discarded checkpoint {checkpointId} ({count} staged envelopes removed).",
+  "encryption_keys.cli.noBinding": "none",
+  "encryption_keys.cli.rewrap": "[encryption_keys] {mode} {kind} ({sourceProfile} → {targetProfile}): {status}, scopes={scopes}, epoch={baseEpoch}→{targetEpoch}{run}",
+  "encryption_keys.cli.rewrapRun": ", run={checkpointId}",
+  "encryption_keys.cli.status": "Run {checkpointId}: kind={kind}, status={status}, {sourceProfile} → {targetProfile}, epoch={baseEpoch}→{targetEpoch}, binding={bindingStatus}@{bindingEpoch}",
+  "encryption_keys.title": "Enterprise Cloud KMS Key Custody"
+}

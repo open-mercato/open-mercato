@@ -1,5 +1,5 @@
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
-import { calendarWallTimeToInstant } from '@open-mercato/core/modules/customers/lib/calendar/timezone'
+import { calendarWallTimeToInstant } from '@open-mercato/core/helpers/calendar/timezone'
 
 export type VisitAvailabilitySubject = {
   type: 'staff' | 'resource'

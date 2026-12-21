@@ -376,6 +376,7 @@ const createEvidenceSubmissionCommand: CommandHandler<ScopedEvidenceSubmissionCr
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: evidenceSubmissionCrudEvents,
       indexer: evidenceSubmissionCrudIndexer,
       sideEffect: () => ({
@@ -528,6 +529,7 @@ const updateEvidenceSubmissionCommand: CommandHandler<ScopedEvidenceSubmissionUp
         action: 'updated',
         scope,
         customFields: custom,
+      atomicCustomFields: true,
         events: evidenceSubmissionCrudEvents,
         indexer: evidenceSubmissionCrudIndexer,
         sideEffect: () => ({

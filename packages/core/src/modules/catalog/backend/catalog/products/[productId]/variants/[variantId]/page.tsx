@@ -1,5 +1,6 @@
 "use client"
 
+import { useCatalogCommercialLookups } from '@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups'
 import * as React from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -23,7 +24,7 @@ import {
   type OptionDefinition,
   createVariantInitialValues,
   normalizeOptionSchema,
-  mapPriceItemToDraft,
+  selectPublicVariantPriceDrafts,
   findInvalidVariantPriceKinds,
   resolveVariantPriceAmount,
 } from '@open-mercato/core/modules/catalog/components/products/variantForm'
@@ -49,6 +50,7 @@ import { buildAttachmentImageUrl, slugifyAttachmentFileName } from '@open-mercat
 import { fetchOptionSchemaTemplate } from '../../../optionSchemaClient'
 import CreateVariantPage from '../create/page'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('catalog')
 
@@ -105,11 +107,13 @@ function resolveVariantPriceLabel(prices: Record<string, VariantPriceDraft> | un
 export default function EditVariantPage({ params }: { params?: { productId?: string; variantId?: string } }) {
   const router = useRouter()
   const t = useT()
+  const { taxRatesPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups()
   const pathname = usePathname()
   const productId = params?.productId ? String(params.productId) : null
   const variantId = params?.variantId ? String(params.variantId) : null
   const isCreateSentinel = variantId === 'create'
   const [priceKinds, setPriceKinds] = React.useState<PriceKindSummary[]>([])
+  const [priceKindsLoaded, setPriceKindsLoaded] = React.useState(false)
   const [taxRates, setTaxRates] = React.useState<TaxRateSummary[]>([])
   const [optionDefinitions, setOptionDefinitions] = React.useState<OptionDefinition[]>([])
   const [initialValues, setInitialValues] = React.useState<VariantFormValues | null>(null)
@@ -137,8 +141,9 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
 
   const fetchTaxRateById = React.useCallback(
     async (taxRateId: string): Promise<TaxRateSummary | null> => {
+      if (!taxRatesPath) return null
       const payload = await readApiResultOrThrow<{ items?: Array<Record<string, unknown>> }>(
-        `/api/sales/tax-rates?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
+        `${taxRatesPath}?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
         undefined,
         { errorMessage: t('catalog.products.create.taxRates.error', 'Failed to load tax rates.'), fallback: { items: [] } },
       )
@@ -149,10 +154,12 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
           .find((item): item is TaxRateSummary => item?.id === taxRateId) ?? null
       )
     },
-    [parseTaxRateSummary, t],
+    [parseTaxRateSummary, t, taxRatesPath],
   )
 
   React.useEffect(() => {
+    let cancelled = false
+    setPriceKindsLoaded(false)
     const loadPriceKinds = async () => {
       try {
         const payload = await readApiResultOrThrow<{ items?: PriceKindApiPayload[] }>(
@@ -161,20 +168,33 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
           { errorMessage: t('catalog.priceKinds.errors.load', 'Failed to load price kinds.') },
         )
         const items = Array.isArray(payload.items) ? payload.items : []
-        setPriceKinds(items.map((item) => normalizePriceKindSummary(item)).filter((item): item is PriceKindSummary => !!item))
+        if (!cancelled) {
+          setPriceKinds(items.map((item) => normalizePriceKindSummary(item)).filter((item): item is PriceKindSummary => !!item))
+        }
       } catch (err) {
         logger.error('catalog.price-kinds.fetch failed', { err })
-        setPriceKinds([])
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.price_kinds_fetch_failed' })
+        if (!cancelled) {
+          setPriceKinds([])
+        }
+      } finally {
+        if (!cancelled) {
+          setPriceKindsLoaded(true)
+        }
       }
     }
     loadPriceKinds().catch(() => {})
+    return () => {
+      cancelled = true
+    }
   }, [t])
 
   React.useEffect(() => {
+    if (!taxRatesPath) return
     const loadTaxRates = async () => {
       try {
         const payload = await readApiResultOrThrow<{ items?: Array<Record<string, unknown>> }>(
-          '/api/sales/tax-rates?pageSize=200',
+          `${taxRatesPath}?pageSize=100`,
           undefined,
           { errorMessage: t('catalog.products.create.taxRates.error', 'Failed to load tax rates.'), fallback: { items: [] } },
         )
@@ -185,12 +205,13 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
             .filter((item): item is TaxRateSummary => item !== null),
         )
       } catch (err) {
-        logger.error('sales.tax-rates.fetch failed', { err })
+        logger.error('catalog.tax-rates.fetch failed', { err })
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.tax_rates_fetch_failed' })
         setTaxRates([])
       }
     }
     loadTaxRates().catch(() => {})
-  }, [parseTaxRateSummary, t])
+  }, [parseTaxRateSummary, t, taxRatesPath])
 
   React.useEffect(() => {
     const ids = [initialValues?.taxRateId, productTaxRateId].filter(
@@ -211,7 +232,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
   }, [fetchTaxRateById, initialValues?.taxRateId, productTaxRateId, taxRates])
 
   React.useEffect(() => {
-    if (!variantId || isCreateSentinel || priceKinds.length === 0) return
+    if (!variantId || isCreateSentinel || !priceKindsLoaded) return
     let cancelled = false
     async function load() {
       setLoading(true)
@@ -358,6 +379,12 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
                 : typeof record.gtinType === 'string'
                   ? record.gtinType
                   : null,
+            omnibusExempt:
+              typeof record.omnibus_exempt === 'boolean'
+                ? record.omnibus_exempt
+                : typeof record.omnibusExempt === 'boolean'
+                  ? record.omnibusExempt
+                  : null,
             hsCode:
               typeof record.hs_code === 'string'
                 ? record.hs_code
@@ -401,7 +428,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
     }
     load()
     return () => { cancelled = true }
-  }, [variantId, t, currentProductId, priceKinds])
+  }, [variantId, isCreateSentinel, t, currentProductId, priceKinds, priceKindsLoaded])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => {
     const list: CrudFormGroup[] = [
@@ -560,6 +587,8 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
     <Page>
       <PageBody>
         <CrudForm<VariantFormValues>
+          readOnly={Boolean(lookupLoading || lookupError)}
+          contentHeader={lookupError ? <ErrorMessage label={t('catalog.commercialLookups.error')} /> : undefined}
           title={formTitle}
           titleHeadingLevel={1}
           backHref={productVariantsHref}
@@ -593,8 +622,8 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
           entityId={E.catalog.catalog_product_variant}
           customFieldsetBindings={{ [E.catalog.catalog_product_variant]: { valueKey: 'customFieldsetCode' } }}
           initialValues={initialValues ?? undefined}
-          isLoading={loading}
-          loadingMessage={t('catalog.variants.form.loading', 'Loading variant...')}
+          isLoading={loading || lookupLoading}
+          loadingMessage={lookupLoading ? t('catalog.commercialLookups.loading') : t('catalog.variants.form.loading', 'Loading variant...')}
           submitLabel={t('catalog.variants.form.save', 'Save changes')}
           cancelHref={productVariantsHref}
           onSubmit={async (values) => {
@@ -636,6 +665,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
               sku: values.sku?.trim() || undefined,
               barcode: values.barcode?.trim() || undefined,
               gtinType: values.gtinType ?? null,
+              omnibusExempt: values.omnibusExempt ?? null,
               hsCode: values.hsCode?.trim() || null,
               isDefault: Boolean(values.isDefault),
               isActive: values.isActive !== false,
@@ -644,8 +674,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
               defaultMediaId: values.defaultMediaId ?? undefined,
               defaultMediaUrl: defaultMediaUrl ?? undefined,
               customFieldsetCode: values.customFieldsetCode?.trim().length ? values.customFieldsetCode : undefined,
-              taxRateId: resolvedTaxRateId,
-              taxRate: resolvedTaxRateValue,
+              ...(taxRatesPath ? { taxRateId: resolvedTaxRateId, taxRate: resolvedTaxRateValue } : {}),
             }
             const customFields = collectCustomFieldValues(values)
             if (Object.keys(customFields).length) payload.customFields = customFields
@@ -754,7 +783,7 @@ async function fetchVariantAttachments(variantId: string): Promise<ProductMediaI
 
 async function loadVariantPrices(variantId: string, priceKinds: PriceKindSummary[]): Promise<Record<string, VariantPriceDraft>> {
   const kindDisplayModes = new Map(priceKinds.map((k) => [k.id, k.displayMode]))
-  const drafts: Record<string, VariantPriceDraft> = {}
+  const allItems: Array<Record<string, unknown>> = []
   const pageSize = 100
   let page = 1
   try {
@@ -764,17 +793,14 @@ async function loadVariantPrices(variantId: string, priceKinds: PriceKindSummary
       )
       if (!res.ok) break
       const items = Array.isArray(res.result?.items) ? res.result?.items : []
-      for (const item of items) {
-        const draft = mapPriceItemToDraft(item as Record<string, unknown>, kindDisplayModes)
-        if (draft) drafts[draft.priceKindId] = draft
-      }
+      for (const item of items) allItems.push(item as Record<string, unknown>)
       if (items.length < pageSize) break
       page += 1
     }
   } catch (err) {
     logger.error('catalog.variants.prices.load', { err })
   }
-  return drafts
+  return selectPublicVariantPriceDrafts(allItems, kindDisplayModes)
 }
 
 async function syncVariantPricesUpdate({

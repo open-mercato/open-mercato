@@ -21,7 +21,9 @@ import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { LinkButton } from '@open-mercato/ui/primitives/link-button'
 import {
@@ -37,6 +39,7 @@ import type {
   OperationalDashboardExpiryLotRow,
   OperationalDashboardKpi,
   OperationalDashboardPayload,
+  OperationalDashboardTrendPoint,
 } from '../../lib/loadOperationalDashboard'
 import {
   formatInventoryMovementActivitySubtitle,
@@ -154,6 +157,16 @@ function formatActivitySubtitle(
 
 function createDateTimeFormatter(locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   return new Intl.DateTimeFormat(locale, options)
+}
+
+export function formatTrendMonthLabel(
+  point: Pick<OperationalDashboardTrendPoint, 'month' | 'monthStart'>,
+  formatter: Intl.DateTimeFormat,
+): string {
+  if (!point.monthStart) return point.month
+  const parsed = new Date(point.monthStart)
+  if (Number.isNaN(parsed.getTime())) return point.month
+  return formatter.format(parsed)
 }
 
 export function resolveDashboardFirstRunMode(input: {
@@ -321,6 +334,11 @@ const movementStatusMap: Record<string, StatusBadgeVariant> = {
 }
 
 export default function WmsOperationalDashboardPage() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <WmsOperationalDashboard key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function WmsOperationalDashboard({ scopeVersion }: { scopeVersion: number }) {
   const t = useT()
   const locale = useLocale()
   const access = useWmsInventoryMutationAccess()
@@ -342,6 +360,7 @@ export default function WmsOperationalDashboardPage() {
     setMoveOpen(true)
   }, [])
 
+  const displayTimeZone = useDisplayTimeZone()
   const activityTimeFormatter = React.useMemo(
     () =>
       createDateTimeFormatter(locale, {
@@ -349,8 +368,9 @@ export default function WmsOperationalDashboardPage() {
         day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
+        timeZone: displayTimeZone,
       }),
-    [locale],
+    [displayTimeZone, locale],
   )
 
   const lastUpdatedFormatter = React.useMemo(
@@ -358,16 +378,28 @@ export default function WmsOperationalDashboardPage() {
       createDateTimeFormatter(locale, {
         hour: '2-digit',
         minute: '2-digit',
+        timeZone: displayTimeZone,
       }),
-    [locale],
+    [displayTimeZone, locale],
   )
 
+  // `expiresAt` is a day picked in a date input and stored as UTC midnight: read it in UTC.
   const expiryDateFormatter = React.useMemo(
     () =>
       createDateTimeFormatter(locale, {
         month: '2-digit',
         day: '2-digit',
         year: '2-digit',
+        timeZone: 'UTC',
+      }),
+    [locale],
+  )
+
+  const trendMonthFormatter = React.useMemo(
+    () =>
+      createDateTimeFormatter(locale, {
+        month: 'short',
+        timeZone: 'UTC',
       }),
     [locale],
   )
@@ -378,7 +410,7 @@ export default function WmsOperationalDashboardPage() {
   )
 
   const warehousesQuery = useQuery({
-    queryKey: ['wms-dashboard', 'warehouses'],
+    queryKey: ['wms-dashboard', 'warehouses', scopeVersion],
     queryFn: async () => {
       const params = new URLSearchParams({ page: '1', pageSize: '100', sortField: 'name', sortDir: 'asc' })
       const call = await apiCall<PagedWarehouses>(`/api/wms/warehouses?${params.toString()}`)
@@ -392,7 +424,7 @@ export default function WmsOperationalDashboardPage() {
   const hasWarehouses = (warehousesQuery.data ?? []).length > 0
 
   const locationsCountQuery = useQuery({
-    queryKey: ['wms-dashboard', 'locations-count'],
+    queryKey: ['wms-dashboard', 'locations-count', scopeVersion],
     queryFn: async () => {
       const params = new URLSearchParams({ page: '1', pageSize: '1' })
       const call = await apiCall<{ total?: number }>(`/api/wms/locations?${params.toString()}`)
@@ -405,7 +437,7 @@ export default function WmsOperationalDashboardPage() {
   })
 
   const dashboardQuery = useQuery({
-    queryKey: ['wms-dashboard', 'operational', warehouseId],
+    queryKey: ['wms-dashboard', 'operational', scopeVersion, warehouseId],
     queryFn: async () => {
       const params = new URLSearchParams()
       if (warehouseId !== 'all') params.set('warehouseId', warehouseId)
@@ -546,11 +578,11 @@ export default function WmsOperationalDashboardPage() {
   const monthlyTrendData = React.useMemo(
     () =>
       (dashboardQuery.data?.monthlyTrends ?? []).map((point) => ({
-        month: point.month,
+        month: formatTrendMonthLabel(point, trendMonthFormatter),
         receive: point.receive,
         allocate: point.allocate,
       })),
-    [dashboardQuery.data?.monthlyTrends],
+    [dashboardQuery.data?.monthlyTrends, trendMonthFormatter],
   )
 
   const expiryLotsByCategory = React.useMemo(() => {

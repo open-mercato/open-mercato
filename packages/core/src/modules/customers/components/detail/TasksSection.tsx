@@ -1,14 +1,17 @@
 "use client"
 
 import * as React from 'react'
+import { resolveTaskTitle } from './taskTitle'
 import Link from 'next/link'
 import { Loader2, Pencil, Trash2 } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { mapDictionaryColorToTone } from '@open-mercato/shared/lib/query/advanced-filter'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { dismissRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import {
   extractOptimisticLockConflict,
@@ -17,11 +20,11 @@ import {
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { ErrorMessage, LoadingMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { InteractionSummary, SectionAction, TabEmptyStateConfig, TodoLinkSummary, Translator } from './types'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
-import { formatDate, resolveTodoHref } from './utils'
-import { formatDateTime } from '@open-mercato/shared/lib/time'
+import { buildCustomerTasksHref, formatDate, resolveTodoHref } from './utils'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { TimelineItemHeader } from './TimelineItemHeader'
 import { TaskDialog } from './TaskDialog'
 import { usePersonTasks, type TaskFormPayload } from './hooks/usePersonTasks'
@@ -49,13 +52,37 @@ type TasksSectionProps = {
   dialogContextFallback?: string
   /** When true, use the canonical interactions API instead of the legacy todos API. */
   useCanonicalInteractions?: boolean
+  useLegacyReadEndpoint?: boolean
   runGuardedMutation?: GuardedMutationRunner
+  readOnly?: boolean
 }
 
 const RESERVED_TASK_CUSTOM_KEYS = new Set(['priority', 'description', 'due_at', 'dueAt'])
 
-function isRecordConflict(error: unknown): boolean {
-  return Boolean(extractOptimisticLockConflict(error) || extractRecordLockConflict(error))
+function reportTaskMutationError(error: unknown, fallback: string, t: Translator): unknown {
+  if (extractOptimisticLockConflict(error) || extractRecordLockConflict(error)) return error
+
+  if (
+    error instanceof Error
+    && 'status' in error && error.status === 403
+    && 'requiredFeatures' in error && Array.isArray(error.requiredFeatures)
+  ) {
+    const features = error.requiredFeatures.filter(
+      (feature): feature is string => typeof feature === 'string' && feature.length > 0,
+    )
+    if (features.length) {
+      const message = t(
+        'ui.auth.accessDenied.missingFeatures',
+        'Access denied: you are missing the required permission "{features}". Contact your administrator.',
+        { features: features.join(', ') },
+      )
+      if (!(error instanceof ForbiddenError)) flash(message, 'error')
+      return new Error(message, { cause: error })
+    }
+  }
+
+  flash(error instanceof Error ? error.message : fallback, 'error')
+  return error
 }
 
 function toTimestamp(value: string | null | undefined): number | null {
@@ -86,16 +113,19 @@ function coerceStatusBadgeVariant(tone: ReturnType<typeof mapDictionaryColorToTo
   return tone && STATUS_BADGE_VARIANTS.has(tone as StatusBadgeVariant) ? (tone as StatusBadgeVariant) : 'neutral'
 }
 
-function buildInitialFormValues(task: TodoLinkSummary | null): Record<string, unknown> | undefined {
+function buildInitialFormValues(
+  task: TodoLinkSummary | null,
+  useCanonicalStatus: boolean,
+): Record<string, unknown> | undefined {
   if (!task) return undefined
   const values: Record<string, unknown> = {
-    title: task.title ?? '',
+    title: resolveTaskTitle(task.title, task.description),
     is_done: task.isDone ?? false,
-    status: task.status ?? 'planned',
     description: task.description ?? '',
     priority: task.priority ?? '',
     scheduledAt: task.dueAt ?? '',
   }
+  if (useCanonicalStatus) values.status = task.status ?? 'planned'
   if (task.customValues) {
     for (const [key, value] of Object.entries(task.customValues)) {
       if (RESERVED_TASK_CUSTOM_KEYS.has(key)) continue
@@ -120,9 +150,12 @@ export function TasksSection({
   dialogContextKey,
   dialogContextFallback,
   useCanonicalInteractions = false,
+  useLegacyReadEndpoint,
   runGuardedMutation,
+  readOnly = false,
 }: TasksSectionProps) {
   const tHook = useT()
+  const locale = useLocale()
   const fallbackTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
   const t: Translator = React.useMemo(() => translator ?? fallbackTranslator, [translator, fallbackTranslator])
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -141,7 +174,11 @@ export function TasksSection({
   const statusMap = statusDictionary.data?.map ?? null
 
   // Legacy path: usePersonTasks (default)
-  const legacyResult = usePersonTasks({ entityId, initialTasks })
+  const legacyResult = usePersonTasks({
+    entityId: useCanonicalInteractions ? null : entityId,
+    initialTasks,
+    useLegacyReadEndpoint,
+  })
 
   // Canonical path: useInteractions with planned-status filter
   const canonicalResult = useInteractions({
@@ -159,6 +196,7 @@ export function TasksSection({
     async (payload: TaskFormPayload) => {
       if (!entityId) throw new Error('Task creation requires an entity id')
       const interactionPayload: InteractionCreatePayload = {
+        injectedFields: payload.extra,
         entityId,
         interactionType: 'task',
         title: payload.base.title,
@@ -176,6 +214,7 @@ export function TasksSection({
   const canonicalUpdateTask = React.useCallback(
     async (task: TodoLinkSummary, payload: TaskFormPayload) => {
       await canonicalResult.updateInteraction(task.todoId, {
+        injectedFields: payload.extra,
         title: payload.base.title,
         status: payload.base.status ?? (payload.base.is_done ? 'done' : 'planned'),
         priority: payload.base.priority ?? null,
@@ -226,6 +265,12 @@ export function TasksSection({
   const [dialogMode, setDialogMode] = React.useState<'create' | 'edit'>('create')
   const [editingTask, setEditingTask] = React.useState<TodoLinkSummary | null>(null)
   const sentinelRef = React.useRef<HTMLDivElement | null>(null)
+  const dialogUsesCanonicalStatus = useCanonicalInteractions || Boolean(
+    editingTask?.todoSource === CUSTOMER_INTERACTION_TASK_SOURCE
+    && editingTask.status
+    && editingTask.status !== 'planned'
+    && editingTask.status !== 'done'
+  )
 
   const dialogContextMessage = React.useMemo(() => {
     if (!dialogContextKey || !entityName) return undefined
@@ -250,6 +295,10 @@ export function TasksSection({
   }, [])
 
   React.useEffect(() => {
+    if (readOnly) closeDialog()
+  }, [closeDialog, readOnly])
+
+  React.useEffect(() => {
     if (!dialogOpen || dialogMode !== 'edit' || !editingTask) return
     const refreshedTask = tasks.find((task) => task.id === editingTask.id)
     if (!refreshedTask || refreshedTask === editingTask) return
@@ -258,7 +307,7 @@ export function TasksSection({
 
   React.useEffect(() => {
     if (!onActionChange) return
-    if (!entityId) {
+    if (!entityId || readOnly || useLegacyReadEndpoint) {
       onActionChange(null)
       return
     }
@@ -270,7 +319,7 @@ export function TasksSection({
     return () => {
       onActionChange(null)
     }
-  }, [addActionLabel, entityId, isMutating, onActionChange, openCreateDialog])
+  }, [addActionLabel, entityId, isMutating, onActionChange, openCreateDialog, readOnly, useLegacyReadEndpoint])
 
   React.useEffect(() => {
     if (!onLoadingChange) return
@@ -311,11 +360,7 @@ export function TasksSection({
         flash(t('customers.people.detail.tasks.createSuccess', 'Task created'), 'success')
         await Promise.resolve(onDataRefresh?.())
       } catch (err) {
-        if (!isRecordConflict(err)) {
-          const message = err instanceof Error ? err.message : t('customers.people.detail.tasks.error', 'Failed to create task')
-          flash(message, 'error')
-        }
-        throw err
+        throw reportTaskMutationError(err, t('customers.people.detail.tasks.error', 'Failed to create task'), t)
       }
     },
     [createTask, entityId, onDataRefresh, runWriteMutation, t],
@@ -337,12 +382,7 @@ export function TasksSection({
         flash(t('customers.people.detail.tasks.updateSuccess', 'Task updated'), 'success')
         await Promise.resolve(onDataRefresh?.())
       } catch (err) {
-        if (!isRecordConflict(err)) {
-          const message =
-            err instanceof Error ? err.message : t('customers.people.detail.tasks.updateError', 'Failed to update task')
-          flash(message, 'error')
-        }
-        throw err
+        throw reportTaskMutationError(err, t('customers.people.detail.tasks.updateError', 'Failed to update task'), t)
       }
     },
     [onDataRefresh, runWriteMutation, t, updateTask],
@@ -368,11 +408,7 @@ export function TasksSection({
         )
         await Promise.resolve(onDataRefresh?.())
       } catch (err) {
-        if (!isRecordConflict(err)) {
-          const message =
-            err instanceof Error ? err.message : t('customers.people.detail.tasks.toggleError', 'Failed to update task status')
-          flash(message, 'error')
-        }
+        reportTaskMutationError(err, t('customers.people.detail.tasks.toggleError', 'Failed to update task status'), t)
       }
     },
     [onDataRefresh, runWriteMutation, t, toggleTask],
@@ -403,11 +439,7 @@ export function TasksSection({
         await Promise.resolve(onDataRefresh?.())
         await refresh()
       } catch (err) {
-        if (!isRecordConflict(err)) {
-          const message =
-            err instanceof Error ? err.message : t('customers.people.detail.tasks.deleteError', 'Failed to remove task')
-          flash(message, 'error')
-        }
+        reportTaskMutationError(err, t('customers.people.detail.tasks.deleteError', 'Failed to remove task'), t)
       }
     },
     [confirm, onDataRefresh, refresh, runWriteMutation, t, unlinkTask],
@@ -425,11 +457,7 @@ export function TasksSection({
         flash(t('customers.people.detail.tasks.cancelSuccess', 'Task canceled'), 'success')
         await Promise.resolve(onDataRefresh?.())
       } catch (err) {
-        if (!isRecordConflict(err)) {
-          const message =
-            err instanceof Error ? err.message : t('customers.people.detail.tasks.cancelError', 'Failed to cancel task')
-          flash(message, 'error')
-        }
+        reportTaskMutationError(err, t('customers.people.detail.tasks.cancelError', 'Failed to cancel task'), t)
       }
     },
     [canonicalResult, onDataRefresh, runWriteMutation, t, useCanonicalInteractions],
@@ -454,14 +482,14 @@ export function TasksSection({
       }
       if (task.dueAt) {
         const dueLabel =
-          formatDate(task.dueAt) ??
-          formatDateTime(task.dueAt) ??
+          formatDate(task.dueAt, locale) ??
+          formatDisplayDateTime(task.dueAt, locale) ??
           t('customers.people.detail.tasks.dueLabel', 'Due {{date}}', { date: task.dueAt })
         meta.push(t('customers.people.detail.tasks.dueLabel', 'Due {{date}}', { date: dueLabel }))
       }
       return meta
     },
-    [t],
+    [locale, t],
   )
 
   const handleDialogSubmit = React.useCallback(
@@ -491,11 +519,13 @@ export function TasksSection({
 
         {!isInitialLoading && !error && !hasTasks ? (
           <TabEmptyState title={emptyState.title}>
-            <Button asChild variant="outline" size="sm" className="mt-2">
-              <Link href="/backend/customer-tasks">
-                {t('customers.people.detail.tasks.viewAll', 'View all tasks')}
-              </Link>
-            </Button>
+            {!useLegacyReadEndpoint ? (
+              <Button asChild variant="outline" size="sm" className="mt-2">
+                <Link href={buildCustomerTasksHref(entityId)}>
+                  {t('customers.people.detail.tasks.viewAll', 'View all tasks')}
+                </Link>
+              </Button>
+            ) : null}
           </TabEmptyState>
         ) : null}
 
@@ -503,12 +533,11 @@ export function TasksSection({
           <div className="space-y-4">
             {sortedTasks.map((task) => {
               const todoHref = task.externalHref ?? resolveTodoHref(task.todoSource, task.todoId)
-              const createdLabel = formatDateTime(task.createdAt) ?? emptyLabel
+              const createdLabel = formatDisplayDateTime(task.createdAt, locale) ?? emptyLabel
               const meta = renderTaskMeta(task)
               const title = task.title ?? t('customers.people.detail.tasks.untitled', 'Untitled task')
               const isDone = task.isDone === true
               const isCanceled = task.status === 'canceled'
-              const checkboxId = `person-task-${task.id}`
               const isPendingToggle = pendingTaskId === task.todoId
               return (
                 <article key={task.id} className="group space-y-3 rounded-lg border bg-card p-4 transition hover:border-border/70">
@@ -516,16 +545,12 @@ export function TasksSection({
                     <TimelineItemHeader
                       title={
                         <span className="inline-flex items-center gap-2">
-                          <input
-                            id={checkboxId}
-                            type="checkbox"
+                          <Checkbox
+                            id={`person-task-${task.id}`}
+                            aria-label={title}
                             checked={isDone}
-                            onChange={(event) => {
-                              const next = event.target.checked
-                              void handleToggle(task, next)
-                            }}
-                            disabled={isMutating || isPendingToggle || isCanceled}
-                            className="h-4 w-4 rounded border"
+                            onCheckedChange={(checked) => { void handleToggle(task, checked === true) }}
+                            disabled={readOnly || useLegacyReadEndpoint || isMutating || isPendingToggle || isCanceled}
                           />
                           <span
                             className={cn(
@@ -551,32 +576,34 @@ export function TasksSection({
                       timestamp={task.createdAt}
                       fallbackTimestampLabel={createdLabel}
                     />
-                    <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                      <IconButton
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => openEditDialog(task)}
-                        disabled={isMutating}
-                        aria-label={t('ui.actions.edit', 'Edit')}
-                      >
-                        {isMutating && editingTask?.id === task.id && dialogMode === 'edit' ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <Pencil className="h-4 w-4" />
-                        )}
-                      </IconButton>
-                      <IconButton
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleDelete(task)}
-                        disabled={isMutating}
-                        aria-label={t('ui.actions.delete', 'Delete')}
-                      >
-                        {isMutating ? <Loader2 className="h-4 w-4 animate-spin text-destructive" /> : <Trash2 className="h-4 w-4" />}
-                      </IconButton>
-                    </div>
+                    {!readOnly && !useLegacyReadEndpoint ? (
+                      <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                        <IconButton
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => openEditDialog(task)}
+                          disabled={isMutating}
+                          aria-label={t('ui.actions.edit', 'Edit')}
+                        >
+                          {isMutating && editingTask?.id === task.id && dialogMode === 'edit' ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Pencil className="h-4 w-4" />
+                          )}
+                        </IconButton>
+                        <IconButton
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleDelete(task)}
+                          disabled={isMutating}
+                          aria-label={t('ui.actions.delete', 'Delete')}
+                        >
+                          {isMutating ? <Loader2 className="h-4 w-4 animate-spin text-destructive" /> : <Trash2 className="h-4 w-4" />}
+                        </IconButton>
+                      </div>
+                    ) : null}
                   </div>
                   {meta.length ? (
                     <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
@@ -591,7 +618,7 @@ export function TasksSection({
                     <p className="text-sm text-muted-foreground whitespace-pre-wrap">{task.description}</p>
                   ) : null}
                   <div className="flex flex-wrap items-center gap-3 text-xs">
-                    {useCanonicalInteractions && !isDone && !isCanceled ? (
+                    {!readOnly && useCanonicalInteractions && !isDone && !isCanceled ? (
                       <Button
                         type="button"
                         variant="ghost"
@@ -635,10 +662,10 @@ export function TasksSection({
             ) : null}
           </div>
         ) : null}
-        {!isInitialLoading && hasTasks ? (
+        {!isInitialLoading && hasTasks && !useLegacyReadEndpoint ? (
           <div className="flex justify-center">
             <Button asChild variant="outline" size="sm">
-              <Link href="/backend/customer-tasks">
+              <Link href={buildCustomerTasksHref(entityId)}>
                 {t('customers.people.detail.tasks.viewAll', 'View all tasks')}
               </Link>
             </Button>
@@ -646,26 +673,24 @@ export function TasksSection({
         ) : null}
       </div>
 
-      <TaskDialog
-        open={dialogOpen}
-        mode={dialogMode}
-        onOpenChange={(next) => {
-          if (!next) closeDialog()
-          else setDialogOpen(true)
-        }}
-        initialValues={buildInitialFormValues(editingTask)}
-        onSubmit={handleDialogSubmit}
-        isSubmitting={isMutating}
-        contextMessage={dialogContextMessage}
-        useCanonicalInteractions={useCanonicalInteractions || Boolean(
-          editingTask?.todoSource === CUSTOMER_INTERACTION_TASK_SOURCE
-          && editingTask.status
-          && editingTask.status !== 'planned'
-          && editingTask.status !== 'done'
-        )}
-      />
-
-      {ConfirmDialogElement}
+      {!readOnly && !useLegacyReadEndpoint ? (
+        <>
+          <TaskDialog
+            open={dialogOpen}
+            mode={dialogMode}
+            onOpenChange={(next) => {
+              if (!next) closeDialog()
+              else setDialogOpen(true)
+            }}
+            initialValues={buildInitialFormValues(editingTask, dialogUsesCanonicalStatus)}
+            onSubmit={handleDialogSubmit}
+            isSubmitting={isMutating}
+            contextMessage={dialogContextMessage}
+            useCanonicalInteractions={dialogUsesCanonicalStatus}
+          />
+          {ConfirmDialogElement}
+        </>
+      ) : null}
     </div>
   )
 }

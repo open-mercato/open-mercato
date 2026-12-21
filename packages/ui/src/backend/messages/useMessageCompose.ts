@@ -1,6 +1,10 @@
 import * as React from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { MESSAGE_COMPOSER_UPLOAD_PREFIX } from '@open-mercato/shared/modules/messages/compose-payload'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChromePolicy } from '../BackendChromeProvider'
+import { useModuleEnabled } from '../modules/useModuleEnabled'
 import { flash } from '../FlashMessages'
 import { apiCall, withScopedApiRequestHeaders } from '../utils/apiCall'
 import { buildOptimisticLockHeader } from '../utils/optimisticLock'
@@ -67,7 +71,7 @@ function createTemporaryAttachmentRecordId(): string {
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-  return `messages-composer:${randomPart}`
+  return `${MESSAGE_COMPOSER_UPLOAD_PREFIX}${randomPart}`
 }
 
 export type UseMessageComposeParams = MessageComposerProps
@@ -88,6 +92,11 @@ export type UseMessageComposeResult = {
   isComposePublicVisibility: boolean
   attachmentEntityId: string
   attachmentRecordId: string
+  showAttachmentSection: boolean
+  canManageAttachments: boolean
+  attachmentUploadDenied: boolean
+  attachmentViewDenied: boolean
+  attachmentsModuleEnabled: boolean | null
   recipientIds: string[]
   setRecipientIds: React.Dispatch<React.SetStateAction<string[]>>
   messageType: string
@@ -156,6 +165,7 @@ export function useMessageCompose({
   onCancel,
 }: UseMessageComposeParams): UseMessageComposeResult {
   const t = useT()
+  const chromePolicy = useBackendChromePolicy()
   const variant = variantProp
   const isOpen = inline ? true : Boolean(open)
   const recipientSuggestionsCacheRef = React.useRef<TagsInputOption[] | null>(null)
@@ -183,7 +193,7 @@ export function useMessageCompose({
   const [submitError, setSubmitError] = React.useState<string | null>(null)
   const [submitFieldErrors, setSubmitFieldErrors] = React.useState<Record<string, string> | null>(null)
   // Empty means the platform sender: the default the composer has always used.
-  const [senderChannelId, setSenderChannelId] = React.useState('')
+  const [selectedSender, setSelectedSender] = React.useState<MessageSenderOption | null>(null)
   // Tracks whether the composer is currently in the "open" lifecycle so the init
   // effect below only runs on the closed → open transition, not on every parent
   // re-render that produces a new `defaultValues` / `contextObject` reference
@@ -235,8 +245,26 @@ export function useMessageCompose({
 
   const isComposePublicVisibility = variant === 'compose' && visibility === 'public'
 
+  const attachmentsModuleEnabled = useModuleEnabled('attachments')
   const attachmentEntityId = variant === 'compose' && messageId ? 'messages:message' : 'attachments:library'
   const attachmentRecordId = variant === 'compose' && messageId ? messageId : temporaryAttachmentRecordId
+  const attachmentPolicyPending = chromePolicy.state === 'pending'
+  const attachmentViewDenied = chromePolicy.features !== undefined
+    && !hasFeature(chromePolicy.features, 'attachments.view')
+  const attachmentManageDenied = chromePolicy.features !== undefined
+    && !hasFeature(chromePolicy.features, 'attachments.manage')
+  const attachmentUploadDenied = attachmentViewDenied || attachmentManageDenied
+  const canManageAttachments = !attachmentPolicyPending && !attachmentUploadDenied
+  const replyAttachmentAccessDenied = variant === 'reply' && attachmentViewDenied
+  const showAttachmentSection = !attachmentPolicyPending
+    && (variant !== 'reply' || !replyAttachmentAccessDenied)
+  const exposedAttachmentRecordRef = React.useRef<string | null>(null)
+
+  React.useLayoutEffect(() => {
+    if (isOpen && (variant === 'reply' || variant === 'compose') && showAttachmentSection && !attachmentViewDenied) {
+      exposedAttachmentRecordRef.current = attachmentRecordId
+    }
+  }, [attachmentRecordId, attachmentViewDenied, isOpen, showAttachmentSection, variant])
 
   const loadAttachmentIds = React.useCallback(async (): Promise<string[]> => {
     const collectedIds = new Set<string>()
@@ -407,10 +435,10 @@ export function useMessageCompose({
   }, [isOpen, messageId, t, variant])
 
   React.useEffect(() => {
-    if (!isOpen) return
+    if (!isOpen || !showAttachmentSection || attachmentPolicyPending || attachmentViewDenied) return
     if (variant !== 'compose' && variant !== 'reply') return
     void loadAttachmentIds().catch(() => null)
-  }, [isOpen, loadAttachmentIds, variant])
+  }, [attachmentPolicyPending, attachmentViewDenied, isOpen, loadAttachmentIds, showAttachmentSection, variant])
 
   React.useEffect(() => {
     if (variant !== 'compose') return
@@ -521,19 +549,25 @@ export function useMessageCompose({
     onCancel?.()
   }, [inline, onCancel, onOpenChange, submitting])
 
-  // The "Send from" control only exists for a compose addressing an external
-  // recipient, so a selection made before the mode changed must not survive into
-  // a payload the control is no longer shown for.
-  const resolvedSenderOptions = React.useMemo(
-    () => (isComposePublicVisibility ? senderOptions ?? [] : []),
-    [isComposePublicVisibility, senderOptions],
-  )
-  const effectiveSenderChannelId = resolvedSenderOptions.some((option) => option.id === senderChannelId)
-    ? senderChannelId
-    : ''
+  const setSenderChannelId = React.useCallback<React.Dispatch<React.SetStateAction<string>>>((action) => {
+    setSelectedSender((current) => {
+      const id = typeof action === 'function' ? action(current?.id ?? '') : action
+      if (id === current?.id) return current
+      return senderOptions?.find((option) => option.id === id) ?? null
+    })
+  }, [senderOptions])
+  const resolvedSenderOptions = React.useMemo(() => {
+    if (!isComposePublicVisibility) return []
+    const available = senderOptions ?? []
+    return selectedSender && !available.some((option) => option.id === selectedSender.id)
+      ? [...available, selectedSender]
+      : available
+  }, [isComposePublicVisibility, selectedSender, senderOptions])
+  const effectiveSenderChannelId = isComposePublicVisibility ? selectedSender?.id ?? '' : ''
 
   const composeSendOperation = useComposeSendOperation({
     senderChannelId: effectiveSenderChannelId,
+    attachmentRecordId,
     t,
     messageType,
     createableMessageTypes,
@@ -669,7 +703,15 @@ export function useMessageCompose({
 
     try {
       let nextAttachmentIds = attachmentIds
-      if (operation.requiresAttachmentRefresh) {
+      const replyWithoutAttachmentAccess = variant === 'reply'
+        && !showAttachmentSection
+        && attachmentIds.length === 0
+        && exposedAttachmentRecordRef.current !== attachmentRecordId
+      const composeWithoutAttachmentView = variant === 'compose'
+        && (attachmentPolicyPending || attachmentViewDenied)
+        && attachmentIds.length === 0
+        && exposedAttachmentRecordRef.current !== attachmentRecordId
+      if (operation.requiresAttachmentRefresh && !replyWithoutAttachmentAccess && !composeWithoutAttachmentView) {
         try {
           nextAttachmentIds = await loadAttachmentIds()
         } catch (error) {
@@ -693,7 +735,7 @@ export function useMessageCompose({
           : {}
 
         const call = await withScopedApiRequestHeaders(lockHeaders, () =>
-          apiCall<{ id?: string }>(endpoint, {
+          apiCall<{ id?: string; deliveryEnqueueStatus?: 'unconfirmed' }>(endpoint, {
             method,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
@@ -719,10 +761,18 @@ export function useMessageCompose({
           }
           shouldReturnFalse = true
         } else {
-          flash(operation.successMessage, 'success')
+          const deliveryEnqueueStatus = call.result?.deliveryEnqueueStatus
+          if (deliveryEnqueueStatus === 'unconfirmed') {
+            flash(t('messages.flash.deliveryUnconfirmed', 'Message saved. Delivery could not be confirmed.'), 'warning')
+          } else {
+            flash(operation.successMessage, 'success')
+          }
           keepSubmitLock = true
 
-          onSuccess?.({ id: call.result?.id })
+          onSuccess?.({
+            id: call.result?.id,
+            ...(deliveryEnqueueStatus ? { deliveryEnqueueStatus } : {}),
+          })
 
           if (!inline) {
             onOpenChange?.(false)
@@ -756,6 +806,9 @@ export function useMessageCompose({
     return true
   }, [
     attachmentIds,
+    attachmentPolicyPending,
+    attachmentRecordId,
+    attachmentViewDenied,
     composeDraftOperation,
     composeSendOperation,
     expectedUpdatedAt,
@@ -767,6 +820,7 @@ export function useMessageCompose({
     onSuccess,
     replyOperation,
     sendDraftOperation,
+    showAttachmentSection,
     submitting,
     t,
     updateDraftOperation,
@@ -838,6 +892,11 @@ export function useMessageCompose({
     isComposePublicVisibility,
     attachmentEntityId,
     attachmentRecordId,
+    showAttachmentSection,
+    canManageAttachments,
+    attachmentUploadDenied,
+    attachmentViewDenied,
+    attachmentsModuleEnabled,
     recipientIds,
     setRecipientIds,
     messageType,

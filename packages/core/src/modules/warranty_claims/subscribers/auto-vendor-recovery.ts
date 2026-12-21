@@ -113,6 +113,7 @@ export default async function handle(payload: unknown, ctx: ResolverContext): Pr
   const commandCtx: CommandRuntimeContext = {
     container: container as unknown as AwilixContainer,
     auth: null,
+    tenantId,
     organizationScope: null,
     selectedOrganizationId: organizationId,
     organizationIds: [organizationId],

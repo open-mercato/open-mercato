@@ -72,9 +72,17 @@ export const featureToggleOverrideListResponseSchema = z.object({
 
 export { changeOverrideStateBaseSchema, overrideListQuerySchema, getToggleOverrideQuerySchema, featureToggleOverrideResponseSchema }
 
+export const optimisticLockConflictResponseSchema = z.object({
+    error: z.literal('record_modified'),
+    code: z.literal('optimistic_lock_conflict'),
+    currentUpdatedAt: z.string(),
+    expectedUpdatedAt: z.string(),
+})
+
 export const changeOverrideStateResponseSchema = z.object({
     ok: z.literal(true),
     overrideToggleId: z.string().uuid().nullable(),
+    updatedAt: z.string().nullable().optional(),
 })
 
 export const checkResponseSchema = z.object({

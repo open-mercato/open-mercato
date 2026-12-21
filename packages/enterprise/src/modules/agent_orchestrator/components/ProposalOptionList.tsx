@@ -33,6 +33,7 @@ export type ProposalOptionListProps = {
   /** Omit for a read-only render (playground preview, disposed proposal). */
   onSelect?: (optionId: string) => void
   disabled?: boolean
+  agentLabel?: { id: string; label: string }
   /**
    * `agent_proposals.auto_disposition_block` — why a proposal that cleared its
    * confidence threshold was held for a person anyway. EVERY value renders,
@@ -63,6 +64,7 @@ export function ProposalOptionList({
   selectedOptionId = null,
   onSelect,
   disabled = false,
+  agentLabel,
   autoDispositionBlock = null,
   heldRuleIds = [],
   showChooseHint = false,
@@ -199,7 +201,7 @@ export function ProposalOptionList({
                 <StatusBadge variant={selected ? 'info' : 'neutral'}>
                   {t('agent_orchestrator.proposal.options.rank', undefined, { rank: index + 1 })}
                 </StatusBadge>
-                <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{option.label}</span>
+                <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{option.label === agentLabel?.id ? agentLabel.label : option.label}</span>
                 <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                   {pct == null
                     ? t('agent_orchestrator.proposal.options.noConfidence')
@@ -222,7 +224,7 @@ export function ProposalOptionList({
                     title={action.type}
                     className="inline-flex items-center rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium text-foreground"
                   >
-                    {humanizeKey(action.type)}
+                    {t(`agent_orchestrator.actionType.${action.type}`, humanizeKey(action.type))}
                   </span>
                 ))}
                 {option.actions.length > MAX_ACTION_CHIPS ? (

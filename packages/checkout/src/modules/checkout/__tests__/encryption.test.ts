@@ -15,4 +15,15 @@ describe('checkout defaultEncryptionMaps', () => {
       { field: 'ip_address' },
     ]))
   })
+
+  it('encrypts the checkout session buyer contact and addresses', () => {
+    const session = defaultEncryptionMaps.find((entry) => entry.entityId === 'checkout:checkout_session')
+
+    expect(session?.fields).toEqual([
+      { field: 'email' },
+      { field: 'phone' },
+      { field: 'shipping_address' },
+      { field: 'billing_address' },
+    ])
+  })
 })

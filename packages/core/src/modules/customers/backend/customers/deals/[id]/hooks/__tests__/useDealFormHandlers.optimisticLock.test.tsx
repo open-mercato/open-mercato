@@ -79,7 +79,7 @@ describe('useDealFormHandlers — optimistic-lock header wiring', () => {
     scopedHeaderCalls.length = 0
   })
 
-  it('sends the expected updated_at header on deal update', async () => {
+  it.each(['open', 'lost'])('sends the version and only a changed status when saving a title with status %s', async (status) => {
     const data = buildData()
     const { result } = renderHook(() =>
       useDealFormHandlers({
@@ -93,10 +93,14 @@ describe('useDealFormHandlers — optimistic-lock header wiring', () => {
     )
 
     await act(async () => {
-      await result.current.handleFormSubmit({ base: { title: 'Bigger deal' }, custom: {} } as never)
+      await result.current.handleFormSubmit({ base: { title: 'Bigger deal', status }, custom: {} } as never)
     })
 
     expect(updateCrudMock).toHaveBeenCalledTimes(1)
+    expect(updateCrudMock).toHaveBeenCalledWith('customers/deals', {
+      id: data.deal.id, organizationId: data.deal.organizationId, title: 'Bigger deal',
+      ...(status === 'open' ? {} : { status }),
+    })
     expect(scopedHeaderCalls).toContainEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: UPDATED_AT })
   })
 
@@ -120,4 +124,44 @@ describe('useDealFormHandlers — optimistic-lock header wiring', () => {
     expect(deleteCrudMock).toHaveBeenCalledTimes(1)
     expect(scopedHeaderCalls).toContainEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: UPDATED_AT })
   })
+
+  it.each(['org-a', 'org-b'])('uses the persisted %s rather than a draft scope on edit', async (organizationId) => {
+    const data = buildData()
+    data.deal.organizationId = organizationId
+    data.deal.id = `deal-${organizationId}`
+    const { result } = renderHook(() => useDealFormHandlers({
+      data, currentDealId: data.deal.id, loadData: async () => {},
+      runMutationWithContext: (op) => op(), formWrapperRef: { current: null },
+      confirm: jest.fn(async () => true),
+    }))
+    await act(async () => {
+      await result.current.handleFormSubmit({
+        base: { title: 'Edited', organizationId: 'draft-org', id: 'draft-id' },
+        custom: { memo: 'Saved' },
+      } as never)
+    })
+    expect(updateCrudMock).toHaveBeenCalledWith('customers/deals', {
+      id: data.deal.id, organizationId, title: 'Edited', customFields: { memo: 'Saved' },
+    })
+    expect(scopedHeaderCalls).toEqual([{ [OPTIMISTIC_LOCK_HEADER_NAME]: UPDATED_AT }])
+  })
+
+  it.each([403, 409])('preserves a denied or stale save (%s) without reloading or retrying', async (status) => {
+    const loadData = jest.fn()
+    const error = Object.assign(new Error('Rejected'), { status })
+    updateCrudMock.mockRejectedValue(error)
+    const data = buildData()
+    const { result } = renderHook(() => useDealFormHandlers({
+      data, currentDealId: data.deal.id, loadData,
+      runMutationWithContext: (op) => op(), formWrapperRef: { current: null },
+      confirm: jest.fn(async () => true),
+    }))
+    await act(async () => {
+      await expect(result.current.handleFormSubmit({ base: { title: 'Edited' }, custom: {} } as never)).rejects.toBe(error)
+    })
+    expect(updateCrudMock).toHaveBeenCalledTimes(1)
+    expect(loadData).not.toHaveBeenCalled()
+    expect(result.current.isSaving).toBe(false)
+  })
+
 })

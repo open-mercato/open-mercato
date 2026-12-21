@@ -6,6 +6,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { fetchAssignableStaffMembers } from '../../lib/assignableStaff'
 
 const logger = createLogger('customers')
@@ -67,6 +68,7 @@ export function DealOwnerSelect({
   // fallback omits `scopeToActiveOrganization`, which lists users across every
   // organization — every other deal-owner picker passes this.
   const activeOrgId = useCurrentOrganization()?.id ?? null
+  const staffEnabled = useModuleEnabled('staff') === true
 
   // The roster is the authority on a user's display name. Once it has resolved the selected
   // value we keep that entry, so the picker stops falling back to `initialOption` — whose label
@@ -100,12 +102,10 @@ export function DealOwnerSelect({
     let items: LookupSelectItem[] = []
     let fetchFailed = false
     try {
-      // The assignable roster belongs to the optional `staff` module; when it is disabled the
-      // helper turns the 404 into an empty page, so this resolves to "no candidates" rather
-      // than an error state.
       const members = await fetchAssignableStaffMembers(query, {
         pageSize: ROSTER_PAGE_SIZE,
         activeOrgId,
+        staffEnabled,
         ...(signal ? { signal } : {}),
       })
       items = members.map((member) => toLookupItem(member.userId, member.displayName, member.email))
@@ -139,7 +139,7 @@ export function DealOwnerSelect({
       return [seeded, ...items]
     }
     return items
-  }, [activeOrgId, seededOptions, signal, value])
+  }, [activeOrgId, seededOptions, signal, staffEnabled, value])
 
   return (
     <LookupSelect

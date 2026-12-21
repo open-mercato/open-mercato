@@ -34,10 +34,13 @@ describe('IMAP credential route destination binding with the registered schema',
     jest.mocked(getAuthFromRequest).mockResolvedValue({ tenantId: 't1', orgId: 'o1', sub: 'u1' })
     jest.mocked(getIntegration).mockReturnValue(imapIntegration)
     jest.mocked(runIntegrationMutationGuards).mockResolvedValue({ ok: true })
-    jest.mocked(createRequestContainer).mockResolvedValue({ resolve: () => ({
-      getSchema: () => imapIntegration.credentials, resolve: async () => existing,
-      resolveUpdatedAt: async () => null, save,
-    }) } as unknown as Awaited<ReturnType<typeof createRequestContainer>>)
+    jest.mocked(createRequestContainer).mockResolvedValue({ resolve: (key: string) => {
+      if (key !== 'integrationCredentialsService') throw new Error(`[internal] unexpected resolve(${key})`)
+      return {
+        getSchema: () => imapIntegration.credentials, resolve: async () => existing,
+        resolveUpdatedAt: async () => null, save,
+      }
+    } } as unknown as Awaited<ReturnType<typeof createRequestContainer>>)
   })
 
   it.each(cases)('denies $field retargeting with $format before persistence', async ({ field, format }) => {

@@ -60,12 +60,12 @@ function ProgressTopBarContent({ className, t, completedAutoHideMs }: ProgressTo
   if (!hasActiveJobs && !hasRecentJobs) return null
 
   return (
-    <div className={cn('min-w-0 border-b bg-background', className)}>
+    <div className={cn('min-w-0 min-h-0 flex flex-col border-b bg-background', className)}>
       <Button
         type="button"
         variant="ghost"
         onClick={() => setExpanded(!expanded)}
-        className="h-auto min-w-0 w-full justify-between rounded-none bg-background px-4 py-2 hover:bg-muted"
+        className="h-auto shrink-0 min-w-0 w-full justify-between rounded-none bg-background px-4 py-2 hover:bg-muted"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 text-sm">
           {hasActiveJobs ? (
@@ -108,7 +108,10 @@ function ProgressTopBarContent({ className, t, completedAutoHideMs }: ProgressTo
       </Button>
 
       {expanded && (
-        <div className="space-y-2 bg-background px-4 pb-3">
+        <div
+          data-testid="progress-top-bar-panel"
+          className="min-h-0 flex-1 max-h-[50svh] overflow-y-auto space-y-2 bg-background px-4 pb-3"
+        >
           {activeJobs.map((job) => (
             <ProgressJobCard key={job.id} job={job} t={t} onCancel={refresh} />
           ))}
@@ -123,9 +126,11 @@ function ProgressTopBarContent({ className, t, completedAutoHideMs }: ProgressTo
 
 function ProgressJobCard({ job, t, onCancel }: { job: ProgressJobDto; t: TranslateFn; onCancel?: () => void }) {
   const [cancelling, setCancelling] = React.useState(false)
+  const isActive = job.status === 'pending' || job.status === 'running'
+  const canCancel = isActive && job.cancellable && job.canCancel === true
 
   const handleCancel = async () => {
-    if (!job.cancellable || cancelling) return
+    if (!canCancel || cancelling) return
     setCancelling(true)
     try {
       await apiCall(`/api/progress/jobs/${job.id}`, { method: 'DELETE' })
@@ -135,9 +140,12 @@ function ProgressJobCard({ job, t, onCancel }: { job: ProgressJobDto; t: Transla
     }
   }
 
-  const isActive = job.status === 'pending' || job.status === 'running'
   const isFailed = job.status === 'failed'
   const isCompleted = job.status === 'completed'
+  const isCancelled = job.status === 'cancelled'
+  const progressCountLabel = job.totalCount && job.totalCount > 0
+    ? `${job.processedCount.toLocaleString()} / ${job.totalCount.toLocaleString()}`
+    : `${job.processedCount.toLocaleString()} ${t('progress.processed', 'processed')}`
 
   return (
     <div className={cn(
@@ -151,6 +159,7 @@ function ProgressJobCard({ job, t, onCancel }: { job: ProgressJobDto; t: Transla
             {isActive && <Loader2 className="h-4 w-4 animate-spin text-primary flex-shrink-0" />}
             {isCompleted && <CheckCircle className="h-4 w-4 text-status-success-icon flex-shrink-0" />}
             {isFailed && <XCircle className="h-4 w-4 text-destructive flex-shrink-0" />}
+            {isCancelled && <XCircle className="h-4 w-4 text-muted-foreground flex-shrink-0" />}
             <span className="font-medium truncate">{job.name}</span>
           </div>
 
@@ -163,8 +172,9 @@ function ProgressJobCard({ job, t, onCancel }: { job: ProgressJobDto; t: Transla
           )}
         </div>
 
-        {isActive && job.cancellable && (
+        {canCancel && (
           <Button
+            type="button"
             variant="ghost"
             size="icon"
             onClick={handleCancel}
@@ -185,15 +195,21 @@ function ProgressJobCard({ job, t, onCancel }: { job: ProgressJobDto; t: Transla
             <IndeterminateProgressBar className="h-2" />
           )}
           <div className="flex justify-between text-xs text-muted-foreground">
-            <span>
-              {job.totalCount
-                ? `${job.processedCount.toLocaleString()} / ${job.totalCount.toLocaleString()}`
-                : `${job.processedCount.toLocaleString()} ${t('progress.processed', 'processed')}`
-              }
-            </span>
+            <span>{progressCountLabel}</span>
             {job.etaSeconds != null && job.etaSeconds > 0 && (
               <span>{formatEta(job.etaSeconds, t)}</span>
             )}
+          </div>
+        </div>
+      )}
+
+      {isCancelled && (
+        <div className="mt-2 space-y-1">
+          {job.totalCount && job.totalCount > 0 ? (
+            <Progress value={job.progressPercent} className="h-2" />
+          ) : null}
+          <div className="flex justify-between text-xs text-muted-foreground">
+            <span>{progressCountLabel}</span>
           </div>
         </div>
       )}

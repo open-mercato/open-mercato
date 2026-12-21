@@ -3,7 +3,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { createCustomEntity, deleteCustomEntityIfExists, saveFieldDefinitions, uniqueEntityId } from './helpers/entitiesApi'
 
-export const integrationMeta = { dependsOnModules: ['entities'] }
+export const integrationMeta = { optionalModules: ['translations'], dependsOnModules: ['entities'] }
 
 test('TC-ENTITIES-8803: field definitions have no Translate action without translations', async ({ page, request, baseURL }) => {
   const token = await getAuthToken(request, 'superadmin')

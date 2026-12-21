@@ -1,4 +1,21 @@
-import { z } from 'zod'
+import type { CalendarInteractionPayload } from '@open-mercato/core/helpers/calendar/interactionPayload'
+import type { CustomerInteractionMeetingDetails } from '../../data/entities'
+import type {
+  CalendarExternalItem,
+  CalendarExternalItemDetailsProps,
+  CalendarExternalItemKind,
+  CalendarItemSource,
+  CalendarItemSourceWidget,
+} from '../../lib/calendar/externalItems'
+
+export { calendarInteractionPayloadSchema, type CalendarInteractionPayload } from '@open-mercato/core/helpers/calendar/interactionPayload'
+export type {
+  CalendarExternalItem,
+  CalendarExternalItemDetailsProps,
+  CalendarExternalItemKind,
+  CalendarItemSource,
+  CalendarItemSourceWidget,
+}
 
 export type CalendarView = 'day' | 'week' | 'month' | 'agenda'
 
@@ -16,41 +33,7 @@ export type CalendarRangePreset = 'thisWeek' | 'next7' | 'thisMonth' | 'next30'
 
 export type CalendarRange = { from: Date; to: Date }
 
-const calendarParticipantSchema = z
-  .object({
-    userId: z.string().optional(),
-    name: z.string().optional(),
-    email: z.string().optional(),
-  })
-  .passthrough()
-
-export const calendarInteractionPayloadSchema = z
-  .object({
-    id: z.string(),
-    interactionType: z.string(),
-    title: z.string().nullable().optional(),
-    status: z.string(),
-    scheduledAt: z.string().nullable().optional(),
-    occurredAt: z.string().nullable().optional(),
-    durationMinutes: z.number().nullable().optional(),
-    timezone: z.string().nullable().optional(),
-    allDay: z.boolean().nullable().optional(),
-    location: z.string().nullable().optional(),
-    participants: z.array(calendarParticipantSchema).nullable().optional(),
-    recurrenceRule: z.string().nullable().optional(),
-    recurrenceEnd: z.string().nullable().optional(),
-    appearanceIcon: z.string().nullable().optional(),
-    appearanceColor: z.string().nullable().optional(),
-    ownerUserId: z.string().nullable().optional(),
-    entityId: z.string().nullable().optional(),
-    dealId: z.string().nullable().optional(),
-    updatedAt: z.string().nullable().optional(),
-  })
-  .passthrough()
-
-export type CalendarInteractionPayload = z.infer<typeof calendarInteractionPayloadSchema>
-
-export type CalendarParticipant = { userId?: string; name?: string; email?: string; status?: string }
+export type CalendarParticipant = { userId?: string; name?: string; email?: string; status?: string; role?: string; rsvpStatus?: string }
 
 export interface CalendarItem {
   id: string
@@ -62,6 +45,9 @@ export interface CalendarItem {
   end: Date
   allDay: boolean
   location: string | null
+  meetingUrl?: string | null
+  meetingProvider?: string | null
+  meetingDetails?: CustomerInteractionMeetingDetails | null
   platform: CalendarPlatform | null
   locationKind: CalendarLocationKind | null
   participants: CalendarParticipant[]
@@ -71,6 +57,7 @@ export interface CalendarItem {
   color: string | null
   isRecurringOccurrence: boolean
   updatedAt: string | null
+  external?: CalendarExternalItem | null
   raw: CalendarInteractionPayload
 }
 
@@ -85,6 +72,7 @@ export interface TimeGridProps {
   anchor: Date
   items: CalendarItem[]
   conflictIds: Set<string>
+  conflictDescriptions?: ReadonlyMap<string, string>
   showWeekends: boolean
   showConflicts: boolean
   aiSummaries: boolean
@@ -96,12 +84,15 @@ export interface TimeGridProps {
   onJoin(item: CalendarItem): void
   /** Cancels a planned event from the block peek; omitted when the host has no cancel flow. */
   onCancelItem?(item: CalendarItem): void | Promise<void>
+  /** Refreshes the calendar after an external item action (e.g. promotion) completes. */
+  onExternalMutated?(): void
   onNavigate(deltaDays: number): void
   onCreate?: () => void
   onCreateRange?(start: Date, end: Date): void
 }
 
 export interface MonthGridProps {
+  conflictDescriptions?: ReadonlyMap<string, string>
   anchor: Date
   items: CalendarItem[]
   onItemClick(item: CalendarItem): void
@@ -109,6 +100,7 @@ export interface MonthGridProps {
 }
 
 export interface AgendaListProps {
+  conflictDescriptions?: ReadonlyMap<string, string>
   anchor: Date
   horizonDays: number
   items: CalendarItem[]

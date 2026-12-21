@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { after, beforeEach } from 'node:test'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { createServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -1167,6 +1168,11 @@ const FOOTER_LINES = [
   '',
 ]
 
+const ENV_COPY = [
+  '  cp .env.example .env',
+  '  # TENANT_DATA_ENCRYPTION_FALLBACK_KEY stays empty in the copy; on a fresh database setup/initialize generates it (keep it).',
+]
+
 function nextStepsLines(overrides: Partial<TemplateNextStepsInput>): string[] {
   const lines: string[] = []
   printTemplateImportNextSteps({
@@ -1184,9 +1190,9 @@ function nextStepsLines(overrides: Partial<TemplateNextStepsInput>): string[] {
 test('next steps without setup print cp .env.example .env, the declared keys, yarn install, initialize and dev', () => {
   const manual = ['  yarn install', '  yarn initialize', '  yarn dev']
   assert.deepEqual(nextStepsLines({ envKeys: NEXT_STEPS_KEYS }), [
-    'Next steps:', '', '  cd my-app', '  cp .env.example .env', ...KEY_LINES, ...manual, ...FOOTER_LINES,
+    'Next steps:', '', '  cd my-app', ...ENV_COPY, ...KEY_LINES, ...manual, ...FOOTER_LINES,
   ])
-  assert.deepEqual(nextStepsLines({}), ['Next steps:', '', '  cd my-app', '  cp .env.example .env', ...manual, ...FOOTER_LINES])
+  assert.deepEqual(nextStepsLines({}), ['Next steps:', '', '  cd my-app', ...ENV_COPY, ...manual, ...FOOTER_LINES])
   assert.deepEqual(nextStepsLines({ hasEnvExample: false }), ['Next steps:', '', '  cd my-app', ...manual, ...FOOTER_LINES])
 })
 
@@ -1205,10 +1211,10 @@ test('next steps for an infra-aware template print yarn setup and copy .env.exam
     '  # Makes no Docker calls and keeps your URLs',
   ]
   assert.deepEqual(nextStepsLines({ startup: 'infra', hasDockerCompose: true, envKeys: NEXT_STEPS_KEYS }), [
-    'Next steps:', '', '  cd my-app', '  cp .env.example .env', ...KEY_LINES, ...setup, ...noInfra, ...FOOTER_LINES,
+    'Next steps:', '', '  cd my-app', ...ENV_COPY, ...KEY_LINES, ...setup, ...noInfra, ...FOOTER_LINES,
   ])
   assert.deepEqual(nextStepsLines({ startup: 'infra', hasDockerCompose: true }), [
-    'Next steps:', '', '  cd my-app', ...setup, '  cp .env.example .env', ...noInfra, ...FOOTER_LINES,
+    'Next steps:', '', '  cd my-app', ...setup, ...ENV_COPY, ...noInfra, ...FOOTER_LINES,
   ])
 })
 
@@ -1217,13 +1223,13 @@ test('next steps for a setup that expects running services start them first, the
   const compose = ['  docker compose up -d', "  # Starts PostgreSQL, Redis and Meilisearch from the app's Docker Compose file."]
   const ownServices = ['  # Start PostgreSQL, Redis and Meilisearch and point DATABASE_URL (and Redis/Meilisearch settings) in .env at them, then:']
   assert.deepEqual(nextStepsLines({ startup: 'setup', hasDockerCompose: true, envKeys: NEXT_STEPS_KEYS }), [
-    'Next steps:', '', '  cd my-app', '  cp .env.example .env', ...KEY_LINES, ...compose, ...setup, ...FOOTER_LINES,
+    'Next steps:', '', '  cd my-app', ...ENV_COPY, ...KEY_LINES, ...compose, ...setup, ...FOOTER_LINES,
   ])
   assert.deepEqual(nextStepsLines({ startup: 'setup', hasDockerCompose: true }), [
-    'Next steps:', '', '  cd my-app', '  cp .env.example .env', ...compose, ...setup, ...FOOTER_LINES,
+    'Next steps:', '', '  cd my-app', ...ENV_COPY, ...compose, ...setup, ...FOOTER_LINES,
   ])
   assert.deepEqual(nextStepsLines({ startup: 'setup', hasDockerCompose: false }), [
-    'Next steps:', '', '  cd my-app', '  cp .env.example .env', ...ownServices, ...setup, ...FOOTER_LINES,
+    'Next steps:', '', '  cd my-app', ...ENV_COPY, ...ownServices, ...setup, ...FOOTER_LINES,
   ])
 })
 
@@ -1297,11 +1303,11 @@ test('main prints the template next steps with the declared env keys after a suc
   const { fetchImpl } = mockFetch(indexRoute(), npmRoute('0.10.0'), tarballRoute('acme/crm-template', SHA_VERIFIED, () => new Response(archive)))
   const { output } = await runMain(['crm-app', '--template', 'crm', '--no-init-git'], fetchImpl)
   const start = output.indexOf('Next steps:')
-  assert.deepEqual(output.slice(start, start + 9), [
+  assert.deepEqual(output.slice(start, start + 10), [
     'Next steps:',
     '',
     '  cd crm-app',
-    '  cp .env.example .env',
+    ...ENV_COPY,
     '  # Fill in the keys this template declares:',
     '  #   OPENAI_API_KEY  Used by the AI assistant.',
     '  yarn install',
@@ -1354,4 +1360,60 @@ globalThis.fetch = async (input) => {
   assert.equal(existsSync(join(appDir, 'mercato-template.json')), false)
   assert.equal(readFileSync(join(appDir, 'src', 'modules.ts'), 'utf8'), 'export const enabledModules = []\n')
   assert.equal(existsSync(join(appDir, 'AGENTS.md')), false, 'no agentic setup')
+})
+
+test('CLI template errors exit cleanly with exitCode 1 instead of calling process.exit(1) (#9268)', async () => {
+  const packageRoot = join(__dirname, '..', '..', '..')
+  const binSource = readFileSync(join(packageRoot, 'bin', 'create-mercato-app'), 'utf8')
+  const indexSource = readFileSync(join(packageRoot, 'src', 'index.ts'), 'utf8')
+  assert.doesNotMatch(binSource, /\bprocess\.exit\s*\(/, 'bin/create-mercato-app must use process.exitCode so libuv/undici handles drain cleanly on Windows')
+  assert.doesNotMatch(indexSource, /\bprocess\.exit\s*\(/, 'src/index.ts must use process.exitCode instead of hard process.exit(1)')
+
+  let servedCount = 0
+  const server = createServer((_req, res) => {
+    servedCount += 1
+    res.writeHead(200, { 'content-type': 'application/json', connection: 'close' })
+    res.end(JSON.stringify(FIXTURE))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const templatesUrl = `http://127.0.0.1:${address.port}/templates.json`
+  const root = scratchDir('om-templates-exit-')
+  const runCli = (args: string[]) =>
+    new Promise<{ status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, args, {
+        cwd: packageRoot,
+        env: { ...process.env, GITHUB_TOKEN: '', OM_TEMPLATES_URL: templatesUrl },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.setEncoding('utf8')
+      child.stderr.setEncoding('utf8')
+      child.stdout.on('data', (chunk: string) => { stdout += chunk })
+      child.stderr.on('data', (chunk: string) => { stderr += chunk })
+      child.on('error', reject)
+      child.on('close', (status, signal) => resolve({ status, signal, stdout, stderr }))
+    })
+  try {
+    const cases = [
+      { slug: 'unknown-slug', expectedError: /unknown template|not found|no template/i },
+      { slug: 'prm', expectedError: /no license yet|hold|unavailable/i },
+    ]
+    for (const { slug, expectedError } of cases) {
+      const result = await runCli([
+        '--import', 'tsx', join(packageRoot, 'src', 'index.ts'),
+        join(root, `app-${slug}`), '--template', slug, '--no-init-git',
+      ])
+      assert.equal(result.status, 1, `expected exit code 1 for --template ${slug}, got ${result.status}\nstderr:\n${result.stderr}`)
+      assert.equal(result.signal, null, `expected clean exit without signal for --template ${slug}`)
+      assert.match(result.stderr, expectedError, `expected distinct template error for --template ${slug}\nstderr:\n${result.stderr}`)
+      assert.doesNotMatch(result.stderr, /UV_HANDLE_CLOSING|Assertion failed|timed out|could not reach/i)
+    }
+    assert.ok(servedCount >= cases.length, `expected fixture server to answer at least ${cases.length} requests, got ${servedCount}`)
+  } finally {
+    server.closeAllConnections?.()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
 })

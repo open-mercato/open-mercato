@@ -1,6 +1,11 @@
 /** @jest-environment node */
 
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryMetricPoint,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -103,5 +108,76 @@ describe('dictionary PATCH optimistic locking', () => {
     )
     expect(res.status).toBe(400)
     expect(mockEm.flush).not.toHaveBeenCalled()
+  })
+
+  it('emits exactly one om.crud.conflict counter when legacy validateCrudMutationGuard rejects with 409 record_lock_conflict and zero for 423 record_locked', async () => {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+    try {
+      context.container.resolve.mockImplementation((token: string) => {
+        if (token === 'crudMutationGuardService') {
+          return {
+            validateMutation: async () => ({
+              ok: false,
+              status: 409,
+              body: { code: 'record_lock_conflict', error: 'Record was modified' },
+            }),
+            afterMutationSuccess: jest.fn(),
+          }
+        }
+        return null
+      })
+
+      const conflictRes = await PATCH(
+        request(CURRENT_VERSION, { name: 'X' }),
+        { params: { dictionaryId: DICTIONARY_ID } },
+      )
+      expect(conflictRes.status).toBe(409)
+      expect(await conflictRes.json()).toEqual({ code: 'record_lock_conflict', error: 'Record was modified' })
+
+      context.container.resolve.mockImplementation((token: string) => {
+        if (token === 'crudMutationGuardService') {
+          return {
+            validateMutation: async () => ({
+              ok: false,
+              status: 423,
+              body: { code: 'record_locked', error: 'Record is currently locked' },
+            }),
+            afterMutationSuccess: jest.fn(),
+          }
+        }
+        return null
+      })
+
+      const lockedRes = await PATCH(
+        request(CURRENT_VERSION, { name: 'X' }),
+        { params: { dictionaryId: DICTIONARY_ID } },
+      )
+      expect(lockedRes.status).toBe(423)
+      expect(mockEm.flush).not.toHaveBeenCalled()
+
+      expect(points).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'record_lock', path: 'crud', 'resource.kind': 'dictionaries.dictionary' },
+        },
+      ])
+    } finally {
+      context.container.resolve.mockReset()
+      resetTelemetryRuntime()
+    }
   })
 })
