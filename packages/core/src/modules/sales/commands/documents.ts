@@ -9773,12 +9773,18 @@ const deleteInvoiceCommand: CommandHandler<
     ensureOrganizationScope(ctx, rawInput.organizationId);
     ensureTenantScope(ctx, rawInput.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const invoice = await em.findOneOrFail(SalesInvoice, {
-      id,
-      organizationId: rawInput.organizationId,
-      tenantId: rawInput.tenantId,
-      deletedAt: null,
-    });
+    const scope = { organizationId: rawInput.organizationId, tenantId: rawInput.tenantId };
+    const invoice = await findOneWithDecryption(
+      em,
+      SalesInvoice,
+      { id, ...scope, deletedAt: null },
+      undefined,
+      scope,
+    );
+    if (!invoice) {
+      const { translate } = await resolveTranslations();
+      throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
+    }
     invoice.deletedAt = new Date();
     invoice.updatedAt = new Date();
     await em.flush();

@@ -1,7 +1,7 @@
 import { expect, test, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
-import { expectOperation, undoByToken } from '@open-mercato/core/helpers/integration/undoHarness'
+import { expectOperation, redoByLogId, undoByToken } from '@open-mercato/core/helpers/integration/undoHarness'
 
 /**
  * TC-SALES-032: Invoice create / read / update / delete and totals verification via API.
@@ -136,10 +136,12 @@ test.describe('TC-SALES-032 invoice create/read/update/delete + totals', () => {
         expect.objectContaining({ id: invoiceId, order_id: orderId, created_at: created.created_at }),
       ])
 
-      const secondDelete = await apiRequest(request, 'DELETE', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
-      expect(secondDelete.status()).toBe(200)
+      const redo = await redoByLogId(request, token, operation.logId)
+      expect(redo.status(), await redo.text()).toBe(200)
       const staleUndo = await undoByToken(request, token, operation.undoToken)
       expect(staleUndo.status()).toBe(400)
+      const repeatDelete = await apiRequest(request, 'DELETE', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
+      expect(repeatDelete.status(), await repeatDelete.text()).toBe(404)
       const stillDeleted = await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
       expect(stillDeleted.status()).toBe(200)
       expect(listItems(await readJson(stillDeleted))).toEqual([])

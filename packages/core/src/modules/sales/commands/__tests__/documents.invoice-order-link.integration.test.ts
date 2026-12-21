@@ -91,6 +91,27 @@ describeWithPostgres('sales invoice order relation against PostgreSQL', () => {
     expect(await read()).toMatchObject({ dueDate: null, order: { id: order.id } })
   })
 
+  it('refuses another delete of an already-deleted invoice', async () => {
+    const { scope, order, bus, context } = await setup()
+    const em = orm.em.fork()
+    const invoice = em.create(SalesInvoice, {
+      ...scope, order: em.getReference(SalesOrder, order.id), invoiceNumber: randomUUID(), currencyCode: 'USD',
+    }, { partial: true })
+    await em.flush()
+
+    const input = { ...scope, id: invoice.id }
+    const readInvoice = () => orm.em.fork().findOneOrFail(SalesInvoice, input)
+    const countAuditEntries = () => orm.em.fork().count(ActionLog, { ...scope, resourceId: invoice.id })
+    await bus.execute('sales.invoices.delete', { input, ctx: context() })
+    const deleted = await readInvoice()
+    expect(deleted.deletedAt).toBeInstanceOf(Date)
+    const auditCount = await countAuditEntries()
+
+    await expect(bus.execute('sales.invoices.delete', { input, ctx: context() })).rejects.toMatchObject({ status: 404 })
+    expect(await readInvoice()).toMatchObject({ deletedAt: deleted.deletedAt, updatedAt: deleted.updatedAt })
+    expect(await countAuditEntries()).toBe(auditCount)
+  })
+
   it.each(['snapshot', 'legacy envelope'] as const)('restores a soft-deleted linked invoice and its line from the %s', async (storage) => {
     const { scope, order, bus, context } = await setup()
     const em = orm.em.fork()
