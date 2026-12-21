@@ -789,7 +789,7 @@ type ColumnTruncateMeta = {
   maxWidth?: string
 }
 
-function getColumnTruncateConfig(columnId: string, accessorKey?: string, columnMeta?: ColumnTruncateMeta): ColumnTruncateConfig {
+function getColumnTruncateConfig(columnId: string, accessorKey?: string, columnMeta?: ColumnTruncateMeta, booleanLabel = false): ColumnTruncateConfig {
   const key = accessorKey || columnId
   const metaMaxWidth = typeof columnMeta?.maxWidth === 'string' ? columnMeta.maxWidth.trim() : ''
 
@@ -829,7 +829,7 @@ function getColumnTruncateConfig(columnId: string, accessorKey?: string, columnM
 
   // Default for other columns
   return {
-    maxWidth: metaMaxWidth || '150px',
+    maxWidth: metaMaxWidth || (booleanLabel ? '250px' : '150px'),
     truncate: typeof columnMeta?.truncate === 'boolean' ? columnMeta.truncate : true,
   }
 }
@@ -3889,7 +3889,9 @@ function DataTableImpl<T extends RowData>({
                       // Get truncation configuration for this column
                       const skipTruncation = shouldSkipTruncation(columnId)
                       // Get truncation configuration for this column
-                      const truncateConfig = getColumnTruncateConfig(columnId, accessorKey, columnMeta)
+                      const cellValue = cell.getValue()
+                      const booleanLabel = typeof cellValue === 'boolean'
+                      const truncateConfig = getColumnTruncateConfig(columnId, accessorKey, columnMeta, booleanLabel)
                       const shouldTruncate = truncateConfig.truncate && !skipTruncation
                       const maxWidth = truncateConfig.maxWidth
 
@@ -3897,7 +3899,6 @@ function DataTableImpl<T extends RowData>({
                       // Get raw cell value for tooltip - flexRender returns React elements
                       // that cannot have their text extracted, so we pass the raw value directly
                       // Check for custom tooltip content function in column meta for complex cells
-                      const cellValue = cell.getValue()
                       const metaTooltipContent = columnMeta?.tooltipContent as ((row: unknown) => string | undefined) | undefined
                       let tooltipText: string | undefined
                       if (metaTooltipContent) {
@@ -3914,7 +3915,11 @@ function DataTableImpl<T extends RowData>({
                       const sizedWidth = enableColumnResize && columnId ? columnSizing[columnId] : undefined
                       const effectiveMaxWidth = typeof sizedWidth === 'number' ? `${sizedWidth}px` : maxWidth
                       const wrappedContent = shouldTruncate ? (
-                        <TruncatedCell maxWidth={effectiveMaxWidth} tooltipContent={tooltipText}>
+                        <TruncatedCell
+                          maxWidth={effectiveMaxWidth}
+                          tooltipContent={tooltipText}
+                          preferRenderedText={booleanLabel && !metaTooltipContent}
+                        >
                           {content}
                         </TruncatedCell>
                       ) : content
