@@ -60,6 +60,7 @@ import { assertTransition, canResolveWithLineStatuses, computeHeaderRollups } fr
 import { assertOrderBelongsToCustomer } from '../lib/orderOwnership'
 import { addBusinessMillis, businessMillisBetween } from '../lib/businessHours'
 import { resolveEffectiveWarrantyClaimSettings, type WarrantyClaimEffectiveSettings } from '../lib/settings'
+import { computeWarrantySnapshot } from '../lib/coverage'
 import { evaluateClaimRisk } from '../lib/risk'
 import type { WarrantyAdjudicationEvaluator } from '../services/adjudicationEvaluator'
 import type { WarrantyEntitlementInput, WarrantyEntitlementResolver } from '../services/entitlementResolver'
@@ -265,6 +266,7 @@ type ClaimEventPayload = {
 type ReferenceLookupResult = 'missing' | 'unknown'
 
 type ReferenceValidationInput = {
+  customerId?: string | null
   orderId?: string | null
   salesReturnId?: string | null
   replacementOrderId?: string | null
@@ -341,27 +343,6 @@ function nullableAmountString(value: number | string | null | undefined): string
   return amountString(value, '0')
 }
 
-function addMonths(date: Date, months: number): Date {
-  const target = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + months, 1))
-  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate()
-  const copy = new Date(date.getTime())
-  copy.setUTCDate(1)
-  copy.setUTCFullYear(target.getUTCFullYear(), target.getUTCMonth(), Math.min(date.getUTCDate(), lastDay))
-  return copy
-}
-
-function computeWarrantyDates(
-  purchaseDate: Date | null | undefined,
-  warrantyMonths: number | null | undefined,
-): { warrantyExpiresAt: Date | null; warrantyStatus: WarrantyClaimWarrantyStatus } {
-  if (!purchaseDate || warrantyMonths === null || warrantyMonths === undefined) {
-    return { warrantyExpiresAt: null, warrantyStatus: 'unknown' }
-  }
-  const warrantyExpiresAt = addMonths(purchaseDate, warrantyMonths)
-  const warrantyStatus = warrantyExpiresAt.getTime() >= Date.now() ? 'in_warranty' : 'out_of_warranty'
-  return { warrantyExpiresAt, warrantyStatus }
-}
-
 function buildCreateEntitlementInput(input: ClaimCreateInput): WarrantyEntitlementInput | null {
   const lines = input.lines ?? []
   const sourceLine = lines.find((line) => typeof line.serialNumber === 'string' && line.serialNumber.trim().length > 0)
@@ -421,9 +402,18 @@ function buildInitialLineData(
   createdAt: Date
   updatedAt: Date
 } {
+  const createdAt = new Date()
   const purchaseDate = input.purchaseDate ?? null
   const warrantyMonths = input.warrantyMonths ?? null
-  const computedWarranty = computeWarrantyDates(purchaseDate, warrantyMonths)
+  const computedWarranty = computeWarrantySnapshot(
+    {
+      purchaseDate,
+      warrantyMonths,
+      warrantyExpiresAt: input.warrantyExpiresAt ?? null,
+      warrantyStatus: input.warrantyStatus ?? null,
+    },
+    createdAt,
+  )
   return {
     id: randomUUID(),
     claim,
@@ -439,7 +429,7 @@ function buildInitialLineData(
     lotNumber: input.lotNumber ?? null,
     purchaseDate,
     warrantyMonths,
-    warrantyExpiresAt: input.warrantyExpiresAt ?? computedWarranty.warrantyExpiresAt,
+    warrantyExpiresAt: computedWarranty.warrantyExpiresAt,
     warrantyStatus: input.warrantyStatus ?? computedWarranty.warrantyStatus,
     faultCode: input.faultCode ?? null,
     faultDescription: input.faultDescription ?? null,
@@ -455,8 +445,8 @@ function buildInitialLineData(
     restockingFee: nullableAmountString(exactMoneyInput(input, 'restockingFee')),
     coreChargeAmount: nullableAmountString(exactMoneyInput(input, 'coreChargeAmount')),
     coreCreditAmount: nullableAmountString(exactMoneyInput(input, 'coreCreditAmount')),
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt,
+    updatedAt: createdAt,
   }
 }
 
@@ -996,6 +986,30 @@ async function querySalesOrderLineReferences(
   }
 }
 
+async function querySalesOrderCustomers(
+  ctx: CommandRuntimeContext,
+  scope: WarrantyClaimScope,
+  ids: string[],
+): Promise<Record<string, unknown>[] | undefined> {
+  if (ids.length === 0) return []
+  const em = (ctx.container.resolve('em') as EntityManager).fork()
+  const db = em.getKysely<SalesReferenceDb>()
+  try {
+    const rows = await db
+      .selectFrom('sales_orders')
+      .select(['id', 'customer_entity_id'])
+      .where('id', 'in', ids)
+      .where('tenant_id', '=', scope.tenantId)
+      .where('organization_id', '=', scope.organizationId)
+      .where('deleted_at', 'is', null)
+      .execute()
+    return rows as Record<string, unknown>[]
+  } catch (err) {
+    if (isMissingReferenceTableError(err)) return undefined
+    throw err
+  }
+}
+
 const CLAIMED_QUANTITY_SCALE = 10_000n
 
 function claimedQuantityUnits(value: string | number | null | undefined): bigint | null {
@@ -1416,6 +1430,25 @@ export async function validateClaimReferences(
       throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidReference' })
     }
   }
+  if (!input.customerId) return
+  const missingParentOrderAllowed = new Map<string, boolean>()
+  for (const lineRef of lineRefs) {
+    const row = lineRowsById.get(lineRef.orderLineId)
+    const orderId = row ? readString(row, 'order_id') : null
+    if (orderId) missingParentOrderAllowed.set(orderId, (missingParentOrderAllowed.get(orderId) ?? true) && lineRef.allowMissing === true)
+  }
+  const orders = await querySalesOrderCustomers(ctx, scope, Array.from(missingParentOrderAllowed.keys()))
+  if (orders === undefined) return
+  const ordersById = new Map(orders.map((order) => [readString(order, 'id'), order]))
+  for (const [orderId, allowMissing] of missingParentOrderAllowed) {
+    const order = ordersById.get(orderId)
+    if (!order && allowMissing) continue
+    if (!order) throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidReference' })
+    const orderCustomerId = readString(order, 'customer_entity_id')
+    if (orderCustomerId && orderCustomerId !== input.customerId) {
+      throw new CrudHttpError(400, { error: 'warranty_claims.errors.customerOrderMismatch' })
+    }
+  }
 }
 
 async function validateAssigneeUser(
@@ -1560,6 +1593,7 @@ const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> 
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await validateClaimReferences(ctx, scope, {
+      customerId: input.customerId ?? null,
       orderId: input.orderId ?? null,
       salesReturnId: input.salesReturnId ?? null,
       replacementOrderId: input.replacementOrderId ?? null,
@@ -1726,14 +1760,14 @@ const updateClaimCommand: CommandHandler<ClaimUpdateInput, { claimId: string }> 
       : claim.orderNumber ?? null
     await withAtomicFlush(em, [
       async () => {
-        if (!hasOwn(input, 'orderId')) return
+        if (!hasOwn(input, 'orderId') && !customerChanged) return
         await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
         await enforceWarrantyClaimOptimisticLock(ctx, claim)
         assertClaimUpdateFields(claim, input)
         await assertOrderBelongsToCustomer(
           em, scope, input.orderId ?? null, hasOwn(input, 'customerId') ? (input.customerId ?? null) : (claim.customerId ?? null),
         )
-        if ((input.orderId ?? null) === (claim.orderId ?? null)) return
+        if (!customerChanged && (input.orderId ?? null) === (claim.orderId ?? null)) return
         const retainedLines = await findWithDecryption(
           em,
           WarrantyClaimLine,
@@ -1742,12 +1776,12 @@ const updateClaimCommand: CommandHandler<ClaimUpdateInput, { claimId: string }> 
           scope,
         )
         const lineOrderRefs = retainedLines.flatMap((line) => line.orderLineId
-          ? [{ orderLineId: line.orderLineId, orderId: input.orderId ?? null }]
+          ? [{ orderLineId: line.orderLineId, orderId: effectiveOrderId }]
           : [])
-        if (lineOrderRefs.length > 0 && !input.orderId) {
+        if (lineOrderRefs.length > 0 && orderChanged && !effectiveOrderId) {
           throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidReference' })
         }
-        await validateClaimReferences(ctx, scope, { lineOrderRefs })
+        await validateClaimReferences(ctx, scope, { lineOrderRefs, customerId: effectiveCustomerId })
       },
       () => applyClaimUpdate(claim, input, customerName, orderNumber),
     ], { transaction: true, label: 'warranty_claims.claim.update' })
@@ -1905,6 +1939,7 @@ const submitClaimCommand: CommandHandler<SubmitClaimInput, { claimId: string }> 
           container: ctx.container,
           em,
           scope,
+          now: claim.submittedAt ?? new Date(),
         })
         if (decision === 'auto_approve') {
           claim.status = 'approved'
