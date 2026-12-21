@@ -3363,6 +3363,30 @@ export class HybridQueryEngine implements QueryEngine {
     const dekCache = new Map<string | null, string | null>()
     const dekInFlight = new Map<string, Promise<void>>()
 
+    const runSingleFlightDecrypt = async (
+      item: Record<string, unknown>,
+      fields: readonly CustomEntityDocumentField[],
+      tenantId: string,
+    ): Promise<Record<string, unknown>> => {
+      let finishInFlight!: () => void
+      const inFlight = new Promise<void>((resolve) => {
+        finishInFlight = resolve
+      })
+      dekInFlight.set(tenantId, inFlight)
+      try {
+        const rowCache = new Map<string | null, string | null>()
+        const next = await decryptCustomEntityDocument(item, fields, tenantId, documentEncryptionService, rowCache)
+        const resolvedKey = rowCache.get(tenantId)
+        if (typeof resolvedKey === 'string' && resolvedKey.length > 0) {
+          dekCache.set(tenantId, resolvedKey)
+        }
+        return next
+      } finally {
+        if (dekInFlight.get(tenantId) === inFlight) dekInFlight.delete(tenantId)
+        finishInFlight()
+      }
+    }
+
     const decryptDocumentWithScanCache = async (
       item: Record<string, unknown>,
       fields: readonly CustomEntityDocumentField[],
@@ -3387,31 +3411,22 @@ export class HybridQueryEngine implements QueryEngine {
         }
         if (!needsRetry) return next!
         if (dekCache.get(tenantId) === cachedKey) dekCache.delete(tenantId)
-        const retryCache = new Map<string | null, string | null>()
-        const retried = await decryptCustomEntityDocument(item, fields, tenantId, documentEncryptionService, retryCache)
-        const refreshedKey = retryCache.get(tenantId)
-        if (typeof refreshedKey === 'string' && refreshedKey.length > 0) {
-          dekCache.set(tenantId, refreshedKey)
+        while (!dekCache.has(tenantId) && dekInFlight.has(tenantId)) {
+          await dekInFlight.get(tenantId)
         }
-        return retried
-      }
-      let finishInFlight!: () => void
-      const inFlight = new Promise<void>((resolve) => {
-        finishInFlight = resolve
-      })
-      dekInFlight.set(tenantId, inFlight)
-      try {
-        const rowCache = new Map<string | null, string | null>()
-        const next = await decryptCustomEntityDocument(item, fields, tenantId, documentEncryptionService, rowCache)
-        const resolvedKey = rowCache.get(tenantId)
-        if (typeof resolvedKey === 'string' && resolvedKey.length > 0) {
-          dekCache.set(tenantId, resolvedKey)
+        const refreshedKey = dekCache.get(tenantId)
+        if (typeof refreshedKey === 'string' && refreshedKey.length > 0 && refreshedKey !== cachedKey) {
+          return decryptCustomEntityDocument(
+            item,
+            fields,
+            tenantId,
+            documentEncryptionService,
+            new Map<string | null, string | null>([[tenantId, refreshedKey]]),
+          )
         }
-        return next
-      } finally {
-        if (dekInFlight.get(tenantId) === inFlight) dekInFlight.delete(tenantId)
-        finishInFlight()
+        return runSingleFlightDecrypt(item, fields, tenantId)
       }
+      return runSingleFlightDecrypt(item, fields, tenantId)
     }
 
     const decryptRow = async (item: Record<string, unknown>): Promise<Record<string, unknown>> => {
