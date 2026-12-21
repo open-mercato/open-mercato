@@ -7,12 +7,14 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { DocumentEditorSurface } from './DocumentEditorSurface'
 import { resolveEditorMode, type DocumentEditorIslandProps, type EditorMode } from './editorTypes'
 import { useDocumentCollaboration } from './useDocumentCollaboration'
+import { useCollaborationDraft } from './useCollaborationDraft'
 
 export default function DocumentEditorIsland(props: DocumentEditorIslandProps) {
   const t = useT()
   const router = useRouter()
   const searchParams = useSearchParams()
   const collaboration = useDocumentCollaboration(props.documentId)
+  const draft = useCollaborationDraft(collaboration, props)
   const requestedMode: EditorMode = searchParams.get('mode') === 'preview' ? 'preview' : 'edit'
   const serverReadOnly = collaboration.mode === 'collab'
     ? collaboration.serverReadOnly
@@ -34,20 +36,21 @@ export default function DocumentEditorIsland(props: DocumentEditorIslandProps) {
     collaboration.mode === 'connecting'
     || (collaboration.mode === 'collab' && collaboration.connectionStatus === 'connecting')
   ) return <LoadingMessage label={t('documents.editor.loading')} />
-  if (collaboration.mode === 'fallback') {
-    return <DocumentEditorSurface {...props} readOnly={forcedReadOnly} key={`fallback:${props.documentId}`} transport="fallback" connectionStatus="offline" presenceUsers={[]} mode={mode} onModeChange={changeMode} />
-  }
   return (
-    <DocumentEditorSurface
-      {...props}
-      readOnly={forcedReadOnly}
-      key={`collab:${props.documentId}`}
-      transport="collab"
-      collabResources={collaboration.resources}
-      connectionStatus={collaboration.connectionStatus}
-      presenceUsers={collaboration.presenceUsers}
-      mode={mode}
-      onModeChange={changeMode}
-    />
+    <>
+      {draft.notice}
+      <DocumentEditorSurface
+        {...props}
+        onEditorReady={collaboration.mode === 'collab' ? draft.registerEditor : props.onEditorReady}
+        readOnly={forcedReadOnly}
+        key={`${collaboration.mode}:${props.documentId}`}
+        transport={collaboration.mode}
+        collabResources={collaboration.mode === 'collab' ? collaboration.resources : undefined}
+        connectionStatus={collaboration.mode === 'collab' ? collaboration.connectionStatus : 'offline'}
+        presenceUsers={collaboration.mode === 'collab' ? collaboration.presenceUsers : []}
+        mode={mode}
+        onModeChange={changeMode}
+      />
+    </>
   )
 }

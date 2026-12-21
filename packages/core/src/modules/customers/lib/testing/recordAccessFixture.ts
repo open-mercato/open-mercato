@@ -16,7 +16,7 @@ import type {
  *
  * Registered ONLY when `OM_ENABLE_TEST_RECORD_ACCESS_FIXTURE` is truthy; otherwise no hook,
  * no enricher and no extra query exists. Even when registered it governs only principals
- * holding a role whose name starts with {@link RECORD_ACCESS_FIXTURE_ROLE_PREFIX}, so the
+ * holding a RAF-GOVERNED- (deals) or RAF-INTERACTIONS- (own or unassigned interactions) role, so the
  * seeded admin, employee and superadmin accounts keep their unrestricted access.
  *
  * Policy for governed principals on `customers:customer_deal`:
@@ -30,6 +30,9 @@ export const RECORD_ACCESS_FIXTURE_ENTITY_ID = 'customers:customer_deal'
 export const RECORD_ACCESS_FIXTURE_ENRICHER_ENTITY = 'customers.deal'
 export const RECORD_ACCESS_FIXTURE_MASK = '••••'
 export const RECORD_ACCESS_FIXTURE_MASKED_FIELDS: readonly string[] = ['value_amount', 'valueAmount']
+
+const INTERACTION_ENTITY_ID = 'customers:customer_interaction'
+const INTERACTION_ROLE_PREFIX = 'RAF-INTERACTIONS-'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -51,6 +54,15 @@ export async function isRecordAccessFixturePrincipal(
   userId: string | null | undefined,
   tenantId: string | null | undefined,
 ): Promise<boolean> {
+  return hasFixtureRole(em, userId, tenantId, RECORD_ACCESS_FIXTURE_ROLE_PREFIX)
+}
+
+async function hasFixtureRole(
+  em: unknown,
+  userId: string | null | undefined,
+  tenantId: string | null | undefined,
+  rolePrefix: string,
+): Promise<boolean> {
   if (!userId || !tenantId || !UUID_PATTERN.test(userId) || !UUID_PATTERN.test(tenantId)) return false
   const kysely = readKysely(em)
   if (!kysely) return false
@@ -62,7 +74,7 @@ export async function isRecordAccessFixturePrincipal(
       and user_role.deleted_at is null
       and role.deleted_at is null
       and role.tenant_id = ${tenantId}
-      and role.name like ${`${RECORD_ACCESS_FIXTURE_ROLE_PREFIX}%`}
+      and role.name like ${`${rolePrefix}%`}
     limit 1
   `.execute(kysely)
   return result.rows.length > 0
@@ -73,17 +85,19 @@ function isGovernedSubject(em: unknown, subject: AccessSubject): Promise<boolean
   return isRecordAccessFixturePrincipal(em, subject.userId, subject.tenantId)
 }
 
-function ownOrUnassignedDecision(userId: string): RowAccessDecision {
+function ownOrUnassignedDecision(userId: string, column: 'owner_user_id' | 'author_user_id'): RowAccessDecision {
   return {
     kind: 'terms',
     terms: [{
       op: 'or',
       terms: [
-        { op: 'isNull', column: 'owner_user_id' },
-        { op: 'eq', column: 'owner_user_id', value: userId },
+        { op: 'isNull', column },
+        { op: 'eq', column, value: userId },
       ],
     }],
-    fingerprint: `customers-record-access-fixture:${userId}`,
+    fingerprint: column === 'owner_user_id'
+      ? `customers-record-access-fixture:${userId}`
+      : `customers-interactions-fixture:${userId}`,
   }
 }
 
@@ -95,12 +109,20 @@ export type RecordAccessFixtureHooks = {
 export function createRecordAccessFixtureHooks(resolveEm: () => unknown): RecordAccessFixtureHooks {
   const queryHook: AccessScopeQueryHook = {
     governs(entityId) {
-      return entityId === RECORD_ACCESS_FIXTURE_ENTITY_ID
+      return entityId === RECORD_ACCESS_FIXTURE_ENTITY_ID || entityId === INTERACTION_ENTITY_ID
     },
     async decide(entityId, subject) {
-      if (entityId !== RECORD_ACCESS_FIXTURE_ENTITY_ID || subject.kind !== 'principal') return { kind: 'unrestricted' }
-      if (!(await isGovernedSubject(resolveEm(), subject))) return { kind: 'unrestricted' }
-      return ownOrUnassignedDecision(subject.userId)
+      if (subject.kind !== 'principal') return { kind: 'unrestricted' }
+      if (entityId === INTERACTION_ENTITY_ID) {
+        if (!(await hasFixtureRole(resolveEm(), subject.userId, subject.tenantId, INTERACTION_ROLE_PREFIX))) {
+          return { kind: 'unrestricted' }
+        }
+        return ownOrUnassignedDecision(subject.userId, 'author_user_id')
+      }
+      if (entityId !== RECORD_ACCESS_FIXTURE_ENTITY_ID || !(await isGovernedSubject(resolveEm(), subject))) {
+        return { kind: 'unrestricted' }
+      }
+      return ownOrUnassignedDecision(subject.userId, 'owner_user_id')
     },
     async excludedIndexFields() {
       return []

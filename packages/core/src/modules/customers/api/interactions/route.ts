@@ -21,7 +21,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CustomerDeal, CustomerInteraction, type CustomerInteractionMeetingDetails } from '../../data/entities'
+import { CustomerDeal, CustomerEntity, CustomerInteraction, type CustomerInteractionMeetingDetails } from '../../data/entities'
 import { interactionUserKey, loadInteractionAuthors } from '../../lib/interactionUsers'
 import { calendarTimezoneSchema, interactionBodyFormatSchema, interactionCreateSchema, interactionMeetingDetailsSchema, interactionUpdateSchema, type InteractionBodyFormat } from '../../data/validators'
 import { parseScopedCommandInput } from '../utils'
@@ -36,6 +36,7 @@ import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decry
 import { type EncryptedSortCandidate, matchesDecryptedActor, matchesDecryptedSearch, resolveEncryptedSearchMaxRows, resolveEncryptedSortPage } from './encryptedSortPage'
 import { createDecryptedFieldsOverlay } from './decryptedFields'
 import { resolveEncryptedFieldsAcrossOrganizations } from './encryptedScopeFields'
+import { resolveInteractionCreateOrganization } from './createOrganization'
 import { resolveCanonicalActivityTargetId } from '../../lib/legacyActivityBridge'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -115,7 +116,11 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(interactionCreateSchema, raw ?? {}, ctx, translate)
+        const normalizedRaw =
+          raw && typeof raw === 'object'
+            ? await resolveInteractionCreateOrganization(raw as Record<string, unknown>, ctx)
+            : {}
+        return parseScopedCommandInput(interactionCreateSchema, normalizedRaw, ctx, translate)
       },
       response: ({ result }) => ({ id: result?.interactionId ?? result?.id ?? null }),
       status: 201,
@@ -553,7 +558,12 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
     }
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const { organizationIds: readableOrganizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+    const { organizationIds: scopedOrganizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+    // Preserve descendant organizations in `scope.filterIds` when a parent org is
+    // selected (while keeping empty `filterIds: []` as an explicit deny-all scope).
+    const readableOrganizationIds = Array.isArray(scope?.filterIds)
+      ? scope.filterIds
+      : scopedOrganizationIds
     if (query.organizationId) {
       const withinReadScope = (scope.filterIds ?? readableOrganizationIds)?.includes(query.organizationId) ?? true
       const canView = withinReadScope && await container.resolve<RbacService>('rbacService').userHasAllFeatures(

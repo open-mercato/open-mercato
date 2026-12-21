@@ -3,6 +3,7 @@
 import * as React from 'react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { extensionPoints } from '../extension-points'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -419,6 +420,7 @@ export function PriceKindSettings() {
             data={filteredItems}
             columns={columns}
             embedded
+            perspective={{ tableId: extensionPoints.hosts.priceKindsTable.tableId }}
             isLoading={loading}
             searchValue={search}
             onSearchChange={setSearch}

@@ -7,6 +7,8 @@ import type { NotificationService } from '@open-mercato/core/modules/notificatio
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { creditReinstatementRefusedNotification } from '../notifications'
+import { resolveAccountManagerUserId } from './creditIdentity'
+import { notifyAccountManagerOrCreditManagers } from './creditNotifications'
 import type { CommerceScope } from '../services/customerCreditService'
 
 export async function notifyCreditReinstatementRefused(
@@ -27,26 +29,18 @@ export async function notifyCreditReinstatementRefused(
     linkHref: `/backend/sales/orders/${orderId}`,
     groupKey: `${type.type}:${orderId}`,
   }
-  const [manager] = isModuleEnabled('customers')
-    ? await em.execute<Array<{ user_id: string }>>(
-      `select user_id from customer_entity_roles
-       where tenant_id = ? and organization_id = ? and entity_id = ?
-         and entity_type = 'company' and role_type = 'account_manager' and deleted_at is null`,
-      [scope.tenantId, scope.organizationId, customerId],
-    )
-    : []
+  const managerUserId = isModuleEnabled('customers')
+    ? await resolveAccountManagerUserId(em, customerId, scope)
+    : null
 
-  if (manager) {
-    await notifications.createBatch(
-      buildBatchNotificationFromType(type, { ...options, recipientUserIds: [manager.user_id] }),
-      scope,
-      { skipExistingGroup: true },
-    )
-    return
-  }
-
-  await notifications.createForFeature({
-    ...buildFeatureNotificationFromType(type, { ...options, requiredFeature: 'customer_groups.credit.manage' }),
-    restrictRecipientsToOrganization: true,
-  }, scope)
+  await notifyAccountManagerOrCreditManagers(notifications, scope, {
+    managerUserId,
+    toManager: (recipientUserId) =>
+      buildBatchNotificationFromType(type, { ...options, recipientUserIds: [recipientUserId] }),
+    managerOptions: { skipExistingGroup: true },
+    toCreditManagers: () => ({
+      ...buildFeatureNotificationFromType(type, { ...options, requiredFeature: 'customer_groups.credit.manage' }),
+      restrictRecipientsToOrganization: true,
+    }),
+  })
 }
