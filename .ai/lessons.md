@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 215 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 217 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -102,6 +102,7 @@ This catalog indexes 215 focused lessons. Route the task first, then read only r
 
 ### module-data
 
+- [Custom fields named like native columns read only their prefixed index key](lessons/custom-fields-named-like-native-columns-read-prefixed-index-keys.md) — area:module-data,architecture; module:query_index,customers; topic:query-index,custom-fields,legacy-fallback,native-column-promotion
 - [Cart contention tests must prove transaction liveness](lessons/cart-contention-tests-must-prove-transaction-liveness.md) — area:module-data,testing; module:cart,wms; topic:transactions,concurrency,pool-liveness
 
 - [Personal API-key data must fail closed when policy is unavailable](lessons/personal-data-api-keys-must-fail-closed-on-missing-policy.md) — area:module-data,debugging; module:auth,dashboards; topic:access-control,api-keys,failure-states
@@ -243,6 +244,7 @@ This catalog indexes 215 focused lessons. Route the task first, then read only r
 
 ### testing
 
+- [Open collapsed v2 detail forms and acknowledge local notices in Playwright](lessons/open-collapsed-detail-forms-and-acknowledge-local-notices-in-playwright.md) — area:testing,backend-ui; module:customers,ui; topic:playwright,viewport,accessibility,stateful-locators,enterprise-notice
 - [Measure visible checkbox content in layout tests](lessons/measure-visible-checkbox-content-in-layout-tests.md) — area:testing,backend-ui; module:checkout,ui; topic:testing,layout,checkbox
 - [Verify persisted state with fresh CRUD reads](lessons/verify-persisted-state-with-fresh-crud-reads.md) — area:testing,integration,module-data; module:customers,shared; topic:cache,data-integrity,testing
 - [Repository-source tests must register as cross-package guards](lessons/repository-source-tests-must-register-as-cross-package-guards.md) — area:testing; module:cli,catalog,staff,create_app; topic:testing,module-boundaries,generated-files,source-guards,sorting,cross-package-tests

@@ -64,8 +64,8 @@ function setupFixture(ancestorIds: string[] = []) {
   return { run, manager, cache, rows, organization }
 }
 
-describe('deal type defaults from customers setup', () => {
-  it('seeds four entries and one marker when a child becomes a root, and preserves them on rerun', async () => {
+describe('deal type and relationship health defaults from customers setup', () => {
+  it('seeds each dictionary once when a child becomes a root, and preserves both on rerun', async () => {
     const { run, manager, cache, rows, organization } = setupFixture(['root'])
     await run()
     expect(rows).toEqual([])
@@ -73,31 +73,38 @@ describe('deal type defaults from customers setup', () => {
 
     organization.ancestorIds = []
     await run()
-    expect(rows.filter(({ entity }) => entity === CustomerDictionaryEntry).map(({ data }) => data.value).sort())
-      .toEqual(['cross_sell', 'new_business', 'renewal', 'upsell'])
-    expect(rows.filter(({ entity }) => entity === CustomerDictionaryKindSetting).map(({ data }) => data))
-      .toEqual([expect.objectContaining({ ...scope, kind: 'deal_type', selectionMode: 'single', visibleInTags: false })])
-    for (const { data } of rows) {
-      expect(data).toMatchObject({ ...scope, kind: 'deal_type' })
+    const defaults = [
+      { kind: 'deal_type', values: ['cross_sell', 'new_business', 'renewal', 'upsell'] },
+      { kind: 'relationship_health', values: ['at_risk', 'healthy', 'monitor'] },
+    ]
+    const seedCommits = manager.commit.mock.invocationCallOrder.slice(-defaults.length)
+    for (const [index, { kind, values }] of defaults.entries()) {
+      const entries = rows.filter(({ data }) => data.kind === kind)
+      expect(entries.filter(({ entity }) => entity === CustomerDictionaryEntry).map(({ data }) => data.value).sort())
+        .toEqual(values)
+      expect(entries.filter(({ entity }) => entity === CustomerDictionaryKindSetting).map(({ data }) => data))
+        .toEqual([expect.objectContaining({ ...scope, kind, selectionMode: 'single', visibleInTags: false })])
+      for (const { data } of entries) expect(data).toMatchObject({ ...scope, kind })
+      expect(ensureDictionaryEntry).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind }))
+      expect(cache.deleteByTags).toHaveBeenNthCalledWith(index + 1, [`customers:dictionaries:tenant:${kind}:org:organization`])
+      expect(seedCommits[index]).toBeLessThan(cache.deleteByTags.mock.invocationCallOrder[index])
     }
-    expect(ensureDictionaryEntry).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'deal_type' }))
-    expect(cache.deleteByTags).toHaveBeenCalledWith(['customers:dictionaries:tenant:deal_type:org:organization'])
-    expect(manager.commit.mock.invocationCallOrder.at(-1)).toBeLessThan(cache.deleteByTags.mock.invocationCallOrder[0])
 
     await run()
-    expect(rows).toHaveLength(5)
-    expect(cache.deleteByTags).toHaveBeenCalledTimes(1)
+    expect(rows).toHaveLength(9)
+    expect(cache.deleteByTags).toHaveBeenCalledTimes(2)
   })
 
   it.each(['commit', 'rollback'] as const)('waits for the outer transaction to %s when adopting entries', async (outcome) => {
     const { run, manager, cache, rows } = setupFixture()
     rows.push({ entity: CustomerDictionaryEntry, data: { ...scope, kind: 'deal_type', value: 'custom' } })
+    rows.push({ entity: CustomerDictionaryEntry, data: { ...scope, kind: 'relationship_health', value: 'custom' } })
     await manager.begin()
     await run()
-    expect(rows).toHaveLength(2)
+    expect(rows).toHaveLength(4)
     expect(manager.commit).not.toHaveBeenCalled()
     expect(cache.deleteByTags).not.toHaveBeenCalled()
     await manager[outcome]()
-    expect(cache.deleteByTags).toHaveBeenCalledTimes(outcome === 'commit' ? 1 : 0)
+    expect(cache.deleteByTags).toHaveBeenCalledTimes(outcome === 'commit' ? 2 : 0)
   })
 })

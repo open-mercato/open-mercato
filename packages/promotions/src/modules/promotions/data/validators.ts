@@ -3,6 +3,28 @@ import { isDecimalInput } from '@open-mercato/shared/lib/decimal'
 
 const uuid = () => z.string().uuid()
 
+export const promotionSummaryQueryWireSchema = z.object({
+  ids: z.string().max(3700).describe('Comma-separated list of up to 100 promotion IDs'),
+})
+
+export const promotionSummaryQuerySchema = promotionSummaryQueryWireSchema.extend({
+  ids: promotionSummaryQueryWireSchema.shape.ids
+    .transform((value) => value.split(','))
+    .pipe(z.array(uuid()).min(1).max(100)),
+})
+
+export const promotionSummarySchema = z.object({
+  id: uuid(),
+  useCount: z.number().int().nonnegative(),
+  ruleCount: z.number().int().nonnegative(),
+  benefitCount: z.number().int().nonnegative(),
+  codeCount: z.number().int().nonnegative(),
+  codes: z.array(z.object({ id: uuid(), name: z.string(), useCount: z.number().int().nonnegative() })).optional(),
+})
+
+export const promotionSummariesResponseSchema = z.object({ items: z.array(promotionSummarySchema) })
+export type PromotionSummary = z.infer<typeof promotionSummarySchema>
+
 const emptyStringToNull = (value: unknown): unknown => {
   if (typeof value !== 'string') return value
   const trimmed = value.trim()

@@ -18,6 +18,7 @@ import { DEFAULT_CUSTOMER_ROLE_TYPES } from './lib/customerRoleTypes'
 import { seedDealLossReasons } from './lib/dealLossReasons'
 import { prepareDealTypeCacheInvalidation, seedDealTypes } from './lib/dealTypes'
 import { seedDefaultCompanyLinkTypes } from './lib/companyLinks'
+import { prepareRelationshipHealthCacheInvalidation, seedRelationshipHealth } from './lib/relationshipHealthSeed'
 
 const interactionFeatureToggles = [
   {
@@ -83,6 +84,15 @@ export const setup: ModuleSetupConfig = {
         await deferAfterTransactionCommit(ctx.em, () => {
           const cache = tryResolve<CacheStrategy>(ctx.container, 'cache')
           return prepareDealTypeCacheInvalidation({ ...scope, cache })()
+        })
+      }
+    }], { transaction: true })
+    await withAtomicFlush(ctx.em, [async () => {
+      const { outcome } = await seedRelationshipHealth(ctx.em, scope)
+      if (outcome === 'seeded' || outcome === 'adopted') {
+        await deferAfterTransactionCommit(ctx.em, () => {
+          const cache = tryResolve<CacheStrategy>(ctx.container, 'cache')
+          return prepareRelationshipHealthCacheInvalidation({ ...scope, cache })()
         })
       }
     }], { transaction: true })

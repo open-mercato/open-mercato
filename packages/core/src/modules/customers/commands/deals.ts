@@ -73,6 +73,7 @@ import { isTerminalPipelineOutcomeLabel } from '../components/detail/pipelineSta
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveStageDefaultProbability } from '../lib/stageDefaultProbability'
+import { requireInteractionUsersInScope } from '../lib/interactionUsers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { decimalToString, parseDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
 
@@ -662,6 +663,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await ensureOrganizationBelongsToTenant(em, parsed)
+    await requireInteractionUsersInScope(em, parsed, { ownerUserId: parsed.ownerUserId })
     const createdByUserId = resolveCreatorUserId(ctx, { tenantId: parsed.tenantId })
     const normalizedTransitionAuthorUserId = normalizeAuthorUserId(null, ctx.auth)
     let deal!: CustomerDeal
@@ -1013,6 +1015,10 @@ const updateDealCommand = {
             previousStatus = record.status
             previousPipelineStageId = record.pipelineStageId ?? null
             await ctx.beforeTransactionalWrite?.(em, reopen)
+          }
+
+          if (parsed.ownerUserId && parsed.ownerUserId !== record.ownerUserId) {
+            await requireInteractionUsersInScope(em, record, { ownerUserId: parsed.ownerUserId })
           }
 
           const requestedPipelineId = reopen
