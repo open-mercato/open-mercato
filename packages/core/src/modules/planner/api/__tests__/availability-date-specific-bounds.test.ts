@@ -130,4 +130,29 @@ describe('POST /api/planner/availability-date-specific input bounds', () => {
     expect(response.status).toBe(200)
     expect(commandBusExecuteMock).toHaveBeenCalledWith('planner.availability.date-specific.replace', expect.anything())
   })
+
+  it('rejects requests exceeding 1500 generated rules before protected-date reads or command execution', async () => {
+    const dates = Array.from({ length: PLANNER_DATE_SPECIFIC_MAX_DATES }, (_date, index) => (
+      new Date(Date.UTC(2028, 0, index + 1)).toISOString().slice(0, 10)
+    ))
+    const windows = [
+      { start: '08:00', end: '09:00' },
+      { start: '10:00', end: '11:00' },
+      { start: '12:00', end: '13:00' },
+      { start: '14:00', end: '15:00' },
+      { start: '16:00', end: '17:00' },
+    ]
+    const response = await replaceDateSpecific(makeRequest({
+      subjectType: 'member',
+      subjectId,
+      timezone: 'UTC',
+      dates,
+      windows,
+    }))
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toEqual({ error: 'planner.availability.errors.dateSpecificReplacementLimit' })
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
 })

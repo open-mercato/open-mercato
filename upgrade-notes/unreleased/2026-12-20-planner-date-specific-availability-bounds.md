@@ -17,4 +17,4 @@ Requests exceeding any limit now return HTTP `400` with the translated `planner.
 
 **Operators.** Review access logs for new `400` responses on `POST /api/planner/availability-date-specific` after upgrading and update any affected integrations. No database migration or configuration change is required.
 
-The named Emergency Security Exception acknowledgment is pending. See the [security exception record](../security-exceptions/2026-12-20-planner-date-specific-availability-bounds.md) and [compatibility rationale](../../.ai/specs/2026-11-10-planner-availability-window-validation.md#migration--backward-compatibility).
+Deprecation steps 1–3 were waived by `@kmrosiek` on 2026-12-21 under the Emergency Security Exception. See the [security exception record](../security-exceptions/2026-12-20-planner-date-specific-availability-bounds.md) and [compatibility rationale](../../.ai/specs/2026-11-10-planner-availability-window-validation.md#migration--backward-compatibility).

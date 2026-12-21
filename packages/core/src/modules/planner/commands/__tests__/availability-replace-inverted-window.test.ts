@@ -139,6 +139,10 @@ describe('availability replacement validation', () => {
 
     const windowsOverLimit = [...validWindows, { start: '23:30', end: '23:59' }]
     expect(plannerAvailabilityDateSpecificReplaceSchema.safeParse({ ...scope, dates: ['2026-06-15'], kind: 'unavailability', windows: windowsOverLimit }).success).toBe(false)
+
+    const fiveWindows = validWindows.slice(0, 5)
+    expect(plannerAvailabilityDateSpecificReplaceSchema.safeParse({ ...scope, dates: validDates, windows: fiveWindows }).success).toBe(false)
+    expect(plannerAvailabilityDateSpecificReplaceSchema.safeParse({ ...scope, dates: validDates, kind: 'unavailability', windows: fiveWindows }).success).toBe(true)
   })
 
   it('refuses replacements across more than 366 dates or 24 windows before reading snapshots', async () => {
