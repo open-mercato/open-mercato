@@ -277,6 +277,24 @@ export function createCliBundlePlugins(
   return [createClientOnlyStubPlugin(), aliasPlugin, externalNonJsonPlugin]
 }
 
+const CLI_BUNDLE_EMPTY_ASSET_EXTENSIONS = [
+  '.svg', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',
+  '.css', '.scss', '.sass', '.less',
+] as const
+
+/**
+ * esbuild loaders for every CLI/worker/scheduler bundle of app sources. Next.js
+ * accepts image, font and stylesheet imports in module components, so the same
+ * files must bundle here too (#12430). These processes never render those
+ * components, so each asset becomes an empty module; that also keeps esbuild
+ * from writing a stray `.css` file next to the compiled registry.
+ */
+export const CLI_BUNDLE_LOADERS: Record<string, 'json' | 'empty'> = {
+  '.json': 'json',
+  ...Object.fromEntries(CLI_BUNDLE_EMPTY_ASSET_EXTENSIONS.map((extension) => [extension, 'empty' as const])),
+}
+
 const DYNAMIC_LOADER_CACHE_VERSION = 6
 
 type DynamicLoaderCacheMetadata = {
@@ -622,8 +640,7 @@ async function compileAppSourceFileWithActiveEsbuild(
     plugins: createCliBundlePlugins(appRoot, {
       onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
     }),
-    // Allow JSON imports
-    loader: { '.json': 'json' },
+    loader: CLI_BUNDLE_LOADERS,
   })
   const metadata: DynamicLoaderCacheMetadata = {
     version: DYNAMIC_LOADER_CACHE_VERSION,
@@ -798,7 +815,7 @@ async function buildSharedBootstrapEntries(
       plugins: createCliBundlePlugins(appDir, {
         onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
       }),
-      loader: { '.json': 'json' },
+      loader: CLI_BUNDLE_LOADERS,
     })
 
     const chunkPaths = Object.keys(result.metafile.outputs)
@@ -991,7 +1008,7 @@ async function buildAndImportApiRoutesManifest(
         plugins: createCliBundlePlugins(appDir, {
           onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
         }),
-        loader: { '.json': 'json' },
+        loader: CLI_BUNDLE_LOADERS,
       })
       const entryOutput = path.resolve(outFile)
       const chunkPaths = Object.keys(result.metafile.outputs)
