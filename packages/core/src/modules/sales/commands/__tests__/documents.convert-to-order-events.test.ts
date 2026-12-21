@@ -270,7 +270,7 @@ describe('sales.quotes.convert_to_order — sales.order.created side effect (#64
   })
 
   test('defers the mark, flush and notification until the caller transaction commits (quote acceptance)', async () => {
-    const { ctx, marked, timeline, dataEngine, eventManager, transactionEvent } = setup({ callerTransaction: true })
+    const { ctx, em, marked, timeline, dataEngine, eventManager, transactionEvent } = setup({ callerTransaction: true })
 
     await getHandler().execute({ quoteId: QUOTE_ID, orderId: ORDER_ID }, ctx)
 
@@ -285,6 +285,7 @@ describe('sales.quotes.convert_to_order — sales.order.created side effect (#64
     expect(orderCreatedChanges(marked)[0].identifiers.id).toBe(ORDER_ID)
     expect(dataEngine.flushOrmEntityChanges).toHaveBeenCalledTimes(1)
     expect(mockCreateForFeature).toHaveBeenCalledTimes(1)
+    expect(em.fork).toHaveBeenCalledWith({ disableContextResolution: true, useContext: false })
     expect(timeline.indexOf('side-effect:marked')).toBeGreaterThan(timeline.indexOf('caller:commit'))
     expect(timeline.indexOf('side-effect:flushed')).toBeGreaterThan(timeline.indexOf('side-effect:marked'))
   })

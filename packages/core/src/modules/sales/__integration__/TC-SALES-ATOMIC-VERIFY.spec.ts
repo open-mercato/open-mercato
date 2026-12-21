@@ -587,6 +587,11 @@ test.describe('TC-SALES-ATOMIC-VERIFY: atomic-write backward-compat & data safet
           } else {
             expect(await response.json()).toMatchObject({ orderId: quoteId })
             expect(capture.events).toEqual([expectedOrderCreated(quoteId, scope)])
+            const notifications = await withClient((client) => client.query(
+              'select id from notifications where source_entity_id = $1 and tenant_id = $2 and organization_id = $3 and type = $4',
+              [quoteId, scope.tenantId, scope.organizationId, 'sales.order.created'],
+            ))
+            expect(notifications.rowCount).toBeGreaterThan(0)
           }
         } finally {
           capture.stop()

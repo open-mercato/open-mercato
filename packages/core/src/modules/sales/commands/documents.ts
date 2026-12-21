@@ -4,6 +4,7 @@ import { calculateDocumentTotalsInCurrency } from '../lib/documentCurrency'
 
 import { randomUUID } from "crypto";
 import { isDeepStrictEqual } from "node:util";
+import { asValue } from "awilix";
 import { z } from "zod";
 import { registerCommand } from "@open-mercato/shared/lib/commands";
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from "@open-mercato/shared/lib/commands";
@@ -8467,10 +8468,9 @@ async function queueConvertedOrderSideEffects(
   ctx: CommandRuntimeContext,
   action: "created" | "deleted",
   order: SalesOrder,
-  announceCreation = false,
+  emitCreated = false,
 ): Promise<DataEngine> {
   const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
-  if (announceCreation) await notifyStaffOfCreatedOrder(ctx, order);
   await emitCrudSideEffects({
     dataEngine,
     action,
@@ -8481,7 +8481,7 @@ async function queueConvertedOrderSideEffects(
       tenantId: order.tenantId,
     },
     indexer: { entityType: E.sales.sales_order },
-    ...(announceCreation ? { events: orderCrudEvents, actorUserId: ctx.auth?.sub ?? null } : {}),
+    ...(emitCreated ? { events: orderCrudEvents, actorUserId: ctx.auth?.sub ?? null } : {}),
   });
   return dataEngine;
 }
@@ -8930,12 +8930,26 @@ const convertQuoteToOrderCommand = {
         const dataEngine = await queueConvertedOrderSideEffects(ctx, "created", order, !replayingConversion);
         await flushCrudSideEffects(dataEngine, ctx.bulkImport);
       });
+      if (!replayingConversion) {
+        await deferAfterTransactionCommit(callerEm, async () => {
+          const notificationScope = ctx.container.createScope();
+          try {
+            notificationScope.register({
+              em: asValue(callerEm.fork({ disableContextResolution: true, useContext: false })),
+            });
+            await notifyStaffOfCreatedOrder({ ...ctx, container: notificationScope, transactionalEm: undefined }, order);
+          } finally {
+            await notificationScope.dispose();
+          }
+        });
+      }
       await deferAfterTransactionCommit(callerEm, () => emitOrderLifecycleEventsForTransition({ order, previousStatus: null }));
       return result;
     }
     const { result, order } = typeof transactionalEm.transactional === "function"
       ? await transactionalEm.transactional(runConversion)
       : await runConversion(rootEm);
+    if (!replayingConversion) await notifyStaffOfCreatedOrder(ctx, order);
     await queueConvertedOrderSideEffects(ctx, "created", order, !replayingConversion);
     await emitOrderLifecycleEventsForTransition({ order, previousStatus: null });
     return result;
