@@ -41,6 +41,8 @@ Eliminate per-row field-descriptor reconstruction, per-row tenant DEK lookups, a
 
 ## Progress
 
+PR: #13740
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Optimize `custom_entities_storage` encrypted scan in `HybridQueryEngine`
@@ -52,3 +54,4 @@ Eliminate per-row field-descriptor reconstruction, per-row tenant DEK lookups, a
 
 - [x] 2.1 Add unit tests for DEK caching, scope isolation, rotation, null recovery, page parity, and fail-closed behavior — 6241757965f
 - [x] 2.2 Run scoped validation and verification gate — verified (query_index Jest 86/86 suites / 967 tests, ESLint 0 errors, build:packages + generate + @open-mercato/core typecheck + build)
+- [x] Post-review fix: replace one-letter loop variables in new unit tests — 80f483551e4
