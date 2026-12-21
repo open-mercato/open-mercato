@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { Attachment, AttachmentPartition } from '../data/entities'
+import { Attachment } from '../data/entities'
+import { canUseAttachmentPartition, resolveAttachmentPartition } from './partitionScope'
 import { OcrService } from './ocrService'
 import type { StorageDriver } from './drivers/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -27,7 +28,8 @@ export async function processAttachmentOcr(
 
   const { filePath, cleanup } = await driver.toLocalPath(partitionCode, storagePath)
   try {
-    const partition = await em.findOne(AttachmentPartition, { code: partitionCode })
+    const rawPartition = await resolveAttachmentPartition(em, partitionCode, payload)
+    const partition = rawPartition && canUseAttachmentPartition(rawPartition, payload) ? rawPartition : null
     const resolvedModel = partition?.ocrModel ?? process.env.OCR_MODEL ?? 'gpt-4o'
 
     const ocrService = new OcrService()

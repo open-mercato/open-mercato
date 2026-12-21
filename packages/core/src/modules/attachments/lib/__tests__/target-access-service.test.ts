@@ -43,13 +43,18 @@ describe('AttachmentTargetAccessService', () => {
       storageMetadata: null,
     })
     await expect(direct.service.canAccessLinkedTarget(input)).resolves.toBe(true)
-    expect(direct.em.findOne).toHaveBeenCalledWith(expect.anything(), {
-      code: 'private',
-      $or: [
-        { tenantId: null, organizationId: null },
-        { tenantId, organizationId },
-      ],
-    })
+    expect(direct.em.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      {
+        code: 'private',
+        $or: [
+          { tenantId: null, organizationId: null },
+          { tenantId, organizationId: null },
+          { tenantId, organizationId },
+        ],
+      },
+      expect.objectContaining({ orderBy: expect.any(Object) }),
+    )
 
     const assigned = makeService({
       tenantId,

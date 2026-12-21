@@ -121,13 +121,18 @@ describe('ScopedAttachmentUploadService', () => {
       storagePath: 'tenant/org/upload.pdf',
     })
     expect(dataEngine.markOrmEntityChange).toHaveBeenCalledWith(expect.objectContaining({ action: 'created' }))
-    expect(em.findOne).toHaveBeenCalledWith(expect.anything(), {
-      code: 'privateAttachments',
-      $or: [
-        { tenantId: null, organizationId: null },
-        { tenantId, organizationId },
-      ],
-    })
+    expect(em.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      {
+        code: 'privateAttachments',
+        $or: [
+          { tenantId: null, organizationId: null },
+          { tenantId, organizationId: null },
+          { tenantId, organizationId },
+        ],
+      },
+      expect.objectContaining({ orderBy: expect.any(Object) }),
+    )
   })
 
   it('deletes stored content and releases quota when database persistence fails', async () => {

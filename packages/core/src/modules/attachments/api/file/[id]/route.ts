@@ -4,8 +4,8 @@ import { getAuthFromRequest } from "@open-mercato/shared/lib/auth/server";
 import { createRequestContainer } from "@open-mercato/shared/lib/di/container";
 import {
   Attachment,
-  AttachmentPartition,
 } from "@open-mercato/core/modules/attachments/data/entities";
+import { canUseAttachmentPartition, resolveAttachmentPartition } from "@open-mercato/core/modules/attachments/lib/partitionScope";
 import type { EntityManager } from "@mikro-orm/postgresql";
 import { checkAttachmentAccess, isSuperAdminAuth } from "@open-mercato/core/modules/attachments/lib/access";
 import { z } from "zod";
@@ -63,10 +63,8 @@ export async function GET(
       { status: 404 },
     );
   }
-  const partition = await em.findOne(AttachmentPartition, {
-    code: attachment.partitionCode,
-  });
-  if (!partition) {
+  const partition = await resolveAttachmentPartition(em, attachment.partitionCode, attachment);
+  if (!partition || !canUseAttachmentPartition(partition, attachment)) {
     return NextResponse.json(
       { error: "Partition misconfigured" },
       { status: 500 },

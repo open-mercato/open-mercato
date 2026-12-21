@@ -5,6 +5,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Attachment, AttachmentPartition } from '../data/entities'
+import { resolveAttachmentPartition } from './partitionScope'
 import { assertAttachmentScopeInvariant, checkAttachmentAccess } from './access'
 import type { StorageDriverFactory } from './drivers'
 import { buildAttachmentFileUrl } from './imageUrls'
@@ -343,12 +344,11 @@ export class DefaultAttachmentService implements AttachmentService {
       { tenantId: input.auth.tenantId, organizationId: input.auth.orgId },
     )
     if (!attachment) throw new CrudHttpError(404, { error: 'Attachment not found' })
-    const partition = await findOneWithDecryption(
+    const partition = await resolveAttachmentPartition(
       this.em,
-      AttachmentPartition,
-      { code: attachment.partitionCode },
-      undefined,
+      attachment.partitionCode,
       { tenantId: input.auth.tenantId, organizationId: input.auth.orgId },
+      { decrypt: true },
     )
     if (!partition) throw new CrudHttpError(500, { error: 'Attachment partition is not configured' })
 

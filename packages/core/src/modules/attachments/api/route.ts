@@ -6,6 +6,7 @@ import { sql } from 'kysely'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildAttachmentFileUrl, buildAttachmentImageUrl, slugifyAttachmentFileName } from '../lib/imageUrls'
 import { ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
+import { canUseAttachmentPartition, resolveAttachmentPartition } from '../lib/partitionScope'
 import { Attachment, AttachmentPartition } from '../data/entities'
 import { extractAttachmentContent } from '../lib/textExtraction'
 import { requestOcrProcessing } from '../lib/ocrQueue'
@@ -404,27 +405,42 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: t('attachments.errors.activeContentBlocked', 'Active content uploads are not allowed.') }, { status: 400 })
   }
   const defaultPartitionCode = resolveDefaultPartitionCode(entityId)
-  const resolvedPartitionCode = partitionOverride ?? partitionFromField ?? defaultPartitionCode
-  const partitionCodeCandidates = Array.from(
-    new Set(
-      [partitionOverride, partitionFromField, resolvedPartitionCode].filter(
-        (code): code is string => typeof code === 'string' && code.length > 0,
-      ),
-    ),
-  )
+  const partitionScope = { tenantId, organizationId: orgId }
   let partition: AttachmentPartition | null = null
-  for (const code of partitionCodeCandidates) {
-    const record = await em.findOne(AttachmentPartition, { code })
-    if (record) {
-      partition = record
-      break
+  if (partitionOverride !== null) {
+    if (partitionOverride.length > 0) {
+      const record = await resolveAttachmentPartition(em, partitionOverride, partitionScope)
+      if (record && canUseAttachmentPartition(record, partitionScope)) {
+        partition = record
+      }
     }
-  }
-  if (!partition) {
-    partition = await em.findOne(AttachmentPartition, { code: defaultPartitionCode })
-  }
-  if (!partition) {
-    return NextResponse.json({ error: 'Storage partition is not configured.' }, { status: 400 })
+    if (!partition) {
+      return NextResponse.json({ error: 'Storage partition is not configured.' }, { status: 400 })
+    }
+  } else {
+    const partitionCodeCandidates = Array.from(
+      new Set(
+        [partitionFromField, defaultPartitionCode].filter(
+          (code): code is string => typeof code === 'string' && code.length > 0,
+        ),
+      ),
+    )
+    for (const code of partitionCodeCandidates) {
+      const record = await resolveAttachmentPartition(em, code, partitionScope)
+      if (record && canUseAttachmentPartition(record, partitionScope)) {
+        partition = record
+        break
+      }
+    }
+    if (!partition) {
+      const fallback = await resolveAttachmentPartition(em, defaultPartitionCode, partitionScope)
+      if (fallback && canUseAttachmentPartition(fallback, partitionScope)) {
+        partition = fallback
+      }
+    }
+    if (!partition) {
+      return NextResponse.json({ error: 'Storage partition is not configured.' }, { status: 400 })
+    }
   }
   const requestedPublicOverride =
     typeof partitionOverride === 'string' &&

@@ -1,7 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { Attachment, AttachmentPartition } from '../data/entities'
+import { Attachment } from '../data/entities'
+import { canUseAttachmentPartition, resolveAttachmentPartition } from './partitionScope'
 import { checkAttachmentAccess } from './access'
 import { readAttachmentMetadata } from './metadata'
 
@@ -36,14 +37,8 @@ export class AttachmentTargetAccessService {
     )
     if (!attachment) return false
 
-    const partition = await this.em.findOne(AttachmentPartition, {
-      code: attachment.partitionCode,
-      $or: [
-        { tenantId: null, organizationId: null },
-        { tenantId: input.tenantId, organizationId: input.organizationId },
-      ],
-    })
-    if (!partition) return false
+    const partition = await resolveAttachmentPartition(this.em, attachment.partitionCode, attachment)
+    if (!partition || !canUseAttachmentPartition(partition, attachment)) return false
     if (!checkAttachmentAccess(input.auth, attachment, partition, { requireAuthForPublic: true }).ok) return false
 
     const metadata = readAttachmentMetadata(attachment.storageMetadata)

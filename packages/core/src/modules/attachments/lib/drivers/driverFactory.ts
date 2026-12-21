@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { StorageDriver } from './types'
 import { LocalStorageDriver } from './localDriver'
 import { LegacyPublicStorageDriver } from './legacyPublicDriver'
-import { AttachmentPartition } from '../../data/entities'
+import { canUseAttachmentPartition, resolveAttachmentPartition } from '../partitionScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('attachments').child({ component: 'storage-driver-factory' })
@@ -72,7 +72,10 @@ export class StorageDriverFactory {
   }
 
   async resolveForPartition(partitionCode: string, scope?: DriverScope): Promise<StorageDriver> {
-    const partition = await this.em.findOne(AttachmentPartition, { code: partitionCode })
+    const partition = await resolveAttachmentPartition(this.em, partitionCode, scope)
+    if (partition && !canUseAttachmentPartition(partition, scope)) {
+      throw new Error('Storage partition is not accessible for the requested scope.')
+    }
     if (!partition) return this.localDriver
 
     const driverKey = partition.storageDriver ?? 'local'

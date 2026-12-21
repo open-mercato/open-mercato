@@ -695,4 +695,149 @@ describe('attachments API', () => {
       expect.any(Object),
     )
   })
+
+  describe('partition scoping (#10601)', () => {
+    type PartitionRecord = {
+      id: string
+      code: string
+      title: string
+      isPublic: boolean
+      storageDriver: string
+      requiresOcr: boolean
+      tenantId: string | null
+      organizationId: string | null
+    }
+
+    const matchesPartitionWhere = (row: PartitionRecord, where: Record<string, unknown>): boolean => {
+      for (const [key, value] of Object.entries(where ?? {})) {
+        if (key === '$or') {
+          if (!Array.isArray(value) || !value.some((branch) => matchesPartitionWhere(row, branch as Record<string, unknown>))) {
+            return false
+          }
+          continue
+        }
+        const actual = (row as Record<string, unknown>)[key] ?? null
+        if (actual !== (value ?? null)) return false
+      }
+      return true
+    }
+
+    const scopedPartitions: PartitionRecord[] = [
+      { id: 'p-private', code: 'privateAttachments', title: 'Private', isPublic: false, storageDriver: 'local', requiresOcr: false, tenantId: null, organizationId: null },
+      { id: 'p-t1-shared', code: 't1Shared', title: 'T1 Shared', isPublic: false, storageDriver: 'local', requiresOcr: false, tenantId: 't1', organizationId: null },
+      { id: 'p-t1-org', code: 't1Org', title: 'T1 Org', isPublic: false, storageDriver: 'local', requiresOcr: false, tenantId: 't1', organizationId: 'org' },
+      { id: 'p-t1-other-org', code: 't1OtherOrg', title: 'T1 Other Org', isPublic: false, storageDriver: 'local', requiresOcr: false, tenantId: 't1', organizationId: 'other-org' },
+      { id: 'p-t2-secret', code: 't2Secret', title: 'T2 Secret', isPublic: false, storageDriver: 's3', requiresOcr: false, tenantId: 't2', organizationId: 'org-t2' },
+    ]
+
+    beforeEach(() => {
+      mockEm.findOne.mockImplementation(async (entity: any, where: any) => {
+        if (entity?.name === 'AttachmentPartition') {
+          return scopedPartitions.find((row) => matchesPartitionWhere(row, where)) ?? null
+        }
+        if (entity?.name === 'CustomFieldDef') {
+          return { configJson: { maxAttachmentSizeMb: 0.001, acceptExtensions: ['pdf'] } }
+        }
+        return null
+      })
+    })
+
+    it('allows uploading into same-tenant org-owned and tenant-wide partitions', async () => {
+      const { POST: upload } = await loadHandlers()
+      for (const code of ['t1Org', 't1Shared']) {
+        const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+        const res = await upload(new Request('http://x/api/attachments', {
+          method: 'POST',
+          body: fdWith(file, { partitionCode: code }) as any,
+        }))
+        expect(res.status).toBe(200)
+        const payload = await res.json()
+        expect(payload?.item?.partitionCode).toBe(code)
+      }
+    })
+
+    it('denies cross-tenant partitionCode override without invoking storage', async () => {
+      const { StorageDriverFactory } = await import('@open-mercato/core/modules/attachments/lib/drivers')
+      const resolveSpy = jest.spyOn(StorageDriverFactory.prototype, 'resolveForPartition')
+      try {
+        const { POST: upload } = await loadHandlers()
+        const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+        const res = await upload(new Request('http://x/api/attachments', {
+          method: 'POST',
+          body: fdWith(file, { partitionCode: 't2Secret' }) as any,
+        }))
+        expect(res.status).toBe(400)
+        const body = await res.json()
+        expect(body).toEqual({ error: 'Storage partition is not configured.' })
+        expect(resolveSpy).not.toHaveBeenCalled()
+        expect(fsp.writeFile).not.toHaveBeenCalled()
+        expect(mockEm.create).not.toHaveBeenCalled()
+      } finally {
+        resolveSpy.mockRestore()
+      }
+    })
+
+    it('denies cross-organization partitionCode override and matches nonexistent partition error', async () => {
+      const { POST: upload } = await loadHandlers()
+      const crossOrgRes = await upload(new Request('http://x/api/attachments', {
+        method: 'POST',
+        body: fdWith(new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' }), {
+          partitionCode: 't1OtherOrg',
+        }) as any,
+      }))
+      const missingRes = await upload(new Request('http://x/api/attachments', {
+        method: 'POST',
+        body: fdWith(new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' }), {
+          partitionCode: 'doesNotExist',
+        }) as any,
+      }))
+      expect(crossOrgRes.status).toBe(400)
+      expect(missingRes.status).toBe(400)
+      expect(await crossOrgRes.json()).toEqual(await missingRes.json())
+      expect(fsp.writeFile).not.toHaveBeenCalled()
+      expect(mockEm.create).not.toHaveBeenCalled()
+    })
+
+    it('never uses a foreign tenant partition referenced by a custom field definition', async () => {
+      mockEm.findOne.mockImplementation(async (entity: any, where: any) => {
+        if (entity?.name === 'AttachmentPartition') {
+          return scopedPartitions.find((row) => matchesPartitionWhere(row, where)) ?? null
+        }
+        if (entity?.name === 'CustomFieldDef') {
+          return { configJson: { maxAttachmentSizeMb: 0.001, acceptExtensions: ['pdf'], partitionCode: 't2Secret' } }
+        }
+        return null
+      })
+      const { POST: upload } = await loadHandlers()
+      const res = await upload(new Request('http://x/api/attachments', {
+        method: 'POST',
+        body: fdWith(new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })) as any,
+      }))
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body?.item?.partitionCode).toBe('privateAttachments')
+    })
+
+    it('denies cross-tenant partition even when an ORM mock ignores $or scoping', async () => {
+      mockEm.findOne.mockImplementation(async (entity: any, where: any) => {
+        if (entity?.name === 'AttachmentPartition') {
+          return scopedPartitions.find((row) => row.code === where?.code) ?? null
+        }
+        if (entity?.name === 'CustomFieldDef') {
+          return { configJson: { maxAttachmentSizeMb: 0.001, acceptExtensions: ['pdf'] } }
+        }
+        return null
+      })
+      const { POST: upload } = await loadHandlers()
+      const res = await upload(new Request('http://x/api/attachments', {
+        method: 'POST',
+        body: fdWith(new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' }), {
+          partitionCode: 't2Secret',
+        }) as any,
+      }))
+      expect(res.status).toBe(400)
+      expect(fsp.writeFile).not.toHaveBeenCalled()
+      expect(mockEm.create).not.toHaveBeenCalled()
+    })
+  })
 })
