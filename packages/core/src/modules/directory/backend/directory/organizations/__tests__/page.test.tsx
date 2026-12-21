@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import type React from 'react'
+import { QueryClient } from '@tanstack/react-query'
 import { screen, waitFor, fireEvent } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import DirectoryOrganizationsPage from '../page'
@@ -10,7 +11,15 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 
+let mockOrganizationId = 'org-1'
+
 const mockTranslate = (key: string, fallback?: string) => fallback ?? key
+
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
+  usePathname: () => '/backend',
+  useSearchParams: () => new URLSearchParams(),
+}))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/i18n/context'),
@@ -28,9 +37,11 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   DataTable: (props: any) => (
     <div data-testid="data-table-mock">
       <div data-testid="data-table-title">{props.title}</div>
+      {props.error ? <div role="alert">{props.error}</div> : null}
+      {props.refreshButton ? <button onClick={props.refreshButton.onRefresh}>{props.refreshButton.label}</button> : null}
       <div data-testid="row-actions">
         {props.rowActions?.({
-          id: 'org-1',
+          id: mockOrganizationId,
           name: 'Acme HQ',
           depth: 0,
           updatedAt: '2024-05-06T07:08:09.000Z',
@@ -111,6 +122,7 @@ const { readApiResultOrThrow } = jest.requireMock('@open-mercato/ui/backend/util
 describe('DirectoryOrganizationsPage delete', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockOrganizationId = 'org-1'
     runMutationMock.mockImplementation(async ({ operation }: { operation: () => Promise<unknown> }) => operation())
     ;(surfaceRecordConflict as jest.Mock).mockReturnValue(false)
     ;(apiCall as jest.Mock).mockResolvedValue({ ok: true, result: { ok: true, granted: ['directory.organizations.manage'] } })
@@ -128,7 +140,8 @@ describe('DirectoryOrganizationsPage delete', () => {
     const input = runMutationMock.mock.calls[0][0]
     expect(input.context).toEqual(
       expect.objectContaining({
-        formId: 'directory-organizations-list:single-delete',
+        formId: 'directory-organizations-list:single-delete:org-1',
+        operation: 'delete',
         resourceKind: 'directory.organization',
         resourceId: 'org-1',
         retryLastMutation: retryLastMutationMock,
@@ -141,6 +154,29 @@ describe('DirectoryOrganizationsPage delete', () => {
     expect(deleteCall[0]).toBe('/api/directory/organizations?id=org-1')
     expect(deleteCall[1]).toEqual(expect.objectContaining({ method: 'DELETE' }))
     expect(flash).toHaveBeenCalledWith('Organization deleted', 'success')
+  })
+
+  it('isolates row lock state when deleting another organization after a repeat delete', async () => {
+    const { rerender } = renderWithProviders(<DirectoryOrganizationsPage />)
+    const deleteButton = await screen.findByTestId('row-action-delete')
+    fireEvent.click(deleteButton)
+    await waitFor(() => expect(runMutationMock).toHaveBeenCalledTimes(1))
+    fireEvent.click(deleteButton)
+    await waitFor(() => expect(runMutationMock).toHaveBeenCalledTimes(2))
+
+    mockOrganizationId = 'org-2'
+    rerender(<DirectoryOrganizationsPage />)
+    fireEvent.click(await screen.findByTestId('row-action-delete'))
+    await waitFor(() => expect(runMutationMock).toHaveBeenCalledTimes(3))
+
+    const contexts = runMutationMock.mock.calls.map(([input]) => input.context)
+    expect(contexts[0].formId).toBe(contexts[1].formId)
+    expect(contexts[2]).toEqual(expect.objectContaining({
+      formId: 'directory-organizations-list:single-delete:org-2',
+      operation: 'delete',
+      resourceId: 'org-2',
+    }))
+    await waitFor(() => expect(apiCallOrThrow).toHaveBeenCalledTimes(3))
   })
 
   it('surfaces a stale-record 409 conflict through the shared conflict path and skips the generic flash', async () => {
@@ -169,5 +205,18 @@ describe('DirectoryOrganizationsPage delete', () => {
     fireEvent.click(deleteButton)
 
     await waitFor(() => expect(flash).toHaveBeenCalledWith('boom', 'error'))
+  })
+
+  it('shows a list load error and retries the failed query without changing filters', async () => {
+    readApiResultOrThrow.mockRejectedValueOnce(new Error('Service unavailable'))
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderWithProviders(<DirectoryOrganizationsPage />, { queryClient })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load organizations')
+    const failedUrl = readApiResultOrThrow.mock.calls[0][0]
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    expect(readApiResultOrThrow.mock.calls[1][0]).toBe(failedUrl)
   })
 })

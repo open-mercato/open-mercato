@@ -1,3 +1,4 @@
+import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -9,6 +10,7 @@ import type { CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currenc
 import { GatewayTransaction, WebhookProcessedEvent } from './data/entities'
 import { createPaymentGatewayDescriptorService } from './lib/descriptor-service'
 import { createPaymentGatewayService } from './lib/gateway-service'
+import { createPaymentGatewaysPrivacyHandler } from './lib/privacy'
 import { isPaymentOrderTotalResolver } from './lib/order-amount-reconciliation'
 
 type Cradle = {
@@ -45,7 +47,7 @@ function resolveCurrencyPrecisionResolver(container: AppContainer, cradle: Cradl
 
 export function register(container: AppContainer) {
   container.register({
-    paymentGatewayService: asFunction((cradle: Cradle) =>
+    paymentGatewayService: asScopedService((container) => (asFunction((cradle: Cradle) =>
       createPaymentGatewayService({
         em: cradle.em,
         integrationCredentialsService: cradle.integrationCredentialsService,
@@ -54,12 +56,15 @@ export function register(container: AppContainer) {
         paymentOrderTotalResolver: resolveOrderTotalResolver(container, cradle),
         currencyPrecisionResolver: resolveCurrencyPrecisionResolver(container, cradle),
       }),
-    ).scoped().proxy(),
+    ).scoped().proxy()).resolve(container)),
     paymentGatewayDescriptorService: asFunction(({ integrationCredentialsService, integrationStateService }: Cradle) =>
       createPaymentGatewayDescriptorService({ integrationCredentialsService, integrationStateService }),
     ).scoped().proxy(),
+    paymentGatewaysPrivacyHandler: asScopedService(() => createPaymentGatewaysPrivacyHandler()),
 
     GatewayTransaction: asValue(GatewayTransaction),
     WebhookProcessedEvent: asValue(WebhookProcessedEvent),
   })
 }
+
+defineProcessDiRegistrar(register)

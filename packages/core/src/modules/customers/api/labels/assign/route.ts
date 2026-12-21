@@ -3,8 +3,8 @@ import { CustomerEntity } from '../../../data/entities'
 import { labelAssignCommandSchema, labelAssignmentSchema, type LabelAssignCommandInput } from '../../../data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { getSelectedOrganizationFromRequest, resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveWriteOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -14,10 +14,7 @@ import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/op
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { z } from 'zod'
 import { resolveLabelActorUserId } from '../auth'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
   createMissingCustomerLabelTablesError,
   isMissingCustomerLabelTable,
@@ -56,14 +53,17 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: translate('customers.errors.unauthorized', 'Unauthorized') }, { status: 401 })
     }
 
-    const body = labelAssignmentRequestSchema.parse(await readJsonSafe(req, {}))
+    let body = labelAssignmentRequestSchema.parse(await readJsonSafe(req, {}))
     const scope = await resolveOrganizationScopeForRequest({
       container,
       auth,
       request: req,
       selectedId: body.organizationId ?? undefined,
     })
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveWriteOrganizationIdOrDeny(scope, auth, {
+      requestedOrganizationId: body.organizationId ?? getSelectedOrganizationFromRequest(req),
+      translate,
+    })
     if (!organizationId) {
       throw new CrudHttpError(400, { error: translate('customers.errors.organization_required', 'Organization context is required') })
     }
@@ -92,7 +92,7 @@ export async function POST(req: Request) {
       throw new CrudHttpError(500, { error: translate('customers.errors.internal', 'Internal error') })
     }
     const requiredFeature = resolveRequiredFeature(entityKind)
-    const hasFeature = await rbac.userHasAllFeatures(actorUserId, [requiredFeature], {
+    const hasFeature = await rbac.userHasAllFeatures(auth.sub, [requiredFeature], {
       tenantId: auth.tenantId,
       organizationId,
     })
@@ -100,19 +100,23 @@ export async function POST(req: Request) {
       throw new CrudHttpError(403, { error: translate('customers.errors.access_denied', 'Access denied') })
     }
 
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId,
-      userId: actorUserId,
-      resourceKind,
-      resourceId: body.entityId,
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: body,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req,
+      auth: { tenantId: auth.tenantId, organizationId, userId: actorUserId, featurePrincipalId: auth.sub },
+      input: {
+        resourceKind,
+        resourceId: body.entityId,
+        operation: 'custom',
+        mutationPayload: body,
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      body = labelAssignmentRequestSchema.parse({ ...guardResult.modifiedPayload, entityId: body.entityId })
     }
 
     const commandInput = labelAssignCommandSchema.parse({
@@ -138,19 +142,7 @@ export async function POST(req: Request) {
       },
     )
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId,
-        userId: actorUserId,
-        resourceKind,
-        resourceId: body.entityId,
-        operation: 'custom',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const response = NextResponse.json({ id: result.assignmentId }, { status: result.created ? 201 : 200 })
     if (result.created && logEntry?.undoToken && logEntry.id && logEntry.commandId) {
@@ -190,7 +182,7 @@ export async function POST(req: Request) {
 }
 
 const responseSchema = z.object({ id: z.string().uuid() })
-const errorSchema = z.object({ error: z.string() })
+const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Customers',
@@ -205,6 +197,7 @@ export const openApi: OpenApiRouteDoc = {
       ],
       errors: [
         { status: 404, description: 'Label or entity not found', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },
       ],
     },
   },

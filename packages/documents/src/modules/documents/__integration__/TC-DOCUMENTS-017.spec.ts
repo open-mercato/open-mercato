@@ -20,6 +20,7 @@ import {
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { expectId, getTokenContext, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { DOCUMENTS_REALTIME_SETUP_GUIDE_URL } from '../lib/constants'
 import {
   COLLAB_INTEGRATION_ENABLED,
   COLLAB_INTEGRATION_SKIP_REASON,
@@ -194,6 +195,15 @@ test.describe('TC-DOCUMENTS-017: realtime rollover, pages, PDF, and record snaps
 
       await expect(page.getByText('Realtime unavailable', { exact: true })).toBeVisible()
       await expect(page.getByText('Realtime is unavailable — changes are saved in single-user mode.')).toBeVisible()
+      await expect(page.getByRole('link', { name: 'Realtime setup guide', exact: true })).toHaveAttribute(
+        'href',
+        DOCUMENTS_REALTIME_SETUP_GUIDE_URL,
+      )
+      const backlinks = await apiRequest(request, 'GET', `/api/documents?entityType=document&entityId=${document.id}`, { token })
+      expect(backlinks.status()).toBe(200)
+      expect(await readJsonSafe<{ items: unknown[] }>(backlinks)).toMatchObject({ items: [] })
+      await expect(page.getByText('No documents reference this one yet.', { exact: true })).toBeVisible()
+      await expect(page.getByText('Failed to load related records.', { exact: true })).toHaveCount(0)
       const editor = page.locator('.ProseMirror:visible').first()
       await expect(editor).toBeVisible()
 
@@ -247,6 +257,17 @@ test.describe('TC-DOCUMENTS-017: realtime rollover, pages, PDF, and record snaps
       await page.getByRole('button', { name: 'Save', exact: true }).click()
       expect((await rejectedSave).status()).toBe(409)
       await expect(page.getByTestId('record-conflict-banner')).toBeVisible()
+      await expect(editor).toHaveAttribute('contenteditable', 'false')
+      await expect(editor).toContainText(rejectedMarker.trim())
+      await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
+      const [draft] = await Promise.all([
+        page.waitForEvent('download'),
+        page.getByRole('button', { name: 'Download draft text', exact: true }).click(),
+      ])
+      const stream = await draft.createReadStream()
+      const chunks: Buffer[] = []
+      for await (const chunk of stream) chunks.push(Buffer.from(chunk))
+      expect(Buffer.concat(chunks).toString('utf8')).toContain(rejectedMarker.trim())
 
       const afterConflictResponse = await apiRequest(
         request,
@@ -430,6 +451,21 @@ test.describe('TC-DOCUMENTS-017: realtime rollover, pages, PDF, and record snaps
       await expect(secondPage.getByRole('button', { name: 'Bold' })).toHaveCount(0)
       await expect(editor).not.toContainText(forbiddenQueuedEdit)
       expect((await firstDowngradeRenewal).status()).toBe(200)
+
+      // The detail page still has its original editor capabilities. A newly
+      // read-only session must never send a local pagination snapshot.
+      for (const [format, name] of [['docx', 'Word (.docx)'], ['pdf', 'PDF']] as const) {
+        await secondPage.getByRole('button', { name: 'Export', exact: true }).click()
+        const [viewerExport] = await Promise.all([
+          secondPage.waitForResponse((response) => {
+            const url = new URL(response.url())
+            return url.pathname === `/api/documents/${document!.id}/export` && url.searchParams.get('format') === format
+          }),
+          secondPage.getByRole('menuitem', { name, exact: true }).click(),
+        ])
+        expect(viewerExport.request().method()).toBe('GET')
+        expect(viewerExport.status()).toBe(200)
+      }
 
       const pdfResponse = await apiRequest(
         request,

@@ -1,12 +1,14 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
@@ -15,7 +17,11 @@ import {
   ExternalConversation,
   ExternalMessage,
   MessageChannelLink,
+  SystemEmailDelivery,
 } from '../../../data/entities'
+import { resolveDefaultEmailFromAddress } from '@open-mercato/shared/lib/email/config'
+import { prepareSystemEmailBody } from '../../../lib/system-email'
+import { enqueueSystemEmailDelivery } from '../../../lib/system-email-queue'
 import { ChannelAccessDeniedError, assertCanManageChannel } from '../../../lib/access-control'
 import {
   COMMUNICATION_CHANNELS_CONNECT_CREDENTIAL_CHANNEL_COMMAND_ID,
@@ -110,6 +116,14 @@ const connectChannelSchema = z.object({
    */
   providerFlavor: z.enum(['email', 'chat']).optional(),
   /**
+   * Connect the channel as a tenant-wide shared channel (`user_id = NULL`) instead
+   * of a personal one owned by the caller. A conversation on a shared channel has
+   * no default assignee, so its inbound messages are the "unassigned" ones the
+   * inbox lists for every operator (#6106); a personal channel routes every
+   * inbound message to its owner.
+   */
+  shared: z.boolean().optional(),
+  /**
    * TEST-ONLY: rewrite the connected stub channel's `provider_key` to this value.
    *
    * Routes that a provider package owns filter on their own `provider_key`, and
@@ -156,6 +170,7 @@ const ingestInboundSchema = z.object({
   /** Honored by the email stub only; chat frames carry no subject. */
   subject: z.string().max(500).optional(),
   body: z.string().max(50_000).optional(),
+  html: z.string().max(50_000).optional(),
   externalMessageId: z.string().min(1).max(255),
   externalConversationId: z.string().min(1).max(255),
 })
@@ -243,6 +258,24 @@ const inspectMessageLinksSchema = z.object({
   messageId: z.string().uuid(),
 })
 
+/**
+ * Queue a system email exactly as `sendEmail({ delivery: 'queued' })` would, and return the delivery
+ * row id so a test can follow the worker. Combine with the test-seed subject markers
+ * (`[test-seed:fail-transient-once]`, `[test-seed:fail-permanent]`) to exercise retries.
+ */
+const queueSystemEmailSchema = z.object({
+  action: z.literal('queue-system-email'),
+  to: z.string().email().max(320),
+  subject: z.string().min(1).max(500),
+  text: z.string().min(1).max(10_000),
+})
+
+/** Delivery-state view of a queued system email; never returns recipient or body content. */
+const inspectSystemEmailDeliverySchema = z.object({
+  action: z.literal('inspect-system-email-delivery'),
+  deliveryId: z.string().uuid(),
+})
+
 const bodySchema = z.discriminatedUnion('action', [
   connectChannelSchema,
   inspectMessageLinksSchema,
@@ -253,19 +286,19 @@ const bodySchema = z.discriminatedUnion('action', [
   disconnectChannelSchema,
   clearCaptureSchema,
   listCaptureSchema,
+  queueSystemEmailSchema,
+  inspectSystemEmailDeliverySchema,
 ])
 
 const logger = createLogger('communication_channels').child({ component: 'test-seed' })
 
 const TEST_SEED_CONVERSATION_PREFIX = 'inbound-seed:'
 
-function ingestFailureResponse(err: unknown): Response {
+async function ingestFailureResponse(err: unknown): Promise<Response> {
   if (err instanceof z.ZodError) {
     return NextResponse.json({ error: err.message, issues: err.issues }, { status: 422 })
   }
-  if (isCrudHttpError(err)) {
-    return NextResponse.json(err.body, { status: err.status })
-  }
+  if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
   logger.error('ingest-inbound failed', { err })
   return NextResponse.json(
     { error: err instanceof Error ? err.message : '[internal] ingest-inbound failed' },
@@ -370,12 +403,15 @@ export async function POST(req: Request): Promise<Response> {
 
   if (body.action === 'seed-system-channel') {
     const em = (container.resolve('em') as EntityManager).fork()
-    const credentialsService = container.resolve('integrationCredentialsService') as {
+    const credentialsService = container.resolve<{
       save: (
         integrationId: string,
         credentials: Record<string, unknown>,
         scope: { organizationId: string; tenantId: string; userId?: string | null },
       ) => Promise<void>
+    } | undefined>('integrationCredentialsService', { allowUnregistered: true })
+    if (!credentialsService) {
+      return NextResponse.json({ error: 'integration_credentials_unavailable' }, { status: 503 })
     }
     await credentialsService.save(
       `channel_${TEST_SEED_PROVIDER_KEY}`,
@@ -422,6 +458,49 @@ export async function POST(req: Request): Promise<Response> {
     return NextResponse.json({ channelId: channel.id }, { status: 201 })
   }
 
+  if (body.action === 'queue-system-email') {
+    const from = resolveDefaultEmailFromAddress()
+    if (!from) {
+      return NextResponse.json({ error: 'EMAIL_FROM_NOT_CONFIGURED' }, { status: 422 })
+    }
+    const payload = {
+      to: body.to,
+      subject: body.subject,
+      text: body.text,
+      from,
+      fromIsInstanceDefault: true,
+      tenantId,
+      organizationId,
+    }
+    const deliveryId = await enqueueSystemEmailDelivery(container, payload, await prepareSystemEmailBody(payload))
+    return NextResponse.json({ deliveryId }, { status: 201 })
+  }
+
+  if (body.action === 'inspect-system-email-delivery') {
+    const em = (container.resolve('em') as EntityManager).fork()
+    const delivery = await findOneWithDecryption(
+      em,
+      SystemEmailDelivery,
+      { id: body.deliveryId, tenantId },
+      undefined,
+      { tenantId, organizationId },
+    )
+    if (!delivery) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    }
+    return NextResponse.json({
+      id: delivery.id,
+      status: delivery.status,
+      attempts: delivery.attempts,
+      providerKey: delivery.providerKey ?? null,
+      lastError: delivery.lastError ?? null,
+      sentAt: delivery.sentAt?.toISOString() ?? null,
+      hasContent: Boolean(
+        delivery.recipient || delivery.subject || delivery.htmlBody || delivery.textBody || delivery.attachments,
+      ),
+    })
+  }
+
   if (body.action === 'disconnect-channel') {
     const commandBus = container.resolve('commandBus') as CommandBus
     const { result } = await commandBus.execute<DisconnectChannelInput, DisconnectChannelResult>(
@@ -447,6 +526,14 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   if (body.action === 'connect-channel') {
+    if (body.shared) {
+      const rbac = container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
+      const canConnect = await rbac.userHasAllFeatures(userId, ['communication_channels.connect_tenant_channel'], {
+        tenantId,
+        organizationId,
+      })
+      if (!canConnect) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
     const stamp = Date.now()
     const commandBus = container.resolve('commandBus') as CommandBus
     const isChatFlavor = body.providerFlavor === 'chat'
@@ -466,7 +553,7 @@ export async function POST(req: Request): Promise<Response> {
       displayName:
         body.displayName ?? `Test Seed ${isChatFlavor ? 'Chat ' : ''}Channel ${stamp}`,
       credentials,
-      userId,
+      userId: body.shared ? null : userId,
       scope: { tenantId, organizationId },
     }
     const { result } = await commandBus.execute<
@@ -666,6 +753,7 @@ export async function POST(req: Request): Promise<Response> {
           senderDisplayName: body.senderDisplayName,
           ...(body.subject !== undefined ? { subject: body.subject } : {}),
           body: body.body ?? '',
+          ...(body.html !== undefined ? { html: body.html } : {}),
         },
         eventType: 'message',
         metadata: {},
@@ -717,7 +805,7 @@ export async function POST(req: Request): Promise<Response> {
         channelLinkId: result.channelLinkId ?? null,
         channelType: ownedChannel.channelType,
       },
-      { status: 201 },
+      { status: result.status === 'skipped' ? 200 : 201 },
     )
   }
 
@@ -753,7 +841,7 @@ export async function POST(req: Request): Promise<Response> {
     messageId,
     externalConversationId: conversation.id,
     providerKey,
-    channelType: 'email',
+    channelType: ownedChannel.channelType,
     direction: 'inbound',
     deliveryStatus: 'delivered',
     channelPayload: {
@@ -820,7 +908,7 @@ export const openApi = {
   methods: {
     POST: {
       summary:
-        'Test-only: seed a connected channel, ingest a real inbound message, emit a seeded inbound link, or purge one (env-gated)',
+        'Test-only: seed a connected channel, ingest a real inbound message, emit a seeded inbound link, purge one, or queue and inspect a system email delivery (env-gated)',
       tags: ['CommunicationChannels'],
       responses: [
         { status: 201, description: 'Channel seeded / inbound message emitted' },

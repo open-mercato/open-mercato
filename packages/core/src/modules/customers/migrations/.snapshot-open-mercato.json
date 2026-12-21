@@ -444,6 +444,23 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "custom_values": {
+          "name": "custom_values",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
+        },
         "entity_id": {
           "name": "entity_id",
           "type": "uuid",
@@ -580,6 +597,23 @@
           "enumItems": [],
           "mappedType": "uuid"
         },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "postal_code": {
           "name": "postal_code",
           "type": "text",
@@ -599,6 +633,23 @@
         },
         "purpose": {
           "name": "purpose",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "recipient_name": {
+          "name": "recipient_name",
           "type": "text",
           "unsigned": false,
           "autoincrement": false,
@@ -676,6 +727,15 @@
           "keyName": "customer_addresses_entity_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_addresses_located_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_addresses_located_idx\" on \"customer_addresses\" (\"tenant_id\", \"organization_id\", \"entity_id\") where \"latitude\" is not null and \"longitude\" is not null"
         },
         {
           "columnNames": [
@@ -1048,6 +1108,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "domain_hash": {
+          "name": "domain_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "entity_id": {
           "name": "entity_id",
           "type": "uuid",
@@ -1123,6 +1200,23 @@
           "autoincrement": false,
           "primary": false,
           "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "parent_company_id": {
+          "name": "parent_company_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
           "unique": false,
           "length": null,
           "precision": null,
@@ -1222,6 +1316,18 @@
       "indexes": [
         {
           "columnNames": [
+            "tenant_id",
+            "organization_id",
+            "domain_hash"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_companies_domain_hash_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
             "entity_id"
           ],
           "composite": false,
@@ -1238,6 +1344,18 @@
           "composite": true,
           "constraint": false,
           "keyName": "customer_companies_org_tenant_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "parent_company_id",
+            "tenant_id",
+            "organization_id"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_companies_parent_company_idx",
           "primary": false,
           "unique": false
         },
@@ -1274,6 +1392,19 @@
             "id"
           ],
           "referencedTableName": "public.customer_entities"
+        },
+        "customer_companies_parent_company_id_foreign": {
+          "columnNames": [
+            "parent_company_id"
+          ],
+          "constraintName": "customer_companies_parent_company_id_foreign",
+          "localTableName": "public.customer_companies",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.customer_entities",
+          "updateRule": "cascade",
+          "deleteRule": "restrict"
         }
       },
       "comment": null
@@ -1499,6 +1630,540 @@
             "id"
           ],
           "referencedTableName": "public.customer_entities"
+        }
+      },
+      "comment": null
+    },
+    {
+      "name": "customer_company_identifiers",
+      "schema": "public",
+      "columns": {
+        "category": {
+          "name": "category",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "company_entity_id": {
+          "name": "company_entity_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "country": {
+          "name": "country",
+          "type": "varchar(2)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 2,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "string"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": true,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "gen_random_uuid()",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "is_primary": {
+          "name": "is_primary",
+          "type": "boolean",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "false",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "boolean"
+        },
+        "normalization_version": {
+          "name": "normalization_version",
+          "type": "int",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "integer"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "raw_value": {
+          "name": "raw_value",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "type": {
+          "name": "type",
+          "type": "varchar(64)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": 64,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "string"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "value": {
+          "name": "value",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "value_hash": {
+          "name": "value_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "verification_source": {
+          "name": "verification_source",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "verified_at": {
+          "name": "verified_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        }
+      },
+      "indexes": [
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_company_identifiers_active_unique",
+          "primary": false,
+          "unique": false,
+          "expression": "create unique index \"customer_company_identifiers_active_unique\" on \"customer_company_identifiers\" (\"tenant_id\", \"organization_id\", \"category\", \"type\", \"country\", \"value_hash\", \"company_entity_id\") nulls not distinct where \"deleted_at\" is null and \"value_hash\" is not null"
+        },
+        {
+          "columnNames": [
+            "tenant_id",
+            "organization_id",
+            "company_entity_id",
+            "deleted_at",
+            "id"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_company_identifiers_company_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "id"
+          ],
+          "composite": false,
+          "constraint": true,
+          "keyName": "customer_company_identifiers_pkey",
+          "primary": true,
+          "unique": true
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_company_identifiers_primary_unique",
+          "primary": false,
+          "unique": false,
+          "expression": "create unique index \"customer_company_identifiers_primary_unique\" on \"customer_company_identifiers\" (\"tenant_id\", \"organization_id\", \"company_entity_id\") where \"deleted_at\" is null and \"is_primary\""
+        }
+      ],
+      "checks": [
+        {
+          "name": "customer_company_identifiers_category_chk",
+          "expression": "\"category\" = 'tax' or (\"category\" = 'registration' and not \"is_primary\")",
+          "definition": "check (\"category\" = 'tax' or (\"category\" = 'registration' and not \"is_primary\"))"
+        },
+        {
+          "name": "customer_company_identifiers_country_chk",
+          "expression": "\"country\" is not null or (\"category\" = 'tax' and \"type\" = 'generic_tax')",
+          "definition": "check (\"country\" is not null or (\"category\" = 'tax' and \"type\" = 'generic_tax'))"
+        },
+        {
+          "name": "customer_company_identifiers_hash_chk",
+          "expression": "\"value_hash\" is null or \"value_hash\" like 'v2:%'",
+          "definition": "check (\"value_hash\" is null or \"value_hash\" like 'v2:%')"
+        }
+      ],
+      "triggers": [],
+      "foreignKeys": {
+        "customer_company_identifiers_company_entity_id_foreign": {
+          "columnNames": [
+            "company_entity_id"
+          ],
+          "constraintName": "customer_company_identifiers_company_entity_id_foreign",
+          "localTableName": "public.customer_company_identifiers",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.customer_entities",
+          "updateRule": "cascade",
+          "deleteRule": "restrict"
+        }
+      },
+      "comment": null
+    },
+    {
+      "name": "customer_company_relationship_types",
+      "schema": "public",
+      "columns": {
+        "company_entity_id": {
+          "name": "company_entity_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": true,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": "now()",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": true,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "gen_random_uuid()",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "relationship_type": {
+          "name": "relationship_type",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        }
+      },
+      "indexes": [
+        {
+          "columnNames": [
+            "company_entity_id",
+            "relationship_type"
+          ],
+          "composite": true,
+          "constraint": true,
+          "keyName": "customer_company_relationship_types_company_value_uq",
+          "primary": false,
+          "unique": true
+        },
+        {
+          "columnNames": [
+            "id"
+          ],
+          "composite": false,
+          "constraint": true,
+          "keyName": "customer_company_relationship_types_pkey",
+          "primary": true,
+          "unique": true
+        },
+        {
+          "columnNames": [
+            "tenant_id",
+            "organization_id",
+            "relationship_type"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_company_relationship_types_scope_value_idx",
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "checks": [],
+      "triggers": [],
+      "foreignKeys": {
+        "customer_company_relationship_types_company_entity_id_foreign": {
+          "columnNames": [
+            "company_entity_id"
+          ],
+          "constraintName": "customer_company_relationship_types_company_entity_id_foreign",
+          "localTableName": "public.customer_company_relationship_types",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.customer_entities",
+          "updateRule": "cascade",
+          "deleteRule": "cascade"
         }
       },
       "comment": null
@@ -2176,6 +2841,40 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "deal_type": {
+          "name": "deal_type",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "deleted_at": {
           "name": "deleted_at",
           "type": "timestamptz(6)",
@@ -2534,6 +3233,15 @@
           "keyName": "customer_deals_pkey",
           "primary": true,
           "unique": true
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_deals_type_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_deals_type_idx\" on \"customer_deals\" (\"tenant_id\", \"organization_id\", \"deal_type\", \"id\") where \"deleted_at\" is null"
         }
       ],
       "checks": [],
@@ -3225,6 +3933,23 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "deleted_at": {
           "name": "deleted_at",
           "type": "timestamptz(6)",
@@ -3480,8 +4205,76 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "primary_email_hash": {
+          "name": "primary_email_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "primary_phone": {
           "name": "primary_phone",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "primary_phone_digits_hash": {
+          "name": "primary_phone_digits_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "relationship_health": {
+          "name": "relationship_health",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "relationship_health_hash": {
+          "name": "relationship_health_hash",
           "type": "text",
           "unsigned": false,
           "autoincrement": false,
@@ -3598,6 +4391,22 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "datetime"
+        },
+        "anonymized_at": {
+          "name": "anonymized_at",
+          "type": "timestamptz",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
         }
       },
       "indexes": [
@@ -3615,6 +4424,17 @@
         },
         {
           "columnNames": [
+            "primary_phone_digits_hash",
+            "organization_id"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_entities_phone_digits_hash_org_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
             "id"
           ],
           "composite": false,
@@ -3622,6 +4442,30 @@
           "keyName": "customer_entities_pkey",
           "primary": true,
           "unique": true
+        },
+        {
+          "columnNames": [
+            "tenant_id",
+            "organization_id",
+            "primary_email_hash"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_entities_primary_email_hash_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "tenant_id",
+            "organization_id",
+            "relationship_health_hash"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_entities_relationship_health_hash_idx",
+          "primary": false,
+          "unique": false
         },
         {
           "columnNames": [],
@@ -3977,6 +4821,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "body_format": {
+          "name": "body_format",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "channel_id": {
           "name": "channel_id",
           "type": "uuid",
@@ -4085,7 +4946,7 @@
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
-          "nullable": false,
+          "nullable": true,
           "unique": false,
           "length": null,
           "precision": null,
@@ -4183,6 +5044,57 @@
         },
         "location": {
           "name": "location",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "meeting_details": {
+          "name": "meeting_details",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
+        },
+        "meeting_provider": {
+          "name": "meeting_provider",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "meeting_url": {
+          "name": "meeting_url",
           "type": "text",
           "unsigned": false,
           "autoincrement": false,
@@ -4493,6 +5405,24 @@
           "columnNames": [],
           "composite": false,
           "constraint": false,
+          "keyName": "customer_interactions_deal_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_interactions_deal_idx\" on \"customer_interactions\" (\"tenant_id\", \"organization_id\", \"deal_id\") where \"deal_id\" is not null and \"deleted_at\" is null"
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_interactions_deal_last_contact_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_interactions_deal_last_contact_idx\" on \"customer_interactions\" (\"tenant_id\", \"organization_id\", \"deal_id\", \"occurred_at\" desc) where \"deleted_at\" is null and \"occurred_at\" is not null and \"status\" in ('done', 'completed') and \"interaction_type\" in ('call', 'email', 'meeting') and \"deal_id\" is not null"
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
           "keyName": "customer_interactions_email_channel_idx",
           "primary": false,
           "unique": false,
@@ -4517,6 +5447,15 @@
           "expression": "create index \"customer_interactions_email_visibility_idx\" on \"customer_interactions\" (\"entity_id\", \"interaction_type\", \"visibility\", \"author_user_id\") where \"interaction_type\" = 'email' and \"deleted_at\" is null"
         },
         {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_interactions_entity_last_contact_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_interactions_entity_last_contact_idx\" on \"customer_interactions\" (\"tenant_id\", \"organization_id\", \"entity_id\", \"occurred_at\" desc) where \"deleted_at\" is null and \"occurred_at\" is not null and \"status\" in ('done', 'completed') and \"interaction_type\" in ('call', 'email', 'meeting')"
+        },
+        {
           "columnNames": [
             "entity_id",
             "status",
@@ -4537,6 +5476,15 @@
           "primary": false,
           "unique": false,
           "expression": "create index \"customer_interactions_external_msg_idx\" on \"customer_interactions\" (\"external_message_id\") where \"external_message_id\" is not null"
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_interactions_linked_entities_gin_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_interactions_linked_entities_gin_idx\" on \"customer_interactions\" using gin (\"linked_entities\" jsonb_path_ops)"
         },
         {
           "columnNames": [
@@ -5014,6 +5962,40 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "do_not_contact": {
+          "name": "do_not_contact",
+          "type": "boolean",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "false",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "boolean"
+        },
+        "do_not_email": {
+          "name": "do_not_email",
+          "type": "boolean",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "false",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "boolean"
+        },
         "entity_id": {
           "name": "entity_id",
           "type": "uuid",
@@ -5361,6 +6343,40 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "datetime"
+        },
+        "employment_ended_on": {
+          "name": "employment_ended_on",
+          "type": "date",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "date"
+        },
+        "employment_status": {
+          "name": "employment_status",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "'active'",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
         },
         "id": {
           "name": "id",

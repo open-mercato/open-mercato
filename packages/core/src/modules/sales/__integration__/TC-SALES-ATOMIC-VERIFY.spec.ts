@@ -10,6 +10,8 @@ import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { withNextRuntime } from '../../customer_accounts/__integration__/helpers/nextRuntime'
 import { listActionLogs } from '@open-mercato/core/modules/audit_logs/__integration__/helpers/auditLogsApi'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-SALES-ATOMIC-VERIFY: backward-compatibility & data-safety verification for the
  * atomic-write refactors on the sales module.

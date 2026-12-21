@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from 'react'
-import type { UseQueryResult } from '@tanstack/react-query'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { MessageActionsProps, MessageContentProps } from '@open-mercato/shared/modules/messages/types'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -9,11 +8,13 @@ import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/u
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { omitUnavailableMessageActionHref } from '../../../lib/action-href'
 import type {
   ActionResult,
   MessageAction,
   MessageAttachment,
   MessageDetail,
+  MessageDetailDeletion,
   PendingActionConfirmation,
 } from '../types'
 import { isSafeNavigationHref, parseObjectActionId, toErrorMessage } from '../utils'
@@ -41,9 +42,10 @@ type UseMessageDetailsActionsInput = {
   id: string
   t: TranslateFn
   detail: MessageDetail | null
-  detailQuery: UseQueryResult<MessageDetail | null, Error>
+  refetchDetail: () => Promise<void>
   attachments: MessageAttachment[] | undefined
   isArchived: boolean
+  runDelete: MessageDetailDeletion['runDelete']
   onDeleted: () => void
   onMarkedUnread: () => void
   refreshDetailWithoutAutoMarkRead: () => Promise<MessageDetail | null>
@@ -67,9 +69,10 @@ export function useMessageDetailsActions({
   id,
   t,
   detail,
-  detailQuery,
+  refetchDetail,
   attachments,
   isArchived,
+  runDelete,
   onDeleted,
   onMarkedUnread,
   refreshDetailWithoutAutoMarkRead,
@@ -87,6 +90,28 @@ export function useMessageDetailsActions({
   const { runMutation, retryLastMutation } = useGuardedMutation<MessageDetailMutationContext>({
     contextId: 'messages-detail-actions',
   })
+
+  const runGuardedDelete = React.useCallback(({
+    operation,
+    context,
+    mutationPayload,
+  }: {
+    operation: () => Promise<boolean>
+    context: Omit<MessageDetailMutationContext, 'retryLastMutation'>
+    mutationPayload: Record<string, unknown>
+  }) => {
+    const mutate = () => runMutation({
+      operation,
+      context: { ...context, retryLastMutation: retryDelete },
+      mutationPayload,
+    })
+    const retryDelete = async (): Promise<boolean> => {
+      const didDelete = await runDelete(mutate).catch(() => false)
+      if (didDelete) onDeleted()
+      return didDelete
+    }
+    return runDelete(mutate)
+  }, [onDeleted, runDelete, runMutation])
 
   const requestAndRefresh = React.useCallback(async (
     url: string,
@@ -107,7 +132,7 @@ export function useMessageDetailsActions({
           if (options?.skipDetailAutoMarkRead) {
             await refreshDetailWithoutAutoMarkRead()
           } else {
-            await detailQuery.refetch()
+            await refetchDetail()
           }
         },
         context: { resourceKind: 'message', messageId: id, action: 'state-change', retryLastMutation },
@@ -124,12 +149,12 @@ export function useMessageDetailsActions({
     } finally {
       setUpdatingState(false)
     }
-  }, [detailQuery, id, refreshDetailWithoutAutoMarkRead, retryLastMutation, runMutation, t])
+  }, [id, refetchDetail, refreshDetailWithoutAutoMarkRead, retryLastMutation, runMutation, t])
 
   const handleDelete = React.useCallback(async () => {
     setUpdatingState(true)
     try {
-      await runMutation({
+      await runGuardedDelete({
         // Carry the OSS optimistic-lock header so a stale tab cannot delete a
         // concurrently-changed message; throw a status-carrying error on failure
         // so the 409 conflict surfaces on the shared RecordConflictBanner.
@@ -148,9 +173,10 @@ export function useMessageDetailsActions({
                 },
               )
             }
+            return true
           },
         ),
-        context: { resourceKind: 'message', messageId: id, action: 'delete', retryLastMutation },
+        context: { resourceKind: 'message', messageId: id, action: 'delete' },
         mutationPayload: { messageId: id, action: 'delete' },
       })
       flash(t('messages.flash.deleted', 'Message deleted.'), 'success')
@@ -171,7 +197,7 @@ export function useMessageDetailsActions({
     } finally {
       setUpdatingState(false)
     }
-  }, [detail?.updatedAt, id, onDeleted, retryLastMutation, runMutation, t])
+  }, [detail?.updatedAt, id, onDeleted, runGuardedDelete, t])
 
   const runConversationAction = React.useCallback(async (
     action: ConversationActionKind,
@@ -184,8 +210,9 @@ export function useMessageDetailsActions({
     },
   ) => {
     setActiveConversationAction(action)
+    const isDelete = action === 'deleteConversation'
     try {
-      await runMutation({
+      const mutation = {
         operation: async () => {
           const call = await apiCall<{ ok?: boolean; affectedCount?: number }>(options.url, { method: options.method })
           if (!call.ok) {
@@ -194,10 +221,17 @@ export function useMessageDetailsActions({
               ?? t('messages.errors.conversationActionFailed', 'Failed to update conversation.'),
             )
           }
+          return true
         },
-        context: { resourceKind: 'conversation', messageId: id, action, retryLastMutation },
+        context: {
+          resourceKind: 'conversation' as const,
+          messageId: id,
+          action,
+        },
         mutationPayload: { messageId: id, action, url: options.url, method: options.method },
-      })
+      }
+      if (isDelete) await runGuardedDelete(mutation)
+      else await runMutation({ ...mutation, context: { ...mutation.context, retryLastMutation } })
 
       flash(options.successMessage, 'success')
 
@@ -209,7 +243,7 @@ export function useMessageDetailsActions({
       if (options.skipDetailAutoMarkRead) {
         await refreshDetailWithoutAutoMarkRead()
       } else {
-        await detailQuery.refetch()
+        await refetchDetail()
       }
     } catch (err) {
       flash(
@@ -221,7 +255,7 @@ export function useMessageDetailsActions({
     } finally {
       setActiveConversationAction(null)
     }
-  }, [detailQuery, id, refreshDetailWithoutAutoMarkRead, retryLastMutation, runMutation, t])
+  }, [id, refetchDetail, refreshDetailWithoutAutoMarkRead, retryLastMutation, runGuardedDelete, runMutation, t])
 
   const archiveConversation = React.useCallback(async (messageId?: string) => {
     const targetMessageId = messageId ?? id
@@ -332,7 +366,7 @@ export function useMessageDetailsActions({
         return
       }
 
-      await detailQuery.refetch()
+      await refetchDetail()
     } catch (err) {
       if (surfaceRecordConflict(err, t)) return
       flash(
@@ -344,7 +378,7 @@ export function useMessageDetailsActions({
     } finally {
       setExecutingActionId(null)
     }
-  }, [detail?.updatedAt, detailQuery, id, retryLastMutation, runMutation, t])
+  }, [detail?.updatedAt, id, refetchDetail, retryLastMutation, runMutation, t])
 
   const handleExecuteAction = React.useCallback(async (action: MessageAction, payload?: Record<string, unknown>) => {
     if (executingActionId || detail?.actionTaken) return
@@ -377,6 +411,19 @@ export function useMessageDetailsActions({
     }
   }, [handleConfirmPendingAction])
 
+  const renderableActionData = React.useMemo(() => {
+    const actionData = detail?.actionData
+    if (!actionData) return null
+    return {
+      ...actionData,
+      actions: actionData.actions.map((action) => (
+        action.source === 'object' || action.source === 'type_default'
+          ? action
+          : omitUnavailableMessageActionHref(action)
+      )),
+    }
+  }, [detail?.actionData])
+
   const contentProps = React.useMemo<MessageContentProps>(() => ({
     message: {
       id: detail?.id ?? '',
@@ -388,7 +435,7 @@ export function useMessageDetailsActions({
       sentAt: detail?.sentAt ? new Date(detail.sentAt) : null,
       senderName: detail?.senderName ?? undefined,
       senderUserId: detail?.senderUserId ?? '',
-      actionData: detail?.actionData ?? null,
+      actionData: renderableActionData,
       actionTaken: detail?.actionTaken ?? null,
       actionTakenAt: detail?.actionTakenAt ? new Date(detail.actionTakenAt) : null,
     },
@@ -407,24 +454,21 @@ export function useMessageDetailsActions({
       mimeType: item.mimeType,
       url: item.url,
     })),
-  }), [attachments, detail])
+  }), [attachments, detail, renderableActionData])
+
+  const messageActions = React.useMemo(() => (
+    (renderableActionData?.actions ?? []).filter((action) => !parseObjectActionId(action.id))
+  ), [renderableActionData])
 
   const handleExecuteActionById = React.useCallback<MessageActionsProps['onExecuteAction']>(async (actionId, payload) => {
-    const action = detail?.actionData?.actions?.find((entry) => {
-      if (parseObjectActionId(entry.id)) return false
-      return entry.id === actionId
-    })
+    const action = messageActions.find((entry) => entry.id === actionId)
     if (!action) return
     await handleExecuteAction(action, payload)
-  }, [detail?.actionData?.actions, handleExecuteAction])
-
-  const messageActions = React.useMemo(() => {
-    return (detail?.actionData?.actions ?? []).filter((action) => !parseObjectActionId(action.id))
-  }, [detail?.actionData?.actions])
+  }, [messageActions, handleExecuteAction])
 
   const objectActionsByObjectId = React.useMemo(() => {
     const byObjectId = new Map<string, Map<string, MessageAction>>()
-    for (const action of detail?.actionData?.actions ?? []) {
+    for (const action of renderableActionData?.actions ?? []) {
       const parsed = parseObjectActionId(action.id)
       if (!parsed) continue
       const current = byObjectId.get(parsed.objectId) ?? new Map<string, MessageAction>()
@@ -432,7 +476,7 @@ export function useMessageDetailsActions({
       byObjectId.set(parsed.objectId, current)
     }
     return byObjectId
-  }, [detail?.actionData?.actions])
+  }, [renderableActionData])
 
   const toggleRead = React.useCallback(async () => {
     if (detail?.isRead) {

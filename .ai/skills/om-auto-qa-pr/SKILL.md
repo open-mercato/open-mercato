@@ -22,6 +22,19 @@ This file extends the shared `om-auto-qa-pr` skill from [open-mercato/skills](ht
 - **Prices:** some seeded prices have net equal to gross at 23% tax. Create a price with correct net and gross before judging a total.
 - **Toggles:** some features sit behind a tenant feature toggle that is off by default. Check the PR and the module for one, and switch it on in the UI.
 
+## Follow-up integration test gate (Step 12)
+
+Map the upstream step-12 coverage-gap gate (`skip` | `extend-existing` | `api-only` | `browser-ui`) to Open Mercato's test layout:
+
+- **Existing backend coverage:** real-PostgreSQL Jest suites (`*.pg.test.ts`), route/unit suites, and existing module `__integration__/TC-*.spec.ts` specs verified during QA all count as coverage for backend behavior.
+- **Outcome mappings:**
+  - `skip` — backend-only change already covered by `*.pg.test.ts` / route tests and existing `TC-*.spec.ts`, or a refactor/config/docs change with no new integration/UI regression surface.
+  - `extend-existing` — a small uncovered edge case fits as one extra assertion in an existing `TC-*.spec.ts`; name that file and the exact assertion instead of proposing a new spec.
+  - `api-only` — the uncovered gap is runtime Next.js/DI/registry/ACL/org-scope wiring with no UI change; propose a lightweight Playwright `request`-only spec (no browser launch or UI login).
+  - `browser-ui` — only when the PR changed UI components/pages/client state or fixed a browser-only regression not covered by existing specs.
+- **Placement:** name the owning module's `packages/<pkg>/src/modules/<module>/__integration__/` path (or the owning package/app `__integration__/` path such as `packages/ui/__integration__/` or `apps/mercato/src/modules/<module>/__integration__/`) so CI's `OM_INTEGRATION_MODULES` scope runs it on the right PRs.
+- **Temporary bridge (remove once `.ai/skills/tiers.json` bumps `external.ref` past `open-mercato/skills#218`):** when running against an older pinned upstream copy with an unconditional step-12 comment rule, apply the gate above when `HAS_UI_TEST` is `false`. On `skip`, post **no** new PR comment, append the one-line skip reason to `report.json` `notes`, and update any superseded `## 🧪 Follow-up:` comment in place when the tracker supports comment updates (otherwise leave it untouched). Otherwise, post one PR comment — or update an existing comment matching the stable `## 🧪 Follow-up:` prefix in place when supported (or append to `report.md` in local mode) — with `**Layer:**` and a one-sentence `**Uncovered gap:**`, scoped strictly to the uncovered PR delta (never bundling unrelated walkthrough checks such as generic narrow-role `403` or mobile-viewport checks).
+
 ## Feeding the checklist
 
 When a human finds a bug this skill missed, add one line to the matching section of the checklist in the same PR as the fix, or in a QA follow-up.

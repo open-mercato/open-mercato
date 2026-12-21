@@ -1,3 +1,4 @@
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { COMMUNICATION_CHANNELS_QUEUES } from '@open-mercato/core/modules/communication_channels/lib/queue'
 import { setDiscordRestClient, type DiscordRestClient } from '../../lib/discord-rest'
 import type { DispatchableInteraction } from '../../lib/interactions-dispatch'
@@ -6,6 +7,8 @@ import { DiscordInteractionType } from '../../lib/interactions-verify'
 import handle from '../discord-interactions'
 
 const enqueue = jest.fn(async () => {})
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: jest.fn() }))
 
 jest.mock('@open-mercato/core/modules/communication_channels/lib/queue', () => {
   const actual = jest.requireActual('@open-mercato/core/modules/communication_channels/lib/queue')
@@ -148,5 +151,47 @@ describe('discord interactions worker', () => {
 
     expect(enqueue).not.toHaveBeenCalled()
     expect(client.editOriginalInteractionResponse).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('discord interactions worker — user-owned channel credentials', () => {
+  const userScope = { tenantId: 't-1', organizationId: 'o-1', userId: 'u-1' }
+
+  function userContext() {
+    const resolveById = jest.fn(async () => credentials)
+    const scopeResolve = jest.fn(async () => null)
+    const services: Record<string, unknown> = {
+      integrationCredentialsService: { resolve: scopeResolve, resolveById },
+      em: { fork: () => ({}) },
+    }
+    return { resolve: <T = unknown>(name: string): T => services[name] as T, resolveById, scopeResolve }
+  }
+
+  it('reads the row named on the job, never the scope row', async () => {
+    const client = restClient()
+    const ctx = userContext()
+
+    await handle({ payload: payload({ credentialScope: userScope, credentialsRef: 'row-1' }) } as never, ctx as never)
+
+    expect(ctx.resolveById).toHaveBeenCalledWith('row-1', 'channel_discord', userScope)
+    expect(ctx.scopeResolve).not.toHaveBeenCalled()
+    expect(client.editOriginalInteractionResponse).toHaveBeenCalledTimes(1)
+  })
+
+  it('looks the row up on the channel for a job queued without one', async () => {
+    restClient()
+    const ctx = userContext()
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ credentialsRef: 'row-from-channel' } as never)
+
+    await handle({ payload: payload({ credentialScope: userScope }) } as never, ctx as never)
+
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining(userScope),
+      undefined,
+      { tenantId: userScope.tenantId, organizationId: userScope.organizationId },
+    )
+    expect(ctx.resolveById).toHaveBeenCalledWith('row-from-channel', 'channel_discord', userScope)
   })
 })

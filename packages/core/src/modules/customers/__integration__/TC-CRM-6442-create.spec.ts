@@ -6,6 +6,8 @@ import {
 } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 
+export const integrationMeta = { optionalModules: ['staff'] }
+
 /**
  * Deal owner assignment from both create paths.
  *

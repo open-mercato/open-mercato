@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { enforcementPolicySchema } from '../../data/validators'
-import { EnforcementScope } from '../../data/entities'
+import { EnforcementAudience, EnforcementScope } from '../../data/entities'
 import { buildSecurityOpenApi, securityErrorSchema } from '../openapi'
 import { securityApiError } from '../i18n'
 import {
@@ -12,9 +12,20 @@ import {
   resolveActorContext,
   resolveEnforcementContext,
 } from './_shared'
+import {
+  assertEnforcementAudienceAccess,
+  resolveEnforcementAudienceAccess,
+} from './_access'
+import {
+  findUnsupportedEnforcementAllowedMethods,
+  buildUnsupportedAllowedMethodsError,
+  normalizeEnforcementAllowedMethods,
+  tryResolveMfaProviderRegistry,
+} from '../../lib/enforcement-allowed-methods'
 
 const enforcementPolicyResponseSchema = z.object({
   id: z.string().uuid(),
+  audience: z.nativeEnum(EnforcementAudience),
   scope: z.nativeEnum(EnforcementScope),
   tenantId: z.string().uuid().nullable(),
   tenantName: z.string().nullable(),
@@ -38,11 +49,12 @@ const createEnforcementPolicyResponseSchema = z.object({
 
 const listQuerySchema = z.object({
   scope: z.nativeEnum(EnforcementScope).optional(),
+  audience: z.nativeEnum(EnforcementAudience).optional(),
 })
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['security.admin.manage'] },
-  POST: { requireAuth: true, requireFeatures: ['security.admin.manage'] },
+  GET: { requireAuth: true },
+  POST: { requireAuth: true },
 }
 
 export async function GET(req: Request) {
@@ -53,13 +65,31 @@ export async function GET(req: Request) {
     const url = new URL(req.url)
     const parsedQuery = listQuerySchema.safeParse({
       scope: url.searchParams.get('scope') ?? undefined,
+      audience: url.searchParams.get('audience') ?? undefined,
     })
     if (!parsedQuery.success) {
       return securityApiError(400, 'Invalid query parameters', { issues: parsedQuery.error.issues })
     }
 
+    const access = await resolveEnforcementAudienceAccess(context)
+    const requestedAudience = parsedQuery.data.audience
+    let audience: EnforcementAudience | undefined = requestedAudience
+    if (requestedAudience === EnforcementAudience.BACKOFFICE && !access.backoffice) {
+      return securityApiError(403, 'Forbidden')
+    }
+    if (requestedAudience === EnforcementAudience.PORTAL && !access.portal) {
+      return securityApiError(403, 'Forbidden')
+    }
+    if (!requestedAudience && !access.backoffice) {
+      if (!access.portal) return securityApiError(403, 'Forbidden')
+      audience = EnforcementAudience.PORTAL
+    }
+
     const actor = await resolveActorContext(context)
-    const policies = await context.enforcementService.listPolicies(parsedQuery.data, actor)
+    const policies = await context.enforcementService.listPolicies(
+      { scope: parsedQuery.data.scope, audience },
+      actor,
+    )
     return NextResponse.json({
       items: await attachPolicyScopeNames(context.container, policies),
     })
@@ -85,14 +115,30 @@ export async function POST(req: Request) {
   }
 
   try {
+    const effectiveAudience = parsedBody.data.audience ?? EnforcementAudience.BACKOFFICE
+    await assertEnforcementAudienceAccess(context, effectiveAudience)
     await assertActorOwnsEnforcementScope(
       context,
       parsedBody.data.scope,
       scopeIdFromPolicyInput(parsedBody.data),
     )
+    const unsupportedMethods = findUnsupportedEnforcementAllowedMethods(
+      effectiveAudience,
+      parsedBody.data.allowedMethods,
+      tryResolveMfaProviderRegistry(context.container),
+    )
+    if (unsupportedMethods.length > 0) {
+      return securityApiError(400, buildUnsupportedAllowedMethodsError(effectiveAudience, unsupportedMethods))
+    }
+    const normalizedInput = parsedBody.data.allowedMethods === undefined
+      ? parsedBody.data
+      : {
+          ...parsedBody.data,
+          allowedMethods: normalizeEnforcementAllowedMethods(parsedBody.data.allowedMethods),
+        }
     const commandBus = context.container.resolve<CommandBus>('commandBus')
     const { result } = await commandBus.execute('security.enforcement.create', {
-      input: parsedBody.data,
+      input: normalizedInput,
       ctx: context.commandContext,
     })
     return NextResponse.json(result, { status: 201 })
@@ -128,6 +174,7 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid query parameters', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 403, description: 'Missing the feature required for the requested audience', schema: securityErrorSchema },
       ],
     },
     POST: {

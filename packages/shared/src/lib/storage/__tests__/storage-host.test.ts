@@ -1,0 +1,297 @@
+/** @jest-environment node */
+
+import {
+  defineStorageDriver,
+  defineStorageProviderRegistration,
+  isStorageDriverError,
+  registerStorageProviderManifest,
+  resetStorageProviderManifestForTests,
+  type StorageDriverError,
+  type StorageDriverInstance,
+} from '../storage-driver'
+import {
+  getStorageProviderCatalog,
+  registerLegacyStorageDriver,
+  registerStorageCredentialEnhancer,
+  resetStorageHostForTests,
+  resolveStorageProvider,
+  validatePartitionProviderConfig,
+} from '../storage-host'
+
+function makeDummyInstance(key: string, providerId: string): StorageDriverInstance {
+  return {
+    key,
+    providerId,
+    capabilities: {
+      streamingUpload: true,
+      streamingDownload: true,
+      conditionalCreateOnly: true,
+      signedUrls: true,
+      listObjects: true,
+      pendingUploadCleanup: true,
+    },
+    prepareStoragePath: ({ orgId, tenantId, fileName }) => `org_${orgId}/tenant_${tenantId}/${fileName}`,
+    store: async ({ storagePath, fileName }) => ({ storagePath: storagePath ?? fileName }),
+    read: async () => ({ buffer: Buffer.from('ok') }),
+    delete: async () => undefined,
+    deleteStrict: async () => undefined,
+    toLocalPath: async () => ({ filePath: '/tmp/dummy', cleanup: async () => undefined }),
+  }
+}
+
+describe('storage-host', () => {
+  beforeEach(() => {
+    resetStorageProviderManifestForTests()
+    resetStorageHostForTests()
+  })
+
+  it('fails closed with edition_unavailable BEFORE calling load(), settings(), or create() when Enterprise is disabled', async () => {
+    const loadSpy = jest.fn()
+    const settingsSpy = jest.fn(() => ({ bucket: 'ent-bucket' }))
+    const reg = defineStorageProviderRegistration({
+      packageMetadata: {
+        name: '@open-mercato/enterprise-storage-cloudflare-r2',
+        openMercato: {
+          storageDriver: {
+            contractVersion: 1,
+            id: 'open-mercato/cloudflare-r2',
+            driverKey: 'cloudflare-r2',
+            mode: 'remote',
+            edition: 'enterprise',
+            labelKey: 'attachments.storageProviders.cloudflareR2.label',
+            defaultLabel: 'Cloudflare R2',
+            credentialModes: ['env'],
+            configFields: [
+              { key: 'bucket', type: 'text', labelKey: 'b', defaultLabel: 'Bucket' },
+              {
+                key: 'credentialsEnvPrefix',
+                type: 'text',
+                superAdminOrAllowlistedOnly: true,
+                labelKey: 'p',
+                defaultLabel: 'Prefix',
+              },
+            ],
+            requiredEnv: [{ envVar: 'OM_STORAGE_R2_ACCOUNT_ID', defaultHint: 'Account ID' }],
+          },
+        },
+      },
+      load: loadSpy,
+      settings: settingsSpy,
+    })
+
+    registerStorageProviderManifest([reg])
+
+    const env = { OM_ENABLE_ENTERPRISE_MODULES: 'false', OM_ATTACHMENT_STORAGE_POLICY: 'legacy' }
+    await expect(resolveStorageProvider('cloudflare-r2', { env })).rejects.toMatchObject({
+      code: 'edition_unavailable',
+    })
+    expect(loadSpy).not.toHaveBeenCalled()
+    expect(settingsSpy).not.toHaveBeenCalled()
+
+    // Catalog reports enterprise_required with empty configFields
+    const catalog = getStorageProviderCatalog(env)
+    const r2 = catalog.find((entry) => entry.driverKey === 'cloudflare-r2')
+    expect(r2).toBeDefined()
+    expect(r2?.status).toBe('enterprise_required')
+    expect(r2?.configFields).toEqual([])
+    expect(r2?.missingEnv.some((m) => m.envVar === 'OM_ENABLE_ENTERPRISE_MODULES')).toBe(true)
+
+    // Static disabled S3 is projected when OM_ENABLE_STORAGE_S3 is unset
+    const s3 = catalog.find((entry) => entry.driverKey === 's3')
+    expect(s3?.status).toBe('disabled')
+    expect(s3?.configFields).toEqual([])
+  })
+
+  it('enforces superAdminOrAllowlistedOnly on Enterprise credentialsEnvPrefix', async () => {
+    const createSpy = jest.fn(() => makeDummyInstance('cloudflare-r2', 'open-mercato/cloudflare-r2'))
+    const def = defineStorageDriver({
+      contractVersion: 1,
+      id: 'open-mercato/cloudflare-r2',
+      driverKey: 'cloudflare-r2',
+      mode: 'remote',
+      edition: 'enterprise',
+      capabilities: {
+        streamingUpload: true,
+        streamingDownload: true,
+        conditionalCreateOnly: true,
+        signedUrls: true,
+        listObjects: true,
+        pendingUploadCleanup: true,
+      },
+      settingsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+      configSchema: { safeParse: (v) => ({ success: true, data: v as Record<string, unknown> }) },
+      validateConfig: () => true,
+      create: createSpy,
+    })
+    const reg = defineStorageProviderRegistration({
+      packageMetadata: {
+        name: '@open-mercato/enterprise-storage-cloudflare-r2',
+        openMercato: {
+          storageDriver: {
+            contractVersion: 1,
+            id: 'open-mercato/cloudflare-r2',
+            driverKey: 'cloudflare-r2',
+            mode: 'remote',
+            edition: 'enterprise',
+            credentialModes: ['env'],
+            configFields: [
+              {
+                key: 'credentialsEnvPrefix',
+                type: 'text',
+                superAdminOrAllowlistedOnly: true,
+                labelKey: 'p',
+                defaultLabel: 'Prefix',
+              },
+            ],
+          },
+        },
+      },
+      load: async () => def,
+    })
+    registerStorageProviderManifest([reg])
+
+    const env = { OM_ENABLE_ENTERPRISE_MODULES: 'true' }
+    await expect(
+      resolveStorageProvider('cloudflare-r2', {
+        env,
+        config: { credentialsEnvPrefix: 'OTHER_TENANT' },
+        isSuperAdmin: false,
+      }),
+    ).rejects.toMatchObject({ code: 'permission_denied' })
+
+    // Allowlisted prefix succeeds for non-superadmin
+    const allowEnv = {
+      OM_ENABLE_ENTERPRISE_MODULES: 'true',
+      OM_STORAGE_R2_ALLOWED_CREDENTIAL_PREFIXES: 'TENANT_A,TENANT_B',
+    }
+    const driver = await resolveStorageProvider('cloudflare-r2', {
+      env: allowEnv,
+      config: { credentialsEnvPrefix: 'TENANT_A' },
+      isSuperAdmin: false,
+    })
+    expect(driver.key).toBe('cloudflare-r2')
+
+    // Superadmin succeeds without allowlist
+    const superDriver = await resolveStorageProvider('cloudflare-r2', {
+      env,
+      config: { credentialsEnvPrefix: 'ADMIN_PREFIX' },
+      isSuperAdmin: true,
+    })
+    expect(superDriver.key).toBe('cloudflare-r2')
+  })
+
+  it('rejects retired keys before legacy factories and refuses legacy registration of retired keys', async () => {
+    const legacyFactory = jest.fn(() => makeDummyInstance('acme-old', 'acme/old'))
+    registerLegacyStorageDriver('acme-old', legacyFactory)
+
+    registerStorageProviderManifest([], ['acme-old'])
+
+    await expect(resolveStorageProvider('acme-old')).rejects.toMatchObject({
+      code: 'not_registered',
+    })
+    expect(legacyFactory).not.toHaveBeenCalled()
+
+    expect(() => registerLegacyStorageDriver('acme-old', legacyFactory)).toThrow()
+  })
+
+  it('invokes registered CredentialEnhancer and rejects secret keys in caller config', async () => {
+    const receivedConfigs: Record<string, unknown>[] = []
+    registerLegacyStorageDriver('s3', (cfg) => {
+      receivedConfigs.push(cfg)
+      return makeDummyInstance('s3', 'open-mercato/s3')
+    })
+    registerStorageCredentialEnhancer('s3', async (cfg, scope) => ({
+      ...cfg,
+      bucket: 'marketplace-bucket',
+      accessKeyId: 'AKIA_ENHANCED',
+      secretAccessKey: 'SECRET_ENHANCED',
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    }))
+
+    // Raw secrets in caller config are rejected
+    let caught: unknown
+    try {
+      await resolveStorageProvider('s3', {
+        scope: { tenantId: 't1', organizationId: 'o1' },
+        config: { secretAccessKey: 'leaked' },
+      })
+    } catch (err) {
+      caught = err
+    }
+    expect(isStorageDriverError(caught)).toBe(true)
+    expect((caught as StorageDriverError).code).toBe('invalid_config')
+
+    // Clean config gets Marketplace credentials enhanced
+    const driver = await resolveStorageProvider('s3', {
+      scope: { tenantId: 't1', organizationId: 'o1' },
+      config: { pathPrefix: 'invoices' },
+    })
+    expect(driver.key).toBe('s3')
+    expect(receivedConfigs[0]).toMatchObject({
+      pathPrefix: 'invoices',
+      bucket: 'marketplace-bucket',
+      accessKeyId: 'AKIA_ENHANCED',
+    })
+  })
+
+  it('validates partition provider config and rejects secret keys and unavailable enterprise providers', async () => {
+    const reg = defineStorageProviderRegistration({
+      packageMetadata: {
+        name: '@open-mercato/enterprise-storage-gcs',
+        openMercato: {
+          storageDriver: {
+            contractVersion: 1,
+            id: 'open-mercato/gcs',
+            driverKey: 'gcs',
+            mode: 'remote',
+            edition: 'enterprise',
+            defaultLabel: 'Google Cloud Storage',
+            credentialModes: ['workload_identity', 'env'],
+          },
+        },
+      },
+      load: async () =>
+        defineStorageDriver({
+          contractVersion: 1,
+          id: 'open-mercato/gcs',
+          driverKey: 'gcs',
+          mode: 'remote',
+          edition: 'enterprise',
+          capabilities: {
+            streamingUpload: true,
+            streamingDownload: true,
+            conditionalCreateOnly: true,
+            signedUrls: true,
+            listObjects: true,
+            pendingUploadCleanup: true,
+          },
+          settingsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+          configSchema: { safeParse: (v) => ({ success: true, data: v as Record<string, unknown> }) },
+          validateConfig: () => true,
+          create: () => makeDummyInstance('gcs', 'open-mercato/gcs'),
+        }),
+    })
+    registerStorageProviderManifest([reg])
+
+    const disabledRes = await validatePartitionProviderConfig('gcs', { bucket: 'b' }, {
+      env: { OM_ENABLE_ENTERPRISE_MODULES: 'false' },
+    })
+    expect(disabledRes.ok).toBe(false)
+    expect(disabledRes.status).toBe(403)
+    expect(disabledRes.code).toBe('EDITION_UNAVAILABLE')
+
+    const secretRes = await validatePartitionProviderConfig('gcs', { privateKey: 'secret' }, {
+      env: { OM_ENABLE_ENTERPRISE_MODULES: 'true' },
+    })
+    expect(secretRes.ok).toBe(false)
+    expect(secretRes.status).toBe(400)
+    expect(secretRes.code).toBe('SECRET_FIELD_FORBIDDEN')
+
+    const okRes = await validatePartitionProviderConfig('open-mercato/gcs', { bucket: 'my-gcs-bucket' }, {
+      env: { OM_ENABLE_ENTERPRISE_MODULES: 'true' },
+    })
+    expect(okRes.ok).toBe(true)
+    expect(okRes.canonicalDriverKey).toBe('gcs')
+  })
+})

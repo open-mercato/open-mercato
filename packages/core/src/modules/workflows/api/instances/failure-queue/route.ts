@@ -10,9 +10,11 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { WORKFLOW_LIST_MAX_OFFSET, WORKFLOW_LIST_OFFSET_ERROR } from '../../../data/pagination'
 import { z } from 'zod'
 import { raw } from '@mikro-orm/core'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
@@ -23,6 +25,8 @@ import {
   matchesFailureGroup,
   type TriageInstanceInput,
 } from '../../../lib/failure-grouping'
+import type { IssueMessageTranslator } from '../../../lib/definition-error-body'
+import { localizeRuntimeErrorMessage } from '../../../lib/workflow-failure-message'
 import { WORKFLOW_ATTENTION_OUTCOMES } from '../../../lib/run-outcome'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -49,12 +53,15 @@ function parsePositiveInt(rawValue: string | null, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback
 }
 
-function toTriageInput(instance: WorkflowInstance): TriageInstanceInput {
+function toTriageInput(instance: WorkflowInstance, translate?: IssueMessageTranslator): TriageInstanceInput {
   return {
     id: instance.id,
     workflowId: instance.workflowId,
     status: instance.status,
     errorMessage: instance.errorMessage ?? null,
+    ...(translate && instance.errorMessage
+      ? { localizedErrorMessage: localizeRuntimeErrorMessage(instance.errorMessage, instance.errorDetails, translate) }
+      : {}),
     attentionReason: instance.metadata?.attention?.reason ?? null,
     outcome: instance.outcome ?? null,
   }
@@ -84,6 +91,9 @@ export async function GET(request: NextRequest) {
     const requestedLimit = parsePositiveInt(searchParams.get('limit'), 50)
     const limit = Math.min(Math.max(requestedLimit, 1), FAILURE_QUEUE_PAGE_SIZE_MAX)
     const offset = Math.max(parsePositiveInt(searchParams.get('offset'), 0), 0)
+    if (offset > WORKFLOW_LIST_MAX_OFFSET) {
+      return NextResponse.json({ error: WORKFLOW_LIST_OFFSET_ERROR }, { status: 400 })
+    }
 
     const attentionPath = raw(`(metadata #>> '{attention,reason}')`)
     const where: Record<string, unknown> = {
@@ -109,10 +119,11 @@ export async function GET(request: NextRequest) {
     // Grouping first, over a bounded scan, so the group counts describe the
     // same set the caller is paging through.
     const scanned = (await em.find(WorkflowInstance, where, {
-      orderBy: { createdAt: 'DESC' },
+      orderBy: { createdAt: 'DESC', id: 'DESC' },
       limit: FAILURE_GROUP_SCAN_LIMIT,
     })) as WorkflowInstance[]
-    const scannedInputs = scanned.map(toTriageInput)
+    const { translate } = await resolveTranslations()
+    const scannedInputs = scanned.map((instance) => toTriageInput(instance, translate))
     const groups = groupFailures(scannedInputs)
 
     let rows = scanned
@@ -164,9 +175,14 @@ export const openApi = {
         workflowId: z.string().optional(),
         errorGroup: z.string().optional().describe('Narrow the list to one normalized error group key.'),
         limit: z.number().int().positive().max(FAILURE_QUEUE_PAGE_SIZE_MAX).default(50).optional(),
-        offset: z.number().int().min(0).default(0).optional(),
+        offset: z.number().int().min(0).max(WORKFLOW_LIST_MAX_OFFSET).default(0).optional(),
       }),
       responses: [
+        {
+          status: 400,
+          description: 'Requested pagination offset exceeds 100000 (WORKFLOW_LIST_OFFSET_EXCEEDED).',
+          schema: z.object({ error: z.string() }),
+        },
         {
           status: 200,
           description: 'Failure queue',

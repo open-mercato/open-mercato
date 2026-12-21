@@ -78,7 +78,7 @@ export function findConflicts(items: CalendarItem[], options: FindConflictsOptio
   const restrictToCurrentUser = options.scope === 'mine' && Boolean(options.currentUserId)
   const currentUserId = options.currentUserId ?? ''
   const candidates = items
-    .filter((item) => item.status !== 'canceled')
+    .filter((item) => item.status !== 'canceled' && (!item.external || item.external.busy))
     .sort((first, second) => first.start.getTime() - second.start.getTime())
 
   for (let index = 0; index < candidates.length; index += 1) {
@@ -118,7 +118,6 @@ export type EditorConflictDraft = {
   // exactly as the grid excludes canceled items, so the editor never warns about
   // a record the grid would not badge/ring. Defaults to 'planned'.
   status?: CalendarItemStatus
-  // Resources the draft books. Omitted when the type has no resources field.
   resources?: Array<{ id: string; label: string }>
   // Display name of `ownerUserId`, when the editor knows it (a task's assignee).
   // An owner who is not also a participant has no name on either event.

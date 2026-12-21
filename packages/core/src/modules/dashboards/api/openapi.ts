@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { dashboardReadMetaSchema } from '../lib/readPresentation'
 import {
   dashboardLayoutSchema,
   dashboardLayoutItemPatchSchema,
@@ -47,6 +48,7 @@ export const dashboardLayoutStateSchema = z.object({
   allowedWidgetIds: z.array(dashboardWidgetIdSchema),
   canConfigure: z.boolean(),
   context: dashboardContextSchema,
+  meta: dashboardReadMetaSchema.optional(),
   widgets: z.array(dashboardWidgetSummarySchema),
 })
 

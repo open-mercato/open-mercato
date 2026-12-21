@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { evalReportQuerySchema, type EvalReportFormat } from '../../../../data/validators'
 import { buildEvalReport, EvalRunNotFinishedError } from '../../../../lib/eval/report/buildEvalReport'
 import { renderEvalReportJunit } from '../../../../lib/eval/report/renderJunit'
@@ -41,7 +42,7 @@ function renderReport(report: EvalReport, format: EvalReportFormat): string {
 export async function GET(req: Request, ctx: RouteContext) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  if (!auth.tenantId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
 
   const { id } = await ctx.params
   if (!z.string().uuid().safeParse(id).success) {
@@ -54,8 +55,10 @@ export async function GET(req: Request, ctx: RouteContext) {
   const query = parsed.data
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   const em = (container.resolve('em') as EntityManager).fork()
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  const scope = { tenantId: auth.tenantId, organizationId }
 
   let report: EvalReport | null
   try {

@@ -13,6 +13,7 @@ import type { InboundProcessorPayload } from '../../../../workers/inbound-proces
 import type { ReactionInboundJob } from '../../../../lib/reaction-processor-types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
+import { resolveChannelCredentials } from '../../../../lib/channel-credentials'
 
 const logger = createLogger('communication_channels').child({ component: 'inbound-webhook' })
 
@@ -54,7 +55,7 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
 
   const registry = getChannelAdapterRegistry()
   const adapter = registry?.get(providerKey)
-  if (!adapter) {
+  if (!adapter || adapter.channelType === 'calendar') {
     return NextResponse.json(
       { error: `No ChannelAdapter for provider: ${providerKey}` },
       { status: 404 },
@@ -126,7 +127,7 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
       if (candidate.credentialsRef && credentialsService) {
         try {
           credentials =
-            (await credentialsService.resolve(`channel_${providerKey}`, credentialsLookupScope)) ?? {}
+            (await resolveChannelCredentials(credentialsService, candidate, credentialsLookupScope)) ?? {}
         } catch {
           credentials = {}
         }

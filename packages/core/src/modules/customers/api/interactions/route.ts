@@ -1,26 +1,29 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { sql } from 'kysely'
+import { sql, type RawBuilder, type SqlBool } from 'kysely'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { normalizeCustomFieldResponse } from '@open-mercato/shared/lib/custom-fields/normalize'
 import { applyResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-runner'
 import type { EnricherContext } from '@open-mercato/shared/lib/crud/response-enricher'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
-import { resolveEncryptedSortMaxRows } from '@open-mercato/shared/lib/query/encrypted-sort'
+import { resolveEncryptedFieldNames, resolveEncryptedSortMaxRows } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CustomerDeal, CustomerInteraction } from '../../data/entities'
+import { CustomerDeal, CustomerEntity, CustomerInteraction, type CustomerInteractionMeetingDetails } from '../../data/entities'
 import { interactionUserKey, loadInteractionAuthors } from '../../lib/interactionUsers'
-import { interactionCreateSchema, interactionUpdateSchema } from '../../data/validators'
+import { calendarTimezoneSchema, interactionBodyFormatSchema, interactionCreateSchema, interactionMeetingDetailsSchema, interactionUpdateSchema, type InteractionBodyFormat } from '../../data/validators'
 import { parseScopedCommandInput } from '../utils'
 import {
   createCustomersCrudOpenApi,
@@ -29,12 +32,15 @@ import {
 import { CUSTOMER_INTERACTION_ENTITY_ID } from '../../lib/interactionCompatibility'
 import { applyEmailVisibilityFilter } from '../../lib/visibilityFilter'
 import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversationShares'
-import { matchesDecryptedSearch, resolveEncryptedSearchMaxRows, resolveEncryptedSortPage } from './encryptedSortPage'
-import { applyDecryptedFields } from './decryptedFields'
+import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
+import { type EncryptedSortCandidate, matchesDecryptedActor, matchesDecryptedSearch, resolveEncryptedSearchMaxRows, resolveEncryptedSortPage } from './encryptedSortPage'
+import { createDecryptedFieldsOverlay } from './decryptedFields'
 import { resolveEncryptedFieldsAcrossOrganizations } from './encryptedScopeFields'
+import { resolveInteractionCreateOrganization } from './createOrganization'
 import { resolveCanonicalActivityTargetId } from '../../lib/legacyActivityBridge'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 
 const logger = createLogger('customers')
 
@@ -57,7 +63,10 @@ export const listSchema = z
     limit: z.coerce.number().min(1).max(100).default(25),
     cursor: z.string().optional(),
     entityId: z.string().uuid().optional(),
+    includeLinked: z.enum(['true', 'false']).optional().describe('When true alongside entityId, also returns interactions referencing the person in linked_entities.'),
     dealId: z.string().uuid().optional(),
+    organizationId: z.string().uuid().toLowerCase().optional().describe('Restricts results to one organization in the current read scope.'),
+    actorUserId: z.string().uuid().optional().describe('Matches the interaction owner or an internal participant.'),
     status: z.string().optional(),
     excludeStatus: z.string().optional(),
     interactionType: z.string().optional(),
@@ -66,12 +75,18 @@ export const listSchema = z
     search: z.string().trim().min(1).optional(),
     from: z.coerce.date().optional(),
     to: z.coerce.date().optional(),
+    overlap: z.enum(['true', 'false']).optional().describe('Uses half-open appointment overlap. Requires an increasing from/to range.'),
+    overlapTimezone: calendarTimezoneSchema.optional().describe('IANA time zone used for all-day appointments without a recognized stored zone. Defaults to UTC.'),
     recurrenceMasters: z.enum(['true', 'false']).optional(),
     pinned: z.enum(['true', 'false']).optional(),
     sortField: interactionSortFieldSchema.optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
   })
   .passthrough()
+  .refine(({ overlap, from, to }) => overlap !== 'true' || (from !== undefined && to !== undefined && from < to), {
+    path: ['to'],
+    message: 'customers.errors.invalid_date_time',
+  })
 
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.interactions.view'] },
@@ -101,7 +116,11 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(interactionCreateSchema, raw ?? {}, ctx, translate)
+        const normalizedRaw =
+          raw && typeof raw === 'object'
+            ? await resolveInteractionCreateOrganization(raw as Record<string, unknown>, ctx)
+            : {}
+        return parseScopedCommandInput(interactionCreateSchema, normalizedRaw, ctx, translate)
       },
       response: ({ result }) => ({ id: result?.interactionId ?? result?.id ?? null }),
       status: 201,
@@ -111,7 +130,9 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        const parsed = parseScopedCommandInput(interactionUpdateSchema, raw ?? {}, ctx, translate)
+        const parsed = parseScopedCommandInput(interactionUpdateSchema, raw ?? {}, ctx, translate, {
+          organizationForbiddenError: () => notFound(translate('customers.errors.interaction_not_found', 'Interaction not found')),
+        })
         // Bridge legacy `customer_activities` rows into `customer_interactions`
         // before the canonical update runs so historical activities (#1807)
         // remain editable through the new dialog. No-op when the canonical
@@ -168,11 +189,12 @@ export { POST, PUT, DELETE }
 
 type InteractionListRow = {
   id: string
-  entity_id: string
+  entity_id: string | null
   deal_id: string | null
   interaction_type: string
   title: string | null
   body: string | null
+  body_format: InteractionBodyFormat | null
   status: string
   scheduled_at: Date | null
   occurred_at: Date | null
@@ -186,10 +208,13 @@ type InteractionListRow = {
   timezone: string | null
   duration_minutes: number | null
   location: string | null
+  meeting_url: string | null
+  meeting_provider: string | null
+  meeting_details: CustomerInteractionMeetingDetails | null
   all_day: boolean | null
   recurrence_rule: string | null
   recurrence_end: Date | null
-  participants: Array<{ userId?: string; name?: string; email?: string; status?: string }> | null
+  participants: Array<{ userId?: string; name?: string; email?: string; status?: string; role?: string; rsvpStatus?: string }> | null
   reminder_minutes: number | null
   visibility: string | null
   /** Denormalized channel — the shared-team-mailbox arm keys on this, not on the author. */
@@ -284,7 +309,9 @@ function decodeCursor(token: string | undefined, type: 'date' | 'number' | 'text
     const parsed = cursorSchema.parse(JSON.parse(decoded))
     return {
       id: parsed.id,
-      sortValue: normalizeCursorValue(parsed.sortValue, type),
+      sortValue: type === 'date' && typeof parsed.sortValue === 'string'
+        ? parsed.sortValue
+        : normalizeCursorValue(parsed.sortValue, type),
     }
   } catch {
     return null
@@ -319,6 +346,7 @@ const INTERACTION_LIST_COLUMNS = [
   'interaction_type',
   'title',
   'body',
+  'body_format',
   'status',
   'scheduled_at',
   'occurred_at',
@@ -332,6 +360,9 @@ const INTERACTION_LIST_COLUMNS = [
   'timezone',
   'duration_minutes',
   'location',
+  'meeting_url',
+  'meeting_provider',
+  'meeting_details',
   'all_day',
   'recurrence_rule',
   'recurrence_end',
@@ -351,6 +382,35 @@ const INTERACTION_LIST_COLUMNS = [
   'updated_at',
 ] as const
 
+const appointmentStart = sql<Date>`coalesce(occurred_at, scheduled_at)`
+const appointmentDuration = sql`make_interval(mins => coalesce(duration_minutes, 30))`
+
+function appointmentOverlap(from: Date, to: Date, fallbackTimezone: string) {
+  return sql<boolean>`case when all_day then (
+    select least(default_start, case when (alternate_start at time zone event_zone) = local_day then alternate_start end) < ${to}
+      and least(default_end, case when (alternate_end at time zone event_zone) = local_day + interval '1 day' then alternate_end end) > ${from}
+    from (values (array(select lower(name) from pg_catalog.pg_timezone_names))) as known(zone_names)
+    cross join lateral (values (
+      case
+        when lower(timezone) = any (zone_names) then timezone
+        when lower(${fallbackTimezone}::text) = any (zone_names) then ${fallbackTimezone}::text
+        else 'UTC'
+      end
+    )) as resolved(event_zone)
+    cross join lateral (values (
+      date_trunc('day', ${appointmentStart} at time zone event_zone)
+    )) as boundary(local_day)
+    cross join lateral (values (
+      local_day at time zone event_zone,
+      ((local_day - interval '1 day') at time zone event_zone) + interval '24 hours',
+      (local_day + interval '1 day') at time zone event_zone,
+      (local_day at time zone event_zone) + interval '24 hours'
+    )) as candidates(default_start, alternate_start, default_end, alternate_end)
+  ) else (
+    coalesce(duration_minutes, 30) > 0 and ${appointmentStart} < ${to} and ${appointmentStart} + ${appointmentDuration} > ${from}
+  ) end`
+}
+
 // Shared by both the SQL keyset path and the encrypted-sort candidate scan
 // so the two paths never drift on which rows are in scope.
 function applyInteractionListFilters(
@@ -359,13 +419,30 @@ function applyInteractionListFilters(
     tenantId: string
     organizationIds: string[] | undefined
     query: z.infer<typeof listSchema>
+    accessPredicate?: RawBuilder<SqlBool> | null
   },
 ): any {
   let q = baseQuery.where('deleted_at', 'is', null).where('tenant_id', '=', params.tenantId)
+  if (params.accessPredicate) q = q.where(params.accessPredicate)
   if (params.organizationIds !== undefined) q = q.where('organization_id', 'in', params.organizationIds)
   const { query } = params
-  if (query.entityId) q = q.where('entity_id', '=', query.entityId)
+  if (query.entityId) {
+    if (query.includeLinked === 'true') {
+      const linkedFilter = JSON.stringify([{ type: 'person', id: query.entityId }])
+      q = q.where(sql<boolean>`(entity_id = ${query.entityId} or linked_entities @> ${linkedFilter}::jsonb)`)
+    } else {
+      q = q.where('entity_id', '=', query.entityId)
+    }
+  }
   if (query.dealId) q = q.where('deal_id', '=', query.dealId)
+  if (query.actorUserId) {
+    const actorUserId = query.actorUserId.toLowerCase()
+    q = q.where(sql<boolean>`(owner_user_id = ${actorUserId} or exists (
+      select 1
+      from jsonb_array_elements(case when jsonb_typeof(participants) = 'array' then participants else '[]'::jsonb end) as attendee
+      where lower(attendee ->> 'userId') = ${actorUserId}
+    ))`)
+  }
   if (query.status) q = q.where('status', '=', query.status)
   if (query.excludeStatus) {
     const excludedStatuses = parseCommaSeparatedList(query.excludeStatus)
@@ -388,6 +465,17 @@ function applyInteractionListFilters(
     // decrypted candidates of a bounded scan instead.
     const searchTerm = `%${escapeLikePattern(query.search)}%`
     q = q.where(sql<boolean>`(coalesce(title, '') ilike ${searchTerm} or coalesce(body, '') ilike ${searchTerm})`)
+  }
+  if (query.overlap === 'true' && query.from && query.to) {
+    if (query.recurrenceMasters === 'true') {
+      const recurrenceTail = sql`case when all_day then interval '2 days' else ${appointmentDuration} + interval '1 day' end`
+      return q.where('recurrence_rule', 'is not', null)
+        .where(sql<boolean>`${appointmentStart} < ${query.to}`)
+        .where(sql<boolean>`(recurrence_end is null or recurrence_end + ${recurrenceTail} > ${query.from})`)
+    }
+    const latestStoredStart = sql`(${query.to}::timestamptz + interval '2 days')`
+    return q.where(sql<boolean>`(occurred_at < ${latestStoredStart} or (occurred_at is null and scheduled_at < ${latestStoredStart}))`)
+      .where(appointmentOverlap(query.from, query.to, query.overlapTimezone ?? 'UTC'))
   }
   if (query.recurrenceMasters === 'true') {
     q = q.where('recurrence_rule', 'is not', null)
@@ -455,12 +543,12 @@ async function buildEnricherContext(
   }
 }
 
-export async function GET(req: Request) {
+export async function GET(req: Request, context?: { auth: AuthContext }) {
   try {
     const queryUrl = new URL(req.url)
     const query = listSchema.parse(Object.fromEntries(queryUrl.searchParams))
     const container = await createRequestContainer()
-    const auth = await getAuthFromRequest(req)
+    const auth = context ? context.auth : await getAuthFromRequest(req)
     const { translate } = await resolveTranslations()
 
     if (!auth || !auth.tenantId) {
@@ -470,7 +558,27 @@ export async function GET(req: Request) {
     }
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const { organizationIds, rbacOrganizationId: selectedOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+    const { organizationIds: scopedOrganizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+    // Preserve descendant organizations in `scope.filterIds` when a parent org is
+    // selected (while keeping empty `filterIds: []` as an explicit deny-all scope).
+    const readableOrganizationIds = Array.isArray(scope?.filterIds)
+      ? scope.filterIds
+      : scopedOrganizationIds
+    if (query.organizationId) {
+      const withinReadScope = (scope.filterIds ?? readableOrganizationIds)?.includes(query.organizationId) ?? true
+      const canView = withinReadScope && await container.resolve<RbacService>('rbacService').userHasAllFeatures(
+        auth.sub,
+        routeMetadata.GET.requireFeatures,
+        { tenantId: auth.tenantId, organizationId: query.organizationId },
+      )
+      if (!canView) {
+        throw new CrudHttpError(403, {
+          error: translate('customers.errors.organization_forbidden', 'Organization not accessible'),
+        })
+      }
+    }
+    const organizationIds = query.organizationId ? [query.organizationId] : readableOrganizationIds
+    const selectedOrganizationId = query.organizationId ?? rbacOrganizationId
 
     const requestedSortField = query.sortField ?? 'scheduledAt'
     const sortConfig = interactionSortConfig[requestedSortField]
@@ -486,6 +594,8 @@ export async function GET(req: Request) {
       return NextResponse.json({ items: [] })
     }
 
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    const accessPredicate = await recordAccess.rowPredicate(CUSTOMER_INTERACTION_ENTITY_ID, 'customer_interactions')
     const em = (container.resolve('em') as EntityManager).fork()
     const db = em.getKysely<any>() as any
 
@@ -525,7 +635,7 @@ export async function GET(req: Request) {
       resolveEncryptedFieldsAcrossOrganizations({
         service: encryptionService,
         entityId: CUSTOMER_INTERACTION_ENTITY_ID,
-        fields: [sortConfig.column, 'title', 'body'],
+        fields: [sortConfig.column, 'title', 'body', 'participants'],
         tenantId: auth.tenantId,
         organizationIds: organizationIds ?? [null],
       }),
@@ -533,24 +643,33 @@ export async function GET(req: Request) {
     const sortFieldIsEncrypted = encryptedFields.has(sortConfig.column)
     const searchTerm = query.search
     const searchNeedsDecryption = Boolean(searchTerm) && (encryptedFields.has('title') || encryptedFields.has('body'))
-    const filterQuery = searchNeedsDecryption ? { ...query, search: undefined } : query
+    const actorUserIdLower = query.actorUserId ? query.actorUserId.toLowerCase() : null
+    const actorNeedsDecryption = Boolean(actorUserIdLower) && encryptedFields.has('participants')
+    const filterQuery = {
+      ...query,
+      ...(searchNeedsDecryption ? { search: undefined } : {}),
+      ...(actorNeedsDecryption ? { actorUserId: undefined } : {}),
+    }
 
     let pageRows: InteractionListRow[]
     let hasMore: boolean
+    let nextCursor: string | undefined
 
-    if (sortFieldIsEncrypted || searchNeedsDecryption) {
+    if (sortFieldIsEncrypted || searchNeedsDecryption || actorNeedsDecryption) {
       // Every candidate carries its own organization: the scan can span organizations
       // with different encryption maps, and `decryptRow` resolves the map per row.
       // Without the column a sort-only scan decrypted every row under the selected
       // organization's map and left another organization's ciphertext in the sort.
-      const candidateColumns = Array.from(new Set(
-        searchNeedsDecryption
-          ? ['id', 'organization_id', 'title', 'body', sortConfig.column]
-          : ['id', 'organization_id', sortConfig.column],
-      ))
+      const candidateColumns = Array.from(new Set([
+        'id',
+        'organization_id',
+        sortConfig.column,
+        ...(searchNeedsDecryption ? ['title', 'body'] : []),
+        ...(actorNeedsDecryption ? ['owner_user_id', 'participants'] : []),
+      ]))
       let candidateQuery = applyInteractionListFilters(
         db.selectFrom('customer_interactions').select(candidateColumns),
-        { tenantId: auth.tenantId, organizationIds, query: filterQuery },
+        { tenantId: auth.tenantId, organizationIds, query: filterQuery, accessPredicate },
       )
       candidateQuery = applyEmailVisibilityFilter(candidateQuery as any, {
         currentUserId: viewerUserId,
@@ -558,46 +677,95 @@ export async function GET(req: Request) {
         sharedConversations: emailShareGrants,
         sharedChannelIds: emailSharedChannelIds,
       })
-      const cap = searchNeedsDecryption ? resolveEncryptedSearchMaxRows() : resolveEncryptedSortMaxRows()
-      if (!sortFieldIsEncrypted) {
-        // Ordered in SQL so the bound keeps the rows the requested sort puts first.
-        candidateQuery = candidateQuery
-          .orderBy(sql`${sql.raw(sortSql)} ${sql.raw(sortDir)}`)
-          .orderBy('id', sortDir)
-          .limit(cap as number)
-      } else if (cap !== null) {
-        candidateQuery = candidateQuery.limit(cap).orderBy('id', 'asc')
-      }
-      const candidateRows = await candidateQuery.execute() as Array<{ id: string } & Record<string, unknown>>
-      if (cap !== null && candidateRows.length >= cap) {
-        logger.warn('Encrypted candidate scan hit its row cap; results may be incomplete', {
-          component: 'interactions.GET',
-          cap,
-          search: searchNeedsDecryption,
-          sortField: sortConfig.column,
-          tenantId: auth.tenantId,
-        })
-      }
-
       const decryptPayload = encryptionService?.decryptEntityPayload?.bind(encryptionService)
+      const decryptCandidate = async (row: EncryptedSortCandidate) => {
+        if (!decryptPayload) return row
+        try {
+          const rowOrganizationId = typeof row.organization_id === 'string' ? row.organization_id : selectedOrganizationId
+          const decrypted = await decryptPayload(CUSTOMER_INTERACTION_ENTITY_ID, row, auth.tenantId, rowOrganizationId)
+          return { ...row, ...decrypted }
+        } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
+          logger.error('error decrypting list candidate', { component: 'interactions.GET', err })
+          return row
+        }
+      }
+      const matchesSearch = (row: EncryptedSortCandidate) => !searchNeedsDecryption || matchesDecryptedSearch(row, searchTerm as string)
+      let candidateRows: EncryptedSortCandidate[]
+      if (actorNeedsDecryption) {
+        const searchBudget = resolveEncryptedSearchMaxRows()
+        const budget = sortFieldIsEncrypted
+          ? Math.min(resolveEncryptedSortMaxRows() ?? searchBudget, searchBudget)
+          : searchBudget
+        const batchOrder = sortFieldIsEncrypted ? sql.raw('id') : sql.raw(sortSql)
+        const direction = sortFieldIsEncrypted ? 'asc' : sortDir
+        const comparison = sql.raw(direction === 'asc' ? '>' : '<')
+        const batchQuery = candidateQuery
+          .where(sql<boolean>`(owner_user_id = ${actorUserIdLower} or (participants is not null and participants not in ('[]'::jsonb, 'null'::jsonb)))`)
+          .select((sortConfig.type === 'date' && !sortFieldIsEncrypted
+            ? sql`${batchOrder}::text`
+            : sql`${batchOrder}`
+          ).as('__batch_sort'))
+          .orderBy(sql`${batchOrder} ${sql.raw(direction)}`)
+          .orderBy('id', direction)
+        let after = sortFieldIsEncrypted ? null : cursor
+        candidateRows = []
+        for (let remaining = budget; remaining > 0; remaining -= 100) {
+          const batchSize = Math.min(100, remaining)
+          const finalBatch = remaining === batchSize
+          const rows = await (after
+            ? batchQuery.where(sql<boolean>`(${batchOrder}, id) ${comparison} (${after.sortValue}, ${after.id})`)
+            : batchQuery
+          ).limit(finalBatch ? batchSize + 1 : batchSize).execute() as EncryptedSortCandidate[]
+          const batch = rows.slice(0, batchSize)
+          const decrypted = await mapWithConcurrency(batch, 8, async row => {
+            if (!sortFieldIsEncrypted && !searchNeedsDecryption && row.owner_user_id === actorUserIdLower) return row
+            return decryptCandidate(row)
+          })
+          candidateRows.push(...decrypted.filter(row => matchesDecryptedActor(row, actorUserIdLower) && matchesSearch(row)))
+          if (batch.length < batchSize || (!sortFieldIsEncrypted && candidateRows.length > query.limit)) break
+          const last = batch[batch.length - 1]
+          after = { id: last.id, sortValue: String(last.__batch_sort) }
+          if (rows.length > batchSize) {
+            if (sortFieldIsEncrypted) {
+              logger.warn('Encrypted actor sort hit its row cap; results may be incomplete', {
+                component: 'interactions.GET', cap: budget, sortField: sortConfig.column, tenantId: auth.tenantId,
+              })
+            } else {
+              nextCursor = encodeCursor(after)
+            }
+          }
+        }
+      } else {
+        const cap = searchNeedsDecryption ? resolveEncryptedSearchMaxRows() : resolveEncryptedSortMaxRows()
+        if (!sortFieldIsEncrypted) {
+          // Ordered in SQL so the bound keeps the rows the requested sort puts first.
+          candidateQuery = candidateQuery
+            .orderBy(sql`${sql.raw(sortSql)} ${sql.raw(sortDir)}`)
+            .orderBy('id', sortDir)
+            .limit(cap as number)
+        } else if (cap !== null) {
+          candidateQuery = candidateQuery.limit(cap).orderBy('id', 'asc')
+        }
+        candidateRows = await candidateQuery.execute() as EncryptedSortCandidate[]
+        if (cap !== null && candidateRows.length >= cap) {
+          logger.warn('Encrypted candidate scan hit its row cap; results may be incomplete', {
+            component: 'interactions.GET',
+            cap,
+            search: searchNeedsDecryption,
+            sortField: sortConfig.column,
+            tenantId: auth.tenantId,
+          })
+        }
+      }
       const { pageIds, hasMore: encryptedHasMore } = await resolveEncryptedSortPage({
         candidates: candidateRows,
-        decryptRow: async (row) => {
-          if (!decryptPayload) return row
-          try {
-            const rowOrganizationId = typeof row.organization_id === 'string' ? row.organization_id : selectedOrganizationId
-            const decrypted = await decryptPayload(CUSTOMER_INTERACTION_ENTITY_ID, row, auth.tenantId, rowOrganizationId)
-            return { ...row, ...decrypted }
-          } catch (err) {
-            logger.error('error decrypting list candidate', { component: 'interactions.GET', err })
-            return row
-          }
-        },
+        decryptRow: actorNeedsDecryption ? async row => row : decryptCandidate,
         sortField: sortFieldIsEncrypted ? sortConfig.column : null,
         sortDir,
-        cursorId: cursor?.id ?? null,
+        cursorId: actorNeedsDecryption && !sortFieldIsEncrypted ? null : cursor?.id ?? null,
         limit: query.limit,
-        matches: searchNeedsDecryption ? (row) => matchesDecryptedSearch(row, searchTerm as string) : undefined,
+        matches: searchNeedsDecryption && !actorNeedsDecryption ? matchesSearch : undefined,
       })
       hasMore = encryptedHasMore
 
@@ -606,7 +774,7 @@ export async function GET(req: Request) {
       } else {
         let pageQuery = applyInteractionListFilters(
           db.selectFrom('customer_interactions').select([...INTERACTION_LIST_COLUMNS, sql`${sql.raw(sortSql)}`.as('__sort_value')]),
-          { tenantId: auth.tenantId, organizationIds, query: filterQuery },
+          { tenantId: auth.tenantId, organizationIds, query: filterQuery, accessPredicate },
         )
         pageQuery = applyEmailVisibilityFilter(pageQuery as any, {
           currentUserId: viewerUserId,
@@ -627,7 +795,7 @@ export async function GET(req: Request) {
           .selectFrom('customer_interactions')
           .select([...INTERACTION_LIST_COLUMNS, sql`${sql.raw(sortSql)}`.as('__sort_value')])
           .limit(query.limit + 1),
-        { tenantId: auth.tenantId, organizationIds, query },
+        { tenantId: auth.tenantId, organizationIds, query, accessPredicate },
       )
 
       if (cursor) {
@@ -702,12 +870,9 @@ export async function GET(req: Request) {
         : Promise.resolve([]),
       (async () => {
         const byOrganization = new Map<string, readonly string[]>()
-        if (interactionIds.length === 0 || !encryptionService?.getEncryptedFieldNames || pageOrganizationIds.length === 0) {
-          return byOrganization
-        }
         await Promise.all(pageOrganizationIds.map(async (organizationId) => {
-          const fields = await encryptionService.getEncryptedFieldNames(CUSTOMER_INTERACTION_ENTITY_ID, auth.tenantId, organizationId)
-          byOrganization.set(organizationId, fields)
+          const fields = await resolveEncryptedFieldNames(encryptionService, CUSTOMER_INTERACTION_ENTITY_ID, auth.tenantId, organizationId)
+          if (fields?.length) byOrganization.set(organizationId, fields)
         }))
         return byOrganization
       })(),
@@ -726,6 +891,7 @@ export async function GET(req: Request) {
     const interactionRecordMap = new Map<string, CustomerInteraction>(
       (interactionRecords as CustomerInteraction[]).map((record) => [record.id, record]),
     )
+    const applyDecryptedFields = createDecryptedFieldsOverlay(encryptedFieldsByOrganization)
 
     const baseItems = pageRows.map((row) => applyDecryptedFields({
       id: row.id,
@@ -734,6 +900,7 @@ export async function GET(req: Request) {
       interactionType: row.interaction_type,
       title: row.title ?? null,
       body: row.body ?? null,
+      bodyFormat: row.body_format ?? null,
       status: row.status,
       scheduledAt: toIsoString(row.scheduled_at),
       occurredAt: toIsoString(row.occurred_at),
@@ -744,10 +911,14 @@ export async function GET(req: Request) {
       appearanceIcon: row.appearance_icon ?? null,
       appearanceColor: row.appearance_color ?? null,
       source: row.source ?? null,
+      // Legacy alias for durationMinutes. The integer column cannot hold ciphertext.
       duration: row.duration_minutes ?? null,
       durationMinutes: row.duration_minutes ?? null,
       timezone: row.timezone ?? null,
       location: row.location ?? null,
+      meetingUrl: row.meeting_url ?? null,
+      meetingProvider: row.meeting_provider ?? null,
+      meetingDetails: row.meeting_details ?? null,
       allDay: row.all_day ?? null,
       recurrenceRule: row.recurrence_rule ?? null,
       recurrenceEnd: toIsoString(row.recurrence_end),
@@ -766,7 +937,7 @@ export async function GET(req: Request) {
       authorEmail: row.author_user_id ? userMap.get(interactionUserKey({ tenantId: row.tenant_id, organizationId: row.organization_id }, row.author_user_id))?.email ?? null : null,
       dealTitle: row.deal_id ? dealMap.get(row.deal_id) ?? null : null,
       customValues: normalizeCustomFieldResponse(customFieldValues[row.id]) ?? null,
-    }, interactionRecordMap.get(row.id), encryptedFieldsByOrganization.get(row.organization_id) ?? []))
+    }, interactionRecordMap.get(row.id), row.organization_id))
 
     const enricherContext = await buildEnricherContext(
       container,
@@ -776,7 +947,6 @@ export async function GET(req: Request) {
     )
     const enriched = await applyResponseEnrichers(baseItems, 'customers.interaction', enricherContext)
 
-    let nextCursor: string | undefined
     if (hasMore && pageRows.length > 0) {
       const last = pageRows[pageRows.length - 1]
       nextCursor = encodeCursor({
@@ -786,12 +956,12 @@ export async function GET(req: Request) {
     }
 
     return NextResponse.json({
-      items: enriched.items,
+      items: await recordAccess.projectRows(CUSTOMER_INTERACTION_ENTITY_ID, enriched.items),
       nextCursor,
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return crudHttpErrorResponse(err)
     }
     if (err instanceof z.ZodError) {
       return NextResponse.json(
@@ -816,6 +986,7 @@ const interactionListItemSchema = z
     interactionType: z.string(),
     title: z.string().nullable(),
     body: z.string().nullable(),
+    bodyFormat: interactionBodyFormatSchema.nullish(),
     status: z.string(),
     scheduledAt: z.string().nullable(),
     occurredAt: z.string().nullable(),
@@ -830,6 +1001,9 @@ const interactionListItemSchema = z
     durationMinutes: z.number().nullable().optional(),
     timezone: z.string().nullable().optional(),
     location: z.string().nullable().optional(),
+    meetingUrl: z.string().nullable().optional(),
+    meetingProvider: z.string().nullable().optional(),
+    meetingDetails: interactionMeetingDetailsSchema.nullable().optional(),
     allDay: z.boolean().nullable().optional(),
     recurrenceRule: z.string().nullable().optional(),
     recurrenceEnd: z.string().nullable().optional(),
@@ -845,6 +1019,8 @@ const interactionListItemSchema = z
         name: z.string().optional(),
         email: z.string().optional(),
         status: z.string().optional(),
+        role: z.string().optional(),
+        rsvpStatus: z.string().optional(),
       }),
     ).nullable().optional(),
     reminderMinutes: z.number().nullable().optional(),

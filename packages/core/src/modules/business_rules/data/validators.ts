@@ -117,8 +117,7 @@ export const actionsArraySchema = createActionsArraySchema()
 // Date preprocessing helper
 const dateOrNull = z.preprocess((value) => {
   if (value === undefined || value === null || value === '') return null
-  const date = value instanceof Date ? value : new Date(String(value))
-  return Number.isNaN(date.getTime()) ? null : date
+  return typeof value === 'string' ? new Date(value) : value
 }, z.date().nullable())
 
 // Cross-field refine: effectiveTo must be later than effectiveFrom when both are provided.
@@ -134,15 +133,19 @@ function toDateOrNull(value: unknown): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed
 }
 
+export function isEffectiveDateRangeInverted(effectiveFrom: unknown, effectiveTo: unknown): boolean {
+  const from = toDateOrNull(effectiveFrom)
+  const to = toDateOrNull(effectiveTo)
+  if (from === null || to === null) return false
+  return to.getTime() <= from.getTime()
+}
+
 export function refineEffectiveDateRange(
   data: { effectiveFrom?: unknown; effectiveTo?: unknown },
   ctx: z.RefinementCtx,
   message: string = EFFECTIVE_DATE_RANGE_DEFAULT_MESSAGE,
 ): void {
-  const from = toDateOrNull(data.effectiveFrom)
-  const to = toDateOrNull(data.effectiveTo)
-  if (from === null || to === null) return
-  if (to.getTime() <= from.getTime()) {
+  if (isEffectiveDateRangeInverted(data.effectiveFrom, data.effectiveTo)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       message,
@@ -337,6 +340,12 @@ export const updateRuleSetMemberSchema = z.object({
 })
 
 export type UpdateRuleSetMemberInput = z.infer<typeof updateRuleSetMemberSchema>
+
+export const addMemberRequestSchema = createRuleSetMemberSchema.pick({ ruleId: true, sequence: true, enabled: true })
+export const updateMemberRequestSchema = updateRuleSetMemberSchema.omit({ id: true }).extend({ memberId: uuid })
+export const updateMemberCommandSchema = updateMemberRequestSchema.extend({ ruleSetId: uuid })
+export const removeMemberCommandSchema = z.object({ ruleSetId: uuid, memberId: z.string().min(1) })
+export const deleteRecordSchema = z.object({ id: z.string().min(1) })
 
 // RuleSetMember Query/Filter Schema
 export const ruleSetMemberFilterSchema = z.object({

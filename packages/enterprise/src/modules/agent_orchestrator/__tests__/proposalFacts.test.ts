@@ -8,19 +8,31 @@ import {
 } from '../components/proposalFactsData'
 
 const liabilityFinding = {
-  actions: [
+  options: [
     {
-      type: 'flag_liability',
-      payload: { responsibility_verdict: 'accept_responsibility', responsibility_verdict_reason: 'Covered.' },
+      id: 'primary',
+      label: 'Liability',
+      actions: [
+        {
+          type: 'flag_liability',
+          payload: { responsibility_verdict: 'accept_responsibility', responsibility_verdict_reason: 'Covered.' },
+        },
+      ],
+      confidence: 0.85,
     },
   ],
-  confidence: 0.85,
   rationale: 'Policy active at loss; culprit is our insured.',
 }
 
 const decisionPayload = {
-  actions: [{ type: 'make_decision', payload: { outcome: 'wyplata', amount: 14500, preparePosition: false } }],
-  confidence: 0.8,
+  options: [
+    {
+      id: 'primary',
+      label: 'Decision',
+      actions: [{ type: 'make_decision', payload: { outcome: 'wyplata', amount: 14500, preparePosition: false } }],
+      confidence: 0.8,
+    },
+  ],
   rationale: 'Liability accepted; amount from the value sub-process reserve.',
 }
 
@@ -33,16 +45,16 @@ const runInput = {
 
 describe('resolvePath', () => {
   it('resolves nested object paths and array indexes', () => {
-    expect(resolvePath(runInput, 'liability.actions.0.payload.responsibility_verdict')).toBe(
+    expect(resolvePath(runInput, 'liability.options.0.actions.0.payload.responsibility_verdict')).toBe(
       'accept_responsibility',
     )
     expect(resolvePath(runInput, 'claimNumber')).toBe('SZK-2026-000001')
   })
 
   it('returns undefined for missing segments, null roots, and bad indexes', () => {
-    expect(resolvePath(runInput, 'liability.actions.9.payload')).toBeUndefined()
-    expect(resolvePath(runInput, 'value.actions.0')).toBeUndefined()
-    expect(resolvePath(runInput, 'liability.actions.x')).toBeUndefined()
+    expect(resolvePath(runInput, 'liability.options.0.actions.9.payload')).toBeUndefined()
+    expect(resolvePath(runInput, 'value.options.0')).toBeUndefined()
+    expect(resolvePath(runInput, 'liability.options.0.actions.x')).toBeUndefined()
     expect(resolvePath(null, 'anything')).toBeUndefined()
   })
 })
@@ -67,8 +79,8 @@ describe('resolveDeclaredFacts', () => {
   it('resolves facts per declared source and drops unresolvable entries', () => {
     const resolved = resolveDeclaredFacts(
       [
-        { label: 'Verdict', source: 'input', path: 'liability.actions.0.payload.responsibility_verdict' },
-        { label: 'Amount', source: 'payload', path: 'actions.0.payload.amount', format: 'number' },
+        { label: 'Verdict', source: 'input', path: 'liability.options.0.actions.0.payload.responsibility_verdict' },
+        { label: 'Amount', source: 'payload', path: 'options.0.actions.0.payload.amount', format: 'number' },
         { label: 'Missing', source: 'output', path: 'nothing.here' },
       ],
       { input: runInput, payload: decisionPayload, output: null },
@@ -77,6 +89,14 @@ describe('resolveDeclaredFacts', () => {
       { label: 'Verdict', value: 'accept_responsibility' },
       { label: 'Amount', value: (14500).toLocaleString() },
     ])
+  })
+
+  it('resolves payload facts from an encrypted payload delivered as a decrypted JSON string', () => {
+    const resolved = resolveDeclaredFacts(
+      [{ label: 'Amount', source: 'payload', path: 'options.0.actions.0.payload.amount', format: 'number' }],
+      { input: null, payload: JSON.stringify(decisionPayload), output: null },
+    )
+    expect(resolved).toEqual([{ label: 'Amount', value: (14500).toLocaleString() }])
   })
 })
 
@@ -108,6 +128,42 @@ describe('deriveProposedFields', () => {
   it('returns nothing when the payload is not proposal-shaped', () => {
     expect(deriveProposedFields({ note: 'plain' })).toEqual([])
     expect(deriveProposedFields(null)).toEqual([])
+  })
+
+  describe('encrypted payload delivered as a decrypted JSON string', () => {
+    const envelope = {
+      options: [
+        {
+          id: 'primary',
+          label: 'deals.health_check',
+          confidence: 0.6,
+          actions: [{ type: 'set_stage', payload: { stage: 'Discovery' } }],
+        },
+        {
+          id: 'alternative',
+          label: 'deals.health_check',
+          confidence: 0.3,
+          actions: [{ type: 'set_stage', payload: { stage: 'Qualification' } }],
+        },
+      ],
+      rationale: 'Deal is stalled.',
+    }
+
+    it('reads the same fields as the object form', () => {
+      expect(deriveProposedFields(JSON.stringify(envelope))).toEqual([{ label: 'Stage', value: 'Discovery' }])
+      expect(deriveProposedFields(JSON.stringify(envelope))).toEqual(deriveProposedFields(envelope))
+    })
+
+    it('reads the chosen option from a string payload', () => {
+      expect(deriveProposedFields(JSON.stringify(envelope), undefined, 'alternative')).toEqual([
+        { label: 'Stage', value: 'Qualification' },
+      ])
+    })
+
+    it('returns nothing for ciphertext or an empty string', () => {
+      expect(deriveProposedFields('iUn482BgBEpZL6O4:qTVwfcZ3Wcu8if89:v1')).toEqual([])
+      expect(deriveProposedFields('')).toEqual([])
+    })
   })
 })
 

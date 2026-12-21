@@ -63,21 +63,31 @@ const RUNTIME_AUDIT_CREATE_ONLY_ENTITY_KEYS: ReadonlySet<string> = new Set(
 /**
  * `AgentRun` properties the runtime may change on an EXISTING run under
  * `withRuntimeAuditWrite`: the usage/cost/latency stamp native trace capture
- * sends through `ingestTrace` and the online eval verdict `evaluateRun` writes.
- * Status, output, proposal link, routing, workflow binding and identity stay on
- * the audited Command path.
+ * sends through `ingestTrace`, the online eval verdict `evaluateRun` writes and
+ * the not-stored file count + reason the artifact collector records. Status,
+ * output, proposal link, routing, workflow binding and identity stay on the
+ * audited Command path.
  */
 export const RUNTIME_AUDIT_AGENT_RUN_FIELDS: ReadonlySet<string> = new Set([
   'model',
   'inputTokens',
   'outputTokens',
   'costMinor',
+  'cost',
+  'cost_amount',
+  'cost_currencyCode',
+  'cost_currencyDecimalPlaces',
+  'pricingVersionId',
+  'usageDetail',
+  'costBreakdown',
   'currency',
   'latencyMs',
   'evalScore',
   'evalPassed',
   'goldenCaseId',
   'goldenPassed',
+  'artifactCaptureFailedCount',
+  'artifactCaptureFailureReason',
   'updatedAt',
 ])
 

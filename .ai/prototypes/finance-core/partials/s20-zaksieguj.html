@@ -1,0 +1,18 @@
+<!--meta
+{
+  "id": "s20-zaksieguj", "order": 20.1, "label": "20a Brak dopasowania — zaksięguj opłatę i uzgodnij",
+  "task": "Potwierdzenie dekretu nowego zapisu opłaty bankowej przed zaksięgowaniem i uzgodnieniem operacji.",
+  "base": "s20", "overlay": "modal",
+  "refs": ["Figma 14:40172"],
+  "notes": ["Dialog pokazuje obie strony dekretu wyliczone z formularza na stronie. Zatwierdzenie tworzy zapis, oznacza operację jako uzgodnioną i otwiera komunikat 20b."]
+}
+meta-->
+<div class="fin-modal">
+  <div class="fin-modal-head"><div><b>Zaksięguj opłatę i uzgodnij</b><small>Wyciąg WB/09/2026</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s20"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-option"><div><b>Winien: opłaty bankowe</b><small class="num">42,00 PLN</small></div></div>
+    <div class="fin-option"><div><b>Ma: rachunek operacyjny</b><small class="num">42,00 PLN</small></div></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s20">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s20-uzgodniony">Zaksięguj i uzgodnij</button></div>
+</div>

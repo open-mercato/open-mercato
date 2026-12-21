@@ -37,7 +37,7 @@ describe('enum label maps (consistency pass Area 4)', () => {
   })
 
   it('trace detail renders guardrail phase/result and tool status through t()', () => {
-    const source = readFileSync(join(MODULE_ROOT, 'backend/traces/[id]/page.tsx'), 'utf8')
+    const source = readFileSync(join(MODULE_ROOT, 'components/trace/TraceExplorer.tsx'), 'utf8')
     const guardrailsCard = readFileSync(join(MODULE_ROOT, 'components/trace/GuardrailsCard.tsx'), 'utf8')
     expect(guardrailsCard).toContain('agent_orchestrator.traces.detail.guardrailPhase.${check.phase}')
     expect(guardrailsCard).toContain('agent_orchestrator.traces.detail.guardrailResult.${check.result}')
@@ -48,7 +48,7 @@ describe('enum label maps (consistency pass Area 4)', () => {
     const FAMILIES = [
       ['agent_orchestrator.agents.list.autonomy.', ['auto', 'gated', 'review']],
       ['agent_orchestrator.agents.list.status.', ['good', 'new', 'poor', 'watch']],
-      ['agent_orchestrator.agents.list.runtime.', ['external', 'in-process', 'native', 'opencode']],
+      ['agent_orchestrator.agents.list.runtime.', ['external', 'native', 'opencode']],
       ['agent_orchestrator.agentDetail.outcome.', ['applied', 'failed', 'overridden', 'pending']],
       ['agent_orchestrator.disposition.', ['approved', 'auto_approved', 'edited', 'pending', 'rejected']],
     ] as const

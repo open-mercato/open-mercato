@@ -31,6 +31,7 @@ import { EudrEvidenceSubmission, EudrPlot } from '../data/entities'
 import {
   evidenceSubmissionCreateSchema,
   evidenceSubmissionUpdateSchema,
+  validateHarvestRangeAgainstStored,
   type EvidenceSubmissionCreateInput,
   type EvidenceSubmissionUpdateInput,
 } from '../data/validators'
@@ -375,6 +376,7 @@ const createEvidenceSubmissionCommand: CommandHandler<ScopedEvidenceSubmissionCr
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: evidenceSubmissionCrudEvents,
       indexer: evidenceSubmissionCrudIndexer,
       sideEffect: () => ({
@@ -527,6 +529,7 @@ const updateEvidenceSubmissionCommand: CommandHandler<ScopedEvidenceSubmissionUp
         action: 'updated',
         scope,
         customFields: custom,
+      atomicCustomFields: true,
         events: evidenceSubmissionCrudEvents,
         indexer: evidenceSubmissionCrudIndexer,
         sideEffect: () => ({
@@ -539,6 +542,7 @@ const updateEvidenceSubmissionCommand: CommandHandler<ScopedEvidenceSubmissionUp
         }),
         phases: [
           async () => {
+            validateHarvestRangeAgainstStored(record, parsed)
             const nextSupplierEntityId = parsed.supplierEntityId ?? record.supplierEntityId
             const nextPlotIds = parsed.plotIds !== undefined
               ? [...parsed.plotIds]

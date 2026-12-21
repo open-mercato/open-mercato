@@ -2,6 +2,8 @@ import { expect, test, type APIRequestContext, type APIResponse } from '@playwri
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-DIR-ATOMIC-VERIFY: verifies the atomic-write refactor of the directory
  * organizations module (PR #2360 / issue #2339) is 100% backward-compatible and

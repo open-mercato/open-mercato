@@ -17,6 +17,12 @@ const mockTranslate = (key: string, fallback?: string) => fallback ?? key
 // cell renderers can be exercised directly in tests.
 let mockLatestColumns: any[] = []
 
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
+  usePathname: () => '/backend',
+  useSearchParams: () => new URLSearchParams(),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   I18nProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }))
@@ -163,7 +169,7 @@ describe('ProductsDataTable', () => {
       expect(apiCall).toHaveBeenCalled()
       expect(screen.getByTestId('data-table-cache-status')).toHaveTextContent('hit')
     })
-    expect(screen.getByTestId('data-table-title')).toHaveTextContent('Products & services')
+    expect(screen.getByTestId('data-table-title')).toHaveTextContent('Products')
     expect(screen.getByTestId('data-table-sticky-actions')).toHaveTextContent('true')
     expect((apiCall as jest.Mock).mock.calls[0][0]).toContain('/api/catalog/products?page=1&pageSize=25')
     expect(applyCustomFieldVisibility).toHaveBeenCalled()

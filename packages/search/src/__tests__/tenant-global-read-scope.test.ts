@@ -9,6 +9,7 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { SearchEntityConfig, SearchResult } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { decryptIndexDocForSearch } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 
 jest.mock('@open-mercato/shared/lib/encryption/indexDoc', () => ({
   decryptIndexDocForSearch: jest.fn(),
@@ -73,6 +74,8 @@ function createRecordingDb(rows: unknown[] = []) {
     having: jest.fn(() => chain),
     orderBy: jest.fn(() => chain),
     limit: jest.fn(() => chain),
+    offset: jest.fn(() => chain),
+    as: jest.fn(() => chain),
     execute: jest.fn().mockResolvedValue(rows),
     where: jest.fn((columnOrCallback: unknown, op?: unknown, value?: unknown) => {
       if (typeof columnOrCallback === 'function') {
@@ -106,10 +109,12 @@ function tenantPredicate(predicates: Predicate[]): Predicate | undefined {
 
 beforeEach(() => {
   resetTenantGlobalEntityTypes()
+  setSearchTokenStorageModeForTests('legacy_v1')
 })
 
 afterAll(() => {
   resetTenantGlobalEntityTypes()
+  setSearchTokenStorageModeForTests(null)
 })
 
 describe('TokenSearchStrategy widens the tenant predicate for declared global entity types', () => {

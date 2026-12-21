@@ -38,16 +38,16 @@ partners:
   - company: 8lines
     contributors: [RadnoK, KamilGrocholski]
   - company: Evojam
-    contributors: [marcinwadon, abankowski]
+    contributors: [marcinwadon, abankowski, kpudlik]
   - company: Softiq
     contributors: [adam-marszowski, wwaleszczykSoftiq, Heppe-SOFTIQ]
   - company: Tandemite
     contributors: [mat89c]
   - company: The Good Code
-    contributors: [migsilva89, mpiatko, janzaremski]
+    contributors: [migsilva89, mpiatko, janzaremski, Marynat, tvylormvde, KamilNahotko]
   - company: they.dev
-    contributors: [pmadajthey, mikolajbogusz-they, WojciechSoczynskiTHEY]
+    contributors: [pmadajthey, mikolajbogusz-they, WojciechSoczynskiTHEY, NorbertKamanczykTHEY, PiotrZacharskiThey]
   - company: Univio
-    contributors: [gsobczyk, szymonkilar, olachows, wciesla2, mlopatkaunivio, zczarnecunivio]
+    contributors: [gsobczyk, szymonkilar, olachows, wciesla2, mlopatkaunivio, zczarnecunivio, Magiczne]
   - company: White Label Coders
     contributors: [redjungle-as, ArtSadWLC, KBraneckiWLC]

@@ -11,10 +11,10 @@ import { extractCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-
 import { updateCrud, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { switchTeamMemberSchedule } from '@open-mercato/core/modules/staff/lib/scheduleSwitch'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
-import { AvailabilityRulesEditor } from '@open-mercato/core/modules/planner/components/AvailabilityRulesEditor'
-import { buildMemberScheduleItems } from '@open-mercato/core/modules/staff/lib/memberSchedule'
+import { MemberAvailabilityRulesEditor } from '@open-mercato/core/modules/staff/components/MemberAvailabilityRulesEditor'
 import { TeamMemberForm, buildTeamMemberPayload, type TeamMemberFormValues } from '@open-mercato/core/modules/staff/components/TeamMemberForm'
 import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from '@open-mercato/ui/backend/injection/recordContext'
 import { NotesSection } from '@open-mercato/ui/backend/detail'
@@ -49,6 +49,8 @@ type TeamMemberRecord = {
   description?: string | null
   userId?: string | null
   user_id?: string | null
+  organizationId?: string | null
+  organization_id?: string | null
   roleIds?: string[]
   role_ids?: string[]
   roleNames?: string[]
@@ -71,6 +73,7 @@ type TeamMemberResponse = {
 export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: string } }) {
   const memberId = params?.id
   const t = useT()
+  const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const detailTranslator = React.useMemo(() => createTranslatorWithFallback(t), [t])
   const router = useRouter()
   const pathname = usePathname()
@@ -81,6 +84,34 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
   const [isNotFound, setIsNotFound] = React.useState(false)
   const [availabilityRuleSetId, setAvailabilityRuleSetId] = React.useState<string | null>(null)
   const [activePanel, setActivePanel] = React.useState<'details' | 'availability' | 'jobHistory'>('details')
+  const detailsDirtyRef = React.useRef(false)
+  const panelSwitchConfirmPendingRef = React.useRef(false)
+  const handleDetailsDirtyChange = React.useCallback((isDirty: boolean) => {
+    detailsDirtyRef.current = isDirty
+  }, [])
+  const handlePanelChange = React.useCallback((value: string) => {
+    const nextPanel = value as 'details' | 'availability' | 'jobHistory'
+    if (nextPanel === activePanel) return
+    if (activePanel === 'details' && detailsDirtyRef.current) {
+      if (panelSwitchConfirmPendingRef.current) return
+      panelSwitchConfirmPendingRef.current = true
+      void confirm({
+        title: t('ui.forms.unsavedChangesTitle', 'Discard unsaved changes?'),
+        description: t('ui.forms.unsavedChangesDescription', 'Your edits will be lost if you leave now.'),
+        confirmText: t('ui.forms.unsavedChangesDiscard', 'Discard changes'),
+        cancelText: t('ui.forms.unsavedChangesKeep', 'Keep editing'),
+        variant: 'destructive',
+      }).then((confirmed) => {
+        if (!confirmed) return
+        detailsDirtyRef.current = false
+        setActivePanel(nextPanel)
+      }).finally(() => {
+        panelSwitchConfirmPendingRef.current = false
+      })
+      return
+    }
+    setActivePanel(nextPanel)
+  }, [activePanel, confirm, t])
   const [activeTab, setActiveTab] = React.useState<'notes' | 'activities' | 'addresses'>('notes')
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
   const [activityDictionaryId, setActivityDictionaryId] = React.useState<string | null>(null)
@@ -291,8 +322,7 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
       errorMessage: t('staff.teamMembers.form.errors.update', 'Failed to update team member.'),
     })
     flash(t('staff.teamMembers.form.flash.updated', 'Team member updated.'), 'success')
-    router.push('/backend/staff/team-members')
-  }, [memberId, router, t])
+  }, [memberId, t])
 
   const handleDelete = React.useCallback(async () => {
     if (!memberId) return
@@ -435,7 +465,7 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
 
           <Tabs
             value={activePanel}
-            onValueChange={(value) => setActivePanel(value as 'details' | 'availability' | 'jobHistory')}
+            onValueChange={handlePanelChange}
             variant="underline"
           >
             <TabsList
@@ -605,9 +635,12 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
                 </h2>
                 <TeamMemberForm
                   embedded
+                  trackDirtyWhenEmbedded
+                  onDirtyChange={handleDetailsDirtyChange}
                   title={t('staff.teamMembers.form.editTitle', 'Edit team member')}
                   backHref="/backend/staff/team-members"
                   cancelHref="/backend/staff/team-members"
+                  successRedirect="/backend/staff/team-members"
                   initialValues={resolvedInitialValues}
                   onSubmit={handleSubmit}
                   onDelete={handleDelete}
@@ -617,17 +650,14 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
               </div>
             </>
           ) : activePanel === 'availability' ? (
-            <AvailabilityRulesEditor
-              subjectType="member"
+            <MemberAvailabilityRulesEditor
               subjectId={memberId ?? ''}
-              labelPrefix="staff.teamMembers"
+              memberUserId={memberRecord?.id === memberId ? memberRecord?.userId ?? memberRecord?.user_id : null}
+              memberOrganizationId={memberRecord?.id === memberId ? memberRecord?.organizationId ?? memberRecord?.organization_id : null}
               mode="availability"
               rulesetId={availabilityRuleSetId}
               onRulesetChange={handleRulesetChange}
               allowRuleSetDelete
-              buildScheduleItems={({ availabilityRules, translate: translateLabel }) => (
-                buildMemberScheduleItems({ availabilityRules, translate: translateLabel })
-              )}
             />
           ) : (
             <div className="rounded-lg border bg-card p-4">
@@ -636,6 +666,7 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
           )}
         </div>
       </PageBody>
+      {ConfirmDialogElement}
     </Page>
   )
 }

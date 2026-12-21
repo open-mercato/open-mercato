@@ -27,7 +27,13 @@ import {
   readTimeTrackingSettings,
   type TimeTrackingSettings,
 } from '../lib/time-tracking/settings'
-import { isProjectAccessibleOnDate, resolveProjectAccess, type ProjectAccess } from '../lib/time-tracking/access'
+import {
+  isProjectAccessibleOnDate,
+  MANAGE_PROJECTS_FEATURE,
+  resolveProjectAccess,
+  type ProjectAccess,
+} from '../lib/time-tracking/access'
+import { resolveFeatureAccess } from '../lib/time-tracking/featureAccess'
 // Imported for the command ids AND for the registration side effect: the tag
 // commands must be in the registry before this file asks the bus to run one.
 import { staffTimeTagCommandIds, TAG_TARGET_LOCKED_CODE } from './timesheets-tags'
@@ -74,7 +80,7 @@ import {
   staffSnapshotScopeFromSnapshot,
   type StaffSnapshotScope,
 } from './shared'
-import { getStaffMemberByUserId } from '../lib/staffMemberResolver'
+import { getOwnStaffMemberIds } from '../lib/staffMemberResolver'
 import { restoreSegmentsForEntry, softDeleteSegmentsForEntry } from '../lib/timesheets/timeEntrySegmentCascade'
 import { lockStaffMemberTimers } from '../lib/timesheets/staffTimerLock'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -123,19 +129,33 @@ async function callerHasManageAll(ctx: {
   }
 }
 
-async function resolveCallerStaffMemberId(
+/**
+ * The caller's own staff members in the organization the entry lives in, the
+ * primary (oldest) first. A user who is staff in several organizations has one
+ * row per organization, so the lookup is bound to the entry's tenant and
+ * organization, not to the caller's home organization. Inside one organization
+ * every row linked to the user is theirs (staff-member create and update allow
+ * several), so ownership checks accept any of them.
+ */
+async function resolveCallerStaffMemberIds(
   em: EntityManager,
-  ctx: { auth?: { sub?: string | null; tenantId?: string | null; orgId?: string | null } | null },
-): Promise<string | null> {
+  ctx: { auth?: { sub?: string | null } | null },
+  scope: { tenantId: string; organizationId: string },
+): Promise<string[]> {
   const userId = ctx.auth?.sub
-  if (!userId) return null
-  const member = await getStaffMemberByUserId(
-    em,
-    userId,
-    ctx.auth?.tenantId ?? null,
-    ctx.auth?.orgId ?? null,
-  )
-  return member?.id ?? null
+  if (!userId) return []
+  return getOwnStaffMemberIds(em, userId, scope.tenantId, scope.organizationId)
+}
+
+/**
+ * The staff member a new entry or timer is attributed to for a caller without
+ * `staff.timesheets.manage_all`: the requested one when it is one of the
+ * caller's own, otherwise the caller's primary member. Null when the caller has
+ * no staff member in the organization.
+ */
+function pickCallerStaffMemberId(ownIds: string[], requestedId: string | null | undefined): string | null {
+  if (requestedId && ownIds.includes(requestedId)) return requestedId
+  return ownIds[0] ?? null
 }
 
 /**
@@ -400,6 +420,46 @@ export async function resolveTimeEntryWriteAccess(
   }
 }
 
+async function resolveTimerStartAccess(
+  em: EntityManager,
+  ctx: EntryAccessCaller,
+  scope: { tenantId: string; organizationId: string },
+  settings: TimeTrackingSettings,
+): Promise<TimeEntryWriteAccess> {
+  const userId = ctx.auth?.sub ?? null
+  const [entryManagement, projectManagement] = await Promise.all([
+    resolveFeatureAccess(ctx.container, userId, ['staff.timesheets.manage_all'], scope),
+    resolveFeatureAccess(ctx.container, userId, [MANAGE_PROJECTS_FEATURE], scope),
+  ])
+  return {
+    access: await resolveProjectAccess({
+      em,
+      userId,
+      ...scope,
+      canManageAll: projectManagement.allowed,
+      assignmentGraceDays: settings.access.assignmentGraceDays,
+    }),
+    hasManageAll: entryManagement.allowed,
+  }
+}
+
+async function resolveOwnStaffMemberIdsForTimer(
+  em: EntityManager,
+  ctx: EntryAccessCaller,
+  scope: { tenantId: string; organizationId: string },
+  writeAccess: TimeEntryWriteAccess,
+): Promise<string[]> {
+  if (writeAccess.access.staffMemberIds) return writeAccess.access.staffMemberIds
+  if (writeAccess.access.canManageAll) {
+    const resolved = await resolveCallerStaffMemberIds(em, ctx, scope)
+    if (writeAccess.access.staffMemberId && !resolved.includes(writeAccess.access.staffMemberId)) {
+      return [writeAccess.access.staffMemberId, ...resolved]
+    }
+    return resolved
+  }
+  return writeAccess.access.staffMemberId ? [writeAccess.access.staffMemberId] : []
+}
+
 /**
  * Every entry write intersects the caller's project access. An entry that names a
  * project is writable by a project manager or by a member assigned to it today
@@ -417,7 +477,8 @@ export function resolveTimeEntryWriteDenial(
     if (!write.access.projectIds.includes(target.projectId)) return 'notAssigned'
     return isProjectAccessibleOnDate(write.access, target.projectId, target.date) ? null : 'outsideAssignmentWindow'
   }
-  if (write.access.staffMemberId && write.access.staffMemberId === target.entryStaffMemberId) return null
+  const ownMemberIds = write.access.staffMemberIds ?? (write.access.staffMemberId ? [write.access.staffMemberId] : [])
+  if (target.entryStaffMemberId && ownMemberIds.includes(target.entryStaffMemberId)) return null
   return 'notOwner'
 }
 
@@ -807,8 +868,11 @@ type TimeEntryUndoPayload = {
   /**
    * The instant `deleteTimeEntryCommand.execute` stamped on the entry AND every
    * segment it cascaded, which `undo` uses to restore exactly that set. Absent on
-   * logs written before the cascade existed — those deletes never touched
-   * segments, so their undo correctly restores none.
+   * logs written before the cascade existed; when absent, `undo` falls back to
+   * the soft-deleted entry's own `deletedAt` so segments stamped by
+   * `Migration20260826193000_staff_segment_orphan_backfill` are restored with it
+   * (while earlier individually-deleted segments stay deleted and un-backfilled
+   * live segments are untouched).
    */
   segmentsDeletedAt?: string
 }
@@ -948,7 +1012,10 @@ const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEn
     // can't forge an entry under a colleague's identity.
     let effectiveStaffMemberId = parsed.staffMemberId
     if (!(await callerHasManageAll(ctx))) {
-      const callerStaffMemberId = await resolveCallerStaffMemberId(em, ctx)
+      const callerStaffMemberId = pickCallerStaffMemberId(
+        await resolveCallerStaffMemberIds(em, ctx, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }),
+        parsed.staffMemberId,
+      )
       if (!callerStaffMemberId) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {
@@ -1138,13 +1205,22 @@ const startTimerCommand: CommandHandler<StaffTimeEntryStartTimerInput, { timeEnt
     commandInputScope(ctx, parsed.tenantId, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const scopeCtx = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+
+    // A timer entry starts at zero minutes, and D-7 makes `rounded_minutes` the
+    // only input to cost — leaving it null here would price the entry at nothing
+    // until something else happened to rewrite it. Seeded from the same rule as
+    // every other create so timer-stop only ever restates it.
+    const settings = await readEntrySettings(ctx, parsed.tenantId)
+    const writeAccess = await resolveTimerStartAccess(em, ctx, scopeCtx, settings)
 
     // Ownership enforcement mirrors createTimeEntryCommand: callers without
     // `staff.timesheets.manage_all` can only start their own timer, so the
     // request body's staffMemberId can't start a timer under a colleague's id.
     let effectiveStaffMemberId = parsed.staffMemberId
-    if (!(await callerHasManageAll(ctx))) {
-      const callerStaffMemberId = await resolveCallerStaffMemberId(em, ctx)
+    if (!writeAccess.hasManageAll) {
+      const ownMemberIds = await resolveOwnStaffMemberIdsForTimer(em, ctx, scopeCtx, writeAccess)
+      const callerStaffMemberId = pickCallerStaffMemberId(ownMemberIds, parsed.staffMemberId)
       if (!callerStaffMemberId) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {
@@ -1166,13 +1242,11 @@ const startTimerCommand: CommandHandler<StaffTimeEntryStartTimerInput, { timeEnt
     const project = await requireTimeProjectInScope(em, requestedProjectId, parsed.tenantId, parsed.organizationId)
     await assertTaskBelongsToProject(task, project?.id ?? null)
 
-    // A timer entry starts at zero minutes, and D-7 makes `rounded_minutes` the
-    // only input to cost — leaving it null here would price the entry at nothing
-    // until something else happened to rewrite it. Seeded from the same rule as
-    // every other create so timer-stop only ever restates it.
-    const settings = await readEntrySettings(ctx, parsed.tenantId)
-
-    const scopeCtx = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    await assertEntryProjectAccess(writeAccess, {
+      projectId: project?.id ?? null,
+      entryStaffMemberId: effectiveStaffMemberId,
+      date: parsed.date,
+    })
 
     // Create the timer entry AND start it inside a single transaction so a
     // partial failure can never leave an orphaned, never-started timer entry
@@ -1387,10 +1461,10 @@ const stopTimerCommand: CommandHandler<StaffTimeEntryStopTimerInput, StopTimerRe
     // new ability — stopping a colleague's running timer — which is an RBAC
     // behavior change, not a refactor. Do not "fix" this inconsistency here.
     const callerUserId = ctx.auth?.sub ?? null
-    const staffMember = callerUserId
-      ? await getStaffMemberByUserId(em, callerUserId, parsed.tenantId, parsed.organizationId)
-      : null
-    if (!staffMember || entry.staffMemberId !== staffMember.id) {
+    const callerStaffMemberIds = callerUserId
+      ? await getOwnStaffMemberIds(em, callerUserId, parsed.tenantId, parsed.organizationId)
+      : []
+    if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
       const { translate } = await resolveTranslations()
       throw new CrudHttpError(403, {
         error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
@@ -1684,14 +1758,12 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
     // The `staff.timesheets.manage_all` bypass in createTimeEntryCommand /
     // startTimerCommand is NOT copied: it would newly permit starting a
     // colleague's timer, which is an RBAC change rather than a refactor.
-    const callerUserId = ctx.auth?.sub ?? null
-    const staffMember = callerUserId
-      ? await getStaffMemberByUserId(em, callerUserId, parsed.tenantId, parsed.organizationId)
-      : null
-    if (!staffMember || entry.staffMemberId !== staffMember.id) {
-      const { translate } = await resolveTranslations()
+    const settings = await readEntrySettings(ctx, parsed.tenantId)
+    const writeAccess = await resolveTimerStartAccess(em, ctx, scopeCtx, settings)
+    const ownMemberIds = await resolveOwnStaffMemberIdsForTimer(em, ctx, scopeCtx, writeAccess)
+    if (!ownMemberIds.includes(entry.staffMemberId)) {
       throw new CrudHttpError(403, {
-        error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
+        error: translateTimeEntryWriteDenial('notOwner', lockTranslate),
       })
     }
 
@@ -1702,12 +1774,12 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
     // timer lock is taken before the row lock, in the order every timer-opening
     // path uses, so that re-check cannot interleave with another start or undo.
     const { startedAt, undoState } = await em.transactional(async (trx) => {
-      await lockStaffMemberTimers(trx, scopeCtx, staffMember.id)
+      await lockStaffMemberTimers(trx, scopeCtx, entry.staffMemberId)
       const lockedEntry = await findOneWithDecryption(
         trx,
         StaffTimeEntry,
         { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId, deletedAt: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         scopeCtx,
       )
       if (!lockedEntry) {
@@ -1717,6 +1789,21 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
       // Re-checked under the row lock: a report close committed between the
       // pre-flight read and this transaction would otherwise slip through.
       assertTimeEntryUnlocked(lockedEntry, lockTranslate)
+      if (!ownMemberIds.includes(lockedEntry.staffMemberId)) {
+        throw new CrudHttpError(403, {
+          error: translateTimeEntryWriteDenial('notOwner', lockTranslate),
+        })
+      }
+      const lockedAccessDenial = resolveTimeEntryWriteDenial(writeAccess, {
+        projectId: lockedEntry.timeProjectId ?? null,
+        entryStaffMemberId: lockedEntry.staffMemberId,
+        date: lockedEntry.date,
+      })
+      if (lockedAccessDenial) {
+        throw new CrudHttpError(403, {
+          error: translateTimeEntryWriteDenial(lockedAccessDenial, lockTranslate),
+        })
+      }
       if (lockedEntry.startedAt) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(409, {
@@ -1944,8 +2031,8 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
     // can only update entries they own.
     const hasManageAll = await callerHasManageAll(ctx)
     if (!hasManageAll) {
-      const callerStaffMemberId = await resolveCallerStaffMemberId(em, ctx)
-      if (!callerStaffMemberId || entry.staffMemberId !== callerStaffMemberId) {
+      const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
+      if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {
           error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
@@ -2229,8 +2316,8 @@ const deleteTimeEntryCommand: CommandHandler<{ id?: string }, { timeEntryId: str
     // can only delete entries they own.
     const hasManageAll = await callerHasManageAll(ctx)
     if (!hasManageAll) {
-      const callerStaffMemberId = await resolveCallerStaffMemberId(em, ctx)
-      if (!callerStaffMemberId || entry.staffMemberId !== callerStaffMemberId) {
+      const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
+      if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {
           error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
@@ -2349,16 +2436,23 @@ const deleteTimeEntryCommand: CommandHandler<{ id?: string }, { timeEntryId: str
 
       let entry = await trx.findOne(StaffTimeEntry, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)))
 
-      // Absent on logs written before the cascade existed. Those deletes never
-      // touched segments, so restoring none is the correct outcome, not a fallback.
+      // When a pre-cascade delete log carries no `segmentsDeletedAt`, any segment
+      // that was live at delete time may later have been stamped with the entry's
+      // `deletedAt` by Migration20260826193000_staff_segment_orphan_backfill.
+      // Falling back to `entry.deletedAt` restores those backfilled segments (and
+      // is a no-op before the backfill, when segments still have deleted_at = NULL)
+      // while leaving segments deleted earlier untouched.
       // Runs before the entry is re-created or restored below, because the restore
       // queries and no query may follow a pending scalar change on this manager.
-      if (payload?.segmentsDeletedAt) {
+      const restoreDeletedAt = payload?.segmentsDeletedAt
+        ? new Date(payload.segmentsDeletedAt)
+        : entry?.deletedAt ?? null
+      if (restoreDeletedAt) {
         await restoreSegmentsForEntry(
           trx,
           before.id,
           { tenantId: before.tenantId, organizationId: before.organizationId },
-          new Date(payload.segmentsDeletedAt),
+          restoreDeletedAt,
         )
       }
 

@@ -7,6 +7,7 @@ import {
   forwardMessageSchema,
   listMessagesSchema,
   messageObjectTypesQuerySchema,
+  messageActionDataResponseSchema,
   messageActionDataSchema,
   messageActionSchema,
   messageObjectSchema,
@@ -104,7 +105,7 @@ export const messageDetailResponseSchema = z.object({
   bodyFormat: z.enum(['text', 'markdown']),
   priority: z.string(),
   sentAt: z.string().nullable().optional(),
-  actionData: messageActionDataSchema.optional().nullable(),
+  actionData: messageActionDataResponseSchema.optional().nullable(),
   actionTaken: z.string().nullable().optional(),
   actionTakenAt: z.string().nullable().optional(),
   actionTakenByUserId: z.string().uuid().nullable().optional(),
@@ -156,7 +157,7 @@ export const messageTokenDetailResponseSchema = z.object({
   priority: z.enum(['low', 'normal', 'high', 'urgent']),
   senderUserId: z.string().uuid(),
   sentAt: z.string().nullable().optional(),
-  actionData: messageActionDataSchema.optional().nullable(),
+  actionData: messageActionDataResponseSchema.optional().nullable(),
   actionTaken: z.string().nullable().optional(),
   actionTakenAt: z.string().nullable().optional(),
   actionTakenByUserId: z.string().uuid().nullable().optional(),
@@ -217,6 +218,7 @@ export const conversationMutationResponseSchema = z.object({
 export const composeResponseSchema = z.object({
   id: z.string().uuid(),
   threadId: z.string().uuid().nullable().optional(),
+  deliveryEnqueueStatus: z.literal('unconfirmed').optional(),
 })
 
 export const messageAttachmentResponseSchema = z.object({

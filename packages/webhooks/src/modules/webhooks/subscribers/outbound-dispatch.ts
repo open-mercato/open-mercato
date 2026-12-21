@@ -1,10 +1,13 @@
+import { hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { SubscriberContext } from '@open-mercato/events/types'
 import { WebhookDeliveryEntity, WebhookEntity } from '../data/entities'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { matchAnyWebhookEventPattern } from '@open-mercato/shared/lib/events/patterns'
+import { readStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
 import { getDeclaredEvents } from '@open-mercato/shared/modules/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createWebhookDelivery } from '../lib/delivery'
 import { enqueueWebhookDelivery } from '../lib/queue'
 import { isWebhookIntegrationEnabled } from '../lib/integration-state'
@@ -63,11 +66,31 @@ export default async function handler(
     return
   }
 
-  if (shouldSkipOutboundDispatch(eventId)) return
+  if (shouldSkipOutboundDispatch(eventId) || hasDatabaseInferredTenant(ctx)) return
 
-  const tenantId = payload.tenantId as string | undefined
-  const organizationId = payload.organizationId as string | undefined
-  if (!tenantId) return
+  // Trusted scope only (#2440). ctx.tenantId/organizationId come from the emitter's own
+  // `options` (packages/events/AGENTS.md: "Never rely on payload-provided tenant or
+  // organization scope when trusted scope is available") — the dominant emission path,
+  // DataEngine.emitOrmEntityEvent, always sets them from the entity's own persisted
+  // identifiers, not from caller-suppliable payload fields. A command that emitted an
+  // event carrying a wrong or crafted payload.tenantId must not redirect webhook delivery
+  // to that tenant's endpoints: this decides WHICH TENANT'S webhooks fire, so it never
+  // falls back to the payload. An event with no trusted scope is skipped outright.
+  const tenantId = 'tenantId' in ctx ? ctx.tenantId : undefined
+  if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
+    if (payload.tenantId) {
+      logger.warn('Skipping outbound webhook dispatch: event carries a payload tenantId but no trusted scope', {
+        eventId,
+      })
+    }
+    return
+  }
+  const organizationId = ('organizationId' in ctx ? ctx.organizationId : undefined) ?? undefined
+  if (organizationId !== undefined && (typeof organizationId !== 'string' || organizationId.trim().length === 0)) return
+  if (!organizationId && 'eventScope' in ctx && ctx.eventScope
+    && 'hasOrganizationList' in ctx.eventScope && ctx.eventScope.hasOrganizationList === true) return
+  const signInAttemptId = readStaffSignInAttemptId(eventId, payload)
+  if (signInAttemptId && (!organizationId || tenantId !== payload.tenantId || organizationId !== payload.organizationId)) return
 
   if (eventId.startsWith('webhooks.')) return
   if (eventId.startsWith('query_index.')) return
@@ -146,12 +169,21 @@ export default async function handler(
       const webhookEm = forkOutboundEntityManager(em)
       let createdDeliveryId: string | null = null
       try {
-        const delivery = await createWebhookDelivery({
-          em: webhookEm,
-          webhook,
-          eventId,
-          payload,
-        })
+        const deliveryInput = { em: webhookEm, webhook, eventId, payload }
+        const delivery = signInAttemptId
+          ? await webhookEm.transactional(async (transaction) => {
+            const messageId = `msg_sign_in_${signInAttemptId}`
+            const scope = { tenantId: webhook.tenantId, organizationId: webhook.organizationId }
+            await transaction.execute('select pg_advisory_xact_lock(hashtextextended(?::text, 0))', [
+              `webhooks:sign-in:${scope.tenantId}:${scope.organizationId}:${webhook.id}:${eventId}:${messageId}`,
+            ])
+            const existing = await findOneWithDecryption(transaction, WebhookDeliveryEntity, {
+              ...scope, webhookId: webhook.id, eventType: eventId, messageId,
+            }, undefined, scope)
+            return existing ?? createWebhookDelivery({ ...deliveryInput, em: transaction, messageId })
+          })
+          : await createWebhookDelivery(deliveryInput)
+        if (signInAttemptId && delivery.status !== 'pending') return
         createdDeliveryId = delivery.id
 
         await enqueueWebhookDelivery({
@@ -160,6 +192,11 @@ export default async function handler(
           organizationId: delivery.organizationId,
         })
       } catch (error) {
+        if (signInAttemptId) {
+          const failure = new Error('[internal] Failed to queue a sign-in webhook delivery')
+          getTelemetryRuntime()?.reportError(failure, { module: 'webhooks', code: 'webhooks.sign_in_enqueue_failed' })
+          throw failure
+        }
         if (createdDeliveryId) {
           const failedDelivery = await findOneWithDecryption(
             webhookEm,

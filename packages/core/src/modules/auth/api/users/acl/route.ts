@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { publishAclChangeFromAuditLog } from '@open-mercato/core/modules/auth/lib/acl-audit-event'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -56,6 +57,7 @@ const userAclResponseSchema = z.object({
 const userAclUpdateResponseSchema = z.object({
   ok: z.literal(true),
   sanitized: z.boolean(),
+  actionLogId: z.string().uuid().nullable(),
   // The persisted row's new version, so a caller tracking its own optimistic-lock
   // baseline (e.g. the user edit page's composite save) can refresh it without a
   // follow-up GET.
@@ -120,7 +122,10 @@ export async function GET(req: Request) {
     userId: url.searchParams.get('userId'),
     tenantId: url.searchParams.get('tenantId') || undefined,
   })
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+  }
   const container = await createRequestContainer()
   const em = container.resolve('em') as any
   const rbacService = container.resolve('rbacService') as any
@@ -215,7 +220,10 @@ export async function PUT(req: Request) {
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const body = await req.json().catch(() => ({}))
   const parsed = putSchema.safeParse(body)
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+  }
   const container = await createRequestContainer()
   const em = container.resolve('em') as any
   const rbacService = container.resolve('rbacService') as any
@@ -428,10 +436,12 @@ export async function PUT(req: Request) {
     ctx: commandCtx,
   })
 
+  const actionLogId = await publishAclChangeFromAuditLog(commandResult.logEntry)
   return NextResponse.json({
     ok: true,
     sanitized: !actorIsSuperAdmin && (hasRestrictedChanges(requestedFeatures, effectiveFeatures, existingFeatures) || requestedIsSuperAdmin !== effectiveIsSuperAdmin),
     updatedAt: commandResult.result?.updatedAt ?? null,
+    actionLogId,
   })
 }
 

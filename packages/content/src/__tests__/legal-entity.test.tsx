@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as React from 'react'
 import { render } from '@testing-library/react'
@@ -18,9 +18,45 @@ jest.mock('next/link', () => {
   ))
 })
 
-jest.mock('next/image', () => (props: any) => <img alt={props.alt} {...props} />)
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(),
+}))
 
-const operatorName = 'Open Mercato sp. z o.o.'
+jest.mock('next/headers', () => ({
+  headers: jest.fn(async () => null),
+}))
+
+jest.mock('../modules/content/lib/publicPageResolver', () => {
+  const { resolveSampleDocument } = require('../modules/content/lib/sampleDocuments')
+  return {
+    resolvePublicLegalPage: jest.fn(async (kind: 'privacy' | 'terms') => {
+      const sample = resolveSampleDocument(kind, null)
+      return {
+        kind,
+        title: sample.title,
+        markdown: sample.markdown,
+        isSample: true,
+        version: 0,
+        effectiveAt: null,
+        contentHash: sample.contentHash,
+        siteName: null,
+        locale: 'en',
+        hostClass: 'unknown',
+      }
+    }),
+  }
+})
+
+const currentVendorMarkers = [
+  'Open Mercato',
+  '0001253104',
+  '545230330',
+  'PL8982336029',
+  'PLN 80,000.00',
+  'info@openmercato.com',
+  'Wyspa Słodowa',
+  'openmercato.com',
+]
 const registrationIdentifiers = ['0001253104', '545230330', 'PL8982336029']
 const shareCapital = 'PLN 80,000.00'
 const supersededIdentity = ['CT Tornado', 'CTT', '873910', 'PL8982262377', 'catchthetornado.com']
@@ -33,50 +69,73 @@ const legalDocuments = [
   '.ai/specs/LICENSE.md',
 ]
 
-function renderedText(page: React.ReactElement): string {
-  render(page)
-  const article = document.querySelector('article')
-  return (article ?? document.body).textContent ?? ''
+function collectSourceFiles(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (
+      entry.name === 'node_modules' ||
+      entry.name === 'dist' ||
+      entry.name === '.next' ||
+      entry.name === '__tests__' ||
+      entry.name === '__integration__'
+    ) {
+      continue
+    }
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      collectSourceFiles(full, out)
+    } else if (/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(entry.name) && !/\.(test|spec)\.(ts|tsx)$/.test(entry.name)) {
+      out.push(full)
+    }
+  }
+  return out
+}
+
+async function renderedFullText(pageFn: () => Promise<React.ReactElement>): Promise<string> {
+  const element = await pageFn()
+  const { container } = render(element)
+  return container.textContent ?? ''
 }
 
 describe.each([
-  ['Terms of Service', <TermsPage key="terms" />],
-  ['Privacy Policy', <PrivacyPage key="privacy" />],
-])('%s operator identity', (_name, page) => {
+  ['Terms of Service', TermsPage],
+  ['Privacy Policy', PrivacyPage],
+])('%s neutral default lock', (_name, PageComponent) => {
   let text = ''
 
-  beforeEach(() => {
-    text = renderedText(page)
+  beforeEach(async () => {
+    text = await renderedFullText(PageComponent)
   })
 
-  it('names Open Mercato sp. z o.o. as the operating entity', () => {
-    expect(text).toContain(operatorName)
+  it('displays the placeholder sample banner when unconfigured', () => {
+    expect(text).toContain('Sample document — replace before production')
   })
 
-  it('discloses the current registration identifiers', () => {
-    for (const identifier of registrationIdentifiers) {
-      expect(text).toContain(identifier)
+  it('contains no current vendor identity markers', () => {
+    for (const marker of currentVendorMarkers) {
+      expect(text).not.toContain(marker)
     }
   })
 
-  it('states the registered address and registry court', () => {
-    expect(text).toContain('ul. Wyspa Słodowa 7')
-    expect(text).toContain('50-266 Wroc')
-    expect(text).toContain('District Court for Wrocław-Fabryczna')
-  })
-
-  it('states the current share capital', () => {
-    expect(text).toContain(shareCapital)
-  })
-
-  it('routes contact to the Open Mercato address', () => {
-    expect(text).toContain('info@openmercato.com')
-  })
-
-  it('no longer references the superseded entity', () => {
+  it('contains no superseded vendor identity markers', () => {
     for (const marker of supersededIdentity) {
       expect(text).not.toContain(marker)
     }
+  })
+})
+
+describe('deployment config isolation', () => {
+  it('no runtime module source file references config/legal/', () => {
+    const roots = [join(repoRoot, 'packages'), join(repoRoot, 'apps', 'mercato', 'src')]
+    const offenders: string[] = []
+    for (const root of roots) {
+      for (const file of collectSourceFiles(root)) {
+        const content = readFileSync(file, 'utf8')
+        if (content.includes('config/legal/')) {
+          offenders.push(file)
+        }
+      }
+    }
+    expect(offenders).toEqual([])
   })
 })
 

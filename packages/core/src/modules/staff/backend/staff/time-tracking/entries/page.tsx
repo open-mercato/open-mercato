@@ -208,6 +208,7 @@ export default function TimeTrackingEntriesPage() {
   const scopeVersion = useOrganizationScopeVersion()
   const { payload } = useBackendChrome()
   const canSeeMoney = hasFeature(payload?.grantedFeatures, RATES_FEATURE)
+  const canViewReports = hasFeature(payload?.grantedFeatures, 'staff.timesheets.reports.view')
   const canManage = hasFeature(payload?.grantedFeatures, MANAGE_OWN_FEATURE)
   // Reading somebody else's entries is `manage_all`, not `manage_own`: the list
   // route narrows every other caller back to their own rows, so offering them a
@@ -253,6 +254,7 @@ export default function TimeTrackingEntriesPage() {
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [dialogEntryId, setDialogEntryId] = React.useState<string | null>(null)
   const hasLoadedOnceRef = React.useRef(false)
+  const loadSeqRef = React.useRef(0)
 
   const labels = React.useMemo(
     () => ({
@@ -455,7 +457,7 @@ export default function TimeTrackingEntriesPage() {
   )
 
   const presetContext = React.useMemo(
-    () => ({ staffMemberId: selfStaffMemberId, today: new Date().toISOString().slice(0, 10) }),
+    () => ({ staffMemberId: selfStaffMemberId, today: todayIsoDate() }),
     [selfStaffMemberId],
   )
   const activePresetId = React.useMemo(
@@ -515,6 +517,7 @@ export default function TimeTrackingEntriesPage() {
   }, [dropDeepLinkParams])
 
   const loadEntries = React.useCallback(async () => {
+    const seq = ++loadSeqRef.current
     if (hasLoadedOnceRef.current) setIsRefreshing(true)
     else setIsLoading(true)
     try {
@@ -553,6 +556,7 @@ export default function TimeTrackingEntriesPage() {
         undefined,
         { errorMessage: labels.errors.load, fallback: { items: [], total: 0, totalPages: 1 } },
       )
+      if (seq !== loadSeqRef.current) return
       const items = Array.isArray(listPayload.items) ? listPayload.items : []
       const bare = items
         .map((item) => toTimeEntryListRow(item))
@@ -564,6 +568,7 @@ export default function TimeTrackingEntriesPage() {
       } catch (error) {
         logger.warn('staff.time_tracking.entries directory load failed', { err: error })
       }
+      if (seq !== loadSeqRef.current) return
       setRows(
         items
           .map((item) => toTimeEntryListRow(item, directory))
@@ -578,17 +583,23 @@ export default function TimeTrackingEntriesPage() {
           : Math.max(1, Math.ceil(items.length / PAGE_SIZE)),
       )
     } catch (error) {
+      if (seq !== loadSeqRef.current) return
       logger.error('staff.time_tracking.entries list failed', { err: error })
       flash(labels.errors.load, 'error')
     } finally {
-      setIsLoading(false)
-      setIsRefreshing(false)
-      hasLoadedOnceRef.current = true
+      if (seq === loadSeqRef.current) {
+        setIsLoading(false)
+        setIsRefreshing(false)
+        hasLoadedOnceRef.current = true
+      }
     }
   }, [labels.errors.load, page, period.from, period.to, projectFilter, sorting, filterValues])
 
   React.useEffect(() => {
     void loadEntries()
+    return () => {
+      loadSeqRef.current += 1
+    }
   }, [loadEntries, scopeVersion, reloadToken])
 
   React.useEffect(() => {
@@ -1194,7 +1205,7 @@ export default function TimeTrackingEntriesPage() {
           }}
           stickyActionsColumn
           rowActions={(row) =>
-            row.isLocked ? (
+            row.isLocked && !canViewReports ? null : row.isLocked ? (
               <RowActions
                 items={[
                   {

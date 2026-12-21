@@ -12,6 +12,11 @@ const loadCustomFieldValuesMock = jest.fn()
 const runMock = jest.fn()
 const createRunnerMock = jest.fn(() => ({ run: runMock }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/aiToolScope'),
+  resolveAiToolScope: require('./shared').resolveFixtureAiToolScope,
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
@@ -22,10 +27,10 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
 }))
 
 jest.mock(
-  '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+  '@open-mercato/shared/lib/ai/api-operation-runner',
   () => {
     const actual = jest.requireActual(
-      '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+      '@open-mercato/shared/lib/ai/api-operation-runner',
     )
     return {
       ...actual,
@@ -183,6 +188,16 @@ describe('catalog.get_product', () => {
     expect(result.found).toBe(false)
   })
 
+  it('uses the allowed organizations when fetching a product without an active selection', async () => {
+    findOneWithDecryptionMock.mockResolvedValue({ id: existingId, tenantId: 'tenant-1', organizationId: 'org-2' })
+    const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
+    const result = await tool.handler({ productId: existingId }, ctx as any)
+    expect(result).toEqual({ found: false, productId: existingId })
+    expect(findOneWithDecryptionMock.mock.calls[0][2]).toMatchObject({
+      id: existingId, tenantId: 'tenant-1', organizationId: { $in: ['org-1'] },
+    })
+  })
+
   it('minimal product fetch (no includeRelated) returns product + null related', async () => {
     findOneWithDecryptionMock.mockResolvedValue({
       id: existingId,
@@ -220,7 +235,7 @@ describe('catalog.get_product', () => {
       .mockResolvedValueOnce([{ tag: { id: 'tag-1', label: 'Hot', slug: 'hot' }, tenantId: 'tenant-1' }])
       .mockResolvedValueOnce([{ id: 'var-1', tenantId: 'tenant-1', name: 'Default', sku: 'SKU-1', isActive: true, isDefault: true }])
       .mockResolvedValueOnce([{ id: 'pr-1', tenantId: 'tenant-1', currencyCode: 'EUR', kind: 'regular', minQuantity: 1 }])
-      .mockResolvedValueOnce([{ id: 'att-1', tenantId: 'tenant-1', fileName: 'a.jpg', mimeType: 'image/jpeg', fileSize: 100, url: '/a' }])
+      .mockResolvedValueOnce([{ id: 'att-1', tenantId: 'tenant-1', organizationId: 'org-1', entityId: 'catalog:catalog_product', recordId: existingId, fileName: 'a.jpg', mimeType: 'image/jpeg', fileSize: 100, url: '/a' }])
       .mockResolvedValueOnce([{ id: 'uc-1', tenantId: 'tenant-1', unitCode: 'kg', toBaseFactor: '1', sortOrder: 0, isActive: true }])
     loadCustomFieldValuesMock.mockResolvedValue({ [existingId]: { note: 'vip' } })
     const ctx = makeCtx()

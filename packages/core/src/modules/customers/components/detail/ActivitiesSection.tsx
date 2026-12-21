@@ -3,10 +3,13 @@
 import * as React from 'react'
 import { Clock, Search } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { todayInZone } from '@open-mercato/ui/primitives/date-format'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import type { SectionAction, TabEmptyStateConfig } from '@open-mercato/ui/backend/detail'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -22,17 +25,13 @@ import { ActivityTimelineFilters } from './ActivityTimelineFilters'
 import { ActivityTimeline } from './ActivityTimeline'
 import { useActivityDelete } from './hooks/useActivityDelete'
 import { useInteractionUndoRefresh } from './hooks/useInteractionUndoRefresh'
+import { runGuardedActivityWrite, type RetryAwareMutationRunner } from './activityRefresh'
 import { resolveAuthorUserNames } from './authorUserLookup'
 import type { ActivitySummary, InteractionSummary } from './types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
-
-type GuardedMutationRunner = <T>(
-  operation: () => Promise<T>,
-  mutationPayload?: Record<string, unknown>,
-) => Promise<T>
 
 export type ActivitiesSectionProps = {
   entityId: string | null
@@ -47,15 +46,18 @@ export type ActivitiesSectionProps = {
   dealOptions?: Array<{ id: string; label: string }>
   entityOptions?: Array<{ id: string; label: string }>
   defaultEntityId?: string | null
-  runGuardedMutation?: GuardedMutationRunner
+  runGuardedMutation?: RetryAwareMutationRunner
   refreshKey?: number
   onEditActivity?: (activity: InteractionSummary) => void
   /** Hides the row write actions for a user who cannot manage interactions. */
   readOnly?: boolean
-  /** Interaction type hidden from the timeline by default ('task' unless overridden); pass null to show every type. */
+  canViewLegacyActivities?: boolean
+  /** Interaction type hidden from the timeline by default ('task'). Pass null or an empty string to disable the exclusion. */
   excludeInteractionType?: string | null
   /** Sends the search term and a sort choice to the interactions API, shows the sort control and surfaces failed interaction loads as an error with retry. Callers that omit it keep the local filter over loaded rows. */
   serverHistoryControls?: boolean
+  /** When true on a person timeline, also includes interactions referencing this person in linked_entities. */
+  includeLinked?: boolean
 }
 
 type HistorySortMode = 'recent' | 'title-asc' | 'title-desc'
@@ -67,7 +69,7 @@ const SEARCH_DEBOUNCE_MS = 300
 function toDateOnly(value: string | null | undefined): string {
   if (!value) return ''
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10)
+  return Number.isNaN(date.getTime()) ? '' : todayInZone(undefined, date)
 }
 
 function normalizeLegacyActivity(activity: ActivitySummary): InteractionSummary {
@@ -76,6 +78,7 @@ function normalizeLegacyActivity(activity: ActivitySummary): InteractionSummary 
     interactionType: activity.activityType,
     title: activity.subject ?? null,
     body: activity.body ?? null,
+    bodyFormat: activity.bodyFormat,
     status: 'done',
     scheduledAt: null,
     occurredAt: activity.occurredAt ?? null,
@@ -94,7 +97,7 @@ function normalizeLegacyActivity(activity: ActivitySummary): InteractionSummary 
     dealTitle: activity.dealTitle ?? null,
     customValues: activity.customValues ?? null,
     createdAt: activity.createdAt,
-    updatedAt: activity.createdAt,
+    updatedAt: activity.updatedAt ?? activity.createdAt,
   }
 }
 
@@ -176,9 +179,13 @@ export function ActivitiesSection({
   readOnly = false,
   runGuardedMutation,
   excludeInteractionType = 'task',
+  canViewLegacyActivities = true,
   serverHistoryControls = false,
+  includeLinked = false,
 }: ActivitiesSectionProps) {
   const t = useT()
+  const { payload: chrome, isReady: isChromeReady } = useBackendChrome()
+  const canListAuthUsers = isChromeReady && hasFeature(chrome?.grantedFeatures, 'auth.users.list')
   const [filterTypes, setFilterTypes] = React.useState<string[]>([])
   const [filterDateFrom, setFilterDateFrom] = React.useState('')
   const [filterDateTo, setFilterDateTo] = React.useState('')
@@ -186,6 +193,7 @@ export function ActivitiesSection({
   const [serverSearchTerm, setServerSearchTerm] = React.useState('')
   const [sortMode, setSortMode] = React.useState<HistorySortMode>('recent')
   const [loadFailed, setLoadFailed] = React.useState(false)
+  const [loadedRefreshKey, setLoadedRefreshKey] = React.useState(refreshKey)
   const [activities, setActivities] = React.useState<InteractionSummary[]>([])
   const [loading, setLoading] = React.useState(false)
   const [hasMore, setHasMore] = React.useState(false)
@@ -247,7 +255,6 @@ export function ActivitiesSection({
     setLoading(true)
     try {
       // Always fetch canonical interactions (new activities are always created here)
-      const excludedFilterActive = excludeInteractionType ? filterTypes.includes(excludeInteractionType) : true
       const canonicalParams = new URLSearchParams({
         entityId,
         limit: '50',
@@ -258,7 +265,10 @@ export function ActivitiesSection({
       // from the activity timeline, but lift the exclusion when the user
       // explicitly toggled that type's chip on (mirrors
       // `ActivityHistorySection.tsx` after the #1805 fix).
-      if (excludeInteractionType && !excludedFilterActive) canonicalParams.set('excludeInteractionType', excludeInteractionType)
+      if (excludeInteractionType && !filterTypes.includes(excludeInteractionType)) {
+        canonicalParams.set('excludeInteractionType', excludeInteractionType)
+      }
+      if (includeLinked) canonicalParams.set('includeLinked', 'true')
       if (dealId) canonicalParams.set('dealId', dealId)
       if (filterTypes.length > 0) canonicalParams.set('type', filterTypes.join(','))
       if (filterDateFrom) canonicalParams.set('from', filterDateFrom)
@@ -304,7 +314,8 @@ export function ActivitiesSection({
         : browsedPages.items
       const canonicalHasMore = browsedPages.hasMore || Boolean(searchedPages?.hasMore)
 
-      if (useCanonicalInteractions) {
+      if (useCanonicalInteractions || !canViewLegacyActivities) {
+        setLoadedRefreshKey(refreshKey)
         setActivities(sortHistoryActivities(canonicalItems, sortMode))
         setHasMore(canonicalHasMore)
         return
@@ -357,19 +368,20 @@ export function ActivitiesSection({
           merged.push(item)
         }
       }
+      setLoadedRefreshKey(refreshKey)
       setActivities(sortHistoryActivities(merged, sortMode))
       setHasMore(canonicalHasMore || legacyTotalPages > loadedPages)
     } catch (error) {
       if (isStale()) return
       logger.error('customers.activities.history failed', { err: error })
-      getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.activity_history_load_failed' })
+      reportTelemetryError(error, { module: 'customers', code: 'customers.activity_history_load_failed' })
       setLoadFailed(true)
       setActivities([])
       setHasMore(false)
     } finally {
       if (!isStale()) setLoading(false)
     }
-  }, [dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, loadedPages, useCanonicalInteractions, refreshKey, serverHistoryControls, serverSearchTerm, sortMode])
+  }, [canViewLegacyActivities, dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, includeLinked, loadedPages, useCanonicalInteractions, refreshKey, serverHistoryControls, serverSearchTerm, sortMode])
 
   React.useEffect(() => {
     setLoadedPages(1)
@@ -385,15 +397,16 @@ export function ActivitiesSection({
             body: JSON.stringify({ id: activityId, occurredAt: new Date().toISOString() }),
           }),
         )
-      if (runGuardedMutation) {
-        await runGuardedMutation(operation, {
-          id: activityId,
-          status: 'done',
-          operation: 'completeActivity',
-        })
-      } else {
-        await operation()
-      }
+      await runGuardedActivityWrite(
+        runGuardedMutation,
+        operation,
+        { id: activityId, status: 'done', operation: 'completeActivity' },
+        async () => {
+          await loadActivities()
+          await Promise.resolve(onDataRefresh?.())
+        },
+        'ActivitiesSection',
+      )
       flash(t('customers.activities.actions.markDoneSuccess', 'Activity marked done'), 'success')
       await loadActivities()
     } catch (err) {
@@ -435,6 +448,7 @@ export function ActivitiesSection({
   }, [loadActivities])
 
   React.useEffect(() => {
+    if (!canListAuthUsers) return
     const unresolvedIds = new Set<string>()
     for (const a of activities) {
       if (a.authorUserId && !a.authorName && !resolvedUserIdsRef.current.has(a.authorUserId)) {
@@ -464,10 +478,13 @@ export function ActivitiesSection({
       })
       .catch((err) => logger.warn('resolve author names failed', { component: 'ActivitiesSection', err }))
     return () => controller.abort()
-  }, [activities])
+  }, [activities, canListAuthUsers])
 
   const totalCount = activities.length
   const visibleCount = visibleActivities.length
+  const totalCountParams = { count: totalCount }
+  const allActivitiesLabel = (totalCount === 1 ? t('customers.activities.seeAll.single', '', totalCountParams) : '')
+    || t('customers.activities.seeAll', 'See all {count} activities', totalCountParams)
 
   return (
     <div className="flex flex-col gap-3.5 rounded-[10px] border border-border bg-card pt-4 pb-[18px] px-[18px]">
@@ -552,7 +569,7 @@ export function ActivitiesSection({
         <>
           <ActivityTimeline
             activities={visibleActivities}
-            onEdit={onEditActivity}
+            onEdit={loadedRefreshKey === refreshKey ? onEditActivity : undefined}
             onMarkDone={readOnly ? undefined : handleMarkDone}
             onDelete={readOnly ? undefined : deleteActivity}
             canDelete={canDeleteActivity}
@@ -565,7 +582,7 @@ export function ActivitiesSection({
                       visible: visibleCount,
                       total: totalCount,
                     })
-                  : t('customers.activities.seeAll', 'See all {count} activities', { count: totalCount })}
+                  : allActivitiesLabel}
               </span>
               {hasMore ? (
                 <Button type="button" variant="link" size="sm" onClick={() => setLoadedPages((value) => value + 1)}>

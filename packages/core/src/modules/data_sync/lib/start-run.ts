@@ -1,12 +1,17 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ProgressService } from '../../progress/lib/progressService'
 import type { DataSyncProgressJobDescription } from './adapter'
 import { resolveAdapterForIntegration } from './adapter-registry'
 import type { SyncRunService } from './sync-run-service'
 import { getSyncQueue } from './queue'
 import { DATA_SYNC_EXPORT_QUEUE, DATA_SYNC_IMPORT_QUEUE } from './queue-policy'
+import { withAccessSubject } from '@open-mercato/shared/lib/access/job'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
+import { defaultBatchSizeFor } from './default-batch-size'
 
 const logger = createLogger('data_sync').child({ component: 'start-run' })
 
@@ -21,10 +26,16 @@ export type StartDataSyncRunInput = {
   entityType: string
   direction: 'import' | 'export'
   cursor?: string | null
+  resolveCursorOnAdmission?: 'shared' | 'resume'
   triggeredBy?: string | null
+  /**
+   * Page size for this run. Omit to take the adapter's declared default for the
+   * entity type, falling back to core's own — see `lib/default-batch-size.ts`.
+   */
   batchSize?: number
   parameters?: Record<string, unknown> | null
   createProgressJob?: boolean
+  accessSubject?: AccessSubject | null
   progressJob?: {
     jobType?: string
     name?: string
@@ -86,16 +97,32 @@ function resolveAdapterProgressJobDescription(input: StartDataSyncRunInput): Dat
 
 export async function startDataSyncRun(params: {
   syncRunService: SyncRunService
-  progressService: ProgressService
+  progressService: ProgressService | null
   scope: DataSyncStartScope
   input: StartDataSyncRunInput
+  onAdmitted?: (
+    tx: EntityManager | undefined,
+    deferAfterCommit: (callback: () => void | Promise<void>) => void,
+  ) => Promise<void>
 }) {
-  const { syncRunService, progressService, scope, input } = params
-  const createProgressJob = input.createProgressJob !== false
-
-  const described = createProgressJob ? resolveAdapterProgressJobDescription(input) : {}
-  const progressJob = createProgressJob
-    ? await progressService.createJob(
+  const { syncRunService, progressService, scope, input, onAdmitted } = params
+  const createProgressJob = progressService !== null && input.createProgressJob !== false
+  const progress: { job: Awaited<ReturnType<ProgressService['createJob']>> | null } = { job: null }
+  const prepareProgressJob = async (
+    tx?: EntityManager,
+    deferAfterCommit?: (callback: () => void | Promise<void>) => void,
+  ) => {
+    const deferredFallback: Array<() => void | Promise<void>> = []
+    const registerDeferred = deferAfterCommit ?? ((cb: () => void | Promise<void>) => {
+      deferredFallback.push(cb)
+    })
+    await onAdmitted?.(tx, registerDeferred)
+    if (!createProgressJob) {
+      for (const cb of deferredFallback) await cb()
+      return null
+    }
+    const described = resolveAdapterProgressJobDescription(input)
+    progress.job = await progressService.createJob(
       {
         jobType: input.progressJob?.jobType ?? `data_sync:${input.direction}`,
         name: input.progressJob?.name ?? described.name ?? `Data sync ${input.integrationId} — ${input.entityType}`,
@@ -113,9 +140,13 @@ export async function startDataSyncRun(params: {
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
         userId: scope.userId,
+        ...(tx ? { em: tx } : {}),
+        ...(deferAfterCommit ? { deferAfterCommit } : {}),
       },
     )
-    : null
+    for (const cb of deferredFallback) await cb()
+    return progress.job.id
+  }
 
   const run = await syncRunService.createRun(
     {
@@ -123,30 +154,56 @@ export async function startDataSyncRun(params: {
       entityType: input.entityType,
       direction: input.direction,
       cursor: input.cursor ?? null,
+      ...(input.resolveCursorOnAdmission ? { resolveCursorOnAdmission: input.resolveCursorOnAdmission } : {}),
       triggeredBy: input.triggeredBy ?? scope.userId ?? null,
       parameters: input.parameters ?? null,
-      progressJobId: progressJob?.id ?? null,
+      progressJobId: null,
     },
     {
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
     },
+    prepareProgressJob,
   )
 
-  const queueName = input.direction === 'import' ? DATA_SYNC_IMPORT_QUEUE : DATA_SYNC_EXPORT_QUEUE
-  const queue = getSyncQueue(queueName)
-  await queue.enqueue({
-    runId: run.id,
-    batchSize: input.batchSize ?? 100,
-    scope: {
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      userId: scope.userId ?? null,
-    },
-  })
+  try {
+    const queueName = input.direction === 'import' ? DATA_SYNC_IMPORT_QUEUE : DATA_SYNC_EXPORT_QUEUE
+    const queue = getSyncQueue(queueName)
+    await queue.enqueue(withAccessSubject({
+      runId: run.id,
+      // Resolved HERE rather than in each caller because every start path funnels
+      // through this helper — the run route, Retry, the scheduled worker, and any
+      // provider route that enqueues a run of its own. A caller that names no page
+      // size gets the adapter's, and a future one cannot forget to ask.
+      batchSize: input.batchSize ?? defaultBatchSizeFor(
+        resolveAdapterForIntegration(input.integrationId),
+        input.entityType,
+      ),
+      scope: {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        userId: scope.userId ?? null,
+      },
+    }, input.accessSubject))
+  } catch (error) {
+    logger.error('Failed to enqueue the admitted sync run', { runId: run.id, err: error })
+    reportTelemetryError(error, { module: 'data_sync', code: 'data_sync.enqueue_failed' })
+    try {
+      const { translate } = await resolveTranslations()
+      const errorMessage = translate('data_sync.dashboard.start.error', 'Failed to start sync run')
+      const failed = await syncRunService.markStatus(run.id, 'failed', scope, errorMessage, { expectedStatus: 'pending' })
+      if (failed?.progressJobId) {
+        await progressService?.failJob(failed.progressJobId, { errorMessage }, scope)
+      }
+    } catch (settleError) {
+      logger.error('Failed to settle the sync run after an enqueue error', { runId: run.id, err: settleError })
+      reportTelemetryError(settleError, { module: 'data_sync', code: 'data_sync.enqueue_settlement_failed' })
+    }
+    throw error
+  }
 
   return {
     run,
-    progressJob,
+    progressJob: progress.job,
   }
 }

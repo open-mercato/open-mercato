@@ -20,6 +20,9 @@ export async function POST(req: Request) {
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid heartbeat payload', details: parsed.error.issues }, { status: 400 })
   }
+  if (ctxOrResponse.hasReadScope === false) {
+    return NextResponse.json({ ok: true, expiresAt: null })
+  }
 
   const result = await ctxOrResponse.recordLockService.heartbeat({
     token: parsed.data.token,
@@ -49,6 +52,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload', schema: recordLockErrorSchema },
         { status: 401, description: 'Unauthorized', schema: recordLockErrorSchema },
+        { status: 403, description: 'Organization scope denied', schema: recordLockErrorSchema },
       ],
     },
   },

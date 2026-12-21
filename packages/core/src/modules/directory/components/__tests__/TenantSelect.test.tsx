@@ -59,6 +59,12 @@ describe('TenantSelect', () => {
     await waitFor(() => {
       expect(screen.getByRole('option', { name: /Tenant Three \(inactive\)/ })).toBeInTheDocument()
     })
+    expect(readApiResultOrThrow).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('/api/directory/tenants?'),
+      { headers: { 'x-om-forbidden-redirect': '0' } },
+      expect.objectContaining({ allowNullResult: true }),
+    )
   })
 
   it('requests only one page when the first page is not full', async () => {
@@ -152,6 +158,24 @@ describe('TenantSelect', () => {
 
     await waitFor(() => {
       expect(onChange).toHaveBeenCalledWith('t-fallback')
+    })
+  })
+
+  it('falls back to organization switcher tenantId when tenants array is empty for non-superadmins and auto-selects when autoSelectSingle is set', async () => {
+    const onChange = jest.fn()
+    ;(readApiResultOrThrow as jest.Mock)
+      .mockRejectedValueOnce(new Error('403 Forbidden'))
+      .mockResolvedValueOnce({
+        tenantId: 't-own',
+        tenants: [],
+        isSuperAdmin: false,
+      })
+
+    renderWithProviders(<TenantSelect includeEmptyOption autoSelectSingle value={null} onChange={onChange} />, { dict })
+
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: 't-own' })).toBeInTheDocument()
+      expect(onChange).toHaveBeenCalledWith('t-own')
     })
   })
 

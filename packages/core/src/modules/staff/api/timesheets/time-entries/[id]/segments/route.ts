@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -14,7 +15,9 @@ import { LockMode } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { StaffTimeEntry, StaffTimeEntrySegment } from '../../../../../data/entities'
 import { staffTimeEntrySegmentCreateSchema } from '../../../../../data/validators'
-import { getStaffMemberByUserId } from '../../../../../lib/staffMemberResolver'
+import { assertTimeEntryUnlocked } from '../../../../../commands/timesheets-entries'
+import { getOwnStaffMemberIds } from '../../../../../lib/staffMemberResolver'
+import { assertTimeEntrySegmentRangeOrdered } from '../../../../../lib/timesheets/timeEntrySegmentRange'
 import {
   STAFF_TIME_TRACKING_RESOURCE_KINDS,
   runStaffMutationGuardAfterSuccess,
@@ -74,8 +77,8 @@ export async function POST(req: Request) {
       throw new CrudHttpError(404, { error: translate('staff.timesheets.errors.entryNotFound', 'Time entry not found.') })
     }
 
-    const staffMember = await getStaffMemberByUserId(em, auth.sub, tenantId, organizationId)
-    if (!staffMember || entry.staffMemberId !== staffMember.id) {
+    const ownStaffMemberIds = await getOwnStaffMemberIds(em, auth.sub, tenantId, organizationId)
+    if (!ownStaffMemberIds.includes(entry.staffMemberId)) {
       throw new CrudHttpError(403, { error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.') })
     }
 
@@ -101,6 +104,7 @@ export async function POST(req: Request) {
       },
       translate,
     )
+    assertTimeEntrySegmentRangeOrdered(input.startedAt, input.endedAt, 'endedAt', translate)
 
     const guardResult = await runStaffMutationGuards(
       container,
@@ -132,12 +136,14 @@ export async function POST(req: Request) {
         trx,
         StaffTimeEntry,
         { id: entryId, tenantId, organizationId, deletedAt: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         scopeCtx,
       )
       if (!lockedEntry) {
         throw new CrudHttpError(404, { error: translate('staff.timesheets.errors.entryNotFound', 'Time entry not found.') })
       }
+
+      assertTimeEntryUnlocked(lockedEntry, translate)
 
       const segmentData = {
         tenantId: input.tenantId,
@@ -171,7 +177,7 @@ export async function POST(req: Request) {
       timeEntryId: segment.timeEntryId,
       tenantId,
       organizationId,
-    }, { persistent: true }).catch((err) => {
+    }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
       logger.error('staff.timesheets emit time_entry_segment.created failed', { err })
     })
 
@@ -221,7 +227,7 @@ export const openApi: OpenApiRouteDoc = {
           }),
         },
         { status: 404, description: 'Time entry not found', schema: z.object({ error: z.string() }) },
-        { status: 400, description: 'Invalid payload', schema: z.object({ error: z.string() }) },
+        { status: 400, description: 'Invalid payload or an endedAt earlier than startedAt', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
       ],
     },

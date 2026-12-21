@@ -3299,8 +3299,31 @@ export function register(container: AwilixContainer): void {
 
 ---
 
+## Migration & Backward Compatibility — message send hardening (#6703)
+
+Sending a draft publicly through `PATCH /api/messages/{id}` requires `messages.email`, including when public visibility is inherited from the saved draft. Draft edits and internal sends keep their existing permissions. This aligns draft sending with public compose and uses scoped, wildcard-aware RBAC in the send command. The write transaction locks the draft and checks that the authorized delivery details still match before saving.
+
+The optional channel-thread lookup accepts a trailing `{ throwOnError?: boolean }` argument. Existing four-argument calls retain their nullable result and DI service name. A strict caller distinguishes a lookup failure from a successful lookup with no mapping: public compose/draft gates deny failures, and forwarding conservatively stores internal visibility and removes the external correspondent address. An uninstalled hub or a successful no-mapping lookup keeps the existing internal-thread behavior. Custom DI implementations should propagate errors when `throwOnError` is set.
+
+No schema, route URL, response shape, event ID, or ACL ID changes. Operators should grant `messages.email` to roles permitted to send public drafts, as already required for public compose. Ordinary callers need no migration; custom resolver overrides can adopt the optional strict argument without changing existing calls.
+
+Coverage: route tests exercise scoped RBAC, explicit/inherited visibility and real hub lookup failures; command-to-bridge tests prove a source-less public forward and replies remain internal after failure. `TC-MSG-DRAFT-EMAIL-001` uses temporary users and roles to verify allowed and refused public sends with explicit and inherited visibility. A refusal leaves the draft in its prior state.
+
+## Migration & Backward Compatibility — message audit visibility
+
+Action history returns Message snapshots and field changes to the sender, current recipients who also had access to every saved version, and channel readers with access to the matching public conversation. Historical drafts are sender-only. The policy requires a live message in the audit request's exact tenant and organization. When it cannot establish access, the audit entry keeps its metadata and returns null for snapshots and changes. The same projection runs for related history and CSV export. Conflict history reads without a viewer return metadata only.
+
+The existing CRM redaction provider key remains supported. The Messages provider registers independently through the protected resource prefix. Response fields remain nullable and stored undo and redo data require no migration. Existing audit entries take effect as soon as the patched readers are deployed.
+
+Coverage includes the Messages provider and conflicts unit tests, plus `TC-AUD-MESSAGE-VISIBILITY` for JSON, related replies, and draft CSV export using temporary users and a scoped audit role.
+
 ## Changelog
 
+- 2026-12-02 — Enforced Message visibility in audit history and CSV export.
+
+- 2026-11-21: Required the email feature for public draft sends and made channel lookup failures deny public sends and keep forwards internal (#6703).
+
 - 2026-10-13: Message action execution preserves nested `CrudHttpError` and status-bearing command-interceptor refusals after releasing terminal claims (#7310). Unexpected sub-command failures retain the generic 500 response. Regression coverage exercises the command and HTTP route together, including 403/404/422 refusals, private-error masking, and retry/concurrency behavior.
+
 - 2026-04-15: Updated code snippets for MikroORM v7 (persist().flush(), getKysely(), class-based entity refs).
 - 2026-02-16: Refactored message write operations to command-bus handlers with undo support for message mutations, recipient state changes, draft attachment linking/unlinking, terminal action recording, and message confirmation state updates.

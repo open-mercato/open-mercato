@@ -1,3 +1,4 @@
+import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
@@ -5,14 +6,23 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
+import { clearChannelInboxStatesForChannel } from '../lib/clear-channel-inbox-states'
+import {
+  captureChannelRestoreRecord,
+  parseChannelRestoreRecord,
+  restoreDeletedChannel,
+  type ChannelRestoreRecord,
+} from '../lib/channel-restore'
 import { pushUnregister } from './push-unregister'
 import { emitCommunicationChannelsEvent } from '../events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 
 const logger = createLogger('communication_channels').child({ component: 'delete-channel' })
 
 const deleteChannelSchema = z.object({
   channelId: z.string().uuid(),
+  expectedUpdatedAt: z.string().nullable().optional(),
   userId: z.string().uuid(),
   scope: z.object({
     tenantId: z.string().uuid(),
@@ -27,7 +37,7 @@ export type DeleteChannelResult =
   | { status: 'noop'; reason: string }
   | { status: 'not_owner'; reason: string }
 
-export interface DeleteChannelUndoSnapshot {
+export interface DeleteChannelUndoSnapshot extends ChannelRestoreRecord {
   channelId: string
   // Optional only for back-compat with any pre-existing log entries; new
   // snapshots always set it so the undo lookup stays tenant-scoped.
@@ -51,7 +61,9 @@ export const COMMUNICATION_CHANNELS_DELETE_CHANNEL_COMMAND_ID =
  * Provider-side push delivery is torn down best-effort BEFORE the soft-delete,
  * while `credentialsRef` is still present — mirrors `disconnect-channel`.
  *
- * Undoable: undo clears `deleted_at` to restore the row. It intentionally does
+ * Undoable: undo clears `deleted_at` to restore the row, and refuses with a 409
+ * when a live channel has taken the same connection since the delete (see
+ * `lib/channel-restore.ts`). It intentionally does
  * NOT re-claim primary status (would risk the one-primary-per-user constraint);
  * the owner re-selects a primary after a restore.
  */
@@ -87,6 +99,13 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
       return { status: 'not_owner', reason: 'channel is not owned by the current user' }
     }
 
+    assertOptimisticLock({
+      resourceKind: 'communication_channels.channel',
+      resourceId: channel.id,
+      expected: input.expectedUpdatedAt ?? null,
+      current: channel.updatedAt ?? null,
+    })
+
     // Tear down provider-side push delivery before the soft-delete, while
     // credentials are still resolvable. Best-effort — failures are logged inside
     // pushUnregister and never re-raised.
@@ -106,9 +125,17 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
       }
     }
 
-    channel.deletedAt = new Date()
+    const restoreRecord = await captureChannelRestoreRecord(em, channel)
     channel.isPrimary = false
+    bumpChannelLifecycleGeneration(channel, { deletedAt: new Date() })
     await em.flush()
+
+    await clearChannelInboxStatesForChannel(ctx, em, {
+      channelId: channel.id,
+      tenantId: input.scope.tenantId,
+      organizationId: input.scope.organizationId ?? null,
+      channelOrganizationId: channel.organizationId ?? input.scope.organizationId ?? null,
+    })
 
     // Emit AFTER flush so subscribers observe the committed soft-delete.
     // Lifecycle parity with `disconnect` (which emits `channel.disconnected`) so
@@ -130,7 +157,7 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
     return {
       status: 'deleted',
       channelId: channel.id,
-      undo: { channelId: channel.id, tenantId: channel.tenantId },
+      undo: { channelId: channel.id, tenantId: channel.tenantId, ...restoreRecord },
     }
   },
   // Persist the undo snapshot into the action log. Without this, the command bus
@@ -150,18 +177,21 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
     const snapshot = extractSnapshotFromLog(logEntry)
     if (!snapshot || !snapshot.tenantId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    // Re-find WITHOUT the `deletedAt: null` filter — the row we are restoring is
-    // soft-deleted. Tenant-scoped to avoid cross-tenant resolution by bare id.
-    const channel = await findOneWithDecryption(
-      em,
-      CommunicationChannel,
-      { id: snapshot.channelId, tenantId: snapshot.tenantId },
-      undefined,
-      { tenantId: snapshot.tenantId, organizationId: null },
-    )
-    if (!channel) return
-    channel.deletedAt = null
-    await em.flush()
+    const restored = await restoreDeletedChannel(em, { ...snapshot, tenantId: snapshot.tenantId })
+    if (restored) {
+      await emitCommunicationChannelsEvent(
+        'communication_channels.channel.connected',
+        {
+          channelId: restored.id,
+          providerKey: restored.providerKey,
+          channelType: restored.channelType,
+          userId: restored.userId ?? null,
+          tenantId: restored.tenantId,
+          organizationId: restored.organizationId ?? null,
+        },
+        { persistent: true },
+      )
+    }
   },
 }
 
@@ -178,6 +208,7 @@ export function extractUndoPayload(value: unknown): DeleteChannelUndoSnapshot | 
   return {
     channelId: obj.channelId,
     tenantId: typeof obj.tenantId === 'string' ? obj.tenantId : undefined,
+    ...parseChannelRestoreRecord(obj),
   }
 }
 

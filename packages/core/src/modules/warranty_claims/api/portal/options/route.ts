@@ -1,13 +1,15 @@
+import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { getCustomerAuthFromRequest, type CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { loadWarrantyClaimDictionaryOptions } from '../../../lib/dictionaries'
 import type { WarrantyClaimDictionaryKind } from '../../../data/constants'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveAuthorizedCustomerAuth } from '../../../lib/portalAuthGuard'
 
 const logger = createLogger('warranty_claims')
 
@@ -43,12 +45,9 @@ export const metadata = {
 }
 
 async function resolvePortalOptionsContext(req: Request): Promise<PortalOptionsContext | Response> {
-  const auth = await getCustomerAuthFromRequest(req)
-  const { translate } = await resolveTranslations()
-  if (!auth) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.unauthorized', 'Unauthorized') }, { status: 401 })
-  }
   const container = await createRequestContainer()
+  const auth = await resolveAuthorizedCustomerAuth(req, 'portal.warranty_claims.view', container)
+  if (auth instanceof Response) return auth
   return {
     auth,
     tenantId: auth.tenantId,
@@ -80,10 +79,12 @@ export async function GET(req: Request) {
     const contextOrResponse = await resolvePortalOptionsContext(req)
     if (contextOrResponse instanceof Response) return contextOrResponse
     const context = contextOrResponse
-    const em = (context.container.resolve('em') as EntityManager).fork()
-    const reasons = await loadDictionaryOptions(em, context, 'warranty-claim-reason')
-    const faultCodes = await loadDictionaryOptions(em, context, 'warranty-claim-fault-code')
-    return NextResponse.json({ ok: true, result: { reasons, faultCodes } })
+    return await runWithDatabaseExecutionContext({ kind: 'tenant', tenantId: context.tenantId, source: 'portal', operation: 'portal-request' }, async () => {
+      const em = (context.container.resolve('em') as EntityManager).fork()
+      const reasons = await loadDictionaryOptions(em, context, 'warranty-claim-reason')
+      const faultCodes = await loadDictionaryOptions(em, context, 'warranty-claim-fault-code')
+      return NextResponse.json({ ok: true, result: { reasons, faultCodes } })
+    })
   } catch (err) {
     const { translate } = await resolveTranslations()
     if (err instanceof z.ZodError) {
