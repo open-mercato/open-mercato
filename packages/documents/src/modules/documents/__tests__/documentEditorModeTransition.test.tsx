@@ -84,6 +84,23 @@ function EditorHarness({ onEditorReady }: { onEditorReady: (editor: Editor | nul
 }
 
 describe('fallback editor mode transition', () => {
+  const rangeClientRects = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects')
+  const rangeBoundingRect = Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect')
+  beforeAll(() => {
+    // jsdom has no layout metrics. TipTap may scroll selection on a later frame.
+    const rect = { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0, toJSON: () => ({}) } as DOMRect
+    Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [rect] })
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => rect })
+  })
+  afterAll(() => {
+    for (const [name, descriptor] of [
+      ['getClientRects', rangeClientRects],
+      ['getBoundingClientRect', rangeBoundingRect],
+    ] as const) {
+      if (descriptor) Object.defineProperty(Range.prototype, name, descriptor)
+      else Reflect.deleteProperty(Range.prototype, name)
+    }
+  })
   beforeEach(() => {
     jest.clearAllMocks()
     surfaceRecordConflictMock.mockReturnValue(false)
