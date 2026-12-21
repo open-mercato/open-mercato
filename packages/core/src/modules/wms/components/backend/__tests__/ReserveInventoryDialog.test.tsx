@@ -477,6 +477,33 @@ describe('ReserveInventoryDialog', () => {
     expect(mockRunMutation).not.toHaveBeenCalled()
   })
 
+  it('reports an inconclusive lot lookup as a reservation failure instead of a missing lot', async () => {
+    mockedLookupLotIdByNumber.mockResolvedValue({ status: 'inconclusive' })
+
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    fireEvent.change(screen.getByPlaceholderText('Any lot (system selects)…'), {
+      target: { value: 'L1' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    await waitFor(() =>
+      expect(flash).toHaveBeenCalledWith('Failed to reserve inventory.', 'error'),
+    )
+    expect(
+      screen.queryByText('No lot with this number exists for the selected variant.'),
+    ).toBeNull()
+    expect(mockRunMutation).not.toHaveBeenCalled()
+  })
+
   it('submits the suggestion ID when the uncommitted text equals that suggestion label', async () => {
     mockRunMutation.mockResolvedValue(undefined)
 

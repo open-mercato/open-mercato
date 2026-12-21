@@ -779,6 +779,41 @@ describe('lookupLotIdByNumber', () => {
     expect(mockApiCall).toHaveBeenCalledTimes(1)
   })
 
+  it('stops after five pages and reports the lookup as inconclusive instead of not_found', async () => {
+    mockApiCall.mockImplementation(async () =>
+      pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 50),
+    )
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({
+      status: 'inconclusive',
+    })
+    expect(mockApiCall).toHaveBeenCalledTimes(5)
+    expect(String(mockApiCall.mock.calls[4][0])).toContain('page=5')
+  })
+
+  it('reports not_found when the fifth page is the last page and has no exact match', async () => {
+    mockApiCall.mockImplementation(async () =>
+      pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 5),
+    )
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({ status: 'not_found' })
+    expect(mockApiCall).toHaveBeenCalledTimes(5)
+  })
+
+  it('still finds an exact match on the last page it reads', async () => {
+    mockApiCall.mockImplementation(async (url) =>
+      String(url).includes('page=5')
+        ? pagedResult([{ id: 'lot-1', lot_number: 'L1' }], 50)
+        : pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 50),
+    )
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({
+      status: 'found',
+      lotId: 'lot-1',
+    })
+    expect(mockApiCall).toHaveBeenCalledTimes(5)
+  })
+
   it('reports a failed request separately from a missing lot', async () => {
     const response = new Response(null, { status: 500 })
     mockApiCall.mockResolvedValueOnce({

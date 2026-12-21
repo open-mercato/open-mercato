@@ -225,7 +225,11 @@ export async function findLotIdByNumber(
 export type LotNumberLookupResult =
   | { status: 'found'; lotId: string }
   | { status: 'not_found' }
+  | { status: 'inconclusive' }
   | { status: 'failed'; response: Response }
+
+const LOT_NUMBER_LOOKUP_PAGE_SIZE = 100
+const LOT_NUMBER_LOOKUP_MAX_PAGES = 5
 
 export async function lookupLotIdByNumber(
   catalogVariantId: string,
@@ -236,10 +240,10 @@ export async function lookupLotIdByNumber(
   if (!variantId || !normalizedLotNumber) return { status: 'not_found' }
   const target = normalizedLotNumber.toLowerCase()
 
-  for (let page = 1; ; page += 1) {
+  for (let page = 1; page <= LOT_NUMBER_LOOKUP_MAX_PAGES; page += 1) {
     const params = buildQuery({
       page,
-      pageSize: 100,
+      pageSize: LOT_NUMBER_LOOKUP_PAGE_SIZE,
       catalogVariantId: variantId,
       search: normalizedLotNumber,
     })
@@ -251,6 +255,7 @@ export async function lookupLotIdByNumber(
     const totalPages = call.result?.totalPages ?? 1
     if (items.length === 0 || page >= totalPages) return { status: 'not_found' }
   }
+  return { status: 'inconclusive' }
 }
 
 export class InventoryLotMutationError extends Error {

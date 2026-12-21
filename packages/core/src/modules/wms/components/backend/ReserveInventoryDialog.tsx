@@ -267,6 +267,11 @@ export function ReserveInventoryDialog({
               t('wms.backend.inventory.reserve.errors.failed', 'Failed to reserve inventory.'),
             )
           }
+          if (lotLookup.status === 'inconclusive') {
+            throw new Error(
+              t('wms.backend.inventory.reserve.errors.failed', 'Failed to reserve inventory.'),
+            )
+          }
           if (lotLookup.status === 'found') resolvedLotId = lotLookup.lotId
           if (!resolvedLotId) {
             setFieldErrors({
