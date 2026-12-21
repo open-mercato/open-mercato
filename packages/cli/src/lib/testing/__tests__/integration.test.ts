@@ -2298,6 +2298,28 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
       })
       const stored = await readEphemeralEnvironmentState()
       expect(stored?.jwtSecret).toBeUndefined()
+
+      // Defense-in-depth: even if a state file on disk carries jwtSecret, preview mode ignores it.
+      await writeFile(
+        ephemeralEnvFilePath,
+        JSON.stringify({
+          status: 'running',
+          baseUrl: 'http://127.0.0.1:5001',
+          port: 5001,
+          databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+          queueBaseDir: '/tmp/open-mercato-queue',
+          source: 'preview',
+          crudApiCache: 'true',
+          captureScreenshots: false,
+          startedAt: new Date().toISOString(),
+          tenantEncryptionKey: createdKeys.tenantEncryptionKey,
+          formsEncryptionMasterKey: createdKeys.formsEncryptionMasterKey,
+          superadminPassword: 'Unique-Preview-Password-2026!',
+          jwtSecret: 'preview-on-disk-jwt-secret-must-be-ignored',
+        }),
+        'utf8',
+      )
+      expect((await readEphemeralEnvironmentState())?.jwtSecret).toBeUndefined()
     } finally {
       if (previousPreview === undefined) delete process.env.OM_PREVIEW_DEPLOYMENT
       else process.env.OM_PREVIEW_DEPLOYMENT = previousPreview

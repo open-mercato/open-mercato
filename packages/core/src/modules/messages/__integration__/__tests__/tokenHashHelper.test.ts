@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
@@ -25,18 +25,18 @@ describe('messages integration tokenHashHelper', () => {
     return filePath
   }
 
-  it('parses .env lines with exports, quotes, and inline comments', () => {
+  it('parses .env lines with exports, quotes, escapes, and inline comments', () => {
     const parsed = parseEnvValues([
       '# comment',
-      'AUTH_TOKEN_SECRET="tok # value"',
+      'AUTH_TOKEN_SECRET="tok \\"quoted\\" # value"',
       "AUTH_SECRET='single-quoted'",
-      'export NEXTAUTH_SECRET=next-val # trailing comment',
+      'export\tNEXTAUTH_SECRET=next-val # trailing comment',
       'JWT_SECRET=jwt-val',
       'EMPTY=',
     ].join('\n'))
 
     expect(parsed).toEqual({
-      AUTH_TOKEN_SECRET: 'tok # value',
+      AUTH_TOKEN_SECRET: 'tok "quoted" # value',
       AUTH_SECRET: 'single-quoted',
       NEXTAUTH_SECRET: 'next-val',
       JWT_SECRET: 'jwt-val',
@@ -74,7 +74,7 @@ describe('messages integration tokenHashHelper', () => {
     expect(secret).toBe('from-process-jwt')
   })
 
-  it('prefers matching ephemeral-env.json jwtSecret over placeholder .env JWT_SECRET', () => {
+  it('prefers live matching ephemeral-env.json jwtSecret over placeholder or host process.env JWT_SECRET', () => {
     const envFile = writeTempFile('.env', 'JWT_SECRET=change-me-dev-secret\n')
     const stateFile = writeTempFile(
       'ephemeral-env.json',
@@ -82,17 +82,37 @@ describe('messages integration tokenHashHelper', () => {
         status: 'running',
         baseUrl: 'http://127.0.0.1:5001',
         jwtSecret: 'om-ephemeral-integration-jwt-secret',
+        ownerPid: process.pid,
       }),
     )
 
     expect(
       resolveMessageTokenHashSecret({
-        env: {},
+        env: { JWT_SECRET: 'change-me-dev-secret' },
         baseUrl: 'http://localhost:5001',
         envFilePaths: [envFile],
         ephemeralStatePaths: [stateFile],
       }),
     ).toBe('om-ephemeral-integration-jwt-secret')
+
+    // Stale ownerPid must be ignored so process.env.JWT_SECRET is used instead.
+    const staleStateFile = writeTempFile(
+      'stale-ephemeral-env.json',
+      JSON.stringify({
+        status: 'running',
+        baseUrl: 'http://127.0.0.1:5001',
+        jwtSecret: 'stale-ephemeral-jwt',
+        ownerPid: 999999999,
+      }),
+    )
+    expect(
+      resolveMessageTokenHashSecret({
+        env: { JWT_SECRET: 'live-process-jwt' },
+        baseUrl: 'http://localhost:5001',
+        envFilePaths: [envFile],
+        ephemeralStatePaths: [staleStateFile],
+      }),
+    ).toBe('live-process-jwt')
 
     // Different port must not reuse the ephemeral state secret.
     expect(
@@ -105,7 +125,63 @@ describe('messages integration tokenHashHelper', () => {
     ).toBe('change-me-dev-secret')
   })
 
-  it('prefers AUTH_TOKEN_SECRET > AUTH_SECRET > NEXTAUTH_SECRET > process.env.JWT_SECRET', () => {
+  it('loads Next.js .env.production.local > .env.local > .env.production > .env from app root', () => {
+    const appDir = path.join(tmpDir, 'apps', 'mercato')
+    const cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue(tmpDir)
+    mkdirSync(appDir, { recursive: true })
+    try {
+      // Repo-root .env must be ignored (Next.js running in apps/mercato never reads it).
+      writeFileSync(path.join(tmpDir, '.env'), 'AUTH_SECRET=repo-root-ignored\n', 'utf8')
+      writeFileSync(path.join(appDir, '.env'), 'AUTH_SECRET=base-env\n', 'utf8')
+      writeFileSync(path.join(appDir, '.env.production'), 'AUTH_SECRET=prod-env\n', 'utf8')
+      writeFileSync(path.join(appDir, '.env.local'), 'AUTH_SECRET=local-env\n', 'utf8')
+      writeFileSync(path.join(appDir, '.env.production.local'), 'AUTH_SECRET=prod-local-env\n', 'utf8')
+
+      expect(resolveMessageTokenHashSecret({ env: {}, ephemeralStatePaths: [] })).toBe('prod-local-env')
+
+      rmSync(path.join(appDir, '.env.production.local'))
+      expect(resolveMessageTokenHashSecret({ env: {}, ephemeralStatePaths: [] })).toBe('local-env')
+
+      rmSync(path.join(appDir, '.env.local'))
+      expect(resolveMessageTokenHashSecret({ env: {}, ephemeralStatePaths: [] })).toBe('prod-env')
+
+      rmSync(path.join(appDir, '.env.production'))
+      expect(resolveMessageTokenHashSecret({ env: {}, ephemeralStatePaths: [] })).toBe('base-env')
+
+      rmSync(path.join(appDir, '.env'))
+      expect(resolveMessageTokenHashSecret({ env: {}, ephemeralStatePaths: [] })).toBeUndefined()
+    } finally {
+      cwdSpy.mockRestore()
+    }
+  })
+
+  it('does not leak process.env.OM_TEST_APP_ROOT when an explicit env object omits it', () => {
+    const standaloneDir = path.join(tmpDir, 'standalone')
+    const monorepoAppDir = path.join(tmpDir, 'apps', 'mercato')
+    mkdirSync(standaloneDir, { recursive: true })
+    mkdirSync(monorepoAppDir, { recursive: true })
+    writeFileSync(path.join(standaloneDir, '.env'), 'AUTH_SECRET=standalone-secret\n', 'utf8')
+    writeFileSync(path.join(monorepoAppDir, '.env'), 'AUTH_SECRET=monorepo-secret\n', 'utf8')
+
+    const prevAppRoot = process.env.OM_TEST_APP_ROOT
+    process.env.OM_TEST_APP_ROOT = standaloneDir
+    const cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue(tmpDir)
+    try {
+      expect(resolveMessageTokenHashSecret({ env: {}, ephemeralStatePaths: [] })).toBe('monorepo-secret')
+      expect(
+        resolveMessageTokenHashSecret({
+          env: { OM_TEST_APP_ROOT: standaloneDir },
+          ephemeralStatePaths: [],
+        }),
+      ).toBe('standalone-secret')
+    } finally {
+      cwdSpy.mockRestore()
+      if (prevAppRoot === undefined) delete process.env.OM_TEST_APP_ROOT
+      else process.env.OM_TEST_APP_ROOT = prevAppRoot
+    }
+  })
+
+  it('prefers AUTH_TOKEN_SECRET > AUTH_SECRET > NEXTAUTH_SECRET > ephemeral jwtSecret > process.env.JWT_SECRET', () => {
     const stateFile = writeTempFile(
       'ephemeral-env.json',
       JSON.stringify({
@@ -161,9 +237,21 @@ describe('messages integration tokenHashHelper', () => {
         },
         baseUrl: 'http://127.0.0.1:5001',
         envFilePaths: [],
-        ephemeralStatePaths: [stateFile],
+        ephemeralStatePaths: [],
       }),
     ).toBe('d')
+
+    expect(
+      resolveMessageTokenHashSecret({
+        env: {
+          AUTH_TOKEN_SECRET: undefined,
+          AUTH_SECRET: 'fallback-after-undefined',
+        },
+        baseUrl: 'http://127.0.0.1:5001',
+        envFilePaths: [writeTempFile('.env-undef', 'AUTH_TOKEN_SECRET=from-file\n')],
+        ephemeralStatePaths: [],
+      }),
+    ).toBe('from-file')
   })
 
   it('computes the exact HMAC-SHA-256 hex digest matching tokenHash.ts', () => {

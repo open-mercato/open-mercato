@@ -2243,7 +2243,9 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
       ? record.ownerPid
       : undefined
   const jwtSecret =
-    typeof record.jwtSecret === 'string' && record.jwtSecret.trim().length > 0
+    !isPreviewDeploymentEnvironment() &&
+    typeof record.jwtSecret === 'string' &&
+    record.jwtSecret.trim().length > 0
       ? record.jwtSecret
       : undefined
   const logPath = typeof record.logPath === 'string' && record.logPath.length > 0 ? record.logPath : undefined
@@ -3099,7 +3101,7 @@ function buildReusableEnvironment(
       // stale CRUD response until the TTL (TC-CRM-028/079, TC-SX-001).
       CACHE_STRATEGY: 'sqlite',
       CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
-      JWT_SECRET: jwtSecret ?? resolveEphemeralJwtSecret(),
+      JWT_SECRET: !isPreview && jwtSecret ? jwtSecret : resolveEphemeralJwtSecret(),
       OM_SECURITY_MFA_SETUP_SECRET: resolveEphemeralSecretValue(
         'OM_SECURITY_MFA_SETUP_SECRET',
         'om-ephemeral-integration-mfa-setup-secret',

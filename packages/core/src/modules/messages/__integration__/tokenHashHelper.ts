@@ -19,15 +19,25 @@ export function parseEnvValues(content: string): Record<string, string> {
   for (const rawLine of content.split(/\r?\n/)) {
     const trimmed = rawLine.trim()
     if (!trimmed || trimmed.startsWith('#')) continue
-    const line = trimmed.startsWith('export ') ? trimmed.slice('export '.length).trim() : trimmed
+    const line = trimmed.replace(/^export\s+/, '')
     const eqIndex = line.indexOf('=')
     if (eqIndex <= 0) continue
     const key = line.slice(0, eqIndex).trim()
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
     let value = line.slice(eqIndex + 1).trim()
     if (value.startsWith('"')) {
-      const closing = value.indexOf('"', 1)
-      value = closing >= 1 ? value.slice(1, closing) : value.slice(1)
+      let unescaped = ''
+      let i = 1
+      while (i < value.length && value[i] !== '"') {
+        if (value[i] === '\\' && i + 1 < value.length && (value[i + 1] === '"' || value[i + 1] === '\\')) {
+          unescaped += value[i + 1]
+          i += 2
+          continue
+        }
+        unescaped += value[i]
+        i += 1
+      }
+      value = unescaped
     } else if (value.startsWith("'")) {
       const closing = value.indexOf("'", 1)
       value = closing >= 1 ? value.slice(1, closing) : value.slice(1)
@@ -53,7 +63,7 @@ function readMergedEnvFiles(paths: string[]): Record<string, string> {
     }
     const parsed = parseEnvValues(content)
     for (const [key, value] of Object.entries(parsed)) {
-      if (!Object.prototype.hasOwnProperty.call(merged, key)) {
+      if (merged[key] === undefined) {
         merged[key] = value
       }
     }
@@ -80,6 +90,15 @@ function isSameTargetOrigin(left: string, right: string): boolean {
   return normalizedLeft !== null && normalizedLeft === normalizedRight
 }
 
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
 function readMatchingEphemeralJwtSecret(paths: string[], targetBaseUrl: string): string | undefined {
   for (const statePath of paths) {
     let parsed: unknown
@@ -89,8 +108,11 @@ function readMatchingEphemeralJwtSecret(paths: string[], targetBaseUrl: string):
       continue
     }
     if (!parsed || typeof parsed !== 'object') continue
-    const record = parsed as { status?: unknown; baseUrl?: unknown; jwtSecret?: unknown }
+    const record = parsed as { status?: unknown; baseUrl?: unknown; jwtSecret?: unknown; ownerPid?: unknown }
     if (record.status !== 'running') continue
+    if (typeof record.ownerPid === 'number' && Number.isInteger(record.ownerPid) && record.ownerPid > 0) {
+      if (!isPidAlive(record.ownerPid)) continue
+    }
     if (typeof record.baseUrl !== 'string' || !isSameTargetOrigin(targetBaseUrl, record.baseUrl)) continue
     if (typeof record.jwtSecret === 'string' && record.jwtSecret.trim().length > 0) {
       return record.jwtSecret
@@ -99,23 +121,25 @@ function readMatchingEphemeralJwtSecret(paths: string[], targetBaseUrl: string):
   return undefined
 }
 
-function resolveDefaultPaths(env: NodeJS.ProcessEnv): {
+function resolveDefaultPaths(env: NodeJS.ProcessEnv, hasExplicitEnv: boolean): {
   envFilePaths: string[]
   ephemeralStatePaths: string[]
 } {
-  const appRoot = env.OM_TEST_APP_ROOT?.trim()
-    ? path.resolve(env.OM_TEST_APP_ROOT.trim())
-    : resolveAppRoot()
-  const isStandalone = Boolean(env.OM_TEST_APP_ROOT?.trim())
-  const envFilePaths = isStandalone
-    ? [path.resolve(appRoot, '.env')]
-    : Array.from(
-        new Set([
-          path.resolve(appRoot, '.env'),
-          path.resolve(process.cwd(), 'apps/mercato/.env'),
-          path.resolve(process.cwd(), '.env'),
-        ]),
-      )
+  const explicitAppRoot = env.OM_TEST_APP_ROOT?.trim()
+  const appRoot = hasExplicitEnv
+    ? (explicitAppRoot ? path.resolve(explicitAppRoot) : path.resolve(process.cwd(), 'apps/mercato'))
+    : resolveAppRoot(explicitAppRoot || undefined)
+  const isStandalone = Boolean(explicitAppRoot)
+  // Next.js (@next/env) loads .env.<mode>.local > .env.local > .env.<mode> > .env
+  // from the app root (never from the monorepo root). Ephemeral runs boot under
+  // NODE_ENV=production; honor development files only when explicitly targeting dev.
+  const mode = env.NODE_ENV === 'development' ? 'development' : 'production'
+  const envFilePaths = [
+    path.resolve(appRoot, `.env.${mode}.local`),
+    path.resolve(appRoot, '.env.local'),
+    path.resolve(appRoot, `.env.${mode}`),
+    path.resolve(appRoot, '.env'),
+  ]
   const ephemeralStatePaths = isStandalone
     ? [path.resolve(appRoot, '.ai', 'qa', 'ephemeral-env.json')]
     : Array.from(
@@ -130,33 +154,32 @@ function resolveDefaultPaths(env: NodeJS.ProcessEnv): {
 /**
  * Resolves the HMAC secret the target app server uses in `hashAuthToken`:
  * 1. `AUTH_TOKEN_SECRET` / `AUTH_SECRET` / `NEXTAUTH_SECRET` from `process.env`
- *    (or `.env` when unset in `process.env`, matching Next.js `@next/env`).
- * 2. `JWT_SECRET` from `process.env`.
- * 3. `jwtSecret` from `.ai/qa/ephemeral-env.json` when its `baseUrl` matches
- *    the target server (the ephemeral runner overrides `.env`'s `JWT_SECRET`).
- * 4. `JWT_SECRET` from `.env` (for non-ephemeral local servers).
+ *    (or the app's Next.js `.env*` files when unset in `process.env`).
+ * 2. `jwtSecret` from a live matching `.ai/qa/ephemeral-env.json` (the ephemeral
+ *    runner overrides both placeholder and unrelated host `JWT_SECRET` values).
+ * 3. `JWT_SECRET` from `process.env`.
+ * 4. `JWT_SECRET` from the app's Next.js `.env*` files (for non-ephemeral servers).
  */
 export function resolveMessageTokenHashSecret(options?: ResolveMessageTokenHashOptions): string | undefined {
+  const hasExplicitEnv = options?.env !== undefined
   const env = options?.env ?? process.env
-  const defaults = resolveDefaultPaths(env)
+  const defaults = resolveDefaultPaths(env, hasExplicitEnv)
   const envFilePaths = options?.envFilePaths ?? defaults.envFilePaths
   const ephemeralStatePaths = options?.ephemeralStatePaths ?? defaults.ephemeralStatePaths
   const fileEnv = readMergedEnvFiles(envFilePaths)
 
   for (const key of SECRET_KEYS) {
-    const value = Object.prototype.hasOwnProperty.call(env, key) ? env[key] : fileEnv[key]
+    const value = env[key] !== undefined ? env[key] : fileEnv[key]
     if (value) return value
-  }
-
-  if (Object.prototype.hasOwnProperty.call(env, 'JWT_SECRET')) {
-    if (env.JWT_SECRET) return env.JWT_SECRET
   }
 
   const targetBaseUrl = options?.baseUrl?.trim() || env.BASE_URL?.trim() || 'http://localhost:3000'
   const ephemeralJwtSecret = readMatchingEphemeralJwtSecret(ephemeralStatePaths, targetBaseUrl)
   if (ephemeralJwtSecret) return ephemeralJwtSecret
 
-  if (!Object.prototype.hasOwnProperty.call(env, 'JWT_SECRET') && fileEnv.JWT_SECRET) {
+  if (env.JWT_SECRET !== undefined) {
+    if (env.JWT_SECRET) return env.JWT_SECRET
+  } else if (fileEnv.JWT_SECRET) {
     return fileEnv.JWT_SECRET
   }
 
