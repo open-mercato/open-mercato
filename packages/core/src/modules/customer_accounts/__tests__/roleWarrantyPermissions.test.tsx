@@ -43,7 +43,7 @@ jest.mock('@open-mercato/ui/primitives/checkbox', () => ({
 }))
 jest.mock('@open-mercato/ui/primitives/button', () => ({ Button: () => null }))
 jest.mock('@open-mercato/ui/primitives/spinner', () => ({ Spinner: () => null }))
-jest.mock('@open-mercato/ui/backend/detail', () => ({ RecordNotFoundState: () => null, ErrorMessage: () => null }))
+jest.mock('@open-mercato/ui/backend/detail', () => ({ RecordNotFoundState: () => null, ErrorMessage: () => null, LoadingMessage: () => null }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({ raiseCrudError: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/utils/optimisticLock', () => ({ buildOptimisticLockHeader: () => ({}) }))
