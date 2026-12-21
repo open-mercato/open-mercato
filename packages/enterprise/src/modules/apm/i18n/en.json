@@ -86,6 +86,7 @@
   "apm.reasons.high_5xx_rate": "High 5xx error rate",
   "apm.reasons.instance_missing_heartbeat": "Missing instance heartbeat",
   "apm.reasons.latency_slo_breach": "p95 latency above SLO target",
+  "apm.reasons.no_active_reporters": "No active reporting instances",
   "apm.reasons.no_traffic": "No HTTP requests in window",
   "apm.reasons.pg_pool_pending": "Database pool waiters queued",
   "apm.reasons.pg_pool_saturation": "High database pool saturation",

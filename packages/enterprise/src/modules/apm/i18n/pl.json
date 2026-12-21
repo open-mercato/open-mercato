@@ -86,6 +86,7 @@
   "apm.reasons.high_5xx_rate": "Wysoki odsetek błędów 5xx",
   "apm.reasons.instance_missing_heartbeat": "Brak sygnału heartbeat instancji",
   "apm.reasons.latency_slo_breach": "Opóźnienie p95 powyżej celu SLO",
+  "apm.reasons.no_active_reporters": "Brak aktywnych instancji raportujących",
   "apm.reasons.no_traffic": "Brak żądań HTTP w oknie",
   "apm.reasons.pg_pool_pending": "Oczekujące zapytania w puli DB",
   "apm.reasons.pg_pool_saturation": "Wysokie wysycenie puli bazy danych",

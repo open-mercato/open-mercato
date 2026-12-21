@@ -12,6 +12,7 @@ import { loadApmConfig, type ApmConfig } from './config'
 import {
   buildUnconfiguredOverview,
   enforceRuntimeCollectionState,
+  enforceRuntimeTenantAttribution,
   evaluateApmOverview,
   type ApmOverviewResponse,
 } from './health'
@@ -33,6 +34,8 @@ function safeReportOverviewError(error: unknown, code: string): void {
 }
 
 const DEFAULT_TENANT_LOOKUP_TIMEOUT_MS = 400
+const MAX_TENANT_NAME_LOOKUP_IDS = 200
+const TENANT_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHORT_CACHE_TTL_MS = 15_000
 const LONG_CACHE_TTL_MS = 60_000
 const COLD_START_CACHE_TTL_MS = 5_000
@@ -102,35 +105,52 @@ export type TenantDirectoryLookupResult = {
 
 /**
  * Best-effort lightweight lookup of active tenant count and display names from
- * the main application DB, executed cleanly inside `em.transactional(...)` with
- * server-side `SET LOCAL statement_timeout` (300–500 ms, default 400 ms) so
- * PostgreSQL cancels the query cleanly before handler return and never leaves
- * an in-flight query running after request-scope EM disposal.
+ * the main application DB, executed cleanly inside `em.transactional(...)` via
+ * `txEm.execute(...)` (which preserves the transaction context on a single
+ * connection) with server-side `SET LOCAL statement_timeout` (300–500 ms,
+ * default 400 ms) so PostgreSQL cancels the query cleanly before handler return
+ * and never leaves an in-flight query running after request-scope EM disposal.
  */
 export async function lookupTenantNamesBestEffort(
   em: EntityManager,
-  _tenantIds: readonly string[],
+  tenantIds: readonly string[],
   timeoutMs = DEFAULT_TENANT_LOOKUP_TIMEOUT_MS,
 ): Promise<TenantDirectoryLookupResult> {
   const boundedTimeoutMs = Math.min(500, Math.max(300, Math.floor(timeoutMs)))
+  const requestedIds = Array.from(
+    new Set(
+      tenantIds
+        .map((id) => (typeof id === 'string' ? id.trim().toLowerCase() : ''))
+        .filter((id) => TENANT_UUID_PATTERN.test(id)),
+    ),
+  ).slice(0, MAX_TENANT_NAME_LOOKUP_IDS)
 
   try {
     return await em.transactional(async (txEm) => {
-      const conn = txEm.getConnection()
-      await conn.execute(`SET LOCAL statement_timeout = '${boundedTimeoutMs}ms'`)
-      const rows = await conn.execute<Array<{ id: string; name: string | null }>>(
-        `SELECT id::text AS id, name FROM tenants WHERE deleted_at IS NULL ORDER BY id ASC LIMIT 200`,
+      await txEm.execute(`SET LOCAL statement_timeout = '${boundedTimeoutMs}ms'`)
+      const countRows = await txEm.execute<Array<{ active_count: string | number | bigint }>>(
+        `SELECT COUNT(*) AS active_count FROM tenants WHERE deleted_at IS NULL`,
       )
+      const parsedCount = Number(countRows[0]?.active_count ?? 0)
+      const activeTenantCount = Number.isFinite(parsedCount) && parsedCount >= 0 ? Math.trunc(parsedCount) : 0
+
       const namesById = new Map<string, string>()
-      for (const row of rows) {
-        const id = String(row.id ?? '').toLowerCase()
-        const name = typeof row.name === 'string' && row.name.trim().length > 0 ? row.name.trim() : null
-        if (id && name) {
-          namesById.set(id, name)
+      if (requestedIds.length > 0) {
+        const placeholders = requestedIds.map(() => '?').join(', ')
+        const rows = await txEm.execute<Array<{ id: string; name: string | null }>>(
+          `SELECT id::text AS id, name FROM tenants WHERE deleted_at IS NULL AND id IN (${placeholders})`,
+          requestedIds,
+        )
+        for (const row of rows) {
+          const id = String(row.id ?? '').toLowerCase()
+          const name = typeof row.name === 'string' && row.name.trim().length > 0 ? row.name.trim() : null
+          if (id && name) {
+            namesById.set(id, name)
+          }
         }
       }
       return {
-        activeTenantCount: rows.length,
+        activeTenantCount,
         namesById,
       }
     })
@@ -165,14 +185,15 @@ export async function getApmOverview(options: GetApmOverviewOptions): Promise<Ap
 
   const dbKeyHash = hashApmDbKey(config.databaseUrl ?? 'injected')
   const collectionState = config.collectionEnabled ? 'enabled' : 'paused'
-  const cacheKey = `apm:v1:overview:${dbKeyHash}:${options.range}:${collectionState}`
+  const cacheKey = `apm:v1:overview:${dbKeyHash}:${options.range}:${collectionState}:${config.tenantAttribution}`
   const cache = tryResolve<CacheStrategy>(options.container, 'cache')
 
   if (cache) {
     try {
       const cached = (await runWithCacheTenant(null, () => cache.get(cacheKey))) as ApmOverviewResponse | null
       if (cached && typeof cached === 'object' && cached.configured === true) {
-        return enforceRuntimeCollectionState(cached, config.collectionEnabled)
+        const withAttribution = enforceRuntimeTenantAttribution(cached, config.tenantAttribution)
+        return enforceRuntimeCollectionState(withAttribution, config.collectionEnabled)
       }
     } catch (error) {
       logger.warn('Failed to read APM overview from DI cache', {

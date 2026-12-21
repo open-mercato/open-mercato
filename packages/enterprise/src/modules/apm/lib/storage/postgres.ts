@@ -34,6 +34,7 @@ import {
   type ApmRange,
   type ApmSignalType,
   type ApmStorage,
+  type ApmTenantHealthSummary,
   type ApmWindowPayload,
   type ApmWriteWindowResult,
 } from './types'
@@ -715,9 +716,9 @@ $$`
          instance_id, role, hostname, pid, app_version, started_at, last_seen_at, stopped_at
        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
        ON CONFLICT (instance_id) DO UPDATE SET
-         last_seen_at = EXCLUDED.last_seen_at,
+         last_seen_at = GREATEST(apm_instance_heartbeats.last_seen_at, EXCLUDED.last_seen_at),
          app_version = EXCLUDED.app_version,
-         stopped_at = EXCLUDED.stopped_at`,
+         stopped_at = COALESCE(apm_instance_heartbeats.stopped_at, EXCLUDED.stopped_at)`,
       [
         heartbeat.instanceId,
         heartbeat.role,
@@ -743,7 +744,7 @@ $$`
     await this.withClient(async (client) => {
       await client.query(
         `UPDATE apm_instance_heartbeats
-         SET stopped_at = $2, last_seen_at = GREATEST(last_seen_at, $2)
+         SET stopped_at = COALESCE(stopped_at, $2), last_seen_at = GREATEST(last_seen_at, $2)
          WHERE instance_id = $1`,
         [instanceId, stoppedAtIso],
       )
@@ -1254,10 +1255,13 @@ $$`
       )
       const completenessPrimary = await this.queryCompleteness(client, primaryCompletenessTable, windowStartIso, windowEndIso)
 
+      let tenantTable = primaryTenantTable
       let tenantHealth = tenantHealthPrimary
       if (tenantHealth.length === 0) {
-        tenantHealth = await this.queryTenantHealth(client, 'apm_tenant_health_raw_5m', windowStartIso, windowEndIso)
+        tenantTable = 'apm_tenant_health_raw_5m'
+        tenantHealth = await this.queryTenantHealth(client, tenantTable, windowStartIso, windowEndIso)
       }
+      const tenantHealthSummary = await this.queryTenantHealthSummary(client, tenantTable, windowStartIso, windowEndIso)
 
       let completeness = completenessPrimary
       if (
@@ -1283,6 +1287,7 @@ $$`
         windowSignals,
         runtimeSeries,
         tenantHealth,
+        tenantHealthSummary,
         instances: normalizeInstanceRows(instancesRes.rows),
         completeness,
         usedColdStartFallback,
@@ -1326,20 +1331,86 @@ $$`
     toIso: string,
   ): Promise<ApmNormalizedEndpointRow[]> {
     const res = await client.query(
-      `SELECT
-         route_key,
-         MAX(module_id) AS module_id,
-         SUM(req_count) AS req_count,
-         SUM(err_5xx_count) AS err_5xx_count,
-         SUM(conflict_409_count) AS conflict_409_count,
-         SUM(slo_met) AS slo_met,
-         SUM(slo_total) AS slo_total,
-         apm_sum_hist(buckets_all) AS buckets_all
-       FROM ${table}
-       WHERE bucket_ts >= $1::timestamptz AND bucket_ts <= $2::timestamptz
-       GROUP BY route_key
-       ORDER BY SUM(req_count) DESC
-       LIMIT 100`,
+      `WITH agg AS (
+         SELECT
+           route_key,
+           MAX(module_id) AS module_id,
+           SUM(req_count) AS req_count,
+           SUM(err_5xx_count) AS err_5xx_count,
+           SUM(conflict_409_count) AS conflict_409_count,
+           SUM(slo_met) AS slo_met,
+           SUM(slo_total) AS slo_total,
+           apm_sum_hist(buckets_all) AS buckets_all
+         FROM ${table}
+         WHERE bucket_ts >= $1::timestamptz AND bucket_ts <= $2::timestamptz
+         GROUP BY route_key
+       ),
+       scored AS (
+         SELECT
+           a.*,
+           CASE WHEN a.req_count > 0 THEN a.err_5xx_count::float8 / a.req_count::float8 ELSE 0 END AS err_5xx_rate,
+           COALESCE(p.p95_est_ms, -1) AS p95_est_ms,
+           COALESCE(p.p50_est_ms, 0) AS p50_est_ms
+         FROM agg a
+         LEFT JOIN LATERAL (
+           WITH vals AS (
+             SELECT
+               idx,
+               COALESCE(val, 0)::float8 AS cnt,
+               SUM(COALESCE(val, 0)::float8) OVER (ORDER BY idx) AS cum,
+               SUM(COALESCE(val, 0)::float8) OVER () AS total,
+               (ARRAY[5,10,25,50,100,150,200,250,300,400,500,750,1000,1500,2000,3000,5000,10000,30000,60000,300000,300000]::float8[])[idx] AS upper_ms,
+               (ARRAY[0,5,10,25,50,100,150,200,250,300,400,500,750,1000,1500,2000,3000,5000,10000,30000,60000,300000]::float8[])[idx] AS lower_ms
+             FROM unnest(a.buckets_all) WITH ORDINALITY AS t(val, idx)
+           )
+           SELECT
+             (
+               SELECT CASE
+                 WHEN total < 20 THEN NULL
+                 WHEN idx >= 22 THEN 300000::float8
+                 WHEN cnt > 0 THEN lower_ms + LEAST(1.0, GREATEST(0.0, (total * 0.95 - (cum - cnt)) / cnt)) * (upper_ms - lower_ms)
+                 ELSE upper_ms
+               END
+               FROM vals
+               WHERE total >= 20 AND cum >= total * 0.95
+               ORDER BY idx ASC
+               LIMIT 1
+             ) AS p95_est_ms,
+             (
+               SELECT CASE
+                 WHEN total < 1 THEN NULL
+                 WHEN idx >= 22 THEN 300000::float8
+                 WHEN cnt > 0 THEN lower_ms + LEAST(1.0, GREATEST(0.0, (total * 0.50 - (cum - cnt)) / cnt)) * (upper_ms - lower_ms)
+                 ELSE upper_ms
+               END
+               FROM vals
+               WHERE total >= 1 AND cum >= total * 0.50
+               ORDER BY idx ASC
+               LIMIT 1
+             ) AS p50_est_ms
+         ) p ON true
+       ),
+       candidates AS (
+         (SELECT route_key FROM scored ORDER BY p95_est_ms DESC, req_count DESC LIMIT 50)
+         UNION
+         (SELECT route_key FROM scored ORDER BY (CASE WHEN p95_est_ms >= 0 THEN p95_est_ms ELSE p50_est_ms END) * req_count DESC, req_count DESC LIMIT 50)
+         UNION
+         (SELECT route_key FROM scored ORDER BY err_5xx_rate DESC, req_count DESC LIMIT 50)
+         UNION
+         (SELECT route_key FROM scored ORDER BY req_count DESC LIMIT 50)
+       )
+       SELECT
+         s.route_key,
+         s.module_id,
+         s.req_count,
+         s.err_5xx_count,
+         s.conflict_409_count,
+         s.slo_met,
+         s.slo_total,
+         s.buckets_all
+       FROM scored s
+       JOIN candidates c ON c.route_key = s.route_key
+       ORDER BY s.req_count DESC`,
       [fromIso, toIso],
     )
     return normalizeEndpointRows(res.rows)
@@ -1428,6 +1499,42 @@ $$`
       [fromIso, toIso],
     )
     return normalizeTenantRows(res.rows)
+  }
+
+  private async queryTenantHealthSummary(
+    client: PgClientLike,
+    table: string,
+    fromIso: string,
+    toIso: string,
+  ): Promise<ApmTenantHealthSummary> {
+    const res = await client.query(
+      `WITH per_tenant AS (
+         SELECT
+           tenant_id,
+           SUM(req_count) AS req_count,
+           SUM(err_5xx_count) AS err_5xx_count,
+           SUM(slo_met) AS slo_met,
+           SUM(slo_total) AS slo_total
+         FROM ${table}
+         WHERE bucket_ts >= $1::timestamptz
+           AND bucket_ts <= $2::timestamptz
+           AND tenant_id NOT IN ('__unscoped__', '__other__')
+         GROUP BY tenant_id
+       )
+       SELECT
+         COUNT(*) AS observed_tenant_count,
+         COUNT(*) FILTER (
+           WHERE (slo_total > 0 AND ROUND((slo_met::numeric / slo_total::numeric) * 100, 2) < $3::numeric)
+              OR (req_count > 0 AND ROUND((err_5xx_count::numeric / req_count::numeric) * 100, 2) >= $4::numeric)
+         ) AS degraded_tenant_count
+       FROM per_tenant`,
+      [fromIso, toIso, this.config.sloTargetPct, this.config.critical5xxPct],
+    )
+    const row = res.rows[0]
+    return {
+      observedTenantCount: Math.max(0, Math.trunc(toFiniteNumber(row?.observed_tenant_count))),
+      degradedTenantCount: Math.max(0, Math.trunc(toFiniteNumber(row?.degraded_tenant_count))),
+    }
   }
 
   private async queryCompleteness(

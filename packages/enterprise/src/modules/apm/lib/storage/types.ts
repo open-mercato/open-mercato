@@ -208,6 +208,11 @@ export type ApmNormalizedTenantRow = {
   queueMsSum: number
 }
 
+export type ApmTenantHealthSummary = {
+  observedTenantCount: number
+  degradedTenantCount: number
+}
+
 export type ApmNormalizedInstanceRow = {
   instanceId: string
   role: ApmInstanceRole
@@ -239,6 +244,7 @@ export type ApmOverviewRawData = {
   windowSignals: ApmNormalizedSignalSummaryRow[]
   runtimeSeries: ApmNormalizedRuntimePointRow[]
   tenantHealth: ApmNormalizedTenantRow[]
+  tenantHealthSummary?: ApmTenantHealthSummary
   instances: ApmNormalizedInstanceRow[]
   completeness: ApmNormalizedCompletenessTotals
   usedColdStartFallback: boolean

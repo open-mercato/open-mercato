@@ -43,6 +43,32 @@ type ImplProps = Pick<
 
 const AXIS_TICK = { fontSize: 11, fill: 'var(--muted-foreground)' }
 
+type YAxisDomain = [
+  number | ((dataMin: number) => number),
+  number | ((dataMax: number) => number),
+]
+
+function buildAxisDomain(
+  refValues: readonly number[],
+  minMax?: number,
+): YAxisDomain | undefined {
+  const finiteRefs = refValues.filter((val) => Number.isFinite(val))
+  const hasMinMax = typeof minMax === 'number' && Number.isFinite(minMax) && minMax > 0
+  if (finiteRefs.length === 0 && !hasMinMax) {
+    return undefined
+  }
+  const refMin = finiteRefs.length > 0 ? Math.min(...finiteRefs) : 0
+  const refMax = finiteRefs.length > 0 ? Math.max(...finiteRefs) : 0
+  const floorCeiling = Math.max(hasMinMax ? minMax : 0, refMax)
+
+  return [
+    refMin < 0
+      ? (dataMin: number) => Math.min(0, Number.isFinite(dataMin) ? dataMin : 0, refMin)
+      : 0,
+    (dataMax: number) => Math.max(floorCeiling, Number.isFinite(dataMax) ? dataMax : 0),
+  ]
+}
+
 export default function ComposedSeriesChartImpl({
   data,
   index,
@@ -75,10 +101,17 @@ export default function ComposedSeriesChartImpl({
   const formatLeftTick = (value: number) => (leftAxisFormatter ?? valueFormatter)(value)
   const formatRightTick = (value: number) => (rightAxisFormatter ?? valueFormatter)(value)
 
-  const rightDomain: [number, number | ((dataMax: number) => number)] | undefined =
-    typeof rightAxisMinMax === 'number' && Number.isFinite(rightAxisMinMax) && rightAxisMinMax > 0
-      ? [0, (dataMax: number) => Math.max(rightAxisMinMax, Number.isFinite(dataMax) ? dataMax : 0)]
-      : undefined
+  const leftRefValues = React.useMemo(
+    () => referenceLines.filter((r) => (r.yAxisId ?? 'left') === 'left').map((r) => r.y),
+    [referenceLines],
+  )
+  const rightRefValues = React.useMemo(
+    () => referenceLines.filter((r) => r.yAxisId === 'right').map((r) => r.y),
+    [referenceLines],
+  )
+
+  const leftDomain = buildAxisDomain(leftRefValues)
+  const rightDomain = buildAxisDomain(rightRefValues, rightAxisMinMax)
 
   return (
     <ResponsiveContainer width="100%" height="100%">
@@ -113,6 +146,7 @@ export default function ComposedSeriesChartImpl({
         />
         <YAxis
           yAxisId="left"
+          domain={leftDomain}
           tickFormatter={formatLeftTick}
           allowDecimals={false}
           tick={AXIS_TICK}
@@ -157,6 +191,7 @@ export default function ComposedSeriesChartImpl({
               key={`ref-${idx}-${refLine.y}`}
               yAxisId={refLine.yAxisId ?? 'left'}
               y={refLine.y}
+              ifOverflow="extendDomain"
               stroke={stroke}
               strokeDasharray={refLine.strokeDasharray ?? '4 4'}
               strokeWidth={1.5}

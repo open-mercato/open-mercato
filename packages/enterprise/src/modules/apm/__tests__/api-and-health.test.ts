@@ -302,33 +302,172 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
     })
     expect(critical.health.status).toBe('critical')
     expect(critical.health.reasons).toContain('instance_missing_heartbeat')
+
+    // All reporters gracefully stopped with historical healthy HTTP traffic must NOT return healthy
+    const stoppedRaw = makeSampleRaw({
+      instances: [
+        {
+          instanceId: 'server:web-1:10:aaaa1111',
+          role: 'server',
+          hostname: 'web-1',
+          pid: 10,
+          appVersion: '0.12.0',
+          startedAt: '2026-12-20T10:00:00.000Z',
+          lastSeenAt: '2026-12-20T11:58:00.000Z',
+          stoppedAt: '2026-12-20T11:58:00.000Z',
+        },
+      ],
+    })
+    const allStopped = evaluateApmOverview({
+      raw: stoppedRaw,
+      config,
+      collectionEnabled: true,
+      nowMs,
+    })
+    expect(allStopped.health.status).toBe('degraded')
+    expect(allStopped.health.reasons).toContain('no_active_reporters')
+    expect(allStopped.health.activeInstances).toEqual({ server: 0, worker: 0, missing: 0 })
+
+    // All reporters aged out (>15m, empty instances list) with historical healthy traffic must NOT return healthy
+    const agedOut = evaluateApmOverview({
+      raw: makeSampleRaw({ instances: [] }),
+      config,
+      collectionEnabled: true,
+      nowMs,
+    })
+    expect(agedOut.health.status).toBe('degraded')
+    expect(agedOut.health.reasons).toContain('no_active_reporters')
+
+    // Paused suppresses no_active_reporters as well
+    const pausedNoReporters = evaluateApmOverview({
+      raw: makeSampleRaw({ instances: [] }),
+      config,
+      collectionEnabled: false,
+      nowMs,
+    })
+    expect(pausedNoReporters.health.status).toBe('paused')
+    expect(pausedNoReporters.health.reasons).toContain('collection_paused')
+    expect(pausedNoReporters.health.reasons).not.toContain('no_active_reporters')
   })
 
-  it('falls back cleanly to truncated UUIDs when main-DB tenant lookup times out via SET LOCAL statement_timeout', async () => {
-    const executedSql: string[] = []
-    const fakeEm = {
+  it('detects tenant degradation beyond the 25 displayed rows and via installation-wide tenantHealthSummary', () => {
+    const config = loadApmConfig({
+      OM_ENABLE_ENTERPRISE_MODULES: 'true',
+      OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
+    })
+    const nowMs = Date.parse('2026-12-20T12:00:00.000Z')
+    const histFast = createEmptyHistogram()
+    for (let i = 0; i < 40; i += 1) observeHistogramMs(histFast, 80)
+
+    const healthyTenants = Array.from({ length: 25 }, (_, i) => ({
+      tenantId: `${String(i + 1).padStart(8, '0')}-1111-1111-1111-111111111111`,
+      reqCount: 100 - i,
+      err5xxCount: 0,
+      conflict409Count: 0,
+      sloMet: 100 - i,
+      sloTotal: 100 - i,
+      bucketsAll: histFast,
+      queueJobs: 0,
+      queueFailed: 0,
+      queueMsSum: 0,
+    }))
+    const degradedTenant26 = {
+      tenantId: '00000026-1111-1111-1111-111111111111',
+      reqCount: 10,
+      err5xxCount: 5,
+      conflict409Count: 0,
+      sloMet: 5,
+      sloTotal: 10,
+      bucketsAll: histFast,
+      queueJobs: 0,
+      queueFailed: 0,
+      queueMsSum: 0,
+    }
+
+    // Case A: breaching tenant is #26 in raw.tenantHealth (outside 25 displayed table rows)
+    const fromRaw = evaluateApmOverview({
+      raw: makeSampleRaw({ tenantHealth: [...healthyTenants, degradedTenant26] }),
+      config,
+      collectionEnabled: true,
+      nowMs,
+    })
+    expect(fromRaw.tenantHealth.items).toHaveLength(25)
+    expect(fromRaw.health.status).toBe('degraded')
+    expect(fromRaw.health.reasons).toContain('tenant_degraded')
+
+    // Case B: breaching tenant is outside the SQL top-N list, reported by installation-wide tenantHealthSummary
+    const fromSummary = evaluateApmOverview({
+      raw: makeSampleRaw({
+        tenantHealth: healthyTenants,
+        tenantHealthSummary: {
+          observedTenantCount: 140,
+          degradedTenantCount: 1,
+        },
+      }),
+      config,
+      collectionEnabled: true,
+      nowMs,
+    })
+    expect(fromSummary.health.status).toBe('degraded')
+    expect(fromSummary.health.reasons).toContain('tenant_degraded')
+    expect(fromSummary.health.activeTenants).toBe(140)
+  })
+
+  it('executes SET LOCAL statement_timeout and tenant queries via txEm.execute, counts >200 active tenants independently, and looks up returned tenant IDs', async () => {
+    const executedCalls: Array<{ sql: string; params?: unknown[] }> = []
+    const targetId = 'ffffffff-1111-1111-1111-111111111111'
+    const fakeEmSuccess = {
       transactional: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => {
         return fn({
-          getConnection: () => ({
-            execute: jest.fn(async (sql: string) => {
-              executedSql.push(sql)
-              if (sql.includes('SELECT')) {
-                throw new Error('canceling statement due to statement timeout')
-              }
-              return []
-            }),
+          execute: jest.fn(async (sql: string, params?: unknown[]) => {
+            executedCalls.push({ sql, params })
+            if (sql.includes('COUNT(*)')) {
+              return [{ active_count: '245' }]
+            }
+            if (sql.includes('id IN')) {
+              return [{ id: targetId, name: 'Zeta Corp' }]
+            }
+            return []
           }),
         })
       }),
     } as unknown as EntityManager
 
-    const result = await lookupTenantNamesBestEffort(
-      fakeEm,
+    const okResult = await lookupTenantNamesBestEffort(
+      fakeEmSuccess,
+      ['__unscoped__', '__other__', targetId.toUpperCase(), targetId],
+      400,
+    )
+    expect(executedCalls[0].sql).toContain("SET LOCAL statement_timeout = '400ms'")
+    expect(executedCalls[1].sql).toContain('SELECT COUNT(*) AS active_count FROM tenants')
+    expect(executedCalls[2].sql).toContain('AND id IN (?)')
+    expect(executedCalls[2].params).toEqual([targetId])
+    expect(okResult.activeTenantCount).toBe(245)
+    expect(okResult.namesById?.get(targetId)).toBe('Zeta Corp')
+
+    // Timeout fallback
+    const timeoutSql: string[] = []
+    const fakeEmTimeout = {
+      transactional: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => {
+        return fn({
+          execute: jest.fn(async (sql: string) => {
+            timeoutSql.push(sql)
+            if (sql.includes('SELECT')) {
+              throw new Error('canceling statement due to statement timeout')
+            }
+            return []
+          }),
+        })
+      }),
+    } as unknown as EntityManager
+
+    const timeoutResult = await lookupTenantNamesBestEffort(
+      fakeEmTimeout,
       ['11111111-1111-1111-1111-111111111111'],
       400,
     )
-    expect(executedSql[0]).toContain("SET LOCAL statement_timeout = '400ms'")
-    expect(result).toEqual({ activeTenantCount: null, namesById: null })
+    expect(timeoutSql[0]).toContain("SET LOCAL statement_timeout = '400ms'")
+    expect(timeoutResult).toEqual({ activeTenantCount: null, namesById: null })
   })
 
   it('uses short/bypassed cache TTL for cold-start no_traffic responses, whitelists apm:* in core bootstrap, and scrubs probe errors', async () => {
@@ -390,7 +529,7 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
     expect(overview.health.status).toBe('no_traffic')
     expect(overview.warnings.clusterIdentityUnverified).toBe(true)
     expect(cacheSetCalls).toHaveLength(1)
-    expect(cacheSetCalls[0].key).toMatch(/^apm:v1:overview:[a-f0-9]+:24h:enabled$/)
+    expect(cacheSetCalls[0].key).toMatch(/^apm:v1:overview:[a-f0-9]+:24h:enabled:health$/)
     expect(cacheSetCalls[0].ttl).toBeLessThanOrEqual(5_000)
 
     const probe = await runApmProbe({
@@ -489,8 +628,8 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
     expect(pausedRes.health.windowSlices[pausedRes.health.windowSlices.length - 1]).toBe('paused')
 
     // 3. Enabled pod during mixed rolling rollout is NOT clobbered by the paused pod's cache entry
-    const enabledKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:enabled'))
-    const pausedKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:paused'))
+    const enabledKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:enabled:health'))
+    const pausedKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:paused:health'))
     expect(enabledKeys).toHaveLength(1)
     expect(pausedKeys).toHaveLength(1)
 
@@ -528,5 +667,133 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
     expect(enforcedPaused.health.reasons).not.toContain('instance_missing_heartbeat')
     expect(enforcedPaused.health.windowSlices[enforcedPaused.health.windowSlices.length - 1]).toBe('paused')
     expect(enforcedPaused.instances.every((i) => i.status === 'stopped')).toBe(true)
+  })
+
+  it('partitions overview cache by tenant attribution mode and enforces opt-out on cached responses', async () => {
+    const cacheStore = new Map<string, unknown>()
+    const fakeContainer = {
+      resolve: (name: string) => {
+        if (name === 'cache') {
+          return {
+            get: async (key: string) => cacheStore.get(key) ?? null,
+            set: async (key: string, val: unknown) => {
+              cacheStore.set(key, val)
+            },
+          }
+        }
+        return undefined
+      },
+    } as unknown as AppContainer
+
+    const nowMs = Date.parse('2026-12-20T12:00:00.000Z')
+    const rawWithDegradedTenant = makeSampleRaw({
+      tenantHealth: [
+        {
+          tenantId: '11111111-1111-1111-1111-111111111111',
+          reqCount: 70,
+          err5xxCount: 0,
+          conflict409Count: 0,
+          sloMet: 70,
+          sloTotal: 70,
+          bucketsAll: createEmptyHistogram(),
+          queueJobs: 0,
+          queueFailed: 0,
+          queueMsSum: 0,
+        },
+        {
+          tenantId: '22222222-2222-2222-2222-222222222222',
+          reqCount: 20,
+          err5xxCount: 5,
+          conflict409Count: 0,
+          sloMet: 15,
+          sloTotal: 20,
+          bucketsAll: createEmptyHistogram(),
+          queueJobs: 0,
+          queueFailed: 0,
+          queueMsSum: 0,
+        },
+      ],
+    })
+    const fakeStorage: ApmStorage = {
+      getIsolationState: () => 'ready',
+      hasSharedClusterWarning: () => false,
+      isClusterIdentityVerified: () => true,
+      verifyIsolation: async () => ({
+        ok: true,
+        sharedClusterWarning: false,
+        clusterIdentity: 'distinct',
+        clusterIdentityVerified: true,
+      }),
+      migrate: async () => ({ appliedVersions: [], lockAcquired: true }),
+      writeWindow: async () => ({ conflictDroppedRows: 0 }),
+      upsertHeartbeat: async () => undefined,
+      markInstanceStopped: async () => undefined,
+      runMaintenance: async () => ({ lockAcquired: true, partitionsCreated: 0, partitionsDropped: 0 }),
+      probe: async () => ({
+        configured: true,
+        ok: true,
+        latencyMs: 2,
+        isolationState: 'ready',
+        clusterIdentityVerified: true,
+        partitionHorizonDays: 3,
+      }),
+      queryOverview: async () => rawWithDegradedTenant,
+      close: async () => undefined,
+    }
+
+    const baseEnv: NodeJS.ProcessEnv = {
+      OM_ENABLE_ENTERPRISE_MODULES: 'true',
+      OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
+      OM_APM_ENABLED: 'true',
+      OM_APM_DATABASE_URL: 'postgres://user:secret@localhost:5433/apm',
+    }
+
+    // 1. Warm cache with attribution enabled
+    const withAttr = await getApmOverview({
+      range: '24h',
+      container: fakeContainer,
+      nowMs,
+      env: { ...baseEnv, OM_APM_TENANT_ATTRIBUTION: 'health' },
+      storage: fakeStorage,
+    })
+    expect(withAttr.tenantHealth.hidden).toBe(false)
+    expect(withAttr.tenantHealth.items).toHaveLength(2)
+    expect(withAttr.health.reasons).toContain('tenant_degraded')
+
+    // 2. Rollout switches OM_APM_TENANT_ATTRIBUTION=off on shared cache -> separate key, hides tenant rows
+    const withoutAttr = await getApmOverview({
+      range: '24h',
+      container: fakeContainer,
+      nowMs,
+      env: { ...baseEnv, OM_APM_TENANT_ATTRIBUTION: 'off' },
+      storage: fakeStorage,
+    })
+    expect(withoutAttr.tenantHealth.hidden).toBe(true)
+    expect(withoutAttr.tenantHealth.items).toEqual([])
+    expect(withoutAttr.health.reasons).not.toContain('tenant_degraded')
+    expect(withoutAttr.health.status).toBe('healthy')
+
+    const offKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:enabled:off'))
+    expect(offKeys).toHaveLength(1)
+
+    // 3. Defense-in-depth: even if the off key holds a stale attribution-enabled payload, post-read strips it
+    cacheStore.set(offKeys[0], {
+      ...withAttr,
+      tenantHealth: {
+        hidden: false,
+        items: [{ ...withAttr.tenantHealth.items[0], tenantName: 'Acme Corp' }],
+      },
+    })
+    const enforcedOff = await getApmOverview({
+      range: '24h',
+      container: fakeContainer,
+      nowMs,
+      env: { ...baseEnv, OM_APM_TENANT_ATTRIBUTION: 'off' },
+      storage: fakeStorage,
+    })
+    expect(enforcedOff.tenantHealth.hidden).toBe(true)
+    expect(enforcedOff.tenantHealth.items).toEqual([])
+    expect(enforcedOff.health.reasons).not.toContain('tenant_degraded')
+    expect(enforcedOff.health.status).toBe('healthy')
   })
 })

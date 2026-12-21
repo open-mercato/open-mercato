@@ -86,6 +86,7 @@
   "apm.reasons.high_5xx_rate": "Alta tasa de errores 5xx",
   "apm.reasons.instance_missing_heartbeat": "Latido de instancia perdido",
   "apm.reasons.latency_slo_breach": "Latencia p95 por encima del objetivo SLO",
+  "apm.reasons.no_active_reporters": "Sin instancias activas reportando",
   "apm.reasons.no_traffic": "Sin solicitudes HTTP en la ventana",
   "apm.reasons.pg_pool_pending": "Solicitudes en espera en el pool DB",
   "apm.reasons.pg_pool_saturation": "Alta saturación del pool de base de datos",

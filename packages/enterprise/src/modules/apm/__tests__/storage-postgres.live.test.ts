@@ -1,7 +1,11 @@
+import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { Client } from 'pg'
 import { runApmMigrateCommand } from '../cli'
+import { sortEndpoints } from '../components/apmFormatters'
 import { loadApmConfig } from '../lib/config'
+import { evaluateApmOverview } from '../lib/health'
 import { createEmptyHistogram, observeHistogramMs } from '../lib/histogram'
+import { lookupTenantNamesBestEffort } from '../lib/overviewService'
 import { createPostgresApmStorage } from '../lib/storage/postgres'
 import { ApmStartupFatalError } from '../lib/storage/types'
 
@@ -333,6 +337,265 @@ describeLive('Enterprise APM live PostgreSQL storage, guards, and rollups', () =
       }
     } finally {
       await storage.close()
+    }
+  })
+
+  it('preserves heartbeat stop markers and monotonic last_seen_at, evaluates full tenant breach population, and preserves p95/5xx endpoint leaders across >100 routes', async () => {
+    const env: NodeJS.ProcessEnv = {
+      NODE_ENV: 'development',
+      OM_ENABLE_ENTERPRISE_MODULES: 'true',
+      OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
+      OM_APM_DATABASE_URL: TEST_APM_URL!,
+      DATABASE_URL: TEST_APP_URL!,
+      OM_APM_DATABASE_SSL: 'false',
+      OM_APM_ALLOW_SHARED_PG_CLUSTER: 'true',
+    }
+    const config = loadApmConfig(env)
+    const storage = createPostgresApmStorage({ config, env })
+    const nowMs = Date.parse('2026-12-20T16:00:00.000Z')
+    const bucketIso = '2026-12-20T15:55:00.000Z'
+
+    try {
+      await storage.verifyIsolation({ deferOnUnavailable: false })
+      await storage.migrate({ mode: 'blocking' })
+
+      // 1. Heartbeat monotonicity & graceful-stop preservation against out-of-order regular flush
+      const raceInstanceId = 'server:race-pod:77:cafe1234'
+      await storage.upsertHeartbeat({
+        instanceId: raceInstanceId,
+        role: 'server',
+        hostname: 'race-pod',
+        pid: 77,
+        appVersion: '0.12.0',
+        startedAt: '2026-12-20T15:00:00.000Z',
+        lastSeenAt: '2026-12-20T15:58:00.000Z',
+        stoppedAt: null,
+      })
+      await storage.markInstanceStopped(raceInstanceId, '2026-12-20T15:59:30.000Z')
+      // Simulate an in-flight regular flush from 15:58:30Z with stoppedAt = null committing after stop marker
+      await storage.upsertHeartbeat({
+        instanceId: raceInstanceId,
+        role: 'server',
+        hostname: 'race-pod',
+        pid: 77,
+        appVersion: '0.12.0',
+        startedAt: '2026-12-20T15:00:00.000Z',
+        lastSeenAt: '2026-12-20T15:58:30.000Z',
+        stoppedAt: null,
+      })
+
+      const checkClient = new Client({ connectionString: TEST_APM_URL! })
+      await checkClient.connect()
+      try {
+        const hbRes = await checkClient.query<{ last_seen_at: Date; stopped_at: Date | null }>(
+          `SELECT last_seen_at, stopped_at FROM apm_instance_heartbeats WHERE instance_id = $1`,
+          [raceInstanceId],
+        )
+        expect(hbRes.rows[0]?.stopped_at?.toISOString()).toBe('2026-12-20T15:59:30.000Z')
+        expect(hbRes.rows[0]?.last_seen_at?.toISOString()).toBe('2026-12-20T15:59:30.000Z')
+      } finally {
+        await checkClient.end()
+      }
+
+      // 2. >100 routes (105 fast high-traffic + 1 low-traffic slow + 1 low-traffic 5xx) & >100 tenants (105 healthy + 1 low-traffic breaching)
+      const fastHist = createEmptyHistogram()
+      for (let i = 0; i < 40; i += 1) observeHistogramMs(fastHist, 40)
+      const slowHist = createEmptyHistogram()
+      for (let i = 0; i < 25; i += 1) observeHistogramMs(slowHist, 2_200)
+      const errHist = createEmptyHistogram()
+      for (let i = 0; i < 25; i += 1) observeHistogramMs(errHist, 90)
+
+      const httpBuckets = Array.from({ length: 105 }, (_, i) => ({
+        bucketTs: bucketIso,
+        instanceId: 'server:live-pod:88:beef5678',
+        routeKey: `GET /api/busy/route-${String(i).padStart(3, '0')}`,
+        moduleId: 'catalog',
+        reqCount: 500 - i,
+        okCount: 500 - i,
+        err5xxCount: 0,
+        conflict409Count: 0,
+        sloMet: 500 - i,
+        sloTotal: 500 - i,
+        apdexS: 500 - i,
+        apdexT: 0,
+        apdexF: 0,
+        bucketsAll: fastHist,
+        bucketsOk: fastHist,
+        partial: false,
+      }))
+      httpBuckets.push(
+        {
+          bucketTs: bucketIso,
+          instanceId: 'server:live-pod:88:beef5678',
+          routeKey: 'POST /api/slow/report-export',
+          moduleId: 'reports',
+          reqCount: 25,
+          okCount: 25,
+          err5xxCount: 0,
+          conflict409Count: 0,
+          sloMet: 0,
+          sloTotal: 25,
+          apdexS: 0,
+          apdexT: 0,
+          apdexF: 25,
+          bucketsAll: slowHist,
+          bucketsOk: slowHist,
+          partial: false,
+        },
+        {
+          bucketTs: bucketIso,
+          instanceId: 'server:live-pod:88:beef5678',
+          routeKey: 'POST /api/failing/checkout',
+          moduleId: 'sales',
+          reqCount: 25,
+          okCount: 5,
+          err5xxCount: 20,
+          conflict409Count: 0,
+          sloMet: 5,
+          sloTotal: 25,
+          apdexS: 5,
+          apdexT: 0,
+          apdexF: 20,
+          bucketsAll: errHist,
+          bucketsOk: errHist,
+          partial: false,
+        },
+      )
+
+      const tenantHealthBuckets = Array.from({ length: 105 }, (_, i) => ({
+        bucketTs: bucketIso,
+        instanceId: 'server:live-pod:88:beef5678',
+        tenantId: `${String(i + 1).padStart(8, '0')}-2222-2222-2222-222222222222`,
+        reqCount: 400 - i,
+        err5xxCount: 0,
+        conflict409Count: 0,
+        sloMet: 400 - i,
+        sloTotal: 400 - i,
+        bucketsAll: fastHist,
+        queueJobs: 0,
+        queueFailed: 0,
+        queueMsSum: 0,
+      }))
+      tenantHealthBuckets.push({
+        bucketTs: bucketIso,
+        instanceId: 'server:live-pod:88:beef5678',
+        tenantId: '00000106-2222-2222-2222-222222222222',
+        reqCount: 10,
+        err5xxCount: 4,
+        conflict409Count: 0,
+        sloMet: 6,
+        sloTotal: 10,
+        bucketsAll: errHist,
+        queueJobs: 0,
+        queueFailed: 0,
+        queueMsSum: 0,
+      })
+
+      await storage.writeWindow({
+        httpBuckets,
+        signalBuckets: [],
+        tenantHealthBuckets,
+        completeness: null,
+        heartbeat: {
+          instanceId: 'server:live-pod:88:beef5678',
+          role: 'server',
+          hostname: 'live-pod',
+          pid: 88,
+          appVersion: '0.12.0',
+          startedAt: '2026-12-20T15:00:00.000Z',
+          lastSeenAt: '2026-12-20T15:59:45.000Z',
+          stoppedAt: null,
+        },
+      })
+
+      const raw = await storage.queryOverview('1h', nowMs)
+      expect(raw.tenantHealthSummary).toBeDefined()
+      expect(raw.tenantHealthSummary!.observedTenantCount).toBeGreaterThanOrEqual(106)
+      expect(raw.tenantHealthSummary!.degradedTenantCount).toBeGreaterThanOrEqual(1)
+
+      const evaluated = evaluateApmOverview({
+        raw,
+        config,
+        collectionEnabled: true,
+        nowMs,
+      })
+      expect(evaluated.health.status).toBe('degraded')
+      expect(evaluated.health.reasons).toContain('tenant_degraded')
+      expect(evaluated.tenantHealth.items).toHaveLength(25)
+
+      const byP95 = sortEndpoints(evaluated.topEndpoints, 'p95')
+      expect(byP95[0]?.routeKey).toBe('POST /api/slow/report-export')
+      const by5xx = sortEndpoints(evaluated.topEndpoints, '5xx')
+      expect(by5xx[0]?.routeKey).toBe('POST /api/failing/checkout')
+    } finally {
+      await storage.close()
+    }
+  })
+
+  it('bounds main-DB tenant lookup inside a single MikroORM transaction connection with PostgreSQL SET LOCAL statement_timeout and counts >200 active tenants', async () => {
+    const setupClient = new Client({ connectionString: TEST_APP_URL! })
+    await setupClient.connect()
+    const targetTenantId = 'ffffffff-3333-3333-3333-333333333333'
+    try {
+      await setupClient.query(`
+        CREATE TABLE IF NOT EXISTS public.tenants (
+          id uuid PRIMARY KEY,
+          name text,
+          deleted_at timestamptz
+        )
+      `)
+      await setupClient.query('TRUNCATE public.tenants')
+      // Insert 205 active tenants plus 1 soft-deleted tenant; target sorts after position 200
+      for (let i = 1; i <= 204; i += 1) {
+        const id = `${String(i).padStart(8, '0')}-3333-3333-3333-333333333333`
+        await setupClient.query('INSERT INTO public.tenants (id, name, deleted_at) VALUES ($1, $2, NULL)', [
+          id,
+          `Tenant ${i}`,
+        ])
+      }
+      await setupClient.query('INSERT INTO public.tenants (id, name, deleted_at) VALUES ($1, $2, NULL)', [
+        targetTenantId,
+        'Zeta Enterprise',
+      ])
+      await setupClient.query('INSERT INTO public.tenants (id, name, deleted_at) VALUES ($1, $2, now())', [
+        'eeeeeeee-3333-3333-3333-333333333333',
+        'Deleted Tenant',
+      ])
+    } finally {
+      await setupClient.end()
+    }
+
+    // Pool max = 1 proves txEm.execute uses the transaction connection instead of deadlocking on a second connection
+    const orm = await MikroORM.init({
+      driver: PostgreSqlDriver,
+      clientUrl: TEST_APP_URL!,
+      entities: [],
+      discovery: { warnWhenNoEntities: false },
+      pool: { min: 1, max: 1 },
+    })
+
+    const blockerClient = new Client({ connectionString: TEST_APP_URL! })
+    await blockerClient.connect()
+    try {
+      const okLookup = await lookupTenantNamesBestEffort(orm.em.fork(), [targetTenantId], 400)
+      expect(okLookup.activeTenantCount).toBe(205)
+      expect(okLookup.namesById?.get(targetTenantId)).toBe('Zeta Enterprise')
+
+      // Hold ACCESS EXCLUSIVE lock on tenants in another session and verify SET LOCAL statement_timeout aborts cleanly
+      await blockerClient.query('BEGIN')
+      await blockerClient.query('LOCK TABLE public.tenants IN ACCESS EXCLUSIVE MODE')
+      const startedAt = Date.now()
+      const timedOut = await lookupTenantNamesBestEffort(orm.em.fork(), [targetTenantId], 300)
+      const elapsedMs = Date.now() - startedAt
+      await blockerClient.query('ROLLBACK')
+
+      expect(timedOut).toEqual({ activeTenantCount: null, namesById: null })
+      expect(elapsedMs).toBeGreaterThanOrEqual(250)
+      expect(elapsedMs).toBeLessThan(2_000)
+    } finally {
+      await blockerClient.query('ROLLBACK').catch(() => undefined)
+      await blockerClient.end()
+      await orm.close(true)
     }
   })
 })

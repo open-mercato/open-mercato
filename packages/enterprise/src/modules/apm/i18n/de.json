@@ -86,6 +86,7 @@
   "apm.reasons.high_5xx_rate": "Hohe 5xx-Fehlerrate",
   "apm.reasons.instance_missing_heartbeat": "Fehlender Instanz-Heartbeat",
   "apm.reasons.latency_slo_breach": "p95-Latenz über SLO-Ziel",
+  "apm.reasons.no_active_reporters": "Keine aktiven meldenden Instanzen",
   "apm.reasons.no_traffic": "Keine HTTP-Anfragen im Zeitraum",
   "apm.reasons.pg_pool_pending": "Wartende DB-Pool-Anfragen",
   "apm.reasons.pg_pool_saturation": "Hohe DB-Pool-Auslastung",

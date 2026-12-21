@@ -97,7 +97,55 @@ describe('ComposedSeriesChart', () => {
       stroke: 'var(--chart-amber)',
       strokeDasharray: '4 4',
       yAxisId: 'left',
+      ifOverflow: 'extendDomain',
     })
+
+    const leftAxis = yAxes.find((y) => y.props.yAxisId === 'left')
+    expect(leftAxis).toBeDefined()
+    const leftDomain = leftAxis?.props.domain as [number, (max: number) => number]
+    expect(leftDomain[0]).toBe(0)
+    expect(leftDomain[1](120)).toBe(500)
+    expect(leftDomain[1](850)).toBe(850)
+  })
+
+  it('extends both left and right axis domains when reference line targets exceed observed data maxima', () => {
+    render(
+      <ComposedSeriesChartImpl
+        data={[
+          { label: '12:00', p95Ms: 45, err5xxCount: 1 },
+          { label: '12:05', p95Ms: 85, err5xxCount: 2 },
+        ]}
+        index="label"
+        valueFormatter={(v) => `${v}ms`}
+        rightAxisMinMax={20}
+        series={[
+          { key: 'p95Ms', label: 'All p95', type: 'line', color: 'blue', yAxisId: 'left' },
+          { key: 'err5xxCount', label: '5xx errors', type: 'line', color: 'rose', yAxisId: 'right' },
+        ]}
+        referenceLines={[
+          { y: 500, label: 'SLO target', color: 'amber', yAxisId: 'left' },
+          { y: 50, label: 'Error cap', color: 'rose', yAxisId: 'right' },
+        ]}
+      />,
+    )
+
+    const yAxes = calls.filter((c) => c.kind === 'yaxis')
+    const leftAxis = yAxes.find((y) => y.props.yAxisId === 'left')
+    const rightAxis = yAxes.find((y) => y.props.yAxisId === 'right')
+    const leftDomain = leftAxis?.props.domain as [number, (max: number) => number]
+    const rightDomain = rightAxis?.props.domain as [number, (max: number) => number]
+
+    expect(leftDomain[0]).toBe(0)
+    expect(leftDomain[1](85)).toBe(500)
+    expect(leftDomain[1](620)).toBe(620)
+
+    expect(rightDomain[0]).toBe(0)
+    expect(rightDomain[1](2)).toBe(50)
+    expect(rightDomain[1](75)).toBe(75)
+
+    const refLines = calls.filter((c) => c.kind === 'referenceLine')
+    expect(refLines).toHaveLength(2)
+    expect(refLines.every((r) => r.props.ifOverflow === 'extendDomain')).toBe(true)
   })
 
   it('renders loading, error, and empty states cleanly', () => {

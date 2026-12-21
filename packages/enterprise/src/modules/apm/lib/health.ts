@@ -1,4 +1,4 @@
-import type { ApmConfig } from './config'
+import type { ApmConfig, ApmTenantAttributionMode } from './config'
 import {
   computeHistogramPercentileMs,
   createEmptyHistogram,
@@ -530,36 +530,39 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
   const realObservedTenants = raw.tenantHealth.filter(
     (t) => t.tenantId !== '__unscoped__' && t.tenantId !== '__other__',
   )
+  const observedTenantCount =
+    raw.tenantHealthSummary !== undefined
+      ? raw.tenantHealthSummary.observedTenantCount
+      : realObservedTenants.length
   const effectiveActiveTenants =
     activeTenantCountFromMainDb !== null
       ? activeTenantCountFromMainDb
-      : realObservedTenants.length
+      : observedTenantCount
   const hideTenantHealth =
     config.tenantAttribution === 'off' || effectiveActiveTenants <= 1
 
-  const tenantItems: ApmTenantHealthItem[] = hideTenantHealth
+  const allEvaluatedTenants: ApmTenantHealthItem[] = hideTenantHealth
     ? []
-    : raw.tenantHealth
-        .map((t) => {
-          const tP95 = computeHistogramPercentileMs(t.bucketsAll, 0.95)
-          const resolvedName =
-            t.tenantId === '__unscoped__' || t.tenantId === '__other__'
-              ? null
-              : tenantNamesById?.get(t.tenantId) ?? null
-          return {
-            tenantId: t.tenantId,
-            tenantName: resolvedName,
-            reqCount: t.reqCount,
-            p95Ms: tP95.valueMs,
-            lowConfidence: tP95.lowConfidence,
-            err5xxRate: t.reqCount > 0 ? round2((t.err5xxCount / t.reqCount) * 100) : 0,
-            conflict409Count: t.conflict409Count,
-            sloCompliancePct: t.sloTotal > 0 ? round2((t.sloMet / t.sloTotal) * 100) : null,
-            queueJobs: t.queueJobs,
-            queueFailed: t.queueFailed,
-          }
-        })
-        .slice(0, 25)
+    : raw.tenantHealth.map((t) => {
+        const tP95 = computeHistogramPercentileMs(t.bucketsAll, 0.95)
+        const resolvedName =
+          t.tenantId === '__unscoped__' || t.tenantId === '__other__'
+            ? null
+            : tenantNamesById?.get(t.tenantId) ?? null
+        return {
+          tenantId: t.tenantId,
+          tenantName: resolvedName,
+          reqCount: t.reqCount,
+          p95Ms: tP95.valueMs,
+          lowConfidence: tP95.lowConfidence,
+          err5xxRate: t.reqCount > 0 ? round2((t.err5xxCount / t.reqCount) * 100) : 0,
+          conflict409Count: t.conflict409Count,
+          sloCompliancePct: t.sloTotal > 0 ? round2((t.sloMet / t.sloTotal) * 100) : null,
+          queueJobs: t.queueJobs,
+          queueFailed: t.queueFailed,
+        }
+      })
+  const tenantItems: ApmTenantHealthItem[] = allEvaluatedTenants.slice(0, 25)
 
   // 6. Instances & heartbeat status
   let activeServer = 0
@@ -655,20 +658,27 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
   if (replicas.some((r) => r.lagMs !== null && r.lagMs > REPLICA_LAG_DEGRADED_MS)) {
     degradedReasons.push('replica_lag')
   }
-  const hasTenantDegradation = !hideTenantHealth && tenantItems.some(
-    (t) =>
-      t.tenantId !== '__unscoped__'
-      && t.tenantId !== '__other__'
-      && (
-        (t.sloCompliancePct !== null && t.sloCompliancePct < config.sloTargetPct)
-        || (t.reqCount > 0 && t.err5xxRate >= config.critical5xxPct)
-      ),
+  const hasTenantDegradation = !hideTenantHealth && (
+    (raw.tenantHealthSummary?.degradedTenantCount ?? 0) > 0
+    || allEvaluatedTenants.some(
+      (t) =>
+        t.tenantId !== '__unscoped__'
+        && t.tenantId !== '__other__'
+        && (
+          (t.sloCompliancePct !== null && t.sloCompliancePct < config.sloTargetPct)
+          || (t.reqCount > 0 && t.err5xxRate >= config.critical5xxPct)
+        ),
+    )
   )
   if (hasTenantDegradation) {
     degradedReasons.push('tenant_degraded')
   }
   if (hasLoss) {
     degradedReasons.push('telemetry_loss')
+  }
+  const activeReporterCount = activeServer + activeWorker
+  if (collectionEnabled && activeReporterCount === 0 && missingCount === 0 && reqCount > 0) {
+    degradedReasons.push('no_active_reporters')
   }
 
   let status: ApmHealthStatus
@@ -677,7 +687,11 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
   if (!collectionEnabled) {
     // Highest precedence when configured: non-green historical view
     status = 'paused'
-    reasons = ['collection_paused', ...criticalReasons.filter((r) => r !== 'instance_missing_heartbeat'), ...degradedReasons]
+    reasons = [
+      'collection_paused',
+      ...criticalReasons.filter((r) => r !== 'instance_missing_heartbeat'),
+      ...degradedReasons.filter((r) => r !== 'no_active_reporters'),
+    ]
   } else if (criticalReasons.length > 0) {
     status = 'critical'
     reasons = [...criticalReasons, ...degradedReasons]
@@ -765,6 +779,53 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
 
 /**
  * Defense-in-depth post-read enforcement for cached overview payloads:
+ * ensures disabling tenant attribution (`OM_APM_TENANT_ATTRIBUTION=off`)
+ * immediately strips tenant names/rows and suppresses `tenant_degraded`
+ * even if a shared cache entry was populated by an enabled instance.
+ */
+export function enforceRuntimeTenantAttribution(
+  overview: ApmOverviewResponse,
+  tenantAttribution: ApmTenantAttributionMode,
+): ApmOverviewResponse {
+  if (!overview.configured || tenantAttribution !== 'off') {
+    return overview
+  }
+
+  const filteredReasons = overview.health.reasons.filter((reason) => reason !== 'tenant_degraded')
+  let nextStatus = overview.health.status
+  let nextReasons = filteredReasons
+
+  if (nextStatus === 'degraded' && nextReasons.length === 0) {
+    const activeReporters =
+      (overview.health.activeInstances?.server ?? 0) + (overview.health.activeInstances?.worker ?? 0)
+    if (overview.kpis.reqCount === 0) {
+      nextStatus = 'no_traffic'
+      nextReasons = ['no_traffic']
+    } else if (activeReporters === 0) {
+      nextStatus = 'degraded'
+      nextReasons = ['no_active_reporters']
+    } else {
+      nextStatus = 'healthy'
+      nextReasons = []
+    }
+  }
+
+  return {
+    ...overview,
+    health: {
+      ...overview.health,
+      status: nextStatus,
+      reasons: nextReasons,
+    },
+    tenantHealth: {
+      hidden: true,
+      items: [],
+    },
+  }
+}
+
+/**
+ * Defense-in-depth post-read enforcement for cached overview payloads:
  * ensures pausing collection (OM_APM_ENABLED=false) immediately returns `paused`
  * with trailing paused window slices and suppresses stale green / missing-heartbeat
  * statuses even when a warm cache entry is read across a config flip or rolling deploy.
@@ -805,6 +866,7 @@ export function enforceRuntimeCollectionState(
     (reason) =>
       reason !== 'collection_paused'
       && reason !== 'instance_missing_heartbeat'
+      && reason !== 'no_active_reporters'
       && reason !== 'no_traffic',
   )
 
