@@ -39,6 +39,7 @@ test.describe('TC-ACCESS-SCOPES-008: relationship rules on deals', () => {
     try {
       const alice = await tenant.user('alice', SELLER_FEATURES)
       const bob = await tenant.user('bob', SELLER_FEATURES)
+      const carol = await tenant.user('carol', SELLER_FEATURES)
       const word = `Qaown${tenant.marker}`
       const aliceDeal = await tenant.deal(`${word} alice`, alice.id)
       const bobDeal = await tenant.deal(`${word} bob`, bob.id)
@@ -61,6 +62,16 @@ test.describe('TC-ACCESS-SCOPES-008: relationship rules on deals', () => {
       expect(exportText).toContain(aliceDeal)
       expect(exportText).not.toContain(bobDeal)
       expect(exportText).not.toContain(unowned)
+
+      const activeDeals = async (token: string): Promise<number | null> => {
+        const response = await tenant.call('GET', '/api/customers/deals/summary?range=6m', undefined, token)
+        expect(response.status(), 'GET deals summary').toBe(200)
+        const body = await readJsonSafe<{ activeDeals?: { value?: number } }>(response)
+        return body?.activeDeals?.value ?? null
+      }
+      expect(await activeDeals(alice.token), 'KPI summary counts own deals only').toBe(1)
+      expect(await activeDeals(carol.token), 'KPI summary counts nothing for a user without deals').toBe(0)
+      expect(await activeDeals(tenant.admin.token), 'the broad grant holder counts every deal').toBeGreaterThanOrEqual(all.length)
 
       expect((await tenant.call('GET', `/api/customers/deals/${bobDeal}`, undefined, alice.token)).status(), 'detail of a colleague deal')
         .toBe(404)

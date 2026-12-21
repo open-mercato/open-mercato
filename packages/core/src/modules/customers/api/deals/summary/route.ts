@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager as CoreEntityManager } from '@mikro-orm/core'
+import type { EntityManager as PgEntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -27,6 +28,15 @@ import {
   type Delta,
 } from '../../../lib/dealsMetrics'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  compileRowAccessPredicatePositional,
+  resolveRouteRecordReadGuard,
+  type RecordReadGuard,
+} from '@open-mercato/shared/lib/access/route'
+import { ACCESS_FIELD_QUERY_DENIED_CODE, isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
+import { fieldHookAppliesTo } from '@open-mercato/shared/lib/access/types'
+import { E } from '#generated/entities.ids.generated'
 import {
   decimalToNumber,
   decimalToString,
@@ -133,6 +143,7 @@ export type DealsSummaryResponse = z.infer<typeof summaryResponseSchema>
 
 const summaryErrorSchema = z.object({
   error: z.string(),
+  code: z.string().optional(),
 })
 
 export const openApi: OpenApiRouteDoc = {
@@ -148,9 +159,29 @@ export const openApi: OpenApiRouteDoc = {
       ],
       errors: [
         { status: 401, description: 'Unauthorized', schema: summaryErrorSchema },
+        { status: 403, description: 'Aggregated deal fields are not readable for the caller', schema: summaryErrorSchema },
       ],
     },
   },
+}
+
+async function canSummarizeDealFields(recordAccess: RecordReadGuard): Promise<boolean> {
+  const fieldHook = recordAccess.access.fieldHook
+  if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return true
+  if (!recordAccess.subject) return false
+  try {
+    await fieldHook.validateQuery(E.customers.customer_deal, recordAccess.subject, {
+      filter: [],
+      sort: [],
+      group: ['pipeline_stage', 'value_currency', 'owner_user_id'],
+      aggregate: ['value_amount'],
+      search: [],
+    })
+    return true
+  } catch (err) {
+    if (isAccessFieldQueryDeniedError(err)) return false
+    throw err
+  }
 }
 
 function toNumber(value: string | number | null | undefined): number {
@@ -232,6 +263,18 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+  if (!(await canSummarizeDealFields(recordAccess))) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: ACCESS_FIELD_QUERY_DENIED_CODE },
+      { status: 403 },
+    )
+  }
+  const accessPredicate = await recordAccess.rowPredicate(E.customers.customer_deal, 'customer_deals')
+  const accessFragment = accessPredicate
+    ? compileRowAccessPredicatePositional(accessPredicate, (em as unknown as PgEntityManager).getKysely())
+    : null
   const resolvedVocabulary = await resolveDealStatusVocabulary(container, effectiveTenantId)
 
   const rangeParam = summaryRangeSchema.safeParse(new URL(req.url).searchParams.get('range'))
@@ -257,6 +300,7 @@ export async function GET(req: Request) {
       previousQuarter,
       seriesStart,
       vocabulary: resolvedVocabulary.vocabulary,
+      accessFragment,
     })
 
   const inflowRows = allInflowRows.filter(hasWindowActivity)

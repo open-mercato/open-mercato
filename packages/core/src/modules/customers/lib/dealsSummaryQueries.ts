@@ -2,6 +2,7 @@ import type { EntityManager as CoreEntityManager } from '@mikro-orm/core'
 import { getDealStatusAliases, type DealStatusVocabulary } from './dealStatus'
 import { NORMALIZED_DEAL_STATUS_SQL } from './dealStatusSql'
 import { buildDealTimingSql } from './stuckDeals'
+import type { PositionalSqlFragment } from '@open-mercato/shared/lib/access/route'
 
 type DateWindow = {
   start: Date
@@ -68,6 +69,7 @@ export type DealsSummaryQueryInput = {
   previousQuarter: DateWindow
   seriesStart: Date
   vocabulary?: DealStatusVocabulary
+  accessFragment?: PositionalSqlFragment | null
 }
 
 type SqlPredicate = {
@@ -111,9 +113,14 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
 
   const connection = input.em.getConnection()
   const organizationPlaceholders = input.organizationIds.map(() => '?').join(',')
+  const accessWhere = input.accessFragment ? ` AND (${input.accessFragment.sql})` : ''
   const scopeWhere = `customer_deals.tenant_id = ? AND customer_deals.organization_id IN (${organizationPlaceholders})
-    AND customer_deals.deleted_at IS NULL`
-  const scopeValues: Array<string | number | null> = [input.tenantId, ...input.organizationIds]
+    AND customer_deals.deleted_at IS NULL${accessWhere}`
+  const scopeValues: Array<string | number | boolean | null> = [
+    input.tenantId,
+    ...input.organizationIds,
+    ...(input.accessFragment?.parameters ?? []),
+  ]
   const openDealsPredicate = buildOpenDealPredicate(['open', 'in_progress'])
   const wonDealsPredicate = buildOutcomeDealPredicate('won', input.vocabulary)
   const lostDealsPredicate = buildOutcomeDealPredicate('lost', input.vocabulary)
