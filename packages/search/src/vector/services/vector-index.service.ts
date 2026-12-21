@@ -576,7 +576,10 @@ export class VectorIndexService {
     applyBuildRecordChanges(buildRecord, record, exclusion)
     applyBuildCustomFieldChanges(buildCustomFields, customFields, exclusion)
     const metadataRecord = extractSearchableFields(buildRecord, { fieldPolicy: entry.config.fieldPolicy })
-    const metadataCustomFields = extractSearchableFields(buildCustomFields, { fieldPolicy: entry.config.fieldPolicy })
+    const metadataCustomFields = extractSearchableFields(buildCustomFields, {
+      fieldPolicy: entry.config.fieldPolicy,
+      customFieldKeys: true,
+    })
     const normalizedPresenter = this.ensurePresenter(presenter, metadataRecord, metadataCustomFields, args.recordId, args.entityId)
     const normalizedLinks = Array.isArray(links) && links.length ? links : null
     const snapshot = this.deriveSnapshot(metadataRecord, metadataCustomFields)

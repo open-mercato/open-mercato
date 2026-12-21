@@ -1308,4 +1308,35 @@ describe('ScheduleActivityDialog', () => {
 
     expect(screen.getByText('Save note')).toBeInTheDocument()
   })
+
+  it('includes organizationId in the POST payload when scheduling on a child-organization record (#11959)', async () => {
+    const childOrgId = '22222222-2222-4222-8222-222222222222'
+    mockScheduleState = createScheduleState({
+      activityType: 'task' as const,
+      title: 'Child org follow-up',
+    })
+
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={() => undefined}
+        entityId="11111111-1111-4111-8111-111111111111"
+        dealId="33333333-3333-4333-8333-333333333333"
+        organizationId={childOrgId}
+        entityType="person"
+      />,
+    )
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Save task$/ }))
+    })
+
+    const postCall = apiCallOrThrowMock.mock.calls.find(
+      ([url, init]) => url === '/api/customers/interactions' && (init as RequestInit | undefined)?.method === 'POST',
+    )
+    expect(postCall).toBeDefined()
+    const body = JSON.parse(String((postCall![1] as RequestInit).body)) as Record<string, unknown>
+    expect(body.organizationId).toBe(childOrgId)
+    expect(body.dealId).toBe('33333333-3333-4333-8333-333333333333')
+  })
 })

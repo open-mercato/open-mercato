@@ -520,7 +520,11 @@ export async function executeRecheckedPendingActionConfirm(
     })
   } catch (error) {
     if (!(error instanceof AiPendingActionStateError)) throw error
-    const current = await repo.getById(action.id, scope)
+    const current = await repo.getByIdForApprover(
+      action.id,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      { userId: scope.userId, canApproveAny: (action.channel ?? 'agent') !== 'agent' },
+    )
     if (!current) throw error
     if (current.status === 'confirmed' || current.status === 'executing') {
       return { ok: true, action: current, executionResult: current.executionResult ?? {} }

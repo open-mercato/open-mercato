@@ -44,7 +44,7 @@ const DOMAIN_BINDINGS_PATH = '/api/ecommerce/store-domain-bindings';
 const CATEGORIES_PATH = '/api/catalog/categories';
 const PRODUCTS_PATH = '/api/catalog/products';
 const PRICE_KINDS_PATH = '/api/catalog/price-kinds';
-const PRICES_PATH = '/api/catalog/prices';
+export const PRICES_PATH = '/api/catalog/prices';
 const VARIANTS_PATH = '/api/catalog/variants';
 
 const PRODUCT_DESCRIPTION =
