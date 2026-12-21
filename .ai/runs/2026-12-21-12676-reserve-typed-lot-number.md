@@ -37,4 +37,4 @@ Finish PR #13705 (fixes #12676) by bounding the typed-lot lookup that the `om-au
 
 ### Phase 2: Address the review nit
 
-- [ ] 2.1 Cap the pages read by lookupLotIdByNumber and surface an inconclusive lookup as a reservation failure
+- [x] 2.1 Cap the pages read by lookupLotIdByNumber and surface an inconclusive lookup as a reservation failure — 413dfb0abf
