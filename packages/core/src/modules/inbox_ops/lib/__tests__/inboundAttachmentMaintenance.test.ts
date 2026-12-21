@@ -357,10 +357,12 @@ describe('maintenance schedule', () => {
   })
 
   it('registers from seedDefaults without failing tenant setup', async () => {
-    const register = jest.fn(async () => { throw new Error('db down') })
+    const register = jest.fn(async ({ id }: { id: string }) => {
+      if (id === INBOX_OPS_ATTACHMENT_MAINTENANCE_SCHEDULE_ID) throw new Error('db down')
+    })
     const service = { register, exists: jest.fn(async () => false) }
     await expect(setup.seedDefaults?.({ container: container(service) } as never)).resolves.toBeUndefined()
-    expect(register).toHaveBeenCalledTimes(1)
+    expect(register).toHaveBeenCalledTimes(2)
     expect(mockReportError.mock.calls.map((call) => (call[1] as { code: string }).code)).toEqual(['inbox_ops.attachment_schedule_failed'])
   })
 

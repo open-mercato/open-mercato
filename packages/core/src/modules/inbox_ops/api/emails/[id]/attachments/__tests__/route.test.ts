@@ -3,6 +3,10 @@
 import { inboxEmailAttachmentListResponseSchema } from '../../../../../data/validators'
 import { FakeInboxDb, ORG_ID, TENANT_ID } from '../../../../../lib/__tests__/support/fakeInboxDb'
 
+const mockModuleEnabled = jest.fn()
+jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
+  isModuleEnabled: (name: string) => mockModuleEnabled(name),
+}))
 const mockGetAuth = jest.fn()
 const mockState: { db: FakeInboxDb | null } = { db: null }
 const mockTranslationsFailure = { enabled: false }
@@ -46,6 +50,7 @@ function request(emailId: string): Request {
 }
 
 beforeEach(() => {
+  mockModuleEnabled.mockReturnValue(true)
   db = new FakeInboxDb()
   mockState.db = db
   mockTranslationsFailure.enabled = false
@@ -57,6 +62,14 @@ describe('GET /api/inbox_ops/emails/[id]/attachments', () => {
     expect(metadata.GET).toEqual({ requireAuth: true, requireFeatures: ['inbox_ops.proposals.view'] })
     expect(openApi.methods.GET?.responses?.[0]).toMatchObject({ status: 200, schema: inboxEmailAttachmentListResponseSchema })
     expect(openApi.methods.GET?.errors?.map((error) => error.status)).toEqual([401, 404, 500])
+  })
+
+  it('omits download links when attachments are disabled', async () => {
+    mockModuleEnabled.mockReturnValue(false)
+    const email = db.addEmail({ attachmentsStatus: 'completed' })
+    db.addPart(email.id, 'offer', { status: 'stored', attachmentId: STORED_ATTACHMENT_ID })
+    const response = await GET(request(email.id))
+    expect((await response.json()).items[0].url).toBeNull()
   })
 
   it('lists the ledger in attachment order without inline decorations or extracted text', async () => {

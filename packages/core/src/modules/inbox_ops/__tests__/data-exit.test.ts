@@ -121,7 +121,7 @@ describe('inbox_ops data-exit GDPR return declaration', () => {
   it('covers 100% of inbox_ops ORM entities and migration snapshot tables with safe columns', () => {
     const { entities, snapshotTables } = loadInboxOpsOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(5)
+    expect(entities).toHaveLength(6)
 
     const declaredEntities = inboxOpsDataExit.gdprReturn?.entities ?? {}
     expect(Object.keys(declaredEntities).sort()).toEqual(entities.map((entry) => entry.entityId).sort())

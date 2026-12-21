@@ -1,4 +1,6 @@
 {
+  "inbox_ops.optionalRequires.attachments": "Guardar y descargar adjuntos de correos entrantes",
+  "inbox_ops.optionalRequires.scheduler": "Programar el mantenimiento de adjuntos",
   "inbox_ops.action.accept": "Aceptar",
   "inbox_ops.action.accept_all": "Aceptar todo",
   "inbox_ops.action.accept_all_confirm": "\u00bfEjecutar {count} acciones pendientes?",

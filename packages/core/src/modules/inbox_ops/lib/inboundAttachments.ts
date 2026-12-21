@@ -7,9 +7,8 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   isAttachmentAccessRegistryInvalidError,
   listUnguardedAttachmentReaders,
-  type AttachmentPersistLink,
-  type AttachmentService,
-} from '@open-mercato/core/modules/attachments'
+} from './attachmentAccess'
+import type { AttachmentPersistLink, AttachmentService } from '@open-mercato/core/modules/attachments'
 import { E } from '#generated/entities.ids.generated'
 import {
   InboxEmail,

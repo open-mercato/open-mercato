@@ -4,7 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { isAttachmentAccessRegistryInvalid } from '@open-mercato/core/modules/attachments'
+import { inboundAccessUnavailable } from './attachmentAccess'
 import { InboxEmail, InboxEmailAttachment } from '../data/entities'
 import {
   resendInboundAttachmentSchema,
@@ -125,7 +125,7 @@ export function resolveInboundAttachmentIntake(input: ResolveInboundAttachmentIn
   const gate = { config, listReaders: input.listReaders }
   const { plans, omittedParts } = capInboundAttachmentPlans(planInboundAttachmentParts(input.parts, config))
   if (omittedParts > 0) logger.warn('Inbound email lists more attachment parts than the ledger records', { omittedParts })
-  const registryInvalid = (input.isAccessRegistryInvalid ?? isAttachmentAccessRegistryInvalid)()
+  const registryInvalid = (input.isAccessRegistryInvalid ?? inboundAccessUnavailable)()
   if (registryInvalid) {
     logger.error('Inbound attachments handed to the ingest worker unchecked: the attachments access registry is invalid', {
       parts: plans.length,

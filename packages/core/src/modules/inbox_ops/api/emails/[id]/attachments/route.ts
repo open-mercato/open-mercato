@@ -1,3 +1,4 @@
+import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -56,7 +57,7 @@ function toListItem(row: InboxEmailAttachment): InboxEmailAttachmentListItem {
     status: row.status,
     reason: row.reason ?? null,
     attachmentId,
-    url: row.status === 'stored' && attachmentId ? `/api/attachments/file/${attachmentId}` : null,
+    url: row.status === 'stored' && attachmentId && isModuleEnabled('attachments') ? `/api/attachments/file/${attachmentId}` : null,
   }
 }
 

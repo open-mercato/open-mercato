@@ -152,4 +152,3 @@ export function EmailAttachmentsList({ emailId, asSection = false, hideWhenEmpty
     </CollapsibleSection>
   )
 }
-

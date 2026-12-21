@@ -1,4 +1,6 @@
 {
+  "inbox_ops.optionalRequires.attachments": "수신 이메일 첨부 파일 저장 및 다운로드",
+  "inbox_ops.optionalRequires.scheduler": "첨부 파일 유지 관리 예약",
   "inbox_ops.action.accept": "수락",
   "inbox_ops.action.accept_all": "모두 수락",
   "inbox_ops.action.accept_all_confirm": "대기 중인 작업 {count}개를 실행하시겠습니까?",

@@ -1,4 +1,6 @@
 {
+  "inbox_ops.optionalRequires.attachments": "Zapis i pobieranie załączników przychodzących wiadomości",
+  "inbox_ops.optionalRequires.scheduler": "Planowanie konserwacji załączników",
   "inbox_ops.action.accept": "Akceptuj",
   "inbox_ops.action.accept_all": "Akceptuj wszystko",
   "inbox_ops.action.accept_all_confirm": "Wykona\u0107 {count} oczekuj\u0105cych akcji?",

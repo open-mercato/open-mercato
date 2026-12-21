@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { isAttachmentAccessRegistryInvalid, listUnguardedAttachmentReaders } from '@open-mercato/core/modules/attachments'
+import { inboundAccessUnavailable, listUnguardedAttachmentReaders } from './attachmentAccess'
 import { completeDeletedInboundAttachmentIngest } from './inboundAttachmentIngest'
 import { releaseInboundEmailAttachments, type InboundAttachmentReleaseService } from './inboundAttachmentRelease'
 import {
@@ -186,7 +186,7 @@ export async function runInboundAttachmentMaintenance(
   try {
     // An invalid access registry lists every known reader (fail closed) without knowing whether one
     // is enabled, so it would warn falsely; the ingest reports that registry state on its own.
-    if (!(deps.isAccessRegistryInvalid ?? isAttachmentAccessRegistryInvalid)()) {
+    if (!(deps.isAccessRegistryInvalid ?? inboundAccessUnavailable)()) {
       const readers = (deps.listUnguardedReaders ?? listUnguardedAttachmentReaders)()
       result.storedReadableByUnguardedReader = await warnIfStoredInboundAttachmentsReadableByUnguardedReaders(em, readers, now)
     }

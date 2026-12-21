@@ -168,8 +168,15 @@ export async function downloadWithSizeCap(
     controller.abort()
   }, options.timeoutMs)
   try {
-    const response = await fetchImpl(parsed.toString(), { signal: controller.signal, redirect: 'follow' })
-    // `fetch` follows redirects; `url` is the final one (empty only for a constructed Response).
+    let response = await fetchImpl(parsed.toString(), { signal: controller.signal, redirect: 'manual' })
+    for (let hop = 0; [301, 302, 303, 307, 308].includes(response.status); hop += 1) {
+      await response.body?.cancel().catch(() => undefined)
+      const location = response.headers.get('location')
+      if (!location || hop >= 5 || !URL.canParse(location, parsed)) return { kind: 'transient', code: 'invalid_url' }
+      parsed = new URL(location, parsed)
+      if (!isAllowedDownloadProtocol(parsed.protocol, options.allowHttp)) return { kind: 'transient', code: 'invalid_url' }
+      response = await fetchImpl(parsed.toString(), { signal: controller.signal, redirect: 'manual' })
+    }
     if (response.url && !isAllowedFinalUrl(response.url, options.allowHttp)) {
       await response.body?.cancel().catch(() => undefined)
       controller.abort()

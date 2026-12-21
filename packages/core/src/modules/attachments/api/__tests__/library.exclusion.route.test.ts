@@ -48,8 +48,7 @@ const mockState: {
   rows: Row[]
   partitions: Array<Record<string, unknown>>
   filters: Filter[][]
-  tagQueryWheres: unknown[][]
-} = { rows: [], partitions: [], filters: [], tagQueryWheres: [] }
+} = { rows: [], partitions: [], filters: [] }
 
 function matches(row: Row, filter: Filter): boolean {
   return Object.entries(filter).every(([key, expected]) => {
@@ -79,21 +78,9 @@ class FakeQueryBuilder {
   async getCount() { return this.filtered().length }
 }
 
-function makeTagQuery(wheres: unknown[][] = []) {
-  const query = {
-    select: () => query,
-    where: (...args: unknown[]) => { wheres.push(args); return query },
-    orderBy: () => query,
-    execute: async () => [],
-  }
-  mockState.tagQueryWheres = wheres
-  return query
-}
-
 const mockEm = {
   createQueryBuilder: jest.fn(() => new FakeQueryBuilder()),
   find: jest.fn(async () => mockState.partitions),
-  getKysely: () => ({ selectFrom: () => makeTagQuery() }),
 }
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -171,7 +158,6 @@ function expectEveryQueryExcludesInbox() {
 beforeEach(() => {
   jest.clearAllMocks()
   mockState.filters = []
-  mockState.tagQueryWheres = []
   mockState.partitions = [{
     code: 'privateAttachments', title: 'Private', isPublic: false, tenantId: null, organizationId: null,
     accessResolverRequirements: [
@@ -220,8 +206,8 @@ describe('attachments library exclusion of listInLibrary: false owners', () => {
     expectEveryQueryExcludesInbox()
   })
 
-  it('applies the exclusion to the unprotected path and its tag facet query too', async () => {
-    registerAttachmentAccessResolvers([])
+  it('filters tag facets even when the partition has no resolver requirements', async () => {
+    registerOwners({ inbox: false })
     mockState.partitions = [{
       code: 'privateAttachments', title: 'Private', isPublic: false,
       accessResolverRequirements: [], libraryExcludedEntities: ['inbox_ops:inbox_email'],
@@ -230,7 +216,8 @@ describe('attachments library exclusion of listInLibrary: false owners', () => {
     const { body } = await listLibrary()
     expect(body.items.map((item) => item.id)).toEqual(['a-doc-1', 'a-doc-2'])
     expect(body.total).toBe(2)
-    expect(mockState.tagQueryWheres).toContainEqual(['entity_id', 'not in', ['inbox_ops:inbox_email']])
+    expect(body.availableTags).toEqual(['contract'])
+    expectEveryQueryExcludesInbox()
   })
 
   it('leaves the candidate queries unchanged when no owner is excluded', async () => {
@@ -238,7 +225,8 @@ describe('attachments library exclusion of listInLibrary: false owners', () => {
     mockState.partitions[0].accessResolverRequirements = [{ resolverId: 'documents.files', targetEntity: 'documents:document' }]
     seed(2)
     const { body } = await listLibrary()
-    expect(body.total).toBe(4)
+    expect(body.total).toBe(2)
+    expect(body.availableTags).toEqual(['contract'])
     for (const conditions of mockState.filters) {
       for (const filter of conditions) expect(filter).not.toHaveProperty('entityId')
     }

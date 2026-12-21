@@ -6,7 +6,8 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getGlobalEventBus } from '@open-mercato/shared/modules/events'
-import { isAttachmentAccessRegistryInvalid, type AttachmentService } from '@open-mercato/core/modules/attachments'
+import { inboundAccessUnavailable } from './attachmentAccess'
+import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import {
   InboxEmail,
   InboxEmailAttachment,
@@ -713,7 +714,7 @@ async function retryTransientParts(run: IngestRunContext, claim: Claim, email: I
 
 /** Steps 2–5 under a claim. */
 async function ingestClaimed(run: IngestRunContext, claim: Claim, email: InboxEmail): Promise<InboundAttachmentIngestRunResult> {
-  if ((run.deps.isAccessRegistryInvalid ?? isAttachmentAccessRegistryInvalid)()) {
+  if ((run.deps.isAccessRegistryInvalid ?? inboundAccessUnavailable)()) {
     return deferWhileAccessRegistryInvalid(run, claim, email)
   }
   const readers = unguardedAttachmentReadersBlockingIngest({ config: run.config, listReaders: run.deps.listUnguardedReaders })

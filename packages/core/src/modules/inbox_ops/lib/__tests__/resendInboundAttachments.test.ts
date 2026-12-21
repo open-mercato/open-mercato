@@ -136,6 +136,14 @@ describe('downloadWithSizeCap', () => {
     expect(await downloadWithSizeCap('ftp://files.example.test/a', { timeoutMs: 1000, maxBytes: 100, fetchImpl, allowHttp: true })).toEqual({ kind: 'transient', code: 'invalid_url' })
   })
 
+  it('checks redirect targets before sending another request', async () => {
+    const fetchImpl = jest.fn(async () => Response.redirect('http://files.example.test/a'))
+    const result = await downloadWithSizeCap('https://files.example.test/a', { timeoutMs: 1000, maxBytes: 100, fetchImpl })
+    expect(result).toEqual({ kind: 'transient', code: 'invalid_url' })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(fetchImpl).toHaveBeenCalledWith('https://files.example.test/a', expect.objectContaining({ redirect: 'manual' }))
+  })
+
   it('refuses a redirect to a protocol the initial URL could not use, without reading the body', async () => {
     let pulls = 0
     let cancelled = false

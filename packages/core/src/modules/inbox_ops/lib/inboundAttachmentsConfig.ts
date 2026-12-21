@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
-import { resolveAttachmentMaxBytes } from '@open-mercato/core/modules/attachments/lib/upload-limits'
+import { inboundFileLimit } from './attachmentAccess'
 
 /**
  * `lockDuration` of the ingest worker. `WorkerMeta.lockDuration` must repeat this value as a
@@ -175,7 +175,7 @@ function toConfig(values: z.infer<typeof inboundAttachmentsEnvSchema>, env: Inbo
     resendStubEnabled: values.OM_ENABLE_RESEND_STUB && isResendStubApiKey(env.RESEND_API_KEY),
     maxAttachments: values.INBOX_OPS_MAX_ATTACHMENTS,
     maxTotalBytes: values.INBOX_OPS_MAX_ATTACHMENTS_TOTAL_BYTES,
-    maxFileBytes: resolveAttachmentMaxBytes(null),
+    maxFileBytes: inboundFileLimit(),
     inlineImageMinBytes: values.INBOX_OPS_INLINE_IMAGE_MIN_BYTES,
     fetchTimeoutMs: values.INBOX_OPS_ATTACHMENT_FETCH_TIMEOUT_MS,
     leaseMs: values.INBOX_OPS_ATTACHMENT_LEASE_MS,
@@ -240,7 +240,7 @@ export function resolveInboundAttachmentsConfig(env: InboundAttachmentsEnv = pro
     config: {
       ...INBOUND_ATTACHMENTS_CONFIG_DEFAULTS,
       enabled: false,
-      maxFileBytes: resolveAttachmentMaxBytes(null),
+      maxFileBytes: inboundFileLimit(),
     },
     error: new InboundAttachmentsConfigError(issues),
   }

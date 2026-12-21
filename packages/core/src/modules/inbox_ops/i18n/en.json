@@ -1,4 +1,6 @@
 {
+  "inbox_ops.optionalRequires.attachments": "Store and download inbound email attachments",
+  "inbox_ops.optionalRequires.scheduler": "Schedule attachment maintenance",
   "inbox_ops.action.accept": "Accept",
   "inbox_ops.action.accept_all": "Accept All",
   "inbox_ops.action.accept_all_confirm": "Execute {count} pending actions?",

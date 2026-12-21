@@ -1,4 +1,6 @@
 {
+  "inbox_ops.optionalRequires.attachments": "Eingehende E-Mail-Anhänge speichern und herunterladen",
+  "inbox_ops.optionalRequires.scheduler": "Wartung von Anhängen planen",
   "inbox_ops.action.accept": "Akzeptieren",
   "inbox_ops.action.accept_all": "Alle akzeptieren",
   "inbox_ops.action.accept_all_confirm": "{count} ausstehende Aktionen ausf\u00fchren?",

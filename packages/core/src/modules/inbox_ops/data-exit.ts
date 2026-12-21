@@ -44,6 +44,21 @@ export const dataExit: DataExitModuleDeclaration = {
           'deleted_at',
         ],
       },
+      'inbox_ops:inbox_email_attachment': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'inbox_email_id',
+          'attachment_id',
+          'file_name',
+          'mime_type',
+          'size_bytes',
+          'status',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ],
+      },
       'inbox_ops:inbox_proposal': {
         allowFields: [
           'id',
