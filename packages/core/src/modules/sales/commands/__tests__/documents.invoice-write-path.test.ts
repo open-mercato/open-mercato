@@ -398,9 +398,9 @@ async function runUpdate(input: Row, ctx: CommandRuntimeContext) {
 }
 
 /** The action log stores the undo payload as JSON, so dates come back as strings. */
-async function runUndo(commandId: string, undo: unknown, ctx: CommandRuntimeContext) {
+async function runUndo(commandId: string, undo: Row, ctx: CommandRuntimeContext) {
   await handler(commandId).undo?.({
-    logEntry: { commandPayload: { undo: JSON.parse(JSON.stringify(undo)) } },
+    logEntry: JSON.parse(JSON.stringify({ snapshotBefore: undo.before, snapshotAfter: undo.after })),
     ctx,
     input: {},
   } as never)
@@ -1081,7 +1081,7 @@ describe('sales invoice write path (#7336)', () => {
     async function updateAndCapture(state: FakeState, input: Row) {
       const { ctx } = makeCtx(makeFakeEm(state))
       const { log } = await runUpdate({ ...updateScope, ...input }, ctx)
-      return (log?.payload as { undo: Row }).undo
+      return { before: log?.snapshotBefore, after: log?.snapshotAfter } as Row
     }
 
     it('restores the header and custom fields and clears a field the update added', async () => {
@@ -1446,7 +1446,7 @@ describe('sales invoice write path (#7336)', () => {
       const result = await create.execute(payload as never, ctx)
       const after = await create.captureAfter?.(payload as never, result, ctx)
       const log = await create.buildLog?.({ input: payload as never, result, ctx, snapshots: { after } })
-      return { undo: (log?.payload as { undo: Row }).undo, invoiceId: result.invoiceId }
+      return { undo: { before: log?.snapshotBefore, after: log?.snapshotAfter } as Row, invoiceId: result.invoiceId }
     }
 
     it('deletes the invoice, its lines and its custom-field rows and removes them from the index', async () => {
