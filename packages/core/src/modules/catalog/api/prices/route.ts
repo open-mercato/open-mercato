@@ -66,7 +66,12 @@ const listSchema = z
 type PriceQuery = z.infer<typeof listSchema>;
 
 const routeMetadata = {
-  GET: { requireAuth: true, requireFeatures: ["catalog.products.view"] },
+  GET: {
+    requireAuth: true,
+    requireFeatures: ["catalog.pricing.view"],
+    // Deprecated bridge preserving existing catalog.pricing.manage API keys/roles during 0.12.x (earliest-removal=0.13.0).
+    legacyRequireFeatures: [["catalog.pricing.manage"]],
+  },
   POST: { requireAuth: true, requireFeatures: ["catalog.pricing.manage"] },
   PUT: { requireAuth: true, requireFeatures: ["catalog.pricing.manage"] },
   DELETE: { requireAuth: true, requireFeatures: ["catalog.pricing.manage"] },

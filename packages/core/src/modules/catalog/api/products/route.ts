@@ -69,6 +69,8 @@ import {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { parseBooleanWithDefault } from "@open-mercato/shared/lib/boolean";
+import { authorizeFeatures } from "@open-mercato/shared/security/featurePolicy";
+import type { RbacService } from "@open-mercato/core/modules/auth/services/rbacService";
 
 const logger = createLogger('catalog')
 const rawBodySchema = z.object({}).passthrough();
@@ -168,10 +170,100 @@ async function readProductPair<First, Second>(
   }
 }
 
+const PRODUCT_PRICING_READ_FEATURES = ["catalog.pricing.view"] as const;
+// Deprecated bridge preserving existing catalog.pricing.manage API keys/roles during 0.12.x (earliest-removal=0.13.0).
+const LEGACY_PRODUCT_PRICING_READ_FEATURES = ["catalog.pricing.manage"] as const;
+
+type PricingViewAccess = {
+  allowedOrganizationIds: Set<string>;
+  defaultAllowed: boolean;
+  canReadAnyPrice: boolean;
+};
+
+function readItemOrganizationId(item: ProductListItem): string | null {
+  if (typeof item.organization_id === "string" && item.organization_id.trim()) {
+    return item.organization_id;
+  }
+  if (typeof item.organizationId === "string" && item.organizationId.trim()) {
+    return item.organizationId;
+  }
+  return null;
+}
+
+async function resolvePricingViewAccess(
+  ctx: CrudCtx,
+  items: ProductListItem[],
+): Promise<PricingViewAccess> {
+  const denied: PricingViewAccess = {
+    allowedOrganizationIds: new Set<string>(),
+    defaultAllowed: false,
+    canReadAnyPrice: false,
+  };
+  const auth = ctx.auth;
+  const tenantId = auth?.tenantId ?? null;
+  if (!auth?.sub || !tenantId) return denied;
+  if (ctx.organizationScope?.selectionRejected || ctx.organizationIds?.length === 0) {
+    return denied;
+  }
+
+  const scopedOrgs = Array.isArray(ctx.organizationIds) ? ctx.organizationIds : [];
+  const fallbackOrgId = ctx.selectedOrganizationId ?? (scopedOrgs.length === 1 ? scopedOrgs[0] : null);
+  const itemOrgIds = items
+    .map(readItemOrganizationId)
+    .filter((id): id is string => !!id);
+  const candidateIds = Array.from(
+    new Set([
+      ...itemOrgIds,
+      ...(fallbackOrgId ? [fallbackOrgId] : []),
+    ]),
+  );
+  if (!candidateIds.length) return denied;
+
+  try {
+    const rbac = ctx.container.resolve<RbacService>("rbacService");
+    if (!rbac || typeof rbac.loadOrganizationAcls !== "function") return denied;
+    const acls = await rbac.loadOrganizationAcls(auth.sub, tenantId, candidateIds);
+    const allowedOrganizationIds = new Set<string>();
+    for (const [orgId, acl] of acls.entries()) {
+      if (!orgId) continue;
+      const allowed =
+        authorizeFeatures(PRODUCT_PRICING_READ_FEATURES, {
+          grantedFeatures: acl.features,
+          unrestricted: acl.isSuperAdmin,
+        }) ||
+        authorizeFeatures(LEGACY_PRODUCT_PRICING_READ_FEATURES, {
+          grantedFeatures: acl.features,
+          unrestricted: acl.isSuperAdmin,
+        });
+      if (allowed) allowedOrganizationIds.add(orgId);
+    }
+    const defaultAllowed = Boolean(fallbackOrgId && allowedOrganizationIds.has(fallbackOrgId));
+    return {
+      allowedOrganizationIds,
+      defaultAllowed,
+      canReadAnyPrice: allowedOrganizationIds.size > 0,
+    };
+  } catch (error) {
+    logger.error("decorateProductsAfterList failed to evaluate catalog.pricing.view", { err: error });
+    getTelemetryRuntime()?.reportError(error, {
+      module: "catalog",
+      code: "catalog.products_pricing_acl_check_failed",
+    });
+    return denied;
+  }
+}
+
+function canViewPricingForItem(item: ProductListItem, access: PricingViewAccess): boolean {
+  const orgId = readItemOrganizationId(item);
+  if (orgId) return access.allowedOrganizationIds.has(orgId);
+  return access.defaultAllowed;
+}
+
 async function loadProductDecorationReads(
   em: EntityManager,
   requestInTransaction: boolean,
   productIds: string[],
+  pricedProductIds: string[],
   ctx: CrudCtx & { query: ProductsQuery },
 ) {
   // Admit at most one extra in-flight read per driver and leave room in small pools.
@@ -280,17 +372,22 @@ async function loadProductDecorationReads(
         scope,
       );
 
+    const pricedProductSet = new Set(pricedProductIds);
     const readPrices = async (variantToProduct: Map<string, string>) => {
-      const variantIds = Array.from(variantToProduct.keys());
+      if (!pricedProductIds.length) return [];
+      const variantIds: string[] = [];
+      for (const [variantId, productId] of variantToProduct.entries()) {
+        if (pricedProductSet.has(productId)) variantIds.push(variantId);
+      }
       const priceWhere =
         variantIds.length > 0
           ? {
               $or: [
-                { product: { $in: productIds } },
+                { product: { $in: pricedProductIds } },
                 { variant: { $in: variantIds } },
               ],
             }
-          : { product: { $in: productIds } };
+          : { product: { $in: pricedProductIds } };
       return findWithDecryption<CatalogProductPrice>(
         em,
         CatalogProductPrice,
@@ -454,7 +551,7 @@ async function loadProductDecorationReads(
           typeof price.variant === "string" ? price.variant : price.variant.id;
         productId = variantToProduct.get(variantId) ?? null;
       }
-      if (!productId) continue;
+      if (!productId || !pricedProductSet.has(productId)) continue;
       const entry = pricesByProduct.get(productId) ?? [];
       entry.push(price);
       pricesByProduct.set(productId, entry);
@@ -498,6 +595,10 @@ async function decorateProductsAfterList(
     const requestInTransaction = requestEm.isInTransaction();
     // Keep decoration reads detached from the caller's transaction.
     const em = requestEm.fork();
+    const pricingAccess = await resolvePricingViewAccess(ctx, items);
+    const pricedProductIds = items
+      .filter((item) => typeof item.id === "string" && item.is_quote_only !== true && canViewPricingForItem(item, pricingAccess))
+      .map((item) => item.id as string);
     const {
       offersByProduct,
       categoriesByProduct,
@@ -505,16 +606,17 @@ async function decorateProductsAfterList(
       pricesByProduct,
       conversionsByProduct,
       requestQuantityUnitKey,
-    } = await loadProductDecorationReads(em, requestInTransaction, productIds, ctx);
+    } = await loadProductDecorationReads(em, requestInTransaction, productIds, pricedProductIds, ctx);
 
     const channelFilterIds = parseIdList(ctx.query.channelIds);
     const channelContext =
       ctx.query.channelId ??
       (channelFilterIds.length === 1 ? channelFilterIds[0] : null);
     const pricingContext = buildPricingContext(ctx.query, channelContext);
-    const pricingService = ctx.container.resolve<CatalogPricingService>(
-      "catalogPricingService",
-    );
+    const pricedProductSet = new Set(pricedProductIds);
+    const pricingService = pricedProductIds.length > 0
+      ? ctx.container.resolve<CatalogPricingService>("catalogPricingService")
+      : null;
 
     const advertiseOfferChanges = parseBooleanWithDefault(process.env.OM_CATALOG_OFFER_CHANGES_ADVERTISE, false);
     const pricingEntries: Array<{ rows: PriceRow[]; context: PricingContext } | null> = [];
@@ -541,8 +643,9 @@ async function decorateProductsAfterList(
       item.categories = categories;
       item.categoryIds = categories.map((category) => category.id);
       item.tags = tagsByProduct.get(id) ?? [];
-      if (item.is_quote_only === true) {
+      if (item.is_quote_only === true || !pricedProductSet.has(id)) {
         item.pricing = null;
+        delete item.omnibus;
         pricingEntries.push(null);
         continue;
       }
@@ -581,7 +684,9 @@ async function decorateProductsAfterList(
         resolveIndices.push(i);
       }
     }
-    const priceResults = await pricingService.resolvePriceMany(resolveInputs);
+    const priceResults = pricingService && resolveInputs.length > 0
+      ? await pricingService.resolvePriceMany(resolveInputs)
+      : [];
 
     const omnibusEntries: OmnibusProductListEntry[] = [];
     for (let i = 0; i < resolveIndices.length; i++) {
@@ -626,19 +731,21 @@ async function decorateProductsAfterList(
       }
     }
 
-    try {
-      await attachProductListOmnibusBlocks({
-        em,
-        container: ctx.container,
-        tenantId: ctx.auth?.tenantId ?? null,
-        entries: omnibusEntries,
-      });
-    } catch (error) {
-      logger.error('decorateProductsAfterList failed to attach Omnibus blocks', { err: error });
-      getTelemetryRuntime()?.reportError(error, {
-        module: 'catalog',
-        code: 'catalog.omnibus_product_list_failed',
-      });
+    if (omnibusEntries.length > 0) {
+      try {
+        await attachProductListOmnibusBlocks({
+          em,
+          container: ctx.container,
+          tenantId: ctx.auth?.tenantId ?? null,
+          entries: omnibusEntries,
+        });
+      } catch (error) {
+        logger.error('decorateProductsAfterList failed to attach Omnibus blocks', { err: error });
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'catalog',
+          code: 'catalog.omnibus_product_list_failed',
+        });
+      }
     }
   } catch (error) {
     logger.error('decorateProductsAfterList Failed to load unit conversions', { err: error });
@@ -671,6 +778,7 @@ const crud = makeCrudRoute({
     entityId: E.catalog.catalog_product,
     fields: [
       F.id,
+      "organization_id",
       F.title,
       F.subtitle,
       F.description,
@@ -863,6 +971,7 @@ export const DELETE = crud.DELETE;
 
 const productListItemSchema = z.object({
   id: z.string().uuid(),
+  organization_id: z.string().uuid().nullable().optional(),
   title: z.string().nullable().optional(),
   subtitle: z.string().nullable().optional(),
   description: z.string().nullable().optional(),

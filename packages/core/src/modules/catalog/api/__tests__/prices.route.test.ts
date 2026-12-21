@@ -7,6 +7,7 @@ import {
   buildPriceFilters,
   buildPriceListFilters,
   buildPriceSearchFilter,
+  metadata,
   openApi,
 } from '../prices/route'
 
@@ -33,6 +34,17 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 describe('catalog prices route helpers', () => {
+  it('guards GET with catalog.pricing.view and keeps the deprecated catalog.pricing.manage bridge', () => {
+    expect(metadata.GET).toEqual({
+      requireAuth: true,
+      requireFeatures: ['catalog.pricing.view'],
+      legacyRequireFeatures: [['catalog.pricing.manage']],
+    })
+    expect(metadata.POST).toEqual({ requireAuth: true, requireFeatures: ['catalog.pricing.manage'] })
+    expect(metadata.PUT).toEqual({ requireAuth: true, requireFeatures: ['catalog.pricing.manage'] })
+    expect(metadata.DELETE).toEqual({ requireAuth: true, requireFeatures: ['catalog.pricing.manage'] })
+  })
+
   it('builds filters for all supported fields', async () => {
     const filters = await buildPriceFilters({
       productId: 'prod',
