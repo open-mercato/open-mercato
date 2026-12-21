@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, retryApiKeyVerification, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { apiRequestWithSelectedOrg, createOrganizationFixture, deleteOrganizationIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -54,12 +54,12 @@ test('TC-AI-MCP-HYBRID-001: a provisioned key follows its owner, organization, r
     expect(current !== original).toBe(true)
     const headers = { 'x-api-key': current }
     await withCredentialIsolatedRequest(async isolated => {
-      const profile = await isolated.get('/api/auth/profile', { headers })
+      const profile = await retryApiKeyVerification(() => isolated.get('/api/auth/profile', { headers }))
       expect(profile.status()).toBe(200)
       expect((await readJsonSafe<{ email: string }>(profile))?.email).toBe(owner?.email)
-      const revoked = await isolated.get('/api/auth/profile', { headers: { 'x-api-key': original } })
+      const revoked = await retryApiKeyVerification(() => isolated.get('/api/auth/profile', { headers: { 'x-api-key': original } }))
       expect(revoked.status()).toBe(401)
-      const foreign = await isolated.get(path, { headers: { ...headers, Cookie: `om_selected_org=${otherOrg}` } })
+      const foreign = await retryApiKeyVerification(() => isolated.get(path, { headers: { ...headers, Cookie: `om_selected_org=${otherOrg}` } }))
       expect(foreign.status()).toBe(422)
       expect((await readJsonSafe<{ code: string }>(foreign))?.code).toBe('organization_selection_invalid')
       expect((await foreign.text()).includes(foreignId)).toBe(false)
@@ -68,10 +68,10 @@ test('TC-AI-MCP-HYBRID-001: a provisioned key follows its owner, organization, r
     const url = server.url
     await withCredentialIsolatedRequest(async isolated => {
       async function listTools() {
-        const response = await isolated.post(url, {
+        const response = await retryApiKeyVerification(() => isolated.post(url, {
           headers: { ...headers, accept: 'application/json, text/event-stream' },
           data: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
-        })
+        }))
         expect(response.status()).toBe(200)
         const body = await readJsonSafe<{ result?: { tools: { name: string }[] } }>(response)
         expect(Array.isArray(body?.result?.tools)).toBe(true)
@@ -79,13 +79,13 @@ test('TC-AI-MCP-HYBRID-001: a provisioned key follows its owner, organization, r
       }
 
       const deals = '/api/customers/deals?pageSize=1'
-      expect((await isolated.get(deals, { headers })).status()).toBe(200)
+      expect((await retryApiKeyVerification(() => isolated.get(deals, { headers }))).status()).toBe(200)
       expect(await listTools()).toContain(DEAL_READ_TOOL)
       const removed = await apiRequest(request, 'PUT', '/api/auth/users', {
         token: admin, data: { id: owner?.userId, roles: [] },
       })
       expect(removed.status()).toBe(200)
-      expect((await isolated.get(deals, { headers })).status()).toBe(403)
+      expect((await retryApiKeyVerification(() => isolated.get(deals, { headers }))).status()).toBe(403)
       expect(await listTools()).not.toContain(DEAL_READ_TOOL)
     })
   } finally {
