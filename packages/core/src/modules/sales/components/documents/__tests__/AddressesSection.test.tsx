@@ -132,6 +132,15 @@ jest.mock('@open-mercato/core/modules/customers/components/AddressEditor', () =>
           carries them off the snapshot, which is what these expose. */}
       <span data-testid="draft-taxId">{value?.taxId ?? ''}</span>
       <span data-testid="draft-phone">{value?.phone ?? ''}</span>
+      {(['name', 'addressLine1'] as const).map((field) => (
+        <input
+          key={field}
+          aria-label={field}
+          value={value?.[field] ?? ''}
+          disabled={disabled}
+          onChange={(event) => onChange({ ...value, [field]: event.target.value })}
+        />
+      ))}
       <button
         type="button"
         onClick={() =>
