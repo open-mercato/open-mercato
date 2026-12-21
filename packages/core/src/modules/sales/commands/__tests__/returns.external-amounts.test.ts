@@ -195,6 +195,26 @@ describe('sales.returns.create — external orders', () => {
     expect(state.adjustments.some((adj) => adj.kind === 'return')).toBe(true)
   })
 
+  it('refuses computed returns with a foreign line before flushing credited totals', async () => {
+    seedOrder('computed')
+    state.lines[0].currencyCode = 'EUR'
+    const previousGross = state.order.grandTotalGrossAmount
+
+    await expect(createReturn(1)).rejects.toMatchObject({ status: 400 })
+
+    expect(state.order.grandTotalGrossAmount).toBe(previousGross)
+  })
+
+  it('preserves externally supplied totals when a historical line uses another currency', async () => {
+    seedOrder('external')
+    state.lines[0].currencyCode = 'EUR'
+    const previousGross = state.order.grandTotalGrossAmount
+
+    await createReturn(1)
+
+    expect(state.order.grandTotalGrossAmount).toBe(previousGross)
+  })
+
   it('still rewrites the header of a computed order', async () => {
     seedOrder('computed')
 
