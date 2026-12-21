@@ -25,6 +25,7 @@ import {
   type CredentialsService,
 } from '../../../lib/credentials-service'
 import {
+  collectCredentialFieldValidationErrors,
   collectCredentialUrlValidationErrors,
   integrationCredentialsValidatorKey,
   type EffectiveCredentialsValidator,
@@ -416,6 +417,24 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
       } else {
         throw error
       }
+    }
+    const preservedSecretFields: Record<string, boolean> = {}
+    for (const fieldKey of payloadData.unchangedSecretFields ?? []) {
+      preservedSecretFields[fieldKey] = true
+    }
+    const schemaFieldErrors = collectCredentialFieldValidationErrors(
+      schema,
+      payloadData.credentials,
+      {
+        rejectExplicitEmptyRequired: true,
+        preservedSecretFields,
+      },
+    )
+    if (Object.keys(schemaFieldErrors).length > 0) {
+      return NextResponse.json(
+        { error: 'Invalid credentials payload', details: { fieldErrors: schemaFieldErrors } },
+        { status: 422 },
+      )
     }
     const credentialsToSave = mergeMaskedSecretCredentials(
       schema,

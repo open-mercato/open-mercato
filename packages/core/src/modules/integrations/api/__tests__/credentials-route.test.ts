@@ -997,3 +997,178 @@ describe('integrations credentials route — organization the route acts in (#12
     expect(saveMock).not.toHaveBeenCalled()
   })
 })
+
+describe('integrations credentials PUT route — schema validation (issue #5815)', () => {
+  const sesSchema: IntegrationCredentialsSchema = {
+    fields: [
+      { key: 'region', label: 'AWS region', type: 'text', required: true },
+      { key: 'fromAddress', label: 'From address', type: 'text', required: true },
+      { key: 'configurationSetName', label: 'Configuration set', type: 'text', required: false },
+    ],
+  }
+  const resendSchema: IntegrationCredentialsSchema = {
+    fields: [
+      { key: 'apiKey', label: 'API key', type: 'secret', required: true },
+      { key: 'fromAddress', label: 'From address', type: 'text', required: true },
+    ],
+  }
+  const mixedSchema: IntegrationCredentialsSchema = {
+    fields: [
+      {
+        key: 'tls',
+        label: 'Transport security',
+        type: 'select',
+        required: true,
+        options: [
+          { value: 'starttls', label: 'STARTTLS' },
+          { value: 'tls', label: 'TLS' },
+        ],
+      },
+      { key: 'sandbox', label: 'Sandbox', type: 'boolean', required: true },
+      { key: 'fromAddress', label: 'From address', type: 'text', required: true },
+    ],
+  }
+
+  const saveMock = jest.fn()
+  const resolveMock = jest.fn()
+  const reportError = jest.fn()
+  let activeSchema: IntegrationCredentialsSchema = sesSchema
+  let activeId = 'channel_ses'
+
+  function putForActive(credentials: Record<string, unknown>, unchangedSecretFields?: string[]): Promise<Response> {
+    return PUT(
+      new Request(`http://localhost/api/integrations/${activeId}/credentials`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ credentials, unchangedSecretFields }),
+      }),
+      { params: { id: activeId } },
+    )
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    saveMock.mockReset()
+    resolveMock.mockReset().mockResolvedValue(null)
+    reportError.mockReset()
+    activeSchema = sesSchema
+    activeId = 'channel_ses'
+    ;(getTelemetryRuntime as jest.Mock).mockReturnValue({ reportError })
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: 't1', orgId: 'o1', sub: 'u1' })
+    ;(getIntegration as jest.Mock).mockImplementation((id: string) => ({ id, title: id }))
+    ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({ ok: true })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      resolve: (key: string) => {
+        if (key === 'integrationCredentialsService') {
+          return {
+            getSchema: () => activeSchema,
+            save: saveMock,
+            resolve: resolveMock,
+            resolveUpdatedAt: jest.fn().mockResolvedValue(null),
+          }
+        }
+        throw new Error(`unexpected resolve(${key})`)
+      },
+    })
+  })
+
+  it.each([
+    'NOT-AN-EMAIL-1234',
+    ' ok@example.com ',
+    'Sender <ok@example.com>',
+    'bad@domain',
+  ])('rejects invalid fromAddress %j with 422 and does not persist or leak the value', async (invalidEmail) => {
+    const response = await putForActive({ region: 'eu-west-2', fromAddress: invalidEmail })
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body).toEqual({
+      error: 'Invalid credentials payload',
+      details: { fieldErrors: { fromAddress: 'From address must be a valid email address.' } },
+    })
+    expect(JSON.stringify(body)).not.toContain(invalidEmail)
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(emitIntegrationsEvent).not.toHaveBeenCalled()
+  })
+
+  it('accepts valid channel_ses credentials', async () => {
+    const response = await putForActive({ region: 'eu-west-2', fromAddress: 'ok@example.com' })
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ ok: true })
+    expect(saveMock).toHaveBeenCalledWith(
+      'channel_ses',
+      { region: 'eu-west-2', fromAddress: 'ok@example.com' },
+      { organizationId: 'o1', tenantId: 't1' },
+    )
+  })
+
+  it.each([
+    { name: 'blank required region', credentials: { region: '', fromAddress: 'ok@example.com' }, field: 'region' },
+    { name: 'whitespace-only fromAddress', credentials: { region: 'eu-west-2', fromAddress: '   ' }, field: 'fromAddress' },
+    { name: 'null required fromAddress', credentials: { region: 'eu-west-2', fromAddress: null }, field: 'fromAddress' },
+  ])('rejects $name with 422 field error', async ({ credentials, field }) => {
+    const response = await putForActive(credentials)
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body.details.fieldErrors[field]).toBeTruthy()
+    expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves untouched masked secrets on valid update and never leaks them on invalid email', async () => {
+    activeId = 'channel_resend'
+    activeSchema = resendSchema
+    const storedSecret = 're_super_secret_value_do_not_leak'
+    resolveMock.mockResolvedValue({ apiKey: storedSecret, fromAddress: 'old@example.com' })
+
+    const invalidResponse = await putForActive({ apiKey: MASKED_SECRET_VALUE, fromAddress: 'NOT-AN-EMAIL-1234' })
+    expect(invalidResponse.status).toBe(422)
+    const invalidBody = await invalidResponse.json()
+    expect(invalidBody.details.fieldErrors.fromAddress).toBe('From address must be a valid email address.')
+    expect(JSON.stringify(invalidBody)).not.toContain(storedSecret)
+    expect(saveMock).not.toHaveBeenCalled()
+
+    const invalidOmitted = await putForActive({ fromAddress: 'NOT-AN-EMAIL-1234' }, ['apiKey'])
+    expect(invalidOmitted.status).toBe(422)
+    expect(JSON.stringify(await invalidOmitted.json())).not.toContain(storedSecret)
+    expect(saveMock).not.toHaveBeenCalled()
+
+    const validMasked = await putForActive({ apiKey: MASKED_SECRET_VALUE, fromAddress: 'new@example.com' })
+    expect(validMasked.status).toBe(200)
+    expect(saveMock).toHaveBeenCalledWith(
+      'channel_resend',
+      { apiKey: storedSecret, fromAddress: 'new@example.com' },
+      { organizationId: 'o1', tenantId: 't1' },
+    )
+  })
+
+  it('enforces select options, boolean types, and string field types on readable credentials', async () => {
+    activeId = 'mixed_schema_probe'
+    activeSchema = mixedSchema
+
+    const bad = await putForActive({ tls: 'plaintext', sandbox: 'yes', fromAddress: 42 })
+    expect(bad.status).toBe(422)
+    const badBody = await bad.json()
+    expect(badBody.details.fieldErrors).toEqual({
+      tls: 'Select one of the available options.',
+      sandbox: 'Select a valid value.',
+      fromAddress: 'Enter a valid value.',
+    })
+    expect(saveMock).not.toHaveBeenCalled()
+
+    const good = await putForActive({ tls: 'tls', sandbox: true, fromAddress: 'ok@example.com' })
+    expect(good.status).toBe(200)
+    expect(saveMock).toHaveBeenCalled()
+  })
+
+  it('rejects a full replacement with an invalid email over undecryptable credentials without overwriting', async () => {
+    activeId = 'undecryptable_email_probe'
+    activeSchema = sesSchema
+    resolveMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'undecryptable'))
+
+    const response = await putForActive({ region: 'eu-west-2', fromAddress: 'NOT-AN-EMAIL-1234' })
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body.details.fieldErrors.fromAddress).toBe('From address must be a valid email address.')
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(emitIntegrationsEvent).not.toHaveBeenCalled()
+  })
+})
