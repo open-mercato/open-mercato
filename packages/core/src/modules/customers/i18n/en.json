@@ -1,4 +1,13 @@
 {
+  "customers.roles.dialog.alreadyAssigned": "Already assigned: {{roles}}",
+  "customers.calendar.grid.conflictsCount.other": "{count} conflicts",
+  "customers.calendar.grid.conflictsCount.one": "{count} conflict",
+  "customers.calendar.grid.conflictsCount.many": "{count} conflicts",
+  "customers.calendar.grid.conflictsCount.few": "{count} conflicts",
+  "customers.roles.staleRefreshHint": "{{reason}} Showing the latest assignments.",
+  "customers.errors.role_already_assigned": "Role type already assigned for this entity",
+  "customers.errors.invalid_role_user": "User not found",
+  "customers.errors.invalid_role_type": "Role type is not configured in the dictionary",
   "audit_logs.resource_kind.customers.activity": "Activity",
   "audit_logs.resource_kind.customers.address": "Address",
   "audit_logs.resource_kind.customers.comment": "Comment",

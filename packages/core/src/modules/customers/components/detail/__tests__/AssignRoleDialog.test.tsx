@@ -74,13 +74,13 @@ describe('AssignRoleDialog', () => {
 
     expect(screen.getByText('Service owner')).toBeInTheDocument()
     await waitFor(() => {
-      expect(screen.getByText('Conflict: Account manager')).toBeInTheDocument()
+      expect(screen.getByText('Assigned roles: Account manager')).toBeInTheDocument()
     })
 
     fireEvent.click(screen.getByRole('button', { name: /Ada Lovelace/i }))
 
     await waitFor(() => {
-      expect(screen.getAllByText('Conflict: Account manager').length).toBeGreaterThan(1)
+      expect(screen.getAllByText('Assigned roles: Account manager').length).toBeGreaterThan(1)
     })
   })
 

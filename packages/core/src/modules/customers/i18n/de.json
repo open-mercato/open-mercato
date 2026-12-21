@@ -1,4 +1,13 @@
 {
+  "customers.roles.dialog.alreadyAssigned": "Bereits zugewiesen: {{roles}}",
+  "customers.calendar.grid.conflictsCount.other": "{count} Konflikte",
+  "customers.calendar.grid.conflictsCount.one": "{count} Konflikt",
+  "customers.calendar.grid.conflictsCount.many": "{count} Konflikte",
+  "customers.calendar.grid.conflictsCount.few": "{count} Konflikte",
+  "customers.roles.staleRefreshHint": "{{reason}} Die aktuellen Zuweisungen werden angezeigt.",
+  "customers.errors.role_already_assigned": "Dieser Rollentyp ist dieser Entität bereits zugewiesen",
+  "customers.errors.invalid_role_user": "Benutzer nicht gefunden",
+  "customers.errors.invalid_role_type": "Der Rollentyp ist nicht im Wörterbuch konfiguriert",
   "audit_logs.resource_kind.customers.activity": "Aktivität",
   "audit_logs.resource_kind.customers.address": "Adresse",
   "audit_logs.resource_kind.customers.comment": "Kommentar",

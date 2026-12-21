@@ -34,6 +34,7 @@ import {
 } from '../lib/grading'
 import { assertDispositionAllowedForType } from '../lib/claimTypeConfig'
 import { resolveEffectiveWarrantyClaimSettings } from '../lib/settings'
+import { computeWarrantySnapshot } from '../lib/coverage'
 import { computeHeaderRollups, lineStatusGuards } from '../lib/stateMachine'
 import {
   WARRANTY_CLAIM_LINE_RESOURCE_KIND,
@@ -200,27 +201,6 @@ function numberValue(value: string | number | null | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-function addMonths(date: Date, months: number): Date {
-  const target = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + months, 1))
-  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate()
-  const copy = new Date(date.getTime())
-  copy.setUTCDate(1)
-  copy.setUTCFullYear(target.getUTCFullYear(), target.getUTCMonth(), Math.min(date.getUTCDate(), lastDay))
-  return copy
-}
-
-function computeWarrantyDates(
-  purchaseDate: Date | null | undefined,
-  warrantyMonths: number | null | undefined,
-): { warrantyExpiresAt: Date | null; warrantyStatus: WarrantyClaimWarrantyStatus } {
-  if (!purchaseDate || warrantyMonths === null || warrantyMonths === undefined) {
-    return { warrantyExpiresAt: null, warrantyStatus: 'unknown' }
-  }
-  const warrantyExpiresAt = addMonths(purchaseDate, warrantyMonths)
-  const warrantyStatus = warrantyExpiresAt.getTime() >= Date.now() ? 'in_warranty' : 'out_of_warranty'
-  return { warrantyExpiresAt, warrantyStatus }
-}
-
 function claimIdOf(line: WarrantyClaimLine): string {
   const claim = line.claim
   if (typeof claim === 'object' && claim && 'id' in claim && typeof claim.id === 'string') return claim.id
@@ -293,9 +273,18 @@ function buildLineCreateData(
   createdAt: Date
   updatedAt: Date
 } {
+  const createdAt = new Date()
   const purchaseDate = input.purchaseDate ?? null
   const warrantyMonths = input.warrantyMonths ?? null
-  const computedWarranty = computeWarrantyDates(purchaseDate, warrantyMonths)
+  const computedWarranty = computeWarrantySnapshot(
+    {
+      purchaseDate,
+      warrantyMonths,
+      warrantyExpiresAt: input.warrantyExpiresAt ?? null,
+      warrantyStatus: input.warrantyStatus ?? null,
+    },
+    createdAt,
+  )
   return {
     id: randomUUID(),
     claim,
@@ -311,7 +300,7 @@ function buildLineCreateData(
     lotNumber: input.lotNumber ?? null,
     purchaseDate,
     warrantyMonths,
-    warrantyExpiresAt: input.warrantyExpiresAt ?? computedWarranty.warrantyExpiresAt,
+    warrantyExpiresAt: computedWarranty.warrantyExpiresAt,
     warrantyStatus: input.warrantyStatus ?? computedWarranty.warrantyStatus,
     faultCode: input.faultCode ?? null,
     faultDescription: input.faultDescription ?? null,
@@ -327,15 +316,23 @@ function buildLineCreateData(
     restockingFee: nullableAmountString(input.restockingFee),
     coreChargeAmount: nullableAmountString(input.coreChargeAmount),
     coreCreditAmount: nullableAmountString(input.coreCreditAmount),
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt,
+    updatedAt: createdAt,
   }
 }
 
 function applyLineUpdate(line: WarrantyClaimLine, input: ClaimLineUpdateInput): void {
-  const purchaseDateChanged = hasOwn(input, 'purchaseDate') && !sameDateValue(line.purchaseDate ?? null, input.purchaseDate ?? null)
-  const warrantyMonthsChanged = hasOwn(input, 'warrantyMonths') && (line.warrantyMonths ?? null) !== (input.warrantyMonths ?? null)
-  const hasExplicitWarranty = hasOwn(input, 'warrantyExpiresAt') || hasOwn(input, 'warrantyStatus')
+  const prevPurchaseDate = line.purchaseDate ?? null
+  const prevWarrantyMonths = line.warrantyMonths ?? null
+  const prevExpiresAt = line.warrantyExpiresAt ?? null
+  const hasPurchaseDateInput = hasOwn(input, 'purchaseDate') && input.purchaseDate !== undefined
+  const hasWarrantyMonthsInput = hasOwn(input, 'warrantyMonths') && input.warrantyMonths !== undefined
+  const purchaseDateChanged = hasPurchaseDateInput && !sameDateValue(prevPurchaseDate, input.purchaseDate ?? null)
+  const warrantyMonthsChanged = hasWarrantyMonthsInput && prevWarrantyMonths !== (input.warrantyMonths ?? null)
+  const warrantyExpiresAtChanged = hasOwn(input, 'warrantyExpiresAt') && input.warrantyExpiresAt !== undefined
+    && !sameDateValue(prevExpiresAt, input.warrantyExpiresAt ?? null)
+  const hasExplicitExpiresAt = hasOwn(input, 'warrantyExpiresAt') && input.warrantyExpiresAt !== undefined
+  const hasExplicitStatus = hasOwn(input, 'warrantyStatus') && input.warrantyStatus !== undefined
   if (hasOwn(input, 'lineNo') && input.lineNo !== undefined) line.lineNo = input.lineNo
   if (hasOwn(input, 'productId')) line.productId = input.productId ?? null
   if (hasOwn(input, 'variantId')) line.variantId = input.variantId ?? null
@@ -344,10 +341,10 @@ function applyLineUpdate(line: WarrantyClaimLine, input: ClaimLineUpdateInput): 
   if (hasOwn(input, 'orderLineId')) line.orderLineId = input.orderLineId ?? null
   if (hasOwn(input, 'serialNumber')) line.serialNumber = input.serialNumber ?? null
   if (hasOwn(input, 'lotNumber')) line.lotNumber = input.lotNumber ?? null
-  if (hasOwn(input, 'purchaseDate')) line.purchaseDate = input.purchaseDate ?? null
-  if (hasOwn(input, 'warrantyMonths')) line.warrantyMonths = input.warrantyMonths ?? null
-  if (hasOwn(input, 'warrantyExpiresAt')) line.warrantyExpiresAt = input.warrantyExpiresAt ?? null
-  if (hasOwn(input, 'warrantyStatus') && input.warrantyStatus) line.warrantyStatus = input.warrantyStatus
+  if (hasPurchaseDateInput) line.purchaseDate = input.purchaseDate ?? null
+  if (hasWarrantyMonthsInput) line.warrantyMonths = input.warrantyMonths ?? null
+  if (hasExplicitExpiresAt) line.warrantyExpiresAt = input.warrantyExpiresAt ?? null
+  if (hasExplicitStatus && input.warrantyStatus) line.warrantyStatus = input.warrantyStatus
   if (hasOwn(input, 'faultCode')) line.faultCode = input.faultCode ?? null
   if (hasOwn(input, 'faultDescription')) line.faultDescription = input.faultDescription ?? null
   if (hasOwn(input, 'qtyClaimed') && input.qtyClaimed !== undefined) line.qtyClaimed = amountString(input.qtyClaimed, '1') ?? '1'
@@ -365,12 +362,49 @@ function applyLineUpdate(line: WarrantyClaimLine, input: ClaimLineUpdateInput): 
   if (hasOwn(input, 'restockingFee')) line.restockingFee = nullableAmountString(input.restockingFee)
   if (hasOwn(input, 'coreChargeAmount')) line.coreChargeAmount = nullableAmountString(input.coreChargeAmount)
   if (hasOwn(input, 'coreCreditAmount')) line.coreCreditAmount = nullableAmountString(input.coreCreditAmount)
-  if ((purchaseDateChanged || warrantyMonthsChanged) && !hasExplicitWarranty) {
-    const computedWarranty = computeWarrantyDates(line.purchaseDate ?? null, line.warrantyMonths ?? null)
-    line.warrantyExpiresAt = computedWarranty.warrantyExpiresAt
+  const updatedAt = new Date()
+  if ((purchaseDateChanged || warrantyMonthsChanged) && !hasExplicitExpiresAt && !hasExplicitStatus) {
+    const prevDerivedExpiry = computeWarrantySnapshot(
+      { purchaseDate: prevPurchaseDate, warrantyMonths: prevWarrantyMonths },
+      updatedAt,
+    ).warrantyExpiresAt
+    const expiresAtWasDerived = prevExpiresAt === null || sameDateValue(prevExpiresAt, prevDerivedExpiry)
+    if (expiresAtWasDerived) {
+      const computedWarranty = computeWarrantySnapshot(
+        { purchaseDate: line.purchaseDate ?? null, warrantyMonths: line.warrantyMonths ?? null },
+        updatedAt,
+      )
+      line.warrantyExpiresAt = computedWarranty.warrantyExpiresAt
+      if (prevExpiresAt !== null || computedWarranty.warrantyExpiresAt !== null) {
+        line.warrantyStatus = computedWarranty.warrantyStatus
+      }
+    } else {
+      const computedWarranty = computeWarrantySnapshot(
+        {
+          purchaseDate: line.purchaseDate ?? null,
+          warrantyMonths: line.warrantyMonths ?? null,
+          warrantyExpiresAt: line.warrantyExpiresAt ?? null,
+          warrantyStatus: null,
+        },
+        updatedAt,
+      )
+      line.warrantyStatus = computedWarranty.warrantyStatus
+    }
+  } else if ((purchaseDateChanged || warrantyMonthsChanged || warrantyExpiresAtChanged) && !hasExplicitStatus) {
+    // Keep the caller's explicit warrantyExpiresAt (including null when cleared),
+    // and refresh warrantyStatus from the shared decision so intake state matches it.
+    const computedWarranty = computeWarrantySnapshot(
+      {
+        purchaseDate: line.purchaseDate ?? null,
+        warrantyMonths: line.warrantyMonths ?? null,
+        warrantyExpiresAt: line.warrantyExpiresAt ?? null,
+        warrantyStatus: null,
+      },
+      updatedAt,
+    )
     line.warrantyStatus = computedWarranty.warrantyStatus
   }
-  line.updatedAt = new Date()
+  line.updatedAt = updatedAt
 }
 
 function snapshotLine(line: WarrantyClaimLine): LineSnapshot {

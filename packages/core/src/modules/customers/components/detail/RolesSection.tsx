@@ -14,6 +14,7 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import type { DictionaryEntryOption } from '@open-mercato/core/modules/dictionaries/lib/clientEntries'
 import { RoleAssignmentRow, type RoleAssignment } from './RoleAssignmentRow'
 import { AssignRoleDialog } from './AssignRoleDialog'
+import { isStaleRoleMutationError, resolveRoleMutationErrorMessage } from './roleMutationError'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
@@ -32,6 +33,7 @@ type GuardedMutationRunner = <T,>(
 export function RolesSection({ entityType, entityId, entityName }: RolesSectionProps) {
   const t = useT()
   const { payload } = useBackendChrome()
+  const canManageRoles = hasFeature(payload?.grantedFeatures ?? [], 'customers.roles.manage')
   const canManageRoleTypes = React.useMemo(
     () => hasFeature(payload?.grantedFeatures ?? [], 'customers.settings.manage'),
     [payload?.grantedFeatures],
@@ -143,15 +145,26 @@ export function RolesSection({ entityType, entityId, entityName }: RolesSectionP
   )
 
   const handleDialogAssign = React.useCallback(async (roleType: string, userId: string) => {
-    await runMutationWithContext(
-      () =>
-        apiCallOrThrow(`/api/customers/${basePath}/${entityId}/roles`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ roleType, userId }),
-        }),
-      { roleType, userId },
-    )
+    const fallbackMessage = t('customers.roles.assignError', 'Failed to assign role')
+    try {
+      await runMutationWithContext(
+        () =>
+          apiCallOrThrow(`/api/customers/${basePath}/${entityId}/roles`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ roleType, userId }),
+          }),
+        { roleType, userId },
+      )
+    } catch (error) {
+      logger.error('customers.roles.assign failed', { err: error })
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
+      if (isStaleRoleMutationError(error)) {
+        await loadRoles()
+        return
+      }
+      throw error
+    }
     flash(t('customers.roles.assigned', 'Role assigned'), 'success')
     await loadRoles()
   }, [basePath, entityId, loadRoles, runMutationWithContext, t])
@@ -232,6 +245,7 @@ export function RolesSection({ entityType, entityId, entityName }: RolesSectionP
           {cards.map((entry) =>
             entry.role ? (
               <RoleAssignmentRow
+                canManageRoles={canManageRoles}
                 key={entry.role.id}
                 role={entry.role}
                 roleTypeLabel={entry.roleTypeLabel}
@@ -252,7 +266,7 @@ export function RolesSection({ entityType, entityId, entityName }: RolesSectionP
                 <p className="mt-2 text-xs text-muted-foreground">
                   {t('customers.roles.emptyState', 'No roles assigned yet. Click below to assign a person.')}
                 </p>
-                <Button
+                {canManageRoles ? <Button
                   type="button"
                   variant="outline"
                   size="sm"
@@ -260,7 +274,7 @@ export function RolesSection({ entityType, entityId, entityName }: RolesSectionP
                   onClick={() => openDialog(entry.roleType)}
                 >
                   {t('customers.roles.choosePerson', 'Choose person')}
-                </Button>
+                </Button> : null}
               </div>
             ),
           )}
@@ -270,7 +284,7 @@ export function RolesSection({ entityType, entityId, entityName }: RolesSectionP
           size="sm"
           icon={<UserCheck className="h-8 w-8" aria-hidden="true" />}
           title={t('customers.roles.emptyState', 'No roles assigned yet. Click below to assign a person.')}
-          actions={
+          actions={canManageRoles ? (
             <Button
               type="button"
               variant="outline"
@@ -280,7 +294,7 @@ export function RolesSection({ entityType, entityId, entityName }: RolesSectionP
               <Plus className="h-4 w-4" aria-hidden="true" />
               {t('customers.roles.choosePerson', 'Choose person')}
             </Button>
-          }
+          ) : undefined}
         />
       ) : (
         <EmptyState
@@ -301,7 +315,7 @@ export function RolesSection({ entityType, entityId, entityName }: RolesSectionP
         />
       )}
 
-      {hasConfiguredRoleTypes ? (
+      {hasConfiguredRoleTypes ? canManageRoles ? (
         <Button
           type="button"
           variant="ghost"
@@ -311,7 +325,7 @@ export function RolesSection({ entityType, entityId, entityName }: RolesSectionP
           <Plus className="mr-1 size-3.5" />
           {t('customers.roles.addRole', 'Add role')}
         </Button>
-      ) : (
+      ) : null : (
         <Button asChild type="button" variant="ghost" size="sm">
           <Link href="/backend/config/customers">
             {t('customers.roles.configureRoleTypes', 'Configure role types')}
@@ -320,7 +334,7 @@ export function RolesSection({ entityType, entityId, entityName }: RolesSectionP
       )}
 
       <AssignRoleDialog
-        open={dialogOpen}
+        open={canManageRoles && dialogOpen}
         onClose={() => {
           setDialogOpen(false)
           setInitialRoleType(null)

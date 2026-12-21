@@ -1,4 +1,13 @@
 {
+  "customers.roles.dialog.alreadyAssigned": "Ya asignado: {{roles}}",
+  "customers.calendar.grid.conflictsCount.other": "{count} conflictos",
+  "customers.calendar.grid.conflictsCount.one": "{count} conflicto",
+  "customers.calendar.grid.conflictsCount.many": "{count} conflictos",
+  "customers.calendar.grid.conflictsCount.few": "{count} conflictos",
+  "customers.roles.staleRefreshHint": "{{reason}} Mostrando las asignaciones más recientes.",
+  "customers.errors.role_already_assigned": "Este tipo de rol ya está asignado a esta entidad",
+  "customers.errors.invalid_role_user": "Usuario no encontrado",
+  "customers.errors.invalid_role_type": "El tipo de rol no está configurado en el diccionario",
   "audit_logs.resource_kind.customers.activity": "Actividad",
   "audit_logs.resource_kind.customers.address": "Dirección",
   "audit_logs.resource_kind.customers.comment": "Comentario",
