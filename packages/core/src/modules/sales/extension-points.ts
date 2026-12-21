@@ -6,6 +6,8 @@ export const extensionPoints = defineModuleExtensionPoints({
     ordersTable: dataTableExtensionHost({ tableId: 'sales.orders', source: 'components/documents/SalesDocumentsTable.tsx' }),
     quotesTable: dataTableExtensionHost({ tableId: 'sales.quotes', source: 'components/documents/SalesDocumentsTable.tsx' }),
     paymentsTable: dataTableExtensionHost({ tableId: 'sales.payments', source: 'components/documents/PaymentsSection.tsx' }),
+    invoicesTable: dataTableExtensionHost({ tableId: 'sales.invoices', source: 'components/billing/BillingDocumentsTable.tsx' }),
+    creditMemosTable: dataTableExtensionHost({ tableId: 'sales.credit_memos', source: 'components/billing/BillingDocumentsTable.tsx' }),
     orderItemColumns: injectionExtensionHost({
       family: 'detail',
       spotId: 'data-table:sales.order.items:columns',
@@ -53,6 +55,19 @@ export const extensionPoints = defineModuleExtensionPoints({
       },
       supported: ['render-widget'],
       source: 'backend/sales/documents/[id]/page.tsx',
+    }),
+    billingDocumentHeader: injectionExtensionHost({
+      family: 'detail',
+      pattern: 'detail:sales.{kind}:header',
+      parameters: {
+        kind: { source: 'BillingDocumentExtensionContext.kind', pattern: '^(invoice|credit_memo)$' },
+      },
+      supported: ['render-widget'],
+      source: 'components/billing/BillingDocumentDetail.tsx',
+      contextContract: 'BillingDocumentExtensionContext: kind, documentId, record, canManage, organizationId, tenantId, reload',
+      dataContract: 'Current invoice or credit memo detail payload (GET /api/sales/invoices/{id} or /api/sales/credit-memos/{id}); onDataChange updates the in-page record only',
+      scopeContract: 'organizationId and tenantId from the loaded, server-scoped document; widget writes must enforce their own authorization',
+      runtimeContract: 'Rendered directly below the document header, for document status and actions owned by other modules; reload() refetches the document after a widget write',
     }),
   },
 })

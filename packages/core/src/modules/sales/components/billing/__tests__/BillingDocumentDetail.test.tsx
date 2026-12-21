@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { BillingDocumentDetailPage, BillingDocumentDetailView } from '../BillingDocumentDetail'
 
@@ -34,10 +34,21 @@ jest.mock('@open-mercato/ui/backend/detail', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
 
+type SpotProps = { spotId: string; context: Record<string, unknown>; data: unknown }
+const mockSpot = jest.fn()
+jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
+  InjectionSpot: (props: SpotProps) => {
+    mockSpot(props)
+    return <div data-testid="injection-spot" data-spot-id={props.spotId} />
+  },
+}))
+
 const INVOICE_ID = '44444444-4444-4444-8444-444444444444'
 const ORDER_ID = '33333333-3333-4333-8333-333333333333'
 const MEMO_ID = '55555555-5555-4555-8555-555555555555'
 const LINE_ID = '66666666-6666-4666-8666-666666666666'
+const ORG_ID = '11111111-1111-4111-8111-111111111111'
+const TENANT_ID = '22222222-2222-4222-8222-222222222222'
 const eur = (amount: string) => ({ amount, currencyCode: 'EUR' })
 
 const invoiceDetail = {
@@ -49,6 +60,8 @@ const invoiceDetail = {
     issueDate: '2026-12-01T00:00:00.000Z',
     dueDate: null,
     currencyCode: 'EUR',
+    organizationId: ORG_ID,
+    tenantId: TENANT_ID,
     createdAt: null,
     updatedAt: '2026-12-01T10:00:00.000Z',
   },
@@ -89,6 +102,7 @@ const invoiceDetail = {
 afterEach(() => {
   cleanup()
   jest.mocked(apiCall).mockReset()
+  mockSpot.mockClear()
 })
 
 describe('BillingDocumentDetailView', () => {
@@ -121,6 +135,8 @@ describe('BillingDocumentDetailView', () => {
               reason: 'Damaged',
               issueDate: null,
               currencyCode: 'EUR',
+              organizationId: ORG_ID,
+              tenantId: TENANT_ID,
               createdAt: null,
               updatedAt: null,
             },
@@ -165,5 +181,61 @@ describe('BillingDocumentDetailPage', () => {
     render(<BillingDocumentDetailPage kind="invoice" id={INVOICE_ID} />)
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong. Try again.')
+  })
+})
+
+describe('billing document header injection spot', () => {
+  it('exposes detail:sales.invoice:header with the document scope', () => {
+    render(<BillingDocumentDetailView data={{ kind: 'invoice', detail: invoiceDetail }} backLabel="Back" />)
+
+    expect(screen.getByTestId('injection-spot')).toHaveAttribute('data-spot-id', 'detail:sales.invoice:header')
+    const props = mockSpot.mock.calls.at(-1)?.[0] as SpotProps
+    expect(props.data).toBe(invoiceDetail)
+    expect(props.context).toMatchObject({
+      kind: 'invoice',
+      documentId: INVOICE_ID,
+      canManage: false,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+    })
+  })
+
+  it('refetches the document when a widget calls reload', async () => {
+    jest.mocked(apiCall).mockResolvedValue({ ok: true, status: 200, result: invoiceDetail } as Awaited<ReturnType<typeof apiCall>>)
+    render(<BillingDocumentDetailPage kind="invoice" id={INVOICE_ID} />)
+    await screen.findByRole('heading', { name: 'INV-0001' })
+
+    const props = mockSpot.mock.calls.at(-1)?.[0] as SpotProps
+    await act(async () => {
+      ;(props.context.reload as () => void)()
+    })
+
+    await waitFor(() => expect(jest.mocked(apiCall)).toHaveBeenCalledTimes(2))
+    expect(screen.getByRole('heading', { name: 'INV-0001' })).toBeInTheDocument()
+  })
+
+  it('uses detail:sales.credit_memo:header for credit memos', async () => {
+    jest.mocked(apiCall).mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: {
+        creditMemo: {
+          id: MEMO_ID, creditMemoNumber: 'CM-0001', status: null, statusEntryId: null, reason: null, issueDate: null,
+          currencyCode: 'EUR', organizationId: ORG_ID, tenantId: TENANT_ID, createdAt: null, updatedAt: null,
+        },
+        lines: [],
+        invoice: null,
+        order: null,
+        totals: { subtotalNet: eur('0'), tax: eur('0'), grandTotalNet: eur('0'), grandTotalGross: eur('0') },
+        recurringPeriod: null,
+        protected: false,
+        canManage: true,
+        updatedAt: null,
+      },
+    } as Awaited<ReturnType<typeof apiCall>>)
+    render(<BillingDocumentDetailPage kind="credit_memo" id={MEMO_ID} />)
+
+    expect(await screen.findByTestId('injection-spot')).toHaveAttribute('data-spot-id', 'detail:sales.credit_memo:header')
+    expect((mockSpot.mock.calls.at(-1)?.[0] as SpotProps).context).toMatchObject({ kind: 'credit_memo', canManage: true })
   })
 })

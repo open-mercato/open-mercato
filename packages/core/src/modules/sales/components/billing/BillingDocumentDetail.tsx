@@ -6,6 +6,9 @@ import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { FormHeader } from '@open-mercato/ui/backend/forms'
 import { ErrorMessage, LoadingMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
+import { resolveExtensionPointPattern } from '@open-mercato/shared/modules/widgets/extension-points'
+import { extensionPoints } from '@open-mercato/core/modules/sales/extension-points'
 import { Card, CardContent, CardHeader, CardTitle } from '@open-mercato/ui/primitives/card'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
@@ -37,13 +40,26 @@ export type BillingDocumentDetailData =
   | { kind: 'invoice'; detail: InvoiceDetail }
   | { kind: 'credit_memo'; detail: CreditMemoDetail }
 
+export type BillingDocumentExtensionContext = {
+  kind: BillingDocumentKind
+  documentId: string
+  record: InvoiceDetail | CreditMemoDetail
+  canManage: boolean
+  organizationId: string
+  tenantId: string
+  reload: () => void
+}
+
 function listHref(kind: BillingDocumentKind): string {
   return kind === 'invoice' ? '/backend/sales/invoices' : '/backend/sales/credit-memos'
 }
 
-function useBillingDocument(kind: BillingDocumentKind, id: string | undefined): LoadState<BillingDocumentDetailData> {
+function useBillingDocument(kind: BillingDocumentKind, id: string | undefined) {
   const scopeVersion = useOrganizationScopeVersion()
   const [state, setState] = React.useState<LoadState<BillingDocumentDetailData>>({ status: 'loading' })
+  const [reloadToken, setReloadToken] = React.useState(0)
+  const reload = React.useCallback(() => setReloadToken((token) => token + 1), [])
+  const replaceData = React.useCallback((data: BillingDocumentDetailData) => setState({ status: 'ready', data }), [])
 
   React.useEffect(() => {
     if (!id) {
@@ -51,7 +67,7 @@ function useBillingDocument(kind: BillingDocumentKind, id: string | undefined): 
       return
     }
     const controller = new AbortController()
-    setState({ status: 'loading' })
+    setState((current) => (current.status === 'ready' ? current : { status: 'loading' }))
     const endpoint = kind === 'invoice' ? '/api/sales/invoices' : '/api/sales/credit-memos'
     apiCall<unknown>(`${endpoint}/${encodeURIComponent(id)}`, { signal: controller.signal })
       .then((response) => {
@@ -74,14 +90,14 @@ function useBillingDocument(kind: BillingDocumentKind, id: string | undefined): 
         setState({ status: 'error' })
       })
     return () => controller.abort()
-  }, [id, kind, scopeVersion])
+  }, [id, kind, scopeVersion, reloadToken])
 
-  return state
+  return { state, reload, replaceData }
 }
 
 export function BillingDocumentDetailPage({ kind, id }: { kind: BillingDocumentKind; id: string | undefined }) {
   const t = useT()
-  const state = useBillingDocument(kind, id)
+  const { state, reload, replaceData } = useBillingDocument(kind, id)
   const backLabel = kind === 'invoice'
     ? t('sales.billing.invoices.detail.back', 'Back to invoices')
     : t('sales.billing.creditMemos.detail.back', 'Back to credit memos')
@@ -100,7 +116,14 @@ export function BillingDocumentDetailPage({ kind, id }: { kind: BillingDocumentK
   } else if (state.status === 'error') {
     content = <ErrorMessage label={t('sales.billing.errors.unexpected', 'Something went wrong. Try again.')} />
   } else {
-    content = <BillingDocumentDetailView data={state.data} backLabel={backLabel} />
+    content = (
+      <BillingDocumentDetailView
+        data={state.data}
+        backLabel={backLabel}
+        onDataChange={replaceData}
+        onReload={reload}
+      />
+    )
   }
 
   return (
@@ -119,7 +142,14 @@ function DetailRow({ label, children }: { label: string; children: React.ReactNo
   )
 }
 
-export function BillingDocumentDetailView({ data, backLabel }: { data: BillingDocumentDetailData; backLabel: string }) {
+export type BillingDocumentDetailViewProps = {
+  data: BillingDocumentDetailData
+  backLabel: string
+  onDataChange?: (data: BillingDocumentDetailData) => void
+  onReload?: () => void
+}
+
+export function BillingDocumentDetailView({ data, backLabel, onDataChange, onReload }: BillingDocumentDetailViewProps) {
   const t = useT()
   const locale = useLocale()
   const formatMoney = (money: Money | null | undefined) =>
@@ -173,6 +203,8 @@ export function BillingDocumentDetailView({ data, backLabel }: { data: BillingDo
           </div>
         )}
       />
+
+      <BillingDocumentHeaderSpot data={data} onDataChange={onDataChange} onReload={onReload} />
 
       <Card>
         <CardHeader>
@@ -299,5 +331,39 @@ export function BillingDocumentDetailView({ data, backLabel }: { data: BillingDo
         ) : null}
       </div>
     </div>
+  )
+}
+
+const noop = () => undefined
+
+function BillingDocumentHeaderSpot({
+  data,
+  onDataChange,
+  onReload,
+}: Pick<BillingDocumentDetailViewProps, 'data' | 'onDataChange' | 'onReload'>) {
+  const header = data.kind === 'invoice' ? data.detail.invoice : data.detail.creditMemo
+  const reload = onReload ?? noop
+  const context = React.useMemo<BillingDocumentExtensionContext>(() => ({
+    kind: data.kind,
+    documentId: header.id,
+    record: data.detail,
+    canManage: data.detail.canManage,
+    organizationId: header.organizationId,
+    tenantId: header.tenantId,
+    reload,
+  }), [data, header, reload])
+  const handleDataChange = React.useCallback((next: InvoiceDetail | CreditMemoDetail) => {
+    if (!onDataChange) return
+    if (data.kind === 'invoice') onDataChange({ kind: 'invoice', detail: next as InvoiceDetail })
+    else onDataChange({ kind: 'credit_memo', detail: next as CreditMemoDetail })
+  }, [data.kind, onDataChange])
+
+  return (
+    <InjectionSpot<BillingDocumentExtensionContext, InvoiceDetail | CreditMemoDetail>
+      spotId={resolveExtensionPointPattern(extensionPoints.hosts.billingDocumentHeader.pattern, { kind: data.kind })}
+      context={context}
+      data={data.detail}
+      onDataChange={handleDataChange}
+    />
   )
 }

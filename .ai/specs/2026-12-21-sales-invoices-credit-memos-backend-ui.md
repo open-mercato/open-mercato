@@ -84,7 +84,7 @@ All new route files export per-method `metadata` and `openApi`, validate with zo
 |---|---|---|
 | `GET /api/sales/invoices` | `sales.invoices.view` (was `.manage`) | Unchanged response plus `credited: MoneyInput`. New filters `status`, `issueDateFrom`, `issueDateTo`; `search` also matches the order number. |
 | `GET /api/sales/credit-memos` | `sales.credit_memos.view` (was `.manage`) | Unchanged response; filters as above plus the existing `invoiceId`, `orderId`. |
-| `GET /api/sales/invoices/{id}` | `sales.invoices.view` | `{ invoice, lines[], creditMemos[] (id, number, issueDate, total), order: { id, orderNumber, customerName } \| null, totals: { subtotalNet, tax, grandTotalGross, credited, paid, outstanding } (MoneyInput), recurringPeriod: { index, start, end } \| null, protected: boolean, updatedAt }`. `404` outside scope. |
+| `GET /api/sales/invoices/{id}` | `sales.invoices.view` | `{ invoice (with `organizationId`, `tenantId`), lines[], creditMemos[] (id, number, issueDate, total), order: { id, orderNumber, customerName } \| null, totals: { subtotalNet, tax, grandTotalGross, credited, paid, outstanding } (MoneyInput), recurringPeriod: { index, start, end } \| null, protected: boolean, updatedAt }`. `404` outside scope. |
 | `GET /api/sales/credit-memos/{id}` | `sales.credit_memos.view` | `{ creditMemo, lines[], invoice: { id, invoiceNumber } \| null, order: {…} \| null, totals, recurringPeriod, protected, updatedAt }`. |
 | `POST /api/sales/orders/{id}/invoices/preview` | `sales.invoices.manage` | Body `{ issueDate? }`. `200 { lines[], totals }` (`MoneyInput`) from the same builder; no write, no mutation guard; the same refusals as the issue route, returned as `409`. |
 | `POST /api/sales/orders/{id}/invoices` | `sales.invoices.manage` | Body `{ issueDate?, dueDate?, statusEntryId? }`, optimistic-lock header with the order's `updatedAt`. `201 { invoiceId }`. `409 order_is_recurring` (recurring orders are invoiced by their schedule), `409 order_already_invoiced` (the order has a non-deleted invoice that its credit memos do not fully cover; D5 — an invoice credited in full no longer counts, so a corrected invoice can be issued), `409 order_has_no_lines`, `409 optimistic_lock_conflict`. Mutation guard: `resourceKind: 'sales.invoice'`, `operation: 'create'`. |
@@ -105,6 +105,10 @@ The generic `POST /api/sales/invoices` keeps accepting any number of invoices pe
 - **Order detail → *Invoices* tab** (`OrderBillingDocumentsSection`, shown with `sales.invoices.view`): the order's invoices and credit memos in two compact tables; toolbar *Issue invoice* (disabled with the refusal reason for recurring, already invoiced or empty orders); row action *Credit in full*. Writes go through the page's `useGuardedMutation` / `useSalesDocumentMutation`; results refresh the tab and the order's money via `emitSalesDocumentDataRefresh`.
 - **Issue dialogs:** *Issue invoice* asks for issue date (default today), due date and status, and shows the server-computed totals before confirming, from the preview route; *Credit in full* asks for the reason and shows the invoice's total and what is already credited.
 - **Recurring orders:** *Billing periods* numbers become links to the detail pages when `canViewInvoices` / `canViewCreditMemos` (#13504).
+- **Extension points for other modules** (requested by a maintainer, so a ledger integration can show a posting status and a *Post to ledger* action on these pages instead of adding a second invoice list):
+  - `detail:sales.{kind}:header` (`kind` = `invoice` or `credit_memo`): a render-widget spot directly below the detail header. Context: `kind`, `documentId`, `record` (the detail payload), `canManage`, `organizationId`, `tenantId`, `reload()`. `onDataChange` updates the in-page record only; widget writes enforce their own authorization and call `reload()` afterwards.
+  - `sales.invoices` and `sales.credit_memos` DataTable extension ids on the list tables (also used by the order *Invoices* tab), so columns, row actions and filters can be injected.
+  - All three are declared in `extension-points.ts`. They are additive and become stable contract surfaces once released.
 - i18n under `sales.billing.*` in every sales locale (en, de, es, pl, ko); DS tokens and primitives only (`StatusBadge`, `Alert`, `LoadingMessage`, `ErrorMessage`).
 
 ## 📝 Edge Cases & Failure Scenarios
@@ -145,6 +149,7 @@ The generic `POST /api/sales/invoices` keeps accepting any number of invoices pe
 - Behaviour change: the invoice and credit-memo list routes and notes declare *view* instead of *manage*. *Manage* stays accepted through the deprecated legacy bridge (`earliest-removal=0.13.0`), documented in `upgrade-notes/unreleased/`.
 - Search results for invoices and credit memos open the new detail pages instead of the order.
 - No event, spot id, DI name, import path or command id is renamed or removed; `buildRecurringDocumentInput` stays exported.
+- New, additive extension points: the `detail:sales.{kind}:header` spot (invoice, credit memo) and the `sales.invoices` / `sales.credit_memos` DataTable ids.
 
 ## 📋 Phasing
 
@@ -194,4 +199,5 @@ The generic `POST /api/sales/invoices` keeps accepting any number of invoices pe
 - Created from issue #100 as the follow-up of the recurring orders spec (#13504). Decisions D1–D7 recorded from the author's answers: one phased spec; standalone pages plus an order tab; new *view* features; recurring links to detail pages; whole-order invoicing only (partial is future); line editing waits for PR #13627 and #8067; PDF, email and an accounting register are out of scope.
 - Revised after an independent review: the read-gate change uses the `legacyRequireFeatures` bridge instead of an upgrade action; attachments, notes, custom fields and search join the read surfaces moved to *view*; *Credit in full* refuses any invoice that already has a credit memo and locks the invoice row; an invoice credited in full no longer blocks issuing a new one; the issue preview is its own route; issue routes run with the request's command context and the write-key pin; the builder is re-exported, not generalized; PR #12879 is a precondition for every phase.
 - Phase 1 detail pages are read-only; attachments and custom fields move to Phase 3 with the header edit dialog.
+- Added the `detail:sales.{kind}:header` spot on the invoice and credit memo pages and DataTable extension ids on their lists, at a maintainer's request, for ledger posting status and actions.
 - D8: this spec moves only the API routes and notes to *view*; custom fields, search results and note attachments stay on *manage* until a separate follow-up spec adds alternative feature sets to the `entities`, `search` and attachments contracts (the target).

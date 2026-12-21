@@ -15,6 +15,7 @@ import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/u
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { extensionPoints } from '@open-mercato/core/modules/sales/extension-points'
 import { formatPriceWithCurrency } from '../PriceWithCurrency'
 import {
   billingDocumentHref,
@@ -206,6 +207,9 @@ export function BillingDocumentsTable({ kind, orderId, title, reloadToken = 0 }:
 
   return (
     <DataTable<BillingDocumentRow>
+      extensionTableId={kind === 'invoice'
+        ? extensionPoints.hosts.invoicesTable.tableId
+        : extensionPoints.hosts.creditMemosTable.tableId}
       title={title ?? defaultTitle}
       columns={columns}
       data={rows}
