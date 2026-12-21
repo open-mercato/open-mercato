@@ -75,6 +75,7 @@ import {
 } from './encrypted-sort'
 import { resolveListCountCap } from './count-cap'
 import { registerExportContinuation, type ExportPage } from './export-continuation'
+import type { ScopedIdRead } from './scoped-id-read-batch'
 import { getSortFields, resolveBaseSortExpression } from './sort-fields'
 import { mapWithConcurrency } from './bounded-decrypt'
 import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from './row-access'
@@ -454,7 +455,7 @@ export class BasicQueryEngine implements QueryEngine {
     private resolveAccessScopeFieldHookFn?: AccessScopeFieldHookResolver,
   ) {
     if (new.target === BasicQueryEngine) {
-      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts) => runReadWithFallback(() => this.executeQuery(entity, opts, true)))
+      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts, readIds) => runReadWithFallback(() => this.executeQuery(entity, opts, true, readIds)))
     }
   }
 
@@ -567,8 +568,8 @@ export class BasicQueryEngine implements QueryEngine {
   }
 
   private executeQuery<T>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>>
-  private executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly: true): Promise<ExportPage<T>>
-  private async executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly = false): Promise<ExportPage<T>> {
+  private executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly: true, readIds?: ScopedIdRead): Promise<ExportPage<T>>
+  private async executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly = false, readIds?: ScopedIdRead): Promise<ExportPage<T>> {
     await validateQueryFieldAccess(
       resolveAccessScopeFieldHook(this.resolveAccessScopeFieldHookFn),
       String(entity),
@@ -601,7 +602,7 @@ export class BasicQueryEngine implements QueryEngine {
     }
     // Strip extensions from effectiveOpts so they don't propagate to sub-queries
     const { extensions: _ext, ...coreOpts } = effectiveOpts
-    if (rowsOnly) return this.queryCore<T>(entity, coreOpts, false, true)
+    if (rowsOnly) return this.queryCore<T>(entity, coreOpts, false, true, readIds)
     let queryResult = await this.queryCore<T>(entity, coreOpts, false)
 
     // --- UMES query extension: after-query pipeline ---
@@ -627,12 +628,13 @@ export class BasicQueryEngine implements QueryEngine {
   }
 
   private queryCore<T>(entity: EntityId, opts: QueryOptions, retriedSearchTokenMode: boolean): Promise<QueryResult<T>>
-  private queryCore<T>(entity: EntityId, opts: QueryOptions, retriedSearchTokenMode: boolean, rowsOnly: boolean): Promise<ExportPage<T>>
+  private queryCore<T>(entity: EntityId, opts: QueryOptions, retriedSearchTokenMode: boolean, rowsOnly: boolean, readIds?: ScopedIdRead): Promise<ExportPage<T>>
   private async queryCore<T = any>(
     entity: EntityId,
     opts: QueryOptions,
     retriedSearchTokenMode: boolean,
     rowsOnly = false,
+    readIds?: ScopedIdRead,
   ): Promise<ExportPage<T>> {
     // Heuristic: map '<module>:user' -> table 'users'
     const table = resolveEntityTableName(this.em, entity)
@@ -2055,7 +2057,11 @@ export class BasicQueryEngine implements QueryEngine {
       }
     } else {
       const dataQuery = qFull.limit(pageSize).offset((page - 1) * pageSize)
-      const items = await dataQuery.execute() as ResultRow[]
+      const items = readIds && opts.decryptEncryptedFields === false && requestedFields?.length === 1 && requestedFields[0] === 'id'
+        ? (await readIds(db, dataQuery, 'id', async () =>
+          (await dataQuery.execute() as ResultRow[]).map((row) => row.id).filter((id): id is string => typeof id === 'string')))
+          .map((id) => ({ id }))
+        : await dataQuery.execute() as ResultRow[]
       normalizeCfJsonAliases(items)
       stripCfSortAliases(items)
       pagedItems = decryptPayload
@@ -2107,7 +2113,7 @@ export class BasicQueryEngine implements QueryEngine {
           this.searchAvailabilityInstance = null
           clearSearchTokenDictionaryCache()
           clearSearchTokenPresenceCache()
-          return this.queryCore<T>(entity, opts, true, rowsOnly)
+          return this.queryCore<T>(entity, opts, true, rowsOnly, readIds)
         }
       }
       throw err
