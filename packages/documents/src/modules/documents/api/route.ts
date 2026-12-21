@@ -86,6 +86,7 @@ const documentListItemSchema = z.object({
   sharedWithCount: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  lastActivityAt: z.string().optional(),
   relationshipTier: z.enum(['owner', 'editor', 'commenter', 'viewer']).nullable(),
   capabilities: capabilitiesSchema,
 })
@@ -249,6 +250,7 @@ export async function GET(request: Request): Promise<Response> {
       const visibleRow = visibleRowsById.get(id)
       const relationshipTier = visibleRow?.relationshipTier ?? null
       const archivedAt = readNullableDate(document, 'archivedAt', 'archived_at')
+      const updatedAt = readDate(document, 'updatedAt', 'updated_at')
       return {
         id,
         title: readString(document, 'title') ?? '',
@@ -261,7 +263,8 @@ export async function GET(request: Request): Promise<Response> {
         isFavorite: favoriteDocumentIds.has(id),
         sharedWithCount: shareCounts.get(id) ?? 0,
         createdAt: readDate(document, 'createdAt', 'created_at'),
-        updatedAt: readDate(document, 'updatedAt', 'updated_at'),
+        updatedAt,
+        lastActivityAt: readNullableDate(visibleRow ?? {}, 'lastActivityAt') ?? updatedAt,
         relationshipTier,
         capabilities: deriveDocumentCapabilities({
           relationshipTier,
