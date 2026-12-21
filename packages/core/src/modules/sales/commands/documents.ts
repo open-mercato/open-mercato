@@ -146,7 +146,7 @@ import { resolveConvertedOrderFeeTotals } from "../lib/convertedOrderTotals";
 import {
   answerRecordedDocumentCreationKey,
   findDocumentCreationKey,
-  isDocumentCreationKeyViolation,
+  lockDocumentCreationKey,
   markDocumentCreationKeysRemoved,
   recordDocumentCreationKey,
   restoreDocumentCreationKey,
@@ -299,52 +299,49 @@ function readDocumentCreateReplay(ctx: CommandRuntimeContext, scope: { tenantId:
 
 type DocumentCreationKeyLookup = { tenantId: string; organizationId: string; creationKey: string };
 
-/** A shortcut only: the ledger insert in the document's own transaction is the guard. */
-async function findRecordedDocumentCreation(
-  ctx: CommandRuntimeContext,
-  lookup: DocumentCreationKeyLookup,
-  documentKind: "order" | "quote",
-): Promise<string | null> {
-  const fresh = (ctx.container.resolve("em") as EntityManager).fork();
-  const recorded = await findDocumentCreationKey(fresh, lookup, { disableIdentityMap: true });
-  return recorded ? answerRecordedDocumentCreationKey(recorded, documentKind) : null;
-}
+type AfterDocumentCommit = (effect: () => Promise<void>) => Promise<void>;
 
-async function writeDocumentCreationKey(
+async function runKeyedDocumentCreate<TResult extends object>(
   em: EntityManager,
-  lookup: DocumentCreationKeyLookup,
-  document: { kind: "order" | "quote"; id: string },
-  replayed: boolean,
-): Promise<void> {
-  await em.flush();
-  const scope = { tenantId: lookup.tenantId, organizationId: lookup.organizationId };
-  if (replayed) {
-    await restoreDocumentCreationKey(em, { ...scope, documentKind: document.kind, documentId: document.id });
-    return;
-  }
-  await recordDocumentCreationKey(em, { ...lookup, documentKind: document.kind, documentId: document.id });
-}
-
-/**
- * A create that lost the ledger insert to a concurrent create with the same key has
- * rolled back in full; it answers from the ledger row the winner committed.
- */
-async function runKeyedDocumentCreate(
-  ctx: CommandRuntimeContext,
   creationKey: DocumentCreationKeyLookup | null,
   replayed: boolean,
   documentKind: "order" | "quote",
-  write: () => Promise<void>,
-): Promise<string | null> {
-  try {
-    await write();
-    return null;
-  } catch (err) {
-    if (!creationKey || replayed || !isDocumentCreationKeyViolation(err)) throw err;
-    const recordedId = await findRecordedDocumentCreation(ctx, creationKey, documentKind);
-    if (!recordedId) throw err;
-    return recordedId;
+  write: (afterCommit: AfterDocumentCommit, documentId?: string) => Promise<TResult>,
+  duplicate: (documentId: string) => TResult,
+  beforeClaim: () => Promise<void>,
+): Promise<TResult> {
+  if (!creationKey) return write(async (effect) => effect());
+  const effects: Array<() => Promise<void>> = [];
+  const callerTransaction = em.isInTransaction();
+  let result: TResult | undefined;
+  await withAtomicFlush(em, [async () => {
+    await lockDocumentCreationKey(em, creationKey);
+    if (!replayed) {
+      const recorded = await findDocumentCreationKey(em, creationKey, {
+        lockMode: LockMode.PESSIMISTIC_WRITE,
+        disableIdentityMap: true,
+      });
+      if (recorded) {
+        result = duplicate(await answerRecordedDocumentCreationKey(recorded, documentKind));
+        return;
+      }
+    }
+    const documentId = replayed ? undefined : randomUUID();
+    if (documentId) {
+      await beforeClaim();
+      await recordDocumentCreationKey(em, { ...creationKey, documentKind, documentId });
+    }
+    result = await write(async (effect) => { effects.push(effect); }, documentId);
+  }], { transaction: true });
+  if (!result) throw new Error("[internal] Document creation transaction returned no result");
+  const publish = async () => {
+    for (const effect of effects) await effect();
+  };
+  if (effects.length) {
+    if (callerTransaction) await deferAfterTransactionCommit(em, publish);
+    else await publish();
   }
+  return result;
 }
 
 function buildDocumentCreateReplay(
@@ -6055,18 +6052,17 @@ const createQuoteCommand = {
       ? { tenantId: initial.tenantId, organizationId: initial.organizationId, creationKey: initial.creationKey }
       : null;
     const replayingCreate = Boolean(readDocumentCreateReplay(ctx, initial));
-    if (creationKey && !replayingCreate) {
-      ensureQuoteScope(ctx, initial.organizationId, initial.tenantId);
-      const recordedQuoteId = await findRecordedDocumentCreation(ctx, creationKey, "quote");
-      if (recordedQuoteId) return { quoteId: recordedQuoteId, duplicate: true };
-    }
+    if (creationKey) ensureQuoteScope(ctx, initial.organizationId, initial.tenantId);
+    const em = creationKey && ctx.transactionalEm
+      ? ctx.transactionalEm
+      : (ctx.container.resolve("em") as EntityManager).fork();
+    return runKeyedDocumentCreate<CreateQuoteResult>(em, creationKey, replayingCreate, "quote", async (afterCommit, claimedDocumentId) => {
     const quoteNumber = await resolveDocumentCreateNumber(ctx, initial, "quote", initial.quoteNumber);
     const parsed = quoteCreateSchema.parse({ ...initial, quoteNumber });
     const ensuredQuoteNumber = parsed.quoteNumber ?? quoteNumber;
     if (!ensuredQuoteNumber) {
       throw new CrudHttpError(400, { error: "Quote number is required." });
     }
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
     const {
       customerSnapshot: resolvedCustomerSnapshot,
       billingAddressSnapshot: resolvedBillingSnapshot,
@@ -6089,7 +6085,7 @@ const createQuoteCommand = {
       })),
     );
     const replay = readDocumentCreateReplay(ctx, parsed);
-    const quoteId = replay?.id ?? randomUUID();
+    const quoteId = replay?.id ?? claimedDocumentId ?? randomUUID();
     const hasAddressEdit = hasPrimaryAddressCustomEdit(parsed);
     const quote = em.create(SalesQuote, {
       id: quoteId,
@@ -6307,7 +6303,7 @@ const createQuoteCommand = {
     let createdLines: SalesQuoteLine[] = [];
     let recurrence: QuoteRecurrenceSnapshot | null | undefined;
     let createdSnapshot: QuoteGraphSnapshot | null = null;
-    const recordedQuoteId = await runKeyedDocumentCreate(ctx, creationKey, replayingCreate, "quote", () => withAtomicFlush(
+    await withAtomicFlush(
       em,
       [
         async () => {
@@ -6318,7 +6314,13 @@ const createQuoteCommand = {
             });
           }
           em.persist(quote);
-          if (creationKey) await writeDocumentCreationKey(em, creationKey, { kind: "quote", id: quote.id }, replayingCreate);
+          if (creationKey && replayingCreate) {
+            await em.flush();
+            await restoreDocumentCreationKey(em, {
+              tenantId: creationKey.tenantId, organizationId: creationKey.organizationId,
+              documentKind: "quote", documentId: quote.id,
+            });
+          }
           ({ createdLines, linesWithCustomFields } = await replaceQuoteLines(
             em,
             quote,
@@ -6367,9 +6369,9 @@ const createQuoteCommand = {
         }] : []),
       ],
       { transaction: true },
-    ));
-    if (recordedQuoteId) return { quoteId: recordedQuoteId, duplicate: true };
+    );
 
+    await afterCommit(async () => {
     // Create notification for users with sales.quotes.manage feature
     try {
       const notificationService = resolveNotificationService(ctx.container);
@@ -6440,10 +6442,15 @@ const createQuoteCommand = {
       "created",
     );
 
+    });
+
     const result: CreateQuoteResult = { quoteId: quote.id, ...(recurrence ? { recurrence } : {}) };
     documentCreateLineIds.set(result, createdLines.map((line) => line.id));
     if (createdSnapshot) lockedQuoteGraphSnapshots.set(result, { before: null, after: createdSnapshot });
     return result;
+    }, (quoteId) => ({ quoteId, duplicate: true }), async () => {
+      if (initial.quoteNumber !== undefined) await ensureDocumentNumberEditPermission(ctx, initial);
+    });
   },
   captureAfter: async (_input, result, ctx) =>
     result.duplicate ? null : captureLockedQuoteGraphAfter(ctx, result, result.quoteId, result.recurrence ?? null),
@@ -7700,11 +7707,11 @@ const createOrderCommand = {
       ? { tenantId: initial.tenantId, organizationId: initial.organizationId, creationKey: initial.creationKey }
       : null;
     const replayingCreate = Boolean(readDocumentCreateReplay(ctx, initial));
-    if (creationKey && !replayingCreate) {
-      ensureOrderScope(ctx, initial.organizationId, initial.tenantId);
-      const recordedOrderId = await findRecordedDocumentCreation(ctx, creationKey, "order");
-      if (recordedOrderId) return { orderId: recordedOrderId, duplicate: true };
-    }
+    if (creationKey) ensureOrderScope(ctx, initial.organizationId, initial.tenantId);
+    const em = creationKey && ctx.transactionalEm
+      ? ctx.transactionalEm
+      : (ctx.container.resolve("em") as EntityManager).fork();
+    return runKeyedDocumentCreate<CreateOrderResult>(em, creationKey, replayingCreate, "order", async (afterCommit, claimedDocumentId) => {
     if (deprecatedPaymentLedgerFields.length && !warnedDeprecatedOrderPaymentLedgerInput) {
       warnedDeprecatedOrderPaymentLedgerInput = true
       logger.warn("sales.orders.create ignored deprecated payment ledger input", {
@@ -7722,7 +7729,6 @@ const createOrderCommand = {
     if (!ensuredOrderNumber) {
       throw new CrudHttpError(400, { error: "Order number is required." });
     }
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
     // Soft-resolve the cache so the per-order status/fulfillment/payment dictionary lookups are
     // memoized across a bulk import; degrades to a straight EM read when no cache is registered.
     const dictionaryCache = ctx.container.resolve("cache", { allowUnregistered: true }) as
@@ -7751,7 +7757,7 @@ const createOrderCommand = {
     );
 
     const replay = readDocumentCreateReplay(ctx, parsed);
-    const orderId = replay?.id ?? randomUUID()
+    const orderId = replay?.id ?? claimedDocumentId ?? randomUUID()
     if (parsed.recurrence) {
       await assertRecurringOrderStatusAllowed(
         em,
@@ -8020,7 +8026,7 @@ const createOrderCommand = {
     let createdLines: SalesOrderLine[] = [];
     let recurrence: OrderRecurrenceSnapshot | null | undefined;
     let createdSnapshot: OrderGraphSnapshot | null = null;
-    const recordedOrderId = await runKeyedDocumentCreate(ctx, creationKey, replayingCreate, "order", () => withAtomicFlush(
+    await withAtomicFlush(
       em,
       [
         async () => {
@@ -8031,7 +8037,13 @@ const createOrderCommand = {
             });
           }
           em.persist(order);
-          if (creationKey) await writeDocumentCreationKey(em, creationKey, { kind: "order", id: order.id }, replayingCreate);
+          if (creationKey && replayingCreate) {
+            await em.flush();
+            await restoreDocumentCreationKey(em, {
+              tenantId: creationKey.tenantId, organizationId: creationKey.organizationId,
+              documentKind: "order", documentId: order.id,
+            });
+          }
           ({ createdLines, linesWithCustomFields } = await replaceOrderLines(
             em,
             order,
@@ -8080,9 +8092,9 @@ const createOrderCommand = {
         }] : []),
       ],
       { transaction: true },
-    ));
-    if (recordedOrderId) return { orderId: recordedOrderId, duplicate: true };
+    );
 
+    await afterCommit(async () => {
     // Create notification for users with sales.orders.manage feature
     if (!replayingCreate) try {
       const notificationService = resolveNotificationService(ctx.container);
@@ -8159,6 +8171,8 @@ const createOrderCommand = {
       restoredFromDeletion: replayingCreate,
     });
 
+    });
+
     const result: CreateOrderResult = {
       orderId: order.id,
       ...(recurrence ? { recurrence } : {}),
@@ -8176,6 +8190,9 @@ const createOrderCommand = {
     documentCreateLineIds.set(result, createdLines.map((line) => line.id));
     if (createdSnapshot) lockedOrderGraphSnapshots.set(result, { before: null, after: createdSnapshot });
     return result;
+    }, (orderId) => ({ orderId, duplicate: true }), async () => {
+      if (initial.orderNumber !== undefined) await ensureDocumentNumberEditPermission(ctx, initial);
+    });
   },
   captureAfter: async (_input, result, ctx) =>
     result.duplicate ? null : captureLockedOrderGraphAfter(ctx, result, result.orderId, result.recurrence ?? null),

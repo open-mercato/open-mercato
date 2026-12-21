@@ -20,6 +20,16 @@ export function isDocumentCreationKeyViolation(err: unknown): boolean {
   return isUniqueViolation(err, DOCUMENT_CREATION_KEY_SCOPE_UNIQUE) || isUniqueViolation(err, DOCUMENT_CREATION_KEY_DOCUMENT_UNIQUE)
 }
 
+export async function lockDocumentCreationKey(
+  em: EntityManager,
+  scope: DocumentCreationKeyScope & { creationKey: string },
+): Promise<void> {
+  if (!em.isInTransaction()) throw new Error('[internal] Document creation key lock requires the document transaction')
+  await em.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+    JSON.stringify(['sales.document.creation', scope.tenantId, scope.organizationId, scope.creationKey]),
+  ])
+}
+
 export async function findDocumentCreationKey(
   em: EntityManager,
   lookup: DocumentCreationKeyScope & { creationKey: string },

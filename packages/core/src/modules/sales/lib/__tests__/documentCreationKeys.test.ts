@@ -9,6 +9,7 @@ import {
   answerRecordedDocumentCreationKey,
   findDocumentCreationKey,
   isDocumentCreationKeyViolation,
+  lockDocumentCreationKey,
   markDocumentCreationKeysRemoved,
   recordDocumentCreationKey,
   resolveDocumentCreationKeyReplay,
@@ -68,6 +69,22 @@ describe('document creation key helpers', () => {
     expect(isDocumentCreationKeyViolation(driverError('sales_orders_number_unique'))).toBe(false)
     expect(isDocumentCreationKeyViolation(Object.assign(new Error('fk'), { code: '23503', constraint: DOCUMENT_CREATION_KEY_SCOPE_UNIQUE }))).toBe(false)
     expect(isDocumentCreationKeyViolation(null)).toBe(false)
+  })
+
+  it('locks the exact scoped opaque key on the document transaction before a claim', async () => {
+    const execute = jest.fn(async () => undefined)
+    const em = { isInTransaction: () => true, execute }
+    await lockDocumentCreationKey(em as never, { ...scope, creationKey: 'opaque:key:with:separators' })
+    expect(execute).toHaveBeenCalledWith('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+      JSON.stringify(['sales.document.creation', TENANT_ID, ORG_ID, 'opaque:key:with:separators']),
+    ])
+  })
+
+  it('refuses to acquire a transaction key lock outside a transaction', async () => {
+    const execute = jest.fn()
+    await expect(lockDocumentCreationKey({ isInTransaction: () => false, execute } as never, { ...scope, creationKey: 'key' }))
+      .rejects.toThrow('requires the document transaction')
+    expect(execute).not.toHaveBeenCalled()
   })
 
   it('reads the ledger by tenant, organization and key, forwarding the read options', async () => {

@@ -1,3 +1,5 @@
+import { transactionCommitSubscriber } from '@open-mercato/shared/lib/db/afterCommit'
+import { LockMode } from '@mikro-orm/core'
 /** @jest-environment node */
 
 import { asValue, createContainer, InjectionMode } from 'awilix'
@@ -10,6 +12,7 @@ import {
   findDocumentCreationKey,
   recordDocumentCreationKey,
 } from '../../lib/documentCreationKeys'
+import { SalesOrder, SalesQuote } from '../../data/entities'
 import { orderCreateSchema, quoteCreateSchema, orderUpdateSchema, quoteUpdateSchema } from '../../data/validators'
 
 jest.mock('#generated/entities.ids.generated', () => ({
@@ -104,17 +107,18 @@ function buildHarness() {
   const em: Record<string, unknown> = {}
   Object.assign(em, {
     fork: () => em,
-    create: (_entity: unknown, data: Record<string, unknown>) => ({ ...data }),
-    persist: () => undefined,
+    create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
+    persist: jest.fn(),
+    execute: jest.fn(async () => undefined),
     find: async () => [],
     findOne: async () => null,
     nativeDelete: async () => 0,
     remove: jest.fn(),
     flush: async () => undefined,
     isInTransaction: () => inTransaction,
-    begin: async () => { inTransaction = true },
-    commit: async () => { inTransaction = false },
-    rollback: async () => { inTransaction = false },
+    begin: jest.fn(async () => { inTransaction = true }),
+    commit: jest.fn(async () => { inTransaction = false }),
+    rollback: jest.fn(async () => { inTransaction = false }),
     getReference: (_entity: unknown, id: unknown) => ({ id }),
   })
   const numberGenerator = { generate: jest.fn(async () => ({ number: 'DOC-1' })) }
@@ -134,7 +138,7 @@ function buildHarness() {
     selectedOrganizationId: TEST_ORG_ID,
     organizationIds: [TEST_ORG_ID],
   }
-  return { ctx, numberGenerator, emitEvent }
+  return { ctx, numberGenerator, emitEvent, em: em as unknown as { create: jest.Mock; persist: jest.Mock; execute: jest.Mock; begin: jest.Mock; commit: jest.Mock; rollback: jest.Mock; isInTransaction(): boolean } }
 }
 
 const line = {
@@ -178,7 +182,8 @@ describe('sales document creation key', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
-    mockedFind.mockResolvedValue(null)
+    mockedFind.mockReset().mockResolvedValue(null)
+    mockedRecord.mockReset().mockResolvedValue(undefined)
   })
 
   it('leaves an unkeyed order create unchanged and never touches the ledger', async () => {
@@ -211,7 +216,7 @@ describe('sales document creation key', () => {
     expect(mockedFind).toHaveBeenCalledWith(
       expect.anything(),
       { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID, creationKey: 'checkout:attempt-1' },
-      { disableIdentityMap: true },
+      { disableIdentityMap: true, lockMode: LockMode.PESSIMISTIC_WRITE },
     )
     expect(mockedRecord).toHaveBeenCalledTimes(1)
     expect(mockedRecord).toHaveBeenCalledWith(expect.anything(), {
@@ -288,16 +293,16 @@ describe('sales document creation key', () => {
     expect(JSON.stringify(report)).not.toContain('checkout:attempt-1')
   })
 
-  it('answers a lost ledger insert from a fresh ledger read, with no notification', async () => {
-    const { ctx } = buildHarness()
-    mockedFind.mockResolvedValueOnce(null).mockResolvedValueOnce(ledgerRow())
-    mockedRecord.mockRejectedValueOnce(uniqueViolation('sales_document_creation_keys_scope_key_unique'))
-    const result = await getHandler('sales.orders.create').execute(
-      buildInput({ creationKey: 'checkout:attempt-1' }) as never,
-      ctx,
-    )
-    expect(result).toEqual({ orderId: RECORDED_ID, duplicate: true })
-    expect(mockedFind).toHaveBeenCalledTimes(2)
+  it('rolls back an unexpected ledger conflict before allocating rather than masking it after allocation', async () => {
+    const { ctx, numberGenerator, em } = buildHarness()
+    const violation = uniqueViolation('sales_document_creation_keys_scope_key_unique')
+    mockedRecord.mockRejectedValueOnce(violation)
+    await expect(getHandler('sales.orders.create').execute(buildInput({ creationKey: 'checkout:attempt-1' }) as never, ctx))
+      .rejects.toBe(violation)
+    expect(numberGenerator.generate).not.toHaveBeenCalled()
+    expect(em.create).not.toHaveBeenCalled()
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(mockedFind).toHaveBeenCalledTimes(1)
     expect(mockCreateForFeature).not.toHaveBeenCalled()
     expect(mockedSideEffects).not.toHaveBeenCalled()
   })
@@ -319,6 +324,108 @@ describe('sales document creation key', () => {
       getHandler('sales.orders.create').execute(buildInput({ creationKey: 'checkout:attempt-1' }) as never, ctx),
     ).rejects.toBe(violation)
     expect(mockedFind).toHaveBeenCalledTimes(1)
+  })
+
+  describe.each(['order', 'quote'] as const)('%s key arbitration ordering', (kind) => {
+    it.each(['explicit', 'automatic'] as const)('serializes same-key handlers before %s numbering or any header creation', async (mode) => {
+      const first = buildHarness()
+      const second = buildHarness()
+      first.ctx.systemActor = true
+      second.ctx.systemActor = true
+      let row: LedgerRow = null
+      let pending: Promise<void> = Promise.resolve()
+      const claims: string[] = []
+      for (const test of [first, second]) {
+        let release: (() => void) | undefined
+        test.em.execute.mockImplementation(async (sql: string, params: string[]) => {
+          expect(test.em.isInTransaction()).toBe(true)
+          expect(sql).toBe('select pg_advisory_xact_lock(hashtextextended(?, 0))')
+          expect(params).toEqual([JSON.stringify(['sales.document.creation', TEST_TENANT_ID, TEST_ORG_ID, 'same-key'])])
+          const previous = pending
+          pending = new Promise<void>((resolve) => { release = resolve })
+          await previous
+        })
+        const commit = test.em.commit.getMockImplementation()!
+        test.em.commit.mockImplementation(async () => { await commit(); release?.() })
+        const rollback = test.em.rollback.getMockImplementation()!
+        test.em.rollback.mockImplementation(async () => { await rollback(); release?.() })
+      }
+      mockedFind.mockImplementation(async () => row)
+      mockedRecord.mockImplementation(async (_em, entry) => {
+        claims.push(entry.documentId)
+        row = ledgerRow({ ...entry, state: 'created' })
+      })
+      const data = buildInput({ creationKey: 'same-key', ...(mode === 'explicit' ? { [`${kind}Number`]: 'EXPLICIT-42' } : {}) })
+      const handler = getHandler(`sales.${kind}s.create`)
+
+      const answers = await Promise.all([
+        handler.execute(data as never, first.ctx),
+        handler.execute(data as never, second.ctx),
+      ])
+
+      expect(answers.map((answer) => answer[`${kind}Id`])).toEqual([claims[0], claims[0]])
+      expect(answers.filter((answer) => answer.duplicate)).toHaveLength(1)
+      expect(mockedRecord).toHaveBeenCalledTimes(1)
+      expect(first.numberGenerator.generate.mock.calls.length + second.numberGenerator.generate.mock.calls.length).toBe(mode === 'automatic' ? 1 : 0)
+      expect(first.em.execute.mock.invocationCallOrder[0]).toBeLessThan(mockedRecord.mock.invocationCallOrder[0])
+      expect(mockedRecord.mock.invocationCallOrder[0]).toBeLessThan(first.em.create.mock.invocationCallOrder[0])
+      if (mode === 'automatic') expect(mockedRecord.mock.invocationCallOrder[0]).toBeLessThan(first.numberGenerator.generate.mock.invocationCallOrder[0])
+      expect(second.em.create).not.toHaveBeenCalled()
+      expect(second.em.persist).not.toHaveBeenCalled()
+      expect(mockCreateForFeature).toHaveBeenCalledTimes(1)
+      expect(first.em.commit).toHaveBeenCalledTimes(1)
+      expect(second.em.commit).toHaveBeenCalledTimes(1)
+      expect(first.em.commit.mock.invocationCallOrder[0]).toBeLessThan(mockCreateForFeature.mock.invocationCallOrder[0])
+    })
+
+    it('checks explicit-number permission before mutating a new claim', async () => {
+      const { ctx, em, numberGenerator } = buildHarness()
+      await expect(getHandler(`sales.${kind}s.create`).execute(buildInput({ creationKey: 'key', [`${kind}Number`]: 'MANUAL' }) as never, ctx))
+        .rejects.toMatchObject({ status: 403 })
+      expect(mockedRecord).not.toHaveBeenCalled()
+      expect(em.persist).not.toHaveBeenCalled()
+      expect(numberGenerator.generate).not.toHaveBeenCalled()
+    })
+
+    it('rethrows an unrelated header-number constraint after its claim and rolls back without publishing effects', async () => {
+      const { ctx, em } = buildHarness()
+      const violation = uniqueViolation(kind === 'order' ? 'sales_orders_number_unique' : 'sales_quotes_number_unique')
+      const actualCreate = em.create.getMockImplementation()!
+      em.create.mockImplementation((entity: unknown, data: Record<string, unknown>) => {
+        if (entity === (kind === 'order' ? SalesOrder : SalesQuote)) throw violation
+        return actualCreate(entity, data)
+      })
+
+      await expect(getHandler(`sales.${kind}s.create`).execute(buildInput({ creationKey: 'new-key' }) as never, ctx)).rejects.toBe(violation)
+
+      expect(mockedRecord).toHaveBeenCalledTimes(1)
+      expect(em.rollback).toHaveBeenCalledTimes(1)
+      expect(em.commit).not.toHaveBeenCalled()
+      expect(mockCreateForFeature).not.toHaveBeenCalled()
+      expect(mockedSideEffects).not.toHaveBeenCalled()
+    })
+  })
+
+  it.each(['commit', 'rollback'] as const)('uses the supplied document transaction and publishes keyed effects only after caller %s', async (outcome) => {
+    const { ctx, em } = buildHarness()
+    const transaction = {}
+    Object.assign(em, {
+      getContext: () => em,
+      getTransactionContext: () => transaction,
+      getEventManager: () => ({ getSubscribers: () => new Set([transactionCommitSubscriber]) }),
+    })
+    await em.begin()
+    ctx.transactionalEm = em as never
+
+    await getHandler('sales.orders.create').execute(buildInput({ creationKey: 'ambient-key' }) as never, ctx)
+
+    expect(em.commit).not.toHaveBeenCalled()
+    expect(mockCreateForFeature).not.toHaveBeenCalled()
+    expect(mockedSideEffects).not.toHaveBeenCalled()
+    if (outcome === 'rollback') await transactionCommitSubscriber.afterTransactionRollback!({ transaction } as never)
+    await transactionCommitSubscriber.afterTransactionCommit!({ transaction } as never)
+    expect(mockCreateForFeature).toHaveBeenCalledTimes(outcome === 'commit' ? 1 : 0)
+    expect(mockedSideEffects).toHaveBeenCalledTimes(outcome === 'commit' ? 1 : 0)
   })
 
   describe.each([

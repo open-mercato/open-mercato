@@ -41,6 +41,7 @@ type TestEm = {
   fork(): TestEm;
   create(entity: unknown, data: Row): Row;
   persist(row: Row): void;
+  execute(query: string, params?: unknown[]): Promise<unknown>;
   find(entity: unknown, where?: Row): Promise<Row[]>;
   findOne(entity: unknown, where: Row): Promise<Row | null>;
   nativeUpdate(entity: unknown, where: Row, data: Row): Promise<number>;
@@ -118,6 +119,10 @@ function makeEm(lineIds: string[] = []): TestEm {
   })
   const em: TestEm = {
     rows, trace,
+    execute: async () => {
+      expect(inTransaction).toBe(true)
+      trace.push('key-lock')
+    },
     fork: (): TestEm => em,
     create: (entity: unknown, data: Row) => {
       const name = entityName(entity)
@@ -254,7 +259,7 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
     expect(created.result).toEqual({ [`${kind}Id`]: document?.id })
     expect(generate).not.toHaveBeenCalled()
     expect(persist).not.toHaveBeenCalled()
-    expect(flush).not.toHaveBeenCalled()
+    expect(flush).toHaveBeenCalledTimes(1)
     expect(emitCrudSideEffects).not.toHaveBeenCalled()
     expect((ctx.container.resolve('eventBus') as { emitEvent: jest.Mock }).emitEvent).not.toHaveBeenCalled()
     expect(actionLogService.log).not.toHaveBeenCalled()
