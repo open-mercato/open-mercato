@@ -53,6 +53,9 @@ export async function POST(req: Request): Promise<Response> {
     return NextResponse.json({ error: 'Organization access is denied' }, { status: 403 })
   }
   const { organizationId } = orgScope
+  if (organizationId === null && Array.isArray(orgScope.scope.allowedIds)) {
+    return NextResponse.json({ error: 'Select an organization to connect a channel' }, { status: 400 })
+  }
 
   // Tenant-scoped providers (push: FCM/APNs/Expo) must go through the admin-gated
   // tenant route, not this per-user one (granted to manager/employee via
@@ -162,9 +165,9 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 201, description: 'Channel connected' },
-        { status: 400, description: 'Invalid organization scope' },
+        { status: 400, description: 'Invalid or missing organization scope' },
         { status: 401, description: 'Unauthorized' },
-        { status: 403, description: 'Provider is tenant-scoped — use the tenant connect route' },
+        { status: 403, description: 'Organization access denied or provider is tenant-scoped' },
         { status: 404, description: 'Unknown provider' },
         { status: 409, description: 'Mailbox already connected via another provider' },
         { status: 422, description: 'Invalid body or credential validation failed' },

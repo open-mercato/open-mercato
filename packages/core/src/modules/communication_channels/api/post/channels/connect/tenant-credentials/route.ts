@@ -169,8 +169,9 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 201, description: 'Channel connected' },
-        { status: 400, description: 'Provider is not tenant-scoped' },
+        { status: 400, description: 'Invalid organization scope or provider is not tenant-scoped' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Organization access is denied' },
         { status: 404, description: 'Unknown provider' },
         { status: 422, description: 'Invalid body or credential validation failed' },
       ],

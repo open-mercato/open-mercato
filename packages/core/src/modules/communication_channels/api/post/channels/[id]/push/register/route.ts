@@ -182,7 +182,7 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 202, description: 'Push registration attempted; check result.pushStatus' },
-        { status: 400, description: 'Invalid id or unsupported provider' },
+        { status: 400, description: 'Invalid id, organization scope, or unsupported provider' },
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Missing push.manage feature' },
         { status: 404, description: 'Channel not found' },

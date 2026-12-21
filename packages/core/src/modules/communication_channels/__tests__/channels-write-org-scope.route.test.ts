@@ -553,6 +553,19 @@ describe('communication_channels mutating/action routes follow selected organiza
       )
       expect(emptyRes.status).toBe(403)
       expect(mockCommandExecute).not.toHaveBeenCalled()
+
+      mockLoadAcl.mockResolvedValueOnce({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: [OTHER_ORG_ID, THIRD_ORG_ID],
+      })
+      const ambiguousRes = await connectCredentials(
+        makeRequest('POST', '/api/communication_channels/channels/connect/credentials', {
+          body: { providerKey: 'imap', displayName: 'Ambiguous', credentials: {} },
+        }),
+      )
+      expect(ambiguousRes.status).toBe(400)
+      expect(mockCommandExecute).not.toHaveBeenCalled()
     })
 
     it('DELETE /channels/[id] masks empty org scope as 404 and rejected selection as 400', async () => {
