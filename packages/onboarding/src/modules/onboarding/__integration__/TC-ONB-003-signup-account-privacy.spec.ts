@@ -33,12 +33,12 @@ type Probe = {
   rawBody: string;
 };
 
-function submission(email: string) {
+function submission(email: string, organizationName: string) {
   return {
     email,
     firstName: SUBMITTER_FIRST_NAME,
     lastName: 'Prober',
-    organizationName: SUBMITTER_ORGANIZATION,
+    organizationName,
     password: SUBMITTED_PASSWORD,
     confirmPassword: SUBMITTED_PASSWORD,
     termsAccepted: true,
@@ -46,10 +46,15 @@ function submission(email: string) {
   };
 }
 
-async function probeSignup(request: APIRequestContext, baseUrl: string, email: string): Promise<Probe> {
+async function probeSignup(
+  request: APIRequestContext,
+  baseUrl: string,
+  email: string,
+  organizationName = SUBMITTER_ORGANIZATION,
+): Promise<Probe> {
   const response = await request.post(`${baseUrl}/api/onboarding/onboarding`, {
     headers: { 'content-type': 'application/json' },
-    data: submission(email),
+    data: submission(email, organizationName),
   });
   return { status: response.status(), rawBody: await response.text() };
 }
@@ -71,12 +76,12 @@ async function readCapturedEmails(): Promise<CapturedEmail[]> {
   }
 }
 
-async function waitForCapturedEmails(to: string): Promise<CapturedEmail[]> {
+async function waitForCapturedEmails(to: string, minimum = 1): Promise<CapturedEmail[]> {
   const deadline = Date.now() + 10_000;
   let captured: CapturedEmail[] = [];
   while (Date.now() < deadline) {
     captured = (await readCapturedEmails()).filter((entry) => entry.to?.toLowerCase() === to.toLowerCase());
-    if (captured.length > 0) return captured;
+    if (captured.length >= minimum) return captured;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   return captured;
@@ -168,6 +173,19 @@ test.describe('TC-ONB-003: signup does not reveal whether an email already has a
         return result.rowCount ?? 0;
       });
       expect(rowsForRegistered, 'no onboarding request should exist for a registered address').toBe(0);
+
+      await withClient(async (client) => {
+        await client.query(
+          "update onboarding_requests set last_email_sent_at = now() - interval '30 minutes' where email_hash = any($1::text[])",
+          [lookupHashCandidates(unregisteredEmail)],
+        );
+      });
+      const resend = await probeSignup(request, resolvedBaseUrl, unregisteredEmail, 'Revised workspace name');
+      expect(resend).toEqual(unregisteredFirst);
+      const afterResend = await waitForCapturedEmails(unregisteredEmail, 2);
+      expect(afterResend).toHaveLength(2);
+      expect(afterResend[1]?.text).toContain(SUBMITTER_ORGANIZATION);
+      expect(afterResend[1]?.text).not.toContain('Revised workspace name');
     } finally {
       await deleteOnboardingRequest(unregisteredEmail);
       await deleteUserIfExists(request, adminToken, registeredUserId);

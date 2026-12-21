@@ -1,4 +1,12 @@
 {
+  "tillio.credentials.apiKey.helpText": "Globaler Anwendungsschlüssel (X-Api-Key) für Ihre Tillio-Umgebung.",
+  "tillio.credentials.apiKey.label": "Tillio-API-Schlüssel",
+  "tillio.credentials.apiUrl.helpText": "Basis-URL Ihrer Tillio-Umgebung.",
+  "tillio.credentials.apiUrl.label": "URL der Tillio-API",
+  "tillio.credentials.apiUrl.placeholder": "https://your-tillio-instance.example.com",
+  "tillio.credentials.timeZone.helpText": "IANA-Zeitzone für die Anrufzeitstempel der Instanz. Leer lassen, um Europe/Warsaw zu verwenden.",
+  "tillio.credentials.timeZone.label": "Tillio-Zeitzone",
+  "tillio.credentials.timeZone.placeholder": "Europe/Warsaw",
   "tillio.description": "Tillio VoIP-Anbieter für den phone_calls-Hub (Ringostat-Operator).",
   "tillio.errors.appUrlMissing": "APP_URL ist nicht konfiguriert, daher lässt sich die Webhook-Domain des Operators nicht ableiten.",
   "tillio.errors.attachFailed": "Der Operator konnte nicht verbunden werden.",

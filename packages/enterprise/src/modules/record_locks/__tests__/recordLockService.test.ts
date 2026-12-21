@@ -4,7 +4,7 @@ import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-
 import { runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { RecordLockService } from '../lib/recordLockService'
 import { createRecordLockCrudMutationGuardService } from '../lib/crudMutationGuardService'
-import type { RecordLockSettings } from '../lib/config'
+import { DEFAULT_RECORD_LOCK_SETTINGS, type RecordLockSettings } from '../lib/config'
 import { emitRecordLocksEvent } from '../events'
 
 jest.mock('../events', () => ({
@@ -53,23 +53,86 @@ function createService(
     loadAcl: jest.fn(),
   } as any
 
+  const service = new RecordLockService({
+    em,
+    moduleConfigService,
+    resolveAuditHistory: () => auditHistory ? {
+      findLatestResourceHistory: async () => null,
+      findLatestActorHistory: async () => null,
+      findResourceHistoryById: async () => null,
+      ...auditHistory,
+    } : undefined,
+    rbacService,
+  })
+  const canReadTarget = jest.spyOn(service, 'canReadTarget').mockResolvedValue(true)
+  jest.spyOn(service, 'filterTargetReaders').mockImplementation(async (input, ids) => {
+    const allowed = await Promise.all(ids.map(async (userId) => await service.canReadTarget({ ...input, userId }) ? userId : null))
+    return allowed.filter((userId): userId is string => userId !== null)
+  })
   return {
-    service: new RecordLockService({
-      em,
-      moduleConfigService,
-      resolveAuditHistory: () => auditHistory ? {
-        findLatestResourceHistory: async () => null,
-        findLatestActorHistory: async () => null,
-        findResourceHistoryById: async () => null,
-        ...auditHistory,
-      } : undefined,
-      rbacService,
-    }),
+    service,
+    canReadTarget,
     em,
     moduleConfigService,
     rbacService,
   }
 }
+
+describe('record-lock settings scope', () => {
+  const tenantId = '60000000-0000-4000-8000-000000000001'
+
+  test('uses the tenant scope and supplies the built-in fallback', async () => {
+    const { service, moduleConfigService } = createService()
+    moduleConfigService.getValue.mockResolvedValueOnce(null)
+    await expect(service.getSettings(tenantId)).resolves.toEqual(DEFAULT_RECORD_LOCK_SETTINGS)
+    expect(moduleConfigService.getValue).toHaveBeenCalledWith('record_locks', 'settings', {
+      defaultValue: DEFAULT_RECORD_LOCK_SETTINGS,
+      scope: { tenantId },
+    })
+  })
+
+  test('persists settings to the tenant scope', async () => {
+    const { service, moduleConfigService } = createService()
+    const settings = await service.saveSettings(DEFAULT_SETTINGS, tenantId)
+    expect(moduleConfigService.setValue).toHaveBeenCalledTimes(1)
+    expect(moduleConfigService.setValue).toHaveBeenCalledWith('record_locks', 'settings', settings, { tenantId })
+  })
+
+  test('returns the effective settings with their stored version', async () => {
+    const { service, moduleConfigService } = createService()
+    moduleConfigService.getRecord = jest.fn().mockResolvedValue({
+      value: { ...DEFAULT_SETTINGS, heartbeatSeconds: 60 },
+      updatedAt: '2026-11-20T10:00:00.000Z',
+    })
+    const record = await service.getSettingsRecord(tenantId)
+    expect(record.updatedAt).toBe('2026-11-20T10:00:00.000Z')
+    expect(record.settings.heartbeatSeconds).toBe(60)
+    expect(moduleConfigService.getRecord).toHaveBeenCalledWith('record_locks', 'settings', { tenantId })
+  })
+
+  test('returns built-in defaults without a version when nothing is stored', async () => {
+    const { service, moduleConfigService } = createService()
+    moduleConfigService.getRecord = jest.fn().mockResolvedValue(null)
+    await expect(service.getSettingsRecord(tenantId)).resolves.toEqual({
+      settings: DEFAULT_RECORD_LOCK_SETTINGS,
+      updatedAt: null,
+    })
+  })
+
+  test('returns the saved version after persisting', async () => {
+    const { service, moduleConfigService } = createService()
+    moduleConfigService.setValue.mockResolvedValueOnce({ updatedAt: '2026-11-20T10:05:00.000Z' })
+    const record = await service.saveSettingsRecord(DEFAULT_SETTINGS, tenantId)
+    expect(record.updatedAt).toBe('2026-11-20T10:05:00.000Z')
+    expect(moduleConfigService.setValue).toHaveBeenCalledWith('record_locks', 'settings', record.settings, { tenantId })
+  })
+
+  test('requires a tenant for persistence', async () => {
+    const { service, moduleConfigService } = createService()
+    await expect(service.saveSettings(DEFAULT_SETTINGS, '')).rejects.toThrow('require a tenant')
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+})
 
 function buildLock(overrides: Partial<Record<string, unknown>> = {}) {
   const now = new Date('2026-02-17T10:00:00.000Z')
@@ -644,6 +707,22 @@ describe('RecordLockService.acquire', () => {
     jest.clearAllMocks()
   })
 
+  test.each(['optimistic', 'pessimistic'] as const)('denies unreadable targets before accessing %s lock state', async (strategy) => {
+    const { service, em, moduleConfigService, canReadTarget } = createService({ ...DEFAULT_SETTINGS, strategy })
+    canReadTarget.mockResolvedValue(false)
+    const { tenantId, organizationId, resourceKind, resourceId, lockedByUserId } = buildLock()
+
+    await expect(service.acquire({ tenantId, organizationId, resourceKind, resourceId, userId: lockedByUserId }))
+      .resolves.toMatchObject({ ok: false, status: 404, code: 'record_not_found', lock: null })
+
+    expect(moduleConfigService.getValue).not.toHaveBeenCalled()
+    expect(em.find).not.toHaveBeenCalled()
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(em.transactional).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(emitRecordLocksEvent).not.toHaveBeenCalled()
+  })
+
   test('allows optimistic participant join when another user is already active', async () => {
     const { service, em } = createService({
       ...DEFAULT_SETTINGS,
@@ -687,6 +766,7 @@ describe('RecordLockService.acquire', () => {
       expect.objectContaining({
         joinedUserId: '40000000-0000-4000-8000-000000000001',
       }),
+      { tenantId: '60000000-0000-4000-8000-000000000001', organizationId: '70000000-0000-4000-8000-000000000001' },
     )
   })
 
@@ -739,6 +819,7 @@ describe('RecordLockService.acquire', () => {
         lockedByUserId: '40000000-0000-4000-8000-000000000099',
         attemptedByUserId: '40000000-0000-4000-8000-000000000001',
       }),
+      { tenantId: '60000000-0000-4000-8000-000000000001', organizationId: '70000000-0000-4000-8000-000000000001' },
     )
   })
 
@@ -954,6 +1035,7 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
         recipientUserIds: ['40000000-0000-4000-8000-000000000001'],
         changedFields: expect.stringContaining('Display Name'),
       }),
+      { tenantId: '60000000-0000-4000-8000-000000000001', organizationId: '70000000-0000-4000-8000-000000000001' },
     )
   })
 
@@ -1001,6 +1083,7 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
         changedFields: expect.stringContaining('Display Name'),
         changedRowsJson: expect.stringContaining('Acme Incoming'),
       }),
+      { tenantId: '60000000-0000-4000-8000-000000000001', organizationId: '70000000-0000-4000-8000-000000000001' },
     )
   })
 
@@ -1041,6 +1124,7 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
         incomingActionLogId: '80000000-0000-4000-8000-000000000777',
         recipientUserIds: ['40000000-0000-4000-8000-000000000001'],
       }),
+      { tenantId: '60000000-0000-4000-8000-000000000001', organizationId: '70000000-0000-4000-8000-000000000001' },
     )
   })
 
@@ -1074,6 +1158,7 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
         recipientUserIds: ['40000000-0000-4000-8000-000000000001'],
         changedFields: '-',
       }),
+      { tenantId: '60000000-0000-4000-8000-000000000001', organizationId: '70000000-0000-4000-8000-000000000001' },
     )
   })
 
@@ -1093,7 +1178,11 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
     filterIds: [authorizedOrganizationId],
   }
 
-  test('uses exact-null first and restricts tenant-level notification fallback to the authorized organizations', async () => {
+  test.each([
+    ['readable target', true, true],
+    ['unreadable target', true, false],
+    ['unknown audit organization', false, false],
+  ])('checks recipient access in the exact audit organization after fallback (%s)', async (_scenario, scopeFound, canRead) => {
     const log: AuditHistoryEntry = {
       id: '80000000-0000-4000-8000-000000000555',
       actorUserId: mutation.userId,
@@ -1105,9 +1194,11 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
     const history = {
       findLatestResourceHistory: jest.fn().mockResolvedValue(null),
       findLatestActorHistory: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(log),
+      findResourceHistoryById: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(scopeFound ? log : null),
     }
-    const { service, em } = createService(DEFAULT_SETTINGS, history)
+    const { service, em, canReadTarget } = createService(DEFAULT_SETTINGS, history)
     em.find.mockResolvedValueOnce([]).mockResolvedValueOnce([buildLock({ lockedByUserId: recipient })])
+    canReadTarget.mockResolvedValue(canRead)
 
     await service.emitIncomingChangesNotificationAfterMutation({
       ...mutation, organizationId: null, organizationScope: authorizedTenantScope,
@@ -1121,15 +1212,56 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
     expect(history.findLatestResourceHistory).toHaveBeenNthCalledWith(2, fallback)
     expect(history.findLatestActorHistory).toHaveBeenNthCalledWith(1, exact, mutation.userId)
     expect(history.findLatestActorHistory).toHaveBeenNthCalledWith(2, fallback, mutation.userId)
+    expect(history.findResourceHistoryById).toHaveBeenNthCalledWith(1, exact, log.id)
+    expect(history.findResourceHistoryById).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      organization: { mode: 'exact', organizationId: authorizedOrganizationId },
+    }), log.id)
+    if (!scopeFound) {
+      expect(canReadTarget).not.toHaveBeenCalled()
+      expect(emitRecordLocksEvent).not.toHaveBeenCalled()
+      return
+    }
+    expect(canReadTarget).toHaveBeenCalledWith(expect.objectContaining({
+      organizationId: authorizedOrganizationId,
+      userId: recipient,
+    }))
+    if (!canRead) {
+      expect(emitRecordLocksEvent).not.toHaveBeenCalled()
+      return
+    }
     expect(emitRecordLocksEvent).toHaveBeenCalledWith(
       'record_locks.incoming_changes.available',
       expect.objectContaining({
+        organizationId: authorizedOrganizationId,
         recipientUserIds: [recipient],
         incomingActionLogId: log.id,
         changedFields: 'Display Name',
         changedRowsJson: expect.stringContaining('Acme Incoming'),
       }),
+      { tenantId: null, organizationId: null },
     )
+  })
+
+  test('suppresses incoming changes for an unreadable target discovered by lock fallback', async () => {
+    const { service, em, canReadTarget } = createService()
+    const lock = buildLock({ expiresAt: new Date(Date.now() + 60_000) })
+    em.find.mockResolvedValueOnce([]).mockResolvedValueOnce([lock])
+    canReadTarget.mockResolvedValue(false)
+
+    await service.emitIncomingChangesNotificationAfterMutation({
+      tenantId: lock.tenantId,
+      organizationId: '70000000-0000-4000-8000-000000000777',
+      userId: '90000000-0000-4000-8000-000000000001',
+      resourceKind: lock.resourceKind,
+      resourceId: lock.resourceId,
+      method: 'PUT',
+    })
+
+    expect(canReadTarget).toHaveBeenCalledWith(expect.objectContaining({
+      organizationId: '70000000-0000-4000-8000-000000000777',
+      userId: lock.lockedByUserId,
+    }))
+    expect(emitRecordLocksEvent).not.toHaveBeenCalled()
   })
 
   test.each<[string, string | null, OrganizationScope | undefined]>([
@@ -1162,6 +1294,7 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
         changedFields: '-',
         changedRowsJson: '',
       }),
+      { tenantId: organizationId ? mutation.tenantId : null, organizationId },
     )
   })
 
@@ -1213,6 +1346,7 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
         recipientUserIds: ['40000000-0000-4000-8000-000000000001'],
         incomingActionLogId: '80000000-0000-4000-8000-000000000557',
       }),
+      { tenantId: '60000000-0000-4000-8000-000000000001', organizationId: '70000000-0000-4000-8000-000000000001' },
     )
   })
 
@@ -1270,6 +1404,7 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
         incomingActorUserId: '90000000-0000-4000-8000-000000000001',
         incomingActionLogId: '80000000-0000-4000-8000-000000000558',
       }),
+      { tenantId: '60000000-0000-4000-8000-000000000001', organizationId: '70000000-0000-4000-8000-000000000001' },
     )
   })
 })
@@ -1277,6 +1412,18 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
 describe('RecordLockService.heartbeat', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+  })
+
+  test('does not renew an existing session after target access is revoked', async () => {
+    const { service, em, canReadTarget } = createService()
+    canReadTarget.mockResolvedValue(false)
+    const { token, tenantId, organizationId, resourceKind, resourceId, lockedByUserId } = buildLock()
+
+    await expect(service.heartbeat({ token, tenantId, organizationId, resourceKind, resourceId, userId: lockedByUserId }))
+      .resolves.toEqual({ ok: true, expiresAt: null })
+
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
   test('refreshes heartbeat and expiration for active owned lock', async () => {
@@ -1399,6 +1546,7 @@ describe('RecordLockService.forceRelease', () => {
         lockId: oldest.id,
         releasedByUserId: '40000000-0000-4000-8000-000000000001',
       }),
+      { tenantId: '60000000-0000-4000-8000-000000000001', organizationId: '70000000-0000-4000-8000-000000000001' },
     )
   })
 })
@@ -1617,5 +1765,94 @@ describe('legacy Record Locks construction with a bound Audit Logs owner', () =>
       : { ok: true, latestActionLogId: null })
     expect(findLatestResourceHistory).toHaveBeenCalledTimes(registered ? 1 : 0)
     await scope.dispose()
+  })
+})
+
+describe('post-mutation lock ownership for API keys (#8884)', () => {
+  it('does not query user-owned locks using an API-key subject', async () => {
+    const { service, em } = createService()
+    await service.releaseAfterMutation({
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      userId: 'api_key:33333333-3333-4333-8333-333333333333',
+      resourceKind: 'sales.quote',
+      resourceId: '44444444-4444-4444-8444-444444444444',
+    })
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+})
+
+describe('consecutive catalog product saves with Enterprise Record Locks (#8070)', () => {
+  it('releases the user active lock on save even when the mutation header carried a rotated token', async () => {
+    const activeLock = buildLock({
+      resourceKind: 'catalog.product',
+      token: 'rotated-token',
+      baseActionLogId: 'log-1',
+    })
+    const { service, em } = createService({ ...DEFAULT_SETTINGS, enabledResources: ['*'] })
+    em.findOne
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(activeLock)
+
+    await service.releaseAfterMutation({
+      tenantId: activeLock.tenantId,
+      organizationId: activeLock.organizationId,
+      userId: activeLock.lockedByUserId,
+      resourceKind: activeLock.resourceKind,
+      resourceId: activeLock.resourceId,
+      token: 'stale-token',
+      reason: 'saved',
+    })
+
+    expect(activeLock.status).toBe('released')
+    expect(activeLock.releaseReason).toBe('saved')
+    expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([true, false])('advances the baseline only after an exact-organization save release (found=%s)', async (found) => {
+    const now = new Date()
+    const activeLock = buildLock({
+      resourceKind: 'catalog.product',
+      token: 'active-token',
+      baseActionLogId: 'log-1',
+      lockedAt: now,
+      lastHeartbeatAt: now,
+      expiresAt: new Date(now.getTime() + 300_000),
+    })
+    const justSavedLog: AuditHistoryEntry = {
+      id: 'log-2',
+      actorUserId: activeLock.lockedByUserId,
+      createdAt: new Date(),
+      changesJson: { title: { from: 'First', to: 'Second' } },
+      snapshotBefore: null,
+      snapshotAfter: null,
+    }
+    const { service, em } = createService({ ...DEFAULT_SETTINGS, enabledResources: ['*'] }, {
+      findLatestResourceHistory: jest.fn(async () => justSavedLog),
+    })
+    em.find.mockResolvedValue([activeLock])
+    em.findOne.mockResolvedValueOnce(found ? { id: 'recent-saved-release', releaseReason: 'saved' } : null)
+    em.findOne.mockResolvedValueOnce({ id: 'other-organization-release', releaseReason: 'saved' })
+
+    const acquired = await service.acquire({
+      tenantId: activeLock.tenantId,
+      organizationId: activeLock.organizationId,
+      userId: activeLock.lockedByUserId,
+      resourceKind: activeLock.resourceKind,
+      resourceId: activeLock.resourceId,
+    })
+
+    expect(acquired.ok).toBe(true)
+    if (!acquired.ok) throw new Error('Expected acquire to succeed')
+    expect(acquired.latestActionLogId).toBe('log-2')
+    expect(acquired.lock?.baseActionLogId).toBe(found ? 'log-2' : 'log-1')
+    expect(activeLock.baseActionLogId).toBe(found ? 'log-2' : 'log-1')
+    expect(em.findOne).toHaveBeenCalledTimes(1)
+    expect(em.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ organizationId: activeLock.organizationId, releaseReason: 'saved' }),
+      expect.anything(),
+    )
   })
 })

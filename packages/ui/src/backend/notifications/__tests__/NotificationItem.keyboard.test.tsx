@@ -15,7 +15,7 @@ jest.mock('next/navigation', () => ({
 jest.mock('../../FlashMessages', () => ({ flash: jest.fn() }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 
 const t = ((key: string, fallback?: unknown) =>

@@ -44,6 +44,7 @@ export function useGuardedMutation<TContext extends GuardedMutationContext>({
   const { triggerEvent } = useInjectionSpotEvents<TContext, Record<string, unknown>>(spotId, enabled ? undefined : noMutationWidgets)
   const lastMutationRef = React.useRef<BackendMutationErrorEventDetail['retryMutation']>(undefined)
   const executeMutationRef = React.useRef<GuardedMutationExecutor<TContext> | null>(null)
+  const latestExecuteMutationRef = React.useRef<GuardedMutationExecutor<TContext> | null>(null)
 
   const emitMutationSaveError = React.useCallback((
     error: unknown,
@@ -128,12 +129,18 @@ export function useGuardedMutation<TContext extends GuardedMutationContext>({
     return result
   }, [blockedMessage, contextId, emitMutationSaveError, triggerEvent])
 
+  latestExecuteMutationRef.current = executeMutation
+
   React.useEffect(() => {
     executeMutationRef.current = executeMutation
     return () => { executeMutationRef.current = null }
   }, [executeMutation])
 
-  const runMutation: <TResult>(input: GuardedMutationRunInput<TResult, TContext>) => Promise<TResult> = executeMutation
+  const runMutation = React.useCallback(
+    <TResult,>(input: GuardedMutationRunInput<TResult, TContext>): Promise<TResult> =>
+      latestExecuteMutationRef.current!(input),
+    [],
+  )
 
   const retryLastMutation = React.useCallback(async (): Promise<boolean> => {
     return (await lastMutationRef.current?.()) ?? false

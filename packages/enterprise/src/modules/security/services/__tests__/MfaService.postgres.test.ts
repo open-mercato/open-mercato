@@ -115,12 +115,12 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
     const method = em.create(UserMfaMethod, { userId, tenantId, organizationId, type: 'totp', createdAt: now, updatedAt: now })
     em.persist([tenantPolicy, organizationPolicy, method])
     await em.flush()
-    await expect(enforcement.checkUserCompliance(userId)).resolves.toEqual({ compliant: true, enforced: false })
+    const denied = { compliant: false, enforced: true, deadline }
+    const admitted = { compliant: true, enforced: true, deadline }
+    await expect(enforcement.checkUserCompliance(userId)).resolves.toEqual(denied)
 
     organizationPolicy.deletedAt = now
     await em.flush()
-    const denied = { compliant: false, enforced: true, deadline }
-    const admitted = { compliant: true, enforced: true, deadline }
     await expect(enforcement.checkUserCompliance(userId)).resolves.toEqual(denied)
 
     method.type = 'passkey'
@@ -172,7 +172,7 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
       ])
       await em.flush()
       await expect(enforcement.checkUserCompliance(userId)).resolves.toEqual({ compliant: true, enforced: false })
-      await expect(enforcement.checkUserCompliance(otherUserId)).resolves.toEqual({ compliant: true, enforced: false })
+      await expect(enforcement.checkUserCompliance(otherUserId)).resolves.toEqual({ compliant: false, enforced: true, deadline })
 
       await em.nativeDelete(MfaEnforcementPolicy, {
         scope: EnforcementScope.ORGANISATION, tenantId: otherTenantId, organizationId: otherOrganizationId,
@@ -209,10 +209,10 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
     return new MfaService(em, registry)
   }
 
-  async function pending(setupId: string, label?: string) {
+  async function pending(setupId: string, label?: string, methodOrganizationId: string | null = organizationId) {
     const em = orm.em.fork()
     const method = em.create(UserMfaMethod, {
-      userId, tenantId, organizationId, type: 'totp', secret: setupId, label, isActive: false,
+      userId, tenantId, organizationId: methodOrganizationId, type: 'totp', secret: setupId, label, isActive: false,
       createdAt: new Date(), updatedAt: new Date(),
     })
     em.persist(method)
@@ -315,7 +315,7 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
     expect(results.filter((result) => result.status === 'fulfilled' && !result.value)).toHaveLength(3)
     expect(await orm.em.fork().count(MfaRecoveryCode, { userId, isUsed: true })).toBe(1)
     expect(emitted).toHaveBeenCalledTimes(1)
-    expect(emitted).toHaveBeenCalledWith('security.recovery.used', { userId, remaining: 1 })
+    expect(emitted).toHaveBeenCalledWith('security.recovery.used', { userId, principalType: 'user', remaining: 1 })
     expect(await service().verifyRecoveryCode(randomUUID(), 'ABCDE12345')).toBe(false)
   })
 
@@ -325,8 +325,9 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
     { sameSetup: false, allowMultiple: true, label: 'Phone', statusCode: 409, message: 'An MFA method with this name already exists' },
   ])('parallel confirmation preserves invariants: $sameSetup / $allowMultiple', async ({ sameSetup, allowMultiple, label, statusCode, message }) => {
     const setupIds = [randomUUID(), randomUUID()]
-    await pending(setupIds[0])
-    if (!sameSetup) await pending(setupIds[1])
+    await orm.em.fork().nativeUpdate(User, { id: userId }, { organizationId: null })
+    await pending(setupIds[0], undefined, null)
+    if (!sameSetup) await pending(setupIds[1], undefined, null)
     const requests = await Promise.all(setupIds.map(async (setupId) => {
       const em = orm.em.fork()
       await em.find(UserMfaMethod, { userId })
@@ -343,7 +344,11 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
     expect(results.find((result) => result.status === 'rejected')).toMatchObject({ reason: { statusCode, message } })
     expect(await orm.em.fork().count(UserMfaMethod, { userId, isActive: true })).toBe(1)
     expect(emitted).toHaveBeenCalledTimes(1)
-    expect(emitted).toHaveBeenCalledWith('security.mfa.enrolled', expect.objectContaining({ userId, tenantId, methodType: 'totp' }))
+    expect(emitted).toHaveBeenCalledWith(
+      'security.mfa.enrolled',
+      expect.objectContaining({ userId, tenantId, organizationId: null, methodType: 'totp' }),
+      { tenantId: null, organizationId: null },
+    )
   })
 
   test('multi-instance providers can confirm distinct labels concurrently', async () => {
@@ -356,7 +361,14 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
 
     expect(results.every((result) => result.status === 'fulfilled')).toBe(true)
     expect(await orm.em.fork().count(UserMfaMethod, { userId, isActive: true })).toBe(2)
-    expect(emitted).toHaveBeenCalledTimes(2)
+    expect(emitted.mock.calls).toHaveLength(2)
+    for (const call of emitted.mock.calls) {
+      expect(call).toEqual([
+        'security.mfa.enrolled',
+        expect.objectContaining({ userId, tenantId, organizationId, methodType: 'totp' }),
+        { tenantId, organizationId },
+      ])
+    }
   })
 
   test('a pending method outside the account organization cannot be confirmed', async () => {
@@ -402,8 +414,9 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
 
   test.each([false, true])('provider PUT retains the existing conflict response (same setup: %s)', async (sameSetup) => {
     const setupIds = [randomUUID(), randomUUID()]
-    await pending(setupIds[0])
-    if (!sameSetup) await pending(setupIds[1])
+    await orm.em.fork().nativeUpdate(User, { id: userId }, { organizationId: null })
+    await pending(setupIds[0], undefined, null)
+    if (!sameSetup) await pending(setupIds[1], undefined, null)
     jest.mocked(resolveMfaRequestContext).mockImplementation(async () => routeContext())
 
     const results = await race('user_mfa_methods', setupIds.map((setupId) => () => confirm(

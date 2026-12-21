@@ -7,9 +7,7 @@
  *     Leader feature and a Team Leader normally also holds
  *     `staff.timesheets.projects.manage`, so the common path is unrestricted.
  *     A caller granted `reports.view` WITHOUT `projects.manage` is nonetheless
- *     narrowed to reports that include at least one project they are a member
- *     of — the same fail-closed shape the tasks and projects routes use, so a
- *     future grant can never turn this route into a customer-list oracle.
+ *     narrowed to reports whose entire project selection they can access.
  *  2. **Writes go through the report commands**, which own the single-customer
  *     and single-currency assertions (risk R2) and the `RAP-<year>-<seq>`
  *     allocation. The factory's command path is also the mutation-guard wiring,
@@ -17,6 +15,7 @@
  */
 
 import { z } from 'zod'
+import { sql } from 'kysely'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
@@ -25,20 +24,14 @@ import { staffTimeReportCrudEvents } from '../../../lib/crud'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
-import { StaffTimeReport, StaffTimeReportProject } from '../../../data/entities'
+import { StaffTimeReport } from '../../../data/entities'
 import { staffTimeReportCreateSchema, staffTimeReportUpdateSchema } from '../../../data/validators'
 import { staffTimeReportCommandIds } from '../../../commands/timesheets-reports'
-import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
-import { MANAGE_PROJECTS_FEATURE, resolveProjectAccess, type ProjectAccess } from '../../../lib/time-tracking/access'
+import { resolveListProjectAccess } from '../../../lib/time-tracking/listProjectAccess'
 import { resolveMoneyVisibility } from '../../../lib/time-tracking/moneyVisibility'
-import { readTimeTrackingSettings } from '../../../lib/time-tracking/settings'
 import { hasReportMoneySort, isReportMoneyField, omitReportMoneyFilters } from '../../../lib/timesheets-reports/reportListVisibility'
 import { sanitizeSearchTerm } from '../../helpers'
 import { createStaffCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../../openapi'
-
-const logger = createLogger('staff').child({ component: 'api/timesheets/reports' })
 
 const F = {
   id: 'id',
@@ -98,64 +91,9 @@ type ReportListQuery = z.infer<typeof listSchema>
 
 const IMPOSSIBLE_ID = '00000000-0000-0000-0000-000000000000'
 
-const DENIED_ACCESS: ProjectAccess = { canManageAll: false, projectIds: [], staffMemberId: null }
-
-type ContainerLike = { resolve: (name: string) => unknown }
-
-const accessByRequest = new WeakMap<Request, Promise<ProjectAccess>>()
 const reportMoneyByRequest = new WeakMap<Request, boolean>()
 
-async function resolveAssignmentGraceDays(container: ContainerLike, tenantId: string): Promise<number | null> {
-  try {
-    const configService = container.resolve('moduleConfigService') as ModuleConfigService
-    const settings = await readTimeTrackingSettings(configService, { tenantId })
-    return settings.access.assignmentGraceDays
-  } catch {
-    return null
-  }
-}
-
-async function loadProjectAccess(
-  container: ContainerLike,
-  userId: string | null,
-  tenantId: string | null,
-  organizationId: string | null,
-): Promise<ProjectAccess> {
-  if (!tenantId || !organizationId) return { ...DENIED_ACCESS }
-  const scope = { tenantId, organizationId }
-  try {
-    // One lookup, one authority, and a failure that says so. The previous
-    // `catch → []` could not tell "denied" from "could not ask", so an RBAC
-    // hiccup silently demoted a manager to their own memberships.
-    const access = await resolveFeatureAccess(container, userId, [MANAGE_PROJECTS_FEATURE], scope)
-    const em = container.resolve('em') as EntityManager
-    return await resolveProjectAccess({
-      em: em.fork(),
-      userId,
-      tenantId,
-      organizationId,
-      canManageAll: access.allowed,
-      userFeatures: access.grantedFeatures,
-      assignmentGraceDays: await resolveAssignmentGraceDays(container, tenantId),
-    })
-  } catch (err) {
-    logger.error('staff.timesheets.reports access resolution failed', { err })
-    return { ...DENIED_ACCESS }
-  }
-}
-
-export async function resolveListProjectAccess(ctx: CrudCtx): Promise<ProjectAccess> {
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  const load = () => loadProjectAccess(ctx.container, ctx.auth?.sub ?? null, tenantId, organizationId)
-  const request = ctx.request
-  if (!request) return load()
-  const cached = accessByRequest.get(request)
-  if (cached) return cached
-  const pending = load()
-  accessByRequest.set(request, pending)
-  return pending
-}
+export { resolveListProjectAccess }
 
 function splitIdList(value: unknown): string[] | null {
   if (typeof value !== 'string' || value.trim().length === 0) return null
@@ -166,32 +104,52 @@ function splitIdList(value: unknown): string[] | null {
   return ids.length > 0 ? ids : []
 }
 
-/**
- * Reports the caller may see when they are not a project manager: those whose
- * selection touches at least one project they are an active member of.
- */
+const reportIdSchema = z.string().uuid()
+
+type ReportScopeDatabase = {
+  staff_time_report_projects: { report_id: string; time_project_id: string; tenant_id: string; organization_id: string }
+  staff_time_reports: { id: string; tenant_id: string; organization_id: string; deleted_at: Date | null }
+}
+
 async function reportIdsForProjects(
   ctx: CrudCtx,
+  scope: { tenantId: string; organizationId: string },
   projectIds: readonly string[],
+  narrowIds: string[] | null,
 ): Promise<string[]> {
-  if (projectIds.length === 0) return []
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!tenantId || !organizationId) return []
+  if (projectIds.length === 0 || narrowIds?.length === 0) return []
   const em = (ctx.container.resolve('em') as EntityManager).fork()
-  const rows = await em.find(StaffTimeReportProject, {
-    timeProjectId: { $in: [...projectIds] },
-    tenantId,
-    organizationId,
-  })
-  return Array.from(new Set(rows.map((row) => row.reportId)))
+  const projectArray = `{${projectIds.join(',')}}`
+  let query = em.getKysely<ReportScopeDatabase>().selectFrom('staff_time_report_projects as links')
+    .innerJoin('staff_time_reports as report', (join) => join
+      .onRef('report.id', '=', 'links.report_id')
+      .onRef('report.tenant_id', '=', 'links.tenant_id')
+      .onRef('report.organization_id', '=', 'links.organization_id'))
+    .select('links.report_id')
+    .where('links.tenant_id', '=', scope.tenantId)
+    .where('links.organization_id', '=', scope.organizationId)
+    .where('report.deleted_at', 'is', null)
+  if (narrowIds) {
+    const requestedIds = narrowIds.filter((id) => reportIdSchema.safeParse(id).success)
+    if (requestedIds.length === 0) return []
+    query = query.where(sql<boolean>`links.report_id = ANY(${`{${requestedIds.join(',')}}`}::uuid[])`)
+  }
+  const rows = await query.groupBy('links.report_id')
+    .having(sql<boolean>`bool_and(links.time_project_id = ANY(${projectArray}::uuid[]))`)
+    .execute()
+  return rows.map(({ report_id }) => report_id)
 }
 
 export async function buildReportListFilters(
   query: ReportListQuery,
   ctx: CrudCtx,
 ): Promise<Record<string, unknown>> {
-  const filters: Record<string, unknown> = {}
+  const tenantId = ctx.auth?.tenantId
+  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId
+  if (!tenantId || !organizationId || ctx.organizationIds?.length === 0) {
+    return { [F.id]: { $in: [IMPOSSIBLE_ID] } }
+  }
+  const filters: Record<string, unknown> = { [F.tenant_id]: tenantId, [F.organization_id]: organizationId }
 
   let narrowIds: string[] | null = null
   for (const raw of [query.ids, query.id]) {
@@ -202,8 +160,7 @@ export async function buildReportListFilters(
 
   const access = await resolveListProjectAccess(ctx)
   if (!access.canManageAll) {
-    const allowed = await reportIdsForProjects(ctx, access.projectIds)
-    narrowIds = narrowIds ? narrowIds.filter((id) => allowed.includes(id)) : allowed
+    narrowIds = await reportIdsForProjects(ctx, { tenantId, organizationId }, access.projectIds, narrowIds)
     if (narrowIds.length === 0) {
       filters[F.id] = { $in: [IMPOSSIBLE_ID] }
       return filters
@@ -297,7 +254,9 @@ const crud = makeCrudRoute({
       totalAmount: F.total_amount,
     },
     buildFilters: buildReportListFilters,
-    cacheScope: (_query, ctx) => canSeeReportListMoney(ctx) ? 'report-money:visible' : 'report-money:hidden',
+    cacheScope: async (_query, ctx) => (await resolveListProjectAccess(ctx)).canManageAll
+      ? (canSeeReportListMoney(ctx) ? 'report-money:visible' : 'report-money:hidden')
+      : null,
   },
   hooks: {
     async beforeList(query, ctx) {

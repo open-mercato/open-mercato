@@ -1,4 +1,4 @@
-import { canonicalDealStatus, isClosedDealStatus } from './dealStatus'
+import { canonicalDealStatus, isClosedDealStatus, type DealStatusVocabulary } from './dealStatus'
 
 export const dealReopenFeatures = ['customers.deals.manage', 'sales.reopen']
 export const dealReopenValues = { status: 'open', closureOutcome: null, lossReasonId: null, lossNotes: null } as const
@@ -6,7 +6,7 @@ export const dealReopenValues = { status: 'open', closureOutcome: null, lossReas
 export function isDealClosedForReopen(deal: {
   closureOutcome?: string | null
   status: string | null
-}): boolean {
+}, vocabulary?: DealStatusVocabulary): boolean {
   return deal.closureOutcome === 'won' || deal.closureOutcome === 'lost'
-    || isClosedDealStatus(canonicalDealStatus(deal.status?.trim() ?? ''))
+    || isClosedDealStatus(canonicalDealStatus(deal.status?.trim() ?? '', vocabulary), vocabulary)
 }

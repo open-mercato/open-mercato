@@ -5,7 +5,7 @@ import { act, render, waitFor } from '@testing-library/react'
 // MarkdownField swaps in a plain <textarea> under jest, so the live editor's
 // label wiring never runs in the rest of the suite. This file mounts
 // MdxEditorImpl against a stand-in for the third-party editor that reproduces
-// the one thing the wiring depends on: a `[contenteditable="true"]` node the
+// the one thing the wiring depends on: a contenteditable node the
 // editor owns, which can appear after mount and be replaced later.
 const editorControls: { remountContentEditable: () => void; unmountContentEditable: () => void } = {
   remountContentEditable: () => {},
@@ -17,7 +17,7 @@ jest.mock('@mdxeditor/editor', () => {
   const plugin = () => ({})
   const Empty = () => null
   const MDXEditor = ReactModule.forwardRef(function MDXEditorStub(
-    props: { contentEditableClassName?: string },
+    props: { contentEditableClassName?: string; readOnly?: boolean },
     ref: React.Ref<{ setMarkdown: (markdown: string) => void }>,
   ) {
     const [generation, setGeneration] = ReactModule.useState(0)
@@ -30,7 +30,7 @@ jest.mock('@mdxeditor/editor', () => {
     return (
       <div className="mdxeditor">
         {generation > 0 ? (
-          <div key={generation} contentEditable="true" suppressContentEditableWarning className={props.contentEditableClassName} />
+          <div key={generation} contentEditable={!props.readOnly} suppressContentEditableWarning className={props.contentEditableClassName} />
         ) : null}
       </div>
     )
@@ -78,7 +78,7 @@ jest.mock('../../../theme', () => ({
 import MdxEditorImpl from '../MdxEditorImpl'
 
 function contentEditableOf(container: HTMLElement): HTMLElement | null {
-  return container.querySelector<HTMLElement>('[contenteditable="true"]')
+  return container.querySelector<HTMLElement>('[contenteditable]')
 }
 
 describe('MdxEditorImpl label association', () => {
@@ -89,6 +89,22 @@ describe('MdxEditorImpl label association', () => {
 
     await waitFor(() => expect(contentEditableOf(container)).toHaveAttribute('aria-labelledby', 'form-notes-label'))
     expect(contentEditableOf(container)).toHaveAttribute('id', 'form-notes')
+  })
+
+  it('labels the read-only region and clears the association when its label is removed', async () => {
+    const onChange = jest.fn()
+    const { container, rerender } = render(
+      <MdxEditorImpl id="form-notes" ariaLabelledBy="form-notes-label" value="" onChange={onChange} readOnly />,
+    )
+
+    await waitFor(() => expect(contentEditableOf(container)).toHaveAttribute('aria-labelledby', 'form-notes-label'))
+    expect(contentEditableOf(container)).toHaveAttribute('contenteditable', 'false')
+    expect(contentEditableOf(container)).toHaveAttribute('id', 'form-notes')
+
+    rerender(<MdxEditorImpl value="" onChange={onChange} readOnly />)
+
+    await waitFor(() => expect(contentEditableOf(container)).not.toHaveAttribute('aria-labelledby'))
+    expect(contentEditableOf(container)).not.toHaveAttribute('id')
   })
 
   it('labels the replacement when the editor swaps its editable region', async () => {

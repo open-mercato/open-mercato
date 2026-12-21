@@ -1,3 +1,4 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { createQueue } from '@open-mercato/queue'
 import type { JobContext, QueuedJob } from '@open-mercato/queue'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -11,7 +12,7 @@ type InlineEmailJobContext = JobContext & {
 }
 
 export async function dispatchCheckoutEmailJob(payload: CheckoutEmailJob): Promise<void> {
-  const strategy = process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local'
+  const strategy = resolveQueueStrategySetting() === 'async' ? 'async' : 'local'
 
   if (strategy === 'async') {
     const emailQueue = createQueue<CheckoutEmailJob>(CHECKOUT_EMAIL_QUEUE, 'async')

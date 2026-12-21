@@ -1,4 +1,12 @@
 {
+  "gus_regon.credentials.apiKey.helpText": "Von GUS ausgestellter Benutzerschlüssel für die BIR1.1-API. Er ist für den Produktivbetrieb und die CRM-Firmenkarte erforderlich. Im Testmodus leer lassen, um den öffentlichen GUS-Testschlüssel ausschließlich für Abfragen zu verwenden.",
+  "gus_regon.credentials.apiKey.label": "BIR-API-Schlüssel",
+  "gus_regon.credentials.environment.helpText": "Im Testmodus wird das GUS-Testregister mit synthetischen Daten verwendet. Für den Produktivbetrieb benötigen Sie einen eigenen BIR-API-Schlüssel.",
+  "gus_regon.credentials.environment.label": "Umgebung",
+  "gus_regon.credentials.environment.options.production": "Produktivbetrieb",
+  "gus_regon.credentials.environment.options.test": "Test (synthetische GUS-Daten)",
+  "gus_regon.credentials.showOnCompanyForms.helpText": "Fügt den Formularen zum Erstellen und Bearbeiten von Firmen die Karte „Von GUS abrufen“ hinzu. Standardmäßig deaktiviert. Wirkt erst nach Eingabe eines API-Schlüssels.",
+  "gus_regon.credentials.showOnCompanyForms.label": "In CRM-Firmenformularen anzeigen",
   "gus_regon.errors.internal": "Interner Serverfehler",
   "gus_regon.errors.nipInvalid": "Die NIP ist ungültig (Prüfsumme fehlerhaft)",
   "gus_regon.errors.nipRequired": "Der Abfrageparameter nip ist erforderlich",

@@ -5,7 +5,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { SalesChannel } from '../../data/entities'
 import { channelCreateSchema, channelUpdateSchema } from '../../data/validators'
-import { buildAggregateSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
+import { buildFieldSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/sales_channel'
 import {
@@ -78,7 +78,7 @@ export function buildSearchFilters(query: z.infer<typeof listSchema>): Record<st
     const ids = parseIdList(query.ids)
     if (ids.length) filters.id = { $in: ids }
   }
-  const searchFilter = buildAggregateSearchFilter(query.search)
+  const searchFilter = buildFieldSearchFilter(query.search, [F.name, F.code, F.description])
   if (searchFilter) Object.assign(filters, searchFilter)
   const isActive = parseBooleanToken(query.isActive)
   if (isActive !== null) filters.is_active = isActive

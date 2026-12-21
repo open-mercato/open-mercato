@@ -6,7 +6,8 @@
  */
 import { isTelemetryBackendEnabled } from '@open-mercato/shared/lib/telemetry/runtime'
 import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
-import { requiresDatabaseRuntimeForMigration, resolveCliBootstrapMode, type CliBootstrapMode } from './lib/cli-bootstrap-mode.js'
+import { isEncryptionPolicyServiceCommand, isHelpRequest, requiresDatabaseRuntimeForMigration, resolveCliBootstrapMode, type CliBootstrapMode } from './lib/cli-bootstrap-mode.js'
+import { discoverServerStartServices, sendServerStartDiscovery, takeServerStartDiscoveryRequest, type ServerStartServices } from './lib/server-start-discovery.js'
 import { flushBeforeExit } from './lib/flush-before-exit.js'
 import { runWithRotationKmsWarningPresentation } from './lib/rotation-kms-warning-presentation.js'
 // `run` is imported dynamically inside `main()` so telemetry can initialize
@@ -27,12 +28,22 @@ function assertNode24Runtime(): void {
   )
 }
 
-async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | 'full'>): Promise<boolean> {
+async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | 'server-start' | 'full'>): Promise<boolean> {
   try {
     // Use the CLI resolver to find the app directory (handles monorepo detection)
     const { createResolver } = await import('./lib/resolver.js')
     const resolver = createResolver()
     const appDir = resolver.getAppDir()
+    const { bootstrapQueueProviders } = await import('./lib/queue-provider-manifest.js')
+    await bootstrapQueueProviders(appDir)
+    const { bootstrapSchedulerTriggerProviders } = await import('./lib/scheduler-provider-manifest.js')
+    await bootstrapSchedulerTriggerProviders(appDir)
+    const { bootstrapEventTransportProviders } = await import('./lib/event-transport-manifest.js')
+    await bootstrapEventTransportProviders(appDir)
+    const { bootstrapVectorStoreProviders } = await import('./lib/vector-provider-manifest.js')
+    await bootstrapVectorStoreProviders(appDir)
+
+    if (mode === 'server-start') return true
 
     if (mode === 'dev-supervisor') {
       const {
@@ -72,13 +83,16 @@ async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | '
   }
 }
 
-async function main(): Promise<void> {
+async function main(): Promise<number> {
   assertNode24Runtime()
   // Commands and workers run in plain Node, where a bare `next/<subpath>` such
   // as `next/dynamic` or `next/link` does not resolve (#7102). Install the
   // retry-with-`.js` hook before any package dist can be imported.
   installNextSubpathResolveHook()
   const requestedBootstrapMode = resolveCliBootstrapMode(process.argv)
+
+  const discoveryChild = requestedBootstrapMode === 'server-start' && takeServerStartDiscoveryRequest()
+  if (discoveryChild) process.once('disconnect', () => process.exit(1))
 
   if (requestedBootstrapMode !== 'none') {
     // Load the app's `.env` BEFORE initTelemetry(): `run()` only dotenv-loads it
@@ -88,11 +102,39 @@ async function main(): Promise<void> {
     // instrumentation load-order guarantee below.
     const { loadAppEnv } = await import('./lib/load-env.js')
     await loadAppEnv()
+
+    const [, , moduleName, commandName, ...args] = process.argv
+    const serverStart = requestedBootstrapMode === 'server-start'
+    if (!isHelpRequest(args) && (serverStart || isEncryptionPolicyServiceCommand(moduleName, commandName))) {
+      const { assertTenantEncryptionKeyConfigured, DEV_SERVER_CHILD_ENV } = await import('@open-mercato/shared/lib/encryption/keyRequirement')
+      const startupEnv = serverStart
+        ? { ...process.env, NODE_ENV: 'production', [DEV_SERVER_CHILD_ENV]: undefined }
+        : process.env
+      assertTenantEncryptionKeyConfigured(startupEnv)
+    }
   }
 
-  const bootstrapMode = requestedBootstrapMode === 'database-migrate'
+  let bootstrapMode = requestedBootstrapMode === 'database-migrate'
     ? (requiresDatabaseRuntimeForMigration() ? 'full' : 'none')
     : requestedBootstrapMode
+
+  if (bootstrapMode === 'dev-supervisor' && requiresDatabaseRuntimeForMigration()) {
+    bootstrapMode = 'full'
+  }
+
+  let serverStartServices: ServerStartServices | undefined
+  if (bootstrapMode === 'server-start') {
+    if (discoveryChild || requiresDatabaseRuntimeForMigration()) {
+      bootstrapMode = 'full'
+    } else {
+      const result = await discoverServerStartServices(new URL(import.meta.url), process.argv.slice(2))
+      if (result === 'SIGTERM' || result === 'SIGINT') {
+        return result === 'SIGINT' ? 130 : 143
+      }
+      if (result === 'full') bootstrapMode = 'full'
+      else serverStartServices = result
+    }
+  }
 
   if (bootstrapMode !== 'none') {
     // Initialize telemetry BEFORE bootstrapping the app graph. Bootstrap and the
@@ -118,25 +160,49 @@ async function main(): Promise<void> {
       console.error('║    yarn mercato generate                                         ║')
       console.error('║                                                                   ║')
       console.error('╚═══════════════════════════════════════════════════════════════════╝')
-      process.exit(1)
+      return 1
     }
   }
 
   // Dynamic import (not a top-level static import) so the mercato entry — and the
   // Postgres driver it pulls in — loads only after initTelemetry() above.
-  const { run } = await import('./mercato.js')
-  const code = await run(process.argv)
-  // Flush the coalesced browser broadcasts, then spans/logs, for commands that
-  // return (workers block forever and flush via their own shutdown handler instead).
+  const { run, getServerStartDiscovery } = await import('./mercato.js')
+  let code: number | undefined
+  if (discoveryChild) await sendServerStartDiscovery(getServerStartDiscovery())
+  else code = await run(process.argv, serverStartServices)
+  if (bootstrapMode !== 'none') {
+    const { closeSchedulerTriggerProviders } = await import('@open-mercato/scheduler/trigger-provider')
+    await closeSchedulerTriggerProviders()
+    const { closeQueueProviders } = await import('@open-mercato/queue/driver-runtime')
+    await closeQueueProviders()
+  }
+  // Flush coalesced browser broadcasts, run registered deferred shutdown hooks,
+  // then flush telemetry spans/logs for commands that return (workers block
+  // forever and run those steps via their own signal shutdown handler instead).
+  // Registered hooks (cache, rate limit, events bridge/producer/routed producer,
+  // search) do not require open scheduler or queue providers: `events:routed-producer`
+  // calls memoized `closeQueueProviders()`, and `events:bridge` calls memoized
+  // `closeEventTransports()` after broadcasts have already flushed.
   await flushBeforeExit()
-  process.exit(code ?? 0)
+  if (bootstrapMode !== 'none') {
+    const { closeEventTransports } = await import('@open-mercato/events/transport')
+    await closeEventTransports()
+  }
+  return code ?? 0
 }
 
-runWithRotationKmsWarningPresentation(process.argv, main).catch((error: unknown) => {
-  if (error instanceof Error) {
-    console.error(error.message)
-  } else {
-    console.error(error)
-  }
-  process.exit(1)
-})
+runWithRotationKmsWarningPresentation(process.argv, main)
+  .finally(async () => {
+    // init and maintenance commands can prepare a driver during dispatch, too.
+    if (process.env.OM_KMS_DRIVER !== undefined) {
+      const { closeKmsDriver } = await import('@open-mercato/shared/lib/encryption/kms-driver')
+      await closeKmsDriver()
+    }
+  })
+  .then(
+    (code) => process.exit(code),
+    (error: unknown) => {
+      console.error(error instanceof Error ? error.message : error)
+      process.exit(1)
+    },
+  )

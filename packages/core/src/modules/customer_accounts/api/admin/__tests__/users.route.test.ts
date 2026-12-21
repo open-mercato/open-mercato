@@ -1,9 +1,22 @@
 /** @jest-environment node */
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import '@open-mercato/core/modules/customer_accounts/commands'
 import {
   CustomerRole,
   CustomerUserRole,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { hashToken } from '@open-mercato/shared/lib/search/tokenize'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
+
+beforeEach(() => {
+  setSearchTokenStorageModeForTests('legacy_v1')
+})
+
+afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
+})
 
 const mockGetAuth = jest.fn()
 const mockRbac = { userHasAllFeatures: jest.fn() }
@@ -51,6 +64,7 @@ const mockEm: Record<string, unknown> = {
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
+    if (token === 'commandBus') return new CommandBus()
     if (token === 'rbacService') return mockRbac
     if (token === 'em') return mockEm
     if (token === 'customerUserService') return {
@@ -80,10 +94,13 @@ jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
 }))
 
 const mockResolveOrganizationScope = jest.fn()
+const mockResolveAuthorizedOrganizationId = jest.fn()
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn((args: unknown) => mockResolveOrganizationScope(args)),
+  resolveAuthorizedOrganizationIdForRequest: jest.fn((args: unknown) => mockResolveAuthorizedOrganizationId(args)),
 }))
 
+import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
 import { GET, POST } from '@open-mercato/core/modules/customer_accounts/api/admin/users'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -96,6 +113,9 @@ mockResolveOrganizationScope.mockImplementation(async () => ({
   allowedIds: null,
   tenantId,
 }))
+mockResolveAuthorizedOrganizationId.mockImplementation(async (args?: { auth?: Parameters<typeof resolveActiveOrganizationId>[0] }) =>
+  resolveActiveOrganizationId(args?.auth),
+)
 
 const roleAlpha = {
   id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -400,17 +420,9 @@ describe('admin /api/customer_accounts/admin/users — GET search', () => {
       (call) => call[0] === 'entity_type' && call[1] === '=' && call[2] === 'customer_accounts:customer_user',
     )
     expect(entityTypeCall).toBeDefined()
-    const tenantScopeCall = mockSearchTokenWhere.mock.calls.find((call) => {
-      const clause = call[0] as { toOperationNode?: () => { sqlFragments?: string[]; parameters?: Array<{ value?: unknown }> } } | undefined
-      const node = clause && typeof clause === 'object' && typeof clause.toOperationNode === 'function'
-        ? clause.toOperationNode()
-        : null
-      if (!node || !Array.isArray(node.sqlFragments)) return false
-      const joined = node.sqlFragments.join('?')
-      if (!joined.includes('tenant_id is not distinct from')) return false
-      const params = Array.isArray(node.parameters) ? node.parameters : []
-      return params.some((p) => p && typeof p === 'object' && 'value' in p && p.value === tenantId)
-    })
+    const tenantScopeCall = mockSearchTokenWhere.mock.calls.find(
+      (call) => call[0] === 'tenant_id' && call[1] === '=' && call[2] === tenantId,
+    )
     expect(tenantScopeCall).toBeDefined()
 
     const whereArg = mockEmFindAndCount.mock.calls[0][1] as Record<string, any>
@@ -461,6 +473,48 @@ describe('admin /api/customer_accounts/admin/users — GET search', () => {
     const whereArg = mockEmFindAndCount.mock.calls[0][1] as Record<string, any>
     expect(whereArg.$or).toEqual([expect.objectContaining({ emailHash: { $in: expect.arrayContaining([expect.any(String)]) } })])
     expect(body.total).toBe(0)
+  })
+
+  it('uses tokenizeStrictQuery via findEntityIdsBySearchTokensCompat: Lina sends 1 hash and lin lina adapts to enablePartials', async () => {
+    const prevPartial = process.env.OM_SEARCH_ENABLE_PARTIAL
+    try {
+      process.env.OM_SEARCH_ENABLE_PARTIAL = 'true'
+      const partialCfg = resolveSearchConfig()
+      const linaHash = hashToken('lina', partialCfg)
+      const linHash = hashToken('lin', partialCfg)
+
+      mockSearchTokenExecute.mockResolvedValueOnce([])
+      await GET(buildRequest('http://localhost/api/customer_accounts/admin/users?search=Lina'))
+      const linaHashCall = mockSearchTokenWhere.mock.calls.find(
+        (call) => call[0] === 'token_hash' && call[1] === 'in',
+      )
+      expect(linaHashCall?.[2]).toEqual([linaHash])
+      expect(linaHashCall?.[2]).not.toContain(linHash)
+
+      mockSearchTokenWhere.mockClear()
+      mockSearchTokenExecute.mockResolvedValueOnce([])
+      await GET(buildRequest('http://localhost/api/customer_accounts/admin/users?search=lin%20lina'))
+      const linLinaPartialCall = mockSearchTokenWhere.mock.calls.find(
+        (call) => call[0] === 'token_hash' && call[1] === 'in',
+      )
+      expect(linLinaPartialCall?.[2]).toEqual([linaHash])
+
+      process.env.OM_SEARCH_ENABLE_PARTIAL = 'false'
+      const exactCfg = resolveSearchConfig()
+      mockSearchTokenWhere.mockClear()
+      mockSearchTokenExecute.mockResolvedValueOnce([])
+      await GET(buildRequest('http://localhost/api/customer_accounts/admin/users?search=lin%20lina'))
+      const linLinaExactCall = mockSearchTokenWhere.mock.calls.find(
+        (call) => call[0] === 'token_hash' && call[1] === 'in',
+      )
+      expect(linLinaExactCall?.[2]).toEqual([
+        hashToken('lin', exactCfg),
+        hashToken('lina', exactCfg),
+      ])
+    } finally {
+      if (prevPartial === undefined) delete process.env.OM_SEARCH_ENABLE_PARTIAL
+      else process.env.OM_SEARCH_ENABLE_PARTIAL = prevPartial
+    }
   })
 })
 
@@ -635,10 +689,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     const res = await POST(req)
 
     expect(res.status).toBe(201)
-    const companyUpdate = mockEmNativeUpdate.mock.calls.find(
-      (call) => (call[2] as any)?.customerEntityId === ownedCompanyId,
-    )
-    expect(companyUpdate).toBeDefined()
+    expect(mockEmPersist).toHaveBeenCalledWith(expect.objectContaining({ customerEntityId: ownedCompanyId }))
   })
 })
 

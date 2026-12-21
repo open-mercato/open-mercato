@@ -1,10 +1,16 @@
 import { z } from 'zod'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveFeatureScopedOrganizationIds } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import {
+  addressCustomValuesSchema,
+  filterAddressCustomValues,
+  loadAddressCustomFieldDefinitions,
+} from '@open-mercato/core/modules/entities/lib/addressCustomFields'
 import { createSalesCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../openapi'
 import { withScopedPayload } from '../utils'
 import { SalesDocumentAddress, SalesOrder, SalesQuote } from '../../data/entities'
@@ -41,6 +47,8 @@ type DocumentKind = 'order' | 'quote'
 type DocumentAddressAccess = 'view' | 'manage'
 type Translate = (key: string, fallback?: string) => string
 
+const authorizedDocuments = new WeakMap<CrudCtx, { documentId: string; documentKind: DocumentKind | null }>()
+
 const DOCUMENT_ADDRESS_FEATURES: Record<DocumentKind, Record<DocumentAddressAccess, string>> = {
   order: { view: 'sales.orders.view', manage: 'sales.orders.manage' },
   quote: { view: 'sales.quotes.view', manage: 'sales.quotes.manage' },
@@ -50,7 +58,7 @@ function toDocumentKind(value: unknown): DocumentKind | null {
   return value === 'order' || value === 'quote' ? value : null
 }
 
-async function resolveDocumentKindForRead(query: { documentId?: string; documentKind?: DocumentKind }, ctx: CrudCtx) {
+async function resolveDocumentKindForRead(query: { documentId?: string; documentKind?: DocumentKind }, ctx: CrudCtx): Promise<DocumentKind | null> {
   if (query.documentKind) return query.documentKind
 
   const tenantId = ctx.auth?.tenantId ?? null
@@ -75,6 +83,19 @@ async function ensureDocumentAddressReadAccess(query: { documentId?: string; doc
     ? [DOCUMENT_ADDRESS_FEATURES[documentKind].view]
     : [DOCUMENT_ADDRESS_FEATURES.order.view, DOCUMENT_ADDRESS_FEATURES.quote.view]
   await ensureDocumentAddressAccess(ctx, requiredFeatures)
+  if (!ctx.selectedOrganizationId && !ctx.auth?.orgId) {
+    const auth = ctx.auth
+    ctx.organizationIds = auth?.sub && auth.tenantId
+      ? await resolveFeatureScopedOrganizationIds({
+          em: ctx.container.resolve<EntityManager>('em'),
+          rbac: ctx.container.resolve<RbacService>('rbacService'),
+          subject: auth.sub,
+          tenantId: auth.tenantId,
+          organizationIds: ctx.organizationIds,
+          requiredFeatures,
+        }) ?? ctx.organizationIds
+      : []
+  }
   return documentKind
 }
 
@@ -155,12 +176,51 @@ async function ensureDocumentAddressMutationAccess(
   )
 }
 
+async function attachDocumentAddressCustomValues(
+  payload: { items?: Array<Record<string, unknown>> },
+  ctx: CrudCtx & { query: z.infer<typeof listSchema> },
+) {
+  for (const item of payload.items ?? []) {
+    delete item.customValues
+    delete item.custom_values
+  }
+  if (ctx.query.format) return
+  const tenantId = ctx.auth?.tenantId
+  if (!tenantId || !payload.items?.length) return
+  const itemsByOrganization = new Map<string, Map<string, Record<string, unknown>>>()
+  for (const item of payload.items) {
+    if (typeof item.id !== 'string' || typeof item.organization_id !== 'string') continue
+    const group = itemsByOrganization.get(item.organization_id) ?? new Map()
+    group.set(item.id, item)
+    itemsByOrganization.set(item.organization_id, group)
+  }
+  const em = ctx.container.resolve<EntityManager>('em')
+  await Promise.all(Array.from(itemsByOrganization, async ([organizationId, items]) => {
+    const scope = { tenantId, organizationId }
+    const addresses = await findWithDecryption(
+      em, SalesDocumentAddress,
+      { id: { $in: Array.from(items.keys()) }, documentId: ctx.query.documentId, ...scope },
+      { fields: ['id', 'tenantId', 'organizationId', 'customValues'] },
+      scope,
+    )
+    if (!addresses.some((address) => address.customValues != null)) return
+    const definitions = await loadAddressCustomFieldDefinitions(em, { ...scope, entityId: E.sales.sales_document_address })
+    for (const address of addresses) {
+      const values = filterAddressCustomValues(address.customValues, definitions)
+      const item = items.get(address.id)
+      if (item && values) item.customValues = values
+    }
+  }))
+}
+
 const crud = makeCrudRoute({
   metadata: routeMetadata,
   hooks: {
-    beforeList: async (query, ctx) => {
-      await ensureDocumentAddressReadAccess(query, ctx)
+    beforeList: async (query: z.infer<typeof listSchema>, ctx) => {
+      const documentKind = await ensureDocumentAddressReadAccess(query, ctx)
+      authorizedDocuments.set(ctx, { documentId: query.documentId, documentKind })
     },
+    afterList: attachDocumentAddressCustomValues,
   },
   orm: {
     entity: SalesDocumentAddress,
@@ -172,6 +232,7 @@ const crud = makeCrudRoute({
   indexer: { entityType: E.sales.sales_document_address },
   list: {
     schema: listSchema,
+    disableListCache: true,
     entityId: E.sales.sales_document_address,
     fields: [
       'id',
@@ -202,14 +263,16 @@ const crud = makeCrudRoute({
       createdAt: 'created_at',
       updatedAt: 'updated_at',
     },
-    buildFilters: async (query: any, ctx) => {
-      const documentKind = await resolveDocumentKindForRead(query, ctx)
-      const filters: Record<string, any> = {
-        document_id: { $eq: query.documentId },
+    buildFilters: async (_query, ctx) => {
+      const document = authorizedDocuments.get(ctx)
+      if (!document) {
+        const { translate } = await resolveTranslations()
+        throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
       }
-
-      if (query.documentKind ?? documentKind) filters.document_kind = { $eq: query.documentKind ?? documentKind }
-      return filters
+      return {
+        document_id: { $eq: document.documentId },
+        ...(document.documentKind ? { document_kind: { $eq: document.documentKind } } : {}),
+      }
     },
   },
   actions: {
@@ -292,6 +355,7 @@ const documentAddressSchema = z.object({
   longitude: z.number().nullable().optional(),
   created_at: z.string(),
   updated_at: z.string(),
+  customValues: addressCustomValuesSchema.optional(),
 })
 
 export const openApi = createSalesCrudOpenApi({

@@ -5,6 +5,7 @@ const logger = createLogger('ai_assistant').child({ component: 'citations' })
 
 export const AI_CITATIONS_COMPONENT_ID = 'ai_assistant:citations'
 export const AI_CITATIONS_MAX_PER_CALL = 20
+export const AI_CITATION_CANDIDATES_MAX_PER_CALL = 100
 
 function hasControlOrWhitespace(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
@@ -43,47 +44,116 @@ export const aiCitationSchema = z.object({
 
 export type AiCitation = z.infer<typeof aiCitationSchema>
 
+export const aiCitationCandidateSchema = aiCitationSchema.extend({
+  aliases: z.array(z.string().min(1).max(200)).max(5).optional(),
+})
+
+export type AiCitationCandidate = z.infer<typeof aiCitationCandidateSchema>
+
+export type AiRunCitation = AiCitation & { cited?: boolean }
+
+export interface AiCitationDeclarationResult {
+  accepted: number
+  rejected: string[]
+}
+
+export interface AiCitationCandidateCollector {
+  register(candidates: readonly AiCitationCandidate[]): void
+  declare(refs: readonly string[]): AiCitationDeclarationResult
+}
+
 export interface AiCitationsPartPayload {
   citations: AiCitation[]
+  read?: AiCitation[]
+  readTotal?: number
+  /** @deprecated Only used by the legacy per-call emission path; the end-of-turn part renders its own headings. */
   title?: string
 }
 
 export interface EmitCitationsOptions {
+  /** @deprecated Ignored when the tool context carries a citation candidate collector. */
   title?: string
+  /**
+   * Register candidates only: when the context has no candidate collector
+   * (agent without `meta.cite_sources`, MCP, `/tools/execute`), emit nothing
+   * instead of the legacy per-call Sources part. Use for tools that newly
+   * offer records, so opted-out agents do not list every record they read.
+   */
+  candidatesOnly?: boolean
 }
 
-function citationKey(citation: AiCitation): string {
+export interface ToRecordCitationInput {
+  entityId: string
+  recordId: string
+  label?: string | null
+  href?: string | null
+  aliases?: ReadonlyArray<string | null | undefined>
+}
+
+export function toRecordCitation(input: ToRecordCitationInput): AiCitationCandidate {
+  const citation: AiCitationCandidate = { kind: 'record', ref: `${input.entityId}:${input.recordId}` }
+  const label = typeof input.label === 'string' ? input.label.trim().slice(0, 200) : ''
+  if (label) citation.label = label
+  if (typeof input.href === 'string' && input.href.length <= 2048 && isSafeHref(input.href)) citation.href = input.href
+  const aliases: string[] = []
+  for (const alias of input.aliases ?? []) {
+    if (typeof alias !== 'string') continue
+    const trimmed = alias.trim()
+    if (!trimmed || trimmed.length > 200 || trimmed === input.recordId || aliases.includes(trimmed)) continue
+    aliases.push(trimmed)
+    if (aliases.length >= 5) break
+  }
+  if (aliases.length > 0) citation.aliases = aliases
+  return citation
+}
+
+export function citationIdentityKey(citation: Pick<AiCitation, 'kind' | 'ref' | 'locator'>): string {
   return JSON.stringify([citation.kind, citation.ref, citation.locator ?? null])
 }
 
-export function normalizeCitations(citations: readonly unknown[]): AiCitation[] {
-  const accepted: AiCitation[] = []
+function normalizeWith<T extends AiCitation>(
+  schema: z.ZodType<T>,
+  citations: readonly unknown[],
+  cap: number,
+): T[] {
+  const accepted: T[] = []
   const seen = new Set<string>()
   let invalid = 0
   for (const candidate of citations) {
-    const parsed = aiCitationSchema.safeParse(candidate)
+    const parsed = schema.safeParse(candidate)
     if (!parsed.success) {
       invalid += 1
       continue
     }
-    const key = citationKey(parsed.data)
+    const key = citationIdentityKey(parsed.data)
     if (seen.has(key)) continue
     seen.add(key)
     accepted.push(parsed.data)
   }
   if (invalid > 0) logger.warn('Dropped invalid citations', { invalid })
-  if (accepted.length > AI_CITATIONS_MAX_PER_CALL) {
-    logger.warn('Citations capped per call', {
-      emitted: accepted.length,
-      cap: AI_CITATIONS_MAX_PER_CALL,
-    })
-    return accepted.slice(0, AI_CITATIONS_MAX_PER_CALL)
+  if (accepted.length > cap) {
+    logger.warn('Citations capped per call', { emitted: accepted.length, cap })
+    return accepted.slice(0, cap)
   }
   return accepted
 }
 
+export function normalizeCitations(citations: readonly unknown[]): AiCitation[] {
+  return normalizeWith(aiCitationSchema, citations, AI_CITATIONS_MAX_PER_CALL)
+}
+
+export function normalizeCitationCandidates(citations: readonly unknown[]): AiCitationCandidate[] {
+  return normalizeWith(aiCitationCandidateSchema, citations, AI_CITATION_CANDIDATES_MAX_PER_CALL)
+}
+
+function stripAliases(candidate: AiCitationCandidate): AiCitation {
+  const { aliases: _aliases, ...citation } = candidate
+  return citation
+}
+
 type CitationUiContext = {
   uiParts?: { enqueue(part: { componentId: string; payload: AiCitationsPartPayload }): void }
+  citationCandidates?: Pick<AiCitationCandidateCollector, 'register'>
 }
 
 export function emitCitations(
@@ -91,7 +161,14 @@ export function emitCitations(
   citations: readonly unknown[],
   options: EmitCitationsOptions = {},
 ): AiCitation[] {
-  const accepted = normalizeCitations(Array.isArray(citations) ? citations : [])
+  const source = Array.isArray(citations) ? citations : []
+  if (ctx?.citationCandidates) {
+    const candidates = normalizeCitationCandidates(source)
+    if (candidates.length > 0) ctx.citationCandidates.register(candidates)
+    return candidates.slice(0, AI_CITATIONS_MAX_PER_CALL).map(stripAliases)
+  }
+  if (options.candidatesOnly) return normalizeCitations(source)
+  const accepted = normalizeCitations(source)
   if (accepted.length === 0 || !ctx?.uiParts) return accepted
   const title = typeof options.title === 'string' ? options.title.trim().slice(0, 200) : ''
   const payload: AiCitationsPartPayload = title ? { citations: accepted, title } : { citations: accepted }
@@ -137,7 +214,7 @@ export function collectRunCitations(toolResults: readonly unknown[]): AiCitation
     for (const candidate of readCitationParts(result)) {
       const parsed = aiCitationSchema.safeParse(candidate)
       if (!parsed.success) continue
-      const key = citationKey(parsed.data)
+      const key = citationIdentityKey(parsed.data)
       if (seen.has(key)) continue
       seen.add(key)
       if (accepted.length >= AI_RUN_CITATIONS_MAX) {

@@ -169,3 +169,4 @@ Enterprise ownership, API authorization, module boundaries, read-only collection
 ## Changelog
 
 - 2026-11-30 — Initial proposal and discovery prototype.
+- 2026-12-02 — Implementation (PR #11260): new STABLE contract surfaces — DI key `databaseUsageRetentionProvider:<moduleId>` (built by `databaseUsageRetentionProviderKey()`) and import path `@open-mercato/shared/lib/db/retentionProvider` (`ModuleRetentionPolicyProvider`, `ModuleRetentionPolicyDescriptor`); additive-only from now on (recorded in `BACKWARD_COMPATIBILITY.md` §9). Provider authoring documented in `apps/docs/docs/enterprise/database-usage.mdx`, `packages/enterprise/src/modules/database_usage/AGENTS.md`, and the standalone `om-system-extension` skill (`references/retention-provider.md`). The resolver soft-resolves providers with the shared `tryResolve`.

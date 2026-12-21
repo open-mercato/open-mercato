@@ -11,6 +11,7 @@ import {
   type RecordLockUiView,
 } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
@@ -19,12 +20,12 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 
 const mockedApiCall = apiCall as jest.MockedFunction<typeof apiCall>
 
-function buildApiResult(result: Record<string, unknown> | null, status: number) {
+function buildApiResult(result: Record<string, unknown> | null, status: number, headers?: HeadersInit) {
   return {
     ok: status < 400,
     status,
     result,
-    response: new Response(result ? JSON.stringify(result) : null, { status }),
+    response: new Response(result ? JSON.stringify(result) : null, { status, headers }),
     cacheStatus: null,
   }
 }
@@ -158,5 +159,32 @@ describe('record lock validate outage handling', () => {
 
     expect(result.ok).toBe(false)
     expect(result.details).toMatchObject({ code: 'record_lock_conflict', conflict })
+  })
+
+  test.each([true, false])('forwards the reviewed version only when the armed conflict matches (%s)', async (sameConflict) => {
+    const reviewedUpdatedAt = '2026-12-02T10:00:00.000Z'
+    mockedApiCall.mockResolvedValueOnce(buildApiResult({
+      ok: false,
+      status: 409,
+      code: 'record_lock_conflict',
+      lock,
+      conflict,
+    }, 200, { [OPTIMISTIC_LOCK_HEADER_NAME]: reviewedUpdatedAt }))
+
+    await widget.eventHandlers!.onBeforeSave!({ title: 'Updated' }, { formId })
+    expect(getRecordLockFormState(formId)?.conflict?.reviewedUpdatedAt).toBe(reviewedUpdatedAt)
+
+    setRecordLockFormState(formId, {
+      pendingConflictId: sameConflict ? conflict.id : resourceId,
+      pendingResolution: 'accept_mine',
+      pendingResolutionArmed: true,
+    })
+    mockedApiCall.mockResolvedValueOnce(buildApiResult({ ok: true, lock }, 200))
+
+    const validation = await widget.eventHandlers!.onBeforeSave!({ title: 'Updated' }, { formId })
+
+    expect(validation.ok).toBe(true)
+    expect(validation.requestHeaders?.[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(sameConflict ? reviewedUpdatedAt : undefined)
+    expect(getRecordLockFormState(formId)?.pendingResolutionArmed).toBe(false)
   })
 })

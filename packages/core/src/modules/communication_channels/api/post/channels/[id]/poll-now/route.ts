@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -12,6 +14,8 @@ import { isHubPolledChannel } from '../../../../../lib/polling-eligibility'
 import type { PollChannelJobPayload } from '../../../../../workers/poll-channel'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 import { tryAcquirePollLease, type PollLeaseStore } from '../../../../../lib/poll-lease'
+
+const logger = createLogger('communication_channels').child({ component: 'poll-now' })
 
 type RbacServiceLike = {
   loadAcl: (
@@ -33,6 +37,27 @@ export const metadata = {
 
 type RouteContext = {
   params: Promise<{ id: string }> | { id: string }
+}
+
+async function pollRefusal(key: string, fallback: string, code: string): Promise<Response> {
+  let error = fallback
+  try {
+    const { translate } = await resolveTranslations()
+    error = translate(key, fallback)
+  } catch (cause) {
+    try {
+      getTelemetryRuntime()?.reportError(cause, {
+        module: 'communication_channels',
+        code: 'communication_channels.poll_refusal_translation_failed',
+      })
+    } catch {
+      logger.warn('Failed to report poll refusal translation error', {
+        code: 'communication_channels.poll_refusal_telemetry_failed',
+        refusalCode: code,
+      })
+    }
+  }
+  return NextResponse.json({ error, code }, { status: 409 })
 }
 
 /**
@@ -102,7 +127,11 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
 
   if (!channel.isActive) {
-    return NextResponse.json({ error: 'Channel is disabled' }, { status: 409 })
+    return pollRefusal(
+      'communication_channels.errors.pollNowDisabled',
+      'Channel is disabled',
+      'channel_disabled',
+    )
   }
   // Allow manual poll-now from 'connected' AND 'error' states. The operator's
   // intent in clicking "Poll now" while the channel is in error is exactly
@@ -110,35 +139,28 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   // back to 'connected' (see poll-channel.ts).
   // Block only the explicitly-broken lifecycle states.
   if (channel.status === 'requires_reauth') {
-    return NextResponse.json(
-      { error: 'Channel needs reauthentication — reconnect from /backend/profile/communication-channels' },
-      { status: 409 },
+    return pollRefusal(
+      'communication_channels.errors.pollNowRequiresReauth',
+      'Channel needs reauthentication — reconnect from /backend/profile/communication-channels',
+      'channel_requires_reauth',
     )
   }
   if (channel.status === 'disconnected') {
-    return NextResponse.json(
-      { error: 'Channel is disconnected — reconnect to resume polling' },
-      { status: 409 },
+    return pollRefusal(
+      'communication_channels.errors.pollNowDisconnected',
+      'Channel is disconnected — reconnect to resume polling',
+      'channel_disconnected',
     )
   }
   // The poll worker returns immediately for a channel whose adapter declares
   // real-time push, so enqueueing a job here would answer 202 for work that can
   // never run and the UI would promise messages that never arrive (#4980).
   if (!isHubPolledChannel(channel.capabilities)) {
-    // The page flashes this string verbatim, so it is operator-facing. Localize
-    // it when a request locale is resolvable and fall back to English rather
-    // than failing the request if the i18n registry is uninitialized — the same
-    // defensive shape the module's command interceptors use.
-    const fallback =
-      'Channel is push-driven — polling does not apply. Inbound messages arrive through the provider push connection.'
-    let message = fallback
-    try {
-      const { translate } = await resolveTranslations()
-      message = translate('communication_channels.errors.pollNowPushDriven', fallback)
-    } catch {
-      message = fallback
-    }
-    return NextResponse.json({ error: message }, { status: 409 })
+    return pollRefusal(
+      'communication_channels.errors.pollNowPushDriven',
+      'Channel is push-driven — polling does not apply. Inbound messages arrive through the provider push connection.',
+      'channel_push_driven',
+    )
   }
 
   const guard = await validateRouteMutationGuard({
@@ -170,15 +192,11 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       channelId: channel.id,
     })
     if (!acquired) {
-      const fallback = 'A poll is already queued or running for this channel. Try again in a moment.'
-      let message = fallback
-      try {
-        const { translate } = await resolveTranslations()
-        message = translate('communication_channels.errors.pollNowAlreadyQueued', fallback)
-      } catch {
-        message = fallback
-      }
-      return NextResponse.json({ error: message }, { status: 409 })
+      return pollRefusal(
+        'communication_channels.errors.pollNowAlreadyQueued',
+        'A poll is already queued or running for this channel. Try again in a moment.',
+        'channel_poll_already_queued',
+      )
     }
   }
 

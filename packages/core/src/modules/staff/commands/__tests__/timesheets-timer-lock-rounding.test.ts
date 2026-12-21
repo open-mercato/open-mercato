@@ -66,6 +66,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 jest.mock('@open-mercato/core/modules/staff/lib/staffMemberResolver', () => ({
   getStaffMemberByUserId: jest.fn((...args: unknown[]) => mockGetStaffMemberByUserId(...args)),
+  getOwnStaffMemberIds: jest.fn(async (...args: unknown[]) => {
+    const member = await mockGetStaffMemberByUserId(...args)
+    return member ? [member.id] : []
+  }),
 }))
 
 jest.mock('../../events', () => ({
@@ -160,6 +164,7 @@ describe('start_timer_existing lock gate (T4.2 / TC-TT-018)', () => {
 
   it('still starts a timer on an unlocked entry', async () => {
     mockFindOneWithDecryption.mockImplementation(async (_em, _cls, where) => {
+      if ((where as Record<string, unknown>).userId === 'user-1') return { id: STAFF_MEMBER_ID }
       if (typeof (where as Record<string, unknown>).id === 'object') return null
       return makeEntry()
     })

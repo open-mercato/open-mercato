@@ -106,6 +106,7 @@ async function readQueueEntry(
   let inFlightUnavailable = typeof instance.getInFlightJobsSummary !== 'function'
   let inFlight: QueueStatusEntryDto['inFlight']
   let agedWaiting: QueueStatusEntryDto['agedWaiting']
+  let agedDelayed: QueueStatusEntryDto['agedDelayed']
   if (!inFlightUnavailable) {
     const read = (state: 'active' | 'waiting' | 'delayed') =>
       optionalSection(() =>
@@ -115,10 +116,17 @@ async function readQueueEntry(
     inFlightUnavailable = active.unavailable || waiting.unavailable || delayed.unavailable
     if (!inFlightUnavailable) {
       inFlight = (active.value ?? []).map(withWorker)
-      // One row per job id: a strategy that cannot tell waiting from delayed must not list a job twice.
-      const seen = new Set<string>()
-      agedWaiting = [...(waiting.value ?? []), ...(delayed.value ?? [])]
-        .filter((job) => (seen.has(job.id) ? false : (seen.add(job.id), true)))
+      // Keep ready-to-run waiting jobs separate from intentionally delayed/scheduled jobs.
+      // Track waiting ids so a strategy that cannot tell waiting from delayed never lists a job twice.
+      const waitingIds = new Set<string>()
+      agedWaiting = (waiting.value ?? [])
+        .filter((job) => (waitingIds.has(job.id) ? false : (waitingIds.add(job.id), true)))
+        .sort((a, b) => (b.ageMs ?? 0) - (a.ageMs ?? 0))
+        .slice(0, DEFAULT_IN_FLIGHT_LIMIT)
+        .map(withWorker)
+      const delayedIds = new Set<string>()
+      agedDelayed = (delayed.value ?? [])
+        .filter((job) => (waitingIds.has(job.id) || delayedIds.has(job.id) ? false : (delayedIds.add(job.id), true)))
         .sort((a, b) => (b.ageMs ?? 0) - (a.ageMs ?? 0))
         .slice(0, DEFAULT_IN_FLIGHT_LIMIT)
         .map(withWorker)
@@ -137,6 +145,7 @@ async function readQueueEntry(
     processingStats,
     inFlight,
     agedWaiting,
+    agedDelayed,
     inFlightUnavailable,
   }
 }
@@ -151,29 +160,32 @@ async function buildQueueEntry(
     return await withQueueReadTimeout(queueName, readQueueEntry(queueName, workerIds, concurrency, type))
   } catch (error) {
     const timedOut = error instanceof QueueReadTimeoutError
-    reportQueueStatusError(
-      error,
-      timedOut ? QUEUE_STATUS_ERROR_CODES.queueReadTimeout : QUEUE_STATUS_ERROR_CODES.queueReadFailed,
-      { queue: queueName },
-    )
-    let strategy: 'local' | 'async'
-    try {
-      strategy = resolveStatusQueue(queueName).strategy
-    } catch {
-      strategy = currentQueueStrategy()
+    const unsupported = error instanceof QueueIntrospectionUnavailableError
+    let strategy = currentQueueStrategy()
+    if (!unsupported) {
+      reportQueueStatusError(
+        error,
+        timedOut ? QUEUE_STATUS_ERROR_CODES.queueReadTimeout : QUEUE_STATUS_ERROR_CODES.queueReadFailed,
+        { queue: queueName },
+      )
+      try {
+        strategy = resolveStatusQueue(queueName).strategy
+      } catch {
+        strategy = currentQueueStrategy()
+      }
     }
     return {
       queue: queueName,
       workerIds,
       concurrency,
       strategy,
-      fidelity: strategy === 'local' ? 'partial' : 'exact',
+      fidelity: unsupported || strategy === 'local' ? 'partial' : 'exact',
       counts: { waiting: 0, active: 0, completed: 0, failed: 0 },
       failedJobsUnavailable: true,
       inFlightUnavailable: true,
       // Stable code only — the raw exception text can carry connection strings or tenant data
       // and this entry is part of the broadly-granted Tier 1 response.
-      error: timedOut ? QUEUE_ENTRY_ERROR_UNAVAILABLE : QUEUE_ENTRY_ERROR_READ_FAILED,
+      error: timedOut || unsupported ? QUEUE_ENTRY_ERROR_UNAVAILABLE : QUEUE_ENTRY_ERROR_READ_FAILED,
     }
   }
 }

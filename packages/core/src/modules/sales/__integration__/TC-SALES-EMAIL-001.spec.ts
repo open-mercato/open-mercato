@@ -1,3 +1,4 @@
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { expect, test } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -21,6 +22,10 @@ import {
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['customers'],
+}
+
 function extractQuoteToken(body: unknown): string {
   const text = String(body ?? '')
   const match = /\/quote\/([0-9a-f-]{36})/i.exec(text)
@@ -35,6 +40,53 @@ function appBaseUrl(): string {
 }
 
 test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
+  test('a Polish quote email keeps the precision of the localized total', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const seedingAvailable = await isChannelSeedingAvailable(request, token)
+    test.skip(!seedingAvailable, 'OM_ENABLE_TEST_CHANNEL_SEEDING is not enabled.')
+
+    await seedSystemEmailChannel(request, token)
+    const customerEmail = `qa-sales-8420-${crypto.randomUUID()}@example.test`
+    let quoteId: string | null = null
+    try {
+      const create = await apiRequest(request, 'POST', '/api/sales/quotes', {
+        token,
+        data: {
+          currencyCode: 'EUR',
+          metadata: { customerEmail },
+          lines: [{
+            name: 'QA quote line',
+            currencyCode: 'EUR',
+            quantity: 1,
+            unitPriceGross: '64.9994',
+            priceMode: 'gross',
+            taxRate: 0,
+          }],
+        },
+      })
+      expect(create.status()).toBe(201)
+      quoteId = (await readJsonSafe<{ id: string }>(create))?.id ?? null
+      expect(quoteId).toBeTruthy()
+
+      const send = await apiRequest(request, 'POST', '/api/sales/quotes/send', {
+        token,
+        data: { quoteId, validForDays: 14 },
+        headers: { Cookie: 'locale=pl', 'Accept-Language': 'pl-PL' },
+      })
+      expect(send.status()).toBe(200)
+
+      const email = await waitForCapturedSystemEmail(
+        request, token, (message) => message.metadata?.to === customerEmail,
+        { description: 'Polish sales quote email' },
+      )
+      expect(email.metadata?.subject).toMatch(/^Oferta /)
+      expect(email.content.bodyFormat).toBe('html')
+      expect(email.content.text ?? email.content.html).toContain('Suma: 64,9994 EUR')
+    } finally {
+      await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
+    }
+  })
+
   test('quote send and quote accept admin notification dispatch through Communications Hub', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const scope = getTokenScope(token)
@@ -86,8 +138,16 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
       expect(beforeSend.status()).toBe(200)
       const beforeBody = await readJsonSafe<{ items: Array<{ updatedAt: string }> }>(beforeSend)
       expect(beforeBody?.items[0]?.updatedAt).toBeTruthy()
-      if (process.env.ENABLE_CRUD_API_CACHE === 'true') {
-        const warmed = await apiRequest(request, 'GET', detailUrl, { token })
+      const gridUrl = `/api/sales/quotes?customerId=${encodeURIComponent(personId)}&page=1&pageSize=1`
+      const cacheEnabled = parseBooleanToken(process.env.ENABLE_CRUD_API_CACHE) === true
+      if (cacheEnabled) {
+        const repeatedDetail = await apiRequest(request, 'GET', detailUrl, { token })
+        expect(repeatedDetail.status()).toBe(200)
+        expect(repeatedDetail.headers()['x-om-cache']).toBeUndefined()
+        const grid = await apiRequest(request, 'GET', gridUrl, { token })
+        const gridBody = await readJsonSafe<{ items: Array<{ id: string }> }>(grid)
+        expect(gridBody?.items[0]?.id).toBe(quoteId)
+        const warmed = await apiRequest(request, 'GET', gridUrl, { token })
         expect(warmed.headers()['x-om-cache']).toBe('hit')
       }
 
@@ -97,6 +157,12 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
       })
       expect(send.status(), `quote send response: ${JSON.stringify(await readJsonSafe(send))}`).toBe(200)
 
+      if (cacheEnabled) {
+        const updatedGrid = await apiRequest(request, 'GET', gridUrl, { token })
+        expect(updatedGrid.headers()['x-om-cache']).not.toBe('hit')
+        const updatedGridBody = await readJsonSafe<{ items: Array<{ id: string; status: string }> }>(updatedGrid)
+        expect(updatedGridBody?.items[0]).toMatchObject({ id: quoteId, status: 'sent' })
+      }
       const afterSend = await apiRequest(request, 'GET', detailUrl, { token })
       expect(afterSend.status()).toBe(200)
       expect(afterSend.headers()['x-om-cache']).not.toBe('hit')
@@ -240,6 +306,12 @@ for (const emailFailed of [false, true]) {
       if (emailFailed) await page.setViewportSize({ width: 390, height: 844 })
       await login(page, 'admin')
       await page.goto(`/backend/sales/quotes/${quoteId}`)
+      const notice = page.getByTestId('enterprise-gdpr-notice')
+      await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
+      if (await notice.isVisible()) {
+        await notice.getByRole('button', { name: 'Acknowledge', exact: true }).click()
+        await expect(notice).toBeHidden()
+      }
       let sends = 0
       await page.route('**/api/sales/quotes/send', async (route) => {
         const response = await route.fetch()

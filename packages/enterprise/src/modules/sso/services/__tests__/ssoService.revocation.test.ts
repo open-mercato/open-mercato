@@ -17,6 +17,15 @@ jest.mock('../../events', () => ({ emitSsoEvent: jest.fn(async () => undefined) 
 import { SsoService } from '../ssoService'
 import { SsoRolesRevokedError } from '../../lib/errors'
 
+const previousOwnershipCompat = process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+beforeAll(() => {
+  process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = 'true'
+})
+afterAll(() => {
+  if (previousOwnershipCompat === undefined) delete process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+  else process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = previousOwnershipCompat
+})
+
 describe('SsoService role revocation on denied login', () => {
   afterEach(() => jest.restoreAllMocks())
 

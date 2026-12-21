@@ -91,6 +91,7 @@ describeWithPostgres('person-company unlink observes the state committed by a co
         if (name === 'em') return orm.em.fork()
         if (name === 'dataEngine') return {}
         if (name === 'actionLogService') return actionLogService
+        if (name === 'tenantEncryptionService') return undefined
         throw new Error(`[internal] Unexpected service ${name}`)
       } },
     } as unknown as CommandRuntimeContext

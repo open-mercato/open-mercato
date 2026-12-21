@@ -5,7 +5,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SalesTaxRate } from '../../data/entities'
 import { taxRateCreateSchema, taxRateUpdateSchema } from '../../data/validators'
-import { buildAggregateSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
+import { buildFieldSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/sales_tax_rate'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -15,7 +15,7 @@ const rawBodySchema = z.object({}).passthrough()
 const listSchema = z
   .object({
     page: z.coerce.number().min(1).default(1),
-    pageSize: z.coerce.number().min(1).max(200).default(50),
+    pageSize: z.coerce.number().min(1).max(200).default(50).describe('Items per page (effective max 100; values up to 200 are accepted for backward compatibility and clamped to 100)'),
     search: z.string().optional(),
     country: z.string().optional(),
     region: z.string().optional(),
@@ -76,7 +76,7 @@ const taxRateDeleteSchema = z.object({
 
 function buildFilters(query: z.infer<typeof listSchema>): Record<string, unknown> {
   const filters: Record<string, unknown> = {}
-  const searchFilter = buildAggregateSearchFilter(query.search)
+  const searchFilter = buildFieldSearchFilter(query.search, [F.name, F.code, F.country_code, F.region_code])
   if (searchFilter) Object.assign(filters, searchFilter)
   if (query.country && query.country.trim().length > 0) {
     filters.country_code = query.country.trim().toUpperCase()

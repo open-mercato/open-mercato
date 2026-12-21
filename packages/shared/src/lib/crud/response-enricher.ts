@@ -15,7 +15,32 @@ import type { CrudFormSectionCapabilityProviderFact } from '../../modules/form-s
  * The EntityManager is read-only — enrichers MUST NOT perform writes.
  */
 export interface EnricherContext {
+  /**
+   * Organization that owns the records being enriched.
+   *
+   * On `makeCrudRoute` reads with automatic tenant and organization scoping this is the
+   * record's own organization, not the organization selected in the UI. A list is split
+   * into one batch per authorized record organization, so `enrichMany` may run once per
+   * organization within a single request, and `userFeatures` are resolved for that
+   * organization. Records whose organization cannot be confirmed inside the caller's
+   * tenant and organization scope are returned unenriched.
+   *
+   * On other routes (custom routes, `omitAutomaticTenantOrgScope`) it is the organization
+   * the request is scoped to.
+   *
+   * `''` means "no organization": either no single organization is in scope (for example
+   * an API key created for all organizations on a non-record-scoped route), or the record
+   * has no organization under an all-organizations scope. The empty string is a sentinel
+   * kept for type compatibility, never an id: check it for truthiness
+   * (`context.organizationId || null`) before binding it to a uuid column or a decryption
+   * scope. `?? null` does not catch it.
+   */
   organizationId: string
+  /**
+   * Effective tenant of the request, or `''` when the caller has none. Same sentinel rule
+   * as `organizationId`. Record-scoped CRUD reads skip enrichment entirely for a
+   * tenant-less caller instead of passing `''` (fail closed).
+   */
   tenantId: string
   userId: string
   /** Concrete entity currently being enriched, including for wildcard enrichers. */

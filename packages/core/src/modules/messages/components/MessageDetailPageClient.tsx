@@ -1,6 +1,8 @@
 "use client"
 
 import * as React from 'react'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome, useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { extensionPoints } from '@open-mercato/core/modules/messages/extension-points'
 import { MessageComposer } from '@open-mercato/ui/backend/messages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -35,6 +37,8 @@ function MessageConversationDetailItem({
   onToggle,
   onReply,
   onForward,
+  canCompose,
+  canUseMessageActions,
   userFeatures,
 }: {
   messageId: string
@@ -44,10 +48,14 @@ function MessageConversationDetailItem({
   onToggle: () => void
   onReply: (messageId: string) => void
   onForward: (messageId: string) => void
+  canCompose: boolean
+  canUseMessageActions: boolean
   userFeatures: string[]
 }) {
   const state = useMessageDetails(messageId, deletion)
   const messageUiRegistry = React.useMemo(() => getMessageUiComponentRegistry(), [])
+  const chromePolicy = useBackendChromePolicy()
+  const canExecuteActions = chromePolicy.state === 'ready' && hasFeature(chromePolicy.features, 'messages.actions')
 
   if (state.isLoadingDetail) {
     return (
@@ -81,6 +89,8 @@ function MessageConversationDetailItem({
             updatingState={state.updatingState}
             isArchived={state.isArchived}
             showSubject={false}
+            canCompose={canCompose}
+            canUseMessageActions={canUseMessageActions}
             collapseToggle={isCollapsible ? { expanded: isExpanded, onToggle } : undefined}
             onReply={() => onReply(messageId)}
             onForward={() => onForward(messageId)}
@@ -117,6 +127,7 @@ function MessageConversationDetailItem({
 
         <MessageDetailActionsSection
           detail={state.detail}
+          canExecuteActions={canExecuteActions}
           messageActions={state.messageActions}
           executingActionId={state.executingActionId}
           ActionsComponent={ActionsComponent}
@@ -126,6 +137,7 @@ function MessageConversationDetailItem({
 
         <MessageDetailObjectsSection
           detail={state.detail}
+          canExecuteActions={canExecuteActions}
           objectActionsByObjectId={state.objectActionsByObjectId}
           onExecuteAction={state.handleExecuteAction}
         />
@@ -140,18 +152,18 @@ function MessageConversationDetailItem({
         id={messageId}
         detail={state.detail}
         attachments={state.attachments}
-        editOpen={state.editOpen}
+        editOpen={canCompose && state.editOpen}
         setEditOpen={state.setEditOpen}
         onRefresh={state.refetchDetail}
       />
 
       <MessageDetailDialogs
-        pendingActionConfirmation={state.pendingActionConfirmation}
+        pendingActionConfirmation={canExecuteActions ? state.pendingActionConfirmation : null}
         setPendingActionConfirmation={state.setPendingActionConfirmation}
         executingActionId={state.executingActionId}
         handleConfirmPendingAction={state.handleConfirmPendingAction}
         handleActionConfirmDialogKeyDown={state.handleActionConfirmDialogKeyDown}
-        deleteConfirmationOpen={state.deleteConfirmationOpen}
+        deleteConfirmationOpen={canUseMessageActions && state.deleteConfirmationOpen}
         setDeleteConfirmationOpen={state.setDeleteConfirmationOpen}
         updatingState={state.updatingState}
         handleDelete={state.handleDelete}
@@ -163,6 +175,9 @@ function MessageConversationDetailItem({
 
 export function MessageDetailPageClient({ id }: { id: string }) {
   const state = useMessageDetails(id)
+  const { payload: chrome } = useBackendChrome()
+  const canCompose = hasFeature(chrome?.grantedFeatures, 'messages.compose')
+  const canUseMessageActions = hasFeature(chrome?.grantedFeatures, 'messages.view')
   // Resolve the viewer's feature grants once and forward them into the sidebar
   // injection spot so feature-gated widgets (channel reassignment editor) can
   // render their controls. Without this, hub widgets that gate on
@@ -223,7 +238,7 @@ export function MessageDetailPageClient({ id }: { id: string }) {
   const detail = state.detail
   const firstConversationMessageId = state.conversationItems[0]?.id ?? null
   const latestConversationMessageId = state.conversationItems[state.conversationItems.length - 1]?.id ?? null
-  const canRunConversationActions = Boolean(firstConversationMessageId)
+  const canRunConversationActions = canUseMessageActions && Boolean(firstConversationMessageId)
   const conversationArchived = Boolean(detail.conversationArchived)
   const conversationAllUnread = Boolean(detail.conversationAllUnread)
 
@@ -232,6 +247,8 @@ export function MessageDetailPageClient({ id }: { id: string }) {
       <MainMessageHeader
         subject={detail.subject}
         priority={(detail.priority as 'low' | 'normal' | 'high' | 'urgent') ?? 'normal'}
+        canCompose={canCompose}
+        canUseMessageActions={canRunConversationActions}
         canReply={!detail.isDraft && detail.typeDefinition.allowReply && Boolean(firstConversationMessageId)}
         canForwardAll={!detail.isDraft && detail.typeDefinition.allowForward && Boolean(latestConversationMessageId)}
         conversationArchived={conversationArchived}
@@ -293,6 +310,8 @@ export function MessageDetailPageClient({ id }: { id: string }) {
                 key={item.id}
                 messageId={item.id}
                 deletion={state.deletion}
+                canCompose={canCompose}
+                canUseMessageActions={canUseMessageActions}
                 userFeatures={userFeatures}
                 isCollapsible={!isForcedExpanded}
                 isExpanded
@@ -324,7 +343,7 @@ export function MessageDetailPageClient({ id }: { id: string }) {
         })}
       </div>
 
-      {activeInlineComposer ? (
+      {canCompose && activeInlineComposer ? (
         <div ref={inlineComposerContainerRef}>
           <MessageComposer
             inline

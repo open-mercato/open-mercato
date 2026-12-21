@@ -137,16 +137,16 @@ export const cachePurgeSegmentResponseSchema = z.object({
   stats: cacheStatsResponseSchema,
 })
 
-/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. */
+/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
 export const upgradeActionSchema = upgradeActionSchemaDefinition
 
-/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. */
+/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
 export const upgradeActionsListResponseSchema = upgradeActionsListResponseSchemaDefinition
 
-/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. */
+/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
 export const executeUpgradeActionRequestSchema = executeUpgradeActionRequestSchemaDefinition
 
-/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. */
+/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
 export const executeUpgradeActionResponseSchema = executeUpgradeActionResponseSchemaDefinition
 
 const moduleResourceSurfaceSchema = z.enum(['api', 'subscriber', 'worker', 'custom'])

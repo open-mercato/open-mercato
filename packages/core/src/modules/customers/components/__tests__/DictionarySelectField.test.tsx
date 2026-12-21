@@ -11,6 +11,7 @@ import {
   createCompanyFormFields,
   createPersonEditFields,
   createPersonFormFields,
+  createPersonPersonalDataGroups,
   getCustomerDictionaryManageHref,
   mapCompanyOverviewToFormValues,
   mapPersonOverviewToFormValues,
@@ -41,19 +42,22 @@ jest.mock('@open-mercato/core/modules/dictionaries/components/DictionaryEntrySel
     ariaLabelledBy,
     manageHref,
     fetchOptions,
+    allowInlineCreate,
+    showManage,
   }: {
     id?: string
     ariaLabelledBy?: string
     manageHref?: string
     fetchOptions: () => Promise<unknown>
+    allowInlineCreate?: boolean
+    showManage?: boolean
   }) => {
     capturedFetchOptions = fetchOptions
     return (
       <>
         <button type="button" role="combobox" aria-expanded={false} id={id} aria-labelledby={ariaLabelledBy} />
-        <a data-testid="manage-link" href={manageHref}>
-          Manage
-        </a>
+        {allowInlineCreate ? <button type="button">Add value</button> : null}
+        {showManage ? <a data-testid="manage-link" href={manageHref}>Manage</a> : null}
       </>
     )
   },
@@ -266,13 +270,13 @@ describe('customers form selects are named by their field label', () => {
     expect(screen.getByRole('combobox')).toHaveAttribute('aria-labelledby', 'label-job')
   })
 
-  it.each(['jobTitle', 'status', 'lifecycleStage', 'source'])('names the person form %s select', (id) => {
+  it.each(['jobTitle', 'status', 'lifecycleStage', 'relationshipHealth', 'source'])('names the person form %s select', (id) => {
     renderCustomField(createPersonFormFields(t), id)
 
     expect(screen.getByRole('combobox')).toHaveAttribute('aria-labelledby', `label-${id}`)
   })
 
-  it.each(['status', 'lifecycleStage', 'source'])('names the company form %s select', (id) => {
+  it.each(['status', 'lifecycleStage', 'relationshipHealth', 'source'])('names the company form %s select', (id) => {
     renderCustomField(createCompanyFormFields(t), id)
 
     expect(screen.getByRole('combobox')).toHaveAttribute('aria-labelledby', `label-${id}`)
@@ -359,5 +363,24 @@ describe('edit forms pass the record organization to dictionary selects (issue #
     } as never)
     expect(company.organizationId).toBe('org-of-record')
     expect(person.organizationId).toBe('org-of-record')
+  })
+
+  it('keeps dictionary selection available without showing dictionary management actions', () => {
+    const jobTitleField = createPersonEditFields(t, { canManageDictionaries: false })
+      .find((field) => field.id === 'jobTitle')
+    if (jobTitleField?.type !== 'custom') throw new Error('[internal] Expected the job title field')
+
+    render(<>{jobTitleField.component({ id: jobTitleField.id, value: '', setValue: jest.fn() })}</>)
+
+    expect(screen.getByRole('combobox')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add value' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Manage' })).not.toBeInTheDocument()
+  })
+
+  it('omits the company picker when the editor cannot view companies', () => {
+    expect(createPersonEditFields(t, { canViewCompanies: false }).map((field) => field.id))
+      .not.toContain('companyEntityId')
+    expect(createPersonPersonalDataGroups(t, { canViewCompanies: false })
+      .find((group) => group.id === 'companyRole')?.fields).toEqual(['status', 'lifecycleStage', 'relationshipHealth', 'source'])
   })
 })

@@ -20,6 +20,7 @@ const mockT = (_key: string, fallback?: string, params?: Record<string, unknown>
 }
 let activePathname = '/backend/customers/people'
 let activeQuery = ''
+let mockGrantedFeatures: string[] = []
 
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -48,13 +49,17 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
 
-jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: (props: Record<string, unknown>) => {
+jest.mock('@open-mercato/ui/backend/DataTable', () => {
+  const DataTable = (props: Record<string, unknown>) => {
     dataTablePropsCapture.current = props
     return <div data-testid="data-table" />
-  },
-  withDataTableNamespaces: <T,>(row: T) => row,
-}))
+  }
+  return {
+    DataTable,
+    DataTableWithFieldDefinitions: DataTable,
+    withDataTableNamespaces: <T,>(row: T) => row,
+  }
+})
 
 jest.mock('@open-mercato/ui/primitives/button', () => ({
   Button: ({ children }: React.ButtonHTMLAttributes<HTMLButtonElement> & { asChild?: boolean }) => <>{children}</>,
@@ -110,12 +115,14 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
 
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
+  useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures } }),
   useCurrentOrganization: () => ({ id: 'org-scoped', name: 'Scoped Org' }),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   I18nProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useT: () => mockT,
+  useLocale: () => 'en',
 }))
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
@@ -123,7 +130,7 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({
-  useCustomFieldDefs: () => ({ data: [] }),
+  useCustomFieldDefinitionsPayload: () => ({ data: { items: [] } }),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/customFieldColumns', () => ({
@@ -199,6 +206,7 @@ describe('owner filter org scoping', () => {
   beforeEach(() => {
     activePathname = '/backend/customers/people'
     activeQuery = ''
+    mockGrantedFeatures = ['customers.people.view', 'customers.roles.view']
     dataTablePropsCapture.current = null
     readApiResultOrThrowMock.mockReset()
     apiCallMock.mockReset()
@@ -226,5 +234,20 @@ describe('owner filter org scoping', () => {
     await waitFor(() => {
       expect(findRequestedUrl('/api/auth/users?')).toContain('scopeToActiveOrganization=1')
     })
+  })
+
+  it('skips the staff lookup and write actions for a People viewer', async () => {
+    mockGrantedFeatures = ['customers.people.view']
+    renderWithProviders(<CustomersPeoplePage />)
+
+    await waitFor(() => expect(findRequestedUrl('/api/customers/people?')).toBeTruthy())
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(
+      expect.stringContaining('/api/staff/team-members/assignable'),
+      expect.anything(),
+      expect.anything(),
+    )
+    expect(findRequestedUrl('/api/auth/users?')).toBe('')
+    expect(dataTablePropsCapture.current?.actions).toBeUndefined()
+    expect(dataTablePropsCapture.current?.bulkActions).toBeUndefined()
   })
 })

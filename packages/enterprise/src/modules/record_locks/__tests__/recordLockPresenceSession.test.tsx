@@ -4,9 +4,11 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { BACKEND_MUTATION_ERROR_EVENT, dispatchBackendMutationError } from '@open-mercato/ui/backend/injection/mutationEvents'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import RecordLockingWidget from '../widgets/injection/record-locking/widget.client'
 import recordLockWidget from '../widgets/injection/record-locking/widget'
+import customersPl from '@open-mercato/core/modules/customers/i18n/pl.json'
 import {
   clearRecordLockFormState,
   getRecordLockFormState,
@@ -116,6 +118,116 @@ describe('record-lock presence session freshness', () => {
     expect(dialog.getByText('Original Name')).toBeTruthy()
     expect(dialog.getByText('Incoming Name')).toBeTruthy()
     expect(dialog.getByText('My Name')).toBeTruthy()
+  })
+
+  test.each(['customers.deal', 'customers.person'])('renders Polish field labels for %s conflicts', async (resourceKind) => {
+    const crmContext = { ...context, resourceKind }
+    mockedApiCall.mockImplementation(async () => buildApiResult({
+      ok: true, acquired: true, lock: { ...lock, resourceKind }, latestActionLogId: 'log-1', currentUserId: 'user-1', heartbeatSeconds: 30,
+    }))
+    render(
+      <I18nProvider locale="pl" dict={customersPl}>
+        <RecordLockingWidget context={crmContext} data={{}} />
+      </I18nProvider>,
+    )
+    await waitFor(() => expect(getRecordLockFormState(context.formId)?.lock?.token).toBe('token-1'))
+    const field = resourceKind === 'customers.deal' ? 'snapshot.deal.title' : 'snapshot.profile.firstName'
+    const label = resourceKind === 'customers.deal' ? 'Tytuł' : customersPl['customers.people.createDialog.firstName']
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(BACKEND_MUTATION_ERROR_EVENT, {
+        detail: {
+          contextId: context.formId,
+          error: {
+            code: 'record_lock_conflict',
+            conflict: {
+              id: 'a0000000-0000-4000-8000-000000000001', resourceKind, resourceId: context.resourceId,
+              changes: [{ field, displayValue: 'Original', incomingValue: 'Incoming', mineValue: 'Mine' }],
+            },
+          },
+        },
+      }))
+    })
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText(label)).toBeTruthy()
+    expect(dialog.getByText('Original')).toBeTruthy()
+    expect(dialog.getByText('Mine')).toBeTruthy()
+  })
+
+  test('retains the unresolved dialog when the same screen remounts its widget', async () => {
+    const mounted = await mountOwnedRecord()
+    const conflict = {
+      id: 'a0000000-0000-4000-8000-000000000001',
+      resourceKind: context.resourceKind,
+      resourceId: context.resourceId,
+      changes: [],
+    }
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(BACKEND_MUTATION_ERROR_EVENT, {
+        detail: { contextId: context.formId, error: { code: 'record_lock_conflict', conflict } },
+      }))
+    })
+    expect(await screen.findByRole('dialog', { name: 'Conflict detected' })).toBeTruthy()
+
+    mockedApiCall.mockClear()
+    mounted.unmount()
+    expect(getRecordLockFormState(context.formId)?.conflict?.id).toBe(conflict.id)
+    expect(mockedApiCall.mock.calls.some(([url]) => url === '/api/record_locks/release')).toBe(false)
+
+    render(<RecordLockingWidget context={context} data={{}} />)
+    const dialog = within(await screen.findByRole('dialog', { name: 'Conflict detected' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.queryByRole('dialog', { name: 'Conflict detected' })).toBeNull()
+  })
+
+  test('uses the active locale for blocked saves and summarizes localized sales snapshots', async () => {
+    mockedApiCall.mockResolvedValue(buildApiResult({ ok: true, acquired: true, lock, latestActionLogId: 'log-1' }))
+    const dict = {
+      'record_locks.conflict.title': 'Wykryto konflikt',
+      'sales.documents.items.title': 'Pozycje',
+      'sales.documents.history.fields.quantity': 'Ilość',
+      'sales.documents.history.fields.grandTotalGross': 'Łączna kwota brutto',
+    }
+    render(
+      <I18nProvider locale="pl" dict={dict}>
+        <RecordLockingWidget context={context} data={{}} />
+      </I18nProvider>,
+    )
+    const conflict = {
+      id: 'a0000000-0000-4000-8000-000000000001',
+      resourceKind: context.resourceKind,
+      resourceId: context.resourceId,
+      changes: [
+        {
+          field: 'lines',
+          displayValue: [],
+          incomingValue: [{ id: 'private-storage-id', name: 'Karta A', quantity: 2 }],
+          mineValue: [{ name: 'Karta B', quantity: 1 }],
+        },
+        {
+          field: 'order.totalsSnapshot.grandTotalGrossAmountExact',
+          displayValue: '0',
+          incomingValue: '50',
+          mineValue: '70',
+        },
+      ],
+    }
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(BACKEND_MUTATION_ERROR_EVENT, {
+        detail: { contextId: context.formId, error: { code: 'record_lock_conflict', conflict } },
+      }))
+    })
+
+    const dialog = within(await screen.findByRole('dialog', { name: 'Wykryto konflikt' }))
+    expect(dialog.getByText('Pozycje')).toBeTruthy()
+    expect(dialog.getByText('Łączna kwota brutto')).toBeTruthy()
+    expect(dialog.getByText('Karta A (Ilość: 2)')).toBeTruthy()
+    expect(dialog.getByText('Karta B (Ilość: 1)')).toBeTruthy()
+    expect(dialog.queryByText(/private-storage-id/)).toBeNull()
+    await expect(recordLockWidget.eventHandlers?.onBeforeSave?.({}, context)).resolves.toMatchObject({
+      ok: false,
+      message: 'Wykryto konflikt',
+      details: { code: 'record_lock_conflict' },
+    })
   })
 
   test.each([200, 423])('ignores a delayed presence response with status %s after the session rotates', async (status) => {
@@ -402,5 +514,117 @@ describe('record-lock validate outage while the widget is mounted', () => {
       clearRecordLockFormState(otherContext.formId)
       mockTriggerEvent.mockReset()
     }
+  })
+
+  test('hands off catalog.product ownership from page-level context to CrudForm without releasing the server lock and supports consecutive saves', async () => {
+    const productId = 'b0000000-0000-4000-8000-000000000052'
+    const pageContext = { resourceKind: 'catalog.product', resourceId: productId }
+    const formContext = { formId: 'product-edit-form', resourceKind: 'catalog.product', resourceId: productId }
+    const pageFormId = `record-lock:catalog.product:${productId}`
+    let currentBaseline = 'log-1'
+    let lockSeq = 1
+    mockedApiCall.mockImplementation(async (url, options) => {
+      const body = JSON.parse(String(options?.body ?? '{}'))
+      if (url === '/api/record_locks/acquire') {
+        const nextLock = { ...lock, id: `lock-${lockSeq}`, token: `token-${lockSeq}`, resourceKind: 'catalog.product', resourceId: productId, baseActionLogId: currentBaseline }
+        return buildApiResult({ ok: true, acquired: true, lock: nextLock, latestActionLogId: currentBaseline, currentUserId: 'user-1' })
+      }
+      if (url === '/api/record_locks/validate') {
+        if (body.baseLogId !== currentBaseline) {
+          return buildApiResult({ ok: false, code: 'record_lock_conflict', conflict: { id: 'c-1', resourceKind: 'catalog.product', resourceId: productId, baseActionLogId: body.baseLogId, incomingActionLogId: currentBaseline, allowIncomingOverride: true, canOverrideIncoming: true, resolutionOptions: ['accept_mine'], changes: [] } }, 409)
+        }
+        return buildApiResult({ ok: true, latestActionLogId: currentBaseline, lock: { ...lock, id: `lock-${lockSeq}`, token: null, resourceKind: 'catalog.product', resourceId: productId, baseActionLogId: currentBaseline } })
+      }
+      return buildApiResult({ ok: true, released: true })
+    })
+
+    const mounted = render(<RecordLockingWidget context={pageContext} data={{}} />)
+    try {
+      await waitFor(() => expect(getRecordLockFormState(pageFormId)?.lock?.token).toBe('token-1'))
+      mockedApiCall.mockClear()
+
+      mounted.rerender(
+        <>
+          <RecordLockingWidget context={pageContext} data={{}} />
+          <RecordLockingWidget context={formContext} data={{}} />
+        </>,
+      )
+      await waitFor(() => expect(getRecordLockFormState(formContext.formId)?.lock?.token).toBe('token-1'))
+      expect(mockedApiCall.mock.calls.some(([url]) => url === '/api/record_locks/release')).toBe(false)
+
+      // First save
+      let firstBefore: unknown
+      await act(async () => {
+        firstBefore = await recordLockWidget.eventHandlers!.onBeforeSave!({ title: 'First' }, formContext)
+      })
+      expect(firstBefore).toMatchObject({ ok: true })
+      currentBaseline = 'log-2'
+      lockSeq = 2
+      await act(async () => {
+        await recordLockWidget.eventHandlers!.onAfterSave!({ title: 'First' }, formContext)
+      })
+      expect(getRecordLockFormState(formContext.formId)?.latestActionLogId).toBe('log-2')
+
+      // Consecutive second save
+      let secondBefore: unknown
+      await act(async () => {
+        secondBefore = await recordLockWidget.eventHandlers!.onBeforeSave!({ title: 'Second' }, formContext)
+      })
+      expect(secondBefore).toMatchObject({
+        ok: true,
+        requestHeaders: expect.objectContaining({ 'x-om-record-lock-base-log-id': 'log-2' }),
+      })
+      currentBaseline = 'log-3'
+      lockSeq = 3
+      await act(async () => {
+        await recordLockWidget.eventHandlers!.onAfterSave!({ title: 'Second' }, formContext)
+      })
+      expect(getRecordLockFormState(formContext.formId)?.latestActionLogId).toBe('log-3')
+    } finally {
+      mounted.unmount()
+      clearRecordLockFormState(pageFormId)
+      clearRecordLockFormState(formContext.formId)
+    }
+  })
+})
+
+describe('record-lock graceful degradation on 404 record_not_found', () => {
+  const unmappedContext = {
+    formId: 'record-lock:example.todo:todo-1',
+    resourceKind: 'example.todo',
+    resourceId: 'todo-1',
+  }
+
+  beforeEach(() => {
+    clearRecordLockFormState(unmappedContext.formId)
+    mockedApiCall.mockReset()
+    jest.mocked(flash).mockReset()
+  })
+
+  afterEach(() => {
+    cleanup()
+    clearRecordLockFormState(unmappedContext.formId)
+  })
+
+  test('does not flash on mount acquire 404 and allows CrudForm save/afterSave to proceed', async () => {
+    mockedApiCall.mockImplementation(async (url) => {
+      if (url === '/api/record_locks/acquire' || url === '/api/record_locks/validate') {
+        return buildApiResult({ error: 'Record not found', code: 'record_not_found', lock: null }, 404)
+      }
+      return buildApiResult({ ok: true })
+    })
+
+    render(<RecordLockingWidget context={unmappedContext} data={{}} />)
+    await waitFor(() => expect(mockedApiCall).toHaveBeenCalledWith('/api/record_locks/acquire', expect.anything()))
+    expect(flash).not.toHaveBeenCalled()
+    expect(getRecordLockFormState(unmappedContext.formId)?.lock).toBeNull()
+
+    const beforeSave = await recordLockWidget.eventHandlers!.onBeforeSave!({}, unmappedContext)
+    expect(beforeSave).toEqual({ ok: true })
+    expect(getRecordLockFormState(unmappedContext.formId)?.conflict ?? null).toBeNull()
+
+    await act(async () => {
+      await expect(recordLockWidget.eventHandlers!.onAfterSave!({}, unmappedContext)).resolves.toBeUndefined()
+    })
   })
 })

@@ -59,6 +59,7 @@ function commandContext(container: CommandRuntimeContext['container'], scope: Te
   return {
     container,
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId,
     organizationIds: [scope.organizationId],

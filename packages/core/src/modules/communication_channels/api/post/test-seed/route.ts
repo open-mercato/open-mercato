@@ -1,12 +1,14 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
@@ -113,6 +115,14 @@ const connectChannelSchema = z.object({
    * without inventing one (#4975).
    */
   providerFlavor: z.enum(['email', 'chat']).optional(),
+  /**
+   * Connect the channel as a tenant-wide shared channel (`user_id = NULL`) instead
+   * of a personal one owned by the caller. A conversation on a shared channel has
+   * no default assignee, so its inbound messages are the "unassigned" ones the
+   * inbox lists for every operator (#6106); a personal channel routes every
+   * inbound message to its owner.
+   */
+  shared: z.boolean().optional(),
   /**
    * TEST-ONLY: rewrite the connected stub channel's `provider_key` to this value.
    *
@@ -284,13 +294,11 @@ const logger = createLogger('communication_channels').child({ component: 'test-s
 
 const TEST_SEED_CONVERSATION_PREFIX = 'inbound-seed:'
 
-function ingestFailureResponse(err: unknown): Response {
+async function ingestFailureResponse(err: unknown): Promise<Response> {
   if (err instanceof z.ZodError) {
     return NextResponse.json({ error: err.message, issues: err.issues }, { status: 422 })
   }
-  if (isCrudHttpError(err)) {
-    return NextResponse.json(err.body, { status: err.status })
-  }
+  if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
   logger.error('ingest-inbound failed', { err })
   return NextResponse.json(
     { error: err instanceof Error ? err.message : '[internal] ingest-inbound failed' },
@@ -518,6 +526,14 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   if (body.action === 'connect-channel') {
+    if (body.shared) {
+      const rbac = container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
+      const canConnect = await rbac.userHasAllFeatures(userId, ['communication_channels.connect_tenant_channel'], {
+        tenantId,
+        organizationId,
+      })
+      if (!canConnect) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
     const stamp = Date.now()
     const commandBus = container.resolve('commandBus') as CommandBus
     const isChatFlavor = body.providerFlavor === 'chat'
@@ -537,7 +553,7 @@ export async function POST(req: Request): Promise<Response> {
       displayName:
         body.displayName ?? `Test Seed ${isChatFlavor ? 'Chat ' : ''}Channel ${stamp}`,
       credentials,
-      userId,
+      userId: body.shared ? null : userId,
       scope: { tenantId, organizationId },
     }
     const { result } = await commandBus.execute<
@@ -789,7 +805,7 @@ export async function POST(req: Request): Promise<Response> {
         channelLinkId: result.channelLinkId ?? null,
         channelType: ownedChannel.channelType,
       },
-      { status: 201 },
+      { status: result.status === 'skipped' ? 200 : 201 },
     )
   }
 
@@ -825,7 +841,7 @@ export async function POST(req: Request): Promise<Response> {
     messageId,
     externalConversationId: conversation.id,
     providerKey,
-    channelType: 'email',
+    channelType: ownedChannel.channelType,
     direction: 'inbound',
     deliveryStatus: 'delivered',
     channelPayload: {

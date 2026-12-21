@@ -26,6 +26,7 @@ import {
   resolveStableDistTag,
   splitUnreleased,
   stampManifestVersion,
+  stampUpgradeIndexDate,
   stampUpgradeWindow,
   withUnreleased,
   type CommitPullRequest,
@@ -692,7 +693,13 @@ test('prepare --dry-run bumps a released line to its next patch under latest-X.Y
 })
 
 function addUpgradeCompanions(root: string, from: string, to: string, marker: string) {
-  fs.writeFileSync(path.join(root, 'UPGRADE_NOTES.md'), `# Upgrade notes\n\n## ${from} → ${to} (${marker})\n\n- Do this.\n`)
+  const versionDir = path.join(root, 'upgrade-notes', 'versions')
+  fs.mkdirSync(versionDir, { recursive: true })
+  fs.writeFileSync(path.join(versionDir, `${from}-to-${to}.md`), `# Upgrade Notes: ${from} → ${to}\n\n## ${from} → ${to} (${marker})\n\n- Do this.\n`)
+  fs.writeFileSync(
+    path.join(root, 'UPGRADE_NOTES.md'),
+    `# Upgrade Notes\n\n| Window | Release Date | Notes | Companion Skill |\n| --- | --- | --- | --- |\n| \`${from} → ${to}\` | \`${marker}\` | [${from}-to-${to}.md](upgrade-notes/versions/${from}-to-${to}.md) | — |\n`,
+  )
   for (const dir of ['.ai/skills', 'packages/create-app/agentic/shared/ai/skills']) {
     const skillDir = path.join(root, dir, `om-auto-upgrade-${from}-to-${to}`)
     fs.mkdirSync(skillDir, { recursive: true })
@@ -721,7 +728,8 @@ test('prepare dates a curated minor upgrade window with the date its changelog e
   const result = await runLine(root, ['prepare', '--dry-run', '--branch', 'release/v0.10.x', '--latest', '0.9.0', '--released', 'none', '--published', 'none', '--date', '2026-11-20'])
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.outputs.changelog, 'existing')
-  assert.match(fs.readFileSync(path.join(root, 'UPGRADE_NOTES.md'), 'utf8'), /^## 0\.9\.0 → 0\.10\.0 \(2026-11-18\)$/m)
+  assert.match(fs.readFileSync(path.join(root, 'upgrade-notes', 'versions', '0.9.0-to-0.10.0.md'), 'utf8'), /^## 0\.9\.0 → 0\.10\.0 \(2026-11-18\)$/m)
+  assert.match(fs.readFileSync(path.join(root, 'UPGRADE_NOTES.md'), 'utf8'), /^\| `0\.9\.0 → 0\.10\.0` \| `2026-11-18` \|/m)
 })
 
 test('prepare --dry-run ships a fresh line as committed and moves latest', async () => {
@@ -856,6 +864,71 @@ test('announce opens the changelog PR before the GitHub Release that marks the v
   } finally {
     await api.close()
   }
+})
+
+test('announce carries back stamped minor upgrade window and UPGRADE_NOTES index date to main', async () => {
+  const { root, git } = fixtureRepo('0.9.0')
+  git('tag', 'v0.8.0')
+  const mainSha = 'a'.repeat(40)
+  const olderChangelog = Buffer.from('# 0.8.0 (2026-09-01)\n\n- Old.\n').toString('base64')
+  const trunkVersionNotes = Buffer.from('# Upgrade Notes: 0.8.0 → 0.9.0\n\n## 0.8.0 → 0.9.0 (unreleased)\n\n- Note.\n').toString('base64')
+  const trunkIndex = Buffer.from(
+    '# Upgrade Notes\n\n| Window | Release Date | Notes | Companion Skill |\n| --- | --- | --- | --- |\n| `0.8.0 → 0.9.0` | `unreleased` | [0.8.0-to-0.9.0.md](upgrade-notes/versions/0.8.0-to-0.9.0.md) | — |\n',
+  ).toString('base64')
+  let committedTree: Array<{ path: string; content: string }> = []
+  const api = await fakeApi(({ method, url, body }) => {
+    if (method === 'GET' && url.endsWith('/git/ref/heads/main')) return [200, { object: { sha: mainSha } }]
+    if (method === 'GET' && url.includes('/contents/CHANGELOG.md')) return [200, { sha: 'c', content: olderChangelog }]
+    if (method === 'GET' && url.includes('/contents/upgrade-notes/versions/0.8.0-to-0.9.0.md')) {
+      return [200, { sha: 'v', content: trunkVersionNotes }]
+    }
+    if (method === 'GET' && url.includes('/contents/UPGRADE_NOTES.md')) return [200, { sha: 'u', content: trunkIndex }]
+    if (method === 'GET' && url.includes('/git/commits/')) return [200, { sha: mainSha, tree: { sha: 't' } }]
+    if (method === 'POST' && url.endsWith('/git/trees')) {
+      committedTree = (body as { tree: Array<{ path: string; content: string }> }).tree
+      return [201, { sha: 'tree', tree: { sha: 'tree' } }]
+    }
+    if (method === 'POST' && url.endsWith('/git/commits')) return [201, { sha: 'c'.repeat(40), tree: { sha: 'tree' } }]
+    if (method === 'GET' && url.includes('/git/ref/heads/chore/changelog-v0.9.0')) return [404, { message: 'Not Found' }]
+    if (method === 'POST' && url.endsWith('/git/refs')) return [201, { object: { sha: 'c'.repeat(40) } }]
+    if (method === 'GET' && url.includes('/pulls?')) return [200, []]
+    if (method === 'POST' && url.endsWith('/pulls')) return [201, { number: 10, html_url: 'https://example/pr/10' }]
+    if (method === 'POST' && url.endsWith('/issues/10/labels')) return [200, []]
+    if (method === 'POST' && url.endsWith('/repo/labels')) return [422, { message: 'already_exists' }]
+    if (method === 'GET' && url.endsWith('/releases/tags/v0.9.0')) return [404, { message: 'Not Found' }]
+    if (method === 'POST' && url.endsWith('/releases')) return [201, { id: 2 }]
+    return [500, { message: `unexpected ${method} ${url}` }]
+  })
+  try {
+    const result = await runLine(root, ['announce', '--version', '0.9.0', '--sha', 'd'.repeat(40), '--dist-tag', 'latest'], {
+      GH_TOKEN: 't',
+      GITHUB_REPOSITORY: 'acme/repo',
+      GITHUB_API_URL: api.url,
+    })
+    assert.equal(result.status, 0, result.stderr)
+    const versionEntry = committedTree.find((entry) => entry.path === 'upgrade-notes/versions/0.8.0-to-0.9.0.md')
+    const indexEntry = committedTree.find((entry) => entry.path === 'UPGRADE_NOTES.md')
+    assert.ok(versionEntry, 'carry-back PR includes upgrade-notes/versions/0.8.0-to-0.9.0.md')
+    assert.match(versionEntry.content, /^## 0\.8\.0 → 0\.9\.0 \(2026-10-09\)$/m)
+    assert.ok(indexEntry, 'carry-back PR includes UPGRADE_NOTES.md')
+    assert.match(indexEntry.content, /^\| `0\.8\.0 → 0\.9\.0` \| `2026-10-09` \|/m)
+  } finally {
+    await api.close()
+  }
+})
+
+test('stampUpgradeIndexDate stamps both backticked and plain release markers', () => {
+  const index = [
+    '| Window | Release Date | Notes | Companion Skill |',
+    '| --- | --- | --- | --- |',
+    '| `0.10.0 → 0.11.0` | unreleased | [0.10.0-to-0.11.0.md](upgrade-notes/versions/0.10.0-to-0.11.0.md) | — |',
+    '| `0.9.0 → 0.10.0` | `unreleased` | [0.9.0-to-0.10.0.md](upgrade-notes/versions/0.9.0-to-0.10.0.md) | — |',
+  ].join('\n')
+  const stampedPlain = stampUpgradeIndexDate(index, '0.10.0', '0.11.0', '2026-12-20')
+  assert.match(stampedPlain, /^\| `0\.10\.0 → 0\.11\.0` \| `2026-12-20` \|/m)
+  assert.match(stampedPlain, /^\| `0\.9\.0 → 0\.10\.0` \| `unreleased` \|/m)
+  const stampedBackticked = stampUpgradeIndexDate(stampedPlain, '0.9.0', '0.10.0', '2026-11-23')
+  assert.match(stampedBackticked, /^\| `0\.9\.0 → 0\.10\.0` \| `2026-11-23` \|/m)
 })
 
 test('announce --dry-run renders the release body with the package table', async () => {

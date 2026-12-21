@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1.5" fill="#d2d7ca"/>
+    </pattern>
+  </defs>
+  <rect width="640" height="360" fill="#f3f5ef"/>
+  <rect width="640" height="360" fill="url(#grid)"/>
+  <g fill="none" stroke="#718064" stroke-width="3">
+    <path d="M197 180h81M241 180V93q0-12 12-12h25M241 180v87q0 12 12 12h25"/>
+  </g>
+  <g stroke="#a9b29f" stroke-width="2">
+    <rect x="26" y="146" width="172" height="68" rx="12" fill="#fff"/>
+    <rect x="279" y="42" width="332" height="78" rx="12" fill="#e1f4bd"/>
+    <rect x="279" y="141" width="332" height="78" rx="12" fill="#fff"/>
+    <rect x="279" y="240" width="332" height="78" rx="12" fill="#fff"/>
+  </g>
+  <circle cx="241" cy="180" r="6" fill="#536546"/>
+  <g font-family="system-ui, sans-serif" fill="#232620">
+    <g font-size="26" font-weight="600">
+      <text x="112" y="189" text-anchor="middle">Request</text>
+      <text x="302" y="101">Auto-approve</text>
+      <text x="302" y="200">Manager review</text>
+      <text x="302" y="299">Director review</text>
+    </g>
+    <g font-size="19" fill="#4a5542">
+      <text x="302" y="72">Up to $1,000</text>
+      <text x="302" y="171">Over $1,000 to $10,000</text>
+      <text x="302" y="270">Over $10,000</text>
+    </g>
+  </g>
+</svg>

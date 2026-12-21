@@ -6,7 +6,7 @@ import { registerCommand, type CommandBus, type CommandHandler, type CommandRunt
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -60,6 +60,7 @@ import { assertTransition, canResolveWithLineStatuses, computeHeaderRollups } fr
 import { assertOrderBelongsToCustomer } from '../lib/orderOwnership'
 import { addBusinessMillis, businessMillisBetween } from '../lib/businessHours'
 import { resolveEffectiveWarrantyClaimSettings, type WarrantyClaimEffectiveSettings } from '../lib/settings'
+import { computeWarrantySnapshot } from '../lib/coverage'
 import { evaluateClaimRisk } from '../lib/risk'
 import type { WarrantyAdjudicationEvaluator } from '../services/adjudicationEvaluator'
 import type { WarrantyEntitlementInput, WarrantyEntitlementResolver } from '../services/entitlementResolver'
@@ -342,27 +343,6 @@ function nullableAmountString(value: number | string | null | undefined): string
   return amountString(value, '0')
 }
 
-function addMonths(date: Date, months: number): Date {
-  const target = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + months, 1))
-  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate()
-  const copy = new Date(date.getTime())
-  copy.setUTCDate(1)
-  copy.setUTCFullYear(target.getUTCFullYear(), target.getUTCMonth(), Math.min(date.getUTCDate(), lastDay))
-  return copy
-}
-
-function computeWarrantyDates(
-  purchaseDate: Date | null | undefined,
-  warrantyMonths: number | null | undefined,
-): { warrantyExpiresAt: Date | null; warrantyStatus: WarrantyClaimWarrantyStatus } {
-  if (!purchaseDate || warrantyMonths === null || warrantyMonths === undefined) {
-    return { warrantyExpiresAt: null, warrantyStatus: 'unknown' }
-  }
-  const warrantyExpiresAt = addMonths(purchaseDate, warrantyMonths)
-  const warrantyStatus = warrantyExpiresAt.getTime() >= Date.now() ? 'in_warranty' : 'out_of_warranty'
-  return { warrantyExpiresAt, warrantyStatus }
-}
-
 function buildCreateEntitlementInput(input: ClaimCreateInput): WarrantyEntitlementInput | null {
   const lines = input.lines ?? []
   const sourceLine = lines.find((line) => typeof line.serialNumber === 'string' && line.serialNumber.trim().length > 0)
@@ -422,9 +402,18 @@ function buildInitialLineData(
   createdAt: Date
   updatedAt: Date
 } {
+  const createdAt = new Date()
   const purchaseDate = input.purchaseDate ?? null
   const warrantyMonths = input.warrantyMonths ?? null
-  const computedWarranty = computeWarrantyDates(purchaseDate, warrantyMonths)
+  const computedWarranty = computeWarrantySnapshot(
+    {
+      purchaseDate,
+      warrantyMonths,
+      warrantyExpiresAt: input.warrantyExpiresAt ?? null,
+      warrantyStatus: input.warrantyStatus ?? null,
+    },
+    createdAt,
+  )
   return {
     id: randomUUID(),
     claim,
@@ -440,7 +429,7 @@ function buildInitialLineData(
     lotNumber: input.lotNumber ?? null,
     purchaseDate,
     warrantyMonths,
-    warrantyExpiresAt: input.warrantyExpiresAt ?? computedWarranty.warrantyExpiresAt,
+    warrantyExpiresAt: computedWarranty.warrantyExpiresAt,
     warrantyStatus: input.warrantyStatus ?? computedWarranty.warrantyStatus,
     faultCode: input.faultCode ?? null,
     faultDescription: input.faultDescription ?? null,
@@ -456,8 +445,8 @@ function buildInitialLineData(
     restockingFee: nullableAmountString(exactMoneyInput(input, 'restockingFee')),
     coreChargeAmount: nullableAmountString(exactMoneyInput(input, 'coreChargeAmount')),
     coreCreditAmount: nullableAmountString(exactMoneyInput(input, 'coreCreditAmount')),
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt,
+    updatedAt: createdAt,
   }
 }
 
@@ -715,10 +704,19 @@ async function restoreSnapshot(em: EntityManager, before: ClaimSnapshot, after: 
   }
   for (const projected of projectedLines) {
     if (projected.deletedAt || !projected.changesNumber) continue
-    await assertUniqueClaimLineNumbers([
-      projected.lineNo,
-      ...projectedLines.filter((line) => !line.deletedAt && line.id !== projected.id && line.lineNo === projected.lineNo).map((line) => line.lineNo),
-    ])
+    try {
+      await assertUniqueClaimLineNumbers([
+        projected.lineNo,
+        ...projectedLines.filter((line) => !line.deletedAt && line.id !== projected.id && line.lineNo === projected.lineNo).map((line) => line.lineNo),
+      ])
+    } catch (error) {
+      if (!claim.deletedAt || !isCrudHttpError(error) || error.status !== 409 || error.body.code !== 'warranty_claims.errors.duplicateLineNo') throw error
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(error.status, {
+        ...error.body,
+        error: translate('warranty_claims.errors.duplicateLineNoRestore', 'This deleted claim contains duplicate line numbers. Ask an administrator to repair the saved line numbers, then retry undo.'),
+      })
+    }
   }
   restoreClaimDelta(claim, before, after)
   for (const line of lines) {
@@ -1984,6 +1982,7 @@ const submitClaimCommand: CommandHandler<SubmitClaimInput, { claimId: string }> 
           container: ctx.container,
           em,
           scope,
+          now: claim.submittedAt ?? new Date(),
         })
         if (decision === 'auto_approve') {
           claim.status = 'approved'
@@ -2063,7 +2062,10 @@ const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: st
           if (hasOwn(input, 'resolutionSummary')) claim.resolutionSummary = input.resolutionSummary ?? null
         }
         if (input.toStatus === 'closed') claim.closedAt = now
-        else if (fromStatus === 'closed') claim.closedAt = null
+        else if (fromStatus === 'closed') {
+          claim.closedAt = null
+          claim.resolvedAt = null
+        }
         applySlaResume(em, claim, fromStatus, input.toStatus, now, effectiveSettings)
         applySlaPause(em, claim, fromStatus, input.toStatus, now, effectiveSettings)
         claim.awaitingStaffReply = false
@@ -2148,10 +2150,13 @@ const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetRe
     const input = parseCommandInput(claimSetReturnLabelSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const claim = await requireScopedClaim(em, input.id, scope)
-    await enforceWarrantyClaimOptimisticLock(ctx, claim, WARRANTY_CLAIM_RESOURCE_KIND, input.updatedAt ?? undefined)
+    let claim = await requireScopedClaim(em, input.id, scope)
 
     await withAtomicFlush(em, [
+      async () => {
+        claim = await requireScopedClaim(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        await enforceWarrantyClaimOptimisticLock(ctx, claim, WARRANTY_CLAIM_RESOURCE_KIND, input.updatedAt ?? undefined)
+      },
       () => {
         if (input.labelUrl !== undefined) claim.returnLabelUrl = input.labelUrl
         if (input.trackingNumber !== undefined) claim.returnTrackingNumber = input.trackingNumber

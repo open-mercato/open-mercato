@@ -23,6 +23,7 @@ registerWorkflowSafeCommands([
   {
     commandId: 'catalog.products.update',
     requiredFeatures: ['catalog.products.manage'],
+    risk: 'medium',
     labelKey: 'catalog.workflows.commands.products.update',
   },
 ])

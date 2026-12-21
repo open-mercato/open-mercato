@@ -2,8 +2,10 @@ import { buildCrudFormSectionSinkEnrichers } from '../crud/form-sections/extensi
 import { getCrudFormSectionManifest, registerCrudFormSectionManifest } from '../crud/form-sections/manifest'
 import type { BootstrapData, BootstrapOptions } from './types'
 import { registerOrmEntities } from '../db/mikro'
+import { registerOrmEntityOwnership } from '../db/entityOwnership'
 import { registerAppDiRegistrar, registerDiRegistrars } from '../di/container'
 import { registerModules } from '../modules/registry'
+import { getApiRouteManifests, registerApiRouteManifests } from '../../modules/registry'
 import { registerEntityIds } from '../encryption/entityIds'
 import { registerEntityFields } from '../encryption/entityFields'
 import { registerSearchModuleConfigs } from '../../modules/search'
@@ -48,10 +50,16 @@ export function createBootstrap(data: BootstrapData, options: BootstrapOptions =
 
     // === 1. Foundation: ORM entities and DI registrars ===
     registerOrmEntities(data.entities)
+    if (data.entityOwnershipEntries) {
+      registerOrmEntityOwnership(data.entityOwnershipEntries)
+    }
     registerDiRegistrars(data.diRegistrars.filter((r): r is NonNullable<typeof r> => r != null))
 
     // === 2. Modules registry (required by i18n, query engine, dashboards, CLI) ===
     registerModules(data.modules)
+    if (data.apiRoutes?.length && getApiRouteManifests().length === 0) {
+      registerApiRouteManifests(data.apiRoutes)
+    }
     if (data.eventModuleConfigs) registerEventModuleConfigs(data.eventModuleConfigs)
     clearRegisteredIntegrations()
     for (const module of data.modules) {

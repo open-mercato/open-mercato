@@ -1,14 +1,39 @@
 import { createServer, type Server } from 'node:http'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { z } from 'zod'
-import { createMcpHttpRequestHandler } from '../http-server'
+
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const mocked = {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    child: jest.fn(),
+  }
+  mocked.child.mockReturnValue(mocked)
+  return { createLogger: jest.fn(() => mocked) }
+})
+
+const testLogger = (jest.requireMock('@open-mercato/shared/lib/logger') as {
+  createLogger: () => Record<'debug' | 'info' | 'warn' | 'error', jest.Mock>
+}).createLogger()
+
+const mockReportTelemetryError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+}))
+
+import { createMcpHttpRequestHandler, runMcpHttpServer, warnIfOverlyBroadMcpServerApiKey } from '../http-server'
 import { DEFAULT_MCP_EXPOSURE_CONFIG, resolveMcpExposureConfig, type McpExposureConfig } from '../mcp-exposure'
 import { buildAgentToolOutputSchema } from '../agent-tool'
 import type { AiToolDefinition, McpServerConfig, McpToolDefinition } from '../types'
 
 const mockRegisteredTools = new Map<string, McpToolDefinition>()
 const mockFindApiKeyBySecret = jest.fn()
-const mockFindSessionApiKeyWithSecret = jest.fn()
+const mockLookupSessionApiKey = jest.fn()
 const mockKnownAgents = new Set<string>()
 let mockDispatcher: { owns: (agentId: string) => boolean; isAvailable: () => Promise<boolean>; runObject: () => void } | null =
   null
@@ -34,7 +59,7 @@ jest.mock('@open-mercato/core/modules/api_keys/services/sessionKeyRoles', () => 
 }))
 jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
   findApiKeyBySecret: (...args: unknown[]) => mockFindApiKeyBySecret(...args),
-  findSessionApiKeyWithSecret: (...args: unknown[]) => mockFindSessionApiKeyWithSecret(...args),
+  lookupSessionApiKeyWithSecret: (...args: unknown[]) => mockLookupSessionApiKey(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
@@ -118,7 +143,7 @@ describe('MCP HTTP server — tools/list filtered per principal', () => {
     mockRegisteredTools.clear()
     aclBySubject.clear()
     mockFindApiKeyBySecret.mockReset()
-    mockFindSessionApiKeyWithSecret.mockReset()
+    mockLookupSessionApiKey.mockReset()
     mockKnownAgents.clear()
     mockKnownAgents.add('catalog.catalog_assistant')
     mockDispatcher = null
@@ -140,13 +165,14 @@ describe('MCP HTTP server — tools/list filtered per principal', () => {
         ? { id: SERVER_KEY_ID, tenantId: 'tenant-1', organizationId: 'org-1', createdBy: 'user-1', keyPrefix: 'omk_serv' }
         : null,
     )
-    mockFindSessionApiKeyWithSecret.mockImplementation(async (_em: unknown, token: string) =>
+    mockLookupSessionApiKey.mockImplementation(async (_em: unknown, token: string) =>
       token === SESSION_TOKEN
         ? {
+            status: 'ok',
             key: { id: SESSION_KEY_ID, tenantId: 'tenant-1', organizationId: 'org-1', sessionUserId: 'user-2' },
             secret: 'omk_session_secret',
           }
-        : null,
+        : { status: 'rejected' },
     )
     aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: ['customers.*'], isSuperAdmin: false })
     aclBySubject.set(`api_key:${SESSION_KEY_ID}`, { features: ['catalog.products.view'], isSuperAdmin: false })
@@ -253,9 +279,167 @@ describe('MCP HTTP server — tools/list filtered per principal', () => {
     expect(body.exposure).toEqual({
       allowlist: false,
       denylistCount: 1,
-      mutationMode: 'direct',
+      mutationMode: 'approval',
       toolCount: 4,
       agentToolCount: 1,
     })
+  })
+})
+
+describe('MCP HTTP server — startup warning for overly broad MCP_SERVER_API_KEY', () => {
+  beforeEach(() => {
+    aclBySubject.clear()
+    mockFindApiKeyBySecret.mockReset()
+    mockReportTelemetryError.mockReset()
+    testLogger.warn.mockClear()
+    testLogger.debug.mockClear()
+    mockFindApiKeyBySecret.mockImplementation(async (_em: unknown, secret: string) =>
+      secret === SERVER_SECRET
+        ? { id: SERVER_KEY_ID, tenantId: 'tenant-1', organizationId: 'org-1', createdBy: 'user-1', keyPrefix: 'omk_serv' }
+        : null,
+    )
+  })
+
+  it('warns with minimal metadata (no secret, keyId, or keyPrefix) when MCP_SERVER_API_KEY has isSuperAdmin', async () => {
+    aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: [], isSuperAdmin: true })
+
+    const warned = await warnIfOverlyBroadMcpServerApiKey(
+      makeContainer() as unknown as Parameters<typeof warnIfOverlyBroadMcpServerApiKey>[0],
+      { MCP_SERVER_API_KEY: SERVER_SECRET },
+    )
+
+    expect(warned).toBe(true)
+    expect(testLogger.warn).toHaveBeenCalledTimes(1)
+    expect(testLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('MCP_SERVER_API_KEY'),
+      { source: 'env', isSuperAdmin: true, hasWildcard: false },
+    )
+    const serialized = JSON.stringify(testLogger.warn.mock.calls)
+    expect(serialized).not.toContain(SERVER_SECRET)
+    expect(serialized).not.toContain(SERVER_KEY_ID)
+    expect(serialized).not.toContain('omk_serv')
+  })
+
+  it('warns when MCP_SERVER_API_KEY grants global wildcard "*"', async () => {
+    aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: ['*'], isSuperAdmin: false })
+
+    const warned = await warnIfOverlyBroadMcpServerApiKey(
+      makeContainer() as unknown as Parameters<typeof warnIfOverlyBroadMcpServerApiKey>[0],
+      { MCP_SERVER_API_KEY: SERVER_SECRET },
+    )
+
+    expect(warned).toBe(true)
+    expect(testLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('MCP_SERVER_API_KEY'),
+      { source: 'env', isSuperAdmin: false, hasWildcard: true },
+    )
+  })
+
+  it('checks MCP_SERVER_API_KEY_FILE when env key is unset', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mcp-key-warn-'))
+    const keyFile = join(dir, 'mcp-api-key')
+    writeFileSync(keyFile, `${SERVER_SECRET}\n`, 'utf8')
+    aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: ['*'], isSuperAdmin: true })
+    try {
+      const warned = await warnIfOverlyBroadMcpServerApiKey(
+        makeContainer() as unknown as Parameters<typeof warnIfOverlyBroadMcpServerApiKey>[0],
+        { MCP_SERVER_API_KEY_FILE: keyFile },
+      )
+      expect(warned).toBe(true)
+      expect(testLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('MCP_SERVER_API_KEY'),
+        { source: 'file', isSuperAdmin: true, hasWildcard: true },
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not warn for a least-privilege scoped key, missing key, or lookup error', async () => {
+    aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: ['customers.*'], isSuperAdmin: false })
+    const container = makeContainer() as unknown as Parameters<typeof warnIfOverlyBroadMcpServerApiKey>[0]
+
+    expect(await warnIfOverlyBroadMcpServerApiKey(container, { MCP_SERVER_API_KEY: SERVER_SECRET })).toBe(false)
+    expect(await warnIfOverlyBroadMcpServerApiKey(container, {})).toBe(false)
+
+    mockFindApiKeyBySecret.mockRejectedValueOnce(new Error('db unavailable'))
+    expect(await warnIfOverlyBroadMcpServerApiKey(container, { MCP_SERVER_API_KEY: SERVER_SECRET })).toBe(false)
+    expect(testLogger.warn).not.toHaveBeenCalled()
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      { module: 'ai_assistant', code: 'ai_assistant.mcp_server_key_scope_check_failed' },
+    )
+  })
+
+  it('starts listening and serves /health without waiting for a stalled broad-key lookup', async () => {
+    const prevKey = process.env.MCP_SERVER_API_KEY
+    process.env.MCP_SERVER_API_KEY = SERVER_SECRET
+    aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: ['*'], isSuperAdmin: false })
+
+    let releaseLookup: ((value: unknown) => void) | null = null
+    mockFindApiKeyBySecret.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseLookup = resolve
+        }),
+    )
+
+    const probe = createServer()
+    const port = await new Promise<number>((resolve) => {
+      probe.listen(0, '127.0.0.1', () => {
+        const addr = probe.address() as AddressInfo
+        probe.close(() => resolve(addr.port))
+      })
+    })
+
+    const controller = new AbortController()
+    testLogger.info.mockClear()
+    const serverPromise = runMcpHttpServer({
+      config: serverConfig,
+      container: makeContainer() as unknown as Parameters<typeof runMcpHttpServer>[0]['container'],
+      port,
+      host: '127.0.0.1',
+      exposureConfig: DEFAULT_MCP_EXPOSURE_CONFIG,
+      signal: controller.signal,
+    })
+
+    try {
+      let healthResponse: Response | null = null
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        try {
+          healthResponse = await fetch(`http://127.0.0.1:${port}/health`)
+          break
+        } catch {
+          await new Promise((r) => setTimeout(r, 20))
+        }
+      }
+      expect(healthResponse?.status).toBe(200)
+      // Diagnostic is still pending — server bound and served /health before lookup resolved
+      expect(testLogger.warn).not.toHaveBeenCalledWith(expect.stringContaining('MCP_SERVER_API_KEY'), expect.anything())
+      expect(releaseLookup).not.toBeNull()
+
+      releaseLookup!({
+        id: SERVER_KEY_ID,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        createdBy: 'user-1',
+        keyPrefix: 'omk_serv',
+      })
+
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        if (testLogger.warn.mock.calls.some((call) => String(call[0]).includes('MCP_SERVER_API_KEY'))) break
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      expect(testLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('MCP_SERVER_API_KEY'),
+        { source: 'env', isSuperAdmin: false, hasWildcard: true },
+      )
+    } finally {
+      releaseLookup?.(null)
+      controller.abort()
+      await serverPromise
+      if (prevKey === undefined) delete process.env.MCP_SERVER_API_KEY
+      else process.env.MCP_SERVER_API_KEY = prevKey
+    }
   })
 })

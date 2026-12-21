@@ -17,8 +17,9 @@ const tenantId = '11111111-1111-4111-8111-111111111111'
 
 type CompilableQuery = { compile: () => { sql: string; parameters: readonly unknown[] } }
 type ServiceInternals = {
-  buildListQuery: (parsed: Record<string, unknown>) => CompilableQuery
+  buildListQuery: (scope: Record<string, unknown>, parsed: Record<string, unknown>) => CompilableQuery
   parseListQuery: (query: Record<string, unknown>) => Record<string, unknown>
+    scopeFromListQuery: (parsed: Record<string, unknown>) => Record<string, unknown>
 }
 
 function createKysely(): Kysely<Record<string, never>> {
@@ -41,7 +42,7 @@ function compileListQuery(query: Record<string, unknown>) {
   const kysely = createKysely()
   const service = new ActionLogService({ getKysely: () => kysely } as never)
   const internals = service as unknown as ServiceInternals
-  return internals.buildListQuery(internals.parseListQuery(query)).compile()
+  return internals.buildListQuery(internals.scopeFromListQuery(internals.parseListQuery(query)), internals.parseListQuery(query)).compile()
 }
 
 describe('ActionLogService API-key self-view list query', () => {
@@ -79,7 +80,7 @@ describe('ActionLogService API-key self-view list query', () => {
     ]
     const tenantEncryptionService = {
       isEnabled: () => true,
-      getDek: async () => null,
+      getReadDeks: async () => [],
       decryptEntityPayload: async (_entityId: string, payload: Record<string, unknown>) => {
         const context = typeof payload.contextJson === 'string' ? plaintextContexts[payload.contextJson] : undefined
         return context ? { contextJson: JSON.stringify(context) } : {}

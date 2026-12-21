@@ -15,6 +15,7 @@ import type {
   AiToolExecutionContext,
 } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
+import { emitCatalogCitations, toVariantCitation, withCitationsTag } from './_citations'
 
 const listVariantsInput = z
   .object({
@@ -74,7 +75,7 @@ type ListVariantsOutput = {
   offset: number
 }
 
-const listVariantsTool = defineApiBackedAiTool<
+const listVariantsTool = withCitationsTag(defineApiBackedAiTool<
   ListVariantsInput,
   ListVariantsApiResponse,
   ListVariantsOutput
@@ -104,43 +105,45 @@ const listVariantsTool = defineApiBackedAiTool<
     }
     return operation
   },
-  mapResponse: (response, input) => {
+  mapResponse: (response, input, ctx) => {
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
     const data = (response.data ?? {}) as ListVariantsApiResponse
     const rawItems: ListVariantsApiItem[] = Array.isArray(data.items) ? data.items : []
+    const items = rawItems.map((row) => {
+      const createdAtRaw = row.created_at ?? row.createdAt ?? null
+      const createdAt = createdAtRaw ? new Date(String(createdAtRaw)).toISOString() : null
+      return {
+        id: row.id,
+        name: row.name ?? null,
+        sku: row.sku ?? null,
+        barcode: row.barcode ?? null,
+        statusEntryId: row.status_entry_id ?? row.statusEntryId ?? null,
+        optionValues: row.option_values ?? row.optionValues ?? null,
+        defaultMediaId: row.default_media_id ?? row.defaultMediaId ?? null,
+        defaultMediaUrl: row.default_media_url ?? row.defaultMediaUrl ?? null,
+        weightValue: row.weight_value ?? row.weightValue ?? null,
+        weightUnit: row.weight_unit ?? row.weightUnit ?? null,
+        dimensions: row.dimensions ?? null,
+        taxRate: row.tax_rate ?? row.taxRate ?? null,
+        taxRateId: row.tax_rate_id ?? row.taxRateId ?? null,
+        isDefault: !!(row.is_default ?? row.isDefault),
+        isActive: !!(row.is_active ?? row.isActive),
+        productId: row.product_id ?? row.productId ?? null,
+        organizationId: row.organization_id ?? row.organizationId ?? null,
+        tenantId: row.tenant_id ?? row.tenantId ?? null,
+        createdAt,
+      }
+    })
+    emitCatalogCitations(ctx, items.map((item) => toVariantCitation(item, input.productId)))
     return {
-      items: rawItems.map((row) => {
-        const createdAtRaw = row.created_at ?? row.createdAt ?? null
-        const createdAt = createdAtRaw ? new Date(String(createdAtRaw)).toISOString() : null
-        return {
-          id: row.id,
-          name: row.name ?? null,
-          sku: row.sku ?? null,
-          barcode: row.barcode ?? null,
-          statusEntryId: row.status_entry_id ?? row.statusEntryId ?? null,
-          optionValues: row.option_values ?? row.optionValues ?? null,
-          defaultMediaId: row.default_media_id ?? row.defaultMediaId ?? null,
-          defaultMediaUrl: row.default_media_url ?? row.defaultMediaUrl ?? null,
-          weightValue: row.weight_value ?? row.weightValue ?? null,
-          weightUnit: row.weight_unit ?? row.weightUnit ?? null,
-          dimensions: row.dimensions ?? null,
-          taxRate: row.tax_rate ?? row.taxRate ?? null,
-          taxRateId: row.tax_rate_id ?? row.taxRateId ?? null,
-          isDefault: !!(row.is_default ?? row.isDefault),
-          isActive: !!(row.is_active ?? row.isActive),
-          productId: row.product_id ?? row.productId ?? null,
-          organizationId: row.organization_id ?? row.organizationId ?? null,
-          tenantId: row.tenant_id ?? row.tenantId ?? null,
-          createdAt,
-        }
-      }),
+      items,
       total: typeof data.total === 'number' ? data.total : 0,
       limit,
       offset,
     }
   },
-}) as unknown as CatalogAiToolDefinition
+}) as unknown as CatalogAiToolDefinition)
 
 export const variantsAiTools: CatalogAiToolDefinition[] = [listVariantsTool]
 

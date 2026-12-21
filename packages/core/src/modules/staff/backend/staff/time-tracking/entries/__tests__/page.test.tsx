@@ -7,7 +7,7 @@ import { apiCall, readApiResultOrThrow, apiCallOrThrow } from '@open-mercato/ui/
 import { deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { clearAllOperations, markUndoSuccess, pushOperation } from '@open-mercato/ui/backend/operations/store'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import TimeTrackingEntriesPage from '../page'
 
@@ -296,6 +296,7 @@ async function renderPage() {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
   clearAllOperations()
   mockSearch = ''
   entryRows = [entryRow()]

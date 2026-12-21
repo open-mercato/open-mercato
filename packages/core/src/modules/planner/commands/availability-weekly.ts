@@ -2,7 +2,7 @@ import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { parseAvailabilityRuleWindow } from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
-import { warnOnUnresolvableTimeZone, zonedWeeklyAnchor, zonedWeekday } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
+import { buildWeeklyRrule, warnOnUnresolvableTimeZone, zonedWeeklyAnchor } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
 import { PlannerAvailabilityRule, PlannerAvailabilityRuleSet } from '../data/entities'
 import {
   plannerAvailabilityWeeklyReplaceSchema,
@@ -35,8 +35,6 @@ const availabilityRuleSetCrudIndexer: CrudIndexerConfig<PlannerAvailabilityRuleS
 // the optimistic-lock consistency boundary (document-aggregate pattern).
 const AVAILABILITY_RULE_SET_RESOURCE_KIND = 'planner.availability.rule.set'
 
-const DAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']
-
 type AvailabilityRuleSnapshot = {
   id: string
   tenantId: string
@@ -54,30 +52,6 @@ type AvailabilityRuleSnapshot = {
 type WeeklyUndoPayload = {
   before: AvailabilityRuleSnapshot[]
   after: AvailabilityRuleSnapshot[]
-}
-
-function formatDuration(minutes: number): string {
-  const clamped = Math.max(1, minutes)
-  const hours = Math.floor(clamped / 60)
-  const mins = clamped % 60
-  if (hours > 0 && mins > 0) return `PT${hours}H${mins}M`
-  if (hours > 0) return `PT${hours}H`
-  return `PT${mins}M`
-}
-
-function buildWeeklyRrule(start: Date, end: Date, timeZone: string): string {
-  const dtStart = start.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z'
-  const durationMinutes = Math.max(1, Math.round((end.getTime() - start.getTime()) / 60000))
-  const duration = formatDuration(durationMinutes)
-  // `BYDAY` names the weekday the window falls on in its DECLARED zone, which
-  // is the meaningful label for a recurring local-time window. It is therefore
-  // deliberately not consistent with the `Z`-suffixed `DTSTART` beside it: a
-  // Pacific/Auckland Monday 09:00 ships DTSTART:...T210000Z, a Sunday in UTC,
-  // with BYDAY=MO. Nothing in the planner reads BYDAY today (neither the
-  // expander nor `parseAvailabilityRuleWindow`); a future iCal export must
-  // re-derive it from the zone rather than trust it against DTSTART.
-  const dayCode = DAY_CODES[zonedWeekday(start, timeZone)] ?? 'MO'
-  return `DTSTART:${dtStart}\nDURATION:${duration}\nRRULE:FREQ=WEEKLY;BYDAY=${dayCode}`
 }
 
 function toAvailabilityRuleSnapshot(record: PlannerAvailabilityRule): AvailabilityRuleSnapshot {

@@ -17,7 +17,11 @@ jest.mock('next/link', () => ({
   __esModule: true,
   default: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
 }))
-jest.mock('next/navigation', () => ({ useRouter: () => ({ push: routerPushMock }) }))
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: routerPushMock, replace: jest.fn() }),
+  usePathname: () => '/backend/documents',
+  useSearchParams: () => new URLSearchParams(),
+}))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
@@ -33,7 +37,7 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({ confirm: jest.fn(async () => false), ConfirmDialogElement: null }),
 }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => translate }))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useLocale: () => 'en', useT: () => translate }))
 jest.mock('@open-mercato/ui/primitives/link-button', () => ({ LinkButton: () => null }))
 
 jest.mock('../backend/documents/[id]/CommentsRail', () => ({ CommentsRail: () => null }))

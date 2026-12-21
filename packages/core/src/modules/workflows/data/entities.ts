@@ -255,6 +255,7 @@ export interface WorkflowInstanceMetadata {
   labels?: Record<string, string>
   attention?: WorkflowInstanceAttention | null
   errorHandler?: WorkflowInstanceErrorHandlerMetadata | null
+  subWorkflowAncestors?: readonly string[]
   /** @internal Engine-owned acknowledgement of a replayable initial kickoff. */
   initialExecutionStarted?: boolean
   /**
@@ -278,8 +279,8 @@ export interface WorkflowInstanceMetadata {
  */
 @Entity({ tableName: 'workflow_definitions' })
 // Versions of the same workflow coexist as separate rows; uniqueness is per
-// (workflowId, version, tenantId) so draft/published versions can live together.
-@Unique({ properties: ['workflowId', 'version', 'tenantId'] })
+// (workflowId, version, tenantId, organizationId) so draft/published versions can live together.
+@Unique({ name: 'workflow_definitions_workflow_version_tenant_org_unique', properties: ['workflowId', 'version', 'tenantId', 'organizationId'] })
 @Index({ name: 'workflow_definitions_enabled_idx', properties: ['enabled'] })
 @Index({ name: 'workflow_definitions_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
 @Index({ name: 'workflow_definitions_workflow_id_idx', properties: ['workflowId'] })
@@ -749,6 +750,7 @@ export class StepInstance {
    * lasted 2^31 ms (~24.86 days) or longer, which a Postgres `integer` cannot
    * hold. Derive the duration from `exitedAt - enteredAt` instead; the column
    * is scheduled for removal no earlier than 0.11.0 (see UPGRADE_NOTES.md).
+   * earliest-removal=0.11.0
    */
   @Property({ name: 'execution_time_ms', type: 'integer', nullable: true })
   executionTimeMs?: number | null

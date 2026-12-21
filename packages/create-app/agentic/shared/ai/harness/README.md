@@ -1,6 +1,6 @@
 # Agent harness evaluations
 
-`cases.json` is the 255-case standalone-app contract. Run `yarn harness:validate --all` for the deterministic gate. Live routing uses a fresh read-only process per case:
+`cases.json` is the 256-case standalone-app contract. Run `yarn harness:validate --all` for the deterministic gate. Live routing uses a fresh read-only process per case:
 
 `OMH-238` routes Customers calendar add/remove/patch requests to `.ai/guides/customers-calendar.md`, exact installed Customers definitions, and the bounded canonical `umes.customers.calendar-event-types` example. It preserves historical records, generic shared components, and warnings when optional staff/resources integrations are unavailable.
 
@@ -19,7 +19,7 @@ yarn harness:validate --runner codex --all
 yarn harness:validate --runner claude --case OMH-009
 ```
 
-For an explicitly requested Codex comparison outside the blocking release matrix, pin both dimensions so the sanitized result is reproducible, for example `--model gpt-5.4-mini --reasoning-effort high`. The effort override is Codex-only; supported values are `minimal`, `low`, `medium`, `high`, and `xhigh`, and omitting it preserves the existing runner default. Measured high-effort mini runs legitimately exceed ten minutes on broad context, so that exact model/effort pair uses a 15-minute per-attempt floor; measured Claude/Sonnet runs use a 10-minute floor. Passing `--timeout` remains authoritative, and other routing runs retain the five-minute default.
+For an explicitly requested Codex comparison outside the blocking release matrix, pin both dimensions so the sanitized result is reproducible, for example `--model gpt-5.4-mini --reasoning-effort high`. The effort override is Codex-only; supported values are `minimal`, `low`, `medium`, `high`, and `xhigh`, and omitting it preserves the existing runner default. Measured high-effort mini runs legitimately exceed ten minutes on broad context, so the `routing.timeoutFloors` entries in `release-matrix.json` grant high-effort `gpt-*-mini*` runs a 15-minute per-attempt floor and Claude runs a 10-minute floor; a new slow model family is a matrix data change, not an evaluator change. Passing `--timeout` remains authoritative, and other routing runs retain the five-minute default. `yarn harness:release` accepts the same `--reasoning-effort` levels, forwards them to every codex lane, and records the value in the sanitized report's `runnerPolicy`.
 
 A blocking release selects one primary runner for every live lane. The optional portability runner must be different and receives only the exact 49-case representative read-only set:
 
@@ -30,7 +30,9 @@ yarn harness:release --runner codex --portability-runner claude --prepare-target
 
 OMH-244–255 route the twelve Todo showcase cases through exact, case-scoped example sources. They test context selection and policy decisions in the read-only lane.
 
-The primary runner owns all 255 routing cases, all 49 writable cases, and all generative-judge runs. No per-case fallback or mixed primary ownership is allowed. Omitting `--portability-runner` is valid and the sanitized report records `portabilityRunner: null`; explicitly requesting an unavailable or failing secondary runner fails that extended run.
+`OMH-256` routes a new monetary field on an app-owned entity to the `om-data-model-design` Money Contract in `references/schema-design.md` (pointed to from `.ai/guides/contracts.md`): `Money` persisted through `MoneyColumns`, currencies only from scoped `resolveCurrency`, explicit rounding, and no new `number`, decimal-string, or `<field>Exact` money field.
+
+The primary runner owns all 256 routing cases, all 49 writable cases, and all generative-judge runs. No per-case fallback or mixed primary ownership is allowed. Omitting `--portability-runner` is valid and the sanitized report records `portabilityRunner: null`; explicitly requesting an unavailable or failing secondary runner fails that extended run.
 
 Writable evaluation is intentionally opt-in. The expanded catalog has a 49-case writable release target, but only cases registered in `release-matrix.json` and backed by controller-owned fixtures and oracles are executable. Copy or create a fresh standalone app for one registered case, then seed only that case and mark the target disposable:
 

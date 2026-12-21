@@ -118,8 +118,9 @@ test.describe('TC-CRM-020: Deal Note And Activity Creation', () => {
         await page.getByRole('button', { name: /^Add (?:a )?note$/i }).click();
         const composer = page.locator('form textarea:visible');
         await composer.fill(original);
+        await expect(page.getByRole('button', { name: /^Add note/ })).toBeEnabled();
         const created = waitForNoteWrite('POST');
-        await composer.press('Control+Enter');
+        await composer.press('ControlOrMeta+Enter');
         const createResponse = await created;
         expect(createResponse.status()).toBe(201);
         const createdNote = await createResponse.json() as { id?: string; updatedAt?: string };

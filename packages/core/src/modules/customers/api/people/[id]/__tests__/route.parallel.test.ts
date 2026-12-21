@@ -36,7 +36,10 @@ const mockEm = {
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
-    if (token === 'rbacService') return { getGrantedFeatures: async () => ['customers.*'] }
+    if (token === 'rbacService') return {
+      getGrantedFeatures: async () => ['customers.*'],
+      userHasAllFeatures: async () => true,
+    }
     if (token === 'queryEngine') return { query: jest.fn(async () => ({ items: [] })) }
     return null
   }),
@@ -199,6 +202,21 @@ describe('GET /api/customers/people/[id] — parallel enrichment (issue #3203)',
     expect(maxInFlight).toBeGreaterThanOrEqual(2)
   })
 
+  it.each(['monitor', null])('returns relationship health %s on the person without the lookup hash', async (relationshipHealth) => {
+    mockFindOneWithDecryption.mockReset()
+      .mockResolvedValueOnce({ ...buildPerson(), relationshipHealth, relationshipHealthHash: 'hidden' })
+      .mockResolvedValue(null)
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request(`http://localhost/api/customers/people/${PERSON_ID}`),
+      { params: { id: PERSON_ID } },
+    )
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.person.relationshipHealth).toBe(relationshipHealth)
+    expect(body.person).not.toHaveProperty('relationshipHealthHash')
+  })
+
   it('counts adapter-created tasks without loading the task preview (#6068)', async () => {
     mockEm.count.mockImplementation(async (_entity: unknown, where: Record<string, unknown>) =>
       where.source === 'adapter:todo' ? 2 : 0,
@@ -276,6 +294,62 @@ describe('GET /api/customers/people/[id] — parallel enrichment (issue #3203)',
     expect(base).not.toHaveProperty('_example')
     expect(base.person).not.toHaveProperty('_example')
     expect(enrichOne).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    {
+      label: 'resolves an active same-tenant creator display name',
+      createdByUserId: 'creator-active',
+      userRow: { id: 'creator-active', tenantId: 'tenant-1', deletedAt: null, name: '  Ada Lovelace  ', email: 'ada@example.com' },
+      expectedName: 'Ada Lovelace',
+    },
+    {
+      label: 'returns null for a soft-deleted creator',
+      createdByUserId: 'creator-deleted',
+      userRow: { id: 'creator-deleted', tenantId: 'tenant-1', deletedAt: new Date('2026-04-11T00:00:00.000Z'), name: 'Offboarded Creator', email: 'off@example.com' },
+      expectedName: null,
+    },
+    {
+      label: 'returns null without email fallback when creator has no display name',
+      createdByUserId: 'creator-email-only',
+      userRow: { id: 'creator-email-only', tenantId: 'tenant-1', deletedAt: null, name: '   ', email: 'secret@example.com' },
+      expectedName: null,
+    },
+    {
+      label: 'returns null when creator display name is a raw UUID',
+      createdByUserId: 'creator-uuid-name',
+      userRow: { id: 'creator-uuid-name', tenantId: 'tenant-1', deletedAt: null, name: '11111111-1111-4111-8111-111111111111', email: 'uuid@example.com' },
+      expectedName: null,
+    },
+    {
+      label: 'returns null for a cross-tenant creator',
+      createdByUserId: 'creator-foreign',
+      userRow: { id: 'creator-foreign', tenantId: 'tenant-2', deletedAt: null, name: 'Foreign Creator', email: 'foreign@example.com' },
+      expectedName: null,
+    },
+  ])('person.createdByName: $label', async ({ createdByUserId, userRow, expectedName }) => {
+    const { User } = await import('@open-mercato/core/modules/auth/data/entities')
+    mockFindOneWithDecryption.mockReset()
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce({ ...buildPerson(), createdByUserId })
+      .mockResolvedValue(null)
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === User) {
+        return userRow.tenantId === where.tenantId ? [userRow] : []
+      }
+      return []
+    })
+
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request(`http://localhost/api/customers/people/${PERSON_ID}`),
+      { params: { id: PERSON_ID } },
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.person.createdByUserId).toBe(createdByUserId)
+    expect(body.person.createdByName).toBe(expectedName)
   })
 
 })

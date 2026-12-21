@@ -1,8 +1,10 @@
 import { test, expect } from '@playwright/test';
 import { randomInt, randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { postForm } from '@open-mercato/core/modules/core/__integration__/helpers/api';
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api';
-import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { DEFAULT_CREDENTIALS } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 
 /**
@@ -155,10 +157,20 @@ test.describe('TC-AUTH-016: default proxy depth rate-limit fixture', () => {
   test.skip(process.env.OM_INTEGRATION_AUTH_RATE_LIMIT_FIXTURE !== '1', 'Requires the dedicated auth rate-limit fixture');
 
   for (const audience of ['staff', 'portal'] as const) {
-    test(`${audience} login enforces a separate quota for each identifier`, async ({ request }) => {
-      const tenantId = audience === 'portal'
-        ? getTokenContext(await getAuthToken(request, 'admin')).tenantId
-        : undefined;
+    test(`${audience} login enforces the shared fallback quota across identifiers`, async ({ request }, testInfo) => {
+      const statePath = path.join(process.cwd(), '.ai/qa/ephemeral-env.json');
+      expect(existsSync(statePath), 'The dedicated fixture requires its managed environment').toBe(true);
+      const state = JSON.parse(readFileSync(statePath, 'utf8')) as { baseUrl?: string; ownerPid?: number };
+      expect(state.baseUrl).toBe(process.env.BASE_URL);
+      expect(typeof state.ownerPid).toBe('number');
+      const probeStartedAt = Date.now();
+      const reuse = await promisify(execFile)(process.execPath, [
+        path.join(process.cwd(), 'packages/cli/dist/bin.js'), 'test:ephemeral', '--detach', '--json',
+      ], { timeout: 30_000 });
+      const reused = JSON.parse(reuse.stdout) as { reused?: boolean; pid?: number; baseUrl?: string };
+      expect(reused).toMatchObject({ reused: true, pid: state.ownerPid, baseUrl: state.baseUrl });
+      await testInfo.attach('native-readiness-reuse', { body: reuse.stdout, contentType: 'application/json' });
+      const tenantId = randomUUID();
       const headers = { 'x-om-test-rate-limit': 'on' };
       const login = (email: string) => {
         const data = { email, password: 'fixture-password' };
@@ -167,17 +179,30 @@ test.describe('TC-AUTH-016: default proxy depth rate-limit fixture', () => {
           : request.post('/api/customer_accounts/login', { data: { ...data, tenantId }, headers });
       };
 
-      const identifier = `rate-limit-${randomUUID()}@test.invalid`;
-      expect((await login(identifier)).status()).toBe(401);
-      expect((await login(identifier)).status()).toBe(401);
+      const firstIdentifier = `rate-limit-${randomUUID()}@test.invalid`;
+      expect((await login(firstIdentifier)).status()).toBe(401);
 
-      const limited = await login(identifier);
-      expect(limited.status(), 'The dedicated fixture must enforce the two-attempt quota').toBe(429);
+      const identifierPoints = audience === 'staff'
+        ? process.env.RATE_LIMIT_LOGIN_POINTS
+        : process.env.RATE_LIMIT_CUSTOMER_LOGIN_POINTS;
+      if (identifierPoints === '1') {
+        const identifierLimited = await login(firstIdentifier);
+        expect(identifierLimited.status()).toBe(429);
+        expect(identifierLimited.headers()['x-ratelimit-limit']).toBe('1');
+      }
+
+      expect((await login(`rate-limit-${randomUUID()}@test.invalid`)).status()).toBe(401);
+
+      const limited = await login(`rate-limit-${randomUUID()}@test.invalid`);
+      expect(limited.status(), 'The dedicated fixture must enforce the shared two-attempt quota').toBe(429);
       expect(limited.headers()['retry-after']).toMatch(/^[1-9]\d*$/);
       expect(limited.headers()['x-ratelimit-limit']).toBe('2');
       expect(limited.headers()['x-ratelimit-remaining']).toBe('0');
-
-      expect((await login(`rate-limit-${randomUUID()}@test.invalid`)).status()).toBe(401);
+      const duration = Number(audience === 'staff'
+        ? process.env.RATE_LIMIT_LOGIN_IP_DURATION ?? '60'
+        : process.env.RATE_LIMIT_CUSTOMER_LOGIN_IP_DURATION ?? '60');
+      expect(Number.isFinite(duration) && duration > 0).toBe(true);
+      expect(Date.now() - probeStartedAt, 'The quota must not expire between native readiness and the assertions').toBeLessThan(duration * 1000);
     });
   }
 });

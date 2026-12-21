@@ -1,0 +1,22 @@
+{
+  "format": "discovery-prototype-v1",
+  "skill": "om-mockup-prototype",
+  "slug": "calendar-hub",
+  "revision": 1,
+  "revisionPath": ".ai/prototypes/discovery/calendar-hub/revision-001",
+  "previousRevision": null,
+  "brief": ".ai/specs/2026-12-15-calendar-hub-provider-setup.md",
+  "flow": "Connect a calendar",
+  "panelReport": null,
+  "verification": "passed",
+  "files": [
+    {
+      "path": "index.html",
+      "sha256": "cdef04662e39ff9d80e4fa576708b0f5c81ac0c688d87ef01c979bd14a358aff"
+    },
+    {
+      "path": "README.md",
+      "sha256": "092295520710ddd13cd5d313e14ec650d04576d0f0df6ae37b9ed44691f4fa8b"
+    }
+  ]
+}

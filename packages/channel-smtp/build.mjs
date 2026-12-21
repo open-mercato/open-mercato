@@ -4,4 +4,4 @@ import { buildPackage } from '../../scripts/build-package.mjs'
 
 const packageDir = dirname(fileURLToPath(import.meta.url))
 
-await buildPackage(packageDir, { name: 'channel-smtp' })
+await buildPackage(packageDir, { name: 'channel-smtp', copyJson: true })

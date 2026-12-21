@@ -1,4 +1,12 @@
 {
+  "gus_regon.credentials.apiKey.helpText": "User key issued by GUS for the BIR1.1 API. Required for Production and for the CRM company card. Leave empty in Test to use the public GUS test key for lookups only.",
+  "gus_regon.credentials.apiKey.label": "BIR API key",
+  "gus_regon.credentials.environment.helpText": "Test uses the GUS test registry with synthetic data. Production requires your own BIR API key.",
+  "gus_regon.credentials.environment.label": "Environment",
+  "gus_regon.credentials.environment.options.production": "Production",
+  "gus_regon.credentials.environment.options.test": "Test (synthetic GUS data)",
+  "gus_regon.credentials.showOnCompanyForms.helpText": "Adds the \"Fetch from GUS\" card to the company create and edit forms. Off by default. Has no effect until an API key is provided.",
+  "gus_regon.credentials.showOnCompanyForms.label": "Show on CRM company forms",
   "gus_regon.errors.internal": "Internal server error",
   "gus_regon.errors.nipInvalid": "The NIP is invalid (checksum failed)",
   "gus_regon.errors.nipRequired": "A nip query parameter is required",

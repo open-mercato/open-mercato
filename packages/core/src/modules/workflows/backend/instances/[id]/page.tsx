@@ -1,5 +1,6 @@
 'use client'
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import Link from 'next/link'
@@ -10,9 +11,9 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@open-mercato/ui/primi
 import { FormHeader } from '@open-mercato/ui/backend/forms'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
-import { FlaskConical, Footprints } from 'lucide-react'
+import { FlaskConical, Footprints, Hourglass } from 'lucide-react'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { apiFetch } from '@open-mercato/ui/backend/utils/api'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -49,10 +50,12 @@ import {
 } from '../../../lib/step-presentation'
 import { useAgentLabels } from '../../../components/run/useAgentLabels'
 import { formatElapsedSince, formatRunDuration } from '../../../lib/run-duration'
+import { localizeRuntimeErrorMessage, resolveWorkflowFailureMessage } from '../../../lib/workflow-failure-message'
 import { isRunMilestoneEvent } from '../../../lib/run-event-tone'
 import type { Node } from '@xyflow/react'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { formatDisplayDateTime, formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
 import { isTerminalInstanceStatus } from '../../../lib/business-key'
 
 const logger = createLogger('workflows')
@@ -69,6 +72,7 @@ type StepInstancesResponse = {
 export default function WorkflowInstanceDetailPage({ params }: { params?: { id?: string } }) {
   const id = params?.id
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const isMobile = useIsMobile()
   const queryClient = useQueryClient()
@@ -259,6 +263,14 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
     setSelectedStepId(node.id)
   }, [])
 
+  const waitingExternalAgent = React.useMemo(() => {
+    if (instance?.status !== 'PAUSED' || !instance.currentStepId) return null
+    const waiting = stepInstances.find(
+      (step) => step.stepId === instance.currentStepId && step.deferredAgent,
+    )
+    return waiting?.deferredAgent ?? null
+  }, [stepInstances, instance?.status, instance?.currentStepId])
+
   const execution = React.useMemo(
     () =>
       deriveRunExecution({
@@ -314,7 +326,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
       const presentation = resolveStepPresentation(
         execution,
         { id: node.id, status: runStatus },
-        { agentLabels, agentId: readNodeAgentId(node.data) }
+        { agentLabels, agentId: readNodeAgentId(node.data), locale }
       )
       const status = presentationToWorkflowStatus(presentation.state)
       const state = execution.stepStates.get(node.id)
@@ -328,10 +340,10 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
         `${t('workflows.instances.fields.status', 'Status')}: ${status}`,
       ]
       if (state?.startedAt) {
-        tooltipLines.push(`${t('workflows.instances.fields.startedAt', 'Started')}: ${state.startedAt.toLocaleString()}`)
+        tooltipLines.push(`${t('workflows.instances.fields.startedAt', 'Started')}: ${formatDisplayDateTime(state.startedAt, locale) ?? ''}`)
       }
       if (state?.completedAt) {
-        tooltipLines.push(`${t('workflows.instances.fields.completedAt', 'Completed')}: ${state.completedAt.toLocaleString()}`)
+        tooltipLines.push(`${t('workflows.instances.fields.completedAt', 'Completed')}: ${formatDisplayDateTime(state.completedAt, locale) ?? ''}`)
       }
       if (duration) {
         tooltipLines.push(`${t('workflows.instances.fields.duration', 'Duration')}: ${duration}`)
@@ -363,7 +375,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
     })
 
     return { graphNodes: styledNodes, graphEdges: styledEdges }
-  }, [workflowDefinition, execution, agentLabels, instance?.currentStepId, instance?.status, childrenByStepId, selectedStepId, t])
+  }, [workflowDefinition, execution, agentLabels, instance?.currentStepId, instance?.status, childrenByStepId, selectedStepId, t, locale])
 
   const calculateDuration = React.useCallback(
     (startedAt: string | Date, completedAt: string | Date | null | undefined) =>
@@ -591,6 +603,11 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
     )
   }
 
+  const failureMessage = resolveWorkflowFailureMessage(
+    instance.errorMessage ? localizeRuntimeErrorMessage(instance.errorMessage, instance.errorDetails, t) : instance.errorMessage,
+    instance.errorDetails,
+    t,
+  )
   const compensationEvents = events.filter(
     (event) => event.eventType.includes('COMPENSATION') || event.eventType.includes('Compensation')
   )
@@ -640,14 +657,14 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                 <dt className="text-sm font-medium text-muted-foreground">
                   {t('workflows.instances.fields.startedAt')}
                 </dt>
-                <dd className="mt-1 text-sm text-foreground">{new Date(instance.startedAt).toLocaleString()}</dd>
+                <dd className="mt-1 text-sm text-foreground">{formatDisplayDateTime(instance.startedAt, locale)}</dd>
               </div>
               <div>
                 <dt className="text-sm font-medium text-muted-foreground">
                   {t('workflows.instances.fields.completedAt')}
                 </dt>
                 <dd className="mt-1 text-sm text-foreground">
-                  {instance.completedAt ? new Date(instance.completedAt).toLocaleString() : '-'}
+                  {instance.completedAt ? formatDisplayDateTime(instance.completedAt, locale) : '-'}
                 </dd>
               </div>
               <div>
@@ -694,12 +711,12 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
 
           {/* The headline failure stays above the tabs — it is the reason an
               operator opened the run, not one altitude of it. */}
-          {instance.errorMessage && (
+          {failureMessage && (
             <div className="rounded-lg border border-destructive bg-destructive/5 p-6">
               <h2 className="mb-4 text-lg font-semibold text-destructive">
                 {t('workflows.instances.fields.lastError')}
               </h2>
-              <pre className="whitespace-pre-wrap font-mono text-sm text-destructive">{instance.errorMessage}</pre>
+              <pre className="whitespace-pre-wrap font-mono text-sm text-destructive">{failureMessage}</pre>
               {instance.errorDetails && (
                 <div className="mt-4">
                   <JsonDisplay data={instance.errorDetails} className="border-destructive/20 bg-destructive/5" maxInitialDepth={1} />
@@ -714,6 +731,18 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
             <Alert status="information" icon={<FlaskConical aria-hidden="true" />}>
               <AlertTitle>{t('workflows.dryRun.badge')}</AlertTitle>
               <AlertDescription>{t('workflows.dryRun.bannerDescription')}</AlertDescription>
+            </Alert>
+          )}
+
+          {waitingExternalAgent && (
+            <Alert status="information" icon={<Hourglass aria-hidden="true" />}>
+              <AlertTitle>{t('workflows.instance.step.waitingExternalAgent', 'Waiting for external agent')}</AlertTitle>
+              {waitingExternalAgent.runId ? (
+                <AlertDescription>
+                  {t('workflows.instance.step.externalAgentRunId', 'External run ID')}:{' '}
+                  <span className="font-mono">{waitingExternalAgent.runId}</span>
+                </AlertDescription>
+              ) : null}
             </Alert>
           )}
 
@@ -876,7 +905,13 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                   ) : (
                     <div className="space-y-2">
                       {[...milestoneEvents].reverse().map((event, index) => (
-                        <div key={event.id} className="flex items-start gap-3 rounded-lg border bg-muted p-3">
+                        <div
+                          key={event.id}
+                          className="flex items-start gap-3 rounded-lg border bg-muted p-3"
+                          {...(event.eventData?.toStepId
+                            ? tourAnchorProps('workflows.instance.step', { stepKey: event.eventData.toStepId })
+                            : {})}
+                        >
                           <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full border-2 border-border bg-background text-xs font-medium">
                             {index + 1}
                           </div>
@@ -884,7 +919,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                             <div className="flex items-center gap-2">
                               <RunEventBadge eventType={event.eventType} />
                               <span className="text-xs text-muted-foreground">
-                                {new Date(event.occurredAt).toLocaleTimeString()}
+                                {formatDisplayTime(event.occurredAt, locale)}
                               </span>
                             </div>
                             {event.eventData?.toStepId && (
@@ -938,7 +973,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                             >
                               <RunEventBadge eventType={event.eventType} />
                               <span className="text-xs text-muted-foreground">
-                                {new Date(event.occurredAt).toLocaleTimeString()}
+                                {formatDisplayTime(event.occurredAt, locale)}
                               </span>
                               {event.eventData?.activityName && (
                                 <span className="text-xs font-medium text-foreground">
@@ -987,7 +1022,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                         {events.map((event) => (
                           <tr key={event.id} className="hover:bg-muted/50">
                             <td className="whitespace-nowrap px-4 py-3 text-sm text-foreground">
-                              {new Date(event.occurredAt).toLocaleString()}
+                              {formatDisplayDateTime(event.occurredAt, locale)}
                             </td>
                             <td className="whitespace-nowrap px-4 py-3">
                               <RunEventBadge eventType={event.eventType} />

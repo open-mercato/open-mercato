@@ -58,6 +58,7 @@ type LayoutResponse = {
   allowedWidgetIds: string[]
   canConfigure: boolean
   context: LayoutContext
+  meta?: { degraded: boolean }
 }
 
 type WidgetModule = DashboardWidgetModule<any>
@@ -101,6 +102,7 @@ export function DashboardScreen() {
   const organizationScopeVersion = useOrganizationScopeVersion()
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
+  const [degraded, setDegraded] = React.useState(false)
   const [hasRegisteredWidgets, setHasRegisteredWidgets] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [layout, setLayout] = React.useState<LayoutItem[]>([])
@@ -132,6 +134,7 @@ export function DashboardScreen() {
         throw new Error(`Failed with status ${call.status}`)
       }
       const data = call.result
+      setDegraded(data.meta?.degraded === true)
       const registeredWidgetCount = getDashboardWidgets().length
       const normalizedLayout = sortLayout(data.layout?.items ?? [])
       if (
@@ -162,17 +165,6 @@ export function DashboardScreen() {
       }
     } catch (err) {
       logger.error('Failed to load dashboard layout', { err })
-      if (getDashboardWidgets().length === 0) {
-        setHasRegisteredWidgets(false)
-        setLayout([])
-        setWidgetCatalog([])
-        setAllowedWidgetIds([])
-        setCanConfigure(false)
-        setContext(null)
-        setEditing(false)
-        setSettingsId(null)
-        return
-      }
       setError(tRef.current('dashboard.loadError'))
     } finally {
       setLoading(false)
@@ -428,6 +420,11 @@ export function DashboardScreen() {
           <AlertTitle>{t('dashboard.error.partial')}</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
           <div className="mt-2"><Button variant="ghost" onClick={handleRefresh}>{t('dashboard.error.reload')}</Button></div>
+        </Alert>
+      )}
+      {!error && degraded && (
+        <Alert status="warning">
+          <AlertDescription>{t('api.errors.serviceUnavailable')}</AlertDescription>
         </Alert>
       )}
 

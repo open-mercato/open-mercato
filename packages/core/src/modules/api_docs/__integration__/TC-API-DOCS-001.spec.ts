@@ -21,7 +21,7 @@ type DocsFixture = {
 }
 
 const test = base.extend<{ docs: DocsFixture }>({
-  docs: async ({ request }, use) => {
+  docs: async ({ request }, provideFixture) => {
     const tenantId = randomUUID()
     const adminRoleId = randomUUID()
     const bootstrapToken = await getAuthToken(request, 'superadmin')
@@ -62,7 +62,7 @@ const test = base.extend<{ docs: DocsFixture }>({
         }
         return createActor(roleNames, options.organizationId ?? organizationId)
       }
-      await use({ tenantId, organizationId, otherOrganizationId, actor, adminRoleId, adminActor: () => createActor(['admin'], organizationId) })
+      await provideFixture({ tenantId, organizationId, otherOrganizationId, actor, adminRoleId, adminActor: () => createActor(['admin'], organizationId) })
     } finally {
       await withClient(async (client) => {
         await client.query('delete from sessions where user_id in (select id from users where tenant_id = $1)', [tenantId])

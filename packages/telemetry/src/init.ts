@@ -7,6 +7,7 @@ import {
   setActiveProvider,
 } from './provider/registry'
 import {
+  collectTelemetryMetrics,
   registerTelemetryRuntime,
   type TelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -88,7 +89,10 @@ async function initializeTelemetry(): Promise<void> {
   activeProvider = provider
   disposeLoggerExtension = registerTelemetryLogger(provider)
   disposeRuntime = registerTelemetryRuntime(createRuntime(provider))
-  disposeRuntimeMetrics = startRuntimeMetrics()
+  const runtimeMetricsOptions = isOtlpBackend(provider.name as TelemetryBackendName)
+    ? { intervalMs: env.metricExportIntervalMs }
+    : undefined
+  disposeRuntimeMetrics = startRuntimeMetrics(undefined, runtimeMetricsOptions)
   initialized = true
 
   logger.info('Telemetry initialized', {
@@ -141,6 +145,11 @@ export async function shutdownTelemetry(): Promise<void> {
   const provider = activeProvider
   activeProvider = undefined
   initialized = false
+  if (provider) {
+    collectTelemetryMetrics((err) => {
+      logger.warn('Telemetry metric collector failed during shutdown', { err })
+    })
+  }
   disposeLoggerExtension?.()
   disposeLoggerExtension = undefined
   disposeRuntimeMetrics?.()
@@ -160,6 +169,9 @@ function createRuntime(provider: TelemetryProvider): TelemetryRuntime {
     continueTrace: (carrier, name, fn, options) =>
       continueTrace(carrier, name, () => fn(), options),
     withSpan: (name, fn, options) => withSpan(name, fn, options),
+    ...(provider.withTracingSuppressed
+      ? { withTracingSuppressed: <T>(fn: () => T) => provider.withTracingSuppressed!(fn) }
+      : {}),
     recordMetric: (point) => provider.recordMetric(point),
     recordHistogram: histogram,
     recordHttpDuration,

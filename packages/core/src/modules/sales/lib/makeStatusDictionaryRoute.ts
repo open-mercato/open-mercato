@@ -6,7 +6,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { statusDictionaryCreateSchema, statusDictionaryUpdateSchema } from '../data/validators'
 import { getSalesDictionaryDefinition, ensureSalesDictionary, type SalesDictionaryKind } from './dictionaries'
-import { buildAggregateSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../api/utils'
+import { buildFieldSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../api/utils'
 import {
   createPagedListResponseSchema,
   createSalesCrudOpenApi,
@@ -214,7 +214,7 @@ export function makeStatusDictionaryRoute(config: StatusDictionaryRouteConfig) {
           dictionary_id: dictionaryId,
         }
         if (query.id) filters.id = { $eq: query.id }
-        const searchFilter = buildAggregateSearchFilter(query.search)
+        const searchFilter = buildFieldSearchFilter(query.search, [F.value, F.label])
         if (searchFilter) Object.assign(filters, searchFilter)
         return filters
       },

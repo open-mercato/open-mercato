@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { listIntegrationLogsQuerySchema } from '@open-mercato/core/modules/integrations/data/validators'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import {
@@ -8,7 +9,7 @@ import {
   integrationApiRoutePaths,
   runIntegrationsReadBeforeInterceptors,
 } from '../umes-read'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['integrations.manage'] },
@@ -24,16 +25,17 @@ export async function GET(req: Request) {
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
 
-  const container = await createRequestContainer()
   const beforeInterceptors = await runIntegrationsReadBeforeInterceptors({
     routePath: integrationApiRoutePaths.logs,
     request: req,
     auth,
+    organizationId,
     container,
   })
   if (!beforeInterceptors.ok) {
@@ -65,6 +67,7 @@ export async function GET(req: Request) {
     routePath: integrationApiRoutePaths.logs,
     request: req,
     auth,
+    organizationId,
     container,
     interceptorRequest: beforeInterceptors.request,
     beforeMetadata: beforeInterceptors.metadataByInterceptor,
