@@ -17,6 +17,7 @@ import {
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import {
   formatBytesDecimal,
   formatEstimatedRowsDecimal,
@@ -41,6 +42,7 @@ function retentionBadgeVariant(status: DatabaseUsageRetentionStatus): 'default' 
 export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDetailDrawerProps) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const [detail, setDetail] = React.useState<DatabaseUsageEntityDetailDto | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -81,33 +83,26 @@ export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDeta
   }, [entityId, t])
 
   const open = Boolean(entityId)
-  const wasOpenRef = React.useRef(false)
   const lastEntityIdRef = React.useRef<string | null>(null)
 
   React.useEffect(() => {
     if (entityId) lastEntityIdRef.current = entityId
-    if (wasOpenRef.current && !open) {
-      const targetId = lastEntityIdRef.current
-      const raf1 = requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          const trigger =
-            (triggerRef.current?.isConnected ? triggerRef.current : null)
-            ?? (targetId
-              ? document.querySelector<HTMLElement>(`[data-entity-row-trigger="${CSS.escape(targetId)}"]`)
-              : null)
-          trigger?.focus()
-        })
-      })
-      wasOpenRef.current = false
-      return () => cancelAnimationFrame(raf1)
-    }
-    wasOpenRef.current = open
-    return undefined
-  }, [entityId, open, triggerRef])
+  }, [entityId])
+
+  function restoreTriggerFocus(event: Event) {
+    event.preventDefault()
+    const targetId = lastEntityIdRef.current
+    const trigger = triggerRef.current?.isConnected
+      ? triggerRef.current
+      : targetId
+        ? document.querySelector<HTMLElement>(`[data-entity-row-trigger="${CSS.escape(targetId)}"]`)
+        : null
+    trigger?.focus()
+  }
 
   return (
     <Drawer open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose() }}>
-      <DrawerContent side="right" onCloseAutoFocus={(event) => event.preventDefault()}>
+      <DrawerContent side="right" onCloseAutoFocus={restoreTriggerFocus}>
         <DrawerHeader>
           <DrawerTitle>
             {detail?.entity.displayLabel ?? t('database_usage.detail.title', 'Entity footprint')}
@@ -176,7 +171,7 @@ export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDeta
                   ) : null}
                   <span>
                     {t('database_usage.detail.snapshotAt', 'Snapshot: {timestamp}', {
-                      timestamp: formatSnapshotTimestamp(detail.collectedAt, locale),
+                      timestamp: formatSnapshotTimestamp(detail.collectedAt, locale, dateLocaleSettings),
                     })}
                   </span>
                 </div>

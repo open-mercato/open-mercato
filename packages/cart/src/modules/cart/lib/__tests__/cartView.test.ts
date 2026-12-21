@@ -336,6 +336,68 @@ describe('buildCartResponseEnvelope', () => {
     expect(resolveLinePrice).not.toHaveBeenCalled()
   })
 
+  it('leaves nextTier null on a unitPriceOverride line and keeps the override out of the line view (§4.2, D-R5-19)', async () => {
+    seededCartLines = [makeLineFixture({
+      unitPriceOverride: { amount: '19.99', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+      unitPriceOverrideBasis: 'net',
+    })]
+    const resolveLinePrice = jest.fn(async () =>
+      makeResolvedLinePrice({ nextTier: { minQuantity: 10, maxQuantity: null, amountNet: 8, amountGross: 9.6 } }),
+    )
+    const container = makeContainer({ resolveLinePrice })
+    const envelope = await buildCartResponseEnvelope({ container, cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(envelope.cart.lines[0].nextTier).toBeNull()
+    expect(envelope.cart.lines[0]).not.toHaveProperty('unitPriceOverride')
+    expect(envelope.cart.lines[0]).not.toHaveProperty('unitPriceOverrideBasis')
+    expect(resolveLinePrice).not.toHaveBeenCalled()
+  })
+
+  it('carries unitPriceOverride on each line only with includeAdminLineFields (§10.2, D-CA4a-2)', async () => {
+    seededCartLines = [
+      makeLineFixture({
+        id: 'line-override',
+        unitPriceOverride: { amount: '49.90', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+        unitPriceOverrideBasis: 'gross',
+      }),
+      makeLineFixture({ id: 'line-plain', productId: 'product-2' }),
+    ]
+    const container = makeContainer()
+    const envelope = await buildCartResponseEnvelope({
+      container,
+      cartId: CART_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      includeAdminLineFields: true,
+    })
+    const byId = new Map(envelope.cart.lines.map((line) => [line.id, line]))
+    expect(byId.get('line-override')?.unitPriceOverride).toEqual({ amount: '49.90', currencyCode: 'USD', basis: 'gross' })
+    expect(byId.get('line-plain')?.unitPriceOverride).toBeNull()
+    expect(byId.get('line-override')).toHaveProperty('addedByActorType')
+  })
+
+  it('reads only a basket by default, and a proposal when the caller names the kind', async () => {
+    seededCarts = [makeCartFixture({ kind: 'proposal', proposedToCartId: 'cart-target' })]
+    const container = makeContainer()
+
+    let captured: unknown
+    try {
+      await buildCartResponseEnvelope({ container, cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+    } catch (err) {
+      captured = err
+    }
+    expect((captured as { status: number }).status).toBe(404)
+    expect(mockFindOneWithDecryption).toHaveBeenLastCalledWith(
+      expect.anything(),
+      Cart,
+      expect.objectContaining({ kind: 'basket' }),
+      expect.anything(),
+      expect.anything(),
+    )
+
+    const envelope = await buildCartResponseEnvelope({ container, cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, kind: 'proposal' })
+    expect(envelope.cart.status).toBe('active')
+  })
+
   it('flattens a flagged line into a top-level warning and merges it with route-supplied warnings', async () => {
     seededCartLines = [makeLineFixture({ id: 'line-1', flagState: 'product_unavailable' })]
     const container = makeContainer()

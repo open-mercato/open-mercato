@@ -6,7 +6,7 @@ import type { AgentRuntimeService } from './lib/runtime/agentRuntime'
 import type { AgentRunSessionStore } from './lib/runtime/agentRunSessionStore'
 import { getAgentSkill, getAgentSkillScript } from './lib/runtime/fileAgentSkills'
 import { runSandboxedScript } from './lib/runtime/sandboxedScript'
-import { getCurrentRunInvoker } from './lib/runtime/runContext'
+import { getCurrentRunAbortSignal, getCurrentRunInvoker } from './lib/runtime/runContext'
 import { resolveActiveAgentId, resolveActiveAgentRunContext } from './lib/runtime/activeAgent'
 import {
   AGENT_INVOKE_DENIED_CODE,
@@ -121,6 +121,7 @@ const delegateAgentTool: AiToolDefinition = {
       const parentRunId = activeRun.runId
       const delegatedSource = activeRun.source
       const parentInvoker = getCurrentRunInvoker()
+      const parentAbortSignal = getCurrentRunAbortSignal()
       const result = await agentRuntime.run(agentId, input, {
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId,
@@ -134,6 +135,7 @@ const delegateAgentTool: AiToolDefinition = {
         // counted as production traffic in the agent's metric rollups.
         ...(delegatedSource ? { source: delegatedSource } : {}),
         ...(parentInvoker ? { invoker: parentInvoker } : {}),
+        ...(parentAbortSignal ? { abortSignal: parentAbortSignal } : {}),
         entryPoint: 'delegate',
       })
       return { ok: true as const, agentId, data: agentResultPayload(result) }

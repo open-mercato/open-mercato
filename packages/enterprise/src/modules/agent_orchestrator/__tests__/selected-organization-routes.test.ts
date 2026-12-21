@@ -1,6 +1,8 @@
 /** @jest-environment node */
+import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { GET as getRun } from '../api/runs/[id]/route'
 import { POST as disposeProposal } from '../api/proposals/[id]/dispose/route'
+import { POST as createOverride, DELETE as retireOverride } from '../api/pricing/overrides/route'
 
 const getAuthFromRequest = jest.fn()
 const createRequestContainer = jest.fn()
@@ -51,6 +53,14 @@ beforeEach(() => {
     resolve: (token: string) => {
       if (token === 'em') return { fork: () => ({ find }) }
       if (token === 'commandBus') return { execute }
+      if (token === 'rbacService') {
+        return {
+          resolveFeatureOrganizationAccess: async () => ({
+            unrestricted: true,
+            filterOrganizationIds: (candidates: ReadonlyArray<{ id: string }>) => candidates.map(({ id }) => id),
+          }),
+        }
+      }
       return null
     },
   })
@@ -117,5 +127,48 @@ describe('POST /api/agent_orchestrator/proposals/:id/dispose — selected organi
     const res = await disposeRequest()
     expect(res.status).toBe(400)
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('returns the interceptor refusal in the command response', async () => {
+    selectOrganization(SELECTED_ORG)
+    const body = { error: 'Action refused', code: 'example_policy' }
+    execute.mockRejectedValueOnce(new CommandInterceptorError('Action refused', { status: 422, body }))
+
+    const response = await disposeRequest()
+
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toEqual(body)
+  })
+
+  it('preserves the fallback for a rejection without a status', async () => {
+    selectOrganization(SELECTED_ORG)
+    const error = new CommandInterceptorError('Action refused')
+    execute.mockRejectedValueOnce(error)
+
+    await expect(disposeRequest()).rejects.toBe(error)
+  })
+})
+
+describe('pricing override interceptor refusals', () => {
+  const auth = { sub: USER_ID, tenantId: TENANT, orgId: HOME_ORG }
+  const url = 'http://localhost/api/agent_orchestrator/pricing/overrides'
+  const price = {
+    provider: 'example',
+    model: 'test-model',
+    rules: [{ meter: 'input', usdPerMillion: '1' }, { meter: 'output', usdPerMillion: '2' }],
+  }
+
+  it.each([
+    ['POST', () => createOverride(new Request(url, { method: 'POST', body: JSON.stringify(price) }), { auth })],
+    ['DELETE', () => retireOverride(new Request(`${url}?id=77777777-7777-4777-8777-777777777777`, { method: 'DELETE' }), { auth })],
+  ] as const)('returns the policy status and body for %s', async (_method, send) => {
+    selectOrganization(SELECTED_ORG)
+    const body = { error: 'Override refused', code: 'example_policy' }
+    execute.mockRejectedValueOnce(new CommandInterceptorError('Override refused', { status: 422, body }))
+
+    const response = await send()
+
+    expect(response?.status).toBe(422)
+    await expect(response?.json()).resolves.toEqual(body)
   })
 })

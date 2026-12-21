@@ -1,6 +1,7 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue, asFunction } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CacheStrategy } from '@open-mercato/cache'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import {
   createAgentDelegationsPrivacyHandler,
@@ -10,6 +11,7 @@ import {
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import {
   AgentRun,
+  AgentRunArtifact,
   AgentProposal,
   AgentSpan,
   AgentToolCall,
@@ -51,6 +53,11 @@ import { warnIfAgentIntegrityShadowMode } from './lib/guardrails/integrity/integ
 import { GuardrailService } from './lib/guardrails/guardrailService'
 import { DbAgentRunSessionStore } from './lib/runtime/agentRunSessionStore'
 import { deleteArtifactBytes } from './lib/runtime/artifactFileStore'
+import { deleteArtifact } from './lib/trace/artifactStore'
+import {
+  AGENT_ARTIFACT_DATA_EXIT_SERVICE_DI_KEY,
+  createAgentArtifactDataExitService,
+} from './lib/runtime/artifactDataExitService'
 import { createMcpToolObservationBinder } from './lib/runtime/mcpToolObservationBinder'
 import { MCP_TOOL_EXECUTION_OBSERVER_DI_KEY } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-tool-execution-observer'
 import { AgentWorkspaceManager } from './lib/runtime/agentWorkspaceManager'
@@ -92,6 +99,7 @@ function registerLegacy(container: AppContainer) {
   warnIfAgentIntegrityShadowMode()
   container.register({
     AgentRun: asValue(AgentRun),
+    AgentRunArtifact: asValue(AgentRunArtifact),
     AgentProposal: asValue(AgentProposal),
     AgentSpan: asValue(AgentSpan),
     AgentToolCall: asValue(AgentToolCall),
@@ -217,10 +225,30 @@ function registerLegacy(container: AppContainer) {
             }, storageKey)
           },
         },
+        traceArtifactStorage: {
+          async remove(artifactScope, storageKey) {
+            if (!artifactScope.organizationId) {
+              throw new Error('[internal] agent_trace_artifact_storage_scope_missing')
+            }
+            const outcome = await deleteArtifact(
+              scope,
+              {
+                tenantId: artifactScope.tenantId,
+                organizationId: artifactScope.organizationId,
+              },
+              storageKey,
+            )
+            return outcome.status
+          },
+        },
+        cache: scope.resolve<CacheStrategy>('cache', { allowUnregistered: true }) ?? null,
       }),
     ),
     agentDelegationsPrivacyHandler: asScopedService((scope) =>
       createAgentDelegationsPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    [AGENT_ARTIFACT_DATA_EXIT_SERVICE_DI_KEY]: asScopedService((scope) =>
+      createAgentArtifactDataExitService(scope),
     ),
   })
 }

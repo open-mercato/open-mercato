@@ -64,6 +64,12 @@ export type AgentGuardrailCheckSeed = {
   capability?: string
   guardrailSetVersion?: string
   evidence?: Record<string, unknown> | null
+  ruleId?: string | null
+  outcome?: string | null
+  holdsAutoApproval?: boolean
+  droppedCount?: number | null
+  repairedCount?: number | null
+  shadow?: boolean
 }
 
 /** Inserts guardrail-check rows for a run (feeds the trace inspector's Guardrails card); returns ids. */
@@ -76,8 +82,9 @@ export async function insertAgentGuardrailCheckFixtures(rows: AgentGuardrailChec
       await client.query(
         `insert into agent_guardrail_checks (
            id, tenant_id, organization_id, agent_run_id, proposal_id,
-           guardrail_set_version, capability, phase, kind, result, evidence, created_at
-         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, now())`,
+           guardrail_set_version, capability, phase, kind, result, evidence,
+           rule_id, outcome, holds_auto_approval, dropped_count, repaired_count, shadow, created_at
+         ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $13, $14, $15, $16, $17, now())`,
         [
           id,
           row.tenantId,
@@ -90,6 +97,12 @@ export async function insertAgentGuardrailCheckFixtures(rows: AgentGuardrailChec
           row.kind ?? 'pii',
           row.result ?? 'warn',
           row.evidence ? JSON.stringify(row.evidence) : null,
+          row.ruleId ?? null,
+          row.outcome ?? null,
+          row.holdsAutoApproval ?? false,
+          row.droppedCount ?? null,
+          row.repairedCount ?? null,
+          row.shadow ?? false,
         ],
       )
     }

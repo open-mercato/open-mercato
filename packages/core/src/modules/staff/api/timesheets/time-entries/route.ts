@@ -32,11 +32,13 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isIdsParamProvided, mergeIdFilter, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
+import { consumeAdvancedFilterState, hasDisallowedAdvancedFilterField, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { hasDisallowedAdvancedFilterField, mergeAdvancedFiltersFromQuery } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 import { sanitizeSearchTerm } from '../../helpers'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { StaffTimeEntry, StaffTimeEntryTag, StaffTimeProject } from '../../../data/entities'
@@ -248,6 +250,21 @@ export async function resolveListProjectAccess(ctx: CrudCtx): Promise<ProjectAcc
 }
 
 /**
+ * The factory merges any `filter[...]` keys still on the query after
+ * `buildFilters`, and it reads a legacy (v1) URL with its own precedence, so the
+ * filter is parsed here and written back in the v2 shape. The factory then
+ * compiles the very same tree and `mergeAdvancedFilterTree` recognises it as
+ * already merged. The keys stay on the query so the access log still records
+ * that an advanced filter was used, and `attachTimeEntryTotals` reads the same
+ * tree when it rebuilds the filters from that query object.
+ */
+function takeAdvancedFilter(query: Record<string, unknown>): AdvancedFilterTree | null {
+  const tree = consumeAdvancedFilterState(query)
+  if (tree) Object.assign(query, serializeTree(tree))
+  return tree
+}
+
+/**
  * Every entry query narrows to what the caller may actually see: entries on the
  * projects they belong to, plus their OWN entries that name no project. A
  * project-less entry has no membership to check, so the only person it can belong
@@ -333,8 +350,9 @@ export async function buildScopedTimeEntryListFilters(
     filters[F.id] = { $in: entryIds.length > 0 ? entryIds : [IMPOSSIBLE_ID] }
   }
 
+  const advancedFilter = takeAdvancedFilter(query as Record<string, unknown>)
   const access = await resolveListProjectAccess(ctx)
-  if (access.canManageAll) return mergeAdvancedFiltersFromQuery(filters, query as Record<string, unknown>)
+  if (access.canManageAll) return mergeAdvancedFilterTree(filters, advancedFilter)
 
   const branches: Record<string, unknown>[] = []
   if (access.projectIds.length > 0) {
@@ -351,10 +369,10 @@ export async function buildScopedTimeEntryListFilters(
     // A caller with no membership and no staff record gets no row at all — not a
     // redacted one — so an entry's note and its project never leave the server.
     filters[F.id] = { $in: [IMPOSSIBLE_ID] }
-    return mergeAdvancedFiltersFromQuery(filters, query as Record<string, unknown>)
+    return mergeAdvancedFilterTree(filters, advancedFilter)
   }
   filters.$or = branches
-  return mergeAdvancedFiltersFromQuery(filters, query as Record<string, unknown>)
+  return mergeAdvancedFilterTree(filters, advancedFilter)
 }
 
 /**
@@ -436,11 +454,11 @@ function resolveListOrganizationIds(ctx: CrudCtx): string[] {
 
 /**
  * Adds `totals` for the whole filtered set when the caller asked for them with
- * `?includeTotals=true`. Reuses the list's scoped filters and merges them the
- * way the CRUD factory does (advanced filters, then `?ids=`, then `withDeleted`),
- * so the totals never count a row the list would not return. A failure leaves
- * the list intact and omits `totals`. The aggregate runs on every request that
- * asks for it, list-cache hits included, because totals are not cached.
+ * `?includeTotals=true`. Reuses the list's scoped filters and follows the CRUD
+ * factory's precedence for `ids`: a rewritten value takes priority, and an
+ * omitted value falls back to the original request. The list excludes deleted
+ * entries by default, so the aggregate uses the same default. A failure leaves
+ * the list intact and omits `totals`. The aggregate also runs on list-cache hits.
  */
 export async function attachTimeEntryTotals(
   payload: unknown,
@@ -453,10 +471,10 @@ export async function attachTimeEntryTotals(
   if (!tenantId) return
   try {
     const { organizationId } = resolveCtxScope(ctx)
-    const query = ctx.query as Record<string, unknown>
+    const ids = ctx.query.ids ?? (ctx.request ? new URL(ctx.request.url).searchParams.getAll('ids') : undefined)
     const scopedFilters = await buildScopedTimeEntryListFilters(ctx.query, ctx)
-    const filters = mergeIdFilter(scopedFilters, parseIdsParam(query.ids), {
-      idsParamProvided: isIdsParamProvided(query.ids),
+    const filters = mergeIdFilter(scopedFilters, parseIdsParam(ids), {
+      idsParamProvided: isIdsParamProvided(ids),
     }) as Record<string, unknown>
     const rates = await resolveFeatureAccess(ctx.container, ctx.auth?.sub ?? null, [RATES_FEATURE], {
       tenantId,
@@ -467,7 +485,6 @@ export async function attachTimeEntryTotals(
       tenantId,
       organizationIds: resolveListOrganizationIds(ctx),
       canSeeRates: rates.allowed,
-      includeDeleted: parseBooleanToken(typeof query.withDeleted === 'string' ? query.withDeleted : null) === true,
       resolveDecimalPlaces: async (code) =>
         (await resolveCurrencyDecimalPlaces(ctx.container, { code, tenantId, organizationId })) ??
         DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES,
@@ -596,6 +613,7 @@ const timeEntryListItemSchema = z.object({
   roundedMinutes: z.number().nullable().optional(),
   isLocked: z.boolean().optional(),
   lockedReportId: z.string().uuid().nullable().optional(),
+  staffMemberName: z.string().nullable().optional(),
   tags: z.array(timeEntryTagSchema).optional(),
   /** Present only for a caller holding `staff.timesheets.rates.view`; `null` when non-billable. */
   cost: z.number().nullable().optional(),

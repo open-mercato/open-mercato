@@ -117,3 +117,51 @@ export async function readCodeUsageRevertedAtForOrder(input: { codeId: string; o
     return result.rows.map((row) => row.reverted_at);
   });
 }
+
+export async function readSalesOrderStatusInDb(orderId: string): Promise<string | null> {
+  return withClient(async (client) => {
+    const result = await client.query<{ status: string | null }>('select status from sales_orders where id = $1', [orderId]);
+    return result.rows[0]?.status ?? null;
+  });
+}
+
+export async function deleteNotificationsForSourceInDb(input: { type: string; sourceEntityId: string | null }): Promise<void> {
+  if (!input.sourceEntityId) return;
+  await withClient(async (client) => {
+    await client.query('delete from notifications where type = $1 and source_entity_id = $2', [input.type, input.sourceEntityId]);
+  });
+}
+
+export async function readGeneratedCodeReplayState(input: {
+  codeId: string;
+  tenantId: string;
+  organizationId: string;
+}) {
+  return withClient(async (client) => {
+    const scope = [input.codeId, input.tenantId, input.organizationId];
+    const code = await client.query<{ id: string; used: number; generated: number }>(
+      'select id, used, generated from promotion_codes where id = $1 and tenant_id = $2 and organization_id = $3',
+      scope,
+    );
+    const vouchers = await client.query<{ id: string; code: string; active: boolean }>(
+      'select id, code, active from promotion_generated_codes where code_id = $1 and tenant_id = $2 and organization_id = $3 order by id',
+      scope,
+    );
+    const usages = await client.query<{
+      id: string;
+      code_id: string;
+      generated_code_id: string | null;
+      tenant_id: string;
+      organization_id: string;
+      cart_id: string | null;
+      order_id: string | null;
+      reverted_at: string | null;
+    }>(
+      `select id, code_id, generated_code_id, tenant_id, organization_id, cart_id, order_id, reverted_at
+         from promotion_code_usages
+        where code_id = $1 and tenant_id = $2 and organization_id = $3 order by id`,
+      scope,
+    );
+    return { code: code.rows[0] ?? null, vouchers: vouchers.rows, usages: usages.rows };
+  });
+}

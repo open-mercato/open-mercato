@@ -52,6 +52,10 @@ describe('security privacy handler & subscriber', () => {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
 
     const handler = createSecurityPrivacyHandler(em)
     const exported = await handler.exportSubject({
@@ -86,6 +90,10 @@ describe('security privacy handler & subscriber', () => {
         .mockResolvedValueOnce([{ id: 'ch1', organizationId: 'org-1' }])
         .mockResolvedValueOnce([{ id: 'vs1' }])
         .mockResolvedValueOnce([{ id: 'ss1', scopeOrganizationId: 'org-1' }])
+        .mockResolvedValueOnce([{ id: 'sa1', organizationId: 'org-1' }])
+        .mockResolvedValueOnce([{ id: 'kd1' }])
+        .mockResolvedValueOnce([{ id: 'mr1' }])
+        .mockResolvedValueOnce([{ id: 'ni1', organizationId: 'org-1' }])
     }
 
     const handler = createSecurityPrivacyHandler(em)
@@ -94,7 +102,7 @@ describe('security privacy handler & subscriber', () => {
       { scope: { tenantId: 't1' }, subject: { kind: 'auth:user', id: 'u1' }, lookup: {} },
       { dryRun: true, mode: 'hard_delete' },
     )
-    expect(preview.deleted).toBe(5)
+    expect(preview.deleted).toBe(9)
     expect(nativeDelete).not.toHaveBeenCalled()
 
     setupRows()
@@ -102,8 +110,8 @@ describe('security privacy handler & subscriber', () => {
       { scope: { tenantId: 't1' }, subject: { kind: 'auth:user', id: 'u1' }, lookup: {} },
       { dryRun: false, mode: 'hard_delete' },
     )
-    expect(applied.deleted).toBe(5)
-    expect(nativeDelete).toHaveBeenCalledTimes(5)
+    expect(applied.deleted).toBe(9)
+    expect(nativeDelete).toHaveBeenCalledTimes(9)
   })
 
   it('deletes user MFA rows from auth.user.deleted subscriber reading canonical id', async () => {
@@ -112,7 +120,7 @@ describe('security privacy handler & subscriber', () => {
       { id: 'u1', tenantId: 't1', organizationId: 'org-1' },
       { resolve: () => em },
     )
-    expect(nativeDelete).toHaveBeenCalledTimes(5)
+    expect(nativeDelete).toHaveBeenCalledTimes(9)
     expect(nativeDelete).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ principalType: PrincipalType.USER, userId: 'u1' }),

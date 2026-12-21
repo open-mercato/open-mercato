@@ -13,10 +13,26 @@ import type { CacheStrategy } from '@open-mercato/cache'
 import { invalidateDictionaryCache } from '../api/dictionaries/cache'
 import { z } from 'zod'
 import { isPipelineStageColorTone } from '../lib/pipelineStageColors'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('customers')
 export { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 export { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+
+export async function ensureOrganizationBelongsToTenant(
+  em: EntityManager,
+  { tenantId, organizationId }: { tenantId: string; organizationId: string },
+): Promise<void> {
+  const organization = await findOneWithDecryption(
+    em,
+    Organization,
+    { id: organizationId, tenant: tenantId, deletedAt: null },
+    { fields: ['id'] },
+    { tenantId, organizationId },
+  )
+  if (!organization) throw forbidden()
+}
 
 export const CUSTOMER_ENTITY_UNDO_DATE_OPTIONS = {
   datePaths: [
@@ -232,7 +248,8 @@ export async function requireTimelineParentEntity(
   if (deal) {
     throw new CrudHttpError(422, { error: 'entityId must reference a person or company, not a deal' })
   }
-  throw notFound('Customer not found')
+  const { translate } = await resolveTranslations()
+  throw notFound(translate('customers.errors.customer_not_found', 'Customer not found'))
 }
 
 // Profile columns, custom fields, and tags all live outside CustomerEntity, so a
@@ -329,6 +346,7 @@ const DICTIONARY_KINDS = new Set([
   'industry',
   'temperature',
   'renewal_quarter',
+  'relationship_health',
   'person_company_role',
   'interaction_status',
 ])

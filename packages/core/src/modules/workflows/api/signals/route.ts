@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -97,10 +98,11 @@ export async function POST(request: NextRequest) {
     const refusal = await resolveExternalSignalErrorRefusal(error)
     if (refusal) return NextResponse.json(refusal, { status: 400 })
     logger.error('Signal error', { err: error })
-    return NextResponse.json(
-      { error: error.message || 'Failed to send signal' },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.signal_send_failed',
+    })
   }
 }
 

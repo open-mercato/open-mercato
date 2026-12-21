@@ -1,3 +1,4 @@
+import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
 import { sortRowsInMemory } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
@@ -50,4 +51,16 @@ export async function resolveEncryptedSortPage<T extends EncryptedSortCandidate>
     pageIds: page.map((row) => row.id),
     hasMore: start + params.limit < ordered.length,
   }
+}
+
+export function matchesDecryptedActor(row: Record<string, unknown>, actorId: string | null): boolean {
+  if (!actorId) return false
+  if (typeof row.owner_user_id === 'string' && row.owner_user_id.toLowerCase() === actorId) return true
+  const participants = typeof row.participants === 'string'
+    ? parseDecryptedFieldValue(row.participants)
+    : row.participants
+  return Array.isArray(participants) && participants.some((entry: unknown) =>
+    entry !== null && typeof entry === 'object' && 'userId' in entry
+    && typeof entry.userId === 'string' && entry.userId.toLowerCase() === actorId,
+  )
 }

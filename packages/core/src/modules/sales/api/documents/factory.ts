@@ -69,6 +69,7 @@ type DocumentCreateResult = DocumentRecurrenceResult & {
   quoteId?: string
   id?: string
   warnings?: OrderPaymentLedgerWarning[]
+  duplicate?: boolean
 }
 
 function mapWriteRecurrence(result?: DocumentRecurrenceResult | null) {
@@ -116,6 +117,8 @@ const listSchema = z
     pageSize: z.coerce.number().min(1).max(100).default(50),
     search: z.string().optional(),
     id: z.string().uuid().optional(),
+    exactOrganizationId: z.string().uuid().optional(),
+    exactTenantId: z.string().uuid().optional(),
     customerId: z.string().uuid().optional(),
     channelId: z.string().uuid().optional(),
     channelIds: z
@@ -156,6 +159,8 @@ type ListQuery = z.infer<typeof listSchema>
 function buildFilters(query: ListQuery, numberColumn: string, kind: DocumentKind) {
   const filters: Record<string, unknown> = {}
   if (query.id) filters.id = { $eq: query.id }
+  if (query.exactOrganizationId) filters.organization_id = { $eq: query.exactOrganizationId }
+  if (query.exactTenantId) filters.tenant_id = { $eq: query.exactTenantId }
   if (query.search && query.search.trim().length > 0) {
     const term = buildIlikeTerm(query.search.trim())
     filters[numberColumn] = { $ilike: term }
@@ -736,6 +741,7 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
             ...(binding.kind === 'order' && Array.isArray(result?.warnings)
               ? { warnings: result.warnings }
               : {}),
+            ...(result?.duplicate ? { duplicate: true } : {}),
           }
         },
         status: 201,
@@ -802,6 +808,36 @@ const recurrenceResponseSchema = z.object({
   scheduleVersion: z.number().int().nullable(),
   locked: z.boolean(),
 })
+
+export const orderStatusConflictResponseSchema = z.object({
+  error: z.string(),
+  code: z.literal('order_status_conflict'),
+  currentStatus: z.string().nullable(),
+  currentStatusEntryId: z.string().uuid().nullable(),
+})
+
+export const orderEventNotEnqueuedResponseSchema = z.object({
+  error: z.string(),
+  code: z.literal('order_event_not_enqueued'),
+})
+
+const orderUpdateErrors = [
+  {
+    status: 409,
+    description: 'expectedStatusEntryId did not match the status read under the order row lock; nothing was written. A cancel that finds the order already cancelled re-enqueues sales.order.cancelled before this answer.',
+    schema: orderStatusConflictResponseSchema,
+  },
+  {
+    status: 503,
+    description: 'A fenced cancel could not enqueue sales.order.cancelled. The status change is committed; retrying the same request re-enqueues the event and answers 409 order_status_conflict once it is accepted.',
+    schema: orderEventNotEnqueuedResponseSchema,
+  },
+]
+
+const duplicateCreateResponseField = z
+  .boolean()
+  .optional()
+  .describe('Set on a create replayed with an already-recorded creationKey: the existing document id, nothing written.')
 
 export function buildDocumentOpenApi(binding: DocumentBinding) {
   const createSchema = binding.kind === 'order' ? orderCreateSchema : quoteCreateSchema
@@ -889,8 +925,13 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
               code: z.literal(ORDER_PAYMENT_LEDGER_WARNING_CODE),
               fields: z.array(z.enum(ORDER_PAYMENT_LEDGER_FIELDS)),
             })).optional(),
+            duplicate: duplicateCreateResponseField,
           })
-        : z.object({ id: z.string().uuid().nullable(), recurrence: recurrenceResponseSchema.optional() }),
+        : z.object({
+            id: z.string().uuid().nullable(),
+            recurrence: recurrenceResponseSchema.optional(),
+            duplicate: duplicateCreateResponseField,
+          }),
       description: binding.kind === 'order'
         ? 'Creates a new sales order. paidTotalAmount, refundedTotalAmount, and outstandingAmount are deprecated compatibility inputs: supplied values are ignored and reported in warnings. Record payments through sales.payments.create or POST /api/sales/payments.'
         : 'Creates a new sales quote.',
@@ -902,6 +943,7 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
         recurrence: recurrenceResponseSchema.nullable(),
       }).passthrough(),
       description: 'Updates the document and returns its persisted recurrence, or null if none is configured.',
+      ...(binding.kind === 'order' ? { errors: orderUpdateErrors } : {}),
     },
     del: {
       schema: defaultDeleteRequestSchema,

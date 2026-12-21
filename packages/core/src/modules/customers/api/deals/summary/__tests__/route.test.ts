@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import type { DealsSummaryQueryRows } from '../../../../lib/dealsSummaryQueries'
 import {
   averageAmountExact,
   computeDelta,
@@ -18,6 +19,28 @@ const ownerA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const ownerB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 const executeMock = jest.fn()
+
+function mockSummaryRows({
+  openRows = [], inflowRows = [], wonRows = [], winLossRows = [],
+  seriesRows = [], inflowSeriesRows = [], wonSeriesRows = [], attentionCount = '0',
+}: Partial<DealsSummaryQueryRows>) {
+  executeMock
+    .mockResolvedValueOnce([
+      ...openRows.map((row) => ({ ...row, is_inflow: false })),
+      ...inflowRows.map((row) => ({ ...row, is_inflow: true })),
+    ])
+    .mockResolvedValueOnce([
+      ...wonRows.map((row) => ({ ...row, is_overall: false })),
+      ...winLossRows.map((row) => ({ ...row, is_overall: true })),
+    ])
+    .mockResolvedValueOnce([
+      ...seriesRows.map((row) => ({ ...row, is_overall: true })),
+      ...wonSeriesRows.map((row) => ({ ...row, is_overall: false })),
+    ])
+    .mockResolvedValueOnce(inflowSeriesRows)
+    .mockResolvedValueOnce([{ count: attentionCount }])
+}
+
 const getRatesMock = jest.fn()
 const ratesForOrganization = jest.fn((_organizationId: string) => new Map())
 const storedRatesMock = jest.fn(async (params: { requests: Array<{ organizationId: string }> }) =>
@@ -25,6 +48,8 @@ const storedRatesMock = jest.fn(async (params: { requests: Array<{ organizationI
 )
 const resolveBaseCurrencyMock = jest.fn()
 const getAuthFromRequestMock = jest.fn()
+const resolveDealStatusVocabularyMock = jest.fn()
+const resolveOrganizationScopeForRequestMock = jest.fn()
 
 const em = {
   getConnection: () => ({ execute: executeMock }),
@@ -50,16 +75,15 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => ({
-    tenantId,
-    filterIds: [organizationId],
-  })),
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeForRequestMock(...args),
+}))
+
+jest.mock('../../../../lib/dealStatusVocabulary', () => ({
+  resolveDealStatusVocabulary: (...args: unknown[]) => resolveDealStatusVocabularyMock(...args),
 }))
 
 import { GET } from '../route'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 
-const resolveScopeMock = resolveOrganizationScopeForRequest as jest.Mock
 const usdOrganizationId = '44444444-4444-4444-8444-444444444444'
 const eurOrganizationId = '55555555-5555-4555-8555-555555555555'
 
@@ -184,7 +208,15 @@ describe('dealsMetrics pure helpers', () => {
 describe('customers deals summary route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    executeMock.mockReset().mockResolvedValue([])
     getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({ tenantId, filterIds: [organizationId] })
+    resolveDealStatusVocabularyMock.mockResolvedValue({
+      vocabulary: { won: ['win', 'won'], lost: ['lost', 'loose'], closed: ['closed'] },
+      source: 'default',
+      updatedAt: null,
+    })
+    getRatesMock.mockResolvedValue(new Map())
     exchangeRateServiceStub = { getRates: getRatesMock, getStoredRatesForOrganizations: storedRatesMock }
     ratesForOrganization.mockReturnValue(new Map())
     resolveBaseCurrencyMock.mockResolvedValue({ status: 'resolved', code: 'USD' })
@@ -202,6 +234,54 @@ describe('customers deals summary route', () => {
     const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
     expect(response.status).toBe(401)
     expect(executeMock).not.toHaveBeenCalled()
+    expect(resolveDealStatusVocabularyMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['tenant', 'env'])('resolves %s outcome vocabulary for the effective authenticated tenant', async (source) => {
+    const effectiveTenantId = '44444444-4444-4444-8444-444444444444'
+    resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId: effectiveTenantId, filterIds: [organizationId] })
+    resolveDealStatusVocabularyMock.mockResolvedValueOnce({
+      vocabulary: { won: ['signed'], lost: ['declined'], closed: ['archived'] },
+      source,
+      updatedAt: null,
+    })
+    executeMock.mockResolvedValue([])
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/summary?tenantId=untrusted'))
+
+    expect(response.status).toBe(200)
+    expect(resolveDealStatusVocabularyMock).toHaveBeenCalledWith(container, effectiveTenantId)
+    expect(executeMock.mock.calls[1][1]).toEqual(expect.arrayContaining([effectiveTenantId, organizationId, 'signed', 'win', 'won']))
+    expect(executeMock.mock.calls[1][1]).toContain('declined')
+    expect(executeMock.mock.calls[2][1]).toContain('signed')
+    expect(executeMock.mock.calls[0][1].slice(4)).toEqual([effectiveTenantId, organizationId, 'open', 'in_progress'])
+  })
+
+  it('starts scoped aggregates while the optional currency lookup is pending', async () => {
+    let aggregatesStarted = false
+    resolveBaseCurrencyMock.mockImplementationOnce(async () => {
+      await Promise.resolve()
+      aggregatesStarted = executeMock.mock.calls.length > 0
+      return { status: 'resolved', code: 'USD' }
+    })
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
+
+    expect(response.status).toBe(200)
+    expect(aggregatesStarted).toBe(true)
+  })
+
+  it('passes built-in aliases to summary queries so historical won rows agree with other readers', async () => {
+    executeMock.mockResolvedValue([])
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
+
+    expect(response.status).toBe(200)
+    expect(String(executeMock.mock.calls[1][0])).toContain('LOWER(BTRIM(status,')
+    expect(String(executeMock.mock.calls[1][0])).toContain("IN (?,?) OR closure_outcome = 'won'")
+    expect(String(executeMock.mock.calls[1][0])).toContain("IN (?,?) OR closure_outcome = 'lost'")
+    expect(executeMock.mock.calls[1][1]).toEqual(expect.arrayContaining(['win', 'won']))
+    expect(executeMock.mock.calls[2][1]).toEqual(['win', 'won', 'lost', 'loose', tenantId, organizationId, '2025-09-01T00:00:00.000Z'])
   })
 
   // A null `orgId` is how an all-organizations selection reaches this route (the super-admin
@@ -222,36 +302,27 @@ describe('customers deals summary route', () => {
       ]),
     )
 
-    executeMock
-      // 1) open pipeline rows (stage/currency/total/count/owner)
-      .mockResolvedValueOnce([
+    mockSummaryRows({
+      openRows: [
         { organization_id: organizationId, stage: 'qualification', currency: 'USD', total: '1000', count: '2', owner_user_id: ownerA },
         { organization_id: organizationId, stage: 'qualification', currency: 'EUR', total: '100', count: '1', owner_user_id: ownerB },
         { organization_id: organizationId, stage: 'proposal', currency: 'GBP', total: '50', count: '1', owner_user_id: ownerA },
-      ])
-      // 2) inflow rows (open value created current vs previous quarter)
-      .mockResolvedValueOnce([
+      ],
+      inflowRows: [
         { organization_id: organizationId, currency: 'USD', current_total: '600', current_count: '2', previous_total: '300', previous_count: '1' },
-      ])
-      // 3) won rows (updated_at current vs previous quarter)
-      .mockResolvedValueOnce([
+      ],
+      wonRows: [
         { organization_id: organizationId, currency: 'USD', current_total: '800', current_count: '2', previous_total: '400', previous_count: '1' },
-      ])
-      // 4) win/loss counts (current/previous quarter)
-      .mockResolvedValueOnce([
+      ],
+      winLossRows: [
         { current_won: '3', current_lost: '1', previous_won: '1', previous_lost: '1' },
-      ])
-      // 5) win-rate series (trailing months)
-      .mockResolvedValueOnce([
+      ],
+      seriesRows: [
         { period: '2026-02', won: '3', lost: '1' },
         { period: '2026-01', won: '1', lost: '3' },
-      ])
-      // 5b) pipeline inflow series (open deals created per trailing month)
-      .mockResolvedValueOnce([])
-      // 5c) won value series (deals won per trailing month)
-      .mockResolvedValueOnce([])
-      // 6) count of deals matching either attention condition
-      .mockResolvedValueOnce([{ count: '2' }])
+      ],
+      attentionCount: '2',
+    })
 
     const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
     expect(response.status).toBe(200)
@@ -313,7 +384,7 @@ describe('customers deals summary route', () => {
     expect(series.find((p) => p.period === '2025-11')).toEqual({ period: '2025-11', rate: 0 })
 
     // Without `?range` the current calendar quarter (UTC) is compared with the previous one.
-    const inflowCall = executeMock.mock.calls[1]
+    const inflowCall = executeMock.mock.calls[0]
     const inflowValues = inflowCall[1] as string[]
     expect(inflowValues).toContain('2026-01-01T00:00:00.000Z')
     expect(inflowValues).toContain('2026-04-01T00:00:00.000Z')
@@ -321,23 +392,20 @@ describe('customers deals summary route', () => {
   })
 
   it('does not require a rate for a currency whose deals fall outside both windows (#11534)', async () => {
-    executeMock
-      .mockResolvedValueOnce([
+    mockSummaryRows({
+      openRows: [
         { organization_id: organizationId, stage: 'qualified', currency: 'USD', total: '500', count: '1', owner_user_id: ownerA },
-      ])
-      .mockResolvedValueOnce([
+      ],
+      inflowRows: [
         { organization_id: organizationId, currency: 'USD', current_total: '500', current_count: '1', previous_total: '0', previous_count: '0' },
         { organization_id: organizationId, currency: 'CHF', current_total: '0', current_count: '0', previous_total: '0', previous_count: '0' },
-      ])
-      .mockResolvedValueOnce([
+      ],
+      wonRows: [
         { organization_id: organizationId, currency: 'USD', current_total: '300', current_count: '1', previous_total: '0', previous_count: '0' },
         { organization_id: organizationId, currency: 'CHF', current_total: '0', current_count: '0', previous_total: '0', previous_count: '0' },
-      ])
-      .mockResolvedValueOnce([{ current_won: '1', current_lost: '0', previous_won: '0', previous_lost: '0' }])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
+      ],
+      winLossRows: [{ current_won: '1', current_lost: '0', previous_won: '0', previous_lost: '0' }],
+    })
 
     const response = await GET(new Request('http://localhost/api/customers/deals/summary?range=6m'))
     expect(response.status).toBe(200)
@@ -357,18 +425,13 @@ describe('customers deals summary route', () => {
   })
 
   it('still discloses a missing rate for a currency with deals in the previous window only', async () => {
-    executeMock
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([
+    mockSummaryRows({
+      wonRows: [
         { organization_id: organizationId, currency: 'USD', current_total: '300', current_count: '1', previous_total: '0', previous_count: '0' },
         { organization_id: organizationId, currency: 'CHF', current_total: '0', current_count: '0', previous_total: '1000', previous_count: '1' },
-      ])
-      .mockResolvedValueOnce([{ current_won: '1', current_lost: '0', previous_won: '1', previous_lost: '0' }])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
+      ],
+      winLossRows: [{ current_won: '1', current_lost: '0', previous_won: '1', previous_lost: '0' }],
+    })
 
     const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
     expect(response.status).toBe(200)
@@ -379,26 +442,13 @@ describe('customers deals summary route', () => {
 
   it('falls back to the dominant currency total when no base currency is configured', async () => {
     resolveBaseCurrencyMock.mockResolvedValueOnce({ status: 'missing' })
-    executeMock
-      // 1) open pipeline rows: USD dominant, EUR smaller
-      .mockResolvedValueOnce([
+    mockSummaryRows({
+      openRows: [
         { organization_id: organizationId, stage: 'qualification', currency: 'USD', total: '900', count: '3', owner_user_id: ownerA },
         { organization_id: organizationId, stage: 'qualification', currency: 'EUR', total: '100', count: '1', owner_user_id: ownerB },
-      ])
-      // 2) inflow
-      .mockResolvedValueOnce([])
-      // 3) won
-      .mockResolvedValueOnce([])
-      // 4) win/loss
-      .mockResolvedValueOnce([{ current_won: '0', current_lost: '0', previous_won: '0', previous_lost: '0' }])
-      // 5) series
-      .mockResolvedValueOnce([])
-      // 5b) pipeline inflow series (open deals created per trailing month)
-      .mockResolvedValueOnce([])
-      // 5c) won value series (deals won per trailing month)
-      .mockResolvedValueOnce([])
-      // 6) overdue
-      .mockResolvedValueOnce([])
+      ],
+      winLossRows: [{ current_won: '0', current_lost: '0', previous_won: '0', previous_lost: '0' }],
+    })
 
     const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
     expect(response.status).toBe(200)
@@ -422,19 +472,17 @@ describe('customers deals summary route', () => {
         ['EUR/USD', { rates: [rate('1.123456789012345678')], fromCurrencyCode: 'EUR', toCurrencyCode: 'USD', requestedDate: new Date(), actualDate: new Date() }],
       ]),
     )
-    executeMock
-      .mockResolvedValueOnce([
+    mockSummaryRows({
+      openRows: [
         { organization_id: organizationId, stage: 'qualification', currency: 'USD', total: '98765432109876.987654321', count: '1', owner_user_id: ownerA },
         { organization_id: organizationId, stage: 'proposal', currency: 'EUR', total: '0.000000000000000001', count: '1', owner_user_id: ownerB },
-      ])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([
+      ],
+      wonRows: [
         { organization_id: organizationId, currency: 'USD', current_total: '12345678901234.123456789012', current_count: '2', previous_total: '0', previous_count: '0' },
         { organization_id: organizationId, currency: 'EUR', current_total: '10', current_count: '1', previous_total: '0', previous_count: '0' },
-      ])
-      .mockResolvedValueOnce([{ current_won: '3', current_lost: '0', previous_won: '0', previous_lost: '0' }])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
+      ],
+      winLossRows: [{ current_won: '3', current_lost: '0', previous_won: '0', previous_lost: '0' }],
+    })
 
     const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
     expect(response.status).toBe(200)
@@ -459,16 +507,13 @@ describe('customers deals summary route', () => {
 
   it('keeps the dominant currency exact sum and its precision when no base currency is configured', async () => {
     resolveBaseCurrencyMock.mockResolvedValueOnce({ status: 'missing' })
-    executeMock
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([
-        { currency: 'USD', current_total: '1.5', current_count: '1', previous_total: '0', previous_count: '0' },
-        { currency: 'EUR', current_total: '100.000000001', current_count: '2', previous_total: '0', previous_count: '0' },
-      ])
-      .mockResolvedValueOnce([{ current_won: '3', current_lost: '0', previous_won: '0', previous_lost: '0' }])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
+    mockSummaryRows({
+      wonRows: [
+        { organization_id: organizationId, currency: 'USD', current_total: '1.5', current_count: '1', previous_total: '0', previous_count: '0' },
+        { organization_id: organizationId, currency: 'EUR', current_total: '100.000000001', current_count: '2', previous_total: '0', previous_count: '0' },
+      ],
+      winLossRows: [{ current_won: '3', current_lost: '0', previous_won: '0', previous_lost: '0' }],
+    })
 
     const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
     expect(response.status).toBe(200)
@@ -513,15 +558,12 @@ describe('customers deals summary route', () => {
           ['EUR/USD', { rates: [rate('1.20')], fromCurrencyCode: 'EUR', toCurrencyCode: 'USD', requestedDate: new Date(), actualDate: new Date() }],
         ]),
       )
-      executeMock
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([{ current_won: '0', current_lost: '0', previous_won: '0', previous_lost: '0' }])
-        .mockResolvedValueOnce([{ period: '2026-02', won: '1', lost: '1' }])
-        .mockResolvedValueOnce(inflowSeriesRows)
-        .mockResolvedValueOnce(wonSeriesRows)
-        .mockResolvedValueOnce([])
+      mockSummaryRows({
+        winLossRows: [{ current_won: '0', current_lost: '0', previous_won: '0', previous_lost: '0' }],
+        seriesRows: [{ period: '2026-02', won: '1', lost: '1' }],
+        inflowSeriesRows,
+        wonSeriesRows,
+      })
       const response = await GET(new Request(`http://localhost/api/customers/deals/summary${query}`))
       expect(response.status).toBe(200)
       return (await response.json()) as RangeBody
@@ -533,19 +575,15 @@ describe('customers deals summary route', () => {
 
     it('keeps exact monthly series sums next to the display value', async () => {
       ratesForOrganization.mockReturnValue(new Map())
-      executeMock
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([{ current_won: '0', current_lost: '0', previous_won: '0', previous_lost: '0' }])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([
+      mockSummaryRows({
+        winLossRows: [{ current_won: '0', current_lost: '0', previous_won: '0', previous_lost: '0' }],
+        inflowSeriesRows: [
           { organization_id: organizationId, period: '2026-02', currency: 'USD', count: '2', total: '25.123456789012345678' },
-        ])
-        .mockResolvedValueOnce([
+        ],
+        wonSeriesRows: [
           { organization_id: organizationId, period: '2026-02', currency: 'USD', count: '1', total: '0.000000000000000001' },
-        ])
-        .mockResolvedValueOnce([])
+        ],
+      })
       const response = await GET(new Request('http://localhost/api/customers/deals/summary?range=3m'))
       const body = (await response.json()) as RangeBody
 
@@ -575,9 +613,9 @@ describe('customers deals summary route', () => {
       expect(body.winRate.series.map((point) => point.period)).toEqual(['2025-12', '2026-01', '2026-02'])
       expect(body.convertedAll).toBe(false)
       expect(body.missingRateCurrencies).toEqual(['GBP'])
-      expect(windowValues(1).slice(0, 2)).toEqual(['2025-12-01T00:00:00.000Z', '2026-03-01T00:00:00.000Z'])
-      expect(windowValues(1).slice(4, 6)).toEqual(['2025-09-01T00:00:00.000Z', '2025-12-01T00:00:00.000Z'])
-      expect(windowValues(5).at(-1)).toBe('2025-12-01T00:00:00.000Z')
+      expect(windowValues(0).slice(0, 2)).toEqual(['2025-12-01T00:00:00.000Z', '2026-03-01T00:00:00.000Z'])
+      expect(windowValues(0).slice(2, 4)).toEqual(['2025-09-01T00:00:00.000Z', '2025-12-01T00:00:00.000Z'])
+      expect(windowValues(3).at(-1)).toBe('2025-12-01T00:00:00.000Z')
     })
 
     it('range=12m returns 12 monthly points over the trailing year', async () => {
@@ -592,8 +630,8 @@ describe('customers deals summary route', () => {
       expect(body.pipelineValue.series.find((point) => point.period === '2025-04')).toEqual({ period: '2025-04', value: 400, valueExact: '400' })
       expect(body.wonThisQuarter.series[0]).toEqual({ period: '2025-03', value: 90, valueExact: '90' })
       expect(body.wonThisQuarter.series[11]).toEqual({ period: '2026-02', value: 560, valueExact: '560' })
-      expect(windowValues(1).slice(0, 2)).toEqual(['2025-03-01T00:00:00.000Z', '2026-03-01T00:00:00.000Z'])
-      expect(windowValues(1).slice(4, 6)).toEqual(['2024-03-01T00:00:00.000Z', '2025-03-01T00:00:00.000Z'])
+      expect(windowValues(0).slice(0, 2)).toEqual(['2025-03-01T00:00:00.000Z', '2026-03-01T00:00:00.000Z'])
+      expect(windowValues(0).slice(2, 4)).toEqual(['2024-03-01T00:00:00.000Z', '2025-03-01T00:00:00.000Z'])
     })
 
     it.each([
@@ -604,10 +642,11 @@ describe('customers deals summary route', () => {
       const body = await requestSummary(query)
 
       expect(body.range).toBe('quarter')
+      expect(windowValues(0).slice(0, 2)).toEqual(['2026-01-01T00:00:00.000Z', '2026-04-01T00:00:00.000Z'])
+      expect(windowValues(0).slice(2, 4)).toEqual(['2025-10-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'])
       expect(windowValues(1).slice(0, 2)).toEqual(['2026-01-01T00:00:00.000Z', '2026-04-01T00:00:00.000Z'])
-      expect(windowValues(1).slice(4, 6)).toEqual(['2025-10-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'])
-      expect(windowValues(2).slice(0, 2)).toEqual(['2026-01-01T00:00:00.000Z', '2026-04-01T00:00:00.000Z'])
-      expect(windowValues(3).slice(0, 2)).toEqual(['2026-01-01T00:00:00.000Z', '2026-04-01T00:00:00.000Z'])
+      expect(windowValues(1).slice(4, 6)).toEqual(['win', 'won'])
+      expect(windowValues(1).slice(2, 4)).toEqual(['2025-10-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'])
       expect(body.pipelineValue.series.map((point) => point.period)).toEqual(['2025-09', '2025-10', '2025-11', '2025-12', '2026-01', '2026-02'])
       expect(body.pipelineValue.series[5]).toEqual({ period: '2026-02', value: 1120, valueExact: '1120' })
       expect(body.wonThisQuarter.series[5]).toEqual({ period: '2026-02', value: 560, valueExact: '560' })
@@ -616,15 +655,6 @@ describe('customers deals summary route', () => {
   })
 
   describe('across several organizations (#8243)', () => {
-    function mockEmptyTail(series: { inflow?: unknown[]; won?: unknown[] } = {}) {
-      executeMock
-        .mockResolvedValueOnce([{ current_won: '0', current_lost: '0', previous_won: '0', previous_lost: '0' }])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce(series.inflow ?? [])
-        .mockResolvedValueOnce(series.won ?? [])
-        .mockResolvedValueOnce([])
-    }
-
     function eurRate(value: string) {
       return { rates: [rate(value)], fromCurrencyCode: 'EUR', toCurrencyCode: 'USD', requestedDate: new Date(), actualDate: new Date() }
     }
@@ -637,15 +667,13 @@ describe('customers deals summary route', () => {
       })
 
       for (const filterIds of [[usdOrganizationId, eurOrganizationId], [eurOrganizationId, usdOrganizationId]]) {
-        resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds })
-        executeMock
-          .mockResolvedValueOnce([
+        resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds })
+        mockSummaryRows({
+          openRows: [
             { organization_id: usdOrganizationId, stage: 'qualification', currency: 'USD', total: '1000', count: '1', owner_user_id: ownerA },
             { organization_id: eurOrganizationId, stage: 'qualification', currency: 'EUR', total: '1000', count: '1', owner_user_id: ownerB },
-          ])
-          .mockResolvedValueOnce([])
-          .mockResolvedValueOnce([])
-        mockEmptyTail()
+          ],
+        })
 
         const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
         const body = (await response.json()) as { baseCurrencyCode: string | null; convertedAll: boolean; missingRateCurrencies: string[] }
@@ -658,19 +686,17 @@ describe('customers deals summary route', () => {
     })
 
     it('converts each organization\'s deals with the rates entered in that organization', async () => {
-      resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
       ratesForOrganization.mockImplementation((organizationId) =>
         new Map([['EUR/USD', eurRate(organizationId === usdOrganizationId ? '1.10' : '1.20')]]),
       )
-      executeMock
-        .mockResolvedValueOnce([
+      mockSummaryRows({
+        openRows: [
           { organization_id: usdOrganizationId, stage: 'qualification', currency: 'EUR', total: '100', count: '1', owner_user_id: ownerA },
           { organization_id: eurOrganizationId, stage: 'qualification', currency: 'EUR', total: '100', count: '1', owner_user_id: ownerB },
           { organization_id: eurOrganizationId, stage: 'qualification', currency: 'USD', total: '50', count: '1', owner_user_id: ownerB },
-        ])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-      mockEmptyTail()
+        ],
+      })
 
       const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
       const body = (await response.json()) as { baseCurrencyCode: string | null; convertedAll: boolean; pipelineValue: { value: number } }
@@ -693,18 +719,16 @@ describe('customers deals summary route', () => {
     })
 
     it('discloses a currency as missing when only another organization has a rate for it', async () => {
-      resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
       ratesForOrganization.mockImplementation((organizationId) =>
         organizationId === usdOrganizationId ? new Map([['EUR/USD', eurRate('1.10')]]) : new Map(),
       )
-      executeMock
-        .mockResolvedValueOnce([
+      mockSummaryRows({
+        openRows: [
           { organization_id: usdOrganizationId, stage: 'qualification', currency: 'USD', total: '1000', count: '1', owner_user_id: ownerA },
           { organization_id: eurOrganizationId, stage: 'qualification', currency: 'EUR', total: '1000', count: '1', owner_user_id: ownerB },
-        ])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-      mockEmptyTail()
+        ],
+      })
 
       const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
       const body = (await response.json()) as { convertedAll: boolean; missingRateCurrencies: string[]; pipelineValue: { value: number } }
@@ -716,14 +740,12 @@ describe('customers deals summary route', () => {
 
     it('looks up missing rates for every organization in one batched call instead of one per organization', async () => {
       const organizationIds = [usdOrganizationId, eurOrganizationId, organizationId]
-      resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds: organizationIds })
-      executeMock
-        .mockResolvedValueOnce(organizationIds.map((id) => (
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds: organizationIds })
+      mockSummaryRows({
+        openRows: organizationIds.map((id) => (
           { organization_id: id, stage: 'qualification', currency: 'EUR', total: '100', count: '1', owner_user_id: ownerA }
-        )))
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-      mockEmptyTail()
+        )),
+      })
 
       const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
       const body = (await response.json()) as { convertedAll: boolean; missingRateCurrencies: string[]; pipelineValue: { value: number } }
@@ -740,18 +762,16 @@ describe('customers deals summary route', () => {
 
     it('falls back to per-organization getRates when an overriding exchange-rate service has no batched lookup', async () => {
       exchangeRateServiceStub = { getRates: getRatesMock }
-      resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
       getRatesMock.mockImplementation(async ({ scope }: { scope: { organizationId: string } }) =>
         new Map([['EUR/USD', eurRate(scope.organizationId === usdOrganizationId ? '1.10' : '1.20')]]),
       )
-      executeMock
-        .mockResolvedValueOnce([
+      mockSummaryRows({
+        openRows: [
           { organization_id: usdOrganizationId, stage: 'qualification', currency: 'EUR', total: '100', count: '1', owner_user_id: ownerA },
           { organization_id: eurOrganizationId, stage: 'qualification', currency: 'EUR', total: '100', count: '1', owner_user_id: ownerB },
-        ])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-      mockEmptyTail()
+        ],
+      })
 
       const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
       const body = (await response.json()) as { convertedAll: boolean; pipelineValue: { value: number } }
@@ -763,21 +783,21 @@ describe('customers deals summary route', () => {
     })
 
     it('rounds once after combining organization subtotals for pipeline, won and deltas', async () => {
-      resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
-      executeMock
-        .mockResolvedValueOnce([
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
+      mockSummaryRows({
+        openRows: [
           { organization_id: usdOrganizationId, stage: 'qualification', currency: 'USD', total: '0.40', count: '1', owner_user_id: ownerA },
           { organization_id: eurOrganizationId, stage: 'qualification', currency: 'USD', total: '0.40', count: '1', owner_user_id: ownerB },
-        ])
-        .mockResolvedValueOnce([
+        ],
+        inflowRows: [
           { organization_id: usdOrganizationId, currency: 'USD', current_total: '0.40', current_count: '1', previous_total: '1.30', previous_count: '1' },
           { organization_id: eurOrganizationId, currency: 'USD', current_total: '0.40', current_count: '1', previous_total: '1.30', previous_count: '1' },
-        ])
-        .mockResolvedValueOnce([
+        ],
+        wonRows: [
           { organization_id: usdOrganizationId, currency: 'USD', current_total: '0.40', current_count: '1', previous_total: '1.30', previous_count: '1' },
           { organization_id: eurOrganizationId, currency: 'USD', current_total: '0.40', current_count: '1', previous_total: '1.30', previous_count: '1' },
-        ])
-      mockEmptyTail()
+        ],
+      })
 
       const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
       const body = (await response.json()) as {
@@ -796,22 +816,18 @@ describe('customers deals summary route', () => {
     })
 
     it('converts the trend series per organization with its own rates and rounds each point once', async () => {
-      resolveScopeMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId, filterIds: [usdOrganizationId, eurOrganizationId] })
       ratesForOrganization.mockImplementation((organizationId) =>
         new Map([['EUR/USD', eurRate(organizationId === usdOrganizationId ? '1.123456789012345678' : '1.20')]]),
       )
-      executeMock
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-      mockEmptyTail({
-        inflow: [
+      mockSummaryRows({
+        inflowSeriesRows: [
           { organization_id: usdOrganizationId, period: '2026-02', currency: 'EUR', count: '1', total: '100' },
           { organization_id: eurOrganizationId, period: '2026-02', currency: 'EUR', count: '1', total: '100' },
           { organization_id: usdOrganizationId, period: '2026-01', currency: 'USD', count: '1', total: '0.40' },
           { organization_id: eurOrganizationId, period: '2026-01', currency: 'USD', count: '1', total: '0.40' },
         ],
-        won: [
+        wonSeriesRows: [
           { organization_id: usdOrganizationId, period: '2026-02', currency: 'EUR', count: '1', total: '10' },
           { organization_id: eurOrganizationId, period: '2026-02', currency: 'EUR', count: '1', total: '10' },
           { organization_id: usdOrganizationId, period: '2026-01', currency: 'USD', count: '1', total: '0.40' },

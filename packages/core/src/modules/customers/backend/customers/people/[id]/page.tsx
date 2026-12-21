@@ -9,7 +9,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { buildOptimisticLockHeader, extractOptimisticLockConflict, extractRecordLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { mapCrudServerErrorToFormErrors } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
@@ -18,6 +18,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import {
   ActivitiesSection,
 } from '../../../../components/detail/ActivitiesSection'
+import { useInteractionUndoRefresh } from '../../../../components/detail/hooks/useInteractionUndoRefresh'
 import {
   NotesSection,
   type CommentSummary,
@@ -42,6 +43,7 @@ import {
 import { DetailFieldsSection, type DetailFieldConfig } from '@open-mercato/ui/backend/detail'
 import { isValidSocialUrl, isDetailNotFoundStatus } from '@open-mercato/core/modules/customers/lib/detailHelpers'
 import type { ActivitySummary, DealSummary, TagSummary, TodoLinkSummary } from '../../../../components/detail/types'
+import { RELATIONSHIP_HEALTH_ROUTE_KIND } from '../../../../lib/relationshipHealthConstants'
 import { CustomDataSection } from '../../../../components/detail/CustomDataSection'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { normalizeCustomFieldSubmitValue } from '../../../../components/detail/customFieldUtils'
@@ -60,11 +62,14 @@ type PersonOverview = {
     displayName: string
     description?: string | null
     createdByUserId?: string | null
+    createdByName?: string | null
     primaryEmail?: string | null
     primaryPhone?: string | null
     status?: string | null
     lifecycleStage?: string | null
+    relationshipHealth?: string | null
     source?: string | null
+    lastContactedAt?: string | null
     nextInteractionAt?: string | null
     nextInteractionName?: string | null
     nextInteractionRefId?: string | null
@@ -199,10 +204,15 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
     [data, id, mutationContextId, personId, retryLastMutation],
   )
   const runMutationWithContext = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
       return runMutation({
         operation,
         mutationPayload,
+        onSuccess,
         context: injectionContext,
       })
     },
@@ -318,11 +328,12 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
   React.useEffect(() => {
     loadData().catch(() => {})
   }, [loadData])
+  useInteractionUndoRefresh(activeTab === 'activities' ? undefined : loadData, 'customers.people.detail')
 
   const savePerson = React.useCallback(
     async (patch: Record<string, unknown>, apply: (prev: PersonOverview) => PersonOverview) => {
       if (!data) return
-      const payload = { id: data.person.id, ...patch }
+      const payload = { ...patch, id: data.person.id, organizationId: data.person.organizationId }
       const result = await runMutationWithContext(
         () => withScopedApiRequestHeaders(
           buildOptimisticLockHeader((data?.person as { updatedAt?: string } | undefined)?.updatedAt),
@@ -443,15 +454,17 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
         flash(t('ui.forms.flash.saveSuccess'), 'success')
         return
       }
+      let nextUpdatedAt: string | null = null
       try {
         const payload = {
           id: data.person.id,
+          organizationId: data.person.organizationId,
           customFields: customPayload,
         }
-        await runMutationWithContext(
+        const result = await runMutationWithContext(
           () => withScopedApiRequestHeaders(
             buildOptimisticLockHeader((data?.person as { updatedAt?: string } | undefined)?.updatedAt),
-            () => apiCallOrThrow(
+            () => apiCallOrThrow<{ ok?: boolean; updatedAt?: string | null }>(
               '/api/customers/people',
               {
                 method: 'PUT',
@@ -463,7 +476,9 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
           ),
           payload,
         )
+        nextUpdatedAt = result?.result?.updatedAt ?? null
       } catch (err) {
+        if (extractOptimisticLockConflict(err) || extractRecordLockConflict(err)) throw err
         const { message: helperMessage, fieldErrors } = mapCrudServerErrorToFormErrors(err)
         const mappedErrors = fieldErrors
           ? Object.entries(fieldErrors).reduce<Record<string, string>>((acc, [key, value]) => {
@@ -481,7 +496,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
       setData((prev) => {
         if (!prev) return prev
         const nextCustomFields = { ...prefixed }
-        return { ...prev, customFields: nextCustomFields }
+        return { ...prev, customFields: nextCustomFields, person: nextUpdatedAt ? { ...prev.person, updatedAt: nextUpdatedAt } : prev.person }
       })
         flash(t('ui.forms.flash.saveSuccess'), 'success')
       },
@@ -611,6 +626,30 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
         ),
       },
       {
+        key: 'relationshipHealth',
+        kind: 'custom',
+        label: t('customers.relationshipHealth.label'),
+        emptyLabel: t('customers.people.detail.noValue'),
+        render: () => (
+          <InlineDictionaryEditor
+            label={t('customers.relationshipHealth.label')}
+            value={person.relationshipHealth ?? null}
+            emptyLabel={t('customers.people.detail.noValue')}
+            kind={RELATIONSHIP_HEALTH_ROUTE_KIND}
+            onSave={async (next) => {
+              const relationshipHealth = next && next.trim().length ? next : null
+              await savePerson({ relationshipHealth }, (previous) => ({
+                ...previous,
+                person: { ...previous.person, relationshipHealth },
+              }))
+            }}
+            selectClassName="h-9 w-full rounded border px-3 text-sm"
+            variant="muted"
+            activateOnClick
+          />
+        ),
+      },
+      {
         key: 'source',
         kind: 'custom',
         label: t('customers.people.form.source'),
@@ -699,6 +738,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
             person={person}
             profile={profile}
             createdByUserId={person.createdByUserId}
+            createdByName={person.createdByName}
             validators={{
               email: validators.email,
               phone: validators.phone,
@@ -850,9 +890,11 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
                 return (
                   <ActivitiesSection
                     entityId={personId}
+                    includeLinked
                     dealOptions={dealSelectOptions}
                     defaultEntityId={personId ?? undefined}
                     runGuardedMutation={runMutationWithContext}
+                    onDataRefresh={loadData}
                     addActionLabel={t('customers.people.detail.activities.add')}
                     emptyState={{
                       title: t('customers.people.detail.emptyState.activities.title'),

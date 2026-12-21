@@ -166,6 +166,7 @@ function buildChecksumPayload(params: {
     defaultEditor: spec?.defaultEditor ?? null,
     showInSidebar: spec?.showInSidebar ?? false,
     accessRestricted: spec?.accessRestricted ?? false,
+    privacy: spec?.privacy ?? null,
     fields: fields.map((f) => normalizeField(f)),
   }
 }
@@ -263,6 +264,7 @@ export async function installCustomEntitiesFromModules(
           tenantId: scope.tenantId,
           showInSidebar: spec?.showInSidebar ?? false,
           accessRestricted: spec?.accessRestricted ?? false,
+          ...(spec?.privacy !== undefined ? { privacyPolicy: spec.privacy } : {}),
           labelField: spec?.labelField ?? null,
           defaultEditor: spec?.defaultEditor ?? null,
           isActive: true,

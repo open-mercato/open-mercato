@@ -65,6 +65,7 @@ type S3Config = {
   pathPrefix?: string
   organizationId?: string | null
   tenantId?: string | null
+  credentialSource?: 'operator' | 'tenant_integration'
 }
 
 function sanitizeSegment(value: string): string {
@@ -181,6 +182,7 @@ export function createStorageService(config: S3Config): StorageService {
           if (quotaService && scope.tenantId) {
             await quotaService.releaseCommittedByPath({
               tenantId: scope.tenantId,
+              organizationId: scope.organizationId ?? undefined,
               storageDriver: 's3',
               storagePath: key,
             })

@@ -56,6 +56,14 @@ function matchesValue(actual: unknown, expected: unknown): boolean {
   return (actual ?? null) === expected
 }
 
+function matchesWhere(row: Row, where: Row): boolean {
+  return Object.entries(where).every(([key, value]) =>
+    key === '$or'
+      ? (value as Row[]).some((branch) => matchesWhere(row, branch))
+      : matchesValue(row[key], value),
+  )
+}
+
 function createFakeEm() {
   const stores = new Map<unknown, Row[]>()
   const pending: Row[] = []
@@ -79,7 +87,7 @@ function createFakeEm() {
       }
     },
     async find(entity: unknown, where: Row) {
-      return storeFor(entity).filter((row) => Object.entries(where).every(([key, value]) => matchesValue(row[key], value)))
+      return storeFor(entity).filter((row) => matchesWhere(row, where))
     },
   }
   return { em: em as unknown as EntityManager, storeFor, flush: jest.spyOn(em, 'flush') }
@@ -218,7 +226,8 @@ describe('agent_orchestrator.evalSets.import command', () => {
       tenantId: TENANT,
       organizationId: ORG,
       sourceType: 'file',
-      sourceId: deterministicCaseId(AGENT, 'banned-01'),
+      sourceId: null,
+      externalKey: 'banned-01',
       agentDefinitionId: AGENT,
       status: 'draft',
       approvedByUserId: null,
@@ -296,6 +305,31 @@ describe('agent_orchestrator.evalSets.import command', () => {
     expect(presentRow.version).toBe(presentVersion)
     const confidentRow = storeFor(AgentEvalAssertion).find((row) => row.key === 'confident')!
     expect(confidentRow.config).toEqual({ threshold: 0.7, direction: 'gte' })
+  })
+
+  it('matches a case imported before external_key by its deterministic source id and adopts the key on write', async () => {
+    const { em, storeFor } = createFakeEm()
+    await runImport(em, sampleFile())
+    const legacy = storeFor(AgentEvalCase).find((row) => row.externalKey === 'banned-01')!
+    legacy.externalKey = null
+    legacy.sourceId = deterministicCaseId(AGENT, 'banned-01')
+
+    const unchanged = await runImport(em, sampleFile())
+    expect(unchanged.created.cases).toBe(0)
+    expect(storeFor(AgentEvalCase)).toHaveLength(2)
+
+    const edited = sampleFile()
+    edited.cases[0] = { ...edited.cases[0], expected: { overall: 'pass' } }
+    const result = await runImport(em, edited)
+    expect(result.created.cases).toBe(0)
+    expect(result.updated.cases).toBe(1)
+    expect(storeFor(AgentEvalCase)).toHaveLength(2)
+    expect(legacy).toMatchObject({ externalKey: 'banned-01', sourceId: null, expected: { overall: 'pass' } })
+    expect(result.undo.updatedCases[0]).toMatchObject({ externalKey: null, sourceId: deterministicCaseId(AGENT, 'banned-01') })
+
+    const logEntry = await logEntryFor(result, em)
+    await importEvalSetCommand.undo!({ input: { tenantId: TENANT, organizationId: ORG, file: null }, ctx: makeCtx(em), logEntry })
+    expect(legacy).toMatchObject({ externalKey: null, sourceId: deterministicCaseId(AGENT, 'banned-01') })
   })
 
   it('approve stamps the caller on new and existing drafts', async () => {

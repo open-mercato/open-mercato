@@ -20,6 +20,7 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({ confirm: confirmMock, ConfirmDialogElement: null }),
 }))
 jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
+  InjectionSpot: () => null,
   useInjectionWidgets: () => ({ widgets: [], loading: false, error: null }),
 }))
 jest.mock('../editor/useCalendarCustomFields', () => ({

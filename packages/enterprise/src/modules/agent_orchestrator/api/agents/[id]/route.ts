@@ -58,7 +58,7 @@ const agentDetailSchema = z.object({
   // null semantics (undeclared type, un-narrowed catalogue).
   agentType: agentTypeSchema.nullable(),
   allowedActions: z.array(z.string()).nullable(),
-  runtime: z.enum(['in-process', 'native', 'opencode', 'external']),
+  runtime: z.enum(['native', 'opencode', 'external']),
   // Where the agent is authored (`file` = an agents/<id>/ directory), independent
   // of the runtime it executes on — file agents run natively by default.
   source: z.enum(['code', 'file']),

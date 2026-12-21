@@ -1,7 +1,10 @@
 {
+  "common.copied": "Copied to clipboard",
+  "common.copy": "Copy",
   "notifications.categories.webhooks": "Webhooks",
   "webhook_custom.credentials.notifyOnFailedDelivery.helpText": "Send an in-app notification to admin users when a webhook delivery finally fails after retries are exhausted.",
   "webhook_custom.credentials.notifyOnFailedDelivery.label": "Notify Admins On Failed Delivery",
+  "webhook_custom.description": "Send and receive webhooks using the Standard Webhooks specification.",
   "webhooks.deliveries.actions.retry": "Retry",
   "webhooks.deliveries.actions.viewDetails": "View details",
   "webhooks.deliveries.autoRefreshHint": "The delivery log refreshes automatically while this page is open.",

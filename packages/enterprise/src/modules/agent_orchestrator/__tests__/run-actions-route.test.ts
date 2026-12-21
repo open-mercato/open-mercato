@@ -60,7 +60,13 @@ const params = Promise.resolve({ id: RUN_ID })
 
 type ProposalRow = { id: string; runId: string; agentId: string; workflowInstanceId: string | null }
 
-async function setup(options: { orgId?: string; registered?: boolean; proposals?: ProposalRow[] } = {}) {
+async function setup(options: {
+  orgId?: string
+  registered?: boolean
+  proposals?: ProposalRow[]
+  features?: string[]
+  rbacService?: unknown
+} = {}) {
   const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
   const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
   const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
@@ -76,11 +82,30 @@ async function setup(options: { orgId?: string; registered?: boolean; proposals?
   ])
   const listByCorrelationKeys = jest.fn(async () => ({ items: [ENTRY], total: 1 }))
   const registered = options.registered !== false
+  const rbacService =
+    'rbacService' in options
+      ? options.rbacService
+      : {
+          loadAcl: jest.fn(async () => ({
+            isSuperAdmin: false,
+            features: options.features ?? ['auth.users.list', 'api_keys.view'],
+            organizations: null,
+          })),
+        }
   ;(createRequestContainer as jest.Mock).mockResolvedValue({
     hasRegistration: (token: string) => token === 'actionLogService' && registered,
     resolve: (token: string) => {
-      if (token === 'em') return { fork: () => ({ find }) }
+      if (token === 'em') {
+        return {
+          find: jest.fn(async () => [
+            { id: ORG, parentId: null, isActive: true },
+            { id: OTHER_ORG, parentId: null, isActive: true },
+          ]),
+          fork: () => ({ find }),
+        }
+      }
       if (token === 'actionLogService') return { listByCorrelationKeys }
+      if (token === 'rbacService') return rbacService
       return null
     },
   })
@@ -261,6 +286,30 @@ describe('GET /api/agent_orchestrator/runs/:id/actions', () => {
     const res = await GET(makeRequest(), { params })
 
     expect(res.status).toBe(401)
+  })
+
+  it('skips loadUserDisplayNames when caller lacks auth.users.list and api_keys.view', async () => {
+    const { loadUserDisplayNames } = await setup({ features: ['agent_orchestrator.trace.view', 'audit_logs.view_tenant'] })
+
+    const res = await GET(makeRequest(), { params })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(loadUserDisplayNames).not.toHaveBeenCalled()
+    expect(body.items[0].actorUserName).toBeNull()
+    expect(body.items[0].onBehalfOfUserName).toBeNull()
+  })
+
+  it('passes narrowed display-name access flags when only api_keys.view is granted', async () => {
+    const { loadUserDisplayNames } = await setup({ features: ['api_keys.view'] })
+
+    const res = await GET(makeRequest(), { params })
+    expect(res.status).toBe(200)
+    expect(loadUserDisplayNames).toHaveBeenCalledWith(
+      expect.anything(),
+      { tenantId: TENANT, organizationId: ORG },
+      [AGENT_USER, HUMAN],
+      { includeUsers: false, includeApiKeys: true },
+    )
   })
 })
 

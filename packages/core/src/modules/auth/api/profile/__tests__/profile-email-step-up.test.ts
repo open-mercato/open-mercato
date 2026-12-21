@@ -26,6 +26,7 @@ const mockContainer = {
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: (...args: unknown[]) => mockGetAuth(...args) }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn(async () => mockContainer) }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: (...args: unknown[]) => mockFindUser(...args) }))
+jest.mock('@open-mercato/shared/lib/encryption/subscriber', () => ({ decryptEntitiesWithFallbackScope: jest.fn(async () => undefined) }))
 jest.mock('@open-mercato/shared/lib/logger', () => ({ createLogger: () => ({ child: () => ({ error: (...args: unknown[]) => mockLoggerError(...args) }) }) }))
 jest.mock('@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail', () => ({
   sendStaffCredentialEmail: (...args: unknown[]) => mockSendNotice(...args),
@@ -92,7 +93,7 @@ describe('profile email step-up (#8678)', () => {
   it('notifies the previous address after the committed email-only change', async () => {
     const response = await update({ email: 'after@example.test', currentPassword: 'Current-Password-123!' })
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ ok: true, email: 'after@example.test' })
+    expect(await response.json()).toEqual({ ok: true, email: 'after@example.test', updatedAt: null })
     expect(mockSendNotice).toHaveBeenCalledTimes(1)
     expect(mockSendNotice).toHaveBeenCalledWith(mockEm, USER_ID, expect.objectContaining({
       to: 'before@example.test',
@@ -110,7 +111,7 @@ describe('profile email step-up (#8678)', () => {
   it('treats an unchanged email as a no-op without credentials, mutation, or notice', async () => {
     const response = await update({ email: 'before@example.test' })
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ ok: true, email: 'before@example.test' })
+    expect(await response.json()).toEqual({ ok: true, email: 'before@example.test', updatedAt: null })
     expect(mockVerifyPassword).not.toHaveBeenCalled()
     expect(mockExecute).not.toHaveBeenCalled()
     expect(mockSendNotice).not.toHaveBeenCalled()

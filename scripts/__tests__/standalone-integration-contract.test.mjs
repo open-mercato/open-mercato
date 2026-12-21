@@ -28,7 +28,7 @@ test('materializing the app environment replaces managed template defaults exact
   writeStandaloneIntegrationEnv(appDir, appEnv)
   const env = fs.readFileSync(path.join(appDir, '.env'), 'utf8')
   assert.equal(env.match(/DATABASE_URL\s*=/g)?.length, 1)
-  assert.deepEqual(parseEnv(env), { UNRELATED: 'value', ...appEnv })
+  assert.deepEqual({ ...parseEnv(env) }, { UNRELATED: 'value', ...appEnv })
 })
 
 test('a cache path changed on only the app side fails before building', () => {

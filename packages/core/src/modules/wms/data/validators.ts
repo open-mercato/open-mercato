@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
 
 const uuid = () => z.string().uuid()
 const numericQuantity = z.coerce.number().finite()
@@ -13,7 +14,7 @@ const scopedSchema = z.object({
 const warehouseLocationTypeSchema = z.enum(['zone', 'aisle', 'rack', 'bin', 'slot', 'dock', 'staging'])
 const inventoryStrategySchema = z.enum(['fifo', 'lifo', 'fefo'])
 const inventoryLotStatusSchema = z.enum(['available', 'hold', 'quarantine', 'expired'])
-const inventoryReservationSourceTypeSchema = z.enum(['order', 'transfer', 'manual'])
+const inventoryReservationSourceTypeSchema = z.enum(['order', 'transfer', 'manual', 'checkout'])
 const inventoryReservationStatusSchema = z.enum(['active', 'released', 'fulfilled'])
 const inventoryMovementTypeSchema = z.enum([
   'receipt',
@@ -210,6 +211,7 @@ export const inventoryBalanceListQuerySchema = z.object({
   lotId: uuid().optional(),
   serialNumber: z.string().trim().max(120).optional(),
   lowStock: inventoryLowStockFilterSchema.optional(),
+  hideEmpty: z.string().optional(),
   search: z.string().optional(),
 }).passthrough()
 
@@ -264,6 +266,8 @@ export const inventoryReservationCreateSchema = scopedSchema.extend({
   quantity: positiveQuantity,
   sourceType: inventoryReservationSourceTypeSchema,
   sourceId: uuid(),
+  priorReservationCount: z.coerce.number().int().min(0).optional(),
+  requiredQuantity: positiveQuantity.optional(),
   expiresAt: z.coerce.date().optional(),
   strategy: inventoryStrategySchema.optional(),
   metadata: metadataSchema,
@@ -273,6 +277,17 @@ export const inventoryReservationReleaseSchema = scopedSchema.extend({
   reservationId: uuid(),
   reason: z.string().trim().min(1).max(120),
   reasonCode: z.string().trim().max(80).optional(),
+  /**
+   * Partial release: trims this quantity off the reservation in place instead of releasing
+   * it in full. Omit (or pass the full reservation quantity) to release it entirely, as before.
+   */
+  quantity: positiveQuantity.optional(),
+  /**
+   * Re-checks allocation state under the same pessimistic lock the release takes on the
+   * reservation row, and rejects instead of releasing stock a picker has already allocated
+   * since the caller last read the reservation.
+   */
+  rejectIfAllocated: z.boolean().optional(),
   metadata: metadataSchema,
 })
 
@@ -324,6 +339,7 @@ export const inventoryCycleCountSchema = scopedSchema.extend({
   lotId: uuid().optional(),
   serialNumber: z.string().trim().max(120).optional(),
   countedQuantity: nonNegativeQuantity,
+  expectedOnHand: decimalStringSchema.optional(),
   autoAdjust: z.boolean().default(true),
   reason: z.string().trim().min(1).max(500),
   referenceId: uuid(),
@@ -436,7 +452,7 @@ export const asnReceiveLineSchema = scopedSchema
      * delta alone — QC-fail still advances audit receivedQty.
      */
     targetReceivedQty: positiveQuantity.optional(),
-    /** Optional client-stable attempt id; extra stabilizer alongside absolute target. */
+    /** Client-stable ID for one batch. Use a new ID for each new batch. */
     idempotencyKey: uuid().optional(),
     targetStagingLocationId: uuid().optional(),
     lotId: uuid().optional(),
@@ -586,7 +602,7 @@ export const scanReceiveSchema = scopedSchema
      * prior+delta in scan resolve — that doubles stock/audit qty on retry.
      */
     targetReceivedQty: positiveQuantity.optional(),
-    /** Optional client-stable attempt id; extra stabilizer alongside absolute target. */
+    /** Client-stable ID for one batch. Use a new ID for each new batch. */
     idempotencyKey: uuid().optional(),
     qcStatus: z.enum(['passed', 'failed']),
     rejectionReason: z.string().trim().max(500).optional(),
@@ -716,6 +732,7 @@ export const operationalDashboardResponseSchema = z.object({
   monthlyTrends: z.array(
     z.object({
       month: z.string(),
+      monthStart: z.string().optional(),
       receive: z.number(),
       allocate: z.number(),
     }),

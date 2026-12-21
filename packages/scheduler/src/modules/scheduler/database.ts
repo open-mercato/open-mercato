@@ -20,6 +20,12 @@ export const database: DatabaseModuleDeclarations = {
       reason: 'Durable trigger occurrences inherit persisted schedule scope (null tenant for system schedules); controllers reserve and publish under maintenance while workers claim under tenant scope.',
     },
     {
+      table: 'scheduled_job_executions',
+      classification: 'mixed',
+      tenantNullable: true,
+      reason: 'Execution history inherits the schedule scope, including explicitly module-owned system runs.',
+    },
+    {
       table: 'scheduler_trigger_heartbeats',
       classification: 'global',
       reason: 'Deployment-scoped sanitized controller health projection read by superadmin status endpoints without cross-tenant reads or maintenance credentials.',

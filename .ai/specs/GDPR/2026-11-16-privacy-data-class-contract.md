@@ -117,9 +117,11 @@ The orchestrator writes one JSON document per subject: the subject reference, sc
 - **Export:** account (email, display name, verification, last login, lock state, active flag, timestamps), sessions with IP and user agent, roles, ACL, verifications and resets as timestamps, invitations addressed to the subject. `related`: `customers:person` from `person_entity_id`.
 - **Erase (anonymize):** `customerUserService.anonymize(userId, scope)` sets `email` to `erased+<id>@erased.invalid` and `email_hash` to its hash (the column is not nullable and the tenant/hash unique index covers live rows), nulls `password_hash` and `person_entity_id`, sets `display_name` to a fixed placeholder, `is_active = false`, `deleted_at` when empty, `sessions_revoked_at`, and new `anonymized_at`; resets lockout counters; deletes sessions, verifications, resets, role and ACL rows, and invitations addressed to the subject. `customer_entity_id` (the company account link) stays. The row stays so orders, carts, claims and tickets that reference the id still resolve. The routine ships with the portal-user delete fix in [coverage Phase 1](2026-11-16-privacy-coverage.md#phase-1--user-delete-cascade-fix).
 
-### Custom-field values
+### Custom-field values and custom entity records
 
-The `entities` module registers `entitiesPrivacyService` in its `di.ts` with `exportValues(scope, refs)` and `deleteValues(scope, refs)`, where `refs` are `PrivacyRecordRef[]` the caller owns. Both include soft-deleted values; delete is a hard delete. The entities post-erasure driver calls `deleteValues` using exact scoped references from domain drivers. Owners continue to define the export projection of their records. Declare the `entities` owner for custom-field cleanup. Add a scoped policy for subject-owned custom entities before closing module coverage. Explicitly classify any custom store whose provenance or retention policy is unknown.
+The `entities` module registers `entitiesPrivacyService` in its `di.ts` with `exportValues(scope, refs)` and `deleteValues(scope, refs)`, where `refs` are `PrivacyRecordRef[]` the caller owns. Both include soft-deleted values; delete is a hard delete. The `entities.custom_field_values` post-erasure driver (`entitiesPrivacyHandler`) calls `deleteValues` using exact scoped references from domain drivers.
+
+For non-ORM custom entities stored in `custom_entities_storage`, `entities` declares `entities.custom_entity_records` (`entitiesCustomRecordsPrivacyHandler`, `erasePhase: 'dependant'`, `eraseOrder: 90`) backed by an explicit per-entity policy persisted in `custom_entities.privacy_policy_json` (and optionally declared via `CustomEntitySpec.privacy` in `ce.ts` and synced by `installCustomEntitiesFromModules`; source: `packages/shared/src/modules/entities.ts`, `packages/core/src/modules/entities/lib/custom-entity-privacy{,-handler}.ts`). Existing records default to `unclassified` and fail closed with `coverage_unknown` whenever nonempty scoped storage exists. Valid classifications are `unclassified`, `no_personal_data`, `subject_owned` (requiring a validated single-value canonical owner subject link, explicit `eraseMode`, `exportFieldKeys`, and allowlisted `retainedFieldKeys` for anonymization, with strict mixed-party and undecryptable refusal), `shared_or_work_product`, and `legal_retention`. Ownership is never inferred from names, free text, ambiguous relations, or historical rows.
 
 ### Coverage test
 
@@ -195,6 +197,8 @@ Add source-linked `privacy.ts` facts through the module-facts generator. Report 
 
 - `customer_entities.anonymized_at` (timestamptz, nullable): set when a person is anonymized in place.
 - `customer_users.anonymized_at` (timestamptz, nullable): set by `customerUserService.anonymize`.
+- `custom_entities.privacy_policy_json` (jsonb, nullable): persisted explicit per-entity GDPR privacy classification and ownership policy (null = `unclassified`).
+- `custom_entities_storage.anonymized_at` (timestamptz, nullable): set when a custom entity record is anonymized or legally reduced in place.
 - No other table. Retention periods live in `module_configs` under the class's `retentionSetting` key.
 
 ## API Contracts
@@ -369,6 +373,10 @@ Handler integration tests are PostgreSQL-backed jest tests (`*.integration.test.
 Verdict: ready for implementation.
 
 ## Changelog
+
+### 2026-12-15
+
+- Documented the additive custom-entity privacy classification and ownership contract (`custom_entities.privacy_policy_json`, `custom_entities_storage.anonymized_at`, `CustomEntitySpec.privacy`, and `entities.custom_entity_records` via `entitiesCustomRecordsPrivacyHandler`).
 
 ### 2026-12-09
 

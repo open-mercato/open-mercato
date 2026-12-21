@@ -41,6 +41,7 @@ test.describe('TC-CHANNEL-SYSEMAIL-001: queued system email delivery', () => {
     const delivered = await waitForSystemEmailDeliveryStatus(request, token, deliveredId, 'sent')
     expect(delivered.attempts).toBe(1)
     expect(delivered.hasContent).toBe(false)
+    expect(delivered.lastError).toBeNull()
     const capturedEmail = await waitForCapturedSystemEmail(
       request,
       token,
@@ -58,6 +59,7 @@ test.describe('TC-CHANNEL-SYSEMAIL-001: queued system email delivery', () => {
     const retried = await waitForSystemEmailDeliveryStatus(request, token, retriedId, 'sent')
     expect(retried.attempts).toBe(2)
     expect(retried.hasContent).toBe(false)
+    expect(retried.lastError).toBeNull()
     await waitForCapturedSystemEmail(
       request,
       token,
@@ -74,7 +76,7 @@ test.describe('TC-CHANNEL-SYSEMAIL-001: queued system email delivery', () => {
     const rejected = await waitForSystemEmailDeliveryStatus(request, token, rejectedId, 'failed')
     expect(rejected.attempts).toBe(1)
     expect(rejected.hasContent).toBe(false)
-    expect(rejected.lastError).toContain('rejected')
+    expect(rejected.lastError).toBeNull()
     const captured = await listCapturedSystemEmails(request, token)
     expect(captured.some((email) => email.metadata?.subject === rejectedSubject)).toBe(false)
   })

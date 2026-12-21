@@ -1,6 +1,21 @@
 import type { InboxActionType } from '../data/entities'
 
 /**
+ * Lowercase the contact-type fields of an action payload ("Person" / "Company" → "person" / "company").
+ * Shared by execution, permission checks and action edits so they all read the same contact type.
+ */
+export function normalizeContactTypeFields(payload: Record<string, unknown>): Record<string, unknown> {
+  const normalized = { ...payload }
+  if (typeof normalized.type === 'string') {
+    normalized.type = normalized.type.toLowerCase()
+  }
+  if (typeof normalized.contactType === 'string') {
+    normalized.contactType = normalized.contactType.toLowerCase()
+  }
+  return normalized
+}
+
+/**
  * Check if a contact action has a name issue that prevents acceptance.
  * - create_contact (person): requires first+last name (2+ space-separated parts)
  * - link_contact: requires a non-empty contactName
@@ -10,13 +25,13 @@ export function hasContactNameIssue(action: {
   payload: Record<string, unknown>
 }): boolean {
   if (action.actionType === 'link_contact') {
-    const contactName = (action.payload.contactName as string) || ''
+    const contactName = typeof action.payload.contactName === 'string' ? action.payload.contactName : ''
     return contactName.trim().length === 0
   }
   if (action.actionType !== 'create_contact') return false
   const type = (action.payload.type as string) || 'person'
   if (type !== 'person') return false
-  const name = (action.payload.name as string) || ''
+  const name = typeof action.payload.name === 'string' ? action.payload.name : ''
   const { cleanedName } = stripTitleFromName(name)
   return cleanedName.trim().split(/\s+/).length < 2
 }

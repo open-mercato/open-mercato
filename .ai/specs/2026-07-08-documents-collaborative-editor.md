@@ -456,7 +456,11 @@ A second interceptor family guards undo against archive state: undoing `document
 
 Hocuspocus over WebSocket at `NEXT_PUBLIC_DOCUMENTS_COLLAB_URL`. Not an HTTP route. Auth via the short-lived v2 collab token; `onAuthenticate` enforces scope, origin, and tier; read-only is enforced at the message level. The message protocol is the standard Yjs sync + awareness protocol (opaque binary), bounded by `DOCUMENTS_COLLAB_MAX_PAYLOAD_BYTES`.
 
-### Named version save protocol
+The URL returned by the token route pins a collaboration generation for the lifetime of the local Y.Doc. The sidecar checks it against the loaded room before sync. An unversioned connection can join only generation 1. A stale connection must start again with a fresh document. A pending plain-text copy is offered for manual recovery and never merged automatically.
+
+### Save before archive, export or named version
+
+Before archiving or exporting an editable document, await the same save acknowledgement used by named versions. A failed save cancels the action. Read-only exports remain available and warn when uploaded images will be omitted. On a single-user conflict the editor keeps the latest local text read-only until the user can download a copy and explicitly reload.
 
 Named versions first await the active editor's durable-content save barrier. Single-user fallback drains its debounced/in-flight content writes using each returned optimistic-lock token. Collaboration sends a correlated `documents.content.save` stateless message (`requestId`: UUID); the authenticated sidecar expedites the normal store queue, preserving its mutex, CAS merge and Redis fanout. It responds only to that connection with `documents.content.saved` (`requestId`, `saved`: boolean). Success requires a confirmed materialized durable snapshot containing the requested Yjs state vector **and deletions**, even with concurrent collaborator edits. Socket sync or completion of a failed store hook is insufficient. Save failure, unavailable editor, disconnect or a 15-second acknowledgement timeout prevents the versions POST and success notification. Existing HTTP payloads and routes stay compatible; older sidecars time out safely until upgraded.
 
@@ -724,6 +728,8 @@ Integration fixtures are created and cleaned up by each test and never rely on s
 - The `OMDF1` Redis generation envelope predates the module's first release, so any future wire-version change requires a coordinated, non-overlapping sidecar rollout.
 
 ## Changelog
+
+- **2026-12-21** — [#13536](https://github.com/open-mercato/open-mercato/issues/13536) covers restore and draft recovery, save ordering, linked record insertion, comment links, mention identity, share pagination, template search and list ordering. List search is explicitly title-only. `lastActivityAt` includes body edits while `updatedAt` remains the metadata lock token. Share lists expose an optional `nextCursor` for the next bounded page.
 
 - **2026-10-26** — Issue #7837: require effective scoped `documents.view` for watch and mention recipients, including owners and retained shares, and revalidate at notification persistence. Missing authorization fails closed. Preserve hierarchical organization grants through the existing fresh scope resolver and consolidated feature policy. Keep mention grant decisions on the document relationship tier so revoked module access cannot downgrade retained editor shares or add redundant direct shares. Unit coverage includes owners, direct/role shares, managers, wildcard grants, inherited and denied organization access, service failure, share preservation, and real sidecar authorization; API regression coverage retains shares and subscriptions across view revocation, including an explicit mention grant request. Existing public signatures and database schema remain unchanged.
 

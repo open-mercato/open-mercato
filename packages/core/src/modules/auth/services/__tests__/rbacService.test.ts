@@ -12,7 +12,17 @@ import {
   applyAclFeatureOverrides,
   resetModuleContractOverridesForTests,
 } from '@open-mercato/shared/modules/overrides'
-import { buildOrgScopeUserCacheTag, buildOrgScopeTenantCacheTag } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  buildOrgScopeUserCacheTag,
+  buildOrgScopeTenantCacheTag,
+  resolveFeatureScopedOrganizationIds,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  isReadReplicaEligible,
+  registerReadReplicaRouter,
+  withReadReplica,
+} from '@open-mercato/shared/lib/db/read-routing'
 
 // Minimal mock of MikroORM EntityManager surface used by RbacService
 type MockEm = {
@@ -2687,6 +2697,86 @@ describe('RbacService', () => {
 
       await expect(service.loadAcl('user-1', { tenantId: 'tenant-home', organizationId: 'org-1' }))
         .resolves.toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+    })
+  })
+
+  describe('read-replica routing safety', () => {
+    afterEach(() => {
+      registerReadReplicaRouter(undefined)
+    })
+
+    it('pins DB-backed RBAC and organization-scope authorization lookups to the primary inside a read-replica scope', async () => {
+      registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
+      const observedDbEligibility: Array<{ op: string; eligible: boolean }> = []
+      const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      const tenantId = 'tenant-1'
+      const user = { id: 'user-1', tenantId, organizationId: orgId }
+      const role = { id: 'role-1', tenantId, deletedAt: null }
+
+      em.findOne.mockImplementation(async (entity: unknown) => {
+        observedDbEligibility.push({ op: 'findOne', eligible: isReadReplicaEligible() })
+        if (entity === User) return user
+        return null
+      })
+      em.find.mockImplementation(async (entity: unknown) => {
+        observedDbEligibility.push({ op: 'find', eligible: isReadReplicaEligible() })
+        if (entity === User) return [user]
+        if (entity === UserRole) return [{ user, role, deletedAt: null }]
+        if (entity === RoleAcl) {
+          return [{ role, tenantId, isSuperAdmin: false, featuresJson: ['customers.people.view'], organizationsJson: [orgId], deletedAt: null }]
+        }
+        if (entity === Organization) return [{ id: orgId, ancestorIds: [], descendantIds: [] }]
+        return []
+      })
+
+      const uncachedService = new RbacService(em as any, undefined, organizationHierarchyService)
+      const container = createContainer()
+      container.register({
+        em: asValue(em),
+        rbacService: asValue(uncachedService),
+      })
+
+      await withReadReplica(async () => {
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await uncachedService.loadAcl('user-1', { tenantId, organizationId: orgId })
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await uncachedService.loadAclWithEntityManager(em as any, 'user-1', { tenantId, organizationId: orgId })
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await uncachedService.tenantHasFeature(tenantId, 'customers.people.view', { organizationId: orgId })
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await uncachedService.filterUsersByOrganizationAccess(['user-1'], { tenantId, organizationId: orgId })
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await uncachedService.loadOrganizationAcls('user-1', tenantId, [orgId])
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await uncachedService.resolveFeatureOrganizationAccess('user-1', ['customers.people.view'], { tenantId })
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await resolveOrganizationScopeForRequest({
+          container,
+          auth: { sub: 'user-1', tenantId, orgId, roles: [] } as any,
+          selectedId: orgId,
+        })
+        expect(isReadReplicaEligible()).toBe(true)
+
+        await resolveFeatureScopedOrganizationIds({
+          em: em as any,
+          rbac: uncachedService,
+          subject: 'user-1',
+          tenantId,
+          organizationIds: [orgId],
+          requiredFeatures: ['customers.people.view'],
+        })
+        expect(isReadReplicaEligible()).toBe(true)
+      }, { source: 'api', module: 'auth' })
+
+      expect(observedDbEligibility.length).toBeGreaterThan(0)
+      expect(observedDbEligibility.every((entry) => entry.eligible === false)).toBe(true)
     })
   })
 

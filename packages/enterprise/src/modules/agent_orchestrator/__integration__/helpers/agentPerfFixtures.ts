@@ -26,10 +26,13 @@ export type AgentRunSeed = {
   agentId: string
   status?: 'running' | 'ok' | 'error' | 'cancelled'
   source?: AgentRunSource
+  input?: unknown
   latencyMs?: number
   createdAt: Date
   /** Forensic completion timestamp (TC-AGENT-HONESTY-001); null/absent = not stamped. */
   completedAt?: Date | null
+  costMinor?: number | null
+  currency?: string | null
 }
 
 export type AgentProposalSeed = {
@@ -51,11 +54,9 @@ export type AgentProposalSeed = {
 /**
  * A proposal the product could actually have produced.
  *
- * `normalizeProposalEnvelope` gives every persisted proposal at least one
- * option — a legacy `{ actions, confidence }` body is wrapped in a single
- * implicit one — and `dispose` REQUIRES `selectedOptionId` for an approve. A
- * seed with neither `options` nor `actions` is therefore a shape the runtime
- * never writes and that nothing can approve: the Caseload has no option to name,
+ * The runtime only ever persists the `{ options[] }` envelope, and `dispose`
+ * REQUIRES `selectedOptionId` for an approve. A seed without `options` is
+ * therefore a shape the runtime never writes and that nothing can approve: the Caseload has no option to name,
  * so it refuses the row before the request, and a hand-built request is refused
  * by the validator. Seeding the envelope is what makes these rows dispositionable.
  */
@@ -83,7 +84,7 @@ export async function insertAgentRunFixtures(rows: AgentRunSeed[]): Promise<stri
       chunk.forEach((row, index) => {
         const base = params.length
         tuples.push(
-          `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}::jsonb, $${base + 7}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10})`,
+          `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}::jsonb, $${base + 7}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12})`,
         )
         params.push(
           ids[start + index],
@@ -91,15 +92,17 @@ export async function insertAgentRunFixtures(rows: AgentRunSeed[]): Promise<stri
           row.organizationId,
           row.agentId,
           row.status ?? 'ok',
-          SEED_PAYLOAD,
+          row.input !== undefined ? JSON.stringify(row.input) : SEED_PAYLOAD,
           row.createdAt,
           row.completedAt ?? null,
           row.source ?? 'runtime',
           row.latencyMs ?? null,
+          row.costMinor ?? null,
+          row.currency ?? null,
         )
       })
       await client.query(
-        `insert into agent_runs (id, tenant_id, organization_id, agent_id, status, input, created_at, updated_at, completed_at, source, latency_ms)
+        `insert into agent_runs (id, tenant_id, organization_id, agent_id, status, input, created_at, updated_at, completed_at, source, latency_ms, cost_minor, currency)
          values ${tuples.join(', ')}`,
         params,
       )
@@ -144,6 +147,44 @@ export async function insertAgentProposalFixtures(rows: AgentProposalSeed[]): Pr
     }
   })
   return ids
+}
+
+/** Promoted run-level columns a spec may stamp on a seeded run. */
+export type AgentRunColumnStamp = {
+  invokerKind?: string | null
+  invokerUserId?: string | null
+  entryPoint?: string | null
+  channel?: string | null
+  correlationId?: string | null
+  definitionHash?: string | null
+  captureLevel?: string | null
+  integrityOutcome?: string | null
+  rawOutputKey?: string | null
+}
+
+const RUN_COLUMN_STAMP_COLUMNS: Record<keyof AgentRunColumnStamp, string> = {
+  invokerKind: 'invoker_kind',
+  invokerUserId: 'invoker_user_id',
+  entryPoint: 'entry_point',
+  channel: 'channel',
+  correlationId: 'correlation_id',
+  definitionHash: 'definition_hash',
+  captureLevel: 'capture_level',
+  integrityOutcome: 'integrity_outcome',
+  rawOutputKey: 'raw_output_key',
+}
+
+/** Stamps promoted run-level columns on a seeded run (only the keys given). */
+export async function stampAgentRunColumns(runId: string, stamp: AgentRunColumnStamp): Promise<void> {
+  const entries = (Object.keys(stamp) as Array<keyof AgentRunColumnStamp>).filter((key) => stamp[key] !== undefined)
+  if (entries.length === 0) return
+  const assignments = entries.map((key, index) => `${RUN_COLUMN_STAMP_COLUMNS[key]} = $${index + 2}`)
+  await withClient(async (client) => {
+    await client.query(`update agent_runs set ${assignments.join(', ')} where id = $1`, [
+      runId,
+      ...entries.map((key) => stamp[key]),
+    ])
+  })
 }
 
 /** Hard-deletes seeded agent_runs rows by id (best-effort cleanup). */

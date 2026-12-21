@@ -27,10 +27,21 @@ const RESOURCE_PATHS: Record<string, string> = {
   'sales.order': '/backend/sales/orders',
 }
 
+const RESOURCE_LINK_BUILDERS: Record<string, (resourceId: string) => string> = {
+  'staff.timesheets.time_entry': (resourceId) =>
+    `/backend/staff/time-tracking/entries?ids=${encodeURIComponent(resourceId)}`,
+  'staff.timesheets.time.entry': (resourceId) =>
+    `/backend/staff/time-tracking/entries?ids=${encodeURIComponent(resourceId)}`,
+}
+
 export function resolveRecordResourceLink(resourceKind: string, resourceId: string): string | undefined {
+  const trimmedId = resourceId.trim()
+  if (!trimmedId) return undefined
+  const builder = RESOURCE_LINK_BUILDERS[resourceKind]
+  if (builder) return builder(trimmedId)
   const basePath = RESOURCE_PATHS[resourceKind]
   if (!basePath) return undefined
-  return `${basePath}/${resourceId}`
+  return `${basePath}/${encodeURIComponent(trimmedId)}`
 }
 
 export function resolveRecordLockNotificationType(type: string) {
@@ -39,14 +50,15 @@ export function resolveRecordLockNotificationType(type: string) {
 
 export async function isConflictNotificationEnabled(
   ctx: ResolverContext,
-  _scope?: NotificationScope,
+  scope?: NotificationScope,
 ): Promise<boolean> {
   try {
     const em = (ctx.resolve('em') as EntityManager).fork()
-    const row = await em.findOne(ModuleConfig, {
-      moduleId: RECORD_LOCKS_MODULE_ID,
-      name: RECORD_LOCKS_SETTINGS_NAME,
-    })
+    const key = { moduleId: RECORD_LOCKS_MODULE_ID, name: RECORD_LOCKS_SETTINGS_NAME }
+    const tenantRow = scope?.tenantId
+      ? await em.findOne(ModuleConfig, { ...key, tenantId: scope.tenantId })
+      : null
+    const row = tenantRow ?? await em.findOne(ModuleConfig, { ...key, tenantId: null })
     const settings = normalizeRecordLockSettings(row?.valueJson ?? DEFAULT_RECORD_LOCK_SETTINGS)
     return settings.notifyOnConflict
   } catch {

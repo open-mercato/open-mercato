@@ -137,24 +137,27 @@ maybe('Workflows example authoring against PostgreSQL', () => {
     expect(results.sort()).toEqual(['already_exists', 'created'])
 
     const em = orm.em.fork()
-    await em.transactional(async (transaction) => {
-      await expect(authoring(transaction).createExampleDefinitionIfAbsent(transaction, otherOrg))
-        .rejects.toThrow('[internal] Workflow example version conflicts with an existing definition.')
-      expect(await transaction.count(WorkflowDefinition, {
-        tenantId: otherOrg.tenantId, organizationId: otherOrg.organizationId,
-      })).toBe(0)
-    })
+    expect(await authoring(em).createExampleDefinitionIfAbsent(em, otherOrg)).toBe('created')
     expect(await authoring(em).createExampleDefinitionIfAbsent(em, otherTenant)).toBe('created')
 
-    const rows = await orm.em.fork().find(WorkflowDefinition, { tenantId: input.tenantId })
-    expect(rows).toHaveLength(1)
-    expect(rows[0]).toMatchObject({
-      version: 1, organizationId: input.organizationId, lifecycle: 'published', enabled: true,
-      metadata: { category: 'Examples' }, definition,
-    })
-    expect(rows[0].metadata).not.toHaveProperty('generatedBy')
-    expect(rows[0].grantedFeatures).toBeNull()
-    expect(rows[0].createdBy).toBeNull()
+    const rows = await orm.em.fork().find(
+      WorkflowDefinition,
+      { tenantId: input.tenantId },
+      { orderBy: { organizationId: 'ASC' } },
+    )
+    expect(rows).toHaveLength(2)
+    expect(rows.map((row) => row.organizationId).sort()).toEqual(
+      [input.organizationId, otherOrg.organizationId].sort(),
+    )
+    for (const row of rows) {
+      expect(row).toMatchObject({
+        version: 1, lifecycle: 'published', enabled: true,
+        metadata: { category: 'Examples' }, definition,
+      })
+      expect(row.metadata).not.toHaveProperty('generatedBy')
+      expect(row.grantedFeatures).toBeNull()
+      expect(row.createdBy).toBeNull()
+    }
   })
 
   test('rejects invalid fixtures and a valid organization ID under another tenant', async () => {

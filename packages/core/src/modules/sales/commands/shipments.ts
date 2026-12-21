@@ -6,7 +6,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
+import { loadSnapshotCustomFields } from '../lib/snapshotCustomFields'
 import {
   normalizeCustomFieldResponse,
   normalizeCustomFieldValues,
@@ -52,7 +52,12 @@ import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/cur
 import { resolveDictionaryEntryValue } from '../lib/dictionaries'
 import { SHIPMENT_EXACT_AMOUNT_FIELDS } from '../lib/exactAmountFields'
 import { assertOrderCanBeCancelled, isCancelledOrderStatus } from '../lib/orderCancellationGuard'
-import { emitOrderLifecycleEventsForTransition, type OrderStatusTransition } from '../lib/orderLifecycleEvents'
+import {
+  applyOrderStatusTransitionState,
+  emitOrderLifecycleEventsForTransition,
+  notifyStaffOfCreatedOrder,
+  type OrderStatusTransition,
+} from '../lib/orderLifecycleEvents'
 import { assertRecurringOrderStatusAllowed } from '../lib/recurringOrderGuard'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -238,8 +243,12 @@ export async function loadShipmentSnapshot(em: EntityManager, id: string): Promi
     { populate: ['order', 'items', 'items.orderLine'] }
   )
   if (!shipment || !shipment.order) return null
+  return (await buildShipmentSnapshots(em, [shipment]))[0]
+}
+
+function shipmentSnapshotItems(shipment: SalesShipment) {
   const storedSnapshot = readShipmentItemsSnapshot(
-    (shipment as any).itemsSnapshot ?? (shipment as any).items_snapshot ?? null
+    shipment.itemsSnapshot ?? ('items_snapshot' in shipment ? shipment.items_snapshot : null)
   )
   const lineMap = new Map(
     Array.from(shipment.items ?? [])
@@ -250,65 +259,62 @@ export async function loadShipmentSnapshot(em: EntityManager, id: string): Promi
       .filter((entry): entry is [string, SalesOrderLine] => Boolean(entry))
   )
   const fallbackItems = buildShipmentItemSnapshots(Array.from(shipment.items ?? []), { lineMap })
-  const itemsSnapshot = storedSnapshot.length ? storedSnapshot : fallbackItems
-  const customFieldValues = await loadCustomFieldValues({
-    em,
-    entityId: E.sales.sales_shipment,
-    recordIds: [shipment.id],
-    tenantIdByRecord: { [shipment.id]: shipment.tenantId ?? null },
-    organizationIdByRecord: { [shipment.id]: shipment.organizationId ?? null },
+  return storedSnapshot.length ? storedSnapshot : fallbackItems
+}
+
+export async function buildShipmentSnapshots(em: EntityManager, shipments: SalesShipment[]): Promise<ShipmentSnapshot[]> {
+  const entries = shipments.filter((shipment) => shipment.order).map((shipment) => {
+    const itemsSnapshot = shipmentSnapshotItems(shipment)
+    const itemIds = itemsSnapshot.map((item) => item.id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    return { shipment, itemsSnapshot, itemIds }
   })
-  const customFields = customFieldValues[shipment.id]
-  const itemIds = itemsSnapshot
-    .map((item) => item.id)
-    .filter((id): id is string => typeof id === 'string' && id.length > 0)
-  const itemCustomFieldValues = itemIds.length
-    ? await loadCustomFieldValues({
-        em,
-        entityId: E.sales.sales_shipment_item,
-        recordIds: itemIds,
-        tenantIdByRecord: Object.fromEntries(itemIds.map((id) => [id, shipment.tenantId ?? null])),
-        organizationIdByRecord: Object.fromEntries(itemIds.map((id) => [id, shipment.organizationId ?? null])),
-      })
-    : {}
-  const itemCustomFields: Record<string, Record<string, unknown>> = {}
-  for (const id of itemIds) {
-    const normalized = normalizeCustomFieldResponse(itemCustomFieldValues[id])
-    if (normalized && Object.keys(normalized).length) itemCustomFields[id] = normalized
-  }
-  return {
-    id: shipment.id,
-    orderId: typeof shipment.order === 'string' ? shipment.order : shipment.order.id,
-    organizationId: shipment.organizationId,
-    tenantId: shipment.tenantId,
-    shipmentNumber: shipment.shipmentNumber ?? null,
-    shippingMethodId: shipment.shippingMethodId ?? null,
-    statusEntryId: shipment.statusEntryId ?? null,
-    status: shipment.status ?? null,
-    carrierName: shipment.carrierName ?? null,
-    trackingNumbers: shipment.trackingNumbers ? [...shipment.trackingNumbers] : null,
-    shippedAt: shipment.shippedAt ? shipment.shippedAt.toISOString() : null,
-    deliveredAt: shipment.deliveredAt ? shipment.deliveredAt.toISOString() : null,
-    weightValue: shipment.weightValue !== undefined && shipment.weightValue !== null ? Number(shipment.weightValue) : null,
-    weightUnit: shipment.weightUnit ?? null,
-    declaredValueNet:
-      shipment.declaredValueNet !== undefined && shipment.declaredValueNet !== null
-        ? Number(shipment.declaredValueNet)
-        : null,
-    declaredValueGross:
-      shipment.declaredValueGross !== undefined && shipment.declaredValueGross !== null
-        ? Number(shipment.declaredValueGross)
-        : null,
-    declaredValueNetExact: toNumericString(shipment.declaredValueNet),
-    declaredValueGrossExact: toNumericString(shipment.declaredValueGross),
-    currencyCode: shipment.currencyCode ?? null,
-    notesText: shipment.notesText ?? null,
-    metadata: shipment.metadata ? cloneJson(shipment.metadata) : null,
-    customFields: customFields && Object.keys(customFields).length ? customFields : null,
-    items: itemsSnapshot,
-    itemsSnapshot,
-    itemCustomFields: Object.keys(itemCustomFields).length ? itemCustomFields : null,
-  }
+  const itemRows = entries.flatMap(({ shipment, itemIds }) =>
+    itemIds.map((id) => ({ id, tenantId: shipment.tenantId, organizationId: shipment.organizationId })),
+  )
+  const customFieldValues = await loadSnapshotCustomFields(em, E.sales.sales_shipment, entries.map(({ shipment }) => shipment))
+  const itemCustomFieldValues = await loadSnapshotCustomFields(em, E.sales.sales_shipment_item, itemRows)
+  return entries.map(({ shipment, itemsSnapshot, itemIds }) => {
+    const customFields = customFieldValues[shipment.id]
+    const itemCustomFields: Record<string, Record<string, unknown>> = {}
+    for (const id of itemIds) {
+      const normalized = normalizeCustomFieldResponse(itemCustomFieldValues[id])
+      if (normalized && Object.keys(normalized).length) itemCustomFields[id] = normalized
+    }
+    return {
+      id: shipment.id,
+      orderId: typeof shipment.order === 'string' ? shipment.order : shipment.order.id,
+      organizationId: shipment.organizationId,
+      tenantId: shipment.tenantId,
+      shipmentNumber: shipment.shipmentNumber ?? null,
+      shippingMethodId: shipment.shippingMethodId ?? null,
+      statusEntryId: shipment.statusEntryId ?? null,
+      status: shipment.status ?? null,
+      carrierName: shipment.carrierName ?? null,
+      trackingNumbers: shipment.trackingNumbers ? [...shipment.trackingNumbers] : null,
+      shippedAt: shipment.shippedAt ? shipment.shippedAt.toISOString() : null,
+      deliveredAt: shipment.deliveredAt ? shipment.deliveredAt.toISOString() : null,
+      weightValue: shipment.weightValue !== undefined && shipment.weightValue !== null ? Number(shipment.weightValue) : null,
+      weightUnit: shipment.weightUnit ?? null,
+      declaredValueNet:
+        shipment.declaredValueNet !== undefined && shipment.declaredValueNet !== null
+          ? Number(shipment.declaredValueNet)
+          : null,
+      declaredValueGross:
+        shipment.declaredValueGross !== undefined && shipment.declaredValueGross !== null
+          ? Number(shipment.declaredValueGross)
+          : null,
+      declaredValueNetExact: toNumericString(shipment.declaredValueNet),
+      declaredValueGrossExact: toNumericString(shipment.declaredValueGross),
+      currencyCode: shipment.currencyCode ?? null,
+      notesText: shipment.notesText ?? null,
+      metadata: shipment.metadata ? cloneJson(shipment.metadata) : null,
+      customFields: customFields && Object.keys(customFields).length ? customFields : null,
+      items: itemsSnapshot,
+      itemsSnapshot,
+      itemCustomFields: Object.keys(itemCustomFields).length ? itemCustomFields : null,
+    }
+  })
 }
 
 export async function restoreShipmentSnapshot(em: EntityManager, snapshot: ShipmentSnapshot): Promise<void> {
@@ -486,6 +492,36 @@ async function loadOrder(
   return order
 }
 
+function assertOrderPaymentsNotFullyRefunded(
+  order: SalesOrder,
+  translate: Awaited<ReturnType<typeof resolveTranslations>>['translate'],
+  amountDecimalPlaces: number = DEFAULT_AMOUNT_DECIMAL_PLACES,
+): void {
+  const refundedAmount = parseDecimal(order.refundedTotalAmount) ?? toDecimal(0)
+  const paidAmount = parseDecimal(order.paidTotalAmount) ?? toDecimal(0)
+  const grandTotal = parseDecimal(order.grandTotalGrossAmount) ?? toDecimal(0)
+  const isFullyRefunded =
+    refundedAmount.gt(0) &&
+    coversGrandTotal(refundedAmount, paidAmount, amountDecimalPlaces) &&
+    coversGrandTotal(refundedAmount, grandTotal, amountDecimalPlaces)
+  if (isFullyRefunded) {
+    throw new CrudHttpError(422, {
+      error: translate(
+        'sales.shipments.create_order_refunded',
+        "Cannot create a shipment: the order's payments have been fully refunded.",
+      ),
+    })
+  }
+}
+
+async function lockAndReloadOrder(em: EntityManager, order: SalesOrder): Promise<SalesOrder> {
+  const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
+  await lockOrderBeforeLines(em, order)
+  const locked = await findOneWithDecryption(em, SalesOrder, { id: order.id, deletedAt: null, ...scope }, { refresh: true }, scope)
+  if (!locked) throw notFound('sales.shipments.not_found')
+  return locked
+}
+
 async function loadShippedTotals(
   em: EntityManager,
   order: SalesOrder,
@@ -619,8 +655,9 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
     let statusTransition = null as OrderStatusTransition | null
+    let createdNotificationOrder = null as SalesOrder | null
     const shipment = await em.transactional(async (tx) => {
-      const order = await loadOrder(tx, input.orderId, { tenantId: input.tenantId, organizationId: input.organizationId })
+      let order = await loadOrder(tx, input.orderId, { tenantId: input.tenantId, organizationId: input.organizationId })
       ensureSameScope(order, input.organizationId, input.tenantId)
       const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
       if (input.shippingMethodId) {
@@ -639,6 +676,14 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       // recalculates the order's fulfilled quantities, so a stale parent must 409
       // before we touch it.
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
+      order = await lockAndReloadOrder(tx, order)
+      await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
+      const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
+        code: order.currencyCode,
+        tenantId: order.tenantId,
+        organizationId: order.organizationId,
+      })
+      assertOrderPaymentsNotFullyRefunded(order, translate, amountDecimalPlaces)
       await assertShipmentOrderStatusAllowed(tx, order, input.documentStatusEntryId)
       if (input.documentStatusEntryId && !isCancelledOrderStatus(order.status)) {
         const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: input.tenantId, organizationId: input.organizationId })
@@ -738,6 +783,9 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
         statusTransition = { order, previousStatus: order.status ?? null }
         order.statusEntryId = input.documentStatusEntryId ?? null
         order.status = orderStatus
+        if (applyOrderStatusTransitionState(order, { previousStatus: statusTransition.previousStatus, nextStatus: orderStatus }).notifyCreated) {
+          createdNotificationOrder = order
+        }
         order.updatedAt = new Date()
       }
       if (input.lineStatusEntryId !== undefined) {
@@ -762,6 +810,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
     })
 
     if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
+    if (statusTransition && createdNotificationOrder) await notifyStaffOfCreatedOrder(ctx, createdNotificationOrder)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
       dataEngine,
@@ -830,10 +879,21 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for sales.shipments.create' })
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const { translate } = await resolveTranslations()
     await em.transactional(async (tx) => {
+      const scope = { tenantId: after.tenantId, organizationId: after.organizationId }
+      await lockSalesDocumentRow(tx, 'sales_orders', after.orderId, scope)
+      const order = await findOneWithDecryption(tx, SalesOrder, { id: after.orderId, ...scope }, { refresh: true }, scope)
+      if (order) {
+        const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
+          code: order.currencyCode,
+          tenantId: order.tenantId,
+          organizationId: order.organizationId,
+        })
+        assertOrderPaymentsNotFullyRefunded(order, translate, amountDecimalPlaces)
+      }
       await assertShipmentItemsStillShippable(tx, after)
       await restoreShipmentSnapshot(tx, after)
-      const order = await findOneWithDecryption(tx, SalesOrder, { id: after.orderId }, {}, { tenantId: after.tenantId, organizationId: after.organizationId })
       await tx.flush()
       if (order) {
         await recomputeFulfilledQuantities(tx, order)
@@ -887,6 +947,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     const { translate } = await resolveTranslations()
 
     let statusTransition = null as OrderStatusTransition | null
+    let createdNotificationOrder = null as SalesOrder | null
     const shipment = await em.transactional(async (tx) => {
       const shipmentEntity = await findOneWithDecryption(
         tx,
@@ -1065,6 +1126,9 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
         statusTransition = { order, previousStatus: order.status ?? null }
         order.statusEntryId = input.documentStatusEntryId ?? null
         order.status = orderStatus
+        if (applyOrderStatusTransitionState(order, { previousStatus: statusTransition.previousStatus, nextStatus: orderStatus }).notifyCreated) {
+          createdNotificationOrder = order
+        }
         order.updatedAt = new Date()
       }
       if (input.lineStatusEntryId !== undefined) {
@@ -1116,6 +1180,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     })
 
     if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
+    if (statusTransition && createdNotificationOrder) await notifyStaffOfCreatedOrder(ctx, createdNotificationOrder)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
       dataEngine,

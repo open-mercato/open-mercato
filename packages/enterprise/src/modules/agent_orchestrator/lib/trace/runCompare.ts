@@ -66,9 +66,40 @@ function diffRecords(left: Record<string, unknown>, right: Record<string, unknow
   return diffs
 }
 
-/** Changed `run.manifest` fields, keyed by manifest attribute name. A missing side reads as `null`. */
-export function diffManifests(left: RunManifestView | null, right: RunManifestView | null): FieldDiff[] {
-  return diffRecords({ ...(left ?? {}) }, { ...(right ?? {}) })
+/** Run-level facts held on `agent_runs` columns, keyed by column name. */
+export type RunFactsSource = {
+  definitionHash?: string | null
+  entryPoint?: string | null
+  channel?: string | null
+  correlationId?: string | null
+  invokerKind?: string | null
+  captureLevel?: string | null
+}
+
+export function runFactsRecord(run: RunFactsSource): Record<string, unknown> {
+  return {
+    definition_hash: run.definitionHash ?? null,
+    entry_point: run.entryPoint ?? null,
+    channel: run.channel ?? null,
+    correlation_id: run.correlationId ?? null,
+    invoker_kind: run.invokerKind ?? null,
+    capture_level: run.captureLevel ?? null,
+  }
+}
+
+/**
+ * Changed run facts: the promoted `agent_runs` columns (keyed by column name)
+ * followed by the `run.manifest` diagnostics (keyed by attribute name). A
+ * missing side reads as `null`.
+ */
+export function diffManifests(
+  left: { run: RunFactsSource; manifest: RunManifestView | null },
+  right: { run: RunFactsSource; manifest: RunManifestView | null },
+): FieldDiff[] {
+  return diffRecords(
+    { ...runFactsRecord(left.run), ...(left.manifest ?? {}) },
+    { ...runFactsRecord(right.run), ...(right.manifest ?? {}) },
+  )
 }
 
 /** The `gen_ai.request.*` view of an llm span's normalized metadata. */
@@ -489,7 +520,7 @@ function finiteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
-function sumOptionalNumbers(values: ReadonlyArray<number | null | undefined>): number | null {
+export function sumOptionalNumbers(values: ReadonlyArray<number | null | undefined>): number | null {
   let sum = 0
   let count = 0
   for (const value of values) {

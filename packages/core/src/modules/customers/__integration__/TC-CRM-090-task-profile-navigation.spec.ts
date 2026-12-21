@@ -1,6 +1,6 @@
-import { expect, test, type APIRequestContext, type Page, type Response } from '@playwright/test'
+import { expect, test as base, type APIRequestContext, type Page, type Response } from '@playwright/test'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
-import { acknowledgeGlobalNotices, login } from '@open-mercato/core/helpers/integration/auth'
+import { acknowledgeGlobalNotices, DEFAULT_CREDENTIALS, login } from '@open-mercato/core/helpers/integration/auth'
 import {
   createOrganizationFixture,
   createUserFixture,
@@ -51,7 +51,7 @@ async function writeOverride(
   expect(response.ok(), 'The interaction-mode override should update').toBeTruthy()
 }
 
-async function useInteractionMode(
+async function overrideInteractionMode(
   request: APIRequestContext,
   token: string,
   unified: boolean,
@@ -121,61 +121,97 @@ async function readTaskIds(request: APIRequestContext, token: string, endpoint: 
   return body?.items?.map((item) => item.todoId) ?? []
 }
 
-test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', () => {
-  for (const status of ['canceled', 'in_progress', 'waiting']) {
-    test(`preserves a native ${status} task through a compatibility-mode title edit`, async ({ page, request }, testInfo) => {
-      await login(page, 'admin')
-      const { setupToken, adminToken: token } = await getTaskFixtureTokens()
-      let personId: string | null = null
-      let taskId: string | null = null
-      let restoreMode: (() => Promise<void>) | null = null
-      try {
-        restoreMode = await useInteractionMode(request, setupToken, false)
-        personId = await createPersonFixture(request, token, {
-          firstName: 'Native', lastName: `status ${status} ${Date.now()}`, displayName: `Native ${status} fixture`,
-        })
-        taskId = await createTask(request, token, personId, `Native ${status}`, null, status)
-        const listPath = `${INTERACTIONS}?entityId=${personId}&interactionType=task&limit=100`
-        const readTask = async () => {
-          const response = await apiRequest(request, 'GET', listPath, { token })
+type NativeTask = {
+  token: string
+  personId: string
+  taskId: string
+  readTask: () => Promise<Record<string, unknown>>
+}
+
+const test = base.extend<{ nativeTaskStatus: string; nativeTask: NativeTask }>({
+  nativeTaskStatus: 'canceled',
+  nativeTask: async ({ page, request, baseURL, nativeTaskStatus }, runTest) => {
+    let token: string | null = null
+    let personId: string | null = null
+    let taskId: string | null = null
+    let restoreMode: (() => Promise<void>) | null = null
+    try {
+      await signInTaskActor(page, DEFAULT_CREDENTIALS.admin.email, DEFAULT_CREDENTIALS.admin.password)
+      const { setupToken, adminToken: sessionToken } = await getTaskFixtureTokens()
+      token = sessionToken
+      const { tenantId, organizationId } = getTokenContext(sessionToken)
+      if (!baseURL) throw new Error('[internal] The integration runner must provide a baseURL')
+      expect(tenantId).toBeTruthy()
+      expect(organizationId).toBeTruthy()
+      await page.context().addCookies([
+        { name: 'om_selected_tenant', value: tenantId, url: baseURL, sameSite: 'Lax' },
+        { name: 'om_selected_org', value: organizationId, url: baseURL, sameSite: 'Lax' },
+      ])
+      restoreMode = await overrideInteractionMode(request, setupToken, false)
+      personId = await createPersonFixture(request, sessionToken, {
+        firstName: 'Native', lastName: `status ${nativeTaskStatus} ${Date.now()}`, displayName: `Native ${nativeTaskStatus} fixture`,
+      })
+      taskId = await createTask(request, sessionToken, personId, `Native ${nativeTaskStatus}`, null, nativeTaskStatus)
+      const listPath = `${INTERACTIONS}?entityId=${personId}&interactionType=task&limit=100`
+      await runTest({
+        token: sessionToken,
+        personId,
+        taskId,
+        readTask: async () => {
+          const response = await apiRequest(request, 'GET', listPath, { token: sessionToken })
           expect(response.ok()).toBeTruthy()
           const body = await readJsonSafe<{ items?: Array<Record<string, unknown>> }>(response)
           const record = body?.items?.find((item) => item.id === taskId)
           expect(record).toBeTruthy()
           return record as Record<string, unknown>
-        }
-        const before = await readTask()
-        const merged = await apiRequest(request, 'GET', `/api/customers/interactions/tasks?entityId=${personId}`, { token })
-        expect(merged.ok()).toBeTruthy()
-        const mergedBody = await readJsonSafe<{ items?: Array<{ todoId: string; todoStatus?: string }> }>(merged)
-        expect(mergedBody?.items?.find((item) => item.todoId === taskId)?.todoStatus).toBe(status)
-        await page.goto(`/backend/customers/people-v2/${personId}?tab=tasks`)
-        const article = page.getByRole('article').filter({ hasText: `Native ${status}` })
-        await expect(article).toBeVisible()
-        if (status === 'canceled') await expect(article.getByRole('checkbox')).toBeDisabled()
-        await article.getByRole('button', { name: 'Edit', exact: true }).click()
-        const dialog = page.getByRole('dialog')
-        await expect(dialog).toBeVisible()
-        await dialog.getByRole('textbox', { name: /^Title(?:\s*\*)?$/ }).fill(`Renamed ${status}`)
-        const saved = page.waitForResponse((response) => response.url().split('?')[0].endsWith(INTERACTIONS)
-          && response.request().method() === 'PUT')
-        await dialog.press('Control+Enter')
-        expect((await saved).ok()).toBeTruthy()
-        await expect(dialog).toHaveCount(0)
-        const after = await readTask()
-        expect(after.title).toBe(`Renamed ${status}`)
-        expect(after.status).toBe(status)
-        expect({ ...after, title: before.title, updatedAt: before.updatedAt }).toEqual(before)
-        await page.reload()
-        const renamed = page.getByRole('article').filter({ hasText: `Renamed ${status}` })
-        await expect(renamed).toBeVisible()
-        if (status === 'canceled') await expect(renamed.getByRole('checkbox')).toBeDisabled()
-        await page.screenshot({ path: testInfo.outputPath(`compatibility-${status}-preserved.png`), fullPage: true })
+        },
+      })
+    } finally {
+      try {
+        if (taskId && token) await deleteEntityIfExists(request, token, INTERACTIONS, taskId)
       } finally {
-        if (taskId) await deleteEntityIfExists(request, token, INTERACTIONS, taskId)
-        if (personId) await deleteEntityIfExists(request, token, '/api/customers/people', personId)
-        await restoreMode?.()
+        try {
+          if (personId && token) await deleteEntityIfExists(request, token, '/api/customers/people', personId)
+        } finally {
+          await restoreMode?.()
+        }
       }
+    }
+  },
+})
+
+test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', () => {
+  for (const status of ['canceled', 'in_progress', 'waiting']) {
+    const statusTest = test.extend({ nativeTaskStatus: status })
+    statusTest(`preserves a native ${status} task through a compatibility-mode title edit`, async ({ page, request, nativeTask }, testInfo) => {
+      const { token, personId, taskId, readTask } = nativeTask
+      const before = await readTask()
+      const merged = await apiRequest(request, 'GET', `/api/customers/interactions/tasks?entityId=${personId}`, { token })
+      expect(merged.ok()).toBeTruthy()
+      const mergedBody = await readJsonSafe<{ items?: Array<{ todoId: string; todoStatus?: string }> }>(merged)
+      expect(mergedBody?.items?.find((item) => item.todoId === taskId)?.todoStatus).toBe(status)
+      await page.goto(`/backend/customers/people-v2/${personId}?tab=tasks`, { waitUntil: 'domcontentloaded' })
+      const article = page.getByRole('article').filter({ hasText: `Native ${status}` })
+      await expect(article).toBeVisible()
+      if (status === 'canceled') await expect(article.getByRole('checkbox')).toBeDisabled()
+      await article.getByRole('button', { name: 'Edit', exact: true }).click()
+      const dialog = page.getByRole('dialog')
+      await expect(dialog).toBeVisible()
+      await dialog.getByRole('textbox', { name: /^Title(?:\s*\*)?$/ }).fill(`Renamed ${status}`)
+      const saved = page.waitForResponse((response) => response.url().split('?')[0].endsWith(INTERACTIONS)
+        && response.request().method() === 'PUT')
+      await dialog.press('Control+Enter')
+      expect((await saved).ok()).toBeTruthy()
+      await expect(dialog).toHaveCount(0)
+      const after = await readTask()
+      expect(after.title).toBe(`Renamed ${status}`)
+      expect(after.status).toBe(status)
+      expect({ ...after, title: before.title, updatedAt: before.updatedAt }).toEqual(before)
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      const renamed = page.getByRole('article').filter({ hasText: `Renamed ${status}` })
+      await expect(renamed).toBeVisible()
+      if (status === 'canceled') await expect(renamed.getByRole('checkbox')).toBeDisabled()
+      await page.screenshot({ path: testInfo.outputPath(`compatibility-${status}-preserved.png`), fullPage: true })
     })
   }
 
@@ -194,7 +230,7 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
       let restoreMode: (() => Promise<void>) | null = null
 
       try {
-        restoreMode = await useInteractionMode(request, setupToken, unified)
+        restoreMode = await overrideInteractionMode(request, setupToken, unified)
         personIds.push(await createPersonFixture(request, token, {
           firstName: 'Task', lastName: `navigation ${stamp}`, displayName: personName,
         }))
@@ -279,7 +315,7 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
       }
 
       try {
-        restoreMode = await useInteractionMode(request, setupToken, unified)
+        restoreMode = await overrideInteractionMode(request, setupToken, unified)
         siblingOrganizationId = await createOrganizationFixture(request, setupToken, {
           name: `CRM-090 sibling ${stamp}`,
           tenantId,

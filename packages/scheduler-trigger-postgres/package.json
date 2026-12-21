@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/scheduler-trigger-postgres",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Deprecated compatibility entry point for @open-mercato/scheduler-provider-postgres",
   "license": "MIT",
   "type": "module",

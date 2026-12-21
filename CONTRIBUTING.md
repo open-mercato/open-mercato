@@ -177,29 +177,44 @@ On demand (not daily, not automatically) a maintainer cuts `main` into one batch
 > [!IMPORTANT]
 > **We cannot accept external contributions to the enterprise module.**
 
-The `@open-mercato/enterprise` package (`packages/enterprise/`) is commercial,
-proprietary software governed by its own [license](packages/enterprise/LICENSE.md) — not
-the open-source terms that cover the rest of this repository. Because of the licensing and
-intellectual-property / IP-transfer constraints around that package, **we are unable to
-review, accept, or merge pull requests that modify anything under `packages/enterprise/`**,
+The `@open-mercato/enterprise` package (`packages/enterprise/`) and commercial Enterprise
+provider/kit packages (`packages/enterprise-*/`, such as `enterprise-storage-*`,
+`enterprise-backup-storage-*`, `enterprise-queue-*`, `enterprise-kms-*`, and
+`enterprise-cache-*`) are commercial, proprietary software governed by their own
+[license](packages/enterprise/LICENSE.md) — not the open-source terms that cover the rest
+of this repository. Because of the licensing and intellectual-property / IP-transfer
+constraints around those packages, **we are unable to review, accept, or merge pull
+requests that modify anything under `packages/enterprise/` or `packages/enterprise-*/`**,
 even when they are otherwise high quality.
 
 What this means in practice:
 
 - Do not open PRs that add to, modify, refactor, or reverse-engineer files under
-  `packages/enterprise/`. They will be closed without merge.
+  `packages/enterprise/` or `packages/enterprise-*/`. They will be closed without merge.
 - The Contributor License Agreement (see [`apps/docs/cla.md`](apps/docs/cla.md)) governs
   contributions to the open-source projects only; it does not grant rights to the
   commercial enterprise codebase, so it cannot be used to upstream enterprise changes.
-- If you have found a bug in an enterprise module, please report it through your
-  commercial support channel or open an issue describing the problem (without proposing a
-  code change to the package).
+- If you have found a bug in an enterprise module or provider package, please report it
+  through your commercial support channel or open an issue describing the problem (without
+  proposing a code change to the package).
 - If you want to build or extend enterprise functionality, reach out about the
   [Open Mercato Partnership Program](packages/enterprise/README.md) and commercial
   licensing instead.
 
 Contributions to every other package and app in this repository are welcome — only the
-`packages/enterprise/` tree is off-limits.
+`packages/enterprise/` and `packages/enterprise-*/` trees are off-limits.
+
+### New Core Modules
+
+Only core-team members (the `ALLOWED_LOGINS` list in
+`scripts/ci/enterprise-contribution-guard.ts`) can add new files under
+`packages/core/src/modules/`. Fixes to existing core files are welcome, including new
+tests, migrations, migration snapshots and locale files they need, but new functionality
+from other contributors belongs in its own npm workspace package under `packages/` (for
+example `packages/<your-package>/src/modules/<your_module>/`, modeled on
+[`packages/cart`](packages/cart)). The `Enterprise Contribution Guard` check enforces this
+too and explains what to change in its job summary. If your fix to an existing core module
+really needs a new file, ask a core-team member to take over the PR.
 
 ### Package Previews
 
@@ -252,7 +267,7 @@ Two channels ship packages to npm:
 | **Release cut** (`release-cut.yml`) | a maintainer, from `main` | With `main` at `X.Y.Z`: creates `release/vX.Y.x` at `main`'s tip — or, with the optional `green_tag` input, at that `green/YYYY-MM-DD` tag — ensures the `backport release/vX.Y.x` and `backport main` labels, hands `main`'s leading `# Unreleased` changelog section to the line (at a green tag, only the entries for PRs the tag contains), and opens `chore(release): open X.(Y+1).0 on main`. Publishes nothing. |
 | **Release** (`release.yml`) | a maintainer, from a `release/vX.Y.x` branch | Picks the next version, stamps every public package, `apps/*`, the root manifest and `CHANGELOG.md`, commits that bump to the line and tags it `vX.Y.Z`. Publishes nothing — the tag starts Release publish. With `dry_run` it only rehearses the build and previews the release notes. |
 | **Release publish** (`release-publish.yml`) | the `vX.Y.Z` tag (automatically) | Runs **at the tagged commit**, so npm provenance attests exactly the code it ships. Waits for the `production` approval, checks the tag, resolves the dist-tag, builds, publishes to npm, opens `docs(changelog): add the X.Y.Z entry` on `main`, then creates the GitHub Release. |
-| **Backport** (`backport.yml`) | merging or labelling a PR | Cherry-picks a merged PR labelled `backport <branch>` into a PR on that branch. A conflict opens a draft with the conflict committed and instructions on the original PR. |
+| **Backport** (`backport.yml`) | merging or labelling a PR | Cherry-picks a merged PR labelled `backport <branch>` into a PR on that branch. A conflict still opens a normal (non-draft) PR with the conflict committed, and instructions on the original PR; the conflict is fixed during maintenance. |
 
 All four act as the **Open Mercato Assistant** GitHub App, so the PRs, commits and tags they create trigger CI and each other. Running a workflow by hand: Actions → pick it → *Run workflow* → *Use workflow from* = the branch → tick `dry_run` to rehearse → *Run workflow* (or `gh workflow run release.yml --ref release/v0.9.x -f dry_run=true`).
 
@@ -290,8 +305,19 @@ All four act as the **Open Mercato Assistant** GitHub App, so the PRs, commits a
 - **Release reports "already tagged but has no GitHub Release"**: an earlier publish never finished. Re-run that Release publish run, or Actions → Release publish → *Use workflow from* the tag `vX.Y.Z` → *Run workflow*. Backports merged since ship in the next patch.
 - **Never delete a release tag to start over.** A tagged version may already be partly on npm, and npm versions are immutable. Release refuses to re-ship an untagged version that already has packages on npm; restore the tag at its original commit and resume.
 - **Release cut refuses to re-run** because `main` moved after the line was cut: merge the existing `chore/open-vX.Y.0` PR, or delete the new line to cut again from the current `main`. A cut at a green tag re-runs safely from the same tag even after `main` moved: the line must still sit at the tag or at its single changelog commit, which changes only `CHANGELOG.md` and has the expected contents. A line with code changes or different notes is refused, including when no new notes need carrying.
-- **A backport conflicts, or the fix belongs elsewhere on the line**: the backport PR is an ordinary branch. Reset it to the line and write the fix where the code lives there (force-push, same PR), or close the draft and open a hand-written PR against the line. If the bug does not exist on the line, do not label the PR at all.
+- **A backport conflicts, or the fix belongs elsewhere on the line**: the backport PR is an ordinary branch. Reset it to the line and write the fix where the code lives there (force-push, same PR), or close it and open a hand-written PR against the line. If the bug does not exist on the line, do not label the PR at all.
 - **A hotfix cannot wait for `main`**: PR it directly against `release/vX.Y.x`, label it `backport main`, merge and release. Backport forward-ports it so later minors keep it.
+
+### Repairing a merged backport
+
+If a backport already merged and the release line still needs repair, give a release maintainer
+the upstream PR, the merged backport, and the failure on the line. The maintainer confirms the
+release route. Link that decision in the repair PR and include validation against the target
+release line. The Backport workflow owns the `backport` label.
+
+Record whether `main` needs a follow-up in the same PR. When `main` already contains the fix and
+the repair only adapts it to the release line, cite the upstream merge and keep the repair on
+that line. Use the urgent hotfix route above for a line-first fix that also needs to reach `main`.
 
 ### How Release picks the version and dist-tag
 
@@ -318,7 +344,7 @@ Patches usually ship with the generated notes, so **every PR needs a category la
 
 ### Rules for contributors and agents
 
-- **Every PR targets `main`.** Never push to `release/v*`; open a PR against one only for the can't-wait hotfix.
+- **Target `main` by default.** Never push to `release/v*`. See [When something goes wrong](#when-something-goes-wrong) for backport repairs and urgent hotfixes on a release line.
 - **A fix users of a released line need** gets `backport release/vX.Y.x` (newest line: `git branch -r --list 'origin/release/v*'`). Default for high-priority bugs, security fixes and regressions that exist on that line; never for features or refactors.
 - **Label the issue at triage and the PR when opening it** — only the PR's label triggers Backport. Agents copy it from issue to PR; label normalization never strips `backport …`.
 - **Review backport PRs as real PRs**: CI green *and* the change still makes sense in the line's code — a clean cherry-pick into a different context is the dangerous case. `qa-approved` is not copied to a backport.

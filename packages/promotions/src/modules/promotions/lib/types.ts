@@ -9,6 +9,8 @@
 // rename or restructure field names, optionality, or literal unions without following the
 // deprecation protocol in `BACKWARD_COMPATIBILITY.md`.
 
+import type { Money } from '@open-mercato/shared/lib/money'
+
 // ---------------------------------------------------------------------------
 // Public TypeScript Contract (rev 9 — new, W6)
 // ---------------------------------------------------------------------------
@@ -41,6 +43,12 @@ export interface EvaluateInput {
   customerOrderCount: number | null
   cartWeight: string | null
   codes: CodeRef[]
+  // In-process only (D-R5-PR5): the HTTP route's strict schema rejects both. Without both,
+  // no `delivery_method` rule matches and no `DELIVERY_DISCOUNT` resolves. `deliveryCost` is
+  // the GROSS delivery charge, tax included, in `currency` (D-R5-PR8, RL-23); a cost in
+  // another currency resolves no effect.
+  deliveryMethodCode?: string | null
+  deliveryCost?: Money | null
 }
 
 export type EffectBasis = 'net' | 'gross'
@@ -72,7 +80,7 @@ export interface CartDiscountEffect extends ResolvedEffectBase {
 }
 
 export interface DeliveryDiscountEffect extends ResolvedEffectBase {
-  type: 'DELIVERY_DISCOUNT'       // defined; unreachable in Release 4 (D-R4-14)
+  type: 'DELIVERY_DISCOUNT'       // resolved only with in-process delivery context; basis 'gross', amountNet = amountGross (D-R5-PR8): never a tax-exclusive figure
   deliveryMethodCode: string
   amountNet: string
   amountGross: string
@@ -109,6 +117,23 @@ export interface CodeUseResult { ok: true }
 // together match the union of the two keys, not their intersection; prefer `orderId` alone.
 export interface RevertCodeUseInput { cartId?: string; orderId?: string }
 export interface RevertCodeUseResult { ok: true; revertedCount: number }
+
+// Reinstatement (Release 5 PR1c). Order-keyed only. `blockedCount` counts rows refused
+// because reinstating them would overflow a cap or reuse a claimed voucher.
+export interface ReinstateCodeUseInput { orderId: string }
+export interface ReinstateCodeUseResult { ok: true; reinstatedCount: number; blockedCount: number }
+
+// `promotions.code.exhausted` payload (D-R5-PR2): one superset; consumers route on `reason`.
+// A `pool_exhausted` event carries no `orderId`.
+export interface CodeExhaustedPayload {
+  organizationId: string
+  tenantId: string
+  codeId: string
+  codeName?: string
+  orderId?: string
+  generatedCodeId?: string | null
+  reason: 'pool_exhausted' | 'generated_code_claimed' | 'code_cap_exceeded'
+}
 
 // Usage (D-R4-12, D-R4-26)
 export interface RegisterUsageInput {
@@ -203,6 +228,8 @@ export interface EvaluationContext {
   // defaults to 2 (the ISO 4217 default for the overwhelming majority of currencies) when
   // absent, so this field stays optional and no existing fixture builder needs updating.
   currencyFractionDigits?: number
+  deliveryMethodCode?: string | null
+  deliveryCost?: Money | null
 }
 
 // Enrichment output (SPEC-055 §Data Models "category" row / §API Contracts line ~722):
@@ -236,6 +263,8 @@ export interface EvaluationInput {
   // fixture/test omits it and gets the same default-2 behavior as before this field
   // existed (`lib/effect-resolvers.ts`'s `getCurrencyFractionDigits`).
   currencyFractionDigits?: number
+  deliveryMethodCode?: string | null
+  deliveryCost?: Money | null
 }
 
 // ---------------------------------------------------------------------------

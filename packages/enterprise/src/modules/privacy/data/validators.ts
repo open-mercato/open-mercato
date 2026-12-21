@@ -137,6 +137,49 @@ export const privacyMcpRecordRequestSchema = z
   .strict()
   .superRefine(requireIntakeIdentity)
 
+export const privacyRetentionSettingsQuerySchema = z
+  .object({
+    tenantId: uuidSchema.optional(),
+  })
+  .strict()
+
+export const privacyRetentionSettingsUpdateSchema = z
+  .object({
+    days: z.record(z.string().trim().min(1).max(200), z.union([z.null(), z.number().finite()])),
+    tenantId: uuidSchema.optional(),
+  })
+  .strict()
+
+export const privacyRetentionPreviewBodySchema = z
+  .object({
+    tenantId: uuidSchema.optional(),
+    scope: z.enum(['tenant', 'installation']).optional(),
+  })
+  .strict()
+
+export const privacyRetentionApplyBodySchema = z
+  .object({
+    planHash: z.string().trim().min(16).max(512),
+    tenantId: uuidSchema.optional(),
+  })
+  .strict()
+
+export const privacyRetentionScheduleBodySchema = z.object({}).strict()
+
+export const privacyTenantPurgePreviewBodySchema = z
+  .object({
+    tenantId: uuidSchema,
+  })
+  .strict()
+
+export const privacyTenantPurgeApplyBodySchema = z
+  .object({
+    tenantId: uuidSchema,
+    planHash: z.string().trim().min(16).max(512),
+    confirmationText: z.string().trim().min(1).max(200),
+  })
+  .strict()
+
 export type PrivacyStaffIntakeInput = z.infer<typeof privacyStaffIntakeSchema>
 export type PrivacyListQuery = z.infer<typeof privacyListQuerySchema>
 export type PrivacyResolveSubjectsInput = z.infer<typeof privacyResolveSubjectsSchema>
@@ -147,3 +190,9 @@ export type PrivacyActionConfirmInput = z.infer<typeof privacyActionConfirmSchem
 export type PrivacyActionApproveInput = z.infer<typeof privacyActionApproveSchema>
 export type PrivacyCloseRequestInput = z.infer<typeof privacyCloseRequestSchema>
 export type PrivacyMcpRecordRequestInput = z.infer<typeof privacyMcpRecordRequestSchema>
+export type PrivacyRetentionSettingsQuery = z.infer<typeof privacyRetentionSettingsQuerySchema>
+export type PrivacyRetentionSettingsUpdateInput = z.infer<typeof privacyRetentionSettingsUpdateSchema>
+export type PrivacyRetentionPreviewBodyInput = z.infer<typeof privacyRetentionPreviewBodySchema>
+export type PrivacyRetentionApplyBodyInput = z.infer<typeof privacyRetentionApplyBodySchema>
+export type PrivacyTenantPurgePreviewBodyInput = z.infer<typeof privacyTenantPurgePreviewBodySchema>
+export type PrivacyTenantPurgeApplyBodyInput = z.infer<typeof privacyTenantPurgeApplyBodySchema>

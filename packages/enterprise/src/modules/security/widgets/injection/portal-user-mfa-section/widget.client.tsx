@@ -2,7 +2,9 @@
 
 import * as React from 'react'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -57,11 +59,13 @@ function resetPath(customerUserId: string): string {
   return `/api/security/portal/users/${encodeURIComponent(customerUserId)}/mfa/reset`
 }
 
-function formatLastUsed(value: string | null, fallback: string): string {
-  if (!value) return fallback
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return fallback
-  return parsed.toLocaleString()
+function formatLastUsed(
+  value: string | null,
+  fallback: string,
+  locale: string,
+  settings: DisplaySettings,
+): string {
+  return formatDisplayDateTime(value, locale, settings) ?? fallback
 }
 
 type ResetDialogProps = {
@@ -155,6 +159,8 @@ function PortalMfaResetDialog({ open, submitting, onSubmit, onClose }: ResetDial
 
 function PortalUserMfaSection({ customerUserId }: { customerUserId: string }) {
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const { requireSudo } = useSudoChallenge()
   const [status, setStatus] = React.useState<PortalUserMfaStatus | null>(null)
   const [loading, setLoading] = React.useState(true)
@@ -298,7 +304,12 @@ function PortalUserMfaSection({ customerUserId }: { customerUserId: string }) {
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {t('security.admin.portalMfa.fields.lastUsed', 'Last used')}:{' '}
-                    {formatLastUsed(method.lastUsedAt, t('security.admin.portalMfa.lastUsedNever', 'Never'))}
+                    {formatLastUsed(
+                      method.lastUsedAt,
+                      t('security.admin.portalMfa.lastUsedNever', 'Never'),
+                      locale,
+                      dateLocaleSettings,
+                    )}
                   </p>
                 </div>
               ))}

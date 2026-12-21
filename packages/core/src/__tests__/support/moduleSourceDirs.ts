@@ -12,6 +12,7 @@ export const MOVED_CORE_MODULE_PACKAGES = [
   'customer-groups',
   'availability',
   'assisted-selling',
+  'ledger',
 ] as const
 
 function isDirectory(path: string): boolean {

@@ -130,3 +130,91 @@ describe('checkPrivacyCoverage', () => {
     expect(report.tablesChecked).toBe(0)
   })
 })
+
+describe('retention and tenant purge coverage', () => {
+  let root: string
+  const dataClass = {
+    id: 'records.entries',
+    subjectKinds: [],
+    tables: ['record_entries'],
+    handler: 'recordsPrivacy',
+    eraseMode: 'delete',
+  }
+  const schedule = { key: 'records:prune', name: 'Prune records', tables: ['record_entries'] }
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'om-privacy-retention-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('requires declarations only for detected modules in strict mode', async () => {
+    for (const [moduleId, file, source] of [
+      ['adapter', 'index.mts', 'export const metadata = {}'],
+      ['entities', 'data/entities.js', 'export const entities = []'],
+      ['helpers', 'index.ts', 'export const helper = () => true'],
+    ]) {
+      const filePath = path.join(root, moduleId, file)
+      fs.mkdirSync(path.dirname(filePath), { recursive: true })
+      fs.writeFileSync(filePath, source)
+    }
+    writeSnapshot(root, 'empty_snapshot', [])
+    writePrivacy(root, 'declared', { dataClasses: [] })
+
+    expect((await checkPrivacyCoverage({ moduleRoots: [root] })).ok).toBe(true)
+    const strict = await checkPrivacyCoverage({ moduleRoots: [root], requirePrivacyFile: true })
+    expect(strict.violations).toEqual(['adapter', 'empty_snapshot', 'entities'].map((moduleId) =>
+      expect.objectContaining({ code: 'missing_privacy_declaration', moduleId }),
+    ))
+  })
+
+  it.each([
+    [{}, 'missing_retention_policy'],
+    [{ retentionSetting: 'records.days' }, 'missing_retention_capability'],
+    [{ retentionPolicy: { mode: 'configurable' } }, 'invalid_retention_policy'],
+    [{ retentionPolicy: { mode: 'operational' } }, 'invalid_retention_policy'],
+    [{ retentionMinDays: 30 }, 'invalid_retention_policy'],
+    [{
+      retentionSetting: 'records.days',
+      capabilities: ['retention'],
+      retentionMinDays: 30,
+      retentionRecommendedDays: 29,
+    }, 'invalid_retention_policy'],
+    [{ retentionPolicy: { mode: 'operational', scheduleKeys: ['records:unknown'] } }, 'unknown_retention_schedule_key'],
+  ])('reports a focused coverage violation for class metadata %j', async (fields, code) => {
+    writeSnapshot(root, 'records', ['record_entries'])
+    writePrivacy(root, 'records', { dataClasses: [{ ...dataClass, ...fields }], operationalRetention: [schedule] })
+    const options = { moduleRoots: [root], requireRetentionPolicy: true }
+    expect((await checkPrivacyCoverage(options)).violations).toContainEqual(
+      expect.objectContaining({ code, moduleId: 'records' }),
+    )
+    if (code === 'missing_retention_policy') {
+      expect((await checkPrivacyCoverage({ moduleRoots: [root] })).ok).toBe(true)
+    }
+  })
+
+  it('validates retention schedule references and purge table ownership against the declaring snapshot', async () => {
+    writeSnapshot(root, 'records', ['record_entries'])
+    writeSnapshot(root, 'other', ['other_entries'])
+    writePrivacy(root, 'other', { dataClasses: [], exemptTables: { other_entries: { reason: 'Shared metadata' } } })
+    writePrivacy(root, 'records', {
+      dataClasses: [{ ...dataClass, retentionPolicy: { mode: 'operational', scheduleKeys: [schedule.key] } }],
+      operationalRetention: [{ ...schedule, tables: ['other_entries'] }],
+      tenantPurge: { other_entries: { kind: 'global', reason: 'Foreign table' } },
+    })
+    expect((await checkPrivacyCoverage({ moduleRoots: [root], requireRetentionPolicy: true })).violations)
+      .toEqual([
+        expect.objectContaining({ code: 'unknown_retention_table', table: 'other_entries' }),
+        expect.objectContaining({ code: 'unknown_tenant_purge_table', table: 'other_entries' }),
+      ])
+  })
+
+  it('reports repeated schedule keys', async () => {
+    writePrivacy(root, 'records', { dataClasses: [], operationalRetention: [schedule, schedule] })
+    expect((await checkPrivacyCoverage({ moduleRoots: [root] })).violations).toContainEqual(
+      expect.objectContaining({ code: 'duplicate_retention_schedule_key', moduleId: 'records' }),
+    )
+  })
+})

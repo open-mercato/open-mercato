@@ -69,7 +69,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Stream a captured artifact’s decrypted bytes',
       description:
-        'Streams the decrypted bytes of one AgentRunArtifact. Org-scoped; gated by agent_orchestrator.trace.view. Always served with an attachment disposition and a sandboxing CSP; the legacy ?download=1 flag is accepted and has no further effect.',
+        'Streams the decrypted bytes of one AgentRunArtifact. Org-scoped; gated by agent_orchestrator.trace.view. Always served with an attachment disposition and a sandboxing CSP.',
       responses: [{ status: 200, description: 'Artifact bytes' }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },

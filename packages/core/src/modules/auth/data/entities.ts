@@ -58,6 +58,11 @@ export class User {
   @Property({ name: 'kind', type: 'varchar', length: 20, default: 'human' })
   kind: UserKind = 'human'
 
+  // Personal display timezone (IANA). Null follows the organization default
+  // (see `.ai/specs/2026-05-18-date-locale-settings.md`).
+  @Property({ name: 'timezone', type: 'text', nullable: true })
+  timezone?: string | null
+
   @Property({ name: 'last_login_at', type: Date, nullable: true })
   lastLoginAt?: Date
 
@@ -227,6 +232,11 @@ export class UserRole {
 export type SessionSsoProvenance = { configId: string; configUpdatedAt: number }
 
 @Entity({ tableName: 'sessions' })
+@Index({ name: 'sessions_expires_at_idx', properties: ['expiresAt'] })
+@Index({
+  name: 'sessions_deleted_at_idx',
+  expression: 'create index "sessions_deleted_at_idx" on "sessions" ("deleted_at") where "deleted_at" is not null',
+})
 export class Session {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -254,6 +264,15 @@ export class Session {
 }
 
 @Entity({ tableName: 'password_resets' })
+@Index({ name: 'password_resets_expires_at_idx', properties: ['expiresAt'] })
+@Index({
+  name: 'password_resets_used_at_idx',
+  expression: 'create index "password_resets_used_at_idx" on "password_resets" ("used_at") where "used_at" is not null',
+})
+@Index({
+  name: 'password_resets_deleted_at_idx',
+  expression: 'create index "password_resets_deleted_at_idx" on "password_resets" ("deleted_at") where "deleted_at" is not null',
+})
 export class PasswordReset {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -516,6 +535,12 @@ export class ConsentEvent {
 
   @Property({ name: 'document_content_hash', type: 'text', nullable: true })
   documentContentHash?: string | null
+
+  @Property({ name: 'label_key', type: 'text', nullable: true })
+  labelKey?: string | null
+
+  @Property({ name: 'label_hash', type: 'text', nullable: true })
+  labelHash?: string | null
 
   @Property({ name: 'idempotency_key', type: 'text' })
   idempotencyKey!: string

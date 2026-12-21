@@ -24,6 +24,7 @@ import {
   CustomerRoleAcl,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { collectDefaultCustomerRoleFeatures } from './customerRoleAclSync'
+export { collectDefaultCustomerRoleFeatures }
 import { findCustomerRolesForGrant } from './customerRoleSlugs'
 import { isRegisteredModuleEntity } from './moduleEntityRegistration'
 
@@ -38,8 +39,9 @@ export async function ensureDefaultCustomerRoleAcls(
   em: EntityManager,
   tenantId: string,
   modules: Module[],
+  options: { precomputedFeaturesByRole?: Record<string, string[]> } = {},
 ): Promise<CustomerRoleAclSyncResult> {
-  const featuresByRole = collectDefaultCustomerRoleFeatures(modules)
+  const featuresByRole = options.precomputedFeaturesByRole ?? collectDefaultCustomerRoleFeatures(modules)
   const result: CustomerRoleAclSyncResult = { updatedRoleSlugs: [], addedFeatures: [] }
   const roleSlugs = Object.keys(featuresByRole)
   if (!roleSlugs.length) return result
@@ -68,6 +70,31 @@ export async function ensureDefaultCustomerRoleAcls(
     }
   }
   result.addedFeatures = Array.from(added)
-  await em.flush()
+  if (result.updatedRoleSlugs.length > 0) {
+    await em.flush()
+  }
   return result
+}
+
+export type CustomerRoleProvisioningState = {
+  count: number
+  latestUpdatedAt: Date | null
+}
+
+/**
+ * Row count and latest `updated_at` of `customer_roles`, across all tenants. The
+ * staff role ACL sync stores this next to its fingerprint so that customer roles
+ * provisioned after the last full sync are not skipped by `--if-changed`.
+ */
+export async function readCustomerRoleProvisioningState(em: EntityManager): Promise<CustomerRoleProvisioningState> {
+  if (!isRegisteredModuleEntity(em, CustomerRole, 'customer_accounts.CustomerRole')) {
+    return { count: 0, latestUpdatedAt: null }
+  }
+  const count = await em.count(CustomerRole, {})
+  const latest = await em.findOne(
+    CustomerRole,
+    { updatedAt: { $ne: null } },
+    { orderBy: { updatedAt: 'desc' }, fields: ['id', 'updatedAt'] },
+  )
+  return { count, latestUpdatedAt: latest?.updatedAt ?? null }
 }
