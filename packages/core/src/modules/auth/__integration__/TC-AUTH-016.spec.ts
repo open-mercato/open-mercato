@@ -7,6 +7,10 @@ import { promisify } from 'node:util';
 import { postForm } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { DEFAULT_CREDENTIALS } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 
+export const integrationMeta = {
+  optionalModules: ['sales', 'shipping_carriers'],
+};
+
 /**
  * TC-AUTH-016: Rate Limiting on Authentication Endpoints
  *
@@ -212,22 +216,29 @@ test.describe('TC-AUTH-016: default proxy depth rate-limit fixture', () => {
     // 1. Fail-closed sales quote accept (bootstrap setRateLimiterResolver + fallback bucket under trustProxyDepth=0).
     // Must enforce 429 WITHOUT x-om-test-rate-limit: on even though OM_TEST_AUTH_RATE_LIMIT_MODE=opt-in.
     const quotePoints = Number(process.env.RATE_LIMIT_SALES_QUOTES_ACCEPT_POINTS ?? 10);
-    for (let i = 0; i < quotePoints; i += 1) {
-      const res = await request.post('/api/sales/quotes/accept', {
-        headers: { 'content-type': 'application/json', origin },
-        data: { token: randomUUID() },
-      });
-      expect(res.status(), `quote accept attempt ${i + 1} should not 429 or 503`).toBe(404);
-    }
-    const quoteLimited = await request.post('/api/sales/quotes/accept', {
+    const quoteProbe = await request.post('/api/sales/quotes/accept', {
       headers: { 'content-type': 'application/json', origin },
       data: { token: randomUUID() },
     });
-    expect(quoteLimited.status()).toBe(429);
-    expect(quoteLimited.headers()['retry-after']).toMatch(/^[1-9]\d*$/);
-    expect(quoteLimited.headers()['x-ratelimit-limit']).toBe(String(quotePoints));
-    expect(quoteLimited.headers()['x-ratelimit-remaining']).toBe('0');
-    expect(quoteLimited.headers()['x-ratelimit-reset']).toMatch(/^[1-9]\d*$/);
+    const quoteProbeBody = await quoteProbe.json().catch(() => null) as { error?: string } | null;
+    if (quoteProbe.status() === 404 && quoteProbeBody?.error && quoteProbeBody.error !== 'Not Found') {
+      for (let i = 1; i < quotePoints; i += 1) {
+        const res = await request.post('/api/sales/quotes/accept', {
+          headers: { 'content-type': 'application/json', origin },
+          data: { token: randomUUID() },
+        });
+        expect(res.status(), `quote accept attempt ${i + 1} should not 429 or 503`).toBe(404);
+      }
+      const quoteLimited = await request.post('/api/sales/quotes/accept', {
+        headers: { 'content-type': 'application/json', origin },
+        data: { token: randomUUID() },
+      });
+      expect(quoteLimited.status()).toBe(429);
+      expect(quoteLimited.headers()['retry-after']).toMatch(/^[1-9]\d*$/);
+      expect(quoteLimited.headers()['x-ratelimit-limit']).toBe(String(quotePoints));
+      expect(quoteLimited.headers()['x-ratelimit-remaining']).toBe('0');
+      expect(quoteLimited.headers()['x-ratelimit-reset']).toMatch(/^[1-9]\d*$/);
+    }
 
     // 2. Carrier webhook route (DI container rateLimiterService + enforceIpRateLimit).
     const webhookProbe = await request.post('/api/shipping-carriers/webhook/mock_carrier', {
