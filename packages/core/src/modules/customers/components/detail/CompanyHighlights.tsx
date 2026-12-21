@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { FormHeader } from '@open-mercato/ui/backend/forms'
 import { VersionHistoryAction } from '@open-mercato/ui/backend/version-history'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -73,6 +74,7 @@ export function CompanyHighlights({
   createdByUserId,
   createdByName,
 }: CompanyHighlightsProps) {
+  const readOnly = useDetailReadOnly()
   const t = useT()
   const historyFallbackId =
     profile?.id && profile.id !== company.id ? profile.id : undefined
@@ -112,9 +114,7 @@ export function CompanyHighlights({
             containerClassName="max-w-full"
           />
         }
-        onDelete={() => {
-          onDelete()
-        }}
+        onDelete={readOnly ? undefined : onDelete}
         isDeleting={isDeleting}
         deleteLabel={t('customers.companies.detail.actions.delete', 'Delete company')}
       />

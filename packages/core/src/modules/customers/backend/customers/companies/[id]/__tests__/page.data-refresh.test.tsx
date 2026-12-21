@@ -20,6 +20,10 @@ let disposeErrorReporter: (() => void) | undefined
 let latestActivitiesRefresh: (() => void | Promise<void>) | undefined
 
 
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ isReady: true, payload: { grantedFeatures: ['customers.*'] } }),
+}))
+
 jest.mock('next/link', () => ({
   __esModule: true,
   default: ({ children, href, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => (
