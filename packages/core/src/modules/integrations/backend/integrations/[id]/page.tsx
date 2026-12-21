@@ -69,7 +69,7 @@ import { translateCredentialFields } from '../credential-translations'
 import { localizeIntegrationHealthMessage, resolveIntegrationHealthDiagnostic } from '../detail-page-health'
 import {
   collectCredentialFieldValidationErrors,
-  type CredentialValidationErrorKind,
+  createCredentialValidationMessageBuilder,
 } from '../../../lib/credentials-field-validation'
 import { useIntegrationCredentialsFeatureAccess } from '../useIntegrationCredentialsFeatureAccess'
 import { OAuthGrantReauthBanner, resolveOAuthGrantReconnectHref } from '../../../components/OAuthGrantReauthBanner'
@@ -877,25 +877,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   const credentialSchema = React.useMemo(() => (
     z.object({}).passthrough().superRefine((rawValues, ctx) => {
       const values = rawValues as Record<string, unknown>
-      const buildMessage = (field: { key: string; label: string }, kind: CredentialValidationErrorKind) => {
-        switch (kind) {
-          case 'boolean':
-            return t('integrations.detail.credentials.validation.boolean', 'Select a valid value.')
-          case 'required':
-            return t('integrations.detail.credentials.validation.required', '{field} is required.', { field: field.label })
-          case 'tooLong':
-            return t('integrations.detail.credentials.validation.tooLong', 'Value is too long.')
-          case 'url':
-            return t('integrations.detail.credentials.validation.url', '{field} must be a valid http(s) URL.', { field: field.label })
-          case 'email':
-            return t('integrations.detail.credentials.validation.email', '{field} must be a valid email address.', { field: field.label })
-          case 'option':
-            return t('integrations.detail.credentials.validation.option', 'Select one of the available options.')
-          case 'text':
-          default:
-            return t('integrations.detail.credentials.validation.text', 'Enter a valid value.')
-        }
-      }
+      const buildMessage = createCredentialValidationMessageBuilder(t)
       const fieldErrors = collectCredentialFieldValidationErrors(
         { fields: editableCredentialFields },
         values,

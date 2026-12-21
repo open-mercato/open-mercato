@@ -27,6 +27,7 @@ import {
 import {
   collectCredentialFieldValidationErrors,
   collectCredentialUrlValidationErrors,
+  createCredentialValidationMessageBuilder,
   integrationCredentialsValidatorKey,
   type EffectiveCredentialsValidator,
 } from '../../../lib/credentials-field-validation'
@@ -431,8 +432,18 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
       },
     )
     if (Object.keys(schemaFieldErrors).length > 0) {
+      const { translate } = await resolveTranslations()
+      const localizedFieldErrors = collectCredentialFieldValidationErrors(
+        schema,
+        payloadData.credentials,
+        {
+          rejectExplicitEmptyRequired: true,
+          preservedSecretFields,
+          buildMessage: createCredentialValidationMessageBuilder(translate),
+        },
+      )
       return NextResponse.json(
-        { error: 'Invalid credentials payload', details: { fieldErrors: schemaFieldErrors } },
+        { error: 'Invalid credentials payload', details: { fieldErrors: localizedFieldErrors } },
         { status: 422 },
       )
     }

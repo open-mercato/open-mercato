@@ -83,6 +83,37 @@ export type CredentialValidationMessageBuilder = (
   kind: CredentialValidationErrorKind,
 ) => string
 
+export type CredentialValidationTranslator = (
+  key: string,
+  fallback?: string,
+  params?: Record<string, string | number>,
+) => string
+
+export function createCredentialValidationMessageBuilder(
+  translate: CredentialValidationTranslator,
+): CredentialValidationMessageBuilder {
+  return (field, kind) => {
+    const fieldName = field.label || field.key
+    switch (kind) {
+      case 'boolean':
+        return translate('integrations.detail.credentials.validation.boolean', 'Select a valid value.')
+      case 'required':
+        return translate('integrations.detail.credentials.validation.required', '{field} is required.', { field: fieldName })
+      case 'tooLong':
+        return translate('integrations.detail.credentials.validation.tooLong', 'Value is too long.')
+      case 'url':
+        return translate('integrations.detail.credentials.validation.url', '{field} must be a valid http(s) URL.', { field: fieldName })
+      case 'email':
+        return translate('integrations.detail.credentials.validation.email', '{field} must be a valid email address.', { field: fieldName })
+      case 'option':
+        return translate('integrations.detail.credentials.validation.option', 'Select one of the available options.')
+      case 'text':
+      default:
+        return translate('integrations.detail.credentials.validation.text', 'Enter a valid value.')
+    }
+  }
+}
+
 const defaultValidationMessageBuilder: CredentialValidationMessageBuilder = (field, kind) => {
   const name = field.label || field.key
   switch (kind) {

@@ -33,7 +33,13 @@ jest.mock('@open-mercato/shared/modules/integrations/types', () => ({
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
     t: (key: string) => key,
-    translate: (key: string, fallback?: string) => fallback ?? key,
+    translate: (key: string, fallback?: string, params?: Record<string, string | number>) => {
+      const template = fallback ?? key
+      if (!params) return template
+      return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+        Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
+      )
+    },
   })),
 }))
 
@@ -1086,6 +1092,33 @@ describe('integrations credentials PUT route — schema validation (issue #5815)
       details: { fieldErrors: { fromAddress: 'From address must be a valid email address.' } },
     })
     expect(JSON.stringify(body)).not.toContain(invalidEmail)
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(emitIntegrationsEvent).not.toHaveBeenCalled()
+  })
+
+  it('localizes server-side field validation errors for non-English locales', async () => {
+    const { resolveTranslations } = jest.requireMock('@open-mercato/shared/lib/i18n/server') as {
+      resolveTranslations: jest.Mock
+    }
+    const polishDictionary: Record<string, string> = {
+      'integrations.detail.credentials.validation.email': 'Pole „{field}” musi zawierać prawidłowy adres e-mail.',
+    }
+    resolveTranslations.mockResolvedValueOnce({
+      t: (key: string) => polishDictionary[key] ?? key,
+      translate: (key: string, fallback?: string, params?: Record<string, string | number>) => {
+        const template = polishDictionary[key] ?? fallback ?? key
+        if (!params) return template
+        return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+          Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
+        )
+      },
+    })
+    const response = await putForActive({ region: 'eu-west-2', fromAddress: 'not-an-email' })
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body.details.fieldErrors.fromAddress).toBe(
+      'Pole „From address” musi zawierać prawidłowy adres e-mail.',
+    )
     expect(saveMock).not.toHaveBeenCalled()
     expect(emitIntegrationsEvent).not.toHaveBeenCalled()
   })
