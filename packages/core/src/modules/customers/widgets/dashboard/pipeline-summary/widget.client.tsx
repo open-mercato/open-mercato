@@ -27,7 +27,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('dashboards').child({ component: 'pipeline-summary' })
 
-async function fetchPipelineData(settings: PipelineSummarySettings, fetchWidgetData: WidgetDataFetcher, vocabulary: DealStatusVocabulary): Promise<WidgetDataResponse> {
+async function fetchPipelineData(settings: PipelineSummarySettings, fetchWidgetData: WidgetDataFetcher, vocabulary?: DealStatusVocabulary): Promise<WidgetDataResponse> {
   return fetchWidgetData<WidgetDataResponse>(buildPipelineDataRequest(settings, vocabulary))
 }
 
@@ -51,8 +51,12 @@ const PipelineSummaryWidget: React.FC<DashboardWidgetComponentProps<PipelineSumm
 }) => {
   const t = useT()
   const locale = useLocale()
-  const { vocabulary, isLoading: vocabularyLoading, isError: vocabularyError } = useDealStatusVocabulary()
   const hydrated = React.useMemo(() => hydrateSettings(settings), [settings])
+  const needsVocabulary = mode === 'view' && hydrated.statusScope === 'open'
+  const statusQuery = useDealStatusVocabulary({ enabled: needsVocabulary })
+  const vocabulary = needsVocabulary ? statusQuery.vocabulary : undefined
+  const vocabularyLoading = needsVocabulary && statusQuery.isLoading
+  const vocabularyError = needsVocabulary && statusQuery.isError
   const [data, setData] = React.useState<BarChartDataItem[]>([])
   const [currency, setCurrency] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
@@ -85,8 +89,9 @@ const PipelineSummaryWidget: React.FC<DashboardWidgetComponentProps<PipelineSumm
   }, [hydrated, fetchWidgetData, onRefreshStateChange, t, vocabulary, vocabularyLoading, vocabularyError])
 
   React.useEffect(() => {
+    if (mode !== 'view') return
     refresh().catch(() => {})
-  }, [refresh, refreshToken])
+  }, [mode, refresh, refreshToken])
 
   if (mode === 'settings') {
     return (
@@ -125,6 +130,11 @@ const PipelineSummaryWidget: React.FC<DashboardWidgetComponentProps<PipelineSumm
     )
   }
 
+  const chartLoading = vocabularyLoading || (!vocabularyError && loading)
+  const chartError = vocabularyError
+    ? t('customers.settings.dealStatusVocabulary.errorLoad', 'Failed to load deal status vocabulary.')
+    : error
+
   return (
     <div className="flex flex-col h-full">
       <div className="flex justify-end mb-2">
@@ -139,15 +149,15 @@ const PipelineSummaryWidget: React.FC<DashboardWidgetComponentProps<PipelineSumm
           index="stage"
           categories={['Value']}
           categoryLabels={{ Value: t('dashboards.analytics.labels.value', 'Value') }}
-          loading={vocabularyLoading || (!vocabularyError && loading)}
-          error={vocabularyError ? t('customers.settings.dealStatusVocabulary.errorLoad', 'Failed to load deal status vocabulary.') : error}
+          loading={chartLoading}
+          error={chartError}
           valueFormatter={money.formatCompact}
           colors={['violet']}
           showLegend={false}
           emptyMessage={t('dashboards.analytics.widgets.pipelineSummary.empty', 'No deal data for this period')}
         />
       </div>
-      <UnlabelledAmountNotice currency={currency} loading={vocabularyLoading || (!vocabularyError && loading)} error={vocabularyError ? t('customers.settings.dealStatusVocabulary.errorLoad', 'Failed to load deal status vocabulary.') : error} />
+      <UnlabelledAmountNotice currency={currency} loading={chartLoading} error={chartError} />
     </div>
   )
 }

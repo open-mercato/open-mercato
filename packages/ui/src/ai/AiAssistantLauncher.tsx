@@ -258,7 +258,7 @@ function AiAssistantLauncherContent({
     deepLinkHandledRef.current = deepLinkConversationId
     let cancelled = false
     apiCall<{ conversation: { agentId: string } }>(
-      `/api/ai_assistant/ai/conversations/${deepLinkConversationId}`,
+      `/api/ai_assistant/ai/conversations/${encodeURIComponent(deepLinkConversationId)}`,
       { headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' } },
     )
       .then((res) => {

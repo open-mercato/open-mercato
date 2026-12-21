@@ -33,6 +33,7 @@ import { RECONCILIATION_KEY, readReconciliation, reconciliationResponse, storeRe
 import { decimalToNumber, parseDecimal, resolveExactDecimal, resolveIsoCurrencyDecimalPlaces, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyDecimalPlaces, type CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
 import { restoreMoney } from '@open-mercato/shared/lib/money'
+import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import {
   alignCapturedAmountWithStatus,
   assertCaptureWithinRemainingExact,
@@ -72,10 +73,20 @@ function reportErrorSafely(error: unknown, code: string): void {
   }
 }
 
-function assertManualActionAllowed(action: ManualGatewayAction, transaction: GatewayTransaction): void {
+const manualActionStatusErrors = {
+  capture: ['payment_gateways.errors.captureStatus', 'Cannot capture a payment in status "{status}"'],
+  refund: ['payment_gateways.errors.refundStatus', 'Cannot refund a payment in status "{status}"'],
+  cancel: ['payment_gateways.errors.cancelStatus', 'Cannot cancel a payment in status "{status}"'],
+} as const
+
+function assertManualActionAllowed(action: ManualGatewayAction, transaction: GatewayTransaction, translate: TranslateWithFallbackFn): void {
   const current = transaction.unifiedStatus as UnifiedPaymentStatus
   if (!canApplyManualAction(action, current)) {
-    throw conflict(`Cannot ${action} a payment in status "${current}"`)
+    const [key, fallback] = manualActionStatusErrors[action]
+    throw new CrudHttpError(409, {
+      code: 'payment_invalid_status',
+      error: translate(key, fallback, { status: translate(`payment_gateways.status.${current}`, current) }),
+    })
   }
 }
 
@@ -288,6 +299,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     afterCommit: (transaction: GatewayTransaction, result: TResult) => Promise<void>
   }): Promise<TResult> {
     const transaction = await findTransactionOrThrow(input.transactionId, input.scope)
+    const translate = await resolvePaymentGatewayTranslator()
     const prepared = await preparePaymentOperation({
       em,
       transactionId: transaction.id,
@@ -297,7 +309,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       payload: input.payload,
       scope: input.scope,
       assertInitialAllowed: () => {
-        assertManualActionAllowed(input.action, transaction)
+        assertManualActionAllowed(input.action, transaction, translate)
         input.assertInitialAllowed?.(transaction)
       },
     })
@@ -381,9 +393,8 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           const current = await findTransactionOrThrow(input.transactionId, input.scope, tx, {
             lockMode: LockMode.PESSIMISTIC_WRITE,
           })
-          assertManualActionAllowed(input.action, current)
+          assertManualActionAllowed(input.action, current, translate)
           if (toDecimal(current.capturedAmount ?? '0').gt(0)) {
-            const translate = await resolvePaymentGatewayTranslator()
             throw new CrudHttpError(409, {
               code: 'payment_cancel_captured_funds',
               error: translate(

@@ -57,7 +57,7 @@ export function ConversationShareDialog({ open, onOpenChange, conversationId }: 
   const [removingId, setRemovingId] = React.useState<string | null>(null)
   const [error, setError] = React.useState<string | null>(null)
 
-  const baseUrl = `/api/ai_assistant/ai/conversations/${conversationId}/participants`
+  const baseUrl = `/api/ai_assistant/ai/conversations/${encodeURIComponent(conversationId)}/participants`
 
   const fetchParticipants = React.useCallback(async () => {
     setLoading(true)

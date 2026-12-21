@@ -110,7 +110,7 @@ describe('InlineActivityComposer', () => {
         scheduledAt: null,
         [timestampField]: new Date(2026, 0, day, 9, 30).toISOString(),
       }
-      expect(runGuardedMutation).toHaveBeenCalledWith(expect.any(Function), payload)
+      expect(runGuardedMutation).toHaveBeenCalledWith(expect.any(Function), payload, expect.any(Function))
       expect(apiCallOrThrow).toHaveBeenCalledWith('/api/customers/interactions', expect.objectContaining({
         method: 'POST',
         body: JSON.stringify(payload),
@@ -141,8 +141,69 @@ describe('InlineActivityComposer', () => {
         status: 'done',
         occurredAt: submitTime.toISOString(),
         scheduledAt: null,
-      }))
+      }), expect.any(Function))
     })
+  })
+
+  it('refreshes once after a direct save even when the runner also reports success', async () => {
+    const onActivityCreated = jest.fn()
+    const runGuardedMutation = jest.fn(async <Result,>(
+      operation: () => Promise<Result>,
+      _payload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ) => {
+      const result = await operation()
+      await onSuccess?.()
+      return result
+    })
+    renderWithProviders(
+      <InlineActivityComposer entityType="person" entityId="person-1"
+        onActivityCreated={onActivityCreated} runGuardedMutation={runGuardedMutation} />,
+    )
+    fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: 'Spoke to the customer' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+
+    await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
+    await act(async () => { await Promise.resolve() })
+    expect(onActivityCreated).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['clears the submitted draft', null, null, ''],
+    ['keeps a draft typed after the failure', 'A newer note', null, 'A newer note'],
+    ['keeps a draft whose type changed after the failure', null, 'Email', 'Spoke to the customer'],
+  ])('refreshes and %s when the conflict UI later retries a rejected save successfully', async (_label, typedAfterFailure, typeAfterFailure, expectedText) => {
+    const onActivityCreated = jest.fn()
+    let replayOnSuccess: (() => void | Promise<void>) | undefined
+    const runGuardedMutation = jest.fn(async <Result,>(
+      _operation: () => Promise<Result>,
+      _payload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<Result> => {
+      replayOnSuccess = onSuccess
+      throw new Error('[internal] blocked by a mutation guard')
+    })
+    renderWithProviders(
+      <InlineActivityComposer entityType="person" entityId="person-1"
+        onActivityCreated={onActivityCreated} runGuardedMutation={runGuardedMutation} />,
+    )
+    fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: 'Spoke to the customer' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+    await waitFor(() => expect(runGuardedMutation).toHaveBeenCalledTimes(1))
+    await act(async () => { await Promise.resolve() })
+    expect(onActivityCreated).not.toHaveBeenCalled()
+    expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue('Spoke to the customer')
+    if (typedAfterFailure) {
+      fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: typedAfterFailure } })
+    }
+    if (typeAfterFailure) {
+      fireEvent.click(screen.getByRole('button', { name: typeAfterFailure, exact: true }))
+    }
+
+    await act(async () => { await replayOnSuccess?.() })
+
+    expect(onActivityCreated).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue(expectedText)
   })
 
   it.each([false, true])('saves a named task with its full description (canonical=%s)', async (useCanonicalInteractions) => {
