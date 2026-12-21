@@ -119,7 +119,7 @@ test('TC-LOCK-13499: incoming notifications show authorized CRM fields', async (
     }
 
     await setAuthSessionCookies(page, reader, { baseUrl: instance.baseUrl })
-    await page.goto(`${instance.baseUrl}/backend/customers/deals/${created[2].resourceId}`)
+    await page.goto(`${instance.baseUrl}/backend/customers/companies`)
     await page.getByRole('button', { name: /notifications/i }).click()
     const panel = page.getByRole('dialog', { name: 'Notifications', exact: true })
     for (const fixture of fixtures) {
