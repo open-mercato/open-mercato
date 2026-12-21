@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { POST } from '@open-mercato/core/modules/shipping_carriers/api/cancel/route'
+import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import {
   CarrierShipmentNotFoundError,
   ShipmentCancelInProgressError,
@@ -208,6 +209,39 @@ describe('shipping carrier cancel route', () => {
     expect(await response.json()).toEqual({
       error: 'Shipment cannot be cancelled in its current status: cancelled',
     })
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
+  })
+
+  it('returns 503 for transient_db advisory lock failure without reporting an upstream error', async () => {
+    cancelShipmentMock.mockRejectedValueOnce(
+      new AdvisoryLockUnavailableError('transient_db', `shipping_carriers:cancel:${tenantId}:${organizationId}:${shipmentId}`),
+    )
+
+    const response = await POST(createMockRequest(validCancelPayload))
+
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({
+      error: 'Service temporarily unavailable. Please try again in a moment.',
+    })
+    expect(translateMock).toHaveBeenCalledWith(
+      'api.errors.serviceUnavailable',
+      'Service temporarily unavailable. Please try again in a moment.',
+    )
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
+  })
+
+  it('returns 500 for commit_unknown advisory lock failure without reporting an upstream error', async () => {
+    cancelShipmentMock.mockRejectedValueOnce(
+      new AdvisoryLockUnavailableError('commit_unknown', `shipping_carriers:cancel:${tenantId}:${organizationId}:${shipmentId}`),
+    )
+
+    const response = await POST(createMockRequest(validCancelPayload))
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({
+      error: 'Internal server error',
+    })
+    expect(translateMock).toHaveBeenCalledWith('api.errors.internal', 'Internal server error')
     expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 })
