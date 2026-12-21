@@ -100,6 +100,14 @@ test('a check that hit a pre-existing error counts only once it is repeated with
   assert.deepEqual(session.check(report('PARTIAL')).problems, [])
 })
 
+test('a pre-existing error during setup needs no repeat', async (t) => {
+  const session = createSession(t)
+  await session.run(({ answer }) => answer(processesUrl, { ...rejectedSave, status: 500 })())
+  const proof = { baseSha: '09b3a4b', baseReproduction: 'Same 500 on the base branch', issue: 'https://example.test/issues/1' }
+  const unexpectedErrors = [{ step: 'setup', error: `PUT /api/agent_orchestrator/processes → 500 "${workflowError}"`, outcome: 'PRE_EXISTING', why: 'Create fails on base too', ...proof }]
+  assert.deepEqual(session.check({ ...cleanReport, unexpectedErrors }).problems, [])
+})
+
 test('an error can be explained away only where that is allowed', async (t) => {
   const session = createSession(t)
   await failSaveOnce(session)
@@ -136,6 +144,20 @@ const explainAddress = (session, record = {}, error = ordersKey) => session.chec
   ...cleanReport,
   unexpectedErrors: [{ step: 1, error, outcome: 'SCRIPT_ERROR', why: 'The id came from a wrong regex', wrong: wrongAddress, corrected: rightAddress, ...record }],
 }).problems
+
+test('a direct API call the app refused for its state is never a SCRIPT_ERROR', async (t) => {
+  const session = createSession(t)
+  await session.run(async ({ log, context }) => {
+    log.step(1)
+    context.request = { fetch: async () => ({ status: () => 409, text: async () => JSON.stringify({ error: 'Not enough stock' }) }) }
+    await log.qaApi('/api/wms/inventory/move', { method: 'POST' })
+  })
+  const problems = session.check({
+    ...cleanReport,
+    unexpectedErrors: [{ step: 1, error: 'POST /api/wms/inventory/move → 409 "Not enough stock"', outcome: 'SCRIPT_ERROR', why: 'An earlier step left the bin empty', wrong: 'empty bin', corrected: 'stocked bin' }],
+  }).problems
+  assert.match(problems[0], /only a malformed call/)
+})
 
 test('a wrong address opened by the script is a SCRIPT_ERROR once the step ran at the right one', async (t) => {
   const session = createSession(t)

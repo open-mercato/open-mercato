@@ -65,6 +65,13 @@ plain HTTP gets a 401 even after a UI sign-in. Read the cookie from
 cookies out) and send it as `headers: { Authorization: 'Bearer <token>' }`.
 Never print or store the token.
 
+`POST /api/auth/login` takes a form body (`form: { email, password }` in
+`qaApi()`), not JSON.
+
+Stop the run when a step fails on your own locator or call, fix it and start
+again. Later steps would run on missing data, and a refusal they get, such as a
+409, cannot be filed as a `SCRIPT_ERROR`.
+
 Do not wait for `networkidle`: signed-in pages keep an event stream open
 (`/api/events/stream`), so it never settles. Wait for a visible element instead.
 

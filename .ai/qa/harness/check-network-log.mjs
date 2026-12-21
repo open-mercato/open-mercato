@@ -1,12 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { LOG_FILE, REFUSAL_STATUSES, needsRefusalNote, normalizeRoute, readBrokenTest, readRefusalProblem } from './network-log.mjs'
+import { LOG_FILE, REFUSAL_STATUSES, SETUP_STEP, needsRefusalNote, normalizeRoute, readBrokenTest, readRefusalProblem } from './network-log.mjs'
 
 const ALLOWLIST_PATH = fileURLToPath(new URL('./network-allowlist.json', import.meta.url))
 const OUTCOMES = ['FAIL', 'PRE_EXISTING', 'SCRIPT_ERROR', 'ENVIRONMENT', 'EXPECTED', 'noise']
 const PRE_EXISTING_PROOF = ['baseSha', 'baseReproduction', 'issue']
 const WRONG_ADDRESS_STATUSES = [400, 404]
+const MALFORMED_STATUSES = [400, 404, 405, 415, 422]
 const ENVIRONMENT_STATUSES = [502, 503]
 
 const isFilled = (value) => typeof value === 'string' && value.trim().length > 0
@@ -78,7 +79,11 @@ function checkScriptError(group, record, entries) {
   if (!hasBothSides(record)) {
     return 'SCRIPT_ERROR needs "wrong" (the malformed part of your own call) and "corrected" (what you sent instead); a well-formed request the app refused is a FAIL'
   }
-  if (group.via === 'script') return null
+  if (group.via === 'script') {
+    return MALFORMED_STATUSES.includes(group.status)
+      ? null
+      : `only a malformed call (${MALFORMED_STATUSES.join(', ')}) can be a SCRIPT_ERROR; a ${group.status} is the app's answer to a well-formed request, even when your own earlier step set up that state`
+  }
   if (group.kind !== 'http' || !WRONG_ADDRESS_STATUSES.includes(group.status)) {
     return `the app itself caused this error, so it cannot be a SCRIPT_ERROR (only a ${WRONG_ADDRESS_STATUSES.join(' or ')} on a wrong address your script opened can be)`
   }
@@ -172,7 +177,7 @@ export function checkNetworkLog({ entries, report, allowlist }) {
     if (record.outcome === 'PRE_EXISTING') preExistingSteps.add(group.step)
   }
   if (report?.verdict === 'PASS') {
-    for (const step of preExistingSteps) {
+    for (const step of [...preExistingSteps].filter((candidate) => candidate !== SETUP_STEP)) {
       if (scenario.some((candidate) => String(candidate.repeats) === step && candidate.result === 'PASS')) continue
       problems.push(`step ${step} hit a PRE_EXISTING error, so what it checked left the verdict: repeat that check as its own step with "repeats": "${step}" that avoids the error, or the verdict cannot be PASS`)
     }
