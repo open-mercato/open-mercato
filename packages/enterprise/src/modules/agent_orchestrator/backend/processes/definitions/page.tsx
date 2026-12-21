@@ -473,7 +473,7 @@ export default function ProcessDefinitionsPage() {
       )
     })
     void apiCall<{ data?: Array<Record<string, unknown>> }>(
-      '/api/workflows/definitions?limit=100',
+      '/api/workflows/definitions?limit=100&kind=workflow&enabled=true&lifecycle=published',
       undefined,
       { fallback: { data: [] } },
     ).then((call) => {

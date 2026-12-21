@@ -3,6 +3,7 @@ import { BulkActionBar } from '@open-mercato/ui/blocks/bulk-action-bar'
 import { bulkActionBarFixtures } from '@open-mercato/ui/blocks/bulk-action-bar/fixtures'
 import { bulkActionBarPropsSchema } from '@open-mercato/ui/blocks/contracts/bulk-action-bar'
 import type { GalleryEntry } from '../types'
+import { useLocalizeBlockExample } from '../demos/localize-block-example'
 
 const bulkActionBarCode = (props: string) => `import { BulkActionBar } from '@open-mercato/ui/blocks/bulk-action-bar'
 
@@ -11,18 +12,19 @@ ${props}
 />`
 
 function FloatingPreview() {
+  const localize = useLocalizeBlockExample()
   return (
     <div className="relative h-56 transform-gpu overflow-hidden rounded-card border border-border bg-background">
       <ul className="divide-y divide-border text-sm text-foreground">
         {['Northwind renewal', 'Harbor logistics pilot', 'Summit retail expansion', 'Lakeside onboarding', 'Ridge supply contract'].map(
           (name) => (
             <li key={name} className="px-4 py-3">
-              {name}
+              {localize(name)}
             </li>
           ),
         )}
       </ul>
-      <BulkActionBar {...bulkActionBarFixtures.floating} />
+      <BulkActionBar {...localize(bulkActionBarFixtures.floating)} />
     </div>
   )
 }

@@ -16,5 +16,10 @@
   "assisted_selling.errors.store_required": "Dieser Warenkorb ist keinem Shop zugeordnet.",
   "assisted_selling.errors.thread_already_open": "Für diesen Warenkorb ist bereits ein Gespräch geöffnet.",
   "assisted_selling.errors.unauthorized": "Nicht autorisiert",
-  "assisted_selling.errors.unexpected": "Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut."
+  "assisted_selling.errors.unexpected": "Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut.",
+  "assisted_selling.optionalRequires.scheduler": "Stündliches Schließen inaktiver und tägliches Löschen abgelaufener Verkaufsgespräche",
+  "assisted_selling.upgradeActions.schedules.cta": "Gesprächsbereinigung planen",
+  "assisted_selling.upgradeActions.schedules.loading": "Gesprächsbereinigung wird geplant…",
+  "assisted_selling.upgradeActions.schedules.message": "Registriert für diese Organisation das stündliche Schließen inaktiver Verkaufsgespräche und das tägliche Löschen nach Ablauf der Aufbewahrungsfrist.",
+  "assisted_selling.upgradeActions.schedules.success": "Die Bereinigung der Verkaufsgespräche ist geplant."
 }
