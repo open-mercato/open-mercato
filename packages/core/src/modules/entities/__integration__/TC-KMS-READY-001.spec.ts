@@ -137,6 +137,14 @@ test.describe('TC-KMS-READY: entities check-kms-readiness', () => {
           JSON.stringify([{ field: 'display_name' }]),
           nowIso,
         ])
+        await client.query(`INSERT INTO "encryption_maps" ("id", "tenant_id", "organization_id", "entity_id", "fields_json", "is_active", "created_at", "updated_at") VALUES ($1, $2, $3, $4, $5::jsonb, true, $6, $6)`, [
+          randomUUID(),
+          tenantId,
+          orgId,
+          'integrations:integration_credentials',
+          JSON.stringify([{ field: 'credentials' }]),
+          nowIso,
+        ])
       })
 
       // TC-KMS-READY-001: healthy Vault, no fallback-only values for tenant
@@ -199,7 +207,7 @@ test.describe('TC-KMS-READY: entities check-kms-readiness', () => {
           VAULT_KV_PATH: mountPath,
         },
       )
-      expect(rotate.code).toBe(0)
+      expect(rotate.code, `rotate failed:\nSTDOUT:\n${rotate.stdout}\nSTDERR:\n${rotate.stderr}`).toBe(0)
 
       const afterRotate = await runCli(activeChildren, ['entities', 'check-kms-readiness', '--tenant', tenantId], {
         OM_KMS_DRIVER: undefined,

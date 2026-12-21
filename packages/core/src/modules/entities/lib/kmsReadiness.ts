@@ -1004,12 +1004,12 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
         continue
       }
 
-      if (table.pkColumns.length !== 1) {
-        addIncomplete(qualifiedName, 'Table has no single-column orderable primary key')
+      if (table.pkColumns.length === 0) {
+        addIncomplete(qualifiedName, 'Table has no orderable primary key')
         continue
       }
 
-      const pkCol = table.pkColumns[0]!
+      const pkCols = table.pkColumns
       const entityMeta = entityMetaByTable.get(qualifiedKey)
       const isDerivedCopy = derivedCopyTables.has(qualifiedKey)
       const isEntityIndexes = qualifiedKey === 'public.entity_indexes'
@@ -1020,19 +1020,22 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
 
       const selectCols = Array.from(
         new Set([
-          pkCol,
+          ...pkCols,
           ...(table.hasTenantId ? ['tenant_id'] : []),
           ...table.metaColumns,
           ...table.columns.map((c) => c.columnName),
         ]),
       )
       const qualifiedTableSql = `${quotePgIdentifier(table.schemaName)}.${quotePgIdentifier(table.tableName)}`
-      const pkSql = quotePgIdentifier(pkCol)
+      const pkSqlList = pkCols.map(quotePgIdentifier)
+      const orderBySql = pkSqlList.map((colSql) => `${colSql} ASC`).join(', ')
+      const cursorLhsSql = pkSqlList.length === 1 ? pkSqlList[0]! : `(${pkSqlList.join(', ')})`
+      const cursorRhsSql = pkSqlList.length === 1 ? '?' : `(${pkCols.map(() => '?').join(', ')})`
       const selectSql = selectCols.map(quotePgIdentifier).join(', ')
 
       options.onProgress?.(`Scanning ${qualifiedName}...`)
 
-      let lastPk: unknown = null
+      let lastPkValues: unknown[] | null = null
       let tableRowsScanned = 0
       while (true) {
         const whereClauses: string[] = []
@@ -1041,14 +1044,14 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
           whereClauses.push(`${quotePgIdentifier('tenant_id')} = ?`)
           params.push(tenantIdFilter)
         }
-        if (lastPk !== null) {
-          whereClauses.push(`${pkSql} > ?`)
-          params.push(lastPk)
+        if (lastPkValues !== null) {
+          whereClauses.push(`${cursorLhsSql} > ${cursorRhsSql}`)
+          params.push(...lastPkValues)
         }
         const whereSql = whereClauses.length ? ` WHERE ${whereClauses.join(' AND ')}` : ''
         params.push(batchSize)
         const batch = await options.query(
-          `SELECT ${selectSql} FROM ${qualifiedTableSql}${whereSql} ORDER BY ${pkSql} ASC LIMIT ?`,
+          `SELECT ${selectSql} FROM ${qualifiedTableSql}${whereSql} ORDER BY ${orderBySql} LIMIT ?`,
           params,
         )
         if (batch.length === 0) break
@@ -1195,7 +1198,8 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
           }
         }
 
-        lastPk = batch[batch.length - 1]![pkCol]
+        const lastRow = batch[batch.length - 1]!
+        lastPkValues = pkCols.map((col) => lastRow[col])
         if (batch.length < batchSize) break
       }
 

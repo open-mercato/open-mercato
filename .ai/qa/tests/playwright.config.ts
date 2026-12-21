@@ -87,6 +87,7 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/core/src/modules/customers/__integration__/TC-CRM-12644-exists-tasks.spec.ts': 90_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-8989-root-workload.spec.ts': 60_000,
   'packages/core/src/modules/dashboards/__integration__/TC-DASH-013-seed-defaults-tenant-role.spec.ts': 120_000,
+  'packages/core/src/modules/entities/__integration__/TC-KMS-READY-001.spec.ts': 120_000,
   'packages/core/src/modules/sales/__integration__/TC-SALES-055-recurrence-scope.spec.ts': 60_000,
   'packages/core/src/modules/sales/__integration__/TC-SALES-056-convert-canceled-quote.spec.ts': 60_000,
   'packages/core/src/modules/sales/__integration__/TC-SALES-10567-order-undo-audit.spec.ts': 60_000,

@@ -96,20 +96,31 @@ function createFakeQuery(
       const tbl = tables.find((t) => t.schemaName === probeMatch[1] && t.tableName === probeMatch[2])
       return tbl && tbl.rows.length > 0 ? [{ '?column?': 1 }] : []
     }
-    const selectMatch = /FROM "([^"]+)"\."([^"]+)"(.*?)ORDER BY "([^"]+)" ASC LIMIT \?$/i.exec(normalized)
+    const selectMatch = /FROM "([^"]+)"\."([^"]+)"(.*?)ORDER BY (.+?) LIMIT \?$/i.exec(normalized)
     if (selectMatch) {
-      const [, schemaName, tableName, whereClause, pkCol] = selectMatch
+      const [, schemaName, tableName, whereClause, orderByClause] = selectMatch
       const tbl = tables.find((t) => t.schemaName === schemaName && t.tableName === tableName)
       if (!tbl) return []
-      let rows = [...tbl.rows].sort((a, b) => String(a[pkCol]).localeCompare(String(b[pkCol])))
+      const pkCols = Array.from(orderByClause.matchAll(/"([^"]+)" ASC/g), (m) => m[1]!)
+      const compareTuple = (left: string[], right: string[]): number => {
+        for (let i = 0; i < left.length; i += 1) {
+          if (left[i]! < right[i]!) return -1
+          if (left[i]! > right[i]!) return 1
+        }
+        return 0
+      }
+      let rows = [...tbl.rows].sort((a, b) => compareTuple(
+        pkCols.map((c) => String(a[c])),
+        pkCols.map((c) => String(b[c])),
+      ))
       let pIdx = 0
       if (whereClause.includes('"tenant_id" = ?')) {
         const tenantFilter = params[pIdx++]
         rows = rows.filter((r) => r.tenant_id === tenantFilter)
       }
-      if (whereClause.includes(`"${pkCol}" > ?`)) {
-        const cursor = String(params[pIdx++])
-        rows = rows.filter((r) => String(r[pkCol]) > cursor)
+      if (whereClause.includes(' > ')) {
+        const cursor = pkCols.map(() => String(params[pIdx++]))
+        rows = rows.filter((r) => compareTuple(pkCols.map((c) => String(r[c])), cursor) > 0)
       }
       const limit = Number(params[pIdx] ?? 500)
       return rows.slice(0, limit)
@@ -958,5 +969,54 @@ describe('entities check-kms-readiness', () => {
     expect(okResult.verdict).toBe('READY')
     expect(okResult.exitCode).toBe(0)
     expect(okResult.incomplete).toEqual([])
+  })
+
+  it('paginates composite-PK tables via tuple keyset pagination instead of marking them INCOMPLETE', async () => {
+    const vaultKeyA = generateDek()
+    const tables: FakeTableDef[] = [
+      {
+        schemaName: 'public',
+        tableName: 'calendar_sync_series_identities',
+        pkColumns: ['connection_id', 'series_external_id'],
+        hasTenantId: true,
+        columns: [{ columnName: 'ical_uid', udtName: 'text' }],
+        rows: [
+          { connection_id: 'conn-1', series_external_id: 'ext-a', tenant_id: TENANT_A, ical_uid: encryptWithAesGcm('uid-1', vaultKeyA).raw },
+          { connection_id: 'conn-1', series_external_id: 'ext-b', tenant_id: TENANT_A, ical_uid: encryptWithAesGcm('uid-2', vaultKeyA).raw },
+          { connection_id: 'conn-2', series_external_id: 'ext-a', tenant_id: TENANT_A, ical_uid: encryptWithAesGcm('uid-3', vaultKeyA).raw },
+        ],
+      },
+    ]
+
+    const result = await runKmsReadinessCheck({
+      query: createFakeQuery(tables),
+      batchSize: 1,
+      loadedModuleIds: ['calendar_sync'],
+      entityMetadata: [
+        {
+          schemaName: 'public',
+          tableName: 'calendar_sync_series_identities',
+          entityId: 'calendar_sync:calendar_series_identity',
+          encryptedColumns: new Set(),
+        },
+      ],
+      systemScopedEntityIds: new Set(),
+      resolveVaultSettings: async () => ({ vaultAddr: 'http://vault.test', vaultToken: 'tok', mountPath: 'secret/data' }),
+      createVaultReader: () => makeFakeVaultReader({ [TENANT_A]: { status: 'ok', key: vaultKeyA } }),
+      resolveDerivedSecret: () => null,
+      encryptionEnabled: () => true,
+    })
+
+    expect(result.verdict).toBe('READY')
+    expect(result.exitCode).toBe(0)
+    expect(result.rowsScanned).toBe(3)
+    expect(result.incomplete).toEqual([])
+    expect(result.buckets).toEqual([
+      expect.objectContaining({
+        tenantKey: TENANT_A,
+        store: 'public.calendar_sync_series_identities.ical_uid',
+        vault: 3,
+      }),
+    ])
   })
 })
