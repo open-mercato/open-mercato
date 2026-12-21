@@ -15,6 +15,9 @@ const mockAuthenticateMcpRequest = jest.fn<Promise<McpAuthResult>, [string, unkn
 const mockExecuteTool = jest.fn<Promise<ToolExecutionResult>, [string, unknown, McpToolContext, unknown?]>()
 const mockLogTransportAuthRejection = jest.fn<boolean, [unknown]>(() => true)
 const mockReportAiAssistantError = jest.fn()
+let mockForkSeq = 0
+const mockBaseEmFork = jest.fn((options?: { clear?: boolean }) => ({ forked: true, options, seq: ++mockForkSeq }))
+const mockBaseEm = { fork: mockBaseEmFork }
 const mockAccessLogEntries: Array<Record<string, unknown>> = []
 
 jest.mock('node:crypto', () => {
@@ -31,6 +34,7 @@ jest.mock('node:http', () => {
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (key: string) => {
+      if (key === 'em') return mockBaseEm
       if (key === 'accessLogService') {
         return { log: async (entry: Record<string, unknown>) => void mockAccessLogEntries.push(entry) }
       }
@@ -141,6 +145,8 @@ describe('MCP development server per-request authentication (#2670)', () => {
     mockLogTransportAuthRejection.mockClear()
     mockReportAiAssistantError.mockClear()
     mockAccessLogEntries.length = 0
+    mockForkSeq = 0
+    mockBaseEmFork.mockClear()
     jest.mocked(timingSafeEqual).mockClear()
     registerTool({ name: 'customers.list_people', requiredFeatures: ['customers.people.view'] })
     registerTool({ name: 'customers.delete_person', requiredFeatures: ['customers.people.manage'], isMutation: true })
@@ -401,5 +407,32 @@ describe('MCP development server per-request authentication (#2670)', () => {
     expect(valid.status).toBe(200)
     expect(timingSafeEqual).toHaveBeenCalledTimes(2)
     expect(mockAuthenticateMcpRequest).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives each per-request authentication a fresh cleared EntityManager fork', async () => {
+    mockAuthenticateMcpRequest.mockImplementation(async (_key, rawContainer) => {
+      const authContainer = rawContainer as { resolve: (name: string) => unknown }
+      const firstEm = authContainer.resolve('em')
+      const secondEm = authContainer.resolve('em')
+      expect(secondEm).toBe(firstEm)
+      return makeSuperAdminAuth()
+    })
+
+    const { port } = await startServer()
+    // Startup uses the base container directly; each inbound request gets a fresh cleared fork.
+    expect(mockBaseEmFork).toHaveBeenCalledTimes(0)
+
+    const first = await mcpPost(port, { method: 'tools/list' })
+    expect(first.status).toBe(200)
+    const firstEm = (mockAuthenticateMcpRequest.mock.calls[1][1] as { resolve: (name: string) => unknown }).resolve('em')
+
+    const second = await mcpPost(port, { method: 'tools/list' })
+    expect(second.status).toBe(200)
+    const secondEm = (mockAuthenticateMcpRequest.mock.calls[2][1] as { resolve: (name: string) => unknown }).resolve('em')
+
+    expect(mockBaseEmFork).toHaveBeenCalledTimes(2)
+    expect(mockBaseEmFork).toHaveBeenNthCalledWith(1, { clear: true })
+    expect(mockBaseEmFork).toHaveBeenNthCalledWith(2, { clear: true })
+    expect(secondEm).not.toBe(firstEm)
   })
 })

@@ -130,6 +130,34 @@ async function parseJsonBody(req: IncomingMessage): Promise<unknown> {
 }
 
 /**
+ * Wrap the long-lived dev container so each `authenticateMcpRequest` call resolves a
+ * fresh EntityManager fork with an empty identity map.
+ */
+function createPerRequestAuthContainer(container: McpToolContext['container']): McpToolContext['container'] {
+  let freshEm: unknown
+  let hasFreshEm = false
+  return Object.create(container, {
+    resolve: {
+      value(name: string, resolveOptions?: unknown) {
+        if (name === 'em') {
+          if (!hasFreshEm) {
+            const baseEm = (container.resolve as (token: string, opts?: unknown) => unknown)('em', resolveOptions)
+            // Fresh EM per request so identity map never returns stale ApiKey fields or flushes concurrently.
+            freshEm =
+              baseEm && typeof baseEm === 'object' && typeof (baseEm as { fork?: unknown }).fork === 'function'
+                ? (baseEm as { fork: (opts: { clear: boolean }) => unknown }).fork({ clear: true })
+                : baseEm
+            hasFreshEm = true
+          }
+          return freshEm
+        }
+        return (container.resolve as (token: string, opts?: unknown) => unknown)(name, resolveOptions)
+      },
+    },
+  }) as McpToolContext['container']
+}
+
+/**
  * Create MCP server with tools pre-authenticated for dev use.
  * No session tokens required - uses API key authentication directly.
  */
@@ -518,7 +546,7 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
     // take effect immediately without reusing the startup auth result.
     let requestAuth: Awaited<ReturnType<typeof authenticateMcpRequest>>
     try {
-      requestAuth = await authenticateMcpRequest(apiKey, container)
+      requestAuth = await authenticateMcpRequest(apiKey, createPerRequestAuthContainer(container))
     } catch (error) {
       if (shuttingDown || res.destroyed) {
         res.destroy()
