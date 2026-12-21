@@ -390,8 +390,15 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     payloadData.credentials,
   )
   if (Object.keys(credentialFieldErrors).length > 0) {
+    const { translate } = await resolveTranslations()
+    const buildMessage = createCredentialValidationMessageBuilder(translate)
+    const localizedUrlErrors = collectCredentialUrlValidationErrors(
+      schema,
+      payloadData.credentials,
+      (field) => buildMessage(field, 'url'),
+    )
     return NextResponse.json(
-      { error: 'Invalid credentials payload', details: { fieldErrors: credentialFieldErrors } },
+      { error: 'Invalid credentials payload', details: { fieldErrors: localizedUrlErrors } },
       { status: 422 },
     )
   }

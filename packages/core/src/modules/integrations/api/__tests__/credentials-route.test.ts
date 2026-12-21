@@ -1123,6 +1123,39 @@ describe('integrations credentials PUT route — schema validation (issue #5815)
     expect(emitIntegrationsEvent).not.toHaveBeenCalled()
   })
 
+  it('localizes server-side url field validation errors for non-English locales', async () => {
+    const { resolveTranslations } = jest.requireMock('@open-mercato/shared/lib/i18n/server') as {
+      resolveTranslations: jest.Mock
+    }
+    const polishDictionary: Record<string, string> = {
+      'integrations.detail.credentials.validation.url': 'Pole „{field}” musi zawierać prawidłowy adres URL http(s).',
+    }
+    resolveTranslations.mockResolvedValueOnce({
+      t: (key: string) => polishDictionary[key] ?? key,
+      translate: (key: string, fallback?: string, params?: Record<string, string | number>) => {
+        const template = polishDictionary[key] ?? fallback ?? key
+        if (!params) return template
+        return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+          Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
+        )
+      },
+    })
+    activeId = 'sync_akeneo'
+    activeSchema = {
+      fields: [
+        { key: 'apiUrl', label: 'Akeneo URL', type: 'url', required: true },
+      ],
+    }
+    const response = await putForActive({ apiUrl: 'javascript:alert(1)' })
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body.details.fieldErrors.apiUrl).toBe(
+      'Pole „Akeneo URL” musi zawierać prawidłowy adres URL http(s).',
+    )
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(emitIntegrationsEvent).not.toHaveBeenCalled()
+  })
+
   it('accepts valid channel_ses credentials', async () => {
     const response = await putForActive({ region: 'eu-west-2', fromAddress: 'ok@example.com' })
     expect(response.status).toBe(200)
