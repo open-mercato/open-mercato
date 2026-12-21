@@ -37,6 +37,7 @@ export const setup: ModuleSetupConfig = {
     employee: [
       'staff.leave_requests.send',
       'staff.my_availability.view',
+      'staff.availability.view',
       'staff.my_availability.manage',
       'staff.my_leave_requests.view',
       'staff.my_leave_requests.send',

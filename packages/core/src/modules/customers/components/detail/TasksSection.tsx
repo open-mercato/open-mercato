@@ -1,5 +1,6 @@
 "use client"
 
+import { tourAnchorProps, type TourAnchorParams } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { resolveTaskTitle } from './taskTitle'
 import Link from 'next/link'
@@ -38,6 +39,8 @@ type GuardedMutationRunner = <T>(
 ) => Promise<T>
 
 type TasksSectionProps = {
+  /** Guided-tour anchor placed on the section root. */
+  tourAnchor?: { anchor: string; params?: TourAnchorParams }
   entityId: string | null
   initialTasks: TodoLinkSummary[]
   emptyLabel: string
@@ -153,6 +156,7 @@ export function TasksSection({
   useLegacyReadEndpoint,
   runGuardedMutation,
   readOnly = false,
+  tourAnchor,
 }: TasksSectionProps) {
   const tHook = useT()
   const locale = useLocale()
@@ -506,7 +510,7 @@ export function TasksSection({
   const hasTasks = sortedTasks.length > 0
 
   return (
-    <div className="mt-0 space-y-6">
+    <div className="mt-0 space-y-6" {...(tourAnchor ? tourAnchorProps(tourAnchor.anchor, tourAnchor.params) : {})}>
       <div className="space-y-4">
         {isInitialLoading ? (
           <LoadingMessage

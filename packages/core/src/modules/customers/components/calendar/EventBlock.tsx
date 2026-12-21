@@ -7,7 +7,8 @@ import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Avatar, AvatarStack } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
-import { formatTimeLabel, formatTimeRangeLabel, type CalendarFormatSettings } from '../../lib/calendar/format'
+import { formatAnchorClock, formatTimeLabel, formatTimeRangeLabel, type CalendarFormatSettings } from '../../lib/calendar/format'
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import type { CalendarItem, CalendarPlatform } from './types'
 
 const SHOW_TIME_MIN_HEIGHT_PX = 44
@@ -260,6 +261,10 @@ export const EventBlock = React.forwardRef<HTMLButtonElement, EventBlockProps>(f
       aria-label={fullLabel}
       aria-description={conflictDescription}
       title={conflictDescription ? `${fullLabel} · ${conflictDescription}` : fullLabel}
+      {...(ext ? {} : tourAnchorProps('customers.calendar.event', {
+        id: String(item.raw.id),
+        time: formatAnchorClock(item.start, dateSettings.timeZone),
+      }))}
       className={cn(
         'pointer-events-auto absolute h-auto flex-col items-start justify-start gap-0.5 whitespace-normal overflow-hidden rounded-md ps-3 pe-1.5 text-start outline-none hover:bg-muted/70',
         !compact && 'sm:gap-1 sm:ps-4 sm:pe-3',

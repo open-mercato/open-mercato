@@ -817,3 +817,32 @@ export const staffAvailabilityWindowsQuerySchema = z.object({
   const duration = Date.parse(to) - Date.parse(from)
   return duration > 0 && duration <= STAFF_AVAILABILITY_WINDOW_MAX_DAYS * 24 * 60 * 60 * 1000
 }, { path: ['to'], message: 'Invalid availability range' })
+
+export const STAFF_FREE_SLOTS_MAX_DAYS = 31
+export const STAFF_FREE_SLOTS_DEFAULT_MINUTES = 30
+export const STAFF_FREE_SLOTS_MAX_RESULTS = 500
+
+export const staffFreeSlotsQuerySchema = z.object({
+  userId: z.string().uuid().describe('Staff member user id whose calendar is checked.'),
+  resourceId: z.string().uuid().optional().describe('Optional resource that must also be free.'),
+  from: z.string().datetime({ offset: true }).describe('Range start (ISO 8601 with offset). Slot starts are aligned to this instant.'),
+  to: z.string().datetime({ offset: true }).describe('Range end (ISO 8601 with offset), at most 31 days after `from`.'),
+  slotMinutes: z.coerce.number().int().min(5).max(480).default(STAFF_FREE_SLOTS_DEFAULT_MINUTES)
+    .describe('Slot length in minutes (default 30).'),
+  stepMinutes: z.coerce.number().int().min(5).max(480).optional()
+    .describe('Distance between slot starts in minutes; defaults to `slotMinutes`.'),
+  organizationId: z.string().uuid().optional().describe('Organization to check; defaults to the selected organization.'),
+  excludeInteractionIds: z.string().max(1_000).transform((value) => Array.from(new Set(
+    value.split(',').map((entry) => entry.trim().toLowerCase()).filter((entry) => entry.length > 0),
+  ))).pipe(z.array(z.string().uuid()).max(20)).optional()
+    .describe('Comma-separated interaction ids that are not treated as busy time (e.g. the appointment being moved).'),
+  includePast: z.enum(['true', 'false']).optional().transform((value) => value === 'true')
+    .describe('Return slots that start before now (default false).'),
+  limit: z.coerce.number().int().min(1).max(STAFF_FREE_SLOTS_MAX_RESULTS).default(100)
+    .describe('Maximum number of slots returned (default 100, max 500).'),
+}).refine(({ from, to }) => {
+  const duration = Date.parse(to) - Date.parse(from)
+  return duration > 0 && duration <= STAFF_FREE_SLOTS_MAX_DAYS * 24 * 60 * 60 * 1000
+}, { path: ['to'], message: 'Invalid availability range' })
+
+export type StaffFreeSlotsQuery = z.infer<typeof staffFreeSlotsQuerySchema>

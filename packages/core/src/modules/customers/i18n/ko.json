@@ -457,6 +457,7 @@
   "customers.calendar.peek.join": "참가",
   "customers.calendar.peek.open": "일정 열기",
   "customers.calendar.peek.series": "반복 일정",
+  "customers.calendar.peek.source": "출처: {source}",
   "customers.calendar.platform.meet": "Meet",
   "customers.calendar.platform.slack": "Slack",
   "customers.calendar.platform.teams": "Teams",

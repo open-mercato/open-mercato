@@ -25,6 +25,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import { isAllowedMeetingUrl } from '@open-mercato/shared/lib/url/meetingEntryPoint'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Avatar, AvatarStack } from '@open-mercato/ui/primitives/avatar'
@@ -43,6 +44,17 @@ import {
 } from '../../lib/calendar/externalItems'
 import { formatTimeRange, readableTypeColor } from './EventBlock'
 import type { CalendarCategory, CalendarItem, CalendarPlatform } from './types'
+
+const INTERNAL_SOURCE_PREFIXES = ['adapter:', 'customers:']
+
+export function resolveCalendarSourceLabel(item: Pick<CalendarItem, 'external' | 'raw'>): string | null {
+  if (item.external) return null
+  const source = (item.raw as { source?: unknown }).source
+  if (typeof source !== 'string') return null
+  const trimmed = source.trim()
+  if (!trimmed || INTERNAL_SOURCE_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) return null
+  return trimmed
+}
 
 const PLATFORM_FULL_LABELS: Record<CalendarPlatform, { key: string; fallback: string }> = {
   zoom: { key: 'customers.calendar.platformFull.zoom', fallback: 'Zoom' },
@@ -197,6 +209,7 @@ export function EventPeekPopover({
   const isReadOnlyExternal = Boolean(ext)
   const canCancel = !isReadOnlyExternal && canManage && Boolean(onCancel) && item.status === 'planned'
   const editLabel = t('customers.calendar.peek.edit', 'Edit')
+  const sourceLabel = resolveCalendarSourceLabel(item)
 
   const close = () => onOpenChange(false)
 
@@ -220,6 +233,11 @@ export function EventPeekPopover({
               <StatusBadge variant="neutral" dot>{t('customers.calendar.peek.canceled', 'Canceled')}</StatusBadge>
             ) : item.status === 'done' ? (
               <StatusBadge variant="success" dot>{t('customers.calendar.peek.done', 'Done')}</StatusBadge>
+            ) : null}
+            {sourceLabel ? (
+              <span className="inline-flex" {...tourAnchorProps('customers.calendar.event-source')}>
+                <StatusBadge variant="info">{t('customers.calendar.peek.source', 'Source: {source}', { source: sourceLabel })}</StatusBadge>
+              </span>
             ) : null}
           </div>
           {!isReadOnlyExternal && canManage ? (
@@ -355,6 +373,7 @@ export function EventPeekPopover({
               type="button"
               size="sm"
               variant="destructive"
+              {...tourAnchorProps('customers.calendar.event-cancel')}
               onClick={() => {
                 close()
                 void onCancel?.(item)

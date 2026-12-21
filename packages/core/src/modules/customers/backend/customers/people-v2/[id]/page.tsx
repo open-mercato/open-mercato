@@ -748,6 +748,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                   if (activeTab === 'tasks') {
                     return (
                       <TasksSection
+                        tourAnchor={{ anchor: 'customers.person.tasks' }}
                         entityId={personId}
                         initialTasks={[]}
                         useLegacyReadEndpoint={!canViewInteractions}

@@ -3,6 +3,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { CustomerInteraction, CustomerTodoLink } from '../data/entities'
 import { hydrateCanonicalInteractions, loadCustomerSummaries } from '../lib/interactionReadModel'
 import { resolveKyselyClient } from '../lib/kysely'
+import { listInteractionBusyIntervals } from '../lib/calendar/busyIntervals'
 
 type Scope = { tenantId: string; organizationId: string }
 
@@ -198,6 +199,7 @@ export const customerInteractionReader = {
   loadInteractionSummaries,
   findTodoLink,
   listTodoLinks,
+  listBusyIntervals: listInteractionBusyIntervals,
 }
 
 export type CustomerInteractionReader = typeof customerInteractionReader

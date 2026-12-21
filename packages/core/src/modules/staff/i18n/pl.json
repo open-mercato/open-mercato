@@ -163,6 +163,7 @@
   "staff.audit.timesheets.time_projects.delete": "Usuń projekt czasu",
   "staff.audit.timesheets.time_projects.update": "Zaktualizuj projekt czasu",
   "staff.availability.errors.organizationRequired": "Wymagany jest kontekst organizacji.",
+  "staff.availability.errors.resourceNotFound": "Nie znaleziono zasobu",
   "staff.availability.errors.unauthorized": "Brak autoryzacji",
   "staff.availability.errors.updateDateSpecific": "Nie udało się zapisać dostępności dla dat.",
   "staff.availability.errors.updateWeekly": "Nie udało się zapisać tygodniowej dostępności.",

@@ -26,7 +26,9 @@ import { analyticsConfig } from '../analytics'
 import { searchConfig } from '../search'
 import { notificationTypes } from '../notifications'
 import { notificationHandlers } from '../notifications.handlers'
-import { aiTools } from '../ai-tools'
+import { aiTools as moduleAiTools } from '../ai-tools'
+import timeTrackingAiTools from '../ai-tools/time-tracking-pack'
+import bookingAiTools from '../ai-tools/booking-pack'
 import { aiAgents } from '../ai-agents'
 import features from '../acl'
 
@@ -316,6 +318,14 @@ describe('EP-48 — time-tracking notification types and handlers', () => {
 })
 
 describe('EP-49 — time-tracking AI tools and agent', () => {
+  const aiTools = timeTrackingAiTools
+
+  it('registers the time-tracking pack alongside the other staff packs', () => {
+    expect(moduleAiTools.map((tool) => tool.name)).toEqual(
+      [...timeTrackingAiTools, ...bookingAiTools].map((tool) => tool.name),
+    )
+  })
+
   it('publishes the six tools the spec names', () => {
     expect(aiTools.map((tool) => tool.name).sort()).toEqual([
       'staff.draft_client_report',

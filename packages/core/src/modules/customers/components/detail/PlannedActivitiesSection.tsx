@@ -1,4 +1,5 @@
 'use client'
+import { tourAnchorProps, type TourAnchorParams } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { Phone, Mail, Users, StickyNote, ListTodo, Clock, AlertCircle, CalendarClock, Check, MoreHorizontal, Plus } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -30,6 +31,8 @@ interface PlannedActivitiesSectionProps {
   /** The last read failed. Rows already on screen stay, under the error. */
   loadFailed?: boolean
   onRetryLoad?: () => void
+  /** Guided-tour anchor placed on the section card. */
+  tourAnchor?: { anchor: string; params?: TourAnchorParams }
 }
 
 function PlannedRowMenu({
@@ -84,7 +87,7 @@ function PlannedRowMenu({
   )
 }
 
-export function PlannedActivitiesSection({ activities, onComplete, onSchedule, onEdit, onCancel, loadFailed = false, onRetryLoad }: PlannedActivitiesSectionProps) {
+export function PlannedActivitiesSection({ activities, onComplete, onSchedule, onEdit, onCancel, loadFailed = false, onRetryLoad, tourAnchor }: PlannedActivitiesSectionProps) {
   const t = useT()
   const locale = useLocale()
 
@@ -115,7 +118,7 @@ export function PlannedActivitiesSection({ activities, onComplete, onSchedule, o
   return (
     <>
       {loadFailure}
-      <div className="rounded-lg border bg-card">
+      <div className="rounded-lg border bg-card" {...(tourAnchor ? tourAnchorProps(tourAnchor.anchor, tourAnchor.params) : {})}>
         {/* Header */}
         <div className={cn('flex flex-wrap items-center gap-2 px-4 py-3', activities.length > 0 && 'border-b')}>
           <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium">

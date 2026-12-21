@@ -942,6 +942,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
               if (activeTab === 'tasks') {
                 return (
                   <TasksSection
+                    tourAnchor={{ anchor: 'customers.person.tasks' }}
                     entityId={personId}
                     initialTasks={data.todos}
                     runGuardedMutation={runMutationWithContext}

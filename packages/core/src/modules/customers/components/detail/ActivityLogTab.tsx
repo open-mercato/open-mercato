@@ -107,6 +107,7 @@ export function ActivityLogTab({
         activities={plannedActivities}
         loadFailed={plannedLoadFailed}
         onRetryLoad={onRetryPlannedLoad}
+        tourAnchor={entityType === 'person' ? { anchor: 'customers.person.upcoming' } : undefined}
         onComplete={canManage && onMarkDone ? (interactionId) => { void onMarkDone(interactionId) } : undefined}
         onSchedule={canManage ? () => onScheduleRequested(selectedDay ?? undefined) : undefined}
         onEdit={canManage ? onEditActivity : undefined}

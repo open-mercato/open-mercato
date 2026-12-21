@@ -41,6 +41,7 @@ import { UpcomingCards } from './UpcomingCards'
 import { CalendarSettingsModal } from './CalendarSettingsModal'
 import { useStaffAvailability } from './useStaffAvailability'
 import { useCalendarPreferences } from './useCalendarPreferences'
+import { useCalendarLiveRefresh } from './useCalendarLiveRefresh'
 import { MAX_WINDOW_ITEMS, useCalendarItems } from './useCalendarItems'
 import type {
   CalendarFiltersValue,
@@ -267,6 +268,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
   const { items, isLoading, error, truncated, externalSourceFailures, typeLabels, typeColors, typeIcons, refetch } = useCalendarItems(range, {
     externalSources,
   })
+  useCalendarLiveRefresh(refetch)
 
   // Mount the (closed) editor once the screen is idle so its chunk, the type
   // catalog and the custom-field structure are warm before the first open.
@@ -530,10 +532,10 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
         await runMutation({
           operation: () =>
             withScopedApiRequestHeaders(buildOptimisticLockHeader(item.updatedAt), () =>
-              apiCallOrThrow('/api/customers/interactions', {
-                method: 'PUT',
+              apiCallOrThrow('/api/customers/interactions/cancel', {
+                method: 'POST',
                 headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ id: interactionId, status: 'canceled' }),
+                body: JSON.stringify({ id: interactionId }),
               }),
             ),
           mutationPayload: {
