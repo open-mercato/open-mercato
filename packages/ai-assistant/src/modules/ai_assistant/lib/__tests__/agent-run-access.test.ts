@@ -10,8 +10,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findAndCountWithDecryption: jest.fn(),
 }))
 
+import { RawQueryFragment } from '@mikro-orm/postgresql'
 import {
   AI_CONVERSATION_ID_QUERY_CHUNK_SIZE,
+  buildAgentRunScopeFilter,
   canReadConversationRuns,
   listReadableConversationIds,
   type AiAgentRunAccessContext,
@@ -194,6 +196,50 @@ describe('agent-run-access', () => {
       for (const call of findMock.mock.calls) {
         expect(JSON.stringify(call[2])).not.toContain('"visibility"')
       }
+    })
+  })
+
+  describe('buildAgentRunScopeFilter', () => {
+    it('uses a scoped EXISTS subquery instead of an unbounded $in when readable conversations exceed chunk size', async () => {
+      const totalOwned = AI_CONVERSATION_ID_QUERY_CHUNK_SIZE + 5
+      conversations = Array.from({ length: totalOwned }, (_, index) =>
+        makeConversation(`conv-owned-${index}`, { ownerUserId: OTHER_USER }),
+      )
+
+      const filter = await buildAgentRunScopeFilter(em, makeCtx()) as { $or: Array<Record<string | symbol, unknown>> }
+      expect(filter.$or).toHaveLength(2)
+      expect(filter.$or[0]).toEqual({ userId: OTHER_USER })
+
+      const existsBranch = filter.$or[1]
+      expect(existsBranch).not.toHaveProperty('conversationId')
+      const [rawKey] = Object.getOwnPropertySymbols(existsBranch)
+      expect(rawKey).toBeDefined()
+      const fragment = RawQueryFragment.getKnownFragment(rawKey)
+      expect(fragment).toBeDefined()
+      expect(fragment!.sql).toContain('exists (')
+      expect(fragment!.sql).toContain('c."organization_id" = ?')
+      expect(fragment!.sql).toContain('c."owner_user_id" = ?')
+      expect(fragment!.sql).toContain('ai_chat_conversation_participants')
+      expect(fragment!.sql).toContain('p."deleted_at" is null')
+      expect(fragment!.sql).not.toContain('visibility')
+      expect((fragment!.sql.match(/\?/g) ?? []).length).toBe(fragment!.params.length)
+      expect(fragment!.params).toEqual([TENANT_A, ORG_A, OTHER_USER, OTHER_USER])
+    })
+
+    it('uses null-safe organization matching in the EXISTS subquery when organizationId is null', async () => {
+      const totalOwned = AI_CONVERSATION_ID_QUERY_CHUNK_SIZE + 1
+      conversations = Array.from({ length: totalOwned }, (_, index) =>
+        makeConversation(`conv-null-org-${index}`, { ownerUserId: OTHER_USER, organizationId: null }),
+      )
+
+      const filter = await buildAgentRunScopeFilter(em, makeCtx({ organizationId: null })) as { $or: Array<Record<string | symbol, unknown>> }
+      const [rawKey] = Object.getOwnPropertySymbols(filter.$or[1])
+      const fragment = RawQueryFragment.getKnownFragment(rawKey)
+      expect(fragment).toBeDefined()
+      expect(fragment!.sql).toContain('c."organization_id" is null')
+      expect(fragment!.sql).toContain('p."organization_id" is not distinct from c."organization_id"')
+      expect((fragment!.sql.match(/\?/g) ?? []).length).toBe(fragment!.params.length)
+      expect(fragment!.params).toEqual([TENANT_A, OTHER_USER, OTHER_USER])
     })
   })
 })

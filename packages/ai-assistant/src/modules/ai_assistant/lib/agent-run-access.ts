@@ -1,4 +1,4 @@
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { raw, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { NextResponse } from 'next/server'
 import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -177,10 +177,43 @@ export async function canReadConversationRuns(
   return conversations.length > 0
 }
 
+function buildReadableConversationExistsFilter(
+  ctx: AiAgentRunAccessContext,
+  restrictToConversationId?: string,
+): FilterQuery<AiAgentRun> {
+  const params: unknown[] = [ctx.tenantId]
+  const orgClause = ctx.organizationId === null
+    ? 'c."organization_id" is null'
+    : 'c."organization_id" = ?'
+  if (ctx.organizationId !== null) params.push(ctx.organizationId)
+  const restrictClause = restrictToConversationId ? ' and c."conversation_id" = ?' : ''
+  if (restrictToConversationId) params.push(restrictToConversationId)
+  params.push(ctx.userId, ctx.userId)
+  return {
+    [raw(
+      (alias) =>
+        `exists (` +
+        `select 1 from "ai_chat_conversations" as c ` +
+        `where c."tenant_id" = ? and ${orgClause} and c."deleted_at" is null` +
+        `${restrictClause} and c."conversation_id" = ${alias}."conversation_id" ` +
+        `and (c."owner_user_id" = ? or exists (` +
+        `select 1 from "ai_chat_conversation_participants" as p ` +
+        `where p."tenant_id" = c."tenant_id" ` +
+        `and p."organization_id" is not distinct from c."organization_id" ` +
+        `and p."conversation_id" = c."conversation_id" ` +
+        `and p."user_id" = ? and p."deleted_at" is null` +
+        `))` +
+        `)`,
+      params,
+    )]: [],
+  } as FilterQuery<AiAgentRun>
+}
+
 /**
  * Scope filter for `ai_agent_runs`: tenant + organization + not deleted, and —
  * without `runs.view_all` — only the caller's own runs or runs of readable
- * conversations.
+ * conversations. Large conversation sets fall back to a scoped `EXISTS`
+ * subquery so the query never emits an unbounded `$in` list.
  */
 export async function buildAgentRunScopeFilter(
   em: EntityManager,
@@ -196,6 +229,15 @@ export async function buildAgentRunScopeFilter(
   const conversationIds = await listReadableConversationIds(em, ctx, restrictToConversationId)
   if (conversationIds.length === 0) {
     return { ...base, userId: ctx.userId } as FilterQuery<AiAgentRun>
+  }
+  if (conversationIds.length > AI_CONVERSATION_ID_QUERY_CHUNK_SIZE) {
+    return {
+      ...base,
+      $or: [
+        { userId: ctx.userId },
+        buildReadableConversationExistsFilter(ctx, restrictToConversationId),
+      ],
+    } as FilterQuery<AiAgentRun>
   }
   return {
     ...base,
