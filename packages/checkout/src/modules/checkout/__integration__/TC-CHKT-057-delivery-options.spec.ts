@@ -236,10 +236,11 @@ test.describe('TC-CHKT-057: checkout delivery options', () => {
     let tenantB: SecondTenantCartActor | null = null
     let storeB: CartStorefrontFixture | null = null
     const tenantBCartIds: string[] = []
+    let tenantBCurrencyId: string | null = null
     try {
       await setStoreShipping(request, adminToken, store!.storeId, { flatRate: { amount: '9.90', currencyCode: 'EUR' } })
       tenantB = await createSecondTenantCartActor(request, superadminToken, uniqueStamp())
-      await createCurrencyFixture(request, tenantB.token, { code: 'EUR', name: 'Euro', symbol: '€' })
+      tenantBCurrencyId = await createCurrencyFixture(request, tenantB.token, { code: 'EUR', name: 'Euro', symbol: '€' })
       storeB = await createCartStorefrontFixture(request, tenantB.token, {})
       await setStoreShipping(request, tenantB.token, storeB.storeId, { flatRate: { amount: '7.77', currencyCode: 'EUR' } })
       const ownSession = await guestSession(store!.hostname)
@@ -270,6 +271,7 @@ test.describe('TC-CHKT-057: checkout delivery options', () => {
       await deleteSessionsForCarts(tenantBCartIds)
       for (const cartId of tenantBCartIds) await deleteCartRowIfExists(cartId)
       await cleanupCartStorefrontFixture(request, tenantB?.token ?? null, storeB)
+      await deleteGeneralEntityIfExists(request, tenantB?.token ?? null, '/api/currencies/currencies', tenantBCurrencyId)
       await cleanupSecondTenantCartActor(request, superadminToken, tenantB)
     }
   })
