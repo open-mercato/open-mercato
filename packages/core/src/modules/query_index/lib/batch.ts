@@ -24,7 +24,11 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
-import { isCustomerProfileEntityType } from './customer-profile-parent'
+import {
+  doesCustomerProfileParentMatchScope,
+  isCustomerProfileEntityType,
+  readCustomerProfileScope,
+} from './customer-profile-parent'
 import { isAddressCustomFieldHost } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 
 const logger = createLogger('query_index').child({ component: 'reindex-batch' })
@@ -226,11 +230,27 @@ export async function upsertIndexBatch(
           .map((value) => normalizeId(value)),
       ),
     )
-    if (entityIds.length) {
+    const batchProfileTenantIds = Array.from(
+      new Set(
+        rows
+          .map((row) => readCustomerProfileScope(row as AnyRow).tenantId)
+          .filter((value): value is string => value !== null),
+      ),
+    )
+    const batchProfileOrgIds = Array.from(
+      new Set(
+        rows
+          .map((row) => readCustomerProfileScope(row as AnyRow).organizationId)
+          .filter((value): value is string => value !== null),
+      ),
+    )
+    if (entityIds.length && batchProfileTenantIds.length && batchProfileOrgIds.length) {
       const entityRows = await db
         .selectFrom('customer_entities' as any)
         .selectAll()
         .where('id' as any, 'in', entityIds)
+        .where('tenant_id' as any, 'in', batchProfileTenantIds)
+        .where('organization_id' as any, 'in', batchProfileOrgIds)
         .execute() as AnyRow[]
       customerEntitiesById = new Map(entityRows.map((row) => [normalizeId(row.id), row]))
     }
@@ -392,7 +412,7 @@ export async function upsertIndexBatch(
       const entityId = (row as AnyRow).entity_id || (row as AnyRow).entityId
       if (!entityId) return row
       const entityRow = customerEntitiesById.get(normalizeId(entityId))
-      if (!entityRow) return row
+      if (!entityRow || !doesCustomerProfileParentMatchScope(row as AnyRow, entityRow)) return row
       return { ...entityRow, ...row }
     })()
     builtDocs.push({

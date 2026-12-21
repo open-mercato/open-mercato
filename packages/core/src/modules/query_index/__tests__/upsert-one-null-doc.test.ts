@@ -10,6 +10,9 @@ let mockAlwaysConsistent = false
 jest.mock('../lib/indexer', () => ({
   upsertIndexRow: (...args: unknown[]) => mockUpsertIndexRow(...args),
   reindexSearchTokensForRecord: (...args: unknown[]) => mockReindexSearchTokensForRecord(...args),
+  requiresQueryIndexRefreshLock: () => false,
+  acquireQueryIndexRefreshLock: jest.fn(async () => undefined),
+  projectionWriteIdSelection: {},
 }))
 
 jest.mock('../lib/coverage', () => ({

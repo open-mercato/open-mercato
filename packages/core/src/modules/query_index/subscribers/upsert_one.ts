@@ -124,7 +124,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
           await acquireQueryIndexRefreshLock(trx, { entityType, recordId, tenantId, organizationId })
         }
         if (translationRefresh && !await lockLiveTranslationOwner(trx, source, recordId, { tenantId, organizationId })) {
-          return false
+          return null
         }
         const result = await upsertIndexRow(em, {
           entityType,
@@ -177,14 +177,13 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
             await applyCoverageAdjustments(em, adjustments, { trx })
           }
         }
-        return true
+        return { doc: result.doc }
       })
       if (!projected) return
 
       const bus = ctx.resolve<any>('eventBus')
       const eventScope = { entityType, recordId, organizationId, tenantId }
-      const indexedDoc = (result as UpsertIndexResult | null)?.doc ?? null
-      if (indexedDoc) {
+      if (projected.doc) {
         await bus.emitEvent('query_index.vectorize_one', eventScope, { rethrowHandlerErrors: true })
         await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true, ...searchEventScope })
       } else {

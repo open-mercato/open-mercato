@@ -50,11 +50,14 @@ jest.mock('../lib/stale', () => ({
 
 const mockCreateRequestContainer = createRequestContainer as jest.MockedFunction<typeof createRequestContainer>
 const mockUpsertIndexBatch = upsertIndexBatch as jest.MockedFunction<typeof upsertIndexBatch>
+const { upsertIndexBatch: actualUpsertIndexBatch } = jest.requireActual('../lib/batch') as typeof import('../lib/batch')
 
 const PERSON_PROFILE = 'customers:customer_person_profile'
 const COMPANY_PROFILE = 'customers:customer_company_profile'
 const TENANT = '0e40f2bf-a7ab-465c-8040-20abbd8ad398'
+const OTHER_TENANT = '1f51a3ca-b8bc-476d-9151-31bcce9be409'
 const ORG = '8a3b2c1d-1111-4222-8333-444455556666'
+const OTHER_ORG = '9b4c3d2e-2222-4333-9444-555566667777'
 const PROFILE_ID = '5d2f4a8e-7a1b-4c3d-9e8f-0a1b2c3d4e5f'
 const PARENT_ID = '9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
 
@@ -133,7 +136,7 @@ const sqlTouching = (statements: CompiledQuery[], table: string) =>
   statements.filter((statement) => statement.sql.includes(`from "${table}"`)).map((statement) => statement.sql)
 
 const parentActiveOn = (profileRef: string) =>
-  `exists (select 1 from "customer_entities" as "parent_entity" where "parent_entity"."id" = ${profileRef}."entity_id" and "parent_entity"."deleted_at" is null)`
+  `exists (select 1 from "customer_entities" as "parent_entity" where "parent_entity"."id" = ${profileRef}."entity_id" and "parent_entity"."tenant_id" = ${profileRef}."tenant_id" and "parent_entity"."organization_id" = ${profileRef}."organization_id" and "parent_entity"."deleted_at" is null)`
 
 async function runCli(name: string, args: string[]) {
   const command = queryIndexCli.find((entry) => entry.command === name)
@@ -340,6 +343,143 @@ describe('query index skips customer profiles whose parent entity is soft-delete
       expect(writes.some((statement) => statement.startsWith('delete from "search_tokens"'))).toBe(true)
       expect(writes.some((statement) => statement.startsWith('insert into "entity_indexes"'))).toBe(false)
       expect(mockUpsertIndexBatch).not.toHaveBeenCalled()
+    })
+  })
+
+  describe.each([
+    [PERSON_PROFILE, 'customer_people', 'person'],
+    [COMPANY_PROFILE, 'customer_companies', 'company'],
+  ] as const)('parent tenant and organization scope enforcement for %s', (entityType, table, kind) => {
+    const profileRow = {
+      id: PROFILE_ID,
+      entity_id: PARENT_ID,
+      tenant_id: TENANT,
+      organization_id: ORG,
+      first_name: kind === 'person' ? 'Scoped' : undefined,
+      last_name: kind === 'person' ? 'Profile' : undefined,
+      brand_name: kind === 'company' ? 'Scoped Co' : undefined,
+    }
+    const makeParent = (tenantId: string, organizationId: string, displayName: string) => ({
+      id: PARENT_ID,
+      tenant_id: tenantId,
+      organization_id: organizationId,
+      kind,
+      display_name: displayName,
+      primary_email: `${displayName.toLowerCase().replace(/\s+/g, '.')}@example.com`,
+      deleted_at: null,
+    })
+    const args = { entityType, recordId: PROFILE_ID, tenantId: TENANT, organizationId: ORG }
+
+    it('enforces matching tenant_id and organization_id in CLI rebuild source queries', async () => {
+      const { db, statements } = createRecordingDb((query) => (
+        query.sql.includes(`from "${table}"`) ? [{ count: 0 }] : undefined
+      ))
+      useContainer(db)
+
+      await runCli('rebuild', ['--entity', entityType, '--tenant', TENANT, '--org', ORG])
+
+      const sourceStatements = sqlTouching(statements, table)
+      expect(sourceStatements).toHaveLength(1)
+      expect(sourceStatements[0]).toContain(parentActiveOn(`"${table}"`))
+    })
+
+    it('merges a valid same-scope parent in single-record and batch indexing (control)', async () => {
+      const validParent = makeParent(TENANT, ORG, 'Same Scope Parent')
+      const { db, statements } = createRecordingDb((query) => {
+        if (query.sql.includes(`from "${table}"`)) return [profileRow]
+        if (query.sql.includes('from "customer_entities"')) return [validParent]
+        if (query.sql.includes('from "search_token_entity_types"')) return [{ id: 1, name: entityType }]
+        return undefined
+      })
+
+      const doc = await buildIndexDoc(createEm(db), args)
+      expect(doc).toEqual(expect.objectContaining({ id: PROFILE_ID, display_name: 'Same Scope Parent' }))
+
+      const parentLookup = statements.find((statement) => statement.sql.includes('from "customer_entities"'))
+      expect(parentLookup?.sql).toContain('"tenant_id" =')
+      expect(parentLookup?.sql).toContain('"organization_id" =')
+      expect(parentLookup?.parameters).toEqual(expect.arrayContaining([PARENT_ID, TENANT, ORG]))
+
+      const batchDb = createRecordingDb((query) => {
+        if (query.sql.includes('from "customer_entities"')) return [validParent]
+        return undefined
+      })
+      const batchResult = await actualUpsertIndexBatch(
+        batchDb.db as unknown as Parameters<typeof actualUpsertIndexBatch>[0],
+        entityType,
+        [profileRow],
+        { tenantId: TENANT, orgId: ORG },
+        { encryptionService: { getEncryptedFieldNames: async () => [] } },
+      )
+      expect(batchResult.written).toBe(1)
+      const batchParentLookup = batchDb.statements.find((statement) => statement.sql.includes('from "customer_entities"'))
+      expect(batchParentLookup?.sql).toContain('"tenant_id" in')
+      expect(batchParentLookup?.sql).toContain('"organization_id" in')
+      const insertStmt = batchDb.statements.find((statement) => statement.sql.startsWith('insert into "entity_indexes"'))
+      expect(JSON.stringify(insertStmt?.parameters ?? [])).toContain('Same Scope Parent')
+    })
+
+    it.each([
+      ['different tenant', OTHER_TENANT, ORG, 'Foreign Tenant Parent'],
+      ['different organization in same tenant', TENANT, OTHER_ORG, 'Foreign Org Parent'],
+    ])('treats a parent in a %s as missing in single-record indexing, rebuild --record, and batch merge', async (_label, parentTenant, parentOrg, leakedName) => {
+      const foreignParent = makeParent(parentTenant, parentOrg, leakedName)
+      const respondForeign: Responder = (query) => {
+        if (query.sql.includes(`from "${table}"`)) return [profileRow]
+        if (query.sql.includes('from "customer_entities"')) return [foreignParent]
+        if (query.sql.includes('from "search_token_entity_types"')) return [{ id: 1, name: entityType }]
+        return undefined
+      }
+
+      // Single-record buildIndexDoc returns null even if the driver returns the mismatched parent row
+      const { db: docDb } = createRecordingDb(respondForeign)
+      await expect(buildIndexDoc(createEm(docDb), args)).resolves.toBeNull()
+
+      // Single-record upsertIndexRow removes stale projection and tokens instead of reviving or merging
+      const { db: upsertDb, statements: upsertStatements } = createRecordingDb((query) => {
+        if (query.sql.includes('from "entity_indexes"') && query.sql.startsWith('select')) return [{ id: 'index-row', deleted_at: null }]
+        return respondForeign(query)
+      })
+      const upsertResult = await upsertIndexRow(createEm(upsertDb), args)
+      expect(upsertResult.doc).toBeNull()
+      const upsertWrites = upsertStatements.map((statement) => statement.sql).filter((statement) => !statement.startsWith('select'))
+      expect(upsertWrites.some((statement) => statement.startsWith('delete from "entity_indexes"'))).toBe(true)
+      expect(upsertWrites.some((statement) => statement.startsWith('delete from "search_tokens"'))).toBe(true)
+      expect(upsertWrites.some((statement) => statement.startsWith('insert into "entity_indexes"'))).toBe(false)
+
+      // CLI rebuild --record excludes the profile via the scoped predicate and cleans up stale index state
+      const { db: cliDb, statements: cliStatements } = createRecordingDb((query) => {
+        if (query.sql.includes(`from "${table}"`) && query.sql.includes('customer_entities')) return []
+        if (query.sql.includes('from "entity_indexes"') && query.sql.startsWith('select')) return [{ id: 'index-row', deleted_at: null }]
+        return respondForeign(query)
+      })
+      const { emitEvent } = useContainer(cliDb)
+      await runCli('rebuild', ['--entity', entityType, '--record', PROFILE_ID, '--tenant', TENANT, '--org', ORG])
+      expect(emitEvent).toHaveBeenCalledWith(
+        'search.delete_record',
+        { entityId: entityType, recordId: PROFILE_ID, organizationId: ORG, tenantId: TENANT },
+        { rethrowHandlerErrors: true },
+      )
+      expect(mockUpsertIndexBatch).not.toHaveBeenCalled()
+      const cliWrites = cliStatements.map((statement) => statement.sql).filter((statement) => !statement.startsWith('select'))
+      expect(cliWrites.some((statement) => statement.startsWith('delete from "entity_indexes"'))).toBe(true)
+      expect(cliWrites.some((statement) => statement.startsWith('insert into "entity_indexes"'))).toBe(false)
+
+      // Batch loader refuses to merge mismatched-scope parent fields even if returned in a multi-scope batch
+      const batchDb = createRecordingDb((query) => {
+        if (query.sql.includes('from "customer_entities"')) return [foreignParent]
+        return undefined
+      })
+      await actualUpsertIndexBatch(
+        batchDb.db as unknown as Parameters<typeof actualUpsertIndexBatch>[0],
+        entityType,
+        [profileRow],
+        { tenantId: TENANT, orgId: ORG },
+        { encryptionService: { getEncryptedFieldNames: async () => [] } },
+      )
+      const insertStmt = batchDb.statements.find((statement) => statement.sql.startsWith('insert into "entity_indexes"'))
+      expect(JSON.stringify(insertStmt?.parameters ?? [])).not.toContain(leakedName)
+      expect(JSON.stringify(insertStmt?.parameters ?? [])).not.toContain('primary_email')
     })
   })
 })

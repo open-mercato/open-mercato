@@ -34,7 +34,11 @@ import {
 import { attachAggregateSearchField, filterIndexDocumentForStorage, omitCustomerLookupHashes, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
 import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { applyIndexDocEnrichers } from './doc-enrichers'
-import { isCustomerProfileEntityType } from './customer-profile-parent'
+import {
+  doesCustomerProfileParentMatchScope,
+  isCustomerProfileEntityType,
+  readCustomerProfileScope,
+} from './customer-profile-parent'
 import {
   createSearchTokenGateQueryEngine,
   passesSearchTokenIndexGates,
@@ -111,16 +115,18 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
   let parentEntityRow: Record<string, any> | null = null
   if (isCustomerProfileEntityType(params.entityType)) {
     const entityId = (baseRow as any).entity_id ?? (baseRow as any).entityId
-    if (entityId) {
-      const entityRow = await db
-        .selectFrom('customer_entities' as any)
-        .selectAll()
-        .where('id' as any, '=', entityId)
-        .executeTakeFirst() as Record<string, any> | undefined
-      if (!entityRow || entityRow.deleted_at != null) return null
-      docSources.push(entityRow)
-      parentEntityRow = entityRow
-    }
+    const profileScope = readCustomerProfileScope(baseRow)
+    if (!entityId || !profileScope.tenantId || !profileScope.organizationId) return null
+    const entityRow = await db
+      .selectFrom('customer_entities' as any)
+      .selectAll()
+      .where('id' as any, '=', entityId)
+      .where('tenant_id' as any, '=', profileScope.tenantId)
+      .where('organization_id' as any, '=', profileScope.organizationId)
+      .executeTakeFirst() as Record<string, any> | undefined
+    if (!entityRow || entityRow.deleted_at != null || !doesCustomerProfileParentMatchScope(baseRow, entityRow)) return null
+    docSources.push(entityRow)
+    parentEntityRow = entityRow
   }
   void parentEntityRow
 
