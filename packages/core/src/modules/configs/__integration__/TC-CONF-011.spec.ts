@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { apiRequestWithSelectedOrg } from '@open-mercato/core/modules/core/__integration__/helpers/authFixtures'
-import { getTokenContext, readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integration/authFixtures'
+import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   QUEUE_STATUS_TEST_QUEUE,
   cleanupTestJobs,
@@ -107,15 +107,25 @@ test.describe('TC-CONF-011: Job Inspector (Tier 2)', () => {
     }
   })
 
-  test('every inspector read is written to the access log, visible while an organization is selected', async ({ request }) => {
-    const inspector = await createInspectorUser(request, 'tc-conf-008-audit')
+  test('the selected organization access log contains only bounded returned job identifiers (#7972)', async ({ request }) => {
+    const inspector = await createInspectorUser(request, 'tc-conf-011-audit', ['audit_logs.view_self'])
     const queue = openTestQueue()
-    const type = uniqueMarker('tc-conf-008-audit')
+    const type = uniqueMarker('tc-conf-011-audit')
+    const foreignTenant = randomUUID()
+    const note = uniqueMarker('fixture-payload')
     try {
-      await queue.enqueue({ tenantId: inspector.tenantId, organizationId: inspector.organizationId, jobType: type })
+      for (const tenantId of [inspector.tenantId, inspector.tenantId, foreignTenant]) {
+        await queue.enqueue({ tenantId, organizationId: inspector.organizationId, jobType: type, note }, { delayMs: 600_000 })
+      }
 
-      const read = await apiRequest(request, 'GET', `${INSPECTOR_PATH}?queue=${QUEUE_STATUS_TEST_QUEUE}&type=${encodeURIComponent(type)}`, { token: inspector.token })
+      const read = await apiRequestWithSelectedOrg(
+        request, 'GET', `${INSPECTOR_PATH}?queue=${QUEUE_STATUS_TEST_QUEUE}&type=${encodeURIComponent(type)}&limit=1`,
+        { token: inspector.token, selectedOrgId: inspector.organizationId },
+      )
       expect(read.status()).toBe(200)
+      const returned = (await readJsonSafe<InspectorResponse>(read))?.jobs ?? []
+      expect(returned).toHaveLength(1)
+      expect(returned[0].tenantId).toBe(inspector.tenantId)
 
       const log = await apiRequestWithSelectedOrg(
         request,
@@ -123,24 +133,22 @@ test.describe('TC-CONF-011: Job Inspector (Tier 2)', () => {
         '/api/audit_logs/audit-logs/access?accessType=configs.queues_status.inspect_payloads&pageSize=50',
         { token: inspector.token, selectedOrgId: inspector.organizationId },
       )
-      // The inspector holds no audit_logs feature; fall back to the superadmin's view of the same row.
-      const viewerToken = log.status() === 200 ? inspector.token : await getAuthToken(request, 'superadmin')
-      const viewer = log.status() === 200
-        ? log
-        : await apiRequestWithSelectedOrg(
-          request,
-          'GET',
-          `/api/audit_logs/audit-logs/access?accessType=configs.queues_status.inspect_payloads&pageSize=50&organizationId=${inspector.organizationId}`,
-          { token: viewerToken, selectedOrgId: getTokenContext(viewerToken).organizationId || inspector.organizationId },
-        )
-      expect(viewer.status()).toBe(200)
-      const items = ((await readJsonSafe<{ items: Array<{ resourceKind: string; resourceId: string; organizationId: string | null }> }>(viewer))?.items) ?? []
-      const row = items.find((item) => item.resourceKind === 'queue.job' && item.resourceId === QUEUE_STATUS_TEST_QUEUE)
-      expect(row, 'the inspector read is audited').toBeDefined()
-      expect(row?.organizationId, 'the row carries the actor organization so an org filter still matches it').toBe(inspector.organizationId)
+      expect(log.status()).toBe(200)
+      const items = (await readJsonSafe<{ items: Array<{ resourceKind: string; resourceId: string; organizationId: string | null; context: Record<string, unknown> | null }> }>(log))?.items ?? []
+      const rows = items.filter((item) => item.resourceKind === 'queue.job' && item.resourceId === QUEUE_STATUS_TEST_QUEUE && item.context?.type === type)
+      expect(rows).toHaveLength(1)
+      expect(rows[0].organizationId).toBe(inspector.organizationId)
+      expect(rows[0].context).toMatchObject({
+        requestedLimit: 1, returnedCount: 1, crossTenant: false,
+        returnedJobs: [{ id: returned[0].id, tenantId: inspector.tenantId, organizationId: inspector.organizationId }],
+      })
+      expect(JSON.stringify(rows[0].context)).not.toContain(note)
     } finally {
-      await cleanupTestJobs(queue, [inspector.tenantId])
-      await inspector.cleanup()
+      try {
+        await cleanupTestJobs(queue, [inspector.tenantId, foreignTenant], [type])
+      } finally {
+        await inspector.cleanup()
+      }
     }
   })
 

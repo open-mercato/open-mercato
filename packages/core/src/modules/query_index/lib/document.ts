@@ -50,6 +50,7 @@ export function omitCustomerLookupHashes(
   omitCustomerPhoneLookupField(filtered, entityType)
   delete filtered.primary_email_hash
   delete filtered.domain_hash
+  delete filtered.relationship_health_hash
   return filtered
 }
 

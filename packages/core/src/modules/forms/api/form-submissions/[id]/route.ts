@@ -14,7 +14,8 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
-import { SubmissionService } from '../../../services/submission-service'
+import { executeSubmissionCommand, submissionContext } from '../../../lib/submission-commands'
+import type { SubmissionService } from '../../../services/submission-service'
 import { FormSubmissionActor } from '../../../data/entities'
 import { submissionSaveInputSchema } from '../../../data/validators'
 import { mapSubmissionError, readJsonBody, serializeActor, serializeRevision, serializeSubmission } from '../../runtime-helpers'
@@ -99,13 +100,13 @@ export async function PATCH(
   }
 
   const container = await createRequestContainer()
-  const service = container.resolve('formsSubmissionService') as SubmissionService
 
   try {
-    const outcome = await service.save({
+    const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+    const ctx = submissionContext(container, req, { ...scope, source: 'customer', principal: auth.sub })
+    const outcome = await executeSubmissionCommand(ctx, 'save', {
       submissionId,
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
+      ...scope,
       baseRevisionId: parsed.data.base_revision_id,
       patch: parsed.data.patch,
       changeSummary: parsed.data.change_summary ?? null,

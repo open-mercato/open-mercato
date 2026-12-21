@@ -30,7 +30,6 @@ const TERMS_MANAGER_FEATURES = [
   'customer_groups.terms.view',
   'customer_groups.terms.manage',
   'customers.people.view',
-  'catalog.products.view',
 ];
 
 type PriceKindOption = { id?: string; code?: string; title?: string };
@@ -90,7 +89,7 @@ test.describe('TC-CGRP-030: terms price kind picker without catalog.settings.man
       const catalogResponse = await apiRequest(page.request, 'GET', `${CATALOG_PRICE_KINDS_PATH}?pageSize=20`, {
         token: managerToken,
       });
-      expect(catalogResponse.status(), 'catalog price kinds stay gated by catalog.settings.manage').toBe(403);
+      expect(catalogResponse.status(), 'terms permissions alone must not grant catalog price-kind reads').toBe(403);
 
       const byIdResponse = await apiRequest(
         page.request,
