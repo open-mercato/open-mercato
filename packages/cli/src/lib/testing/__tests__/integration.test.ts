@@ -2021,11 +2021,20 @@ describe('isolated initialization password policy', () => {
 })
 
 describe('buildCoverageReportEnvironment', () => {
-  it('gives the coverage report an 8 GB heap', () => {
+  it('defaults to an 8 GB heap outside GitHub Actions', () => {
     expect(buildCoverageReportEnvironment({ NODE_ENV: 'test' })).toEqual({
       NODE_ENV: 'test',
       NODE_OPTIONS: '--max-old-space-size=8192',
     })
+  })
+
+  it('raises only the report heap to 12 GB on GitHub Actions', () => {
+    const environment = { GITHUB_ACTIONS: 'true', NODE_OPTIONS: '--enable-source-maps --max-old-space-size=8192' }
+    expect(buildCoverageReportEnvironment(environment)).toEqual({
+      GITHUB_ACTIONS: 'true',
+      NODE_OPTIONS: '--enable-source-maps --max-old-space-size=8192 --max-old-space-size=12288',
+    })
+    expect(environment.NODE_OPTIONS).toBe('--enable-source-maps --max-old-space-size=8192')
   })
 
   it('keeps existing NODE_OPTIONS and overrides an earlier heap limit', () => {

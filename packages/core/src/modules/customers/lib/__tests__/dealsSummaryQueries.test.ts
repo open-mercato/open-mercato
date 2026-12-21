@@ -42,23 +42,20 @@ describe('loadDealsSummaryQueryRows', () => {
   })
 
   it('keeps summary queries tenant-scoped and excludes closed deals from open metrics', async () => {
-    const executeMock = jest
-      .fn()
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([
-        {
-          current_won: '0',
-          current_lost: '0',
-          previous_won: '0',
-          previous_lost: '0',
-        },
-      ])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ count: '4' }])
+    let pending = 0
+    let peak = 0
+    const executeMock = jest.fn(async (sql: string, _values: string[]) => {
+      pending += 1
+      peak = Math.max(peak, pending)
+      await Promise.resolve()
+      pending -= 1
+      if (sql.includes('AS is_inflow')) return [
+        { is_inflow: false, stage: null, owner_user_id: null, count: '2' },
+        { is_inflow: true, stage: null, owner_user_id: null, current_count: '1' },
+      ]
+      if (sql.includes('MAX(transitioned_at)')) return [{ count: '4' }]
+      return []
+    })
     const em = {
       getConnection: () => ({ execute: executeMock }),
     } as unknown as CoreEntityManager
@@ -72,39 +69,35 @@ describe('loadDealsSummaryQueryRows', () => {
       seriesStart: new Date('2025-09-01T00:00:00.000Z'),
     })
 
-    expect(executeMock).toHaveBeenCalledTimes(8)
-    for (const queryIndex of [0, 1]) {
-      expect(normalizedSql(executeMock.mock.calls[queryIndex])).toContain('status IN (?,?) AND closure_outcome IS NULL')
+    expect(executeMock).toHaveBeenCalledTimes(5)
+    expect(peak).toBe(2)
+    const [pipeline, outcomes, monthly, inflow, attention] = executeMock.mock.calls
+    expect(normalizedSql(pipeline)).toContain('status IN (?,?) AND closure_outcome IS NULL')
+    expect(normalizedSql(pipeline)).toContain('GROUPING(pipeline_stage) = 1 AS is_inflow')
+    expect(pipeline[1].slice(4)).toEqual([tenantId, organizationId, otherOrganizationId, 'open', 'in_progress'])
+    expect(result.openRows).toMatchObject([{ stage: null, owner_user_id: null, count: '2' }])
+    expect(result.inflowRows).toMatchObject([{ current_count: '1' }])
+    expect(normalizedSql(inflow)).toContain("date_trunc('month', created_at")
+    expect(normalizedSql(inflow)).not.toContain('closure_outcome')
+    expect(normalizedSql(inflow)).not.toContain('status')
+    expect(inflow[1]).toEqual([tenantId, organizationId, otherOrganizationId, '2025-09-01T00:00:00.000Z'])
+    expect(normalizedSql(monthly)).toContain("date_trunc('month', updated_at")
+    for (const call of [outcomes, monthly]) {
+      expect(normalizedSql(call)).toContain("status = 'win' OR closure_outcome = 'won'")
+      expect(normalizedSql(call)).toContain("status IN ('lost', 'loose') OR closure_outcome = 'lost'")
+      expect(normalizedSql(call)).toContain('GROUPING SETS ((organization_id, currency), ())')
+      expect(normalizedSql(call)).toContain('HAVING GROUPING(organization_id) = 1 OR BOOL_OR(is_won)')
     }
-    // calls[5] / calls[6] are the monthly inflow and won series behind the metric tabs.
-    expect(normalizedSql(executeMock.mock.calls[5])).toContain("date_trunc('month', created_at")
-    // A deal closed later still belongs to the month it was created in.
-    expect(normalizedSql(executeMock.mock.calls[5])).not.toContain('closure_outcome')
-    expect(normalizedSql(executeMock.mock.calls[5])).not.toContain('status')
-    expect(executeMock.mock.calls[5][1]).toEqual([tenantId, organizationId, otherOrganizationId, '2025-09-01T00:00:00.000Z'])
-    expect(normalizedSql(executeMock.mock.calls[6])).toContain("status = 'win' OR closure_outcome = 'won'")
-    expect(normalizedSql(executeMock.mock.calls[6])).toContain("date_trunc('month', updated_at")
-    expect(normalizedSql(executeMock.mock.calls[2])).toContain("status = 'win' OR closure_outcome = 'won'")
-    // calls[3] is winLossRows, the one statement carrying BOTH terminal predicates (calls[2]
-    // above is wonRows, the currency-totals query, which carries only the won half).
-    // The lost half must keep matching BOTH spellings: writers persist `lost` from 0.7.1, so
-    // narrowing this back to a single literal would silently drop every newly lost deal out of
-    // the quarter counters and the trend series - a zero, not an error.
-    expect(normalizedSql(executeMock.mock.calls[3])).toContain("status = 'win' OR closure_outcome = 'won'")
-    expect(normalizedSql(executeMock.mock.calls[3])).toContain("status IN ('lost', 'loose') OR closure_outcome = 'lost'")
-    // seriesRows carries the same pair for the monthly trend.
-    expect(normalizedSql(executeMock.mock.calls[4])).toContain("status IN ('lost', 'loose') OR closure_outcome = 'lost'")
     for (const queryCall of executeMock.mock.calls) {
       expect(normalizedSql(queryCall)).toContain('customer_deals.tenant_id = ? AND customer_deals.organization_id IN (?,?) AND customer_deals.deleted_at IS NULL')
     }
-    expect(executeMock.mock.calls[0][1]).toEqual([tenantId, organizationId, otherOrganizationId, 'open', 'in_progress'])
-    const attentionSql = normalizedSql(executeMock.mock.calls[7])
+    const attentionSql = normalizedSql(attention)
     expect(attentionSql).toContain('SELECT COUNT(*)')
     expect(attentionSql).toContain('customer_deals.closure_outcome IS NULL')
     expect(attentionSql).toContain("status IN ('open', 'in_progress')")
     expect(attentionSql).toContain('expected_close_at < CURRENT_DATE')
     expect(attentionSql).toContain('MAX(transitioned_at)')
-    expect(executeMock.mock.calls[7][1]).toEqual([
+    expect(attention[1]).toEqual([
       tenantId, organizationId, otherOrganizationId, expect.any(String),
     ])
     expect(result.attentionCount).toBe('4')
@@ -146,20 +139,20 @@ describe('loadDealsSummaryQueryRows', () => {
 
     const wonAliases = [configuredWon.toLowerCase(), 'accepted', 'win', 'won']
     const lostAliases = ['declined', 'lost', 'loose']
-    const wonValues = executeMock.mock.calls[2][1] as string[]
-    expect(wonValues.slice(8)).toEqual([tenantId, organizationId, ...wonAliases])
-    expect(normalizedSql(executeMock.mock.calls[2])).toContain('LOWER(BTRIM(status,')
-    expect(normalizedSql(executeMock.mock.calls[2])).toContain("IN (?,?,?,?) OR closure_outcome = 'won'")
-    expect(executeMock.mock.calls[3][1]).toEqual([
-      ...wonAliases, currentQuarter.start.toISOString(), currentQuarter.end.toISOString(),
-      ...lostAliases, currentQuarter.start.toISOString(), currentQuarter.end.toISOString(),
-      ...wonAliases, previousQuarter.start.toISOString(), previousQuarter.end.toISOString(),
-      ...lostAliases, previousQuarter.start.toISOString(), previousQuarter.end.toISOString(),
-      tenantId, organizationId,
+    const [pipeline, outcomes, monthly, inflow, attention] = executeMock.mock.calls
+    expect(outcomes[1]).toEqual([
+      currentQuarter.start.toISOString(), currentQuarter.end.toISOString(),
+      previousQuarter.start.toISOString(), previousQuarter.end.toISOString(),
+      ...wonAliases, ...lostAliases, tenantId, organizationId,
     ])
-    expect(executeMock.mock.calls[4][1]).toEqual([
+    expect(monthly[1]).toEqual([
       ...wonAliases, ...lostAliases, tenantId, organizationId, '2025-09-01T00:00:00.000Z',
     ])
+    for (const call of [outcomes, monthly]) {
+      expect(normalizedSql(call)).toContain('LOWER(BTRIM(status,')
+      expect(normalizedSql(call)).toContain("IN (?,?,?,?) OR closure_outcome = 'won'")
+      expect(normalizedSql(call)).toContain("IN (?,?,?) OR closure_outcome = 'lost'")
+    }
     for (const queryCall of executeMock.mock.calls) {
       const sql = normalizedSql(queryCall)
       const values = queryCall[1] as string[]
@@ -169,17 +162,9 @@ describe('loadDealsSummaryQueryRows', () => {
       expect((sql.match(/\?/g) ?? []).length).toBe(values.length)
       expect(values).toEqual(expect.arrayContaining([tenantId, organizationId]))
     }
-    expect(executeMock.mock.calls[0][1]).toEqual([tenantId, organizationId, 'open', 'in_progress'])
-    expect(executeMock.mock.calls[5][1]).toEqual([tenantId, organizationId, '2025-09-01T00:00:00.000Z'])
-    expect(executeMock.mock.calls[6][1]).toEqual([
-      tenantId, organizationId, ...wonAliases, '2025-09-01T00:00:00.000Z',
-    ])
-    expect(normalizedSql(executeMock.mock.calls[6])).toContain("IN (?,?,?,?) OR closure_outcome = 'won'")
-    expect(normalizedSql(executeMock.mock.calls[6])).toContain("date_trunc('month', updated_at")
-    expect(executeMock).toHaveBeenCalledTimes(8)
-    expect(executeMock.mock.calls[7][1]).toEqual([tenantId, organizationId, expect.any(String)])
-    expect(normalizedSql(executeMock.mock.calls[7])).toContain('MAX(transitioned_at)')
-    expect(normalizedSql(executeMock.mock.calls[2])).toContain("GROUP BY organization_id, UPPER(COALESCE(value_currency, ''))")
-    expect(normalizedSql(executeMock.mock.calls[6])).toContain('GROUP BY 1, 2, organization_id')
+    expect(pipeline[1].slice(4)).toEqual([tenantId, organizationId, 'open', 'in_progress'])
+    expect(inflow[1]).toEqual([tenantId, organizationId, '2025-09-01T00:00:00.000Z'])
+    expect(attention[1]).toEqual([tenantId, organizationId, expect.any(String)])
+    expect(normalizedSql(attention)).toContain('MAX(transitioned_at)')
   })
 })
