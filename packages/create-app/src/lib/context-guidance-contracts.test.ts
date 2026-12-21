@@ -354,7 +354,7 @@ test('business one-shot route keys remain binding for installed-module links', (
 test('spec routing binds integration coverage to its decision label', () => {
   const root = readAgentic('shared/AGENTS.md.template')
   assert.match(root, /integration coverage \(`integration-coverage`\); no domain routes/)
-  assert.match(root, /Commit\+ready PR MUST add `spec-pr` \+ `\.ai\/skills\/om-auto-create-pr\/SKILL\.md`; keep task routes \(`delivery-route-preserves-task-routes`\)/)
+  assert.match(root, /Commit\+ready PR MUST add `spec-pr`, read `\.ai\/skills\/om-auto-create-pr\/SKILL\.md`, and keep task routes \(`delivery-route-preserves-task-routes`\)/)
 })
 
 // The spec-first gate is the only planning rule that must fire BEFORE routing, so it lives in
@@ -613,7 +613,7 @@ test('progressive references pin reviewed standalone runtime contracts', () => {
 test('router distinguishes durable multi-stage state from one-step schedules', () => {
   const root = readAgentic('shared/AGENTS.md.template')
   assert.match(root, /Multi-stage waits\/cancel\/restart are durable/)
-  assert.match(root, /Reminders\/renewals\/batch schedules = `module-data`/)
+  assert.match(root, /Reminders, renewals and batch schedules = `module-data`/)
   assert.match(root, /spreadsheet\/CSV\/file I\/O, sync\/webhook\/storage/)
   assert.match(root, /imports = `integration`/)
 })
@@ -633,9 +633,9 @@ test('installed behavior discovery and field-versus-history design bind their ex
   assert.match(uiSkill, /stable host ID \(`stable-host-id`\)/)
   assert.match(uiSkill, /App-owned persisted fields\/entities also require `module-data`, contracts, and `om-data-model-design`/)
   assert.match(uiSkill, /new server API\/command path instead requires `module-data`, contracts, and `om-module-scaffold`/)
-  assert.match(root, /Installed form\/table fields\/filters\/row\/bulk actions without app persistence = `umes` \+ `backend-ui` only/)
-  assert.match(root, /read `crud-surfaces` \+ `quality-states`; skip contracts\/module-scaffold\/page\/navigation/)
-  assert.match(root, /installed guard without app persistence = `umes` only, no contracts/)
+  assert.match(root, /Existing installed form\/table fields, filters, row\/bulk actions without app persistence = `umes` \+ `backend-ui` only/)
+  assert.match(root, /read `crud-surfaces` \+ `quality-states`; do not load contracts, module-scaffold, or page\/navigation/)
+  assert.match(root, /installed guard without app persistence = `umes` only, so do not load contracts/)
   assert.match(root, /read-only behavior\/auth\/dependents\/customization = `framework-context`/)
   assert.match(root, /`framework-context` \(alone: no extensions guide; report `installed-version`\)/)
   assert.match(root, /API\/command\/record\/status\/event\/UI changes\/guards = `umes`/)

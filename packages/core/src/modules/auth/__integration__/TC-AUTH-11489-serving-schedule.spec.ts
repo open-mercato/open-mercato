@@ -4,7 +4,7 @@ import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { createCustomerUserFixture, deleteCustomerUserFixture, portalLogin } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { startIsolatedAppInstance, type IsolatedAppInstance } from '@open-mercato/core/helpers/integration/appInstance'
+import { isolatedAppInstanceUnavailableReason, startIsolatedAppInstance, type IsolatedAppInstance } from '@open-mercato/core/helpers/integration/appInstance'
 import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 
@@ -50,6 +50,8 @@ test.describe('TC-AUTH-11489: existing credentials in an opted-in serving proces
   }
 
   test.beforeAll(async ({ request }) => {
+    const unavailableReason = isolatedAppInstanceUnavailableReason()
+    test.skip(Boolean(unavailableReason), unavailableReason ?? '')
     expect(process.env.OM_INTEGRATION_TEST, 'requires the owned ephemeral integration runner').toBe('true')
     expect(process.env.DATABASE_URL, 'runner must supply its DB explicitly; never fall back to a developer .env').toBeTruthy()
     const native = await import('@node-rs/argon2')

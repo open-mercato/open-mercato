@@ -33,7 +33,7 @@
 
 ## Production Deployment
 
-Route production readiness/maintenance pages to `architecture` + `.ai/guides/production-deployment.md`. During routing, do not open `.env*`; use tracked `.env.example` names/comments. Never read or report live `.env` values. Ask before credentials/billable infrastructure/live deployment.
+Route production readiness/maintenance pages to `architecture` and `.ai/guides/production-deployment.md`. During routing, do not open `.env*`. Use tracked `.env.example` names/comments. Never read or report live `.env` values. Ask before credentials, billable infrastructure, or live deployment.
 
 ## Three-Axis Routing
 
@@ -41,13 +41,13 @@ CrudForm section policy: `umes` → `extension-branches` → `form-sections.ts`.
 
 `debugging` is additive. A scalar-ID/snapshot fix to persisted records or commands linked to an installed record MUST use `module-data` + `umes` and load `om-data-model-design` + `om-system-extension`.
 
-`debugging` = bug/security/drift reports, not designed failure UI. Custom fields/entities = `umes` + `module-data` + `om-data-model-design`; editable round trips add `backend-ui`, requested coverage adds `testing`. Never infer work from specs/PRs.
+`debugging` = reported bug/security/drift, not designed failure UI. Custom fields/entities = `umes` + `module-data` + `om-data-model-design`; editable round trips add `backend-ui`, requested coverage adds `testing`. Never infer work from specs/PRs.
 
-Unified override audit = `umes`; unknown ownership/keys add `architecture`/`framework-context`. Durable process/activity/user task = `module-data` + `ai-workflow`. Multi-stage waits/cancel/restart are durable. Reminders/renewals/batch schedules = `module-data`.
+Unified overrides: audit = `umes`. Unknown ownership/keys add `architecture`/`framework-context`. Durable process/activity/user task = `module-data` + `ai-workflow`. Multi-stage waits/cancel/restart are durable. Reminders, renewals and batch schedules = `module-data`.
 
-Replacing/wrapping, prop-transforming, menu-editing, or visible feedback adds `backend-ui`; merely hiding/toggling/rewiring installed UI does not.
+`backend-ui`: replacing/wrapping, prop-transforming, menu-editing, or adding visible feedback adds `backend-ui`; merely hiding/toggling/rewiring installed UI does not.
 Staff UI preview/report/bulk = `backend-ui`.
-Installed form/table fields/filters/row/bulk actions without app persistence = `umes` + `backend-ui` only: read `crud-surfaces` + `quality-states`; skip contracts/module-scaffold/page/navigation.
+Existing installed form/table fields, filters, row/bulk actions without app persistence = `umes` + `backend-ui` only: read `crud-surfaces` + `quality-states`; do not load contracts, module-scaffold, or page/navigation.
 
 `backend-ui`: UI skill `references/quality-states.md`; public/portal/responsive/a11y adds `frontend-and-design-system.md`.
 
@@ -63,7 +63,7 @@ Installed form/table fields/filters/row/bulk actions without app persistence = `
 |`ai-workflow`|Agent/tool/MCP/orchestrator/durable workflow|`.ai/guides/ai-workflows.md` + facts; schedules/queues/workers/retries/progress alone are `module-data`|
 |`debugging`|Bug/security/drift/runtime inconsistency|`.ai/guides/testing-debugging.md` + affected areas|
 
-API/command/record/status/event/UI changes/guards = `umes`; app persistence = `module-data`; installed guard without app persistence = `umes` only, no contracts; read-only behavior/auth/dependents/customization = `framework-context` (alone: no extensions guide; report `installed-version`). Providers are published, never `packages/*`.
+API/command/record/status/event/UI changes/guards = `umes`; app persistence = `module-data`; installed guard without app persistence = `umes` only, so do not load contracts; read-only behavior/auth/dependents/customization = `framework-context` (alone: no extensions guide; report `installed-version`). Providers are published, never `packages/*`.
 
 ### Axis 2 — Work Units
 
@@ -95,7 +95,7 @@ API/command/record/status/event/UI changes/guards = `umes`; app persistence = `m
 
 Spec gate before code: new capability/architecture/schema/API contract/cross-module/multi-phase -> spec first (`spec-first`); covering `.ai/specs` match -> reuse and update it (`reuse-spec`); bug fix/minor fix/docs/dependency/isolated refactor -> proceed (`direct`); only the request's explicit words waive a feature spec; workflow-changing ambiguity -> ask once (`ask`). New modules start at `src/modules/example/README.md`.
 
-Read `.agents/skills/<id>/SKILL.md` + any `.ai/skills/<id>/SKILL.md` override; missing: `yarn install-skills`. Commit+ready PR MUST add `spec-pr` + `.ai/skills/om-auto-create-pr/SKILL.md`; keep task routes (`delivery-route-preserves-task-routes`).
+Read `.agents/skills/<id>/SKILL.md` AND any `.ai/skills/<id>/SKILL.md` override. Missing skill: `yarn install-skills`. Commit+ready PR MUST add `spec-pr`, read `.ai/skills/om-auto-create-pr/SKILL.md`, and keep task routes (`delivery-route-preserves-task-routes`).
 
 |Route ID|Delivery need|Skill|
 |---|---|---|
@@ -105,14 +105,14 @@ Read `.agents/skills/<id>/SKILL.md` + any `.ai/skills/<id>/SKILL.md` override; m
 
 ### Context Assembly
 
-- Read matched guides once, then required skills/references/facts.
+- Read matched guides once, then required skills, references, and facts.
 - `spec-pr` reads template via spec-delivery.
-- App call sites before bounded `framework-context`; skip for additive page/form/table/conflict UI.
-- Never bulk-read guides/skills/facts/source.
+- Inspect app call sites before bounded `framework-context`. Skip it for additive page/form/table/conflict UI.
+- Never bulk-read guide, skill, fact, or source trees.
 
 ## Module-Specific Facts
 
-Mechanisms: events/subscribers→events; long operation/progress→progress; provider settings/health/OAuth→integrations; sync/import→data_sync. Hosts: session/auth→auth; customer/contact/deal/pipeline→customers; product/price/stock/inventory→catalog; currency/money→currencies; cart/checkout/shopper→checkout; portal→portal+customer_accounts; quote/order/invoice/sales assistant→sales; notification→notifications; webhook/callback→webhooks; schedule/reminder→scheduler; workflow/activity/user task→workflows; assistant→ai_assistant; query index/reindex or encrypted search box/filter by name→query_index; search convergence→search. staff/employee≠optional staff; audit/record-who≠audit_logs unless extended. Primitives skip api_docs/search/query_index unless changed or filtering encrypted text. Read fact sections.
+Mechanisms: events/subscribers→events; long operation/progress→progress; provider settings/health/OAuth→integrations; sync/import→data_sync. Hosts: session/auth→auth; customer/contact/deal/pipeline→customers; product/price/stock/inventory→catalog; currency/money→currencies; cart/checkout/shopper→checkout; portal→portal+customer_accounts; quote/order/invoice/sales assistant→sales; notification→notifications; webhook/callback→webhooks; schedule/reminder→scheduler; workflow/activity/user task→workflows; assistant→ai_assistant; query index/reindex or encrypted search box/filter by name→query_index; search convergence→search. staff/employee≠optional staff; audit/record-who≠audit_logs unless extended. Primitives skip api_docs/search/query_index unless changed or filtering encrypted text. Read big facts by section.
 
 <!-- om:module-guides:start -->
 <!-- om:module-guides:end -->

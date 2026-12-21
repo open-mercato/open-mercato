@@ -29,23 +29,6 @@ export async function register(): Promise<void> {
     }
   }
 
-  if (
-    process.env.NEXT_RUNTIME === 'nodejs'
-    && process.env.NEXT_PHASE !== 'phase-production-build'
-    && process.env.OM_PASSWORD_VERIFY_SCHEDULE !== undefined
-  ) {
-    try {
-      const { getPasswordHasher } = await import('@open-mercato/shared/lib/auth/passwordHasher')
-      const hasher = getPasswordHasher()
-      if (!hasher.prepare) throw new Error('[internal] Configured password verification schedule requires startup preparation support')
-      await hasher.prepare()
-    } catch (error) {
-      const nodeProcess = process
-      nodeProcess.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
-      nodeProcess.exit(1)
-    }
-  }
-
   // dev warmup is handled by the dev runner splash flow.
   // Initialize telemetry (no-op unless TELEMETRY_BACKEND is set). OTEL's NodeSDK
   // is Node-only and incompatible with the edge runtime, so the telemetry
@@ -119,11 +102,31 @@ export async function register(): Promise<void> {
       await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ maintenanceDiSpecifier)
     }
 
-    if (parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)) {
-      const { bootstrap } = await import('./bootstrap-api')
-      bootstrap()
-      const { initializeProcessContainer } = await import('@open-mercato/shared/lib/di/container')
-      await initializeProcessContainer()
+    const processContainerEnabled = parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)
+    const passwordScheduleConfigured = process.env.OM_PASSWORD_VERIFY_SCHEDULE !== undefined
+    if (processContainerEnabled || passwordScheduleConfigured) {
+      try {
+        const { bootstrap } = await import('./bootstrap-api')
+        bootstrap()
+        const { initializeProcessContainer, createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+        if (processContainerEnabled) await initializeProcessContainer()
+        if (passwordScheduleConfigured) {
+          const readinessContainer = await createRequestContainer()
+          try {
+            const { getPasswordHasher } = await import('@open-mercato/shared/lib/auth/passwordHasher')
+            const hasher = getPasswordHasher()
+            if (!hasher.prepare) throw new Error('[internal] Configured password verification schedule requires startup preparation support')
+            await hasher.prepare()
+          } finally {
+            await readinessContainer.dispose()
+          }
+        }
+      } catch (error) {
+        if (!passwordScheduleConfigured) throw error
+        const nodeProcess = process
+        nodeProcess.stderr.write('[internal] Password verification startup preparation failed; check configuration and adapter readiness.\n')
+        nodeProcess.exit(1)
+      }
     }
 
     // Log-only Vault capability check for the vault+env-fallback mode (D58/D68): web server only,
