@@ -161,6 +161,24 @@ describe('WmsReservationService.reserveInTransaction', () => {
     findWithDecryption.mockReset()
   })
 
+  it('refuses new reservations for an inactive warehouse before allocating stock', async () => {
+    const em = createEm()
+    const balance = makeBalance()
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG, isActive: false }
+      if (entity === InventoryBalance) return balance
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => entity === InventoryBalance ? [balance] : [])
+
+    await expect(new WmsReservationService().reserveInTransaction(em, createCtx(em), makeReserveInput()))
+      .rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
+
+    expect(balance.quantityReserved).toBe('0')
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
   it('caps demand using only reservations from the authorized tenant and organization', async () => {
     const em = createEm()
     const balance = makeBalance()
@@ -237,7 +255,7 @@ describe('WmsReservationService.reserveInTransaction', () => {
     expect(em.flush).toHaveBeenCalled()
 
     const warehouseLockCall = findOneWithDecryption.mock.calls.find(([, entity]) => entity === Warehouse)
-    expect(warehouseLockCall?.[3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
+    expect(warehouseLockCall?.[3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
 
     const balanceLockCall = findWithDecryption.mock.calls.find(([, entity]) => entity === InventoryBalance)
     expect(balanceLockCall?.[3]).toMatchObject({
