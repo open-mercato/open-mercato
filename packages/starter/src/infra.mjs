@@ -12,7 +12,12 @@ import { detectDocker, resolveRepoRoot, runCompose, runCaptureSync } from './com
 export function ensureMcpSharedDir(repoRoot) {
   // Pre-create the bind-mount source so dockerd never creates it root-owned
   // on native Linux (which would break host-side key provisioning).
-  fs.mkdirSync(path.join(repoRoot, '.mercato', 'mcp-shared'), { recursive: true })
+  fs.mkdirSync(path.join(repoRoot, '.mercato', 'mcp-shared'), { recursive: true, mode: 0o700 })
+}
+
+export function hybridComposeEnv(env, platform = process.platform, uid = process.getuid?.(), gid = process.getgid?.()) {
+  const user = platform === 'linux' && uid > 0 && gid > 0 ? `${uid}:${gid}` : 'opencode'
+  return { ...env, OM_HYBRID_OPENCODE_USER: user }
 }
 
 export function infraUp(repoRooot, { profiles = [] } = {}) {
@@ -28,7 +33,7 @@ export function infraUp(repoRooot, { profiles = [] } = {}) {
   // beforehand (base pull + thin local build, see steps.mjs
   // ensureOpencodeImage) — this file never builds.
   upArgs.push('up', '-d', '--wait')
-  return runCompose(repoRoot, upArgs).status ?? 1
+  return runCompose(repoRoot, upArgs, { env: hybridComposeEnv(process.env) }).status ?? 1
 }
 
 export function infraDown(repoRoot, { volumes = false } = {}) {
