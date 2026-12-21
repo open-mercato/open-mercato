@@ -122,8 +122,18 @@ describe('RbacService user ACL descendant organization inheritance (#7369)', () 
     ])).toEqual([parentOrgId, childOrgId])
   })
 
-  it('keeps parent-restricted super-admin user ACL scoped to parent and descendants without leaking into sibling orgs', async () => {
+  it('retains the 0.9 home-tenant super-admin bypass for all organization projections', async () => {
     const { service } = createHarness({ isSuperAdmin: true, featuresJson: [], organizationsJson: [parentOrgId] })
+    const orgAcls = await service.loadOrganizationAcls(userId, tenantId, [parentOrgId, childOrgId, siblingOrgId])
+    for (const id of [parentOrgId, childOrgId, siblingOrgId]) {
+      expect(orgAcls.get(id)?.isSuperAdmin).toBe(true)
+    }
+    const featureAccess = await service.resolveFeatureOrganizationAccess(userId, ['auth.users.list'], { tenantId })
+    expect(featureAccess.unrestricted).toBe(true)
+  })
+
+  it('keeps parent-restricted wildcard user ACL scoped to parent and descendants without leaking into sibling orgs', async () => {
+    const { service } = createHarness({ isSuperAdmin: false, featuresJson: ['*'], organizationsJson: [parentOrgId] })
 
     await expect(
       service.userHasAllFeatures(userId, ['auth.users.list'], { tenantId, organizationId: childOrgId }),
