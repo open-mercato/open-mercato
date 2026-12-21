@@ -56,19 +56,6 @@ describe('TimePicker SSR render', () => {
     expect(html).toContain('02:30 PM')
   })
 
-  it('uses 24h when the tenant pins HH:mm even under an English UI locale', () => {
-    mockLocale = 'en'
-    const settings = resolveDateLocaleSettings({ tenant: { timeFormat: 'HH:mm' } })
-    const { container, unmount } = renderClient(
-      <DateLocaleSettingsProvider value={settings}>
-        <TimePicker value="23:00" onChange={jest.fn()} />
-      </DateLocaleSettingsProvider>,
-    )
-    expect(container.innerHTML).toContain('23:00')
-    expect(container.innerHTML).not.toContain('PM')
-    unmount()
-  })
-
   it('falls back to the 12h clock when rendered outside an i18n provider', () => {
     mockLocale = undefined
     const html = render(<TimePicker value="14:30" onChange={jest.fn()} />)
@@ -93,5 +80,20 @@ describe('TimePicker SSR render', () => {
   it('shows placeholder when value is null', () => {
     const html = render(<TimePicker value={null} onChange={jest.fn()} placeholder="Pick a time" />)
     expect(html).toContain('Pick a time')
+  })
+})
+
+describe('TimePicker DateLocaleSettings integration', () => {
+  it('uses 24h when the tenant pins HH:mm even under an English UI locale', () => {
+    mockLocale = 'en'
+    const settings = resolveDateLocaleSettings({ tenant: { timeFormat: 'HH:mm' } })
+    const { container, unmount } = renderClient(
+      <DateLocaleSettingsProvider value={settings}>
+        <TimePicker value="23:00" onChange={jest.fn()} />
+      </DateLocaleSettingsProvider>,
+    )
+    expect(container.innerHTML).toContain('23:00')
+    expect(container.innerHTML).not.toContain('PM')
+    unmount()
   })
 })

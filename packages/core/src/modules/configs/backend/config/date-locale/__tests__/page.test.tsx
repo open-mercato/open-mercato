@@ -126,8 +126,16 @@ describe('Date locale settings page permissions and errors', () => {
     await waitFor(() => expect(screen.getAllByRole('button', { name: /Save settings/ })[0]).not.toBeDisabled())
 
     const timeZoneField = screen.getByRole('combobox', { name: (name) => name.replace(/ \*$/, '') === 'Time zone' })
+    fireEvent.focus(timeZoneField)
+    fireEvent.change(timeZoneField, { target: { value: 'New York' } })
+    fireEvent.keyDown(timeZoneField, { key: 'ArrowDown' })
     fireEvent.keyDown(timeZoneField, { key: 'Enter', metaKey: true })
     await waitFor(() => expect(updateCrud).toHaveBeenCalledTimes(2))
+    expect(updateCrud).toHaveBeenLastCalledWith(
+      'configs/date-locale',
+      expect.objectContaining({ timeZone: 'America/New_York' }),
+      expect.any(Object),
+    )
   })
 
   it('explains a missing env default clearly even when a tenant time zone is configured', async () => {

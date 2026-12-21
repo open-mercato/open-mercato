@@ -4151,6 +4151,7 @@ function ScopedSalesDocumentDetail({
     shippingMethodOptions,
     t,
     locale,
+    dateLocaleSettings,
     kind,
     saveShortcutLabel,
   ])

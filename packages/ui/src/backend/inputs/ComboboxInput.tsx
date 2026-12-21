@@ -184,8 +184,16 @@ export function ComboboxInput({
   React.useEffect(() => resetBlurCloseState, [resetBlurCloseState])
 
   const filteredSuggestions = React.useMemo(() => {
+    const rawQuery = input.toLowerCase().trim()
+    if (!rawQuery) return availableOptions
     const query = normalizeSearchText(input)
-    if (!query) return availableOptions
+    if (!query) {
+      return availableOptions.filter((option) => {
+        const labelMatch = option.label.toLowerCase().includes(rawQuery)
+        const descMatch = option.description?.toLowerCase().includes(rawQuery) ?? false
+        return labelMatch || descMatch
+      })
+    }
     return availableOptions.filter((option) => {
       const labelMatch = normalizeSearchText(option.label).includes(query)
       const descMatch = option.description ? normalizeSearchText(option.description).includes(query) : false
@@ -400,7 +408,16 @@ export function ComboboxInput({
         event.preventDefault()
         setSelectedIndex((prev) => Math.max(prev - 1, -1))
       } else if (event.key === 'Enter') {
-        if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey) return
+        if (event.nativeEvent.isComposing) return
+        if (event.metaKey || event.ctrlKey) {
+          if (selectedIndex >= 0 && filteredSuggestions[selectedIndex]) {
+            selectValue(filteredSuggestions[selectedIndex].value)
+          } else if (userTypedRef.current) {
+            confirmSelection(input)
+          }
+          // Let Cmd/Ctrl+Enter bubble to the enclosing form to submit.
+          return
+        }
         event.preventDefault()
         if (selectedIndex >= 0 && filteredSuggestions[selectedIndex]) {
           selectValue(filteredSuggestions[selectedIndex].value)

@@ -112,3 +112,32 @@ test('matches a typed time zone with spaces instead of underscores', async () =>
     'auth/profile', { timezone: 'America/New_York' }, expect.anything(),
   ))
 })
+
+test('commits highlighted suggestion when pressing Ctrl+Enter after typing with spaces', async () => {
+  renderWithProviders(<ProfileTimeZonePage />)
+  const picker = await screen.findByRole('combobox', { name: 'Time zone' })
+  fireEvent.focus(picker)
+  fireEvent.change(picker, { target: { value: 'New York' } })
+  fireEvent.keyDown(picker, { key: 'ArrowDown' })
+  fireEvent.keyDown(picker, { key: 'Enter', ctrlKey: true })
+  await waitFor(() => expect(updateCrud).toHaveBeenCalledWith(
+    'auth/profile', { timezone: 'America/New_York' }, expect.anything(),
+  ))
+})
+
+test('rejects an underscore-only draft instead of clearing the time zone', async () => {
+  renderWithProviders(<ProfileTimeZonePage />)
+  const picker = await screen.findByRole('combobox', { name: 'Time zone' })
+  fireEvent.focus(picker)
+  fireEvent.change(picker, { target: { value: '_' } })
+  fireEvent.click(screen.getAllByRole('button', { name: 'Save time zone' })[0])
+  await waitFor(() => expect(picker).toHaveAttribute('aria-invalid', 'true'))
+  expect(updateCrud).not.toHaveBeenCalled()
+})
+
+test('does not submit when Ctrl+Enter is pressed on a non-field button', async () => {
+  renderWithProviders(<ProfileTimeZonePage />)
+  const clearButton = await screen.findByRole('button', { name: 'Clear value' })
+  fireEvent.keyDown(clearButton, { key: 'Enter', ctrlKey: true })
+  expect(updateCrud).not.toHaveBeenCalled()
+})

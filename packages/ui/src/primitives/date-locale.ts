@@ -45,7 +45,7 @@ export function deriveTimeDisplayFormat(locale?: string | null): TimeDisplayForm
   return resolved
 }
 
-export function resolveTimeDisplayFormat(
+export function resolveTimeClockFormat(
   locale?: string | null,
   settings: Pick<ResolvedDateLocaleSettings, 'locale' | 'timeFormat'> = getActiveDateLocaleSettings(),
 ): TimeDisplayFormat {
@@ -62,5 +62,5 @@ export function resolveTimeDisplayFormat(
  * locale (`12h` outside a provider).
  */
 export function useTimeDisplayFormat(): TimeDisplayFormat {
-  return resolveTimeDisplayFormat(useOptionalLocale(), useDateLocaleSettings())
+  return resolveTimeClockFormat(useOptionalLocale(), useDateLocaleSettings())
 }

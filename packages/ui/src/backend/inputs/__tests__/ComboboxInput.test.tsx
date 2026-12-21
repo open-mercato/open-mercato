@@ -1010,4 +1010,56 @@ describe('ComboboxInput underscore search and modified Enter', () => {
     fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
     expect(onSubmit).toHaveBeenCalledTimes(2)
   })
+
+  it('commits a highlighted or typed option before letting Cmd/Ctrl+Enter bubble', () => {
+    const onChange = jest.fn()
+    const onSubmit = jest.fn((event: React.FormEvent) => event.preventDefault())
+    render(
+      <form onSubmit={onSubmit} onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.defaultPrevented) {
+          event.preventDefault()
+          event.currentTarget.requestSubmit()
+        }
+      }}>
+        <Harness
+          allowCustomValues={false}
+          onChange={onChange}
+          suggestions={[
+            { value: 'America/New_York', label: 'America/New_York' },
+            { value: 'Europe/Warsaw', label: 'Europe/Warsaw' },
+          ]}
+        />
+      </form>,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'New York' } })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(onChange).toHaveBeenCalledWith('America/New_York')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(input, { target: { value: 'America/New York' } })
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    expect(onChange).toHaveBeenLastCalledWith('America/New_York')
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+  })
+
+  it('filters strictly when the query contains only underscores', () => {
+    render(
+      <Harness
+        suggestions={[
+          { value: 'America/New_York', label: 'America/New_York' },
+          { value: 'Europe/Warsaw', label: 'Europe/Warsaw' },
+        ]}
+      />,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '_' } })
+    expect(screen.getByRole('option', { name: 'America/New_York' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Europe/Warsaw' })).not.toBeInTheDocument()
+  })
 })

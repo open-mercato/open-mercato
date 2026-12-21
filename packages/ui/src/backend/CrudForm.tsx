@@ -2886,17 +2886,22 @@ function CrudFormImpl<
   }, [formId, formReadOnly, canSubmit])
 
   const handleFormKeyDown = React.useCallback((event: React.KeyboardEvent<HTMLFormElement>) => {
-    if (event.defaultPrevented) return
+    if (event.defaultPrevented || event.repeat) return
     if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter') return
     if (event.nativeEvent.isComposing) return
     if (formReadOnly || !canSubmit || pending) return
     if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return
+    if (event.target instanceof Element) {
+      if (event.target.closest('a[href]')) return
+      const button = event.target.closest('button')
+      if (button && !button.hasAttribute('data-crud-focus-target') && button.type !== 'submit') return
+    }
     event.preventDefault()
     requestSubmit()
   }, [canSubmit, formReadOnly, pending, requestSubmit])
 
   const handleFormKeyDownCapture = React.useCallback((event: React.KeyboardEvent<HTMLFormElement>) => {
-    if (event.defaultPrevented) return
+    if (event.defaultPrevented || event.repeat) return
     if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter') return
     if (event.nativeEvent.isComposing) return
     if (formReadOnly || !canSubmit || pending) return
