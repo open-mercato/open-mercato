@@ -39,7 +39,7 @@ async function searchCompanies(query: string, organizationId: string, companyId:
   const eligible = new Map<string, CompanyOption>()
   let hasMore = true
   for (let page = 1; hasMore && page <= MAX_PAGES && eligible.size < PAGE_SIZE; page++) {
-    const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE), sortField: 'name', sortDir: 'asc' })
+    const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE), sortField: 'name', sortDir: 'asc', exactOrganizationId: organizationId })
     if (query.trim()) params.set('search', query.trim())
     const result = await readApiResultOrThrow<CompanyListPage>(`/api/customers/companies?${params}`, { signal })
     signal.throwIfAborted()
@@ -121,7 +121,15 @@ export function ParentCompanySelectField({ companyId, organizationId, value, dis
             <ChevronDown className="size-4 shrink-0" aria-hidden />
           </Button>
         </DropdownTrigger>
-        <DropdownContent align="start" aria-label={label} commandProps={{ shouldFilter: false, label }}>
+        <DropdownContent
+          align="start"
+          aria-label={label}
+          commandProps={{ shouldFilter: false, label }}
+          // A modal Dialog cancels document-level wheel and touchmove outside its own
+          // content, which would freeze this portaled list (see ComboboxInput).
+          onWheel={(event) => event.stopPropagation()}
+          onTouchMove={(event) => event.stopPropagation()}
+        >
           <DropdownInput value={query} onValueChange={setQuery} placeholder={placeholder} aria-label={label} />
           <DropdownList>
             {failed ? <ErrorMessage label={labels?.loadError ?? t('customers.companies.form.parentCompany.loadError')} />

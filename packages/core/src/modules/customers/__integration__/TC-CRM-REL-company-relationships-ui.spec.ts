@@ -221,6 +221,35 @@ test.describe('TC-CRM-REL: company relationships UI', () => {
     }
   })
 
+  test('TC-CRM-REL-007: a long company list in the add dialog scrolls with the mouse wheel', async ({ page }) => {
+    test.slow()
+    const token = await getAuthToken(page.request, 'admin')
+    const stamp = Date.now()
+    const companyIds: Array<string | null> = []
+    try {
+      const subject = await createCompany(page.request, token, `QA Rel UI Subject ${stamp}`)
+      companyIds.push(subject)
+      for (let index = 10; index < 25; index += 1) {
+        companyIds.push(await createCompany(page.request, token, `QA Rel UI Scroll ${stamp} ${index}`))
+      }
+
+      await login(page, 'admin')
+      await openRelationships(page, subject)
+      await page.getByRole('button', { name: 'Add relationship' }).first().click()
+      const dialog = page.getByTestId('company-link-dialog')
+      await dialog.getByRole('button', { name: /^Company(?:$|:)/ }).click()
+      await page.getByRole('combobox', { name: 'Company' }).fill(`QA Rel UI Scroll ${stamp}`)
+      const options = page.getByRole('option', { name: new RegExp(`QA Rel UI Scroll ${stamp}`) })
+      await expect(options).toHaveCount(15, { timeout: 15_000 })
+      await expect(options.last()).not.toBeInViewport()
+      await options.first().hover()
+      await page.mouse.wheel(0, 1500)
+      await expect(options.last(), 'the last company is reachable with the wheel').toBeInViewport()
+    } finally {
+      await deleteCompanies(page.request, token, companyIds)
+    }
+  })
+
   test('TC-CRM-REL-013: a second parent is refused in the dialog and names the company that already has one', async ({ page }) => {
     test.slow()
     const token = await getAuthToken(page.request, 'admin')

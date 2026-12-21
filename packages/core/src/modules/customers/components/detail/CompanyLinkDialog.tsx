@@ -157,6 +157,8 @@ export function CompanyLinkDialog({
   }, [canSubmit, isDirected, link, onOpenChange, onSubmit, selectedType, submitting, value.relatedCompany, value.relatedRole])
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
+    // Portaled pickers bubble here through React; Enter there chooses an option, it does not submit.
+    if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       event.preventDefault()
       void handleSubmit()

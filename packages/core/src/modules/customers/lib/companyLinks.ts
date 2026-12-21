@@ -451,14 +451,14 @@ export type CompanyLinksViewQuery = {
   sort: 'name-asc' | 'name-desc'
 }
 
+type RelatedCompanyRef = Pick<CustomerEntity, 'id' | 'displayName'>
+
 /**
  * Reads every active relationship of one company in keyset batches (the write-side cap
  * bounds the walk), decrypts the related company names and then searches, sorts and pages
  * the complete set in memory, because `display_name` is encrypted at rest. Relationships to
  * companies that `filterReadableCompanies` drops are left out before counting and paging.
  */
-type RelatedCompanyRef = Pick<CustomerEntity, 'id' | 'displayName'>
-
 export async function loadCompanyLinksView(
   em: EntityManager,
   scope: CompanyLinkScope,
