@@ -24,6 +24,7 @@ import {
   WarrantyClaimEvent,
   WarrantyClaimLine,
   WarrantyClaimRegistration,
+  WarrantyClaimReturnLabelOperation,
 } from '../data/entities'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -635,6 +636,7 @@ export function createWarrantyClaimsPrivacyHandler(
         const mutate = async (tx: EntityManager) => {
           if (deletableClaims.length > 0) {
             const claimFilter = { ...base, claim: { $in: Array.from(deletableIds) } }
+            await tx.nativeDelete(WarrantyClaimReturnLabelOperation, { ...base, claimId: { $in: Array.from(deletableIds) } })
             await tx.nativeDelete(WarrantyClaimEvent, claimFilter)
             await tx.nativeDelete(WarrantyClaimLine, claimFilter)
             await tx.nativeDelete(WarrantyClaim, { ...base, id: { $in: Array.from(deletableIds) } })
@@ -647,6 +649,11 @@ export function createWarrantyClaimsPrivacyHandler(
               findWithDecryption(tx, WarrantyClaimLine, { ...base, claim: { $in: ids } }, undefined, decryptScope),
               findWithDecryption(tx, WarrantyClaimEvent, { ...base, claim: { $in: ids } }, undefined, decryptScope),
             ])
+            await tx.nativeUpdate(
+              WarrantyClaimReturnLabelOperation,
+              { ...base, claimId: { $in: ids } },
+              { labelUrl: null, trackingNumber: null },
+            )
 
             for (const claim of managedClaims) {
               claim.customerId = null

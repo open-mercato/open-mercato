@@ -662,3 +662,87 @@ export class WarrantyClaimSequence {
   @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
   updatedAt: Date = new Date()
 }
+
+export type WarrantyClaimReturnLabelOperationStatus =
+  | 'reserved'
+  | 'reconciling'
+  | 'completed'
+  | 'not_configured'
+
+@Entity({ tableName: 'warranty_claim_return_label_operations' })
+@Index({
+  name: 'warranty_claim_rl_ops_claim_idx',
+  properties: ['tenantId', 'organizationId', 'claimId'],
+})
+@Unique({
+  name: 'warranty_claim_rl_ops_scope_key_unique',
+  properties: ['tenantId', 'organizationId', 'idempotencyKey'],
+})
+@Index({
+  name: 'warranty_claim_rl_ops_active_claim_unique',
+  expression:
+    'create unique index "warranty_claim_rl_ops_active_claim_unique" on "warranty_claim_return_label_operations" ("tenant_id", "organization_id", "claim_id") where "status" in (\'reserved\', \'reconciling\')',
+})
+export class WarrantyClaimReturnLabelOperation {
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'providerSupportsIdempotency'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'claim_id', type: 'uuid' })
+  claimId!: string
+
+  @Property({ name: 'idempotency_key', type: 'text' })
+  idempotencyKey!: string
+
+  @Property({ name: 'request_fingerprint', type: 'text' })
+  requestFingerprint!: string
+
+  @Property({ name: 'payload_fingerprint', type: 'text' })
+  payloadFingerprint!: string
+
+  @Property({ name: 'status', type: 'text' })
+  status!: WarrantyClaimReturnLabelOperationStatus
+
+  @Property({ name: 'provider_supports_idempotency', type: 'boolean', default: false })
+  providerSupportsIdempotency: boolean = false
+
+  @Property({ name: 'expected_updated_at', type: Date, nullable: true })
+  expectedUpdatedAt?: Date | null
+
+  @Property({ name: 'lease_token', type: 'uuid', nullable: true })
+  leaseToken?: string | null
+
+  @Property({ name: 'lease_expires_at', type: Date, nullable: true })
+  leaseExpiresAt?: Date | null
+
+  @Property({ name: 'label_url', type: 'text', nullable: true })
+  labelUrl?: string | null
+
+  @Property({ name: 'tracking_number', type: 'text', nullable: true })
+  trackingNumber?: string | null
+
+  @Property({ name: 'carrier', type: 'text', nullable: true })
+  carrier?: string | null
+
+  @Property({ name: 'external_label_id', type: 'text', nullable: true })
+  externalLabelId?: string | null
+
+  @Property({ name: 'last_error_code', type: 'text', nullable: true })
+  lastErrorCode?: string | null
+
+  @Property({ name: 'completed_at', type: Date, nullable: true })
+  completedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}

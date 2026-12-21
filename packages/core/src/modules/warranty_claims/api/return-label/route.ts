@@ -13,15 +13,18 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards, type RouteMutationGuardResult } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { withScopedPayload } from '@open-mercato/shared/lib/api/scoped'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { WarrantyClaim, WarrantyClaimLine } from '../../data/entities'
 import { claimSetReturnLabelSchema, type ClaimSetReturnLabelInput } from '../../data/validators'
-import type { WarrantyReturnLabelProvider } from '../../services/returnLabelProvider'
+import type {
+  WarrantyReturnLabelProvider,
+  WarrantyReturnLabelResult,
+} from '../../services/returnLabelProvider'
 import {
-  WARRANTY_CLAIM_RESOURCE_KIND,
-  enforceWarrantyClaimOptimisticLock,
-  requireScopedClaim,
-} from '../../commands/shared'
+  recordReturnLabelNotConfigured,
+  recordReturnLabelReconciling,
+  reserveOrReplayReturnLabelOperation,
+  type ReturnLabelCreatedPayload,
+} from '../../lib/returnLabelOperations'
+import { WARRANTY_CLAIM_RESOURCE_KIND } from '../../commands/shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('warranty_claims')
@@ -53,6 +56,7 @@ const returnLabelRequestSchema = z
     trackingNumber: returnLabelText(191),
     carrier: returnLabelText(120),
     updatedAt: optimisticLockTokenSchema,
+    idempotencyKey: returnLabelText(191),
   })
   .strict()
 
@@ -113,7 +117,24 @@ function toReturnLabelRequest(payload: Record<string, unknown>): ReturnLabelRequ
     trackingNumber: payload.trackingNumber,
     carrier: payload.carrier,
     updatedAt: payload.updatedAt,
+    idempotencyKey: payload.idempotencyKey,
   })
+}
+
+function resolveRequestIdempotencyKey(
+  req: Request,
+  bodyKey: string | undefined,
+  translate: ActionRouteContext['translate'],
+): string | null {
+  const rawHeader = req.headers.get('idempotency-key')
+  const headerKey = rawHeader && rawHeader.trim().length > 0 ? rawHeader.trim() : null
+  if (headerKey && headerKey.length > 191) {
+    throw new CrudHttpError(400, { error: translate('warranty_claims.errors.invalidInput', 'Invalid input') })
+  }
+  if (headerKey && bodyKey && headerKey !== bodyKey) {
+    throw new CrudHttpError(400, { error: translate('warranty_claims.errors.invalidInput', 'Invalid input') })
+  }
+  return headerKey ?? bodyKey ?? null
 }
 
 function isManualRequest(input: ReturnLabelRequest): boolean {
@@ -126,13 +147,28 @@ function isManualRequest(input: ReturnLabelRequest): boolean {
 function toSetReturnLabelInput(
   input: ReturnLabelRequest,
   context: ActionRouteContext,
+  operationMeta?: {
+    operationId: string
+    operationLeaseToken: string
+    externalLabelId?: string
+    expectedUpdatedAt?: Date | null
+  },
 ): ClaimSetReturnLabelInput {
   const scopedPayload = withScopedPayload({
     id: input.claimId,
     labelUrl: input.labelUrl,
     trackingNumber: input.trackingNumber,
     carrier: input.carrier,
-    updatedAt: input.updatedAt,
+    updatedAt: operationMeta?.expectedUpdatedAt
+      ? operationMeta.expectedUpdatedAt.toISOString()
+      : input.updatedAt,
+    ...(operationMeta
+      ? {
+          operationId: operationMeta.operationId,
+          operationLeaseToken: operationMeta.operationLeaseToken,
+          ...(operationMeta.externalLabelId ? { externalLabelId: operationMeta.externalLabelId } : {}),
+        }
+      : {}),
   }, context.ctx, context.translate)
   return claimSetReturnLabelSchema.parse(scopedPayload)
 }
@@ -161,29 +197,6 @@ async function runGuard(
       mutationPayload: { ...input },
     },
   })
-}
-
-async function loadClaimAndLines(
-  context: ActionRouteContext,
-  claimId: string,
-): Promise<{ claim: WarrantyClaim; lines: WarrantyClaimLine[] }> {
-  const scope = { tenantId: context.tenantId, organizationId: context.organizationId }
-  const em = (context.ctx.container.resolve('em') as EntityManager).fork()
-  const claim = await requireScopedClaim(em, claimId, scope, {}, context.translate('warranty_claims.errors.notFound', 'Claim not found.'))
-  const lines = await findWithDecryption(
-    em,
-    WarrantyClaimLine,
-    { claim: claim.id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-    {},
-    scope,
-  )
-  return { claim, lines }
-}
-
-function assertGeneratableStatus(claim: WarrantyClaim, translate: ActionRouteContext['translate']): void {
-  if (claim.status !== 'approved' && claim.status !== 'awaiting_return') {
-    throw new CrudHttpError(400, { error: translate('warranty_claims.errors.returnLabelInvalidStatus', 'Return labels can only be created for approved claims that are awaiting return.') })
-  }
 }
 
 async function executeSetReturnLabel(
@@ -235,37 +248,155 @@ export async function POST(req: Request) {
       return NextResponse.json(response)
     }
 
-    const { claim, lines } = await loadClaimAndLines(context, guardedInput.claimId)
-    assertGeneratableStatus(claim, translate)
-    await enforceWarrantyClaimOptimisticLock(
-      context.ctx,
-      claim,
-      WARRANTY_CLAIM_RESOURCE_KIND,
-      guardedInput.updatedAt ?? undefined,
-    )
-
     const provider = context.ctx.container.resolve<WarrantyReturnLabelProvider>('warrantyReturnLabelProvider')
-    const result = await provider.createReturnLabel(
-      { claim, lines },
-      { tenantId: context.tenantId, organizationId: context.organizationId },
-      context.ctx.container,
-    )
+    const idempotencyKey = resolveRequestIdempotencyKey(req, guardedInput.idempotencyKey, translate)
+    const scope = { tenantId: context.tenantId, organizationId: context.organizationId }
+    const em = (context.ctx.container.resolve('em') as EntityManager).fork()
+    const reservation = await reserveOrReplayReturnLabelOperation({
+      em,
+      ctx: context.ctx,
+      scope,
+      claimId: guardedInput.claimId,
+      idempotencyKey,
+      expectedUpdatedAt: guardedInput.updatedAt ?? null,
+      providerSupportsIdempotency: provider.supportsIdempotency === true,
+      translate,
+    })
 
-    if (result.status === 'notConfigured') {
-      return NextResponse.json({ status: 'notConfigured' })
+    if (reservation.kind === 'replay') {
+      return NextResponse.json(reservation.response)
     }
 
-    const response = await executeSetReturnLabel(
-      commandBus,
-      toSetReturnLabelInput({
-        ...guardedInput,
-        labelUrl: result.labelUrl,
-        trackingNumber: result.trackingNumber,
-        carrier: result.carrier,
-      }, context),
-      context.ctx,
-      translate,
-    )
+    let createdPayload: ReturnLabelCreatedPayload
+    if (reservation.kind === 'attachOnly') {
+      createdPayload = reservation.storedLabel
+    } else {
+      let providerResult: WarrantyReturnLabelResult | null = null
+      try {
+        if (reservation.kind === 'recover' && typeof provider.lookupReturnLabel === 'function') {
+          const lookedUp = await provider.lookupReturnLabel(
+            {
+              claim: reservation.claim,
+              idempotencyKey: reservation.idempotencyKey,
+              operationId: reservation.operationId,
+            },
+            scope,
+            context.ctx.container,
+          )
+          if (lookedUp.status !== 'notFound') {
+            providerResult = lookedUp
+          }
+        }
+        if (!providerResult) {
+          providerResult = await provider.createReturnLabel(
+            {
+              claim: reservation.claim,
+              lines: reservation.lines,
+              idempotencyKey: reservation.idempotencyKey,
+              operationId: reservation.operationId,
+            },
+            scope,
+            context.ctx.container,
+          )
+        }
+      } catch (providerErr) {
+        await recordReturnLabelReconciling(em.fork(), {
+          operationId: reservation.operationId,
+          leaseToken: reservation.leaseToken,
+          scope,
+          errorCode: 'provider_error',
+        }).catch((recordErr) => {
+          logger.error('warranty_claims.return-label.reconcile_mark_failed', {
+            operationId: reservation.operationId,
+            errorName: recordErr instanceof Error ? recordErr.name : typeof recordErr,
+          })
+        })
+        logger.error('warranty_claims.return-label.provider_failed', {
+          operationId: reservation.operationId,
+          errorCode: 'provider_error',
+          errorName: providerErr instanceof Error ? providerErr.name : typeof providerErr,
+        })
+        throw new CrudHttpError(500, {
+          error: translate('warranty_claims.errors.save_failed', 'Failed to save warranty claim.'),
+          code: 'warranty_claims.errors.returnLabelProviderError',
+          operationId: reservation.operationId,
+        })
+      }
+
+      if (providerResult.status === 'notConfigured') {
+        await recordReturnLabelNotConfigured(em.fork(), {
+          operationId: reservation.operationId,
+          leaseToken: reservation.leaseToken,
+          scope,
+        })
+        return NextResponse.json({ status: 'notConfigured' })
+      }
+
+      createdPayload = {
+        labelUrl: providerResult.labelUrl,
+        trackingNumber: providerResult.trackingNumber,
+        carrier: providerResult.carrier,
+        ...(providerResult.externalId ? { externalId: providerResult.externalId } : {}),
+      }
+    }
+
+    let setLabelInput: ClaimSetReturnLabelInput
+    try {
+      setLabelInput = toSetReturnLabelInput(
+        {
+          ...guardedInput,
+          labelUrl: createdPayload.labelUrl,
+          trackingNumber: createdPayload.trackingNumber,
+          carrier: createdPayload.carrier,
+        },
+        context,
+        {
+          operationId: reservation.operationId,
+          operationLeaseToken: reservation.leaseToken,
+          ...(createdPayload.externalId ? { externalLabelId: createdPayload.externalId } : {}),
+          expectedUpdatedAt: reservation.expectedUpdatedAt,
+        },
+      )
+    } catch (_validationErr) {
+      await recordReturnLabelReconciling(em.fork(), {
+        operationId: reservation.operationId,
+        leaseToken: reservation.leaseToken,
+        scope,
+        errorCode: 'invalid_provider_result',
+      }).catch((recordErr) => {
+        logger.error('warranty_claims.return-label.reconcile_mark_failed', {
+          operationId: reservation.operationId,
+          err: recordErr,
+        })
+      })
+      throw new CrudHttpError(502, {
+        error: translate('warranty_claims.errors.save_failed', 'Failed to save warranty claim.'),
+        code: 'warranty_claims.errors.invalidProviderResult',
+        operationId: reservation.operationId,
+      })
+    }
+
+    let response: ReturnLabelCreatedResponse
+    try {
+      response = await executeSetReturnLabel(commandBus, setLabelInput, context.ctx, translate)
+    } catch (persistErr) {
+      const errorCode = isCrudHttpError(persistErr) && persistErr.status === 409
+        ? 'claim_changed_during_generation'
+        : 'persist_failed'
+      await recordReturnLabelReconciling(em.fork(), {
+        operationId: reservation.operationId,
+        leaseToken: reservation.leaseToken,
+        scope,
+        errorCode,
+        label: createdPayload,
+      }).catch((recordErr) => {
+        logger.error('warranty_claims.return-label.reconcile_mark_failed', {
+          operationId: reservation.operationId,
+          err: recordErr,
+        })
+      })
+      throw persistErr
+    }
     await guarded.runAfterSuccess()
     return NextResponse.json(response)
   } catch (err) {

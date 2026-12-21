@@ -409,11 +409,18 @@ export const claimSetReturnLabelSchema = scopedSchema
     trackingNumber: requiredOptionalString(191),
     carrier: requiredOptionalString(120),
     updatedAt: optimisticLockTokenSchema,
+    operationId: uuid().optional(),
+    operationLeaseToken: uuid().optional(),
+    externalLabelId: requiredOptionalString(191),
   })
   .strict()
   .refine(
     (input) => Boolean(input.labelUrl || input.trackingNumber || input.carrier),
     { message: 'At least one return-label field is required' },
+  )
+  .refine(
+    (input) => Boolean(input.operationId) === Boolean(input.operationLeaseToken),
+    { message: 'warranty_claims.errors.invalidInput' },
   )
 
 const portalClaimLineInputSchema = z

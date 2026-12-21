@@ -19,6 +19,7 @@ import { E } from '#generated/entities.ids.generated'
 import {
   WarrantyClaim,
   WarrantyClaimLine,
+  WarrantyClaimReturnLabelOperation,
 } from '../data/entities'
 import {
   CLAIM_FULFILLMENT_UPDATE_FIELDS,
@@ -2155,7 +2156,83 @@ const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetRe
     await withAtomicFlush(em, [
       async () => {
         claim = await requireScopedClaim(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
-        await enforceWarrantyClaimOptimisticLock(ctx, claim, WARRANTY_CLAIM_RESOURCE_KIND, input.updatedAt ?? undefined)
+        let operation: WarrantyClaimReturnLabelOperation | null = null
+        if (input.operationId) {
+          operation = await findOneWithDecryption(
+            em,
+            WarrantyClaimReturnLabelOperation,
+            {
+              id: input.operationId,
+              claimId: claim.id,
+              tenantId: scope.tenantId,
+              organizationId: scope.organizationId,
+            },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            scope,
+          )
+          if (
+            !operation
+            || !input.operationLeaseToken
+            || operation.leaseToken !== input.operationLeaseToken
+            || (operation.status !== 'reserved' && operation.status !== 'reconciling')
+          ) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(409, {
+              error: translate(
+                'warranty_claims.errors.returnLabelInProgress',
+                'A return label operation is already in progress for this claim.',
+              ),
+              code: 'warranty_claims.errors.returnLabelInProgress',
+            })
+          }
+          if (claim.status !== 'approved' && claim.status !== 'awaiting_return') {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(409, {
+              error: translate(
+                'warranty_claims.errors.returnLabelReconciling',
+                'A previous return label attempt requires reconciliation before creating another label.',
+              ),
+              code: 'warranty_claims.errors.returnLabelReconciling',
+              operationId: operation.id,
+            })
+          }
+          if (
+            operation.expectedUpdatedAt
+            && claim.updatedAt
+            && claim.updatedAt.getTime() !== operation.expectedUpdatedAt.getTime()
+          ) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(409, {
+              error: translate(
+                'warranty_claims.errors.returnLabelReconciling',
+                'A previous return label attempt requires reconciliation before creating another label.',
+              ),
+              code: 'warranty_claims.errors.returnLabelReconciling',
+              operationId: operation.id,
+            })
+          }
+        }
+        await enforceWarrantyClaimOptimisticLock(
+          ctx,
+          claim,
+          WARRANTY_CLAIM_RESOURCE_KIND,
+          input.updatedAt ?? operation?.expectedUpdatedAt ?? undefined,
+        )
+        if (operation) {
+          const now = new Date()
+          operation.status = 'completed'
+          operation.labelUrl = input.labelUrl ?? operation.labelUrl ?? null
+          operation.trackingNumber = input.trackingNumber ?? operation.trackingNumber ?? null
+          operation.carrier = input.carrier ?? operation.carrier ?? null
+          if (input.externalLabelId !== undefined) {
+            operation.externalLabelId = input.externalLabelId
+          }
+          operation.leaseToken = null
+          operation.leaseExpiresAt = null
+          operation.lastErrorCode = null
+          operation.completedAt = now
+          operation.updatedAt = now
+        }
       },
       () => {
         if (input.labelUrl !== undefined) claim.returnLabelUrl = input.labelUrl
@@ -2168,6 +2245,7 @@ const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetRe
             action: 'return_label_created',
             carrier: claim.returnCarrier ?? null,
             trackingNumber: claim.returnTrackingNumber ?? null,
+            ...(input.operationId ? { operationId: input.operationId } : {}),
           },
           actorUserId: ctx.auth?.sub ?? null,
         })

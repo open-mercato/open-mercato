@@ -179,6 +179,7 @@ describe('createWarrantyClaimsPrivacyHandler', () => {
 
     const flush = jest.fn(async () => {})
     const nativeDelete = jest.fn(async () => 1)
+    const nativeUpdate = jest.fn(async () => 1)
     const em: Record<string, unknown> = {
       find: jest.fn(async (entity: unknown) => {
         if (entity === WarrantyClaim) return [closedClaim]
@@ -189,6 +190,7 @@ describe('createWarrantyClaimsPrivacyHandler', () => {
       }),
       count: jest.fn(async () => 1),
       nativeDelete,
+      nativeUpdate,
       flush,
       fork() {
         return em
@@ -253,6 +255,7 @@ describe('createWarrantyClaimsPrivacyHandler', () => {
     expect(event.payload).toBeNull()
     expect(event.actorCustomerId).toBeNull()
     expect(nativeDelete).toHaveBeenCalledWith(WarrantyClaimRegistration, expect.any(Object))
+    expect(nativeUpdate).toHaveBeenCalled()
     expect(flush).toHaveBeenCalledTimes(1)
   })
 })

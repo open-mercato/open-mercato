@@ -114,7 +114,21 @@ describe('warranty_claims error responses are localized, never raw i18n keys (#5
     })
     resolveAssigneeDisplayNamesMock.mockResolvedValue(new Map())
     getCustomerAuthMock.mockResolvedValue(null)
-    containerStub.resolve.mockImplementation((token: string) => (token === 'em' ? { fork: () => ({}) } : undefined))
+    containerStub.resolve.mockImplementation((token: string) => {
+      if (token === 'em') {
+        const forkedEm = {
+          transactional: async <T>(cb: (tx: typeof forkedEm) => Promise<T>) => cb(forkedEm),
+        }
+        return { fork: () => forkedEm }
+      }
+      if (token === 'warrantyReturnLabelProvider') {
+        return {
+          supportsIdempotency: true,
+          createReturnLabel: jest.fn(async () => ({ status: 'notConfigured' as const })),
+        }
+      }
+      return undefined
+    })
     runRouteMutationGuardsMock.mockResolvedValue({ ok: true, modifiedPayload: null, runAfterSuccess: jest.fn() })
     findOneWithDecryptionMock.mockResolvedValue(null)
     findWithDecryptionMock.mockResolvedValue([])
