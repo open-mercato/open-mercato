@@ -18,7 +18,7 @@ describe('FlashMessages', () => {
   })
 
   afterEach(() => {
-    jest.runOnlyPendingTimers()
+    act(() => { jest.runOnlyPendingTimers() })
     jest.useRealTimers()
     window.history.replaceState({}, '', 'http://localhost/backend')
     setReferrer('')
@@ -36,6 +36,43 @@ describe('FlashMessages', () => {
       jest.advanceTimersByTime(3000)
     })
 
+    expect(screen.queryByText('Saved')).not.toBeInTheDocument()
+  })
+
+  it('dismisses the pay-link flash after Strict Mode replays mount effects', () => {
+    window.history.replaceState({}, '', '/backend/checkout/pay-links?flash=Saved&type=success')
+    renderWithProviders(
+      <React.StrictMode>
+        <FlashMessages />
+        <FlashMessages />
+      </React.StrictMode>,
+    )
+
+    expect(screen.getAllByText('Saved')).toHaveLength(1)
+    act(() => { jest.advanceTimersByTime(3000) })
+    expect(screen.queryByText('Saved')).not.toBeInTheDocument()
+  })
+
+  it('keeps the original dismissal deadline when the primary URL flash host unmounts', () => {
+    window.history.replaceState({}, '', '/backend/checkout/pay-links?flash=Saved&type=success')
+    function hosts(withPrimary: boolean) {
+      return (
+        <React.StrictMode>
+          {withPrimary ? <FlashMessages /> : null}
+          <FlashMessages />
+        </React.StrictMode>
+      )
+    }
+
+    const { rerender } = renderWithProviders(hosts(true))
+    expect(screen.getAllByText('Saved')).toHaveLength(1)
+    expect(window.location.search).toBe('')
+
+    act(() => { jest.advanceTimersByTime(1000) })
+    rerender(hosts(false))
+    expect(screen.getAllByText('Saved')).toHaveLength(1)
+
+    act(() => { jest.advanceTimersByTime(2000) })
     expect(screen.queryByText('Saved')).not.toBeInTheDocument()
   })
 
