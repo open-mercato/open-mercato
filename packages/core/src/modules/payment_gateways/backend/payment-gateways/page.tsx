@@ -1,11 +1,16 @@
 "use client"
 import * as React from 'react'
+import Link from 'next/link'
+import type { CaptureResult } from '@open-mercato/shared/modules/payment_gateways/types'
 import { extensionPoints } from '@open-mercato/core/modules/payment_gateways/extension-points'
 import { useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Page, PageHeader, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import type { GatewayTransaction } from '../../data/entities'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
@@ -66,6 +71,8 @@ type TransactionDetail = {
     redirectUrl?: string | null
     amount: string
     currencyCode: string
+    captured?: Pick<GatewayTransaction, 'amount' | 'currencyCode'> | null
+    refundable?: Pick<GatewayTransaction, 'amount' | 'currencyCode'> | null
     gatewayMetadata?: Record<string, unknown> | null
     webhookLog?: Array<{
       eventType: string
@@ -125,6 +132,10 @@ function formatAmount(value: string, currencyCode: string): string {
   }
 }
 
+function formatRecordedAmount(money: Pick<GatewayTransaction, 'amount' | 'currencyCode'> | null | undefined, unavailable: string): string {
+  return money ? `${money.amount} ${money.currencyCode}` : unavailable
+}
+
 function formatTypeLabel(value: string): string {
   return value
     .split('_')
@@ -178,6 +189,9 @@ function DetailStat({ label, value }: { label: string; value: React.ReactNode })
 
 export default function PaymentTransactionsPage() {
   const t = useT()
+  const { payload: chromePayload } = useBackendChrome()
+  const canManagePayments = hasFeature(chromePayload?.grantedFeatures, 'payment_gateways.manage')
+  const canCapturePayments = hasFeature(chromePayload?.grantedFeatures, 'payment_gateways.capture')
   const searchParams = useSearchParams()
   const scopeVersion = useOrganizationScopeVersion()
   const [rows, setRows] = React.useState<TransactionRow[]>([])
@@ -202,6 +216,7 @@ export default function PaymentTransactionsPage() {
     contextId: 'payment_gateways:transactions-detail',
   })
   const noneLabel = t('common.none', 'None')
+  const unavailableAmount = t('payment_gateways.transactions.detail.summary.amountUnavailable', 'Unavailable')
   const requestedTransactionId = React.useMemo(() => {
     const raw = searchParams.get('transactionId')
     return raw && raw.trim().length > 0 ? raw.trim() : null
@@ -331,14 +346,16 @@ export default function PaymentTransactionsPage() {
   const handleCapturePayment = React.useCallback(async () => {
     if (!selectedId) return
     setIsCapturing(true)
+    let reconciliationRequired = false
     try {
       await runMutation({
         operation: async () => {
-          await apiCallOrThrow('/api/payment_gateways/capture', {
+          const completion = await apiCallOrThrow<CaptureResult>('/api/payment_gateways/capture', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ transactionId: selectedId }),
           })
+          reconciliationRequired = Boolean(completion.result?.reconciliation)
         },
         context: {
           entityType: 'payment_gateways:gateway_transaction',
@@ -350,7 +367,11 @@ export default function PaymentTransactionsPage() {
         loadRows(),
         loadDetail(selectedId),
       ])
-      flash(t('payment_gateways.transactions.success.capture', 'Payment captured'), 'success')
+      if (reconciliationRequired) {
+        flash(t('payment_gateways.reconciliation.actionRequired'), 'warning')
+      } else {
+        flash(t('payment_gateways.transactions.success.capture', 'Payment captured'), 'success')
+      }
     } catch (error) {
       const message = error instanceof Error && error.message
         ? error.message
@@ -468,6 +489,7 @@ export default function PaymentTransactionsPage() {
         description={t('payment_gateways.transactions.description', 'Track all payment-gateway transactions, inspect webhook activity, and review provider logs from one place.')}
       />
       <PageBody className="space-y-6">
+        <Link href="/backend/payment-gateways/reconciliations" className="text-sm underline">{t('payment_gateways.reconciliation.title')}</Link>
         <DataTable
           stickyActionsColumn
           title={t('payment_gateways.transactions.tableTitle', 'Transactions')}
@@ -515,17 +537,19 @@ export default function PaymentTransactionsPage() {
                   </div>
                 ) : null}
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void handleRefreshStatus()}
-                disabled={isRefreshingStatus || isLoadingDetail || isCapturing}
-              >
-                {isRefreshingStatus ? <Spinner className="mr-2 h-4 w-4" /> : <RefreshCw className="mr-2 h-4 w-4" />}
-                {t('payment_gateways.transactions.actions.refreshStatus', 'Refresh status')}
-              </Button>
-              {canCaptureSelected ? (
+              {canManagePayments ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleRefreshStatus()}
+                  disabled={isRefreshingStatus || isLoadingDetail || isCapturing}
+                >
+                  {isRefreshingStatus ? <Spinner className="mr-2 h-4 w-4" /> : <RefreshCw className="mr-2 h-4 w-4" />}
+                  {t('payment_gateways.transactions.actions.refreshStatus', 'Refresh status')}
+                </Button>
+              ) : null}
+              {canCapturePayments && canCaptureSelected ? (
                 <Button
                   type="button"
                   size="sm"
@@ -558,6 +582,14 @@ export default function PaymentTransactionsPage() {
                     <DetailStat
                       label={t('payment_gateways.transactions.detail.summary.amount', 'Amount')}
                       value={formatAmount(detail.transaction.amount, detail.transaction.currencyCode)}
+                    />
+                    <DetailStat
+                      label={t('payment_gateways.transactions.detail.summary.captured', 'Captured amount')}
+                      value={formatRecordedAmount(detail.transaction.captured, unavailableAmount)}
+                    />
+                    <DetailStat
+                      label={t('payment_gateways.transactions.detail.summary.refundable', 'Refundable amount')}
+                      value={formatRecordedAmount(detail.transaction.refundable, unavailableAmount)}
                     />
                     <DetailStat
                       label={t('payment_gateways.transactions.detail.summary.provider', 'Provider')}

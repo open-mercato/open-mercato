@@ -136,6 +136,13 @@ test.describe('TC-CRM-025: Customer Interaction Adapters', () => {
         : [];
       expect(detailActivities.some((item) => item.id === activityId)).toBeTruthy();
 
+      const updateResponse = await apiRequest(request, 'PUT', '/api/customers/activities', {
+        token,
+        data: { id: activityId, subject: 'TC-CRM-025 edited adapter note' },
+      });
+      expect(updateResponse.status()).toBe(200);
+      expect(updateResponse.headers()['deprecation']).toBe('true');
+
       const deleteResponse = await apiRequest(request, 'DELETE', '/api/customers/activities', {
         token,
         data: { id: activityId },

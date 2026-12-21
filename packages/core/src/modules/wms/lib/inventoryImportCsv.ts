@@ -54,8 +54,7 @@ function trimCell(value: string | undefined): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined
 }
 
-export function parseCsvText(text: string): { headers: string[]; rows: string[][] } {
-  const rows: string[][] = []
+function* readCsvRows(text: string, delimiter: ',' | ';'): Generator<string[], void> {
   let currentRow: string[] = []
   let currentCell = ''
   let inQuotes = false
@@ -91,7 +90,7 @@ export function parseCsvText(text: string): { headers: string[]; rows: string[][
       continue
     }
 
-    if (char === ',') {
+    if (char === delimiter) {
       currentRow.push(currentCell)
       currentCell = ''
       continue
@@ -102,7 +101,7 @@ export function parseCsvText(text: string): { headers: string[]; rows: string[][
       currentRow.push(currentCell)
       currentCell = ''
       if (currentRow.some((cell) => cell.trim().length > 0)) {
-        rows.push(currentRow)
+        yield currentRow
       }
       currentRow = []
       continue
@@ -114,15 +113,44 @@ export function parseCsvText(text: string): { headers: string[]; rows: string[][
 
   currentRow.push(currentCell)
   if (currentRow.some((cell) => cell.trim().length > 0)) {
-    rows.push(currentRow)
+    yield currentRow
   }
+}
 
-  if (rows.length === 0) {
-    return { headers: [], rows: [] }
+const REQUIRED_IMPORT_COLUMNS = [
+  ['warehouseCode', 'warehouseId'],
+  ['locationCode', 'locationId'],
+  ['sku', 'catalogVariantId'],
+  ['quantity'],
+] as const
+
+function readCsvDialect(text: string, delimiter: ',' | ';') {
+  const rows = readCsvRows(text, delimiter)
+  const headers = rows.next().value ?? []
+  const mappedColumns = new Set(detectColumnMappings(headers).map((mapping) => mapping.targetField))
+  const requiredMappings = REQUIRED_IMPORT_COLUMNS.filter((fields) =>
+    fields.some((field) => mappedColumns.has(field)),
+  ).length
+
+  const sample: string[][] = []
+  for (let index = 0; index < 20; index += 1) {
+    const row = rows.next()
+    if (row.done) break
+    sample.push(row.value)
   }
+  const widthMatch = headers.length > 1 && sample.length > 0
+    ? sample.filter((row) => row.length === headers.length).length / sample.length
+    : 0
+  return { headers, rows, sample, requiredMappings, widthMatch }
+}
 
-  const [headerRow, ...dataRows] = rows
-  return { headers: headerRow.map((header) => header.trim()), rows: dataRows }
+export function parseCsvText(text: string): { headers: string[]; rows: string[][] } {
+  const comma = readCsvDialect(text, ',')
+  const semicolon = readCsvDialect(text, ';')
+  const useSemicolon = semicolon.requiredMappings > comma.requiredMappings ||
+    (semicolon.requiredMappings === comma.requiredMappings && semicolon.widthMatch > comma.widthMatch)
+  const { headers, rows, sample } = useSemicolon ? semicolon : comma
+  return { headers: headers.map((header) => header.trim()), rows: [...sample, ...rows] }
 }
 
 export function mapCsvRowsToImportRawRows(

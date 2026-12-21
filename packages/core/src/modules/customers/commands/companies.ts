@@ -263,6 +263,20 @@ type CompanySnapshot = {
   interactions: CompanyInteractionSnapshot[]
 }
 
+type CompanyUpdateSnapshot = Omit<
+  CompanySnapshot,
+  'members' | 'addresses' | 'comments' | 'activities' | 'todos' | 'interactions'
+> & {
+  members: Array<{
+    profileId: string
+  }>
+}
+
+type CompanyUpdateUndoPayload = {
+  before?: CompanyUpdateSnapshot | null
+  after?: CompanyUpdateSnapshot | null
+}
+
 type CompanyUndoPayload = {
   before?: CompanySnapshot | null
   after?: CompanySnapshot | null
@@ -272,8 +286,18 @@ type CompanyUndoPayload = {
 async function loadCompanySnapshot(
   em: EntityManager,
   id: string,
-  options: { includeInteractionRestoreDetails?: boolean } = {},
-): Promise<CompanySnapshot | null> {
+  options: { updateOnly: true },
+): Promise<CompanyUpdateSnapshot | null>
+async function loadCompanySnapshot(
+  em: EntityManager,
+  id: string,
+  options?: { includeInteractionRestoreDetails?: boolean },
+): Promise<CompanySnapshot | null>
+async function loadCompanySnapshot(
+  em: EntityManager,
+  id: string,
+  options: { includeInteractionRestoreDetails?: boolean; updateOnly?: boolean } = {},
+): Promise<CompanySnapshot | CompanyUpdateSnapshot | null> {
   const entity = await em.findOne(CustomerEntity, { id, deletedAt: null })
   if (!entity || entity.kind !== 'company') return null
   const profile = await em.findOne(CustomerCompanyProfile, { entity })
@@ -293,30 +317,13 @@ async function loadCompanySnapshot(
     { orderBy: { createdAt: 'asc' }, populate: ['entity'] },
     { tenantId: entity.tenantId, organizationId: entity.organizationId },
   )
-  const addresses = await em.find(CustomerAddress, { entity }, { orderBy: { createdAt: 'asc' } })
-  const comments = await findWithDecryption(
-    em,
-    CustomerComment,
-    { entity },
-    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
-    { tenantId: entity.tenantId, organizationId: entity.organizationId },
-  )
-  const activities = await findWithDecryption(
-    em,
-    CustomerActivity,
-    { entity },
-    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
-    { tenantId: entity.tenantId, organizationId: entity.organizationId },
-  )
-  const todoLinks = await em.find(CustomerTodoLink, { entity }, { orderBy: { createdAt: 'asc' } })
-  const interactions = await em.find(CustomerInteraction, { entity }, { orderBy: { createdAt: 'asc' } })
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: COMPANY_ENTITY_ID,
     recordId: profile.id,
     tenantId: entity.tenantId,
     organizationId: entity.organizationId,
   })
-  return {
+  const snapshot = {
     entity: {
       id: entity.id,
       organizationId: entity.organizationId,
@@ -358,6 +365,33 @@ async function loadCompanySnapshot(
         dealId: link.deal.id,
         createdAt: link.createdAt,
       })),
+  } satisfies Omit<CompanyUpdateSnapshot, 'members'>
+  if (options.updateOnly) {
+    return {
+      ...snapshot,
+      members: members.filter((member) => member.entity).map((member) => ({ profileId: member.id })),
+    }
+  }
+
+  const addresses = await em.find(CustomerAddress, { entity }, { orderBy: { createdAt: 'asc' } })
+  const comments = await findWithDecryption(
+    em,
+    CustomerComment,
+    { entity },
+    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
+    { tenantId: entity.tenantId, organizationId: entity.organizationId },
+  )
+  const activities = await findWithDecryption(
+    em,
+    CustomerActivity,
+    { entity },
+    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
+    { tenantId: entity.tenantId, organizationId: entity.organizationId },
+  )
+  const todoLinks = await em.find(CustomerTodoLink, { entity }, { orderBy: { createdAt: 'asc' } })
+  const interactions = await em.find(CustomerInteraction, { entity }, { orderBy: { createdAt: 'asc' } })
+  return {
+    ...snapshot,
     members: members
       .filter((member) => member.entity)
       .map((member) => ({
@@ -780,7 +814,7 @@ const updateCompanyCommand: CommandHandler<CompanyUpdateInput, { entityId: strin
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(companyUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshot = await loadCompanySnapshot(em, parsed.id)
+    const snapshot = await loadCompanySnapshot(em, parsed.id, { updateOnly: true })
     return snapshot ? { before: snapshot } : {}
   },
   async execute(rawInput, ctx) {
@@ -869,13 +903,13 @@ const updateCompanyCommand: CommandHandler<CompanyUpdateInput, { entityId: strin
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadCompanySnapshot(em, result.entityId)
+    return await loadCompanySnapshot(em, result.entityId, { updateOnly: true })
   },
   buildLog: async ({ snapshots }) => {
     const { translate } = await resolveTranslations()
-    const before = snapshots.before as CompanySnapshot | undefined
+    const before = snapshots.before as CompanyUpdateSnapshot | undefined
     if (!before) return null
-    const afterSnapshot = snapshots.after as CompanySnapshot | undefined
+    const afterSnapshot = snapshots.after as CompanyUpdateSnapshot | undefined
     if (afterSnapshot && snapshotsEqual(before, afterSnapshot)) {
       return { skipLog: true }
     }
@@ -891,12 +925,12 @@ const updateCompanyCommand: CommandHandler<CompanyUpdateInput, { entityId: strin
         undo: {
           before,
           after: afterSnapshot ?? null,
-        } satisfies CompanyUndoPayload,
+        } satisfies CompanyUpdateUndoPayload,
       },
     }
   },
   undo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<CompanyUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
+    const payload = extractUndoPayload<CompanyUpdateUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()

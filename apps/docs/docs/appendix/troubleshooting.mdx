@@ -14,6 +14,7 @@ Open Mercato relies on PostgreSQL connection pooling to avoid "too many clients"
 - `DB_POOL_MAX` — Maximum connections in the pool (default: `20`)
 - `DB_POOL_IDLE_TIMEOUT` — Idle timeout in milliseconds before a connection is released (default: `30000`)
 - `DB_POOL_ACQUIRE_TIMEOUT` — Acquire timeout in milliseconds when waiting for a connection (default: `60000`)
+- `UV_THREADPOOL_SIZE` — Node.js libuv worker thread pool size (default: `16` in the production Docker image and `compose.fullapp.yml`; Node.js default when unset is `4`). Under concurrent browser page loads, static-asset `fs`/`zlib` work can saturate a 4-thread pool and starve `dns.lookup()` inside `pg.Client.connect()` past `DB_POOL_ACQUIRE_TIMEOUT`. Set `UV_THREADPOOL_SIZE=16` on non-Docker production hosts as well.
 
 ### Recommended Settings
 

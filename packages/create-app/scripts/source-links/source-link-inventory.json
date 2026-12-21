@@ -9,9 +9,9 @@
   },
   "derived": {
     "ownerCount": 33,
-    "recordCount": 159,
-    "sourceRequiredCount": 133,
-    "renderedLinkCount": 135,
+    "recordCount": 162,
+    "sourceRequiredCount": 136,
+    "renderedLinkCount": 138,
     "baselineSha": "f7c941570003f3abe920b1765995cbef98dcad0b"
   },
   "notCovered": [
@@ -32,12 +32,14 @@
       "targetAuthoringPath": "template/src/modules/example/components/TodoForm.tsx",
       "moduleId": "example",
       "capabilityIds": [
+        "example.crud-form-extensions.c12",
         "ui.form-create",
         "ui.form-edit"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
-        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts"
+        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts"
       ],
       "affectedCaseIds": [
         "OMH-014",
@@ -120,7 +122,14 @@
         "OMH-217",
         "OMH-221",
         "OMH-223",
-        "OMH-228"
+        "OMH-228",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -238,7 +247,14 @@
         "OMH-217",
         "OMH-221",
         "OMH-223",
-        "OMH-228"
+        "OMH-228",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -351,7 +367,14 @@
         "OMH-217",
         "OMH-221",
         "OMH-223",
-        "OMH-228"
+        "OMH-228",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -466,7 +489,14 @@
         "OMH-217",
         "OMH-221",
         "OMH-223",
-        "OMH-228"
+        "OMH-228",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -1043,7 +1073,19 @@
         "OMH-203",
         "OMH-208",
         "OMH-220",
-        "OMH-238"
+        "OMH-238",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -1494,18 +1536,21 @@
       "targetAuthoringPath": "template/src/modules/example/backend/todos/[id]/edit/page.tsx",
       "moduleId": "example",
       "capabilityIds": [
+        "example.crud-form-extensions.c12",
         "ui.form-edit"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
-        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts"
+        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts"
       ],
       "affectedCaseIds": [
         "OMH-181",
         "OMH-185",
         "OMH-193",
         "OMH-221",
-        "OMH-223"
+        "OMH-223",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-module-scaffold/SKILL.md#fence:8"
@@ -1538,18 +1583,21 @@
       "targetAuthoringPath": "template/src/modules/example/backend/todos/create/page.tsx",
       "moduleId": "example",
       "capabilityIds": [
+        "example.crud-form-extensions.c12",
         "ui.form-create"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
-        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts"
+        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts"
       ],
       "affectedCaseIds": [
         "OMH-181",
         "OMH-185",
         "OMH-193",
         "OMH-221",
-        "OMH-223"
+        "OMH-223",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-module-scaffold/SKILL.md#fence:7"
@@ -1582,19 +1630,22 @@
       "targetAuthoringPath": "template/src/modules/example/components/TodoForm.tsx",
       "moduleId": "example",
       "capabilityIds": [
+        "example.crud-form-extensions.c12",
         "ui.form-create",
         "ui.form-edit"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
-        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts"
+        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts"
       ],
       "affectedCaseIds": [
         "OMH-181",
         "OMH-185",
         "OMH-193",
         "OMH-221",
-        "OMH-223"
+        "OMH-223",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/AGENTS.md.template#fence:4",
@@ -1883,7 +1934,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -1926,7 +1977,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -1969,7 +2020,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -2012,7 +2063,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -2055,7 +2106,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -2098,7 +2149,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -2141,7 +2192,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -2235,7 +2286,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -2329,7 +2380,7 @@
             "auditedHeadSha": "fb9b8ddfe4470ef11d312caa4628c46af7d48adf",
             "baselineSha": "b2d26489c683edc44265212ac8a79be1b981774f",
             "packageName": "@open-mercato/ui",
-            "packageVersion": "0.8.0",
+            "packageVersion": "0.11.0",
             "packageContentHash": null,
             "tokenApplicability": "not-applicable",
             "snapshotAvailability": "unavailable",
@@ -3107,7 +3158,14 @@
         "OMH-217",
         "OMH-221",
         "OMH-223",
-        "OMH-228"
+        "OMH-228",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -3136,17 +3194,20 @@
       "targetAuthoringPath": "template/src/modules/example/backend/todos/[id]/edit/page.tsx",
       "moduleId": "example",
       "capabilityIds": [
+        "example.crud-form-extensions.c12",
         "ui.form-edit"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
-        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts"
+        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts"
       ],
       "affectedCaseIds": [
         "OMH-185",
         "OMH-188",
         "OMH-192",
-        "OMH-193"
+        "OMH-193",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -3413,16 +3474,19 @@
       "moduleId": "example",
       "capabilityIds": [
         "data.encryption-map",
-        "data.entities"
+        "data.entities",
+        "example.crud-form-extensions.c7"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-004-encryption.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-007-brand.spec.ts",
         "src/modules/example/__tests__/encryption-search-contract.test.ts",
         "src/modules/example/commands/__tests__/todos.notes-encryption.test.ts"
       ],
       "affectedCaseIds": [
         "OMH-188",
-        "OMH-219"
+        "OMH-219",
+        "OMH-249"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-data-model-design/SKILL.md#fence:1",
@@ -3520,19 +3584,22 @@
       "moduleId": "example",
       "capabilityIds": [
         "api.crud-query-engine-custom-fields",
+        "example.crud-form-extensions.c11",
         "search.encrypted-column-list-filter"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
         "src/modules/example/__integration__/TC-EXAMPLE-002-query-index-failure.spec.ts",
         "src/modules/example/__integration__/TC-EXAMPLE-004-encryption.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-011-policy-mismatch.spec.ts",
         "src/modules/example/__integration__/todo-priority-validation.spec.ts",
         "src/modules/example/api/__tests__/todos.encrypted-search.test.ts",
         "src/modules/example/api/__tests__/todos.request-scope.test.ts"
       ],
       "affectedCaseIds": [
         "OMH-185",
-        "OMH-193"
+        "OMH-193",
+        "OMH-253"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -3722,7 +3789,9 @@
         "OMH-188",
         "OMH-192",
         "OMH-193",
-        "OMH-219"
+        "OMH-219",
+        "OMH-248",
+        "OMH-249"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -3789,14 +3858,18 @@
       "moduleId": "example",
       "capabilityIds": [
         "data.encryption-map",
-        "data.entities"
+        "data.entities",
+        "example.crud-form-extensions.c7"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-004-encryption.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-007-brand.spec.ts",
         "src/modules/example/__tests__/encryption-search-contract.test.ts",
         "src/modules/example/commands/__tests__/todos.notes-encryption.test.ts"
       ],
-      "affectedCaseIds": [],
+      "affectedCaseIds": [
+        "OMH-249"
+      ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-eject-and-customize/SKILL.md#fence:5",
         "main:packages/create-app/agentic/shared/ai/skills/om-eject-and-customize/SKILL.md#fence:6"
@@ -4476,12 +4549,14 @@
       "moduleId": "example",
       "capabilityIds": [
         "api.crud-query-engine-custom-fields",
+        "example.crud-form-extensions.c11",
         "search.encrypted-column-list-filter"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
         "src/modules/example/__integration__/TC-EXAMPLE-002-query-index-failure.spec.ts",
         "src/modules/example/__integration__/TC-EXAMPLE-004-encryption.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-011-policy-mismatch.spec.ts",
         "src/modules/example/__integration__/todo-priority-validation.spec.ts",
         "src/modules/example/api/__tests__/todos.encrypted-search.test.ts",
         "src/modules/example/api/__tests__/todos.request-scope.test.ts"
@@ -4493,7 +4568,8 @@
         "OMH-193",
         "OMH-219",
         "OMH-222",
-        "OMH-223"
+        "OMH-223",
+        "OMH-253"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/AGENTS.md.template#fence:3",
@@ -4616,15 +4692,18 @@
       "moduleId": "example",
       "capabilityIds": [
         "data.encryption-map",
-        "data.entities"
+        "data.entities",
+        "example.crud-form-extensions.c7"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-004-encryption.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-007-brand.spec.ts",
         "src/modules/example/__tests__/encryption-search-contract.test.ts",
         "src/modules/example/commands/__tests__/todos.notes-encryption.test.ts"
       ],
       "affectedCaseIds": [
-        "OMH-223"
+        "OMH-223",
+        "OMH-249"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-module-scaffold/SKILL.md#fence:2"
@@ -5582,7 +5661,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:12",
@@ -5636,7 +5727,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -5676,7 +5779,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-data-model-design/SKILL.md#fence:9",
@@ -5731,7 +5846,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:13"
@@ -5775,11 +5902,95 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
       "href": "../../../../src/modules/example/extension-points.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms"
+      ],
+      "tiers": [
+        "core"
+      ]
+    },
+    {
+      "topicId": "om-system-extension/extension-branches:form-sections.ts",
+      "referenceId": "om-system-extension/extension-branches:form-sections.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/skills/om-system-extension/references/extension-branches.md",
+      "originAuthoringPath": "agentic/shared/ai/skills/om-system-extension/references/extension-branches.md",
+      "heading": "CrudForm section policy",
+      "targetKind": "canonical-example",
+      "readStatus": "readable",
+      "resolvedPath": "src/modules/example/form-sections.ts",
+      "targetAuthoringPath": "template/src/modules/example/form-sections.ts",
+      "moduleId": "example",
+      "capabilityIds": [
+        "example.crud-form-extensions.c1",
+        "example.crud-form-extensions.c10",
+        "example.crud-form-extensions.c11",
+        "example.crud-form-extensions.c12",
+        "example.crud-form-extensions.c2",
+        "example.crud-form-extensions.c3",
+        "example.crud-form-extensions.c4",
+        "example.crud-form-extensions.c5",
+        "example.crud-form-extensions.c6",
+        "example.crud-form-extensions.c7",
+        "example.crud-form-extensions.c8",
+        "example.crud-form-extensions.c9"
+      ],
+      "integrationTestPaths": [
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-003-uncovered.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-004-status.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-005-priority.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-006-season.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-007-brand.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-008-observer.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-009-erp.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-010-mask.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-011-policy-mismatch.spec.ts",
+        "src/modules/example/__tests__/module-overrides-reference.test.ts"
+      ],
+      "affectedCaseIds": [
+        "OMH-025",
+        "OMH-088",
+        "OMH-177",
+        "OMH-190",
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
+      ],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../../../src/modules/example/form-sections.ts",
       "renderedLinkCount": 1,
       "presets": [
         "classic",
@@ -5815,7 +6026,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -5854,11 +6077,127 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
       "href": "../../../../src/modules/example/notifications.handlers.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms"
+      ],
+      "tiers": [
+        "core"
+      ]
+    },
+    {
+      "topicId": "om-system-extension/extension-branches:references/crud-form-extensions/required-coverage.md",
+      "referenceId": "om-system-extension/extension-branches:references/crud-form-extensions/required-coverage.md",
+      "requirement": "source-required",
+      "originAsset": ".ai/skills/om-system-extension/references/extension-branches.md",
+      "originAuthoringPath": "agentic/shared/ai/skills/om-system-extension/references/extension-branches.md",
+      "heading": "CrudForm section policy",
+      "targetKind": "canonical-example",
+      "readStatus": "readable",
+      "resolvedPath": "src/modules/example/references/crud-form-extensions/required-coverage.md",
+      "targetAuthoringPath": "template/src/modules/example/references/crud-form-extensions/required-coverage.md",
+      "moduleId": "example",
+      "capabilityIds": [
+        "example.crud-form-extensions.c3"
+      ],
+      "integrationTestPaths": [
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-003-uncovered.spec.ts"
+      ],
+      "affectedCaseIds": [
+        "OMH-025",
+        "OMH-088",
+        "OMH-177",
+        "OMH-190",
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
+      ],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../../../src/modules/example/references/crud-form-extensions/required-coverage.md",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms"
+      ],
+      "tiers": [
+        "core"
+      ]
+    },
+    {
+      "topicId": "om-system-extension/extension-branches:references/module-overrides.reference.ts",
+      "referenceId": "om-system-extension/extension-branches:references/module-overrides.reference.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/skills/om-system-extension/references/extension-branches.md",
+      "originAuthoringPath": "agentic/shared/ai/skills/om-system-extension/references/extension-branches.md",
+      "heading": "CrudForm section policy",
+      "targetKind": "canonical-example",
+      "readStatus": "readable",
+      "resolvedPath": "src/modules/example/references/module-overrides.reference.ts",
+      "targetAuthoringPath": "template/src/modules/example/references/module-overrides.reference.ts",
+      "moduleId": "example",
+      "capabilityIds": [
+        "example.crud-form-extensions.c10",
+        "overrides.compileable-reference"
+      ],
+      "integrationTestPaths": [
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-010-mask.spec.ts",
+        "src/modules/example/__tests__/module-overrides-reference.test.ts"
+      ],
+      "affectedCaseIds": [
+        "OMH-025",
+        "OMH-088",
+        "OMH-177",
+        "OMH-190",
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
+      ],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../../../src/modules/example/references/module-overrides.reference.ts",
       "renderedLinkCount": 1,
       "presets": [
         "classic",
@@ -5893,7 +6232,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-data-model-design/SKILL.md#fence:16"
@@ -5936,7 +6287,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:15"
@@ -5977,7 +6340,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -6016,7 +6391,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:16"
@@ -6062,7 +6449,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:14"
@@ -6113,7 +6512,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-integration-builder/SKILL.md#fence:25",
@@ -6160,7 +6571,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:8"
@@ -6203,7 +6626,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:4"
@@ -6246,7 +6681,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-integration-builder/SKILL.md#fence:23",
@@ -6291,7 +6738,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/AGENTS.md.template#fence:4",
@@ -6342,7 +6801,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:5",
@@ -6387,7 +6858,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:7"
@@ -6431,7 +6914,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [
         "main:packages/create-app/agentic/shared/ai/skills/om-system-extension/SKILL.md#fence:11"
@@ -6475,7 +6970,19 @@
         "OMH-088",
         "OMH-177",
         "OMH-190",
-        "OMH-220"
+        "OMH-220",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -6636,7 +7143,19 @@
         "OMH-203",
         "OMH-208",
         "OMH-220",
-        "OMH-238"
+        "OMH-238",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -6705,13 +7224,17 @@
       "targetAuthoringPath": "template/src/modules/example/backend/todos/[id]/edit/page.tsx",
       "moduleId": "example",
       "capabilityIds": [
+        "example.crud-form-extensions.c12",
         "ui.form-edit"
       ],
       "integrationTestPaths": [
         "src/modules/example/__integration__/TC-EXAMPLE-001-todo-label-edit.spec.ts",
-        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts"
+        "src/modules/example/__integration__/TC-EXAMPLE-011-form-locking.spec.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-FORM-001-002.spec.ts"
       ],
-      "affectedCaseIds": [],
+      "affectedCaseIds": [
+        "OMH-254"
+      ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
       "href": "../../../../src/modules/example/backend/todos/%5Bid%5D/edit/page.tsx",
@@ -7027,7 +7550,8 @@
         "OMH-174",
         "OMH-175",
         "OMH-176",
-        "OMH-215"
+        "OMH-215",
+        "OMH-245"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -7126,7 +7650,9 @@
         "OMH-176",
         "OMH-184",
         "OMH-192",
-        "OMH-215"
+        "OMH-215",
+        "OMH-245",
+        "OMH-253"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [],
@@ -7194,7 +7720,9 @@
         "OMH-176",
         "OMH-184",
         "OMH-192",
-        "OMH-215"
+        "OMH-215",
+        "OMH-245",
+        "OMH-253"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [
@@ -7947,7 +8475,19 @@
         "OMH-239",
         "OMH-240",
         "OMH-241",
-        "OMH-242"
+        "OMH-242",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [
@@ -8211,7 +8751,19 @@
         "OMH-239",
         "OMH-240",
         "OMH-241",
-        "OMH-242"
+        "OMH-242",
+        "OMH-243",
+        "OMH-244",
+        "OMH-245",
+        "OMH-246",
+        "OMH-247",
+        "OMH-248",
+        "OMH-249",
+        "OMH-250",
+        "OMH-251",
+        "OMH-252",
+        "OMH-253",
+        "OMH-254"
       ],
       "replacesBaselineBlockIds": [],
       "citedByBaselineBlockIds": [

@@ -10,6 +10,9 @@ import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { getCurrentCacheTenant, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from './scopeCookies'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('directory').child({ component: 'org-scope-cache' })
@@ -409,6 +412,18 @@ export async function resolveOrganizationScope({
   }
 }
 
+function resolveOptionalScopeDependency<T>(container: AwilixContainer, name: string): T | null {
+  const hasRegistration = (container as { hasRegistration?: (key: string) => boolean }).hasRegistration
+  if (typeof hasRegistration === 'function') {
+    return tryResolve<T>(container, name) ?? null
+  }
+  try {
+    return (container.resolve(name, { allowUnregistered: true }) as T | null | undefined) ?? null
+  } catch {
+    return null
+  }
+}
+
 export async function resolveOrganizationScopeForRequest({
   container,
   auth,
@@ -431,10 +446,8 @@ export async function resolveOrganizationScopeForRequest({
     if (boundFeatureScope) return boundFeatureScope.scope
   }
 
-  let em: EntityManager | null = null
-  let rbac: RbacService | null = null
-  try { em = container.resolve<EntityManager>('em') } catch { em = null }
-  try { rbac = container.resolve<RbacService>('rbacService') } catch { rbac = null }
+  const em = resolveOptionalScopeDependency<EntityManager>(container, 'em')
+  const rbac = resolveOptionalScopeDependency<RbacService>(container, 'rbacService')
   const normalizeString = (value: unknown): string | null => {
     if (typeof value === 'string' && value.trim().length > 0) return value.trim()
     return null
@@ -661,4 +674,41 @@ function resolveFeatureCheckOrganizationId(
   return scope.selectedId
     ?? (authOrgId && (!Array.isArray(allowedOrganizationIds) || allowedOrganizationIds.includes(authOrgId)) ? authOrgId : null)
     ?? (Array.isArray(allowedOrganizationIds) && allowedOrganizationIds.length ? allowedOrganizationIds[0] : null)
+}
+
+export async function resolveAuthorizedOrganizationIdForRequest({
+  container,
+  auth,
+  request,
+  allowAllOrganizations = false,
+}: {
+  container: AwilixContainer
+  auth: AuthContext | null | undefined
+  request: Request | {
+    cookies?: { get: (name: string) => { value: string } | undefined }
+    headers?: { get(name: string): string | null }
+  }
+  allowAllOrganizations?: boolean
+}): Promise<string | null> {
+  if (!auth?.sub) return null
+  if (auth.isSuperAdmin) {
+    const selectedId = getSelectedOrganizationFromRequest(request)
+    if (allowAllOrganizations && (!selectedId || isAllOrganizationsSelection(selectedId))) {
+      return auth.orgId ?? null
+    }
+    return selectedId && !isAllOrganizationsSelection(selectedId) ? selectedId : (auth.orgId ?? null)
+  }
+  const { organizationId, scope } = await resolveFeatureCheckContext({ container, auth, request })
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length === 0) throw forbidden()
+  if (scope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(422, {
+      error: translate(
+        'directory.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    })
+  }
+  return organizationId
 }

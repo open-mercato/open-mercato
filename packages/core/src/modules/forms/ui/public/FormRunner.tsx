@@ -67,6 +67,11 @@ export type FormRunnerProps = {
    * screen.
    */
   redirectUrl?: string | null
+  /**
+   * Locale to open the form in (e.g. a personal invitation's locale). Ignored
+   * when the form does not support it.
+   */
+  initialLocale?: string | null
 }
 
 export function FormRunner(props: FormRunnerProps) {
@@ -78,6 +83,7 @@ export function FormRunner(props: FormRunnerProps) {
     subjectId: props.subjectId,
     initialSubmissionId: props.initialSubmissionId,
     client: props.client,
+    initialLocale: props.initialLocale,
   })
   const {
     stage,

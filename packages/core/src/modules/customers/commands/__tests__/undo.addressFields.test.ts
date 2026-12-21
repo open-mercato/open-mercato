@@ -199,6 +199,19 @@ async function deleteParent(kind: Kind, populated: boolean) {
 describe.each<Kind>(['person', 'company'])('customers %s delete undo preserves address fields (#7854)', (kind) => {
   afterEach(() => jest.clearAllMocks())
 
+  it('omits addresses from update snapshots and keeps them in delete snapshots', async () => {
+    const { manager } = createManager(kind, true)
+    const ctx = createContext(manager)
+    const commands = kind === 'person' ? 'customers.people' : 'customers.companies'
+    const update = commandRegistry.get(`${commands}.update`) as CommandHandler
+    const remove = commandRegistry.get(`${commands}.delete`) as CommandHandler
+    const updateSnapshot = (await update.prepare!({ id: ENTITY_ID }, ctx))?.before
+    const deleteSnapshot = (await remove.prepare!({ body: { id: ENTITY_ID } }, ctx))?.before as Snapshot
+    expect(updateSnapshot).toBeDefined()
+    expect(updateSnapshot).not.toHaveProperty('addresses')
+    expect(deleteSnapshot.addresses).toHaveLength(1)
+  })
+
   it.each([true, false])('round-trips populated delivery fields: %s through the persisted delete snapshot', async (populated) => {
     const { handler, input, context, state, deliveryFields, logEntry } = await deleteParent(kind, populated)
     const snapshot = logEntry.snapshotBefore as Snapshot

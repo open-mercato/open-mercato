@@ -7,9 +7,10 @@ import { DataTable, type PaginationProps } from '@open-mercato/ui/backend/DataTa
 import type { RowActionItem } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
+import { formatActionLabel } from '../lib/display-helpers'
 import { auditRecordName, auditChangeSummary, auditExecutionState } from '../lib/rowPresentation'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { ActionLogDetailsDialog } from './ActionLogDetailsDialog'
 import { Undo2, RotateCcw } from 'lucide-react'
 import { markRedoConsumed, markUndoSuccess } from '@open-mercato/ui/backend/operations/store'
@@ -79,6 +80,7 @@ export function AuditLogsActions({
   pagination?: PaginationProps
 }) {
   const t = useT()
+  const locale = useLocale()
   const permissions = useAuditPermissions(true)
   const [undoingToken, setUndoingToken] = React.useState<string | null>(null)
   const [redoingId, setRedoingId] = React.useState<string | null>(null)
@@ -166,7 +168,7 @@ export function AuditLogsActions({
         const summary = auditChangeSummary(item, t)
         return (
           <div className="max-w-72">
-            <div>{item.actionLabel || item.commandId}</div>
+            <div>{formatActionLabel(item, t)}</div>
             <div className="truncate text-xs text-muted-foreground" title={summary}>{summary}</div>
           </div>
         )
@@ -208,14 +210,14 @@ export function AuditLogsActions({
     {
       accessorKey: 'createdAt',
       header: t('audit_logs.actions.columns.when'),
-      cell: (info) => formatDate(info.getValue() as string),
+      cell: (info) => formatDate(info.getValue() as string, locale),
     },
     {
       accessorKey: 'executionState',
       header: t('audit_logs.actions.columns.status'),
       cell: (info) => auditExecutionState(info.row.original.executionState, t),
     },
-  ], [t, noneLabel])
+  ], [t, noneLabel, locale])
 
   const rowActions = React.useCallback((item: ActionLogItem) => {
     const itemCanUndo = canUndoEntry(permissions, item.actorUserId)
@@ -327,10 +329,10 @@ function buildResourceKey(item: { resourceKind?: string | null; resourceId?: str
   return `${kind}::${id}`
 }
 
-function formatDate(value: string) {
+function formatDate(value: string, locale: string) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat(locale, {
     dateStyle: 'medium',
     timeStyle: 'medium',
   }).format(date)

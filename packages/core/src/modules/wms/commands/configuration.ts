@@ -1,3 +1,4 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 // =============================================================================
 // WMS Configuration Commands — Undo Policy
 // =============================================================================
@@ -38,6 +39,7 @@ import {
   setCustomFieldsIfAny,
 } from '@open-mercato/shared/lib/commands/helpers'
 import { loadCustomFieldSnapshot, buildCustomFieldResetMap } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -48,6 +50,7 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import type { JsonValue } from '@open-mercato/shared/lib/json'
 import { E } from '#generated/entities.ids.generated'
 import {
+  InventoryBalance,
   InventoryLot,
   type InventoryLotStatus,
   ProductInventoryProfile,
@@ -616,6 +619,35 @@ async function rejectInactivePrimaryWarehouse(ctx: CommandRuntimeContext): Promi
   throw new CrudHttpError(422, { error: message, fieldErrors: { isPrimary: message } })
 }
 
+/** Call inside the transaction that sets `deletedAt`, after locking the lot row; inventory commands take a share lock on the lot (`requireLot`), so archiving it and a concurrent stock write into it serialize. */
+async function assertLotHasNoStock(em: EntityManager, lot: Pick<InventoryLot, 'id' | 'tenantId'>): Promise<void> {
+  const stockedBalance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      lot: lot.id,
+      tenantId: lot.tenantId,
+      deletedAt: null,
+      $or: [
+        { quantityOnHand: { $ne: '0' } },
+        { quantityReserved: { $ne: '0' } },
+        { quantityAllocated: { $ne: '0' } },
+      ],
+    },
+    { fields: ['id'] },
+    { tenantId: lot.tenantId },
+  )
+  if (!stockedBalance) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate(
+      'wms.validation.lot.deleteHasStock',
+      'This lot still holds inventory. Release its reservations and allocations, then move or adjust its stock to zero before deleting it.',
+    ),
+    code: 'lot_has_stock',
+  })
+}
+
 const WMS_WAREHOUSE_PRIMARY_UNIQUE_CONSTRAINT = 'wms_warehouses_org_primary_unique_idx'
 
 /**
@@ -689,6 +721,23 @@ async function ensureLocationCodeUnique(
   }
 }
 
+async function ensureInventoryProfileProductExists(
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string; catalogProductId: string },
+): Promise<void> {
+  const rows = await em.getConnection().execute<Array<{ id: string }>>(
+    `select id from catalog_products
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     limit 1`,
+    [scope.catalogProductId, scope.organizationId, scope.tenantId],
+  )
+  if (rows.length > 0) return
+
+  const { translate } = await resolveTranslations()
+  const message = translate('wms.validation.inventoryProfile.productNotFound', 'Select a product available in this organization.')
+  throw new CrudHttpError(422, { error: message, fieldErrors: { catalogProductId: message } })
+}
+
 async function ensureProfileUniqueness(
   em: EntityManager,
   input: {
@@ -723,6 +772,32 @@ async function ensureProfileUniqueness(
   if (existing && existing.id !== excludeId) {
     throw new CrudHttpError(409, { error: 'Inventory profile already exists for this product scope.' })
   }
+}
+
+async function ensureVariantBelongsToProduct(
+  em: EntityManager,
+  input: {
+    tenantId: string
+    organizationId: string
+    catalogProductId: string
+    catalogVariantId?: string | null
+  },
+) {
+  if (!input.catalogVariantId) return
+  const rows = await em.getConnection().execute<Array<{ product_id: string | null }>>(
+    `select product_id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     limit 1`,
+    [input.catalogVariantId, input.organizationId, input.tenantId],
+  )
+  const variantProductId = rows[0]?.product_id
+  if (variantProductId && variantProductId.toLowerCase() === input.catalogProductId.toLowerCase()) return
+  const { translate } = await resolveTranslations()
+  const message = translate(
+    'wms.validation.inventoryProfile.variantProductMismatch',
+    'The selected variant does not belong to the selected product.',
+  )
+  throw new CrudHttpError(422, { error: message, fieldErrors: { catalogVariantId: message } })
 }
 
 async function ensureLotUniqueness(
@@ -1518,6 +1593,20 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
   },
 }
 
+async function validateRestoredInventoryProfileProduct(
+  em: EntityManager,
+  before: ProductInventoryProfileSnapshot,
+  record: ProductInventoryProfile | null,
+): Promise<void> {
+  if (
+    !before.catalogVariantId &&
+    (!record || record.deletedAt || record.catalogVariantId ||
+      record.catalogProductId.toLowerCase() !== before.catalogProductId.toLowerCase())
+  ) {
+    await ensureInventoryProfileProductExists(em, before)
+  }
+}
+
 function restoreInventoryProfileFromSnapshot(em: EntityManager, before: ProductInventoryProfileSnapshot, record: ProductInventoryProfile): void {
   record.catalogProductId = before.catalogProductId
   record.catalogVariantId = before.catalogVariantId
@@ -1561,6 +1650,8 @@ const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     const em = resolveEm(ctx)
+    if (!parsed.catalogVariantId) await ensureInventoryProfileProductExists(em, parsed)
+    await ensureVariantBelongsToProduct(em, parsed)
     await ensureProfileUniqueness(em, parsed)
     const profile = em.create(ProductInventoryProfile, {
       organizationId: parsed.organizationId,
@@ -1629,9 +1720,21 @@ const updateProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
       catalogVariantId: parsed.catalogVariantId !== undefined ? parsed.catalogVariantId ?? null : profile.catalogVariantId ?? null,
     }
     if (
+      !next.catalogVariantId &&
+      (profile.catalogVariantId || next.catalogProductId.toLowerCase() !== profile.catalogProductId.toLowerCase())
+    ) {
+      await ensureInventoryProfileProductExists(em, next)
+    }
+    if (
       parsed.catalogProductId !== undefined ||
       parsed.catalogVariantId !== undefined
     ) {
+      if (
+        next.catalogProductId.toLowerCase() !== profile.catalogProductId.toLowerCase() ||
+        (next.catalogVariantId?.toLowerCase() ?? null) !== (profile.catalogVariantId?.toLowerCase() ?? null)
+      ) {
+        await ensureVariantBelongsToProduct(em, next)
+      }
       await ensureProfileUniqueness(em, next, profile.id)
     }
     if (parsed.catalogProductId !== undefined) profile.catalogProductId = parsed.catalogProductId
@@ -1663,15 +1766,19 @@ const updateProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
     const before = payload?.before
     if (!before) return
     const em = resolveEm(ctx)
-    let record = await findOneWithDecryption(
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
+    const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
+    const record = await findOneWithDecryption(
       em,
       ProductInventoryProfile,
-      { id: before.id },
+      { id: before.id, ...scope },
       undefined,
-      resolveScope(ctx, { tenantId: before.tenantId, organizationId: before.organizationId }),
+      scope,
     )
+    await validateRestoredInventoryProfileProduct(em, before, record)
     if (!record) {
-      record = em.create(ProductInventoryProfile, {
+      const restored = em.create(ProductInventoryProfile, {
         id: before.id,
         organizationId: before.organizationId,
         tenantId: before.tenantId,
@@ -1688,10 +1795,8 @@ const updateProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
         createdAt: new Date(before.createdAt),
         updatedAt: new Date(before.updatedAt),
       })
-      em.persist(record)
+      em.persist(restored)
     } else {
-      ensureTenantScope(ctx, before.tenantId)
-      ensureOrganizationScope(ctx, before.organizationId)
       restoreInventoryProfileFromSnapshot(em, before, record)
     }
     await em.flush()
@@ -1726,15 +1831,19 @@ const deleteProductInventoryProfileCommand: CommandHandler<{ id?: string }, { pr
     const before = payload?.before
     if (!before) return
     const em = resolveEm(ctx)
-    let record = await findOneWithDecryption(
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
+    const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
+    const record = await findOneWithDecryption(
       em,
       ProductInventoryProfile,
-      { id: before.id },
+      { id: before.id, ...scope },
       undefined,
-      resolveScope(ctx, { tenantId: before.tenantId, organizationId: before.organizationId }),
+      scope,
     )
+    await validateRestoredInventoryProfileProduct(em, before, record)
     if (!record) {
-      record = em.create(ProductInventoryProfile, {
+      const restored = em.create(ProductInventoryProfile, {
         id: before.id,
         organizationId: before.organizationId,
         tenantId: before.tenantId,
@@ -1751,10 +1860,8 @@ const deleteProductInventoryProfileCommand: CommandHandler<{ id?: string }, { pr
         createdAt: new Date(before.createdAt),
         updatedAt: new Date(before.updatedAt),
       })
-      em.persist(record)
+      em.persist(restored)
     } else {
-      ensureTenantScope(ctx, before.tenantId)
-      ensureOrganizationScope(ctx, before.organizationId)
       restoreInventoryProfileFromSnapshot(em, before, record)
     }
     await em.flush()
@@ -1773,6 +1880,26 @@ function restoreInventoryLotFromSnapshot(_em: EntityManager, before: InventoryLo
   record.status = before.status
   record.metadata = before.metadata
   record.deletedAt = null
+}
+
+type InventoryLotEventSource = {
+  id: string
+  tenantId: string
+  organizationId: string
+}
+
+function emitInventoryLotEvent(
+  eventId: 'wms.inventory_lot.created' | 'wms.inventory_lot.updated' | 'wms.inventory_lot.deleted',
+  lot: InventoryLotEventSource,
+): void {
+  void emitWmsEvent(eventId, {
+    id: lot.id,
+    lotId: lot.id,
+    tenantId: lot.tenantId,
+    organizationId: lot.organizationId,
+  }).catch((error) => {
+    reportTelemetryError(error, { module: 'wms', code: 'wms.inventory_lot_event_failed' })
+  })
 }
 
 const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId: string }> = {
@@ -1797,6 +1924,7 @@ const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId
       metadata: toJsonValue(parsed.metadata),
     })
     await em.persist(lot).flush()
+    emitInventoryLotEvent('wms.inventory_lot.created', lot)
     return { lotId: lot.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1825,6 +1953,7 @@ const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId
     ensureOrganizationScope(ctx, record.organizationId)
     record.deletedAt = new Date()
     await em.flush()
+    emitInventoryLotEvent('wms.inventory_lot.deleted', record)
   },
 }
 
@@ -1877,6 +2006,7 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
       lot.metadata = toJsonValue(existing)
     }
     await em.flush()
+    emitInventoryLotEvent('wms.inventory_lot.updated', lot)
     return { lotId: lot.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1925,6 +2055,7 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
       restoreInventoryLotFromSnapshot(em, before, record)
     }
     await em.flush()
+    emitInventoryLotEvent('wms.inventory_lot.updated', before)
   },
 }
 
@@ -1939,10 +2070,29 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
   async execute(input, ctx) {
     const lotId = requireId(input?.id, 'Inventory lot')
     const em = resolveEm(ctx)
-    const lot = await loadLot(em, ctx, lotId)
-    lot.deletedAt = new Date()
-    await em.flush()
-    return { lotId: lot.id }
+    let lot!: InventoryLot
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const initial = await loadLot(em, ctx, lotId)
+          const locked = await findOneWithDecryption(
+            em,
+            InventoryLot,
+            { id: initial.id, tenantId: initial.tenantId, organizationId: initial.organizationId, deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            resolveScope(ctx, { tenantId: initial.tenantId, organizationId: initial.organizationId }),
+          )
+          if (!locked) throw new CrudHttpError(404, { error: 'Inventory lot not found.' })
+          await assertLotHasNoStock(em, locked)
+          locked.deletedAt = new Date()
+          lot = locked
+        },
+      ],
+      { transaction: true, label: 'wms.lots.delete' },
+    )
+    emitInventoryLotEvent('wms.inventory_lot.deleted', lot)
+    return { lotId }
   },
   buildLog: async ({ input, result, ctx, snapshots }) => {
     const base = await buildCrudLog(ctx, input, result?.lotId ?? null, 'wms.audit.lot.delete', 'Delete inventory lot', 'wms.inventoryLot')
@@ -1985,6 +2135,7 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
       restoreInventoryLotFromSnapshot(em, before, record)
     }
     await em.flush()
+    emitInventoryLotEvent('wms.inventory_lot.created', before)
   },
 }
 

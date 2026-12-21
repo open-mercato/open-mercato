@@ -1,13 +1,13 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { ProgressService } from '../../../../progress/lib/progressService'
 import {
   CUSTOMERS_DEALS_BULK_UPDATE_OWNER_QUEUE,
@@ -57,34 +57,92 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
     )
   }
 
-  const ids = Array.from(new Set(parsed.data.ids))
+  let payload = {
+    ids: Array.from(new Set(parsed.data.ids)),
+    ownerUserId: parsed.data.ownerUserId,
+  }
   const container = await createRequestContainer()
-
-  // Mutation-guard contract for custom write routes — see comment on bulk-update-stage
-  // route for full rationale. Per-record locks are enforced inside the worker (per id).
-  // The guard at the bulk-entry point is best-effort: failures (e.g. a guard that
-  // expects a single-record id, or transient lock-table errors) must NOT take the whole
-  // bulk enqueue down — swallow so the bulk job still gets queued.
-  let guardResult: Awaited<ReturnType<typeof validateCrudMutationGuard>> = null
+  let organizationId: string | null
   try {
-    guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-      userId: auth.sub,
-      resourceKind: 'customers.deal',
-      resourceId: ids.join(','),
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: { ids, ownerUserId: parsed.data.ownerUserId },
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  } catch (scopeError) {
+    if (!isCrudHttpError(scopeError)) throw scopeError
+    return NextResponse.json(
+      responseSchema.parse({
+        ok: false,
+        progressJobId: null,
+        message: translate('customers.errors.organization_forbidden', 'Organization not accessible'),
+      }),
+      { status: scopeError.status },
+    )
+  }
+  if (!organizationId) {
+    return NextResponse.json(
+      responseSchema.parse({
+        ok: false,
+        progressJobId: null,
+        message: translate('customers.errors.unauthorized', 'Unauthorized'),
+      }),
+      { status: 401 },
+    )
+  }
+
+  const tenantId = auth.tenantId
+  const sameIdSet = (left: string[], right: string[]) =>
+    left.length === right.length && left.every((id) => right.includes(id))
+  const validate = (currentPayload: typeof payload) =>
+    runRouteMutationGuards({
+      container,
+      req,
+      auth: { tenantId, organizationId, userId: auth.sub },
+      input: {
+        resourceKind: 'customers.deal',
+        resourceId: currentPayload.ids.join(','),
+        operation: 'update',
+        mutationPayload: currentPayload,
+      },
+      legacyOperation: 'custom',
     })
-  } catch (guardError) {
-    logger.warn('mutation-guard skipped', { component: 'deals.bulk-update-owner', err: guardError })
-    guardResult = null
+
+  let guard = await validate(payload)
+  for (let pass = 1; guard.ok && guard.modifiedPayload; pass++) {
+    const rewritten = requestSchema.safeParse({ ...payload, ...guard.modifiedPayload })
+    if (!rewritten.success) {
+      return NextResponse.json(
+        responseSchema.parse({
+          ok: false,
+          progressJobId: null,
+          message: translate('customers.errors.invalid_payload', 'Invalid payload'),
+        }),
+        { status: 400 },
+      )
+    }
+    const nextPayload = {
+      ids: Array.from(new Set(rewritten.data.ids)),
+      ownerUserId: rewritten.data.ownerUserId,
+    }
+    const idsChanged = !sameIdSet(payload.ids, nextPayload.ids)
+    payload = nextPayload
+    if (!idsChanged) break
+    if (pass === 2) {
+      return NextResponse.json(
+        responseSchema.parse({
+          ok: false,
+          progressJobId: null,
+          message: translate(
+            'customers.errors.bulk_guard_target_changed',
+            'Bulk deal targets changed during guard validation; retry the request.',
+          ),
+        }),
+        { status: 409 },
+      )
+    }
+    guard = await validate(payload)
   }
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guard.ok) {
+    return NextResponse.json(guard.errorBody, { status: guard.errorStatus })
   }
+  const ids = payload.ids
 
   let progressService: ProgressService
   try {
@@ -114,12 +172,12 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
         cancellable: false,
         meta: {
           source: 'customers.deals.bulk-update-owner',
-          ownerUserId: parsed.data.ownerUserId,
+          ownerUserId: payload.ownerUserId,
         },
       },
       {
         tenantId: auth.tenantId,
-        organizationId: auth.orgId,
+        organizationId,
         userId: auth.sub,
       },
     )
@@ -135,9 +193,9 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
     await queue.enqueue({
       progressJobId: progressJob.id,
       ids,
-      ownerUserId: parsed.data.ownerUserId,
+      ownerUserId: payload.ownerUserId,
       scope: {
-        organizationId: auth.orgId,
+        organizationId,
         tenantId: auth.tenantId,
         userId: auth.sub,
       },
@@ -157,7 +215,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
         },
         {
           tenantId: auth.tenantId,
-          organizationId: auth.orgId,
+          organizationId,
           userId: auth.sub,
         },
       )
@@ -167,20 +225,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
     throw error
   }
 
-  // After-success half of the mutation-guard contract — see bulk-update-stage route.
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-      userId: auth.sub,
-      resourceKind: 'customers.deal',
-      resourceId: ids.join(','),
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guard.runAfterSuccess(ids.join(','))
 
   return NextResponse.json(
     responseSchema.parse({
@@ -204,16 +249,16 @@ export async function POST(req: Request) {
     return await postImpl(req, translate)
   } catch (error) {
     logger.error('route failed', { component: 'deals.bulk-update-owner', err: error })
-    return NextResponse.json(
-      responseSchema.parse({
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'customers',
+      code: 'customers.bulk_update_owner_failed',
+      translate,
+      body: () => responseSchema.parse({
         ok: false,
         progressJobId: null,
-        message:
-          error instanceof Error
-            ? error.message
-            : translate('customers.errors.bulk_enqueue_failed', 'Failed to enqueue bulk job'),
+        message: translate('customers.errors.bulk_enqueue_failed', 'Failed to enqueue bulk job'),
       }),
-      { status: 500 },
-    )
+    })
   }
 }

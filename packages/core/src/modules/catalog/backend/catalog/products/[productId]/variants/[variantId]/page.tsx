@@ -23,7 +23,7 @@ import {
   type OptionDefinition,
   createVariantInitialValues,
   normalizeOptionSchema,
-  mapPriceItemToDraft,
+  selectPublicVariantPriceDrafts,
   findInvalidVariantPriceKinds,
   resolveVariantPriceAmount,
 } from '@open-mercato/core/modules/catalog/components/products/variantForm'
@@ -754,7 +754,7 @@ async function fetchVariantAttachments(variantId: string): Promise<ProductMediaI
 
 async function loadVariantPrices(variantId: string, priceKinds: PriceKindSummary[]): Promise<Record<string, VariantPriceDraft>> {
   const kindDisplayModes = new Map(priceKinds.map((k) => [k.id, k.displayMode]))
-  const drafts: Record<string, VariantPriceDraft> = {}
+  const allItems: Array<Record<string, unknown>> = []
   const pageSize = 100
   let page = 1
   try {
@@ -764,17 +764,14 @@ async function loadVariantPrices(variantId: string, priceKinds: PriceKindSummary
       )
       if (!res.ok) break
       const items = Array.isArray(res.result?.items) ? res.result?.items : []
-      for (const item of items) {
-        const draft = mapPriceItemToDraft(item as Record<string, unknown>, kindDisplayModes)
-        if (draft) drafts[draft.priceKindId] = draft
-      }
+      for (const item of items) allItems.push(item as Record<string, unknown>)
       if (items.length < pageSize) break
       page += 1
     }
   } catch (err) {
     logger.error('catalog.variants.prices.load', { err })
   }
-  return drafts
+  return selectPublicVariantPriceDrafts(allItems, kindDisplayModes)
 }
 
 async function syncVariantPricesUpdate({

@@ -13,14 +13,36 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
+import { crudFormSectionSinkSnapshotProtocol } from '@open-mercato/shared/lib/crud/form-sections/protocol'
+import { isRecord } from '@open-mercato/shared/lib/utils'
 import { ACTION_LOG_FILTER_TYPES } from '@open-mercato/core/modules/audit_logs/lib/projections'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
 import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { createActionLabelLocalizer } from '@open-mercato/core/modules/audit_logs/lib/actionLabel'
 import { applyResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-runner'
 import { getEnrichersForEntity } from '@open-mercato/shared/lib/crud/enricher-registry'
 
 const AUDIT_ACTION_LOG_ENRICHER_ENTITY = 'audit_logs.action_log'
+
+function publicActionLogContext(context: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!isRecord(context?.extensions)) return context
+  const extensions = { ...context.extensions }
+  let removedSnapshot = false
+  for (const [ownerId, owner] of Object.entries(extensions)) {
+    if (!isRecord(owner)) continue
+    const entries = Object.entries(owner)
+    const publicEntries = entries.filter(([, entry]) =>
+      !isRecord(entry) || entry.protocol !== crudFormSectionSinkSnapshotProtocol)
+    if (publicEntries.length === entries.length) continue
+    removedSnapshot = true
+    if (publicEntries.length) extensions[ownerId] = Object.fromEntries(publicEntries)
+    else delete extensions[ownerId]
+  }
+  if (!removedSnapshot) return context
+  const { extensions: _privateExtensions, ...otherContext } = context
+  return Object.keys(extensions).length ? { ...otherContext, extensions } : otherContext
+}
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['audit_logs.view_self'] },
@@ -260,7 +282,8 @@ export async function GET(req: Request) {
     list.items,
   )
 
-  const { translate } = await resolveTranslations()
+  const { locale, dict, translate } = await resolveTranslations()
+  const localizeActionLabel = await createActionLabelLocalizer({ viewerLocale: locale, viewerDict: dict })
   const displayMaps = await loadAuditLogDisplayMaps(em, {
     userIds: redactedItems.map((entry) => entry.actorUserId).filter((value): value is string => !!value),
     tenantIds: redactedItems.map((entry) => entry.tenantId).filter((value): value is string => !!value),
@@ -270,8 +293,8 @@ export async function GET(req: Request) {
   const items = redactedItems.map((entry) => ({
     id: entry.id,
     commandId: entry.commandId,
-    actionLabel: entry.actionLabel,
-    executionState: entry.executionState,
+    actionLabel: localizeActionLabel(entry),
+    executionState: entry.executionState === 'redoing' ? 'redone' : entry.executionState,
     actorUserId: entry.actorUserId,
     actorUserName: entry.actorUserId ? displayMaps.users[entry.actorUserId] ?? null : null,
     tenantId: entry.tenantId,
@@ -288,7 +311,7 @@ export async function GET(req: Request) {
     snapshotBefore: entry.snapshotBefore,
     snapshotAfter: entry.snapshotAfter,
     changes: entry.changesJson,
-    context: entry.contextJson,
+    context: publicActionLogContext(entry.contextJson),
   }))
 
   const enrichedItems = await enrichActionItems(items, {

@@ -38,6 +38,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
 }))
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { registerAttachmentAccessResolvers } from '@open-mercato/core/modules/attachments'
 import attachmentsAiTools from '../ai-tools/attachments-pack'
 import { resolveAttachmentParts } from '../lib/attachment-parts'
 import { checkAttachmentScope } from '../lib/pending-action-recheck'
@@ -84,9 +85,23 @@ const describeScoped = async (input: {
   }
 }
 const reassignScopedAttachments = jest.fn()
+const rbacService = {
+  loadAcl: jest.fn(async () => ({
+    isSuperAdmin: false,
+    organizations: ['org-1'],
+    features: ['attachments.view', 'attachments.manage', 'customers.people.view', 'customers.people.manage'],
+  })),
+  getEffectiveFeatures: jest.fn(async () => [
+    'attachments.view',
+    'attachments.manage',
+    'customers.people.view',
+    'customers.people.manage',
+  ]),
+}
 const container = {
   resolve: (name: string) => {
     if (name === 'em') return em
+    if (name === 'rbacService') return rbacService
     if (name === 'attachmentService') return { describeScoped, reassignScopedAttachments }
     return undefined
   },
@@ -104,7 +119,20 @@ beforeEach(() => {
   findOneWithDecryptionMock.mockReset()
   evaluateAttachmentRowAccessMock.mockReset()
   reassignScopedAttachments.mockReset().mockResolvedValue(true)
+  registerAttachmentAccessResolvers([{
+    moduleId: 'documents',
+    resolvers: [{
+      id: 'documents.document-attachments',
+      targetPartition: '*',
+      targetEntity: 'documents:document',
+      resolve: async () => ({ ok: true }),
+    }],
+  }])
   denyIds()
+})
+
+afterEach(() => {
+  registerAttachmentAccessResolvers([])
 })
 
 describe('attachments.* tools', () => {

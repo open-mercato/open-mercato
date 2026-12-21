@@ -93,6 +93,49 @@ export async function acknowledgeGlobalNotices(page: Page): Promise<void> {
   ]);
 }
 
+export async function setAuthSessionCookies(
+  page: Page,
+  token: string,
+  options?: { baseUrl?: string; locale?: string },
+): Promise<void> {
+  const resolvedBaseUrl = options?.baseUrl || process.env.BASE_URL || 'http://localhost:3000';
+  const claims = decodeJwtClaims(token);
+  const cookies: Array<{ name: string; value: string; url: string; sameSite: 'Lax' }> = [
+    {
+      name: 'auth_token',
+      value: token,
+      url: resolvedBaseUrl,
+      sameSite: 'Lax',
+    },
+  ];
+  if (claims?.tenantId) {
+    cookies.push({
+      name: 'om_selected_tenant',
+      value: claims.tenantId,
+      url: resolvedBaseUrl,
+      sameSite: 'Lax',
+    });
+  }
+  if (claims?.orgId) {
+    cookies.push({
+      name: 'om_selected_org',
+      value: claims.orgId,
+      url: resolvedBaseUrl,
+      sameSite: 'Lax',
+    });
+  }
+  if (options?.locale) {
+    cookies.push({
+      name: 'locale',
+      value: options.locale,
+      url: resolvedBaseUrl,
+      sameSite: 'Lax',
+    });
+  }
+  await page.context().addCookies(cookies);
+  await acknowledgeGlobalNotices(page);
+}
+
 async function dismissGlobalNoticesIfPresent(page: Page): Promise<void> {
   const cookieAcceptButton = page.getByRole('button', { name: /accept cookies/i }).first();
   if (await cookieAcceptButton.isVisible().catch(() => false)) {

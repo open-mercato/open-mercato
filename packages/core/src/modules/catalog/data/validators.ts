@@ -19,6 +19,7 @@ import {
   omnibusMinimizationAxisSchema,
   omnibusNoChannelModeSchema,
 } from '../lib/omnibusTypes'
+import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 
 const uuid = () => z.string().uuid()
 
@@ -106,6 +107,45 @@ const offerBaseSchema = z.object({
 const offerInputSchema = offerBaseSchema.extend({
   id: uuid().optional(),
 })
+
+const offerVersionSchema = z.object({
+  id: uuid(),
+  updatedAt: z.string().datetime({ offset: true }).refine((value) => Date.parse(value) !== 0),
+}).strict()
+
+const offerChangeInputSchema = offerInputSchema.extend({
+  updatedAt: offerVersionSchema.shape.updatedAt.optional(),
+})
+
+export const offerChangeUpsertSchema = offerChangeInputSchema
+  .catchall(z.unknown())
+  .superRefine((entry, ctx) => {
+    const { base } = splitCustomFieldPayload(entry)
+    if (!offerChangeInputSchema.strict().safeParse(base).success) {
+      ctx.addIssue({ code: 'custom', message: 'validation_failed' })
+    }
+    if (Boolean(entry.id) !== Boolean(entry.updatedAt)) {
+      ctx.addIssue({ code: 'custom', path: ['updatedAt'], message: 'validation_failed' })
+    }
+  })
+
+const productOfferChangesSchema = z.object({
+  upserts: z.array(offerChangeUpsertSchema).max(100),
+  deletes: z.array(offerVersionSchema).max(100),
+}).strict().superRefine(({ upserts, deletes }, ctx) => {
+  const ids = new Set<string>()
+  for (const [kind, entries] of [['upserts', upserts], ['deletes', deletes]] as const) {
+    entries.forEach(({ id }, index) => {
+      if (!id) return
+      if (ids.has(id.toLowerCase())) {
+        ctx.addIssue({ code: 'custom', path: [kind, index, 'id'], message: 'validation_failed' })
+      }
+      ids.add(id.toLowerCase())
+    })
+  }
+})
+
+export type ProductOfferChanges = z.infer<typeof productOfferChangesSchema>
 
 export const offerCreateSchema = scoped.merge(
   offerBaseSchema.extend({
@@ -350,6 +390,12 @@ export const productUpdateSchema = z
   .merge(productBaseSchema.partial())
   .extend({
     productType: productTypeSchema.optional(),
+    offerChanges: productOfferChangesSchema.optional(),
+  })
+  .superRefine((input, ctx) => {
+    if (input.offers !== undefined && input.offerChanges !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['offerChanges'], message: 'validation_failed' })
+    }
   })
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
@@ -543,6 +589,9 @@ export const priceUpdateSchema = z
     id: uuid(),
   })
   .merge(priceBaseSchema.partial())
+  .extend({
+    customerGroupId: priceBaseSchema.shape.customerGroupId.nullable(),
+  })
   .superRefine(priceQuantityRangeRefinement)
   .superRefine(priceValidityWindowRefinement)
 

@@ -15,6 +15,7 @@ import {
   runCrudMutationGuardAfterSuccess,
   validateCrudMutationGuard,
 } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { scheduleWriteErrorResponse } from '../../../lib/schedule-write-error'
 
 const paramsSchema = z.object({
   id: z.string().uuid(),
@@ -148,8 +149,12 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     if (isInvalidScheduleValueError(error)) {
       return NextResponse.json(buildScheduleValueErrorBody(error.scheduleType), { status: 422 })
     }
-    const message = error instanceof Error ? error.message : 'Failed to update sync schedule'
-    return NextResponse.json({ error: message }, { status: 422 })
+    return scheduleWriteErrorResponse(error, {
+      ...scope,
+      operation: 'update',
+      scheduleId: current.id,
+      integrationId: current.integrationId,
+    })
   }
 }
 
@@ -222,7 +227,10 @@ export async function DELETE(req: Request, ctx: { params?: Promise<{ id?: string
     if (isCrudHttpError(error)) {
       return NextResponse.json(error.body, { status: error.status })
     }
-    const message = error instanceof Error ? error.message : 'Failed to delete sync schedule'
-    return NextResponse.json({ error: message }, { status: 422 })
+    return scheduleWriteErrorResponse(error, {
+      ...scope,
+      operation: 'delete',
+      scheduleId: parsedParams.data.id,
+    })
   }
 }

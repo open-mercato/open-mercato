@@ -33,6 +33,9 @@ Safari prefetch requests can trigger onboarding activation twice, resulting in d
 - `GET /api/onboarding/onboarding/verify?token=...`
   - Redirects to `/login?tenant=<tenantId>` on completion or when already processed.
   - Uses a 15-minute processing lock to prevent duplicate provisioning.
+  - A verified redirect to the preparation page with a known workspace issues a one-hour, HTTP-only status cookie bound to the tenant and onboarding request.
+- `GET /api/onboarding/onboarding/status?tenantId=<uuid>`
+  - Requires the status cookie from the verify redirect and looks up the signed request within the existing tenant and organization checks. Missing, invalid, expired or cross-tenant credentials return 403 before any request lookup or retry.
 - `GET /api/directory/tenants/lookup?tenantId=<uuid>`
   - Public endpoint returning `{ id, name }` for login display.
 - `POST /api/auth/login`
@@ -67,6 +70,12 @@ Safari prefetch requests can trigger onboarding activation twice, resulting in d
 - Generate a module migration after adding `processing_started_at` and `processing` status to onboarding requests.
 - No data backfill required.
 
+## Migration & Backward Compatibility
+
+The status endpoint returns 403 when a client supplies only the tenant routing cookie. Custom clients must follow the verification redirect and retain the HTTP-only status cookie in the same browser or cookie-aware client before polling. Users with an open preparation page from before the upgrade can reopen their verification link or use their workspace-ready email. Operators should deploy the verify and status handlers together across all replicas. No configuration or data migration is needed. A transition period accepting the routing cookie alone would preserve the authorization gap.
+
+Regression coverage checks denial before lookup or side effects with synthetic fixtures, the verify-to-status cookie handoff, and ready-email retries.
+
 ## Success Metrics
 - No duplicate tenant creation from repeated activation link hits.
 - Login flow consistently identifies tenant context when provided.
@@ -85,3 +94,11 @@ Safari prefetch requests can trigger onboarding activation twice, resulting in d
 ### 2026-04-01
 - Redirect activation to a preparation screen until deferred demo seeding completes.
 - Send a tenant-scoped ready email after deferred onboarding preparation succeeds.
+
+### 2026-12-14 — pending signup credential preservation on v0.10
+- Serialize create/reminder writes with the existing transaction and pessimistic row lock. An active pending request keeps its original password, name, organization, consent and locale; only its reminder token/expiry/email time rotates after cooldown. Processing requests are not reset during provisioning.
+- Verification claims require the token and expiry still read by that request. Email failure reset uses a token-bound native update through the service because the transactional entity belongs to a fork. Keep the existing release password hasher and termsAccepted schema; do not import main-only terms-version storage or provisioning heartbeat architecture.
+- Regression coverage: service pending/expired/cooldown/processing/concurrent-insert and token claims; actual signup privacy/reminder/email-failure route and verification retry tests; self-contained TC-ONB-003 live credential ownership integration. Live QA remains required for this adapted release head.
+
+### 2026-12-09
+- Require signed, request-bound authorization for preparation status polling after verification.

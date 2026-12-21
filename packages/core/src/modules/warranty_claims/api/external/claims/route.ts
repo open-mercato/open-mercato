@@ -376,7 +376,7 @@ export async function POST(req: Request) {
     }
     const claimId = execution.claimId
 
-    await guarded.runAfterSuccess()
+    await guarded.runAfterSuccess(claimId)
 
     const claim = await findOneWithDecryption(
       context.em,

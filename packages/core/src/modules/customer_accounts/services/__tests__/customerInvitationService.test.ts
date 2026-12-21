@@ -13,6 +13,11 @@ import {
   CustomerUserInvitation,
   CustomerUserRole,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { isOwnedCompanyEntity } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
+
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership', () => ({
+  isOwnedCompanyEntity: jest.fn(),
+}))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/tenantEligibility', () => ({
   isCustomerTenantActive: jest.fn(async () => true),
@@ -147,6 +152,29 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
     expect(invitation.acceptedAt).toBeInstanceOf(Date)
   })
 
+  it('creates a linked user after checking the company in the invitation scope', async () => {
+    const { service, invitation, transactionEm } = buildFixture()
+    const customerEntityId = '44444444-4444-4444-8444-444444444444'
+    invitation.customerEntityId = customerEntityId
+    jest.mocked(isOwnedCompanyEntity).mockResolvedValueOnce(true)
+
+    await expect(service.acceptInvitation('raw-token', 'Password123!', 'Invitee')).resolves.toMatchObject({
+      user: { customerEntityId },
+    })
+    expect(isOwnedCompanyEntity).toHaveBeenCalledWith(transactionEm, customerEntityId, scope)
+  })
+
+  it('leaves the invitation pending if its company is no longer available in scope', async () => {
+    const { service, invitation, transactionEm } = buildFixture()
+    invitation.customerEntityId = '44444444-4444-4444-8444-444444444444'
+    jest.mocked(isOwnedCompanyEntity).mockResolvedValueOnce(false)
+
+    await expect(service.acceptInvitation('raw-token', 'Password123!', 'Invitee')).resolves.toBeNull()
+    expect(invitation.acceptedAt).toBeNull()
+    expect(transactionEm.nativeUpdate).not.toHaveBeenCalled()
+    expect(transactionEm.persist).not.toHaveBeenCalled()
+  })
+
   it('propagates transaction failure without marking the original invitation accepted', async () => {
     const { service, invitation, transactionEm } = buildFixture()
     transactionEm.flush.mockRejectedValue(new Error('transaction failed'))
@@ -180,13 +208,13 @@ describe('CustomerInvitationService.acceptInvitation — role lookup batching', 
   beforeEach(() => {
     jest.clearAllMocks()
     mockEm = {
+      transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
       find: jest.fn(),
       findOne: jest.fn(),
       create: jest.fn((_: unknown, data: unknown) => data as any),
       persist: jest.fn(),
       flush: jest.fn(async () => undefined),
       nativeUpdate: jest.fn(async () => 1),
-      transactional: jest.fn(async (operation: (transactionEm: EntityManager) => Promise<unknown>) => operation(mockEm as unknown as EntityManager)),
     } as unknown as jest.Mocked<Pick<EntityManager, 'find' | 'findOne' | 'create' | 'persist' | 'flush' | 'nativeUpdate' | 'transactional'>>
     service = new CustomerInvitationService(mockEm as unknown as EntityManager)
   })
@@ -249,6 +277,7 @@ describe('CustomerInvitationService.acceptInvitation — role lookup batching', 
       organizationId,
       deletedAt: null,
     })
+    expect(roleFinds[0][2]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } })
     expect(mockEm.findOne).not.toHaveBeenCalledWith(CustomerRole, expect.anything())
 
     const linkCreates = (mockEm.create as jest.Mock).mock.calls.filter((call) => call[0] === CustomerUserRole)
@@ -381,13 +410,13 @@ describe('CustomerInvitationService.acceptInvitation — soft-deleted email reus
   beforeEach(() => {
     jest.clearAllMocks()
     mockEm = {
+      transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
       find: jest.fn(),
       findOne: jest.fn(),
       create: jest.fn((_: unknown, data: unknown) => data as any),
       persist: jest.fn(),
       flush: jest.fn(async () => undefined),
       nativeUpdate: jest.fn(async () => 1),
-      transactional: jest.fn(async (operation: (transactionEm: EntityManager) => Promise<unknown>) => operation(mockEm as unknown as EntityManager)),
     } as unknown as jest.Mocked<Pick<EntityManager, 'find' | 'findOne' | 'create' | 'persist' | 'flush' | 'nativeUpdate' | 'transactional'>>
     service = new CustomerInvitationService(mockEm as unknown as EntityManager)
   })
@@ -503,12 +532,12 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
   beforeEach(() => {
     jest.clearAllMocks()
     mockEm = {
+      transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
       find: jest.fn(),
       findOne: jest.fn(),
       create: jest.fn((_: unknown, data: unknown) => data as any),
       persist: jest.fn(() => mockEm),
       flush: jest.fn(async () => undefined),
-      transactional: jest.fn(async (operation: (transactionEm: EntityManager) => Promise<unknown>) => operation(mockEm as unknown as EntityManager)),
     } as unknown as jest.Mocked<Pick<EntityManager, 'find' | 'findOne' | 'create' | 'persist' | 'flush' | 'transactional'>>
     service = new CustomerInvitationService(mockEm as unknown as EntityManager)
   })

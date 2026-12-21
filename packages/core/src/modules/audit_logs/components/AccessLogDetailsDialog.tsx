@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@open-mercato/ui/primitives/dialog'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { AccessLogItem } from './AccessLogsTable'
 import { CollapsibleJsonSection, formatDate } from '../lib/display-helpers'
 import {
@@ -25,6 +25,7 @@ function DetailRow({ label, children }: { label: string; children: React.ReactNo
 
 export function AccessLogDetailsDialog({ item, onClose }: { item: AccessLogItem; onClose: () => void }) {
   const t = useT()
+  const locale = useLocale()
   const noneLabel = t('audit_logs.common.none')
   const outcome = readAccessLogOutcome(item.context)
   const durationMs = readAccessLogDurationMs(item.context)
@@ -36,7 +37,7 @@ export function AccessLogDetailsDialog({ item, onClose }: { item: AccessLogItem;
       <DialogContent size="lg" closeAriaLabel={t('audit_logs.access.details.close')}>
         <DialogHeader>
           <DialogTitle className="break-words">{truncateForDisplay(item.resourceKind)}</DialogTitle>
-          <DialogDescription>{formatDate(item.createdAt)}</DialogDescription>
+          <DialogDescription>{formatDate(item.createdAt, locale)}</DialogDescription>
         </DialogHeader>
         <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <DetailRow label={t('audit_logs.access.details.resource_id')}>

@@ -4,9 +4,11 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { OM_LOG_LEVEL_ENV, resetLogLevelCache } from '@open-mercato/shared/lib/logger'
 import { resetServerLoggerCache } from '@open-mercato/shared/lib/logger'
 import { hash } from 'bcryptjs'
+import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events/types'
-import { User, Role, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { PasswordReset, Role, Session, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { rebuildHierarchyForTenant } from '@open-mercato/core/modules/directory/lib/hierarchy'
 import { ensureRoles, setupInitialTenant, ensureDefaultRoleAcls, ensureCustomRoleAcls, OrgSlugExistsError, DerivedUserPasswordRequiredError } from './lib/setup-app'
@@ -23,6 +25,7 @@ import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/
 import crypto from 'node:crypto'
 import { formatPasswordRequirements, getPasswordPolicy, isWithinPasswordByteLimit, validatePassword } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getCliModules, type Module } from '@open-mercato/shared/modules/registry'
 import { lockUserRoleWriterAuthorizationState } from './lib/authorizationStateLocks'
 
@@ -524,6 +527,7 @@ const setupApp: ModuleCli = {
         orgSlug,
         roleNames,
         primaryUser: { email, password, confirm: true },
+        [BOOTSTRAP_DEMO_OWNER]: Object.getOwnPropertyDescriptor(rest, BOOTSTRAP_DEMO_OWNER)?.value === true,
         // Derived admin/employee demo accounts only land when the operator
         // explicitly opts in via --include-demo-users. Default-deny prevents
         // production deployments from silently seeding well-known emails.
@@ -783,11 +787,12 @@ const setPassword: ModuleCli = {
     if (!ensurePasswordPolicy(password)) return
 
     const { resolve } = await createRequestContainer()
-    const em = resolve('em') as any
-    const user = await findOneWithDecryption(
+    const em = resolve<EntityManager>('em')
+    const emailFilter = { $or: [{ email }, { emailHash: { $in: emailHashLookupValues(email) } }] }
+    const user = await findOneWithDecryption<User>(
       em,
       User,
-      { $or: [{ email }, { emailHash: { $in: emailHashLookupValues(email) } }] } as any,
+      { ...emailFilter, deletedAt: null },
       undefined,
       { tenantId: null, organizationId: null },
     )
@@ -797,8 +802,28 @@ const setPassword: ModuleCli = {
       return
     }
 
-    user.passwordHash = await hash(password, 10)
-    await em.persist(user).flush()
+    const passwordHash = await hash(password, 10)
+    const scope = { tenantId: user.tenantId ?? null, organizationId: user.organizationId ?? null }
+    const updated = await em.transactional(async (transaction) => {
+      const current = await findOneWithDecryption<User>(
+        transaction,
+        User,
+        { ...emailFilter, id: user.id, ...scope, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        scope,
+      )
+      if (!current) return false
+
+      current.passwordHash = passwordHash
+      await transaction.flush()
+      await transaction.nativeDelete(PasswordReset, { user: current.id, usedAt: null })
+      await transaction.nativeDelete(Session, { user: current.id })
+      return true
+    })
+    if (!updated) {
+      console.error(`User with email "${email}" not found`)
+      return
+    }
 
     console.log(`✅ Password updated successfully for user: ${email}`)
   },
@@ -834,6 +859,67 @@ async function syncCustomerRoleAcls(
     '@open-mercato/core/modules/customer_accounts/lib/customerRoleAcls'
   )
   return ensureDefaultCustomerRoleAcls(em, tenantId, modules)
+}
+
+type TenantCacheInvalidator = { invalidateTenantCache?: (tenantId: string) => Promise<void> }
+type TagDeletingCache = { deleteByTags?: (tags: string[]) => Promise<unknown> }
+
+function resolveOptional<T>(resolve: (name: string) => unknown, name: string): T | null {
+  try {
+    return (resolve(name) as T | undefined) ?? null
+  } catch {
+    return null
+  }
+}
+
+async function runCacheInvalidation(tenantId: string, label: string, step: () => Promise<unknown>): Promise<void> {
+  try {
+    await step()
+  } catch (err) {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'auth',
+      code: 'auth.sync_role_acls_cache_invalidation_failed',
+      attributes: { tenantId, cache: label },
+    })
+    console.warn(
+      `⚠️  Role ACLs synced for tenant ${tenantId}, but the ${label} cache could not be invalidated; ` +
+        'run `mercato configs cache purge --all` or wait for the cache TTL.',
+      err,
+    )
+  }
+}
+
+/**
+ * The sync writes `role_acls` (and portal role ACLs) directly, outside the ACL
+ * commands, so it has to drop the cached grants itself — the same invalidation
+ * `auth.acl.updateRole` runs. Without it the running app keeps serving the old
+ * feature set until the RBAC entry expires.
+ *
+ * Each cache is invalidated on its own, so one failure does not skip the
+ * others. The portal cache is invalidated on every run while the portal module
+ * is enabled, not only when this run changed rows: a re-run must be able to
+ * repair grants that an earlier run committed but failed to invalidate.
+ */
+async function invalidateSyncedRoleAclCaches(
+  resolve: (name: string) => unknown,
+  tenantId: string,
+  portalEnabled: boolean,
+): Promise<void> {
+  const rbacService = resolveOptional<TenantCacheInvalidator>(resolve, 'rbacService')
+  if (typeof rbacService?.invalidateTenantCache === 'function') {
+    await runCacheInvalidation(tenantId, 'RBAC', () => rbacService.invalidateTenantCache!(tenantId))
+  }
+  // Sidebar nav caches are tagged by tenant RBAC, as in auth.acl.updateRole.
+  const cache = resolveOptional<TagDeletingCache>(resolve, 'cache')
+  if (typeof cache?.deleteByTags === 'function') {
+    await runCacheInvalidation(tenantId, 'navigation', () => cache.deleteByTags!([`rbac:tenant:${tenantId}`]))
+  }
+  if (portalEnabled) {
+    const customerRbacService = resolveOptional<TenantCacheInvalidator>(resolve, 'customerRbacService')
+    if (typeof customerRbacService?.invalidateTenantCache === 'function') {
+      await runCacheInvalidation(tenantId, 'portal RBAC', () => customerRbacService.invalidateTenantCache!(tenantId))
+    }
+  }
 }
 
 const syncRoleAcls: ModuleCli = {
@@ -894,6 +980,7 @@ const syncRoleAcls: ModuleCli = {
       await ensureDefaultRoleAcls(em, tenantId, modules, { includeSuperadminRole })
       await ensureCustomRoleAcls(em, tenantId, modules)
       const portal = await syncCustomerRoleAcls(em, tenantId, modules)
+      await invalidateSyncedRoleAclCaches(resolve, tenantId, portal !== null)
       console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
       if (portal && portal.addedFeatures.length) {
         console.log(

@@ -128,7 +128,7 @@ describe('GET /api/ai_assistant/tools', () => {
 
   it('reports the default exposure config and filters tools by the caller ACL', async () => {
     const { body, byName } = await readExposure()
-    expect(body).toMatchObject({ mutationMode: 'direct', allowlist: null, denylist: [], agentToolsEnabled: true })
+    expect(body).toMatchObject({ mutationMode: 'approval', allowlist: null, denylist: [], agentToolsEnabled: true })
     expect(byName.has('catalog.list_products')).toBe(false)
     expect(byName.get('customers.list_people')).toEqual({
       name: 'customers.list_people',

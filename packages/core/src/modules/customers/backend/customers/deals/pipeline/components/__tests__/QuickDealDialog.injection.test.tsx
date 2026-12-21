@@ -5,13 +5,19 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import type { InjectionFieldWidget } from '@open-mercato/shared/modules/widgets/injection'
 import { registerCoreInjectionWidgets, registerCoreInjectionTables, registerEnabledModuleIds } from '@open-mercato/shared/modules/widgets/injection-loader'
 import { QuickDealDialog } from '../QuickDealDialog'
+import type { DealTypeField } from '@open-mercato/core/modules/customers/components/detail/DealTypeField'
 
-const mockCreateCrud = jest.fn(async () => ({ result: { id: 'new-deal' } }))
+const mockCreateCrud = jest.fn(async (..._args: unknown[]) => ({ result: { id: 'new-deal' } }))
 const mockFetchStructure = jest.fn(async (..._args: unknown[]) => ({ definitions: [], metadata: {} }))
 jest.mock('@open-mercato/ui/backend/utils/customFieldForms', () => ({ ...jest.requireActual('@open-mercato/ui/backend/utils/customFieldForms'), fetchCustomFieldFormStructure: (...args: unknown[]) => mockFetchStructure(...args) }))
 jest.mock('@open-mercato/ui/backend/utils/crud', () => ({ createCrud: (...args: unknown[]) => mockCreateCrud(...args) }))
 jest.mock('@open-mercato/ui/backend/fields/registry', () => ({ ...jest.requireActual('@open-mercato/ui/backend/fields/registry'), loadGeneratedFieldRegistrations: async () => {} }))
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn(), refresh: jest.fn() }), usePathname: () => '/backend/customers/deals/pipeline', useSearchParams: () => new URLSearchParams() }))
+jest.mock('@open-mercato/core/modules/customers/components/detail/DealTypeField', () => ({
+  DealTypeField: ({ value, onChange }: React.ComponentProps<typeof DealTypeField>) => (
+    <input aria-label="Deal type" value={value ?? ''} onChange={(event) => onChange(event.target.value || null)} />
+  ),
+}))
 
 beforeEach(() => {
   mockCreateCrud.mockClear()
@@ -53,10 +59,32 @@ it('publishes the canonical headless host without an initial record ID and close
   await waitFor(() => expect(afterSave).toHaveBeenCalledTimes(1))
   expect(mockCreateCrud).toHaveBeenCalledTimes(1)
   expect(mockCreateCrud.mock.calls[0][1]).not.toHaveProperty('_extension.rating')
+  expect(mockCreateCrud.mock.calls[0][1]).not.toHaveProperty('dealType')
   expect(onClose).not.toHaveBeenCalled()
   expect(onCreated).not.toHaveBeenCalled()
   await act(async () => finish())
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
   expect(onCreated).toHaveBeenCalledTimes(1)
   expect(mockFetchStructure).toHaveBeenCalledWith(['customers:customer_deal'], undefined, { bareIds: false })
+})
+
+it('keeps the selected deal type through the quick-create schema', async () => {
+  const view = renderWithProviders(
+    <QuickDealDialog
+      open
+      context={{ pipelineId: 'pipeline-1', pipelineName: 'Sales', pipelineStageId: 'stage-1', pipelineStageLabel: 'Qualified' }}
+      onClose={jest.fn()}
+      onCreated={jest.fn()}
+    />,
+    { dict: { 'customers.deals.fields.dealType': 'Deal type', 'customers.deals.kanban.quickDeal.more': 'More details' } },
+  )
+  const title = await view.findByPlaceholderText('e.g. Q3 Expansion — Lighting Package')
+  fireEvent.change(title, { target: { value: 'Typed opportunity' } })
+  const more = view.getByRole('button', { name: /More details/ })
+  if (more.getAttribute('aria-expanded') === 'false') fireEvent.click(more)
+  fireEvent.change(view.getByRole('textbox', { name: 'Deal type' }), { target: { value: 'Renewal,VIP' } })
+  fireEvent.submit(title.closest('form')!)
+  await waitFor(() => expect(mockCreateCrud).toHaveBeenCalledWith(
+    'customers/deals', expect.objectContaining({ dealType: 'Renewal,VIP' }), expect.any(Object),
+  ))
 })

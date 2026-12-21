@@ -6,15 +6,26 @@ describe('formatCsvCell', () => {
     ['+1+1', "'+1+1"],
     ['-2+3', "'-2+3"],
     ['@SUM(A1:A2)', "'@SUM(A1:A2)"],
-    ['\t=1+1', "'\t=1+1"],
-    ['\r=1+1', `"'\r=1+1"`],
-    ['\n=1+1', `"'\n=1+1"`],
+    ['\t=1+1', "'\t'=1+1"],
+    ['\r=1+1', `"'\r'=1+1"`],
+    ['\n=1+1', `"'\n'=1+1"`],
+    [' =1+1', "' =1+1"],
+    ['  +cmd', "'  +cmd"],
+    ['\f=1+1', "'\f=1+1"],
+    ['\v=1+1', "'\v=1+1"],
+    ['x;=1+1;y', "x;'=1+1;y"],
+    ['x; =1+1', "x; '=1+1"],
+    ['x;"=1+1"', '"x;""\'=1+1"""'],
+    ['a;+1;-2;@SUM(A1)', "a;'+1;'-2;'@SUM(A1)"],
+    ['line1\n=SUM(A1:A2)', '"line1\n\'=SUM(A1:A2)"'],
+    ['col1\t+cmd', "col1\t'+cmd"],
   ])('neutralizes a formula-leading string %j', (input, expected) => {
     expect(formatCsvCell(input)).toBe(expected)
   })
 
   it('keeps ordinary text and still quotes CSV delimiters', () => {
     expect(formatCsvCell('A-01-03')).toBe('A-01-03')
+    expect(formatCsvCell('alpha;beta')).toBe('alpha;beta')
     expect(formatCsvCell('WH1 · Main, North')).toBe('"WH1 · Main, North"')
     expect(formatCsvCell('say "hi"')).toBe('"say ""hi"""')
     expect(formatCsvCell('line\rbreak')).toBe('"line\rbreak"')

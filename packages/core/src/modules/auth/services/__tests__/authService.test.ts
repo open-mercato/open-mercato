@@ -1,5 +1,5 @@
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
-import { Session, User } from '@open-mercato/core/modules/auth/data/entities'
+import { PasswordReset, Session, User } from '@open-mercato/core/modules/auth/data/entities'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { AuthSessionRejectedError, capturePasswordSessionProof } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { LockMode } from '@mikro-orm/core'
@@ -354,10 +354,11 @@ describe('AuthService', () => {
     const result = await svc.confirmPasswordReset('raw-token-value', 'NewSecurePass1!')
 
     expect(result).not.toBeNull()
-    expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
+    expect(em.nativeUpdate).toHaveBeenCalledTimes(2)
     const [_entity, filter, update] = em.nativeUpdate.mock.calls[0]
     expect(filter).toMatchObject({ id: 'reset-1', user: 'u1', token: resetRow.token, usedAt: null, expiresAt: { $gt: expect.any(Date) } })
     expect(update).toMatchObject({ usedAt: expect.any(Date) })
+    expect(em.nativeUpdate).toHaveBeenNthCalledWith(2, PasswordReset, { user: 'u1', usedAt: null }, update)
     expect(em.nativeDelete).toHaveBeenCalledWith(Session, { user: 'u1' })
   })
 

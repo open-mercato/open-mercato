@@ -18,6 +18,7 @@ import {
   deriveActionLogProjection,
 } from '@open-mercato/core/modules/audit_logs/lib/projections'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   TenantDataEncryptionService,
   parseDecryptedFieldValue,
@@ -302,15 +303,6 @@ export class ActionLogService {
     }
   }
 
-  private async decryptEntries(entries: ActionLog | ActionLog[] | null | undefined): Promise<void> {
-    if (!entries) return
-
-    const list = Array.isArray(entries) ? entries : [entries]
-    for (const entry of list) {
-      Object.assign(entry as unknown as Record<string, unknown>, await this.decryptEntryPayload(entry as unknown as Record<string, unknown>))
-    }
-  }
-
   private async decryptDetachedEntry(entry: ActionLog): Promise<ActionLog> {
     const detached = { ...(entry as unknown as Record<string, unknown>) }
     return await this.decryptEntryPayload(detached) as unknown as ActionLog
@@ -321,9 +313,22 @@ export class ActionLogService {
     const operationEm = transactionalEm ?? this.em.fork()
     const log = this.createLogEntity(operationEm, data)
     await operationEm.persist(log).flush()
-    if (transactionalEm) return this.decryptDetachedEntry(log)
-    await this.decryptEntries(log)
-    return log
+    return this.decryptDetachedEntry(log)
+  }
+
+  async updateTransactionalContext(
+    input: { id: string; tenantId: string; organizationId: string | null; context: Record<string, unknown> },
+    em: EntityManager,
+  ): Promise<boolean> {
+    if (!em.isInTransaction()) return false
+    const { id, tenantId, organizationId, context } = input
+    const entry = await findOneWithDecryption(em, ActionLog, { id, tenantId, organizationId }, undefined, {
+      tenantId, organizationId, encryptionService: this.tenantEncryptionService,
+    })
+    if (!entry) return false
+    entry.contextJson = context
+    await em.flush()
+    return true
   }
 
   private parseCreateInput(input: ActionLogCreateInput): ActionLogCreateInput {
@@ -521,11 +526,11 @@ export class ActionLogService {
     const ids = rows.map((row: any) => row.id).filter(Boolean)
     if (ids.length === 0) return []
 
-    const results = await this.em.find(ActionLog, {
+    const managedEntries = await this.em.find(ActionLog, {
       id: { $in: ids } as any,
       deletedAt: null,
     })
-    await this.decryptEntries(results)
+    const results = await Promise.all(managedEntries.map((entry) => this.decryptDetachedEntry(entry)))
 
     const byId = new Map(results.map((entry: any) => [entry.id, entry]))
     const entries = ids
@@ -716,8 +721,7 @@ export class ActionLogService {
 
     if (actor.kind === 'user') {
       const entry = await this.em.findOne(ActionLog, where as FilterQuery<ActionLog>, { orderBy })
-      await this.decryptEntries(entry)
-      return entry
+      return entry ? this.decryptDetachedEntry(entry) : null
     }
 
     if (this.tenantEncryptionService?.isEnabled()) {
@@ -748,8 +752,8 @@ export class ActionLogService {
           limit: REPLAY_QUERY_BATCH_SIZE,
           orderBy,
         })
-        await this.decryptEntries(entries)
-        for (const entry of entries) {
+        for (const managedEntry of entries) {
+          const entry = await this.decryptDetachedEntry(managedEntry)
           const entryKind = this.classifyApiKeyReplayEntry(entry, actor.subject)
           if (entryKind === 'canonical') return entry
           if (entryKind === 'legacy' && !legacyEntry) legacyEntry = entry
@@ -769,9 +773,9 @@ export class ActionLogService {
       [raw(`"context_json" ->> '${ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY}'`)]: actor.subject,
     } as FilterQuery<ActionLog>, { orderBy })
     if (canonicalEntry) {
-      await this.decryptEntries(canonicalEntry)
-      return this.classifyApiKeyReplayEntry(canonicalEntry, actor.subject) === 'canonical'
-        ? canonicalEntry
+      const entry = await this.decryptDetachedEntry(canonicalEntry)
+      return this.classifyApiKeyReplayEntry(entry, actor.subject) === 'canonical'
+        ? entry
         : null
     }
 
@@ -779,16 +783,17 @@ export class ActionLogService {
       ...where,
       [raw(`("context_json" is null or (jsonb_typeof("context_json") = 'object' and not jsonb_exists("context_json", '${ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY}')))`)]: true,
     } as FilterQuery<ActionLog>, { orderBy })
-    await this.decryptEntries(legacyEntry)
-    return legacyEntry && this.classifyApiKeyReplayEntry(legacyEntry, actor.subject) === 'legacy'
-      ? legacyEntry
+    if (!legacyEntry) return null
+    const entry = await this.decryptDetachedEntry(legacyEntry)
+    return this.classifyApiKeyReplayEntry(entry, actor.subject) === 'legacy'
+      ? entry
       : null
   }
 
   async latestUndoableForActor(actorUserId: string, scope: { tenantId?: string | null; organizationId?: string | null }) {
     const where: Record<string, unknown> = {
       undoToken: { $ne: null },
-      executionState: 'done',
+      executionState: { $in: ['done', 'undoing'] },
       deletedAt: null,
     }
     if (scope.tenantId) where.tenantId = scope.tenantId
@@ -831,23 +836,17 @@ export class ActionLogService {
     }
 
     await operationEm.flush()
-    if (transactionalEm) return this.decryptDetachedEntry(log)
-    await this.decryptEntries(log)
-    if (traceLog) await this.decryptEntries(traceLog)
-
-    return log
+    return this.decryptDetachedEntry(log)
   }
 
   async findByUndoToken(undoToken: string) {
     const entry = await this.em.findOne(ActionLog, { undoToken, deletedAt: null })
-    await this.decryptEntries(entry)
-    return entry
+    return entry ? this.decryptDetachedEntry(entry) : null
   }
 
   async findById(id: string) {
     const entry = await this.em.findOne(ActionLog, { id, deletedAt: null })
-    await this.decryptEntries(entry)
-    return entry
+    return entry ? this.decryptDetachedEntry(entry) : null
   }
 
   async findLatestResourceHistory(query: AuditHistoryQuery): Promise<AuditHistoryEntry | null> {
@@ -943,7 +942,7 @@ export class ActionLogService {
   }) {
     const where: Record<string, unknown> = {
       undoToken: { $ne: null },
-      executionState: 'done',
+      executionState: { $in: ['done', 'undoing'] },
       deletedAt: null,
     }
     if (params.tenantId) where.tenantId = params.tenantId
@@ -956,13 +955,23 @@ export class ActionLogService {
 
   async latestUndoneForActor(actorUserId: string, scope: { tenantId?: string | null; organizationId?: string | null }) {
     const where: Record<string, unknown> = {
-      executionState: 'undone',
+      executionState: { $in: ['undone', 'redoing'] },
       deletedAt: null,
     }
     if (scope.tenantId) where.tenantId = scope.tenantId
     if (scope.organizationId) where.organizationId = scope.organizationId
 
-    return this.findLatestReplayEntry(actorUserId, where, 'updatedAt')
+    const latest = await this.findLatestReplayEntry(actorUserId, where, 'updatedAt')
+    if (latest?.executionState === 'redoing' && typeof this.em.nativeUpdate === 'function') {
+      const recovery = await this.recoverStrandedRedoClaim(latest.id, {
+        tenantId: scope.tenantId ?? latest.tenantId ?? null,
+        organizationId: scope.organizationId ?? latest.organizationId ?? null,
+      })
+      if (recovery === 'completed') {
+        return this.findLatestReplayEntry(actorUserId, where, 'updatedAt')
+      }
+    }
+    return latest
   }
 
   async markRedone(id: string) {
@@ -990,6 +999,113 @@ export class ActionLogService {
       { executionState: 'redone', undoToken: null },
     )
     return affected === 1
+  }
+
+  /**
+   * Begins a non-atomic redo by moving the source log into the transient `redoing`
+   * state so older undone history stays blocked until the replayed command settles.
+   * Settlement forks the request EntityManager outside a transaction so dirty or
+   * failed command state on the request EntityManager cannot block claim finalization.
+   */
+  async beginRedoReplay(id: string, transactionalEm?: EntityManager) {
+    const operationEm = transactionalEm ?? this.em
+    const claimedAt = new Date()
+    const affected = await operationEm.nativeUpdate(
+      ActionLog,
+      { id, executionState: 'undone', deletedAt: null },
+      { executionState: 'redoing', undoToken: null, updatedAt: claimedAt },
+    )
+    if (affected !== 1) return null
+
+    const settle = async (executionState: 'redone' | 'undone') => {
+      // Fork outside an active transaction so failed or dirty request EntityManager
+      // state cannot prevent the claim from settling cleanly.
+      const settlementEm = transactionalEm ?? (this.em.isInTransaction() ? this.em : this.em.fork())
+      const updated = await settlementEm.nativeUpdate(
+        ActionLog,
+        { id, executionState: 'redoing', updatedAt: claimedAt, deletedAt: null },
+        { executionState, updatedAt: new Date() },
+      )
+      if (updated === 1) return true
+      return executionState === 'redone' && (await settlementEm.count(ActionLog, {
+        id, executionState: 'redone', deletedAt: null,
+      })) === 1
+    }
+    return {
+      complete: () => settle('redone'),
+      release: () => settle('undone'),
+    }
+  }
+
+  /**
+   * Finalizes a stranded `redoing` claim to `redone` after a committed redo
+   * (used by operation recovery when the original settlement write failed).
+   */
+  async completeRedoReplay(id: string, transactionalEm?: EntityManager): Promise<boolean> {
+    // Fork outside an active transaction to keep settlement isolated from request EM state.
+    const settlementEm = transactionalEm ?? (this.em.isInTransaction() ? this.em : this.em.fork())
+    const updated = await settlementEm.nativeUpdate(
+      ActionLog,
+      { id, executionState: 'redoing', deletedAt: null },
+      { executionState: 'redone', updatedAt: new Date() },
+    )
+    return updated === 1
+  }
+
+  /**
+   * Finalizes an in-flight claim only when a committed redo successor proves the outcome.
+   * A missing successor can also mean a slow command or an interrupted log write.
+   */
+  async recoverStrandedRedoClaim(
+    id: string,
+    scope: { tenantId: string | null; organizationId: string | null },
+  ): Promise<'completed' | 'active' | 'not_stranded'> {
+    // Use a clean EntityManager so recovery sees the stored claim and any committed successor.
+    const lookupEm = this.em.isInTransaction() ? this.em : this.em.fork()
+    const entry = await lookupEm.findOne(ActionLog, { id, ...scope, executionState: 'redoing', deletedAt: null })
+    if (!entry) return 'not_stranded'
+    if (!(await this.hasCommittedRedoSuccessor(lookupEm, entry))) return 'active'
+
+    const settled = await lookupEm.nativeUpdate(
+      ActionLog,
+      { id, ...scope, executionState: 'redoing', updatedAt: entry.updatedAt, deletedAt: null },
+      { executionState: 'redone', updatedAt: new Date() },
+    )
+    return settled === 1 ? 'completed' : 'not_stranded'
+  }
+
+  private async hasCommittedRedoSuccessor(lookupEm: EntityManager, source: ActionLog): Promise<boolean> {
+    const where = {
+      id: { $ne: source.id },
+      tenantId: source.tenantId,
+      organizationId: source.organizationId,
+      commandId: source.commandId,
+      createdAt: { $gte: source.updatedAt },
+      deletedAt: null,
+    }
+    const plaintextSuccessor = await lookupEm.findOne(ActionLog, {
+      ...where,
+      [raw(`"context_json" ->> 'historyAction'`)]: 'redo',
+      [raw(`"context_json" ->> 'sourceLogId'`)]: source.id,
+    }, { fields: ['id'] })
+    if (plaintextSuccessor) return true
+    if (!this.tenantEncryptionService?.isEnabled()) return false
+
+    const batchSize = 100
+    const maxScan = 500
+    for (let offset = 0; offset < maxScan; offset += batchSize) {
+      const candidates = await lookupEm.find(ActionLog, where, {
+        orderBy: { createdAt: 'DESC', id: 'DESC' },
+        limit: batchSize,
+        offset,
+      })
+      for (const candidate of candidates) {
+        const { contextJson } = await this.decryptDetachedEntry(candidate)
+        if (contextJson?.historyAction === 'redo' && contextJson.sourceLogId === source.id) return true
+      }
+      if (candidates.length < batchSize) break
+    }
+    return false
   }
 
   /**

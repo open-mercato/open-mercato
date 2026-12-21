@@ -173,6 +173,7 @@
   "ecommerce.backend.store.domains.failure.dnsLookup": "La consulta DNS del registro {recordType} falló",
   "ecommerce.backend.store.domains.failure.httpStatus": "La comprobación TLS devolvió HTTP {status}",
   "ecommerce.backend.store.domains.failure.noRecords": "No se encontró ningún registro CNAME ni A",
+  "ecommerce.backend.store.domains.failure.ownershipUnverified": "Agregue el registro TXT de verificación de propiedad requerido e inténtelo de nuevo",
   "ecommerce.backend.store.domains.failure.proxyUnreachable": "El dominio está detrás de un proxy que no reenvía el tráfico a esta plataforma",
   "ecommerce.backend.store.domains.failure.tlsFailed": "La comprobación TLS falló",
   "ecommerce.backend.store.domains.failure.tlsTimeout": "La comprobación TLS superó el tiempo de espera",

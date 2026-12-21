@@ -23,7 +23,7 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { DEAL_DESCRIPTION_MAX_LENGTH } from '../../data/validators'
+import { DEAL_DESCRIPTION_MAX_LENGTH, dealCreateSchema } from '../../data/validators'
 import { DictionarySelectField } from '../formConfig'
 import { createDictionarySelectLabels } from './utils'
 import { E } from '#generated/entities.ids.generated'
@@ -32,6 +32,7 @@ import { useCurrencyDictionary } from './hooks/useCurrencyDictionary'
 import { DictionaryEntrySelect } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import { normalizeCustomFieldSubmitValue } from './customFieldUtils'
 import { DealOwnerSelect, type DealOwnerOption } from './DealOwnerSelect'
+import { DealTypeField } from './DealTypeField'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
 
 /**
@@ -107,6 +108,7 @@ export type DealFormBaseValues = {
   title: string
   ownerUserId?: string | null
   status?: string | null
+  dealType?: string | null
   pipelineStage?: string | null
   pipelineId?: string | null
   pipelineStageId?: string | null
@@ -291,6 +293,8 @@ const schema = z.object({
     .trim()
     .max(50, 'customers.people.detail.deals.statusTooLong')
     .optional(),
+  dealType: dealCreateSchema.shape.dealType,
+  dealTypeTouched: z.boolean().optional(),
   pipelineStage: z
     .string()
     .trim()
@@ -878,6 +882,8 @@ export function DealForm({
 }: DealFormProps) {
   const t = useT()
   const [pending, setPending] = React.useState(false)
+  const dealOrganizationId = typeof initialValues?.organizationId === 'string' ? initialValues.organizationId : null
+  const hasInitialDealType = Object.prototype.hasOwnProperty.call(initialValues ?? {}, 'dealType')
   const {
     data: currencyDictionaryData,
     error: currencyDictionaryErrorRaw,
@@ -1046,6 +1052,24 @@ export function DealForm({
       ),
     } as CrudField,
     {
+      id: 'dealType',
+      label: t('customers.deals.fields.dealType'),
+      type: 'custom',
+      layout: 'half',
+      component: ({ value, setValue, setFormValue, disabled: fieldDisabled }) => (
+        <DealTypeField
+          mode={mode}
+          organizationId={dealOrganizationId}
+          disabled={disabled || fieldDisabled}
+          value={typeof value === 'string' || value === null ? value : undefined}
+          onChange={(next) => {
+            setValue(next)
+            if (mode === 'edit' && !hasInitialDealType) setFormValue?.('dealTypeTouched', true)
+          }}
+        />
+      ),
+    },
+    {
       id: 'pipelineId',
       label: t('customers.people.detail.deals.fields.pipeline', 'Pipeline'),
       type: 'custom',
@@ -1207,7 +1231,7 @@ export function DealForm({
         />
       ),
     } as CrudField,
-  ], [currencyDictionaryLabels, fetchCurrencyOptions, resolvedCurrencyError, pipelines, pipelineStages, loadStagesForPipeline, dictionaryLabels.status, disabled, fetchCompaniesByIds, fetchPeopleByIds, initialOwnerOption, mode, searchCompanies, searchPeople, t])
+  ], [currencyDictionaryLabels, dealOrganizationId, fetchCurrencyOptions, resolvedCurrencyError, pipelines, pipelineStages, loadStagesForPipeline, dictionaryLabels.status, disabled, fetchCompaniesByIds, fetchPeopleByIds, hasInitialDealType, initialOwnerOption, mode, searchCompanies, searchPeople, t])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => {
     const nextGroups: CrudFormGroup[] = [
@@ -1215,7 +1239,7 @@ export function DealForm({
         id: 'details',
         title: t('customers.people.detail.deals.form.details', 'Deal details'),
         column: 1,
-        fields: ['title', 'status', 'pipelineId', 'pipelineStageId', 'valueAmount', 'valueCurrency', 'probability', 'expectedCloseAt', 'ownerUserId', 'description'],
+        fields: ['title', 'status', 'dealType', 'pipelineId', 'pipelineStageId', 'valueAmount', 'valueCurrency', 'probability', 'expectedCloseAt', 'ownerUserId', 'description'],
       },
       ...(showAssociationsGroup
         ? [{
@@ -1266,6 +1290,7 @@ export function DealForm({
       id: typeof initialValues?.id === 'string' ? initialValues.id : undefined,
       title: initialValues?.title ?? '',
       status: initialValues?.status ?? '',
+      ...(hasInitialDealType ? { dealType: initialValues?.dealType } : {}),
       pipelineStage: initialValues?.pipelineStage ?? '',
       pipelineId: initialValues?.pipelineId ?? (typeof (initialValues as Record<string, unknown>)?.pipeline_id === 'string' ? (initialValues as Record<string, unknown>).pipeline_id as string : ''),
       pipelineStageId: initialValues?.pipelineStageId ?? (typeof (initialValues as Record<string, unknown>)?.pipeline_stage_id === 'string' ? (initialValues as Record<string, unknown>).pipeline_stage_id as string : ''),
@@ -1286,7 +1311,7 @@ export function DealForm({
           .map(([key, value]) => [key, value]),
       ),
     }
-  }, [initialValues])
+  }, [hasInitialDealType, initialValues])
 
   const handleSubmit = React.useCallback(
     async (values: Record<string, unknown>) => {
@@ -1306,6 +1331,9 @@ export function DealForm({
         const base: DealFormBaseValues = {
           title: parsed.data.title,
           status: parsed.data.status || undefined,
+          ...(mode === 'create' || hasInitialDealType || parsed.data.dealTypeTouched
+            ? { dealType: parsed.data.dealType ?? null }
+            : {}),
           pipelineStage: parsed.data.pipelineStage || undefined,
           pipelineId: parsed.data.pipelineId || undefined,
           pipelineStageId: parsed.data.pipelineStageId || undefined,
@@ -1342,7 +1370,7 @@ export function DealForm({
         setPending(false)
       }
     },
-    [isSubmitting, onSubmit, pending, showAssociationsGroup, t],
+    [hasInitialDealType, isSubmitting, mode, onSubmit, pending, showAssociationsGroup, t],
   )
 
   return (

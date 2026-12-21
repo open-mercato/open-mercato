@@ -1,5 +1,6 @@
 import type { CrudFieldOption } from '@open-mercato/ui/backend/CrudForm'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
 import {
   buildQuery,
   loadCatalogVariantOptions,
@@ -125,17 +126,37 @@ type InventoryProfileListRow = {
   track_serial?: boolean | null
 }
 
+async function resolveCatalogProductIdForVariant(catalogVariantId: string): Promise<string | null> {
+  const params = buildQuery({ page: 1, pageSize: 1, id: catalogVariantId })
+  const call = await apiCall<PagedResponse<{ id?: string | null; product_id?: string | null }>>(
+    `/api/catalog/variants?${params}`,
+  )
+  if (!call.ok) return null
+  const productId = call.result?.items?.[0]?.product_id
+  return typeof productId === 'string' && productId.trim() ? productId.trim() : null
+}
+
 export async function loadInventoryProfileForVariant(
   catalogVariantId: string,
 ): Promise<InventoryProfileListRow | null> {
   const variantId = catalogVariantId.trim()
   if (!variantId) return null
-  const params = buildQuery({ page: 1, pageSize: 1, catalogVariantId: variantId })
-  const call = await apiCall<PagedResponse<InventoryProfileListRow>>(
-    `/api/wms/inventory-profiles?${params}`,
+  const variantParams = buildQuery({ page: 1, pageSize: 1, catalogVariantId: variantId })
+  const variantCall = await apiCall<PagedResponse<InventoryProfileListRow>>(
+    `/api/wms/inventory-profiles?${variantParams}`,
   )
-  if (!call.ok) return null
-  return call.result?.items?.[0] ?? null
+  if (!variantCall.ok) return null
+  const variantProfile = variantCall.result?.items?.[0]
+  if (variantProfile) return variantProfile
+
+  const catalogProductId = await resolveCatalogProductIdForVariant(variantId)
+  if (!catalogProductId) return null
+  const productParams = buildQuery({ page: 1, pageSize: 1, catalogProductId })
+  const productCall = await apiCall<PagedResponse<InventoryProfileListRow>>(
+    `/api/wms/inventory-profiles?${productParams}`,
+  )
+  if (!productCall.ok) return null
+  return productCall.result?.items?.[0] ?? null
 }
 
 export async function findLotIdByNumber(
@@ -373,10 +394,10 @@ async function loadLocationPage(
     search: filters.search?.trim() || undefined,
   })
   const call = await apiCall<PagedResponse<LocationListRow>>(`/api/wms/locations?${params}`)
-  if (!call.ok) {
-    throw new BalanceLookupError('Failed to load warehouse locations.')
+  if (!call.ok || !call.result || !Array.isArray(call.result.items)) {
+    throw new BalanceLookupError('[internal] Failed to load warehouse locations.')
   }
-  return call.result ?? { items: [], total: 0, totalPages: 0 }
+  return call.result
 }
 
 export async function loadLocationOptions(
@@ -403,6 +424,27 @@ export async function loadBinLocationOptions(
   } catch {
     return []
   }
+}
+
+// Mirrors FORBIDDEN_PUTAWAY_TARGET_TYPES in ../../lib/putaway.ts (server-only module, not importable
+// from this client-side loader) — keep both in sync if the server rule changes.
+const PUTAWAY_FORBIDDEN_TARGET_LOCATION_TYPES = new Set(['staging', 'dock'])
+
+export async function loadPutawayTargetLocationOptions(
+  warehouseId: string,
+  query?: string,
+): Promise<CrudFieldOption[]> {
+  if (!warehouseId) return []
+  const pageSize = 50
+  const options: CrudFieldOption[] = []
+  for (let page = 1; page <= 10 && options.length < pageSize; page += 1) {
+    const { items } = await loadLocationPage(warehouseId, { page, pageSize, search: query })
+    options.push(...mapLocationOptions(items.filter(
+      (item) => !PUTAWAY_FORBIDDEN_TARGET_LOCATION_TYPES.has((item.type ?? '').trim()),
+    )))
+    if (items.length < pageSize) break
+  }
+  return options.slice(0, pageSize)
 }
 
 export async function loadStagingLocationOptions(
@@ -600,6 +642,7 @@ export async function fetchCycleCountScopeEstimate(input: {
 
 export type InventoryBalanceLookupRow = {
   lot_id?: string | null
+  serial_number?: string | null
   quantity_on_hand?: string | number | null
   quantity_available?: number | null
 }
@@ -793,6 +836,7 @@ export type ScopeQueueItem = {
   locationCode: string
   catalogVariantId: string
   lotId: string | null
+  serialNumber: string | null
   expectedOnHand: number
 }
 
@@ -832,6 +876,7 @@ export async function buildCycleCountScopeQueue(input: {
     catalog_variant_id?: string | null
     location_id?: string | null
     lot_id?: string | null
+    serial_number?: string | null
     quantity_on_hand?: string | number | null
   }
 
@@ -853,6 +898,7 @@ export async function buildCycleCountScopeQueue(input: {
       const locationId = row.location_id?.trim()
       const variantId = row.catalog_variant_id?.trim()
       const lotId = row.lot_id?.trim() || null
+      const serialNumber = row.serial_number?.trim() || null
       const onHand = Number(row.quantity_on_hand ?? 0)
 
       if (!locationId || !variantId) continue
@@ -865,6 +911,7 @@ export async function buildCycleCountScopeQueue(input: {
         locationCode: bin?.code?.trim() ?? locationId,
         catalogVariantId: variantId,
         lotId,
+        serialNumber,
         expectedOnHand: onHand,
       })
     }
@@ -969,19 +1016,23 @@ export async function fetchLocationCapacitySnapshot(input: {
   return { capacityUnits, totalOnHand }
 }
 
-export async function fetchBalanceOnHand(input: {
+type BalanceOnHandScope = {
   warehouseId: string
   locationId: string
   catalogVariantId: string
   lotId?: string | null
-}): Promise<number> {
+  serialNumber?: string | null
+}
+
+async function loadBalanceOnHandRows(input: BalanceOnHandScope, page = 1, pageSize = 20): Promise<InventoryBalanceLookupRow[]> {
   const params = buildQuery({
-    page: 1,
-    pageSize: 20,
+    page,
+    pageSize,
     warehouseId: input.warehouseId,
     locationId: input.locationId,
     catalogVariantId: input.catalogVariantId,
     lotId: input.lotId?.trim() || undefined,
+    serialNumber: input.serialNumber?.trim() || undefined,
   })
   const call = await apiCall<PagedResponse<InventoryBalanceLookupRow>>(
     `/api/wms/inventory/balances?${params}`,
@@ -989,8 +1040,84 @@ export async function fetchBalanceOnHand(input: {
   if (!call.ok) {
     throw new BalanceLookupError()
   }
-  const row = selectBalanceLookupRow(call.result?.items ?? [], input.lotId)
+  return call.result?.items ?? []
+}
+
+export async function fetchBalanceOnHand(input: BalanceOnHandScope): Promise<number> {
+  const items = await loadBalanceOnHandRows(input)
+  const normalizedSerial = input.serialNumber?.trim()
+  let row: InventoryBalanceLookupRow | null
+  if (normalizedSerial) {
+    const normalizedLotId = normalizeBalanceLotId(input.lotId)
+    if (normalizedLotId) {
+      row = items.find((item) => normalizeBalanceLotId(item.lot_id) === normalizedLotId) ?? null
+    } else {
+      const lotIds = [
+        ...new Set(
+          items
+            .map((item) => normalizeBalanceLotId(item.lot_id))
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ]
+      if (lotIds.length > 0) {
+        throw new BalanceLookupError(
+          'Serial is stored in a lot; specify that lot.',
+          'LOT_REQUIRED',
+          lotIds,
+        )
+      }
+      row = items[0] ?? null
+    }
+  } else {
+    row = selectBalanceLookupRow(items, input.lotId)
+  }
   if (!row) return 0
   const onHand = Number(row.quantity_on_hand ?? 0)
   return Number.isFinite(onHand) ? onHand : 0
+}
+
+export async function fetchCycleCountOnHand(input: BalanceOnHandScope): Promise<string> {
+  const lotId = normalizeBalanceLotId(input.lotId)
+  const serialNumber = input.serialNumber?.trim() || null
+  const candidateLotIds = new Set<string>()
+  const pageSize = 100
+  for (let page = 1; ; page += 1) {
+    const items = await loadBalanceOnHandRows(input, page, pageSize)
+    if (page === 1 && items.length === 0) return '0'
+
+    const exactRows = items.filter((row) => {
+      const rowSerial = typeof row.serial_number === 'string' && row.serial_number.trim()
+        ? row.serial_number.trim()
+        : null
+      return rowSerial === serialNumber && normalizeBalanceLotId(row.lot_id) === lotId
+    })
+    if (exactRows.length > 0) {
+      const onHand = decimalStringSchema.safeParse(exactRows[0].quantity_on_hand)
+      if (exactRows.length === 1 && onHand.success) return onHand.data
+      throw new BalanceLookupError()
+    }
+
+    if (!lotId) {
+      for (const row of items) {
+        const rowSerial = typeof row.serial_number === 'string' && row.serial_number.trim()
+          ? row.serial_number.trim()
+          : null
+        if (serialNumber && rowSerial !== serialNumber) continue
+        const candidate = normalizeBalanceLotId(row.lot_id)
+        if (candidate) candidateLotIds.add(candidate)
+      }
+    }
+    if (items.length < pageSize) break
+  }
+  if (candidateLotIds.size > 0) {
+    throw new BalanceLookupError(
+      serialNumber
+        ? 'Serial is stored in a lot; specify that lot.'
+        : '[internal] Select the lot to count.',
+      'LOT_REQUIRED',
+      [...candidateLotIds],
+    )
+  }
+  if (serialNumber) return '0'
+  throw new BalanceLookupError()
 }

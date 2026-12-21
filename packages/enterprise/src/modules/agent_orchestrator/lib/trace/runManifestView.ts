@@ -35,6 +35,8 @@ export const runManifestViewSchema = z.object({
   'om.tool_acl': z
     .object({
       mode: z.string(),
+      effective_mode: z.string().min(1).optional().catch(undefined),
+      fallback_reason: z.string().min(1).optional().catch(undefined),
       denied_by_principal: z.array(z.string()).catch([]),
       denied_count: z.number().int().nonnegative().optional().catch(undefined),
     })

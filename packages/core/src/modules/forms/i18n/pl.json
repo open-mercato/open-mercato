@@ -355,6 +355,7 @@
   "forms.runner.signature.typed_placeholder": "Wpisz swoje imię i nazwisko",
   "forms.runner.start.cta": "Rozpocznij nowe zgłoszenie",
   "forms.runner.submit.error": "Nie udało się wysłać formularza. Spróbuj ponownie.",
+  "forms.runner.title": "Formularz",
   "forms.runner.validation.address.required": "Wypełnij wymagane pola adresu.",
   "forms.runner.validation.email.default": "Podaj prawidłowy adres e-mail.",
   "forms.runner.validation.matrix.rowRequired": "Odpowiedz na każdy wymagany wiersz.",

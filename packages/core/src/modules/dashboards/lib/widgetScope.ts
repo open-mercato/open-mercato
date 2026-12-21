@@ -12,6 +12,7 @@ export type WidgetScopeContext = {
   tenantId: string
   organizationIds: string[] | null
   isUnrestrictedOrganizationScope?: boolean
+  auth?: Awaited<ReturnType<typeof getAuthFromRequest>>
 }
 
 function normalizeScopeId(value: string | null | undefined): string | null {
@@ -92,5 +93,6 @@ export async function resolveWidgetScope(
       isSuperAdmin,
       allowedOrganizationIds: scope?.allowedIds,
     }),
+    auth,
   }
 }

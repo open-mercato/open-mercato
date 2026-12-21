@@ -1,3 +1,6 @@
+import { runInNewContext } from 'node:vm'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isSudoRequiredError, SudoRequiredError } from '../../../lib/sudo-middleware'
 import { NextResponse } from 'next/server'
 import { POST, PUT } from '../provider/[providername]/route'
 import { authorizeMfaEnrollmentMutation, mapMfaError, resolveMfaRequestContext } from '../_shared'
@@ -15,7 +18,7 @@ jest.mock('../_shared', () => ({
   resolveMfaRequestContext: jest.fn(),
 }))
 
-const mockedResolveMfaRequestContext = resolveMfaRequestContext as jest.MockedFunction<typeof resolveMfaRequestContext>
+const mockedResolveMfaRequestContext = resolveMfaRequestContext as unknown as jest.MockedFunction<() => Promise<ReturnType<typeof buildContext>>>
 const mockedMapMfaError = mapMfaError as jest.MockedFunction<typeof mapMfaError>
 const mockedAuthorizeMfaEnrollmentMutation = authorizeMfaEnrollmentMutation as jest.MockedFunction<
   typeof authorizeMfaEnrollmentMutation
@@ -28,6 +31,7 @@ function buildContext() {
       tenantId: 'tenant-1',
       orgId: 'org-1',
     },
+    commandContext: {},
     mfaService: {
       setupMethod: jest.fn(async (_userId, providerType, payload) => ({
         setupId: `${providerType}-setup-1`,
@@ -36,7 +40,7 @@ function buildContext() {
       confirmMethod: jest.fn(async () => ({ recoveryCodes: ['ABCDE12345'] })),
     },
     mfaVerificationService: {} as never,
-  } as never
+  }
 }
 
 describe('security MFA provider route', () => {
@@ -62,7 +66,7 @@ describe('security MFA provider route', () => {
       'user-1',
       'totp',
       { label: 'Phone' },
-      { request: expect.any(Request) },
+      { request: expect.any(Request), commandContext: context.commandContext },
     )
   })
 
@@ -104,7 +108,7 @@ describe('security MFA provider route', () => {
       'setup-1',
       { code: '123456' },
       'totp',
-      { request: expect.any(Request) },
+      { request: expect.any(Request), commandContext: context.commandContext },
     )
   })
 
@@ -127,7 +131,7 @@ describe('security MFA provider route', () => {
       'setup-1',
       { code: '123456', label: 'Phone' },
       'totp',
-      { request: expect.any(Request) },
+      { request: expect.any(Request), commandContext: context.commandContext },
     )
   })
 
@@ -165,5 +169,57 @@ describe('security MFA provider route', () => {
 
     expect(mockedMapMfaError).toHaveBeenCalled()
     expect(response.status).toBe(400)
+  })
+})
+
+describe('MFA provider errors from a separate runtime', () => {
+  const localError = new SudoRequiredError('security.mfa.self.manage')
+
+  test('PUT returns the sudo challenge when another realm defines the error', async () => {
+    const foreignError: unknown = runInNewContext(
+      'Object.assign(new Error(message), { name, statusCode, body })',
+      { name: localError.name, message: localError.message, statusCode: localError.statusCode, body: localError.body },
+    )
+    expect(foreignError).not.toBeInstanceOf(Error)
+    expect(isSudoRequiredError(foreignError)).toBe(true)
+    expect(isSudoRequiredError({ ...localError, message: localError.message })).toBe(true)
+    expect(isSudoRequiredError({ ...localError, message: localError.message, body: {} })).toBe(false)
+
+    const context = buildContext()
+    context.mfaService.confirmMethod.mockRejectedValueOnce(foreignError)
+    mockedResolveMfaRequestContext.mockResolvedValueOnce(context)
+    mockedMapMfaError.mockImplementationOnce(jest.requireActual('../_shared').mapMfaError)
+
+    const response = await PUT(new Request('https://example.test/api/security/mfa/provider/otp_email', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ setupId: 'otp-email-setup', payload: { code: '123456' } }),
+    }), {
+      params: Promise.resolve({ providername: 'otp_email' }),
+    })
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toEqual(localError.body)
+  })
+
+  test('POST preserves the status and headers of a cross-bundle limiter error', async () => {
+    const limiterError = new CrudHttpError(429, { error: 'rate_limited' })
+    const foreignError = { ...limiterError, headers: new Headers({ 'Retry-After': '60' }) }
+    expect(foreignError).not.toBeInstanceOf(CrudHttpError)
+
+    const context = buildContext()
+    context.mfaService.setupMethod.mockRejectedValueOnce(foreignError)
+    mockedResolveMfaRequestContext.mockResolvedValueOnce(context)
+    mockedMapMfaError.mockImplementationOnce(jest.requireActual('../_shared').mapMfaError)
+
+    const response = await POST(new Request('https://example.test/api/security/mfa/provider/otp_email', {
+      method: 'POST',
+    }), {
+      params: Promise.resolve({ providername: 'otp_email' }),
+    })
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get('Retry-After')).toBe('60')
+    await expect(response.json()).resolves.toEqual(limiterError.body)
   })
 })

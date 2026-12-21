@@ -1,8 +1,44 @@
 # Upgrade Notes
 
+## Production tenant encryption (#10176)
+
+The proposed security exception changes the STABLE default KMS startup behavior. A warning period would let production deployments continue writing sensitive fields in plaintext when no key is available. Named maintainer acknowledgment is pending and required before merge.
+
+Production services with tenant encryption enabled now refuse startup without a key source. Before upgrading, supply the existing `TENANT_DATA_ENCRYPTION_KEY` or `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, or configure `VAULT_ADDR` and `VAULT_TOKEN`. Restart each service. Keep the keys that protect existing ciphertext. Explicitly disabling encryption with `TENANT_DATA_ENCRYPTION=no` permits plaintext storage.
+
+Clients using the default KMS factory must treat missing key configuration as a startup error. No API payload or database migration is required. Review older records for possible plaintext writes if the deployment previously allowed plaintext fallback. Adding a key does not re-encrypt existing records.
+
+## CRM deal types (#7700)
+
+Deals gain an optional `dealType` classification. The settings route uses `deal_types`, stored as `deal_type`. Existing hyphenated `deal-types` dictionaries and their tag assignments remain independent.
+
+- During the normal release deployment, apply `Migration20261207120000_customers`. It adds the nullable `customer_deals.deal_type` column and builds a partial index concurrently. Existing deals remain untyped. Older versions ignore the column, and migration rollback drops only the index.
+- New tenant setup seeds the four defaults at the root organization. For existing tenants, add or maintain the root vocabulary under Settings → Deal types. Child organizations inherit root entries and may override an entry locally. The v0.10 release has no standalone `customers.seed-deal-types` upgrade action.
+- Deal writes accept `dealType` or `deal_type`. An omitted type preserves the current value on update. Blank or null clears it. List and aggregate queries accept repeated exact `dealType` values and `dealTypeEmpty`. Deal details, lists and supported exports include the additive field. `GET /api/customers/deals/type-options` reads the selected organization's vocabulary for callers with `customers.deals.view`.
+- After deployment, older cached deal-list responses may omit `deal_type` until the existing list cache expires or is invalidated.
+
+## Encryption compatibility preflight budget
+
+The setup compatibility check now allows five minutes by default. Set `OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS` to a whole number from `1000` to `3600000` milliseconds when a large database needs a different budget. PostgreSQL statements use that limit; client and subprocess limits add bounded cleanup grace. Invalid values, canceled queries and sample limits block setup without database or KMS writes. Existing encryption keys, data and KMS selection remain unchanged.
+
 ### v0.10 encrypted-search short-term backport (#11748)
 
 Encrypted fields now return no matches for a term shorter than the tokenizer minimum, instead of dropping that filter. Known plaintext fields retain a bounded, folded containment predicate even while the plaintext-ILIKE opt-in is off, so short fragments and period suffixes are no longer discarded by tokenization. Word-order and existing Latin/diacritic folding remain supported. No schema migration, token-hash change or reindex is needed. The upstream token-containment helper and additive normalizer exports are carried with their tests; existing public signatures and flag defaults are unchanged.
+
+## Queue payload encryption (#10178)
+
+Workers can read sealed payloads and legacy jobs from Redis and the local queue store. Deploy
+updated readers with a shared `QUEUE_PAYLOAD_ENCRYPTION_KEY` before setting
+`QUEUE_PAYLOAD_ENCRYPTION_MODE=write` on producers. Existing jobs keep their stored format. See
+the [queue rollout and rollback instructions](packages/queue/README.md#encrypt-persisted-job-payloads).
+
+See the [queue payload compatibility specification](.ai/specs/2026-12-01-queue-payload-encryption.md#migration--backward-compatibility).
+
+## Inbound ingest duplicates identify the stored message (#11164)
+
+`communication_channels.message.ingest_inbound` now fills `messageId` and `channelLinkId` on `status: 'duplicate'`, taken from the stored hub link (for the user's own sent copy, from the matched outbound link). Two optional fields are new, both set only on `duplicate`: `conversationId`, the `ExternalConversation` row id of the stored message, with the same meaning as in the `communication_channels.message.received` payload; and `existingDirection` (`'inbound' | 'outbound'`). The `created` result is unchanged. `externalConversationId` and `externalMessageId` keep their previous values in every branch. When the stored rows belong to another organization, the new ids are left out. A caller that took a present `messageId` to mean "created" must read `status` instead.
+
+When two messages of a new conversation are ingested at the same time, the second one could lose the race on the thread mapping and was returned as `duplicate` without being linked, so `message.received` never fired for it. The command now retries that case once against the winner's mapping and returns `created`. If that retry fails with a unique violation or a transient error, or the winner's mapping can no longer be read back, it throws an error with `transient: true` instead of returning `duplicate`; any other retry failure is rethrown unchanged. The poll worker re-reads the page on its next tick and the queue retries push and webhook jobs; a history import fails its job, which can be started again. A direct caller should retry too (the test-seed `ingest-inbound` action answers with an error in that case). The retried message stays in the platform thread it was composed into: its own, unless the thread matcher found one. A reply sent from such a split thread is refused by outbound routing (`conversation_not_mapped_to_thread`), as it was before this change. When both jobs also create the conversation itself, the one that loses on `external_conversations_channel_external_uq` now throws the same transient error instead of failing permanently. Any other unique violation that is not a stored duplicate, including a mapping that holds the conversation in another organization, is still returned as `duplicate` and is now reported to telemetry as `communication_channels.ingest_unexplained_unique_violation`. No database migration or configuration change is required.
 
 ## Message audit history visibility
 
@@ -6163,3 +6199,7 @@ Operators should grant the owning module's view features to diagnostic users and
 |API routes, event IDs, DB schema, ACL features, DI names|No change|✓ n/a|
 
 **Action for enricher authors:** read the organization from `context.organizationId` per call, never cache it across `enrichMany` calls of one request, and treat `''` as "no organization" (`context.organizationId || null`). Do not assume one `enrichMany` call per request; keep per-call work batched so several organizations stay cheap. Enrichers that need the selected organization rather than the record's should take it from the record or from their own scope lookup. [Spec](.ai/specs/implemented/SPEC-041d-response-enrichers.md) · UPGRADE_NOTES.md.
+
+## Scoped API organization authorization (#10338)
+
+Omit the organization override to use the current authorized organization, or supply an organization the caller can act in. Custom scoped-payload handlers should pass trusted request scope and check permissions for the actual target. Review organization grants and Sales document-number permissions used by integrations. CRM returns a localized 404 for denied targets. The authorization change requires no migration or credential rotation.

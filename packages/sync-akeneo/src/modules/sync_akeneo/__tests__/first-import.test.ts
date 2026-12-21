@@ -1,3 +1,4 @@
+import { SyncRunOverlapError } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
 import type { AwilixContainer } from 'awilix'
 import type { startDataSyncRun } from '@open-mercato/core/modules/data_sync/lib/start-run'
 import { runAkeneoFirstImportSequence } from '../lib/first-import'
@@ -29,6 +30,7 @@ function buildHarness() {
     startJob: jest.fn(async () => undefined),
     createJob: jest.fn(async () => ({ id: 'run-job-1' })),
     updateProgress: jest.fn(async () => undefined),
+    failJob: jest.fn(),
     completeJob: jest.fn(async () => undefined),
     getJob: jest.fn(async () => ({ totalCount: 1, processedCount: 1, progressPercent: 100 })),
   }
@@ -78,5 +80,19 @@ describe('Akeneo first import batch size', () => {
       })
     }
     expect(progressService.completeJob).toHaveBeenCalledWith('sequence-job-1', expect.any(Object), scope)
+  })
+
+  it('joins the winning run even if a competing import finishes before the admission error is handled', async () => {
+    const { container, progressService, syncRunService } = buildHarness()
+    syncRunService.findRunningOverlap.mockResolvedValue(null)
+    syncRunService.createRun.mockRejectedValueOnce(new SyncRunOverlapError('run-categories-winner'))
+
+    await runAkeneoFirstImportSequence({ container, progressJobId: 'sequence-job-1', scope })
+
+    expect(syncRunService.getRun).toHaveBeenCalledWith('run-categories-winner', scope)
+    expect(progressService.failJob).not.toHaveBeenCalled()
+    expect(progressService.completeJob).toHaveBeenCalledWith('sequence-job-1', expect.any(Object), scope)
+    // Enqueued attributes + products only; categories joined the existing competing run.
+    expect(mockEnqueue).toHaveBeenCalledTimes(2)
   })
 })

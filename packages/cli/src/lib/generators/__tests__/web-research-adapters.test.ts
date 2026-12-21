@@ -12,6 +12,7 @@ let outputDir: string
 
 function createMockResolver(): PackageResolver {
   return {
+    getRootDir: () => tmpRoot,
     getAppDir: () => appDir,
     getOutputDir: () => outputDir,
   } as unknown as PackageResolver

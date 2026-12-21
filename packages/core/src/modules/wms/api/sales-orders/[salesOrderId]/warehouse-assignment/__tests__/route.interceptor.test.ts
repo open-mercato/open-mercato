@@ -9,11 +9,13 @@ const commandBusExecuteMock = jest.fn()
 const validateCrudMutationGuardMock = jest.fn()
 const runCrudMutationGuardAfterSuccessMock = jest.fn()
 const runCustomRouteAfterInterceptorsMock = jest.fn()
+const userHasAllFeaturesMock = jest.fn()
 
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'commandBus') return { execute: (...args: unknown[]) => commandBusExecuteMock(...args) }
     if (name === 'em') return { fork: jest.fn() }
+    if (name === 'rbacService') return { userHasAllFeatures: userHasAllFeaturesMock }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -35,7 +37,14 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
     tenantId,
     selectedId: organizationId,
     filterIds: [organizationId],
+    allowedIds: [organizationId],
   })),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  }),
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
@@ -64,6 +73,7 @@ describe('wms sales-order warehouse-assignment DELETE command interceptor reject
     validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: false, metadata: null })
     runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
     commandBusExecuteMock.mockResolvedValue({ result: null, logEntry: null })
+    userHasAllFeaturesMock.mockResolvedValue(true)
     runCustomRouteAfterInterceptorsMock.mockImplementation(async ({ response }: { response: { statusCode: number; body: unknown } }) => ({
       ok: true,
       statusCode: response.statusCode,

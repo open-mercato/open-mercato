@@ -1,6 +1,14 @@
 import { resolveAutoLoginCredentials, isAutoLoginEnabled } from '@open-mercato/core/modules/auth/lib/autologin'
 
 describe('resolveAutoLoginCredentials', () => {
+  it('requires explicit opt-in for production demos', () => {
+    const env = { NODE_ENV: 'production', OM_AUTOLOGIN_EMAIL: 'demo@example.com', OM_AUTOLOGIN_PASSWORD: 'demo-password' }
+    expect(resolveAutoLoginCredentials(env)).toBeNull()
+    expect(resolveAutoLoginCredentials({ ...env, OM_AUTOLOGIN_ALLOW_PRODUCTION: 'true' })).toMatchObject({
+      email: env.OM_AUTOLOGIN_EMAIL,
+    })
+  })
+
   it('returns null when credentials are unset (default: disabled)', () => {
     expect(resolveAutoLoginCredentials({})).toBeNull()
     expect(isAutoLoginEnabled({})).toBe(false)

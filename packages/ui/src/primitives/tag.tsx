@@ -15,7 +15,9 @@ const tagVariants = cva(
         error:   'border-status-error-border bg-status-error-bg text-status-error-text',
         info:    'border-status-info-border bg-status-info-bg text-status-info-text',
         neutral: 'border-status-neutral-border bg-status-neutral-bg text-status-neutral-text',
-        brand:   'border-brand-violet/30 bg-brand-violet/10 text-brand-violet',
+        // Text uses the contrast-tuned purple text token: raw brand-violet on its
+        // own 10% tint is about 2.1:1 in light mode (WCAG 1.4.3 needs 4.5:1).
+        brand:   'border-brand-violet/30 bg-brand-violet/10 text-badge-purple-text',
         pink:    'border-status-pink-border bg-status-pink-bg text-status-pink-text',
       },
       shape: {

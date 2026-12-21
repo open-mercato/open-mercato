@@ -1,4 +1,5 @@
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import en from '../../i18n/en.json'
 import pl from '../../i18n/pl.json'
 import de from '../../i18n/de.json'
@@ -7,6 +8,7 @@ import ko from '../../i18n/ko.json'
 
 let mockLocale: keyof typeof mockDictionaries | undefined = 'pl'
 const mockDictionaries = { en, pl, de, es, ko }
+const mockSaveSettings = jest.fn()
 const mockAuth = jest.fn()
 const mockContainer = jest.fn()
 const mockProbe = jest.fn()
@@ -17,7 +19,14 @@ jest.mock('next/headers', () => ({
   headers: async () => new Headers({ 'accept-language': 'pl-PL,pl;q=0.9,en;q=0.8' }),
 }))
 jest.mock('@open-mercato/shared/lib/i18n/app-dictionaries', () => ({
-  loadAppDictionary: async (locale: keyof typeof mockDictionaries) => mockDictionaries[locale],
+  loadAppDictionary: async (locale: keyof typeof mockDictionaries) => ({
+    ...mockDictionaries[locale],
+    ...(locale === 'pl' ? { 'api.errors.internal': 'Wewnętrzny błąd serwera' } : {}),
+  }),
+}))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  getTelemetryRuntime: jest.fn(),
 }))
 jest.mock('../../lib/embedding-config', () => ({
   resolveEmbeddingConfigResult: async () => ({ config: null, source: 'env' }),
@@ -31,6 +40,7 @@ jest.mock('../../lib/auto-indexing', () => ({
 }))
 
 import { GET as fulltextGET } from '../settings/fulltext/route'
+import { POST as saveGlobalSearch } from '../settings/global-search/route'
 import { GET as embeddingsGET, POST as embeddingsPOST } from '../embeddings/route'
 import { localizeProviderAvailability } from '../../lib/provider-diagnostics'
 import { createEmbeddingProviderProbe } from '../../lib/provider-probe'
@@ -40,6 +50,7 @@ const originalEnv = { ...process.env }
 const req = () => new Request('http://localhost/api/search/settings/fulltext')
 
 beforeEach(() => {
+  mockSaveSettings.mockReset()
   process.env = { ...originalEnv }
   mockLocale = 'pl'
   delete process.env.OM_FORCE_LOCALE
@@ -49,7 +60,7 @@ beforeEach(() => {
     resolve: (name: string) => {
       if (name === 'embeddingProviderProbe') return { checkAvailability: mockProbe }
       if (name === 'vectorDrivers') return []
-      if (name === 'moduleConfigService') return { setValue: jest.fn() }
+      if (name === 'moduleConfigService') return { setValue: mockSaveSettings }
       throw new Error(`[internal] unexpected service ${name}`)
     },
     dispose: jest.fn(),
@@ -89,6 +100,29 @@ test('authenticated routes reject anonymous requests', async () => {
   mockAuth.mockResolvedValue(null)
   expect((await fulltextGET(req())).status).toBe(401)
   expect((await embeddingsGET(req())).status).toBe(401)
+})
+
+test('a failed global search save returns a translated 500 and reports the original failure', async () => {
+  const failure = new Error('Synthetic settings persistence diagnostic')
+  const reportError = jest.fn()
+  jest.mocked(getTelemetryRuntime).mockReturnValueOnce({ reportError } as ReturnType<typeof getTelemetryRuntime>)
+  mockSaveSettings.mockRejectedValueOnce(failure)
+
+  const response = await saveGlobalSearch(new Request('http://localhost/api/search/settings/global-search', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-request-id': 'search-save' },
+    body: JSON.stringify({ enabledStrategies: ['tokens'] }),
+  }))
+
+  expect(response.status).toBe(500)
+  expect(response.headers.get('x-request-id')).toBe('search-save')
+  expect(await response.json()).toEqual({ error: 'Wewnętrzny błąd serwera', requestId: 'search-save' })
+  expect(reportError).toHaveBeenCalledTimes(1)
+  expect(reportError).toHaveBeenCalledWith(failure, {
+    module: 'search',
+    code: 'search.global_search_settings_save_failed',
+    attributes: { requestId: 'search-save' },
+  })
 })
 
 test('cached provider diagnostics translate per request and never leak internal metadata', async () => {

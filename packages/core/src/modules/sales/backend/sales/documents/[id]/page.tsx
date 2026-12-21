@@ -73,6 +73,8 @@ import {
 import {
   subscribeSalesDocumentDataRefresh,
 } from '@open-mercato/core/modules/sales/lib/frontend/documentDataEvents'
+import { QuoteSendDialog } from '@open-mercato/core/modules/sales/components/documents/QuoteSendDialog'
+import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
 import type { CommentSummary, SectionAction } from '@open-mercato/ui/backend/detail'
 import { ICON_SUGGESTIONS } from '@open-mercato/core/modules/customers/lib/dictionaries'
 import { readMarkdownPreferenceCookie, writeMarkdownPreferenceCookie } from '@open-mercato/core/modules/customers/lib/markdownPreference'
@@ -82,7 +84,6 @@ import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from
 import { useSalesChannelsEnabled } from '@open-mercato/core/modules/sales/components/useSalesChannelsEnabled'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { commitPendingCc, isQuoteCcAddress } from '@open-mercato/core/modules/sales/lib/quoteSendCc'
 import { documentEmailForCustomerChange, readDocumentEmail, resolveSavedContactEmail, syncDocumentEmailWithSnapshot } from '@open-mercato/core/modules/sales/lib/documentEmail'
 
 const logger = createLogger('sales')
@@ -1886,8 +1887,14 @@ function StatusInlineEditor({
                 </p>
               ) : null}
               {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              <div className="flex items-center gap-2">
-                <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left"
+                  onClick={() => void handleSave()}
+                  disabled={saving}
+                >
                   {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
                   {saveLabel}
                 </Button>
@@ -1978,9 +1985,6 @@ export default function SalesDocumentDetailPage({
   const [sendOpen, setSendOpen] = React.useState(false)
   const [validForDays, setValidForDays] = React.useState(DEFAULT_QUOTE_VALID_FOR_DAYS)
   const [sendCc, setSendCc] = React.useState<string[]>([])
-  const [sendCcDraft, setSendCcDraft] = React.useState('')
-  const [sendCcError, setSendCcError] = React.useState<string | null>(null)
-  const sendCcFieldId = React.useId()
   const [numberEditing, setNumberEditing] = React.useState(false)
   const [canEditNumber, setCanEditNumber] = React.useState(false)
   const [currencyError, setCurrencyError] = React.useState<string | null>(null)
@@ -2868,6 +2872,7 @@ export default function SalesDocumentDetailPage({
   const metadataEmail = readDocumentEmail(record?.metadata as Record<string, unknown> | null | undefined)
   const contactEmail = metadataEmail ?? resolveCustomerEmail(customerSnapshot) ?? record?.contactEmail ?? null
   const statusDisplay = record?.status ? statusDictionaryMap[record.status] ?? null : null
+  const quoteCanceled = isCancelledOrderStatus(record?.status)
   const previewAmount = formatMessageAmount(record?.grandTotalGrossAmount ?? null, record?.currencyCode ?? null, locale)
   const messagePreviewMetadata: Record<string, string> = {}
   if (includeAmountInMessageMetadata && previewAmount) {
@@ -3566,6 +3571,11 @@ export default function SalesDocumentDetailPage({
           !!record.shippingAddressSnapshot ||
           !!record.billingAddressSnapshot
         if (hasAddresses) {
+          if (addressGuardMessage) {
+            setCustomerError(addressGuardMessage)
+            flash(addressGuardMessage, 'error')
+            throw new Error(addressGuardMessage)
+          }
           const confirmed = await confirm({
             title: t(
               'sales.documents.detail.customerChangeConfirm',
@@ -3630,7 +3640,7 @@ export default function SalesDocumentDetailPage({
         setCustomerSaving(false)
       }
     },
-    [customerOptions, record, t, updateDocument]
+    [addressGuardMessage, confirm, customerGuardMessage, customerOptions, record, t, updateDocument]
   )
 
   const handleUpdateCustomerSnapshot = React.useCallback(
@@ -3786,7 +3796,7 @@ export default function SalesDocumentDetailPage({
   )
 
   const handleConvert = React.useCallback(async () => {
-    if (!record || kind !== 'quote') return
+    if (!record || kind !== 'quote' || isCancelledOrderStatus(record.status)) return
     setConverting(true)
     try {
       const orderId = await runMutation({
@@ -3819,21 +3829,8 @@ export default function SalesDocumentDetailPage({
     }
   }, [detailInjectionContext, kind, record, router, runMutation, t])
 
-  const handleSendQuote = React.useCallback(async () => {
+  const handleSendQuote = React.useCallback(async (cc: string[]) => {
     if (!record || kind !== 'quote') return
-    const committedCc = commitPendingCc(sendCc, sendCcDraft)
-    if (!committedCc.ok) {
-      setSendCcError(
-        committedCc.reason === 'limit'
-          ? t('sales.quotes.send.ccLimit', 'You can add up to {limit} CC addresses', { limit: QUOTE_SEND_CC_LIMIT })
-          : t('sales.quotes.send.ccInvalid', 'Enter a valid e-mail address'),
-      )
-      return
-    }
-    const cc = committedCc.cc
-    setSendCc(cc)
-    setSendCcDraft('')
-    setSendCcError(null)
     setSending(true)
     try {
       await runMutationWithContext(async () => {
@@ -3857,7 +3854,7 @@ export default function SalesDocumentDetailPage({
     } finally {
       setSending(false)
     }
-  }, [fetchDocumentByKind, kind, record, runMutationWithContext, sendCc, sendCcDraft, t, validForDays])
+  }, [fetchDocumentByKind, kind, record, runMutationWithContext, t, validForDays])
 
   const handleSwitchToComputedAmounts = React.useCallback(async () => {
     if (!record || kind !== 'order') return
@@ -4832,8 +4829,8 @@ export default function SalesDocumentDetailPage({
             </Badge>
           ) : undefined}
           menuActions={kind === 'quote' ? ([
-            { id: 'convert', label: t('sales.documents.detail.convertToOrder', 'Convert to order'), icon: ArrowRightLeft, onSelect: () => void handleConvert(), disabled: converting, loading: converting },
-            { id: 'send', label: t('sales.quotes.send.action', 'Send to customer'), icon: Send, onSelect: () => { setValidForDays(resolveDefaultValidForDays(record.validUntil)); setSendCc(resolveStoredCc(record.metadata)); setSendCcDraft(''); setSendCcError(null); setSendOpen(true) }, disabled: !contactEmail || sending, loading: sending },
+            { id: 'convert', label: t('sales.documents.detail.convertToOrder', 'Convert to order'), icon: ArrowRightLeft, onSelect: () => void handleConvert(), disabled: converting || quoteCanceled, loading: converting },
+            { id: 'send', label: t('sales.quotes.send.action', 'Send to customer'), icon: Send, onSelect: () => { setValidForDays(resolveDefaultValidForDays(record.validUntil)); setSendCc(resolveStoredCc(record.metadata)); setSendOpen(true) }, disabled: !contactEmail || sending, loading: sending },
           ] satisfies ActionItem[]) : undefined}
           onDelete={() => void handleDelete()}
           isDeleting={deleting}
@@ -5118,77 +5115,17 @@ export default function SalesDocumentDetailPage({
         </div>
       </PageBody>
 
-      <Dialog open={sendOpen} onOpenChange={setSendOpen}>
-        <DialogContent
-          onKeyDownCapture={(event) => {
-            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault()
-              event.stopPropagation()
-              if (!sending) void handleSendQuote()
-            }
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              setSendOpen(false)
-            }
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>{t('sales.quotes.send.title', 'Send quote to customer')}</DialogTitle>
-            <DialogDescription>
-              {t('sales.quotes.send.description', 'Email will be sent to:')} {contactEmail ?? t('sales.quotes.send.noEmail', 'No email')}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2">
-            <Label htmlFor={sendCcFieldId}>{t('sales.quotes.send.cc', 'CC')}</Label>
-            <TagInput
-              id={sendCcFieldId}
-              value={sendCc}
-              onChange={(next) => {
-                setSendCc(next)
-                setSendCcError(null)
-              }}
-              inputValue={sendCcDraft}
-              onInputValueChange={(text) => {
-                setSendCcDraft(text)
-                setSendCcError(null)
-              }}
-              maxTags={QUOTE_SEND_CC_LIMIT}
-              disabled={sending}
-              aria-invalid={sendCcError ? true : undefined}
-              placeholder={t('sales.quotes.send.ccPlaceholder', 'Add an e-mail and press Enter')}
-              validate={(tag) => (isQuoteCcAddress(tag) ? true : t('sales.quotes.send.ccInvalid', 'Enter a valid e-mail address'))}
-              removeTagLabel={(tag) => t('sales.quotes.send.ccRemove', 'Remove {email}', { email: tag })}
-            />
-            {sendCcError ? (
-              <p className="text-xs text-status-error-text" role="alert">
-                {sendCcError}
-              </p>
-            ) : null}
-          </div>
-          <div className="space-y-2">
-            <label className="text-sm font-medium">{t('sales.quotes.send.validForDays', 'Valid for (days)')}</label>
-            <Input
-              type="number"
-              min={1}
-              max={365}
-              value={validForDays}
-              onChange={(e) => setValidForDays(Number(e.target.value || 14))}
-              disabled={sending}
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="secondary" onClick={() => setSendOpen(false)} disabled={sending}>
-              {t('sales.quotes.send.cancel', 'Cancel')}
-            </Button>
-            <Button onClick={() => void handleSendQuote()} disabled={sending || !contactEmail}>
-              {sending ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
-              {t('sales.quotes.send.submit', 'Send quote')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <QuoteSendDialog
+        open={sendOpen}
+        onOpenChange={setSendOpen}
+        initialCc={sendCc}
+        contactEmail={contactEmail}
+        sending={sending}
+        validForDays={validForDays}
+        defaultQuoteValidityDays={DEFAULT_QUOTE_VALID_FOR_DAYS}
+        setValidForDays={setValidForDays}
+        onSend={handleSendQuote}
+      />
       {ConfirmDialogElement}
     </Page>
   )

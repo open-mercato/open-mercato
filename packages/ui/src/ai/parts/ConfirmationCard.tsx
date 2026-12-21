@@ -19,14 +19,16 @@ import type { AiPendingActionCardAction } from './types'
  * server runs the re-check contract and executes the wrapped tool.
  *
  * The user can race the confirm by clicking Cancel — but only while the
- * server has not yet flipped the row to `executing`. The polling hook
- * drives the disable logic.
+ * server has not yet flipped the row to `executing` and no parent-initiated
+ * confirm request is currently in flight (`confirming`). The polling hook
+ * drives the server-status disable logic.
  *
  * Surfaces structured error envelopes from the confirm route: 412
  * `stale_version` (records changed since preview) and 412 `schema_drift`
  * (tool input schema changed) render targeted alerts with the specific
- * recovery copy. Keyboard: `Escape` triggers Cancel; `Cmd/Ctrl+Enter` is
- * intentionally inert (the user already confirmed).
+ * recovery copy. Keyboard: `Escape` triggers Cancel only when Cancel is
+ * enabled; `Cmd/Ctrl+Enter` is intentionally inert (the user already
+ * confirmed).
  *
  * Terminal states flip this card into a {@link MutationResultCard} render
  * so the chat transcript does not need two separate cards for confirmed
@@ -50,6 +52,8 @@ export interface ConfirmationCardProps extends AiUiPartProps {
   endpoint?: string
   /** Optional cancel handler override (tests). */
   onCancel?: () => Promise<void> | void
+  /** True while a parent card has a confirm request in flight for this action. */
+  confirming?: boolean
 }
 
 export function ConfirmationCard(props: ConfirmationCardProps) {
@@ -68,6 +72,7 @@ export function ConfirmationCard(props: ConfirmationCardProps) {
   const effectiveStatus = effectiveAction?.status ?? status
 
   const [isCancelling, setIsCancelling] = React.useState(false)
+  const cancelInFlightRef = React.useRef(false)
   const [localError, setLocalError] = React.useState<{
     code?: string
     message: string
@@ -79,19 +84,29 @@ export function ConfirmationCard(props: ConfirmationCardProps) {
   )
 
   const isUnavailable = unavailable || localError?.code === 'pending_action_not_found'
+  const isConfirming = Boolean(props.confirming)
 
   const canCancel =
     !isUnavailable &&
     !isCancelling &&
+    !isConfirming &&
     (effectiveStatus === 'pending' || effectiveStatus === 'confirmed' || effectiveStatus == null)
 
   const handleCancel = React.useCallback(async () => {
-    if (!canCancel) return
+    if (!canCancel || cancelInFlightRef.current) return
     if (props.onCancel) {
-      await props.onCancel()
+      cancelInFlightRef.current = true
+      setIsCancelling(true)
+      try {
+        await props.onCancel()
+      } finally {
+        cancelInFlightRef.current = false
+        setIsCancelling(false)
+      }
       return
     }
     if (!pendingActionId) return
+    cancelInFlightRef.current = true
     setIsCancelling(true)
     try {
       const result = await cancelPendingAction(pendingActionId, {
@@ -106,6 +121,7 @@ export function ConfirmationCard(props: ConfirmationCardProps) {
       }
       await refresh()
     } finally {
+      cancelInFlightRef.current = false
       setIsCancelling(false)
     }
   }, [canCancel, pendingActionId, props, refresh])
@@ -194,7 +210,8 @@ export function ConfirmationCard(props: ConfirmationCardProps) {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => {
+            onClick={(event) => {
+              if (event.detail > 1 || !canCancel) return
               void handleCancel()
             }}
             disabled={!canCancel}
@@ -300,7 +317,7 @@ export function ConfirmationErrorAlert({
         <AlertDescription>
           {t(
             'ai_assistant.chat.mutation_cards.confirmation.schemaDriftBody',
-            'The tool signature changed since this preview was generated. Ask the assistant to re-propose the change.',
+            'The tool input or preview changed. Cancel this proposal, then ask the assistant to re-propose the change.',
           )}
         </AlertDescription>
       </Alert>

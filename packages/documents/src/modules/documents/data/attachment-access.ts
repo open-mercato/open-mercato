@@ -1,3 +1,4 @@
+import { lockDocumentAggregateRoot } from '../commands/aggregate'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -25,8 +26,11 @@ async function capabilitiesForDocument(input: AttachmentAccessInput, documentId:
   const cached = cache.get(cacheKey) as Promise<DocumentCapabilities | null> | undefined
   if (cached) return cached
   const pending = (async () => {
-    const em = container.resolve<EntityManager>('em')
-    const document = await loadScopedDocument(em, documentId, { tenantId, organizationId })
+    const em = input.em ?? container.resolve<EntityManager>('em')
+    const lockForWrite = input.action === 'reassign' && em.isInTransaction?.()
+    const document = lockForWrite
+      ? await lockDocumentAggregateRoot(em, documentId, { tenantId, organizationId })
+      : await loadScopedDocument(em, documentId, { tenantId, organizationId })
     if (!document || signal.aborted) return null
     const roleKey = JSON.stringify(['roles', principalKey])
     let roles = cache.get(roleKey) as Promise<string[]> | undefined
@@ -66,8 +70,10 @@ export const attachmentAccessResolvers: AttachmentAccessResolver[] = [{
     }
     const requireEvery = input.action !== 'read' && input.action !== 'render'
     let visible = false
-    for (const target of targets) {
-      const capabilities = await capabilitiesForDocument(input, target.recordId)
+    const documentIds = [...new Set(targets.map((target) => target.recordId.toLowerCase()))]
+      .sort((left, right) => left < right ? -1 : left > right ? 1 : 0)
+    for (const documentId of documentIds) {
+      const capabilities = await capabilitiesForDocument(input, documentId)
       const allowed = input.action === 'delete' || input.action === 'reassign'
         ? capabilities?.canEdit === true
         : capabilities?.canView === true

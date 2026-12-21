@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/signup'
 
 const mockCheckAuthRateLimit = jest.fn()
@@ -8,6 +9,7 @@ const mockCreateUser = jest.fn()
 const mockCreateEmailVerification = jest.fn()
 const mockEmitCustomerAccountsEvent = jest.fn()
 const mockFindOneRole = jest.fn()
+const mockProvisionDefaults = jest.fn()
 const mockFindOneOrganization = jest.fn()
 const mockFlush = jest.fn()
 const mockPersist = jest.fn()
@@ -24,6 +26,7 @@ const mockCustomerTokenService = {
 }
 
 const mockEm = {
+  transactional: jest.fn(async (work: (manager: unknown) => Promise<unknown>) => work(mockEm)),
   getConnection: () => ({ execute: mockExecute }),
   findOne: jest.fn((entity: { name?: string }, ...rest: unknown[]) =>
     entity?.name === 'Organization'
@@ -42,6 +45,10 @@ const mockContainer = {
     return null
   }),
 }
+
+jest.mock('../../lib/defaultCustomerRoles', () => ({
+  provisionDefaultCustomerRoles: (...args: unknown[]) => mockProvisionDefaults(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
@@ -104,7 +111,8 @@ describe('POST /api/customer_accounts/signup', () => {
     mockFindByEmail.mockResolvedValue(null)
     mockCreateEmailVerification.mockResolvedValue('verification-token')
     mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
-    mockFindOneRole.mockResolvedValue(null)
+    mockFindOneRole.mockReset().mockResolvedValue(null)
+    mockProvisionDefaults.mockResolvedValue(undefined)
     mockFindOneOrganization.mockResolvedValue({ id: organizationId, tenant: { id: tenantId } })
     mockCreate.mockReturnValue({ id: 'user-role-link' })
     mockFlush.mockResolvedValue(undefined)
@@ -164,13 +172,87 @@ describe('POST /api/customer_accounts/signup', () => {
       'New User',
       { tenantId, organizationId },
     )
+    expect(mockFindOneRole).toHaveBeenCalledWith(expect.any(Function), {
+      tenantId,
+      organizationId,
+      isDefault: true,
+      deletedAt: null,
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    expect(mockCreate).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
+      role: expect.objectContaining({ id: defaultRoleId }),
+    }))
+    expect(mockProvisionDefaults).not.toHaveBeenCalled()
     expect(mockCreateEmailVerification).toHaveBeenCalledWith(newUserId, tenantId)
     expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith('customer_accounts.user.created', {
       id: newUserId,
       email: 'new@example.com',
       tenantId,
       organizationId,
+      emailVerified: false,
     })
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
+  })
+
+  test('provisions and assigns the organization default when signup arrives before setup', async () => {
+    const role = { id: defaultRoleId, isDefault: true, organizationId }
+    mockFindOneRole.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(role)
+
+    const result = await POST(makeRequest({ email: 'new@example.com', password: 'Secret123!', displayName: 'New User', tenantId, organizationId }))
+
+    expect(result.status).toBe(202)
+    expect(mockProvisionDefaults).toHaveBeenCalledWith(mockEm, { tenantId, organizationId })
+    expect(mockFindOneRole).toHaveBeenNthCalledWith(3, expect.any(Function), {
+      tenantId,
+      organizationId,
+      isDefault: true,
+      deletedAt: null,
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    expect(mockCreate).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ role }))
+  })
+
+  test.each([
+    ['unmarked', null],
+    ['retired', new Date('2026-01-01')],
+  ])('does not assign or provision a role when the local Buyer is %s', async (_state, deletedAt) => {
+    mockFindOneRole.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: defaultRoleId, isDefault: false, deletedAt })
+
+    const result = await POST(makeRequest({ email: 'new@example.com', password: 'Secret123!', displayName: 'New User', tenantId, organizationId }))
+
+    expect(result.status).toBe(202)
+    expect(mockFindOneRole).toHaveBeenNthCalledWith(2, expect.any(Function), {
+      tenantId,
+      organizationId,
+      slug: { $in: ['buyer', `buyer:${organizationId}`] },
+    })
+    expect(mockProvisionDefaults).not.toHaveBeenCalled()
+    expect(mockCreate).not.toHaveBeenCalled()
+  })
+
+  test('accepts signup before deferred user-created event delivery finishes', async () => {
+    let finishDelivery: () => void = () => {}
+    const delivery = new Promise<void>((resolve) => { finishDelivery = resolve })
+    mockEmitCustomerAccountsEvent.mockReturnValueOnce(delivery)
+
+    try {
+      const response = await POST(makeRequest({
+        email: 'new@example.com',
+        password: 'Secret123!',
+        displayName: 'New User',
+        tenantId,
+        organizationId,
+      }))
+
+      expect(response.status).toBe(202)
+      expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith('customer_accounts.user.created', {
+        id: newUserId,
+        email: 'new@example.com',
+        tenantId,
+        organizationId,
+        emailVerified: false,
+      })
+    } finally {
+      finishDelivery()
+      await delivery
+    }
   })
 })

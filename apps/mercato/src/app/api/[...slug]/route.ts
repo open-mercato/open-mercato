@@ -1,3 +1,5 @@
+import { isCrossOriginSessionMutation } from '@open-mercato/shared/lib/url'
+import { crudFormSectionsPrivateHeaders, crudFormSectionsResolvePath } from '@open-mercato/shared/lib/crud/form-sections/protocol'
 import { NextResponse, type NextRequest } from 'next/server'
 import { findApiRouteManifestMatch, getApiRouteManifests, registerApiRouteManifests, type ApiRouteBeforeAuth, type HttpMethod } from '@open-mercato/shared/modules/registry'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -448,6 +450,11 @@ async function handleRequest(
   req: NextRequest,
   paramsPromise: Promise<{ slug: string[] }>
 ): Promise<Response> {
+  if (isCrossOriginSessionMutation(req)) {
+    const { t } = await resolveTranslations()
+    return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+
   const startedAt = Date.now()
   const requestId = buildRequestId(req)
   const { t } = await resolveTranslations()
@@ -633,7 +640,11 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {
-  return handleRequest('POST', req, params)
+  const response = await handleRequest('POST', req, params)
+  if (req.nextUrl.pathname === `/api${crudFormSectionsResolvePath}`) {
+    for (const [name, value] of Object.entries(crudFormSectionsPrivateHeaders)) response.headers.set(name, value)
+  }
+  return response
 }
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {

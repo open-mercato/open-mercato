@@ -2,10 +2,11 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import PaymentGatewaysPage from '../page'
 
 const mockApiCall = jest.fn()
+const mockCapture = jest.fn()
 const mockFlash = jest.fn()
 const mockTranslate = (_key: string, fallback?: string) => fallback ?? _key
 
@@ -23,6 +24,10 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => 0,
 }))
 
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ payload: { grantedFeatures: ['payment_gateways.capture', 'payment_gateways.manage'] } }),
+}))
+
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   PageHeader: () => null,
@@ -30,9 +35,10 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: (props: { data?: Array<Record<string, unknown>>; error?: React.ReactNode; isLoading?: boolean }) => (
+  DataTable: (props: { data?: Array<Record<string, unknown>>; error?: React.ReactNode; isLoading?: boolean; onRowClick?: (row: Record<string, unknown>) => void }) => (
     <div data-testid="transactions-table" data-loading={String(Boolean(props.isLoading))}>
       {props.error ? <div data-testid="table-error">{props.error}</div> : null}
+      <button onClick={() => props.data?.[0] && props.onRowClick?.(props.data[0])}>Select transaction</button>
       <div data-testid="row-count">{(props.data ?? []).length}</div>
     </div>
   ),
@@ -55,7 +61,7 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
-  apiCallOrThrow: jest.fn(),
+  apiCallOrThrow: (...args: unknown[]) => mockCapture(...args),
 }))
 
 async function waitForLoaded() {
@@ -90,5 +96,29 @@ describe('payment gateways transactions page load errors', () => {
 
     expect(screen.queryByTestId('table-error')).toBeNull()
     expect(mockFlash).not.toHaveBeenCalled()
+  })
+})
+
+describe('capture reconciliation feedback', () => {
+  it('shows an action-required outcome instead of ordinary capture success', async () => {
+    jest.clearAllMocks()
+    const transaction = { id: 'fixture', providerKey: 'mock', unifiedStatus: 'authorized', amount: '100', currencyCode: 'USD' }
+    mockApiCall.mockImplementation(async (url: string) => ({
+      ok: true,
+      result: url.includes('/transactions/fixture')
+        ? { transaction, logs: [] }
+        : { items: [transaction], total: 1, totalPages: 1 },
+    }))
+    mockCapture.mockResolvedValue({
+      ok: true,
+      result: { status: 'captured', capturedAmount: 100, reconciliation: { id: 'operation-fixture', requiredAtCompletion: true } },
+    })
+    render(<PaymentGatewaysPage />)
+    await waitForLoaded()
+    fireEvent.click(screen.getByText('Select transaction'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Capture payment' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Capture payment' }))
+    await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('payment_gateways.reconciliation.actionRequired', 'warning'))
+    expect(mockFlash).not.toHaveBeenCalledWith('Payment captured', 'success')
   })
 })

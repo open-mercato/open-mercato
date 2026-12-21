@@ -19,6 +19,7 @@ import {
   resolveEphemeralJwtSecret,
   resolveEphemeralSuperadminPassword,
   ephemeralPostgresInitSql,
+  buildEphemeralInitializationEnvironment,
   shouldReuseBuildArtifacts,
   acquireEphemeralRuntimeLock,
   waitForApplicationReadiness,
@@ -161,6 +162,7 @@ describe('integration cache and options', () => {
     const fetchSpy = mockHealthyReadinessFetch()
 
     try {
+      await writeFile(ephemeralEnvFilePath, '{}', { mode: 0o644 })
       await writeEphemeralEnvironmentState({
         baseUrl,
         port: 5001,
@@ -168,6 +170,7 @@ describe('integration cache and options', () => {
         queueBaseDir: '/tmp/open-mercato-queue',
         logPrefix: 'integration',
         captureScreenshots: true,
+        superadminPassword: 'Persisted-Runner-Pass-42!',
       })
 
       const state = await readEphemeralEnvironmentState()
@@ -192,6 +195,8 @@ describe('integration cache and options', () => {
         port: 5001,
         ownedByCurrentProcess: false,
       })
+      expect(environment?.commandEnvironment.OM_INIT_SUPERADMIN_PASSWORD).toBe('Persisted-Runner-Pass-42!')
+      expect((await stat(ephemeralEnvFilePath)).mode & 0o777).toBe(0o600)
       expect(environment?.commandEnvironment.OM_INTEGRATION_TEST).toBe('true')
       expect(environment?.commandEnvironment.DATABASE_URL).toBe(
         'postgres://integration:integration@127.0.0.1:5432/open_mercato',
@@ -405,6 +410,31 @@ describe('integration cache and options', () => {
     }
   })
 
+  it('starts fresh when legacy runtime state has no initialized bootstrap credential', async () => {
+    await writeFile(ephemeralEnvFilePath, JSON.stringify({
+      status: 'running',
+      baseUrl: 'http://127.0.0.1:5001',
+      port: 5001,
+      databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+      queueBaseDir: '/tmp/open-mercato-queue',
+      source: 'integration',
+      captureScreenshots: false,
+      startedAt: new Date().toISOString(),
+    }))
+    const fetchSpy = jest.spyOn(global, 'fetch')
+    try {
+      expect(await readEphemeralEnvironmentState()).not.toBeNull()
+      expect(await tryReuseExistingEnvironment({
+        verbose: false,
+        captureScreenshots: false,
+        logPrefix: 'integration',
+      })).toBeNull()
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
   it('parses --force-rebuild and --no-reuse-env for integration test commands', () => {
     expect(parseOptions(['--force-rebuild'])).toMatchObject({ forceRebuild: true })
     expect(parseOptions(['--no-reuse-env'])).toMatchObject({ reuseExisting: false })
@@ -517,15 +547,167 @@ describe('integration cache and options', () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
     try {
       const fallback = resolveEphemeralSuperadminPassword({})
-      expect(fallback).toBe('Om-Ephemeral-Superadmin-2026!')
+      expect(fallback).not.toBe('Om-Ephemeral-Superadmin-2026!')
+      expect(resolveEphemeralSuperadminPassword({})).toBe(fallback)
       expect(() =>
         resolveInitSuperadminCredentials([], { NODE_ENV: 'production', OM_INIT_SUPERADMIN_PASSWORD: fallback }),
       ).not.toThrow()
       expect(warnSpy).not.toHaveBeenCalled()
       expect(resolveEphemeralSuperadminPassword({ OM_INIT_SUPERADMIN_PASSWORD: 'secret' })).toBe(fallback)
       expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(warnSpy.mock.calls.flat().join(' ')).not.toContain(fallback)
     } finally {
       warnSpy.mockRestore()
+    }
+  })
+
+  it('generates a different bootstrap credential for independent runner instances', () => {
+    let firstPassword = ''
+    let secondPassword = ''
+    jest.isolateModules(() => {
+      firstPassword = require('../integration').resolveEphemeralSuperadminPassword({})
+    })
+    jest.isolateModules(() => {
+      secondPassword = require('../integration').resolveEphemeralSuperadminPassword({})
+    })
+    expect(firstPassword).not.toBe(secondPassword)
+  })
+
+  it.each(['69', '70', '71', '72'])('satisfies strict inherited password policies with OM_PASSWORD_MIN_LENGTH=%s', (minLength) => {
+    const policyEnv = { OM_PASSWORD_MIN_LENGTH: minLength }
+    const fallback = resolveEphemeralSuperadminPassword(policyEnv)
+    expect(fallback.length).toBe(72)
+    expect(Buffer.byteLength(fallback, 'utf8')).toBeLessThanOrEqual(72)
+    expect(() =>
+      resolveInitSuperadminCredentials([], {
+        ...policyEnv,
+        NODE_ENV: 'production',
+        OM_INIT_SUPERADMIN_PASSWORD: fallback,
+      }),
+    ).not.toThrow()
+  })
+
+  it('attaches from an independent runner process and authenticates with the original generated superadmin credential', async () => {
+    const http = await import('node:http')
+    const generatedPassword = resolveEphemeralSuperadminPassword({})
+    const receivedLogins: Array<{ email?: string; password?: string }> = []
+    const server = http.createServer(async (req, res) => {
+      if (req.url === '/login' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end('<!doctype html><script src="/_next/static/chunks/app-healthcheck.js"></script>')
+        return
+      }
+      if (req.url === '/_next/static/chunks/app-healthcheck.js' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/javascript' })
+        res.end('')
+        return
+      }
+      if (req.url === '/api/customers/people?pageSize=1' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }))
+        return
+      }
+      if (req.url === '/backend' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end('<!doctype html><html><body>Backend</body></html>')
+        return
+      }
+      if (req.url === '/api/auth/login' && req.method === 'POST') {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.from(chunk))
+        const raw = Buffer.concat(chunks).toString('utf8')
+        const contentType = String(req.headers['content-type'] ?? '')
+        let body: { email?: string; password?: string }
+        if (contentType.includes('application/json')) {
+          body = JSON.parse(raw) as { email?: string; password?: string }
+        } else {
+          const params = new URLSearchParams(raw)
+          body = { email: params.get('email') ?? undefined, password: params.get('password') ?? undefined }
+        }
+        if (body.email === 'admin@acme.com') {
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            'set-cookie': [
+              'auth_token=test-auth-token; Path=/; HttpOnly; SameSite=Lax',
+              'session_token=test-session-token; Path=/; HttpOnly; SameSite=Lax',
+            ],
+          })
+          res.end(JSON.stringify({ ok: true, token: 'probe-token' }))
+          return
+        }
+        receivedLogins.push(body)
+        if (body.email === 'superadmin@acme.com' && body.password === generatedPassword) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ ok: true, token: 'session-token' }))
+        } else {
+          res.writeHead(401, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Invalid credentials' }))
+        }
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const address = server.address()
+    const port = typeof address === 'object' && address ? address.port : 0
+    const baseUrl = `http://127.0.0.1:${port}`
+    const previousCacheEnv = process.env.ENABLE_CRUD_API_CACHE
+    const previousPasswordEnv = process.env.OM_INIT_SUPERADMIN_PASSWORD
+
+    try {
+      delete process.env.OM_INIT_SUPERADMIN_PASSWORD
+      process.env.ENABLE_CRUD_API_CACHE = 'true'
+      await writeEphemeralEnvironmentState({
+        baseUrl,
+        port,
+        databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+        queueBaseDir: '/tmp/open-mercato-queue',
+        logPrefix: 'integration',
+        captureScreenshots: false,
+        superadminPassword: generatedPassword,
+      })
+
+      // Simulate an independent second process (fresh module instance with its own distinct generated fallback)
+      let attachedEnv: NodeJS.ProcessEnv | null = null
+      let secondProcessFallback = ''
+      await new Promise<void>((resolve, reject) => {
+        jest.isolateModules(() => {
+          const secondInstance = require('../integration') as typeof import('../integration')
+          secondProcessFallback = secondInstance.resolveEphemeralSuperadminPassword({})
+          secondInstance.tryReuseExistingEnvironment({
+            verbose: false,
+            captureScreenshots: false,
+            logPrefix: 'integration',
+          }).then((env) => {
+            attachedEnv = env?.commandEnvironment ?? null
+            resolve()
+          }).catch(reject)
+        })
+      })
+
+      expect(secondProcessFallback).not.toBe(generatedPassword)
+      expect(attachedEnv).not.toBeNull()
+      expect(attachedEnv!.OM_INIT_SUPERADMIN_PASSWORD).toBe(generatedPassword)
+
+      const loginResponse = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          email: 'superadmin@acme.com',
+          password: attachedEnv!.OM_INIT_SUPERADMIN_PASSWORD,
+        }),
+      })
+      expect(loginResponse.status).toBe(200)
+      expect(receivedLogins).toContainEqual({ email: 'superadmin@acme.com', password: generatedPassword })
+    } finally {
+      if (previousCacheEnv === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+      else process.env.ENABLE_CRUD_API_CACHE = previousCacheEnv
+      if (previousPasswordEnv === undefined) delete process.env.OM_INIT_SUPERADMIN_PASSWORD
+      else process.env.OM_INIT_SUPERADMIN_PASSWORD = previousPasswordEnv
+      await clearEphemeralEnvironmentState()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   })
 
@@ -1440,4 +1622,14 @@ describeOnPosix('terminateProcessTree against a real detached process tree', () 
       }
     }
   }, 20_000)
+})
+
+describe('buildEphemeralInitializationEnvironment', () => {
+  it('disables self-service onboarding during ephemeral initialization so seeded test fixtures remain active', () => {
+    const runtime = { SELF_SERVICE_ONBOARDING_ENABLED: 'true', DEMO_MODE: 'false' }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(initialization.SELF_SERVICE_ONBOARDING_ENABLED).toBe('false')
+    expect(initialization.DEMO_MODE).toBe('false')
+    expect(runtime.SELF_SERVICE_ONBOARDING_ENABLED).toBe('true')
+  })
 })

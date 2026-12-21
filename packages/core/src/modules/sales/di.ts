@@ -1,3 +1,4 @@
+import { readAttachmentParentFeature } from './lib/attachment-parent-feature'
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events'
@@ -132,6 +133,7 @@ registerOptimisticLockReaders({
 
 export function register(container: AppContainer) {
   container.register({
+    'attachmentParentFeature.sales': asValue(readAttachmentParentFeature),
     salesCalculationService: asFunction((cradle: AppCradle) => {
       const precisionContainer = { resolve: <T,>(name: string) => (cradle as unknown as Record<string, T>)[name] }
       return new DefaultSalesCalculationService(cradle.eventBus ?? null, (lookup) =>

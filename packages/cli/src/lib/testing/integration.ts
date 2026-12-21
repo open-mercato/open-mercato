@@ -2,7 +2,7 @@ import type { ChildProcess, StdioOptions } from 'node:child_process'
 import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createHash, randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { createInterface, type Interface } from 'node:readline/promises'
@@ -151,6 +151,7 @@ type EphemeralEnvironmentState = {
   source: string
   captureScreenshots: boolean
   startedAt: string
+  superadminPassword?: string
 }
 
 type PlaywrightRunOptions = Pick<InteractiveIntegrationOptions, 'verbose' | 'captureScreenshots' | 'workers' | 'retries'> & {
@@ -191,6 +192,16 @@ export function ephemeralPostgresInitSql(): string {
   return EPHEMERAL_POSTGRES_INIT_SQL
 }
 
+export function buildEphemeralInitializationEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return {
+    ...environment,
+    // Keep seeded integration fixture accounts (admin@/employee@) active during
+    // `yarn initialize` while leaving `yarn build` and `yarn start` with
+    // SELF_SERVICE_ONBOARDING_ENABLED=true so onboarding E2E specs still run.
+    SELF_SERVICE_ONBOARDING_ENABLED: 'false',
+  }
+}
+
 const DEFAULT_EPHEMERAL_JWT_SECRET = 'om-ephemeral-integration-jwt-secret'
 
 export function resolveEphemeralJwtSecret(env: NodeJS.ProcessEnv = process.env): string {
@@ -203,7 +214,7 @@ export function resolveEphemeralJwtSecret(env: NodeJS.ProcessEnv = process.env):
   }
   return DEFAULT_EPHEMERAL_JWT_SECRET
 }
-const DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD = 'Om-Ephemeral-Superadmin-2026!'
+const DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD = `${randomBytes(34).toString('hex')}Aa1!`
 
 export function resolveEphemeralSuperadminPassword(env: NodeJS.ProcessEnv = process.env): string {
   const inherited = env.OM_INIT_SUPERADMIN_PASSWORD
@@ -213,10 +224,15 @@ export function resolveEphemeralSuperadminPassword(env: NodeJS.ProcessEnv = proc
       return inherited
     } catch {
       console.warn(
-        '[integration] Ignoring the inherited OM_INIT_SUPERADMIN_PASSWORD: it is a placeholder or fails the password policy and the ephemeral app initializes with NODE_ENV=production. Using the ephemeral default instead.',
+        '[integration] Ignoring the inherited OM_INIT_SUPERADMIN_PASSWORD: it is a placeholder or fails the password policy and the ephemeral app initializes with NODE_ENV=production. Using a generated ephemeral credential instead.',
       )
     }
   }
+  resolveInitSuperadminCredentials([], {
+    ...env,
+    NODE_ENV: 'production',
+    OM_INIT_SUPERADMIN_PASSWORD: DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD,
+  })
   return DEFAULT_EPHEMERAL_SUPERADMIN_PASSWORD
 }
 
@@ -1341,6 +1357,7 @@ export async function writeEphemeralEnvironmentState(input: {
   queueBaseDir: string
   logPrefix: string
   captureScreenshots: boolean
+  superadminPassword?: string
 }): Promise<void> {
   const content: EphemeralEnvironmentState = {
     status: 'running',
@@ -1351,8 +1368,20 @@ export async function writeEphemeralEnvironmentState(input: {
     source: input.logPrefix,
     captureScreenshots: input.captureScreenshots,
     startedAt: new Date().toISOString(),
+    superadminPassword: input.superadminPassword ?? resolveEphemeralSuperadminPassword(),
   }
-  await writeFile(EPHEMERAL_ENV_FILE_PATH, `${JSON.stringify(content, null, 2)}\n`, 'utf8')
+  await mkdir(path.dirname(EPHEMERAL_ENV_FILE_PATH), { recursive: true })
+  const temporaryStatePath = `${EPHEMERAL_ENV_FILE_PATH}.${randomBytes(16).toString('hex')}.tmp`
+  try {
+    await writeFile(temporaryStatePath, `${JSON.stringify(content, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+      flag: 'wx',
+    })
+    await rename(temporaryStatePath, EPHEMERAL_ENV_FILE_PATH)
+  } finally {
+    await rm(temporaryStatePath, { force: true })
+  }
 }
 
 export async function clearEphemeralEnvironmentState(): Promise<void> {
@@ -1417,6 +1446,9 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     source: record.source,
     captureScreenshots: record.captureScreenshots,
     startedAt: record.startedAt,
+    superadminPassword: typeof record.superadminPassword === 'string' && record.superadminPassword.length > 0
+      ? record.superadminPassword
+      : undefined,
   }
 }
 
@@ -2184,6 +2216,7 @@ function buildReusableEnvironment(
   databaseUrl: string,
   queueBaseDir: string,
   captureScreenshots: boolean,
+  superadminPassword: string,
 ): NodeJS.ProcessEnv {
   const enterpriseModulesFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES ?? 'false'
   const privateAttachmentsRoot = resolvePrivateAttachmentsRootForQueueBaseDir(queueBaseDir)
@@ -2221,7 +2254,7 @@ function buildReusableEnvironment(
     // OM_INIT_*_PASSWORD to fix the seeded credential.
     OM_INIT_ADMIN_PASSWORD: process.env.OM_INIT_ADMIN_PASSWORD ?? 'secret',
     OM_INIT_EMPLOYEE_PASSWORD: process.env.OM_INIT_EMPLOYEE_PASSWORD ?? 'secret',
-    OM_INIT_SUPERADMIN_PASSWORD: resolveEphemeralSuperadminPassword(),
+    OM_INIT_SUPERADMIN_PASSWORD: superadminPassword,
     OM_INTEGRATION_TEST: 'true',
     OM_ENABLE_ENTERPRISE_MODULES: enterpriseModulesFlag,
     OM_ENABLE_ENTERPRISE_MODULES_SSO: process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO ?? enterpriseModulesFlag,
@@ -2315,6 +2348,8 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
     return null
   }
 
+  if (!state.superadminPassword) return null
+
   const unavailable = await isEnvironmentUnavailable(state.baseUrl)
   if (unavailable) {
     console.log(`[${options.logPrefix}] Found stale ephemeral state. Clearing ${EPHEMERAL_ENV_FILE_PATH}.`)
@@ -2359,6 +2394,7 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
       state.databaseUrl,
       state.queueBaseDir,
       state.captureScreenshots,
+      state.superadminPassword,
     ),
     ownedByCurrentProcess: false,
     stop: async () => {},
@@ -3554,8 +3590,8 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
     const databaseUser = 'mercato'
     const databasePassword = 'secret'
 
-    const { GenericContainer } = await import('testcontainers')
-    const databaseContainer = await new GenericContainer(resolveEphemeralPostgresImage())
+    const { LoopbackPostgresContainer } = await import('./loopback-postgres-container')
+    const databaseContainer = await new LoopbackPostgresContainer(resolveEphemeralPostgresImage())
       .withEnvironment({
         POSTGRES_DB: databaseName,
         POSTGRES_USER: databaseUser,
@@ -3801,7 +3837,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       console.log(`[${options.logPrefix}] Ephemeral database ready at ${databaseHost}:${databasePort}`)
       console.log(`[${options.logPrefix}] Initializing application data (includes migrations)...`)
       await runTimedStep(options.logPrefix, 'Initializing application data', { expectedSeconds: 45 }, async () =>
-        runYarnCommand(['initialize'], commandEnvironment, {
+        runYarnCommand(['initialize'], buildEphemeralInitializationEnvironment(commandEnvironment), {
           silent: !options.verbose,
         }, appDirectory))
 
@@ -3878,6 +3914,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         queueBaseDir: EPHEMERAL_QUEUE_BASE_DIR,
         logPrefix: options.logPrefix,
         captureScreenshots: options.captureScreenshots,
+        superadminPassword: commandEnvironment.OM_INIT_SUPERADMIN_PASSWORD,
       })
       return {
         baseUrl: applicationBaseUrl,

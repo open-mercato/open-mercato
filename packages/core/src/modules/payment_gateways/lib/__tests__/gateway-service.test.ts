@@ -357,13 +357,23 @@ describe('payment gateway service — status-machine guard (#3271)', () => {
     clearGatewayAdapters()
   })
 
+  it('returns a scoped 404 before contacting the payment provider', async () => {
+    const { service, captureFn } = buildService(makeTransaction('pending'), {})
+    findOneMock.mockResolvedValueOnce(null)
+    await expect(service.capturePayment('missing', undefined, scope)).rejects.toMatchObject({
+      status: 404,
+      body: { code: 'payment_transaction_not_found' },
+    })
+    expect(captureFn).not.toHaveBeenCalled()
+  })
+
   it('rejects a capture on a cancelled (terminal) transaction without touching adapter or status', async () => {
     const transaction = makeTransaction('cancelled')
     const { service, captureFn, flush } = buildService(transaction, {
       capture: { status: 'captured', capturedAmount: 45 },
     })
 
-    await expect(service.capturePayment(transaction.id, undefined, scope)).rejects.toMatchObject({ status: 409 })
+    await expect(service.capturePayment(transaction.id, undefined, scope)).rejects.toMatchObject({ status: 409, body: { code: 'payment_invalid_status' } })
 
     expect(captureFn).not.toHaveBeenCalled()
     expect(transaction.unifiedStatus).toBe('cancelled')

@@ -124,8 +124,10 @@ function sanitizeCustomFieldEntries(
   return Array.from(map.values())
 }
 
+type SectionDeal = DealSummary & Pick<DealFormBaseValues, 'dealType'>
+
 type NormalizedDeal = Omit<
-  DealSummary,
+  SectionDeal,
   'valueAmount' | 'probability' | 'expectedCloseAt' | 'customValues' | 'customFields' | 'personIds' | 'companyIds'
 > & {
   valueAmount: number | null
@@ -176,7 +178,7 @@ function mergeIds(...sources: Array<unknown>): string[] {
   return Array.from(set)
 }
 
-function normalizeDeal(deal: Partial<DealSummary> & { id: string; title?: string }): NormalizedDeal {
+function normalizeDeal(deal: Partial<SectionDeal> & { id: string; title?: string }): NormalizedDeal {
   const title = typeof deal.title === 'string' && deal.title.trim().length ? deal.title.trim() : ''
   const normalizeIdList = (list: unknown): string[] => {
     if (!Array.isArray(list)) return []
@@ -225,6 +227,7 @@ function normalizeDeal(deal: Partial<DealSummary> & { id: string; title?: string
     id: deal.id,
     title,
     status: typeof deal.status === 'string' ? deal.status : deal.status ?? null,
+    dealType: deal.dealType ?? null,
     pipelineStage:
       typeof deal.pipelineStage === 'string' ? deal.pipelineStage : deal.pipelineStage ?? null,
     pipelineId:
@@ -441,6 +444,7 @@ export function DealsSection({
               ? record.pipeline_stage_id.trim()
               : null
         const valueAmount = toNumber(record.valueAmount ?? record.value_amount)
+        const dealType = record.deal_type ?? record.dealType
         const valueCurrencyRaw = record.valueCurrency ?? record.value_currency ?? null
         const valueCurrency =
           typeof valueCurrencyRaw === 'string' && valueCurrencyRaw.trim().length
@@ -520,6 +524,7 @@ export function DealsSection({
           id,
           title,
           status,
+          dealType: typeof dealType === 'string' ? dealType : null,
           pipelineStage,
           pipelineId,
           pipelineStageId,
@@ -751,6 +756,7 @@ export function DealsSection({
         const payload: Record<string, unknown> = {
           title: base.title,
           status: base.status ?? undefined,
+          dealType: base.dealType ?? null,
           pipelineStage: base.pipelineStage ?? undefined,
           pipelineId: base.pipelineId ?? undefined,
           pipelineStageId: base.pipelineStageId ?? undefined,
@@ -794,6 +800,7 @@ export function DealsSection({
             id: dealId,
             title: base.title,
             status: base.status ?? null,
+            dealType: base.dealType ?? null,
             pipelineStage: base.pipelineStage ?? null,
             pipelineId: base.pipelineId ?? null,
             pipelineStageId: base.pipelineStageId ?? null,

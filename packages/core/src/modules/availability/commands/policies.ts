@@ -350,6 +350,9 @@ const updatePolicyCommand: CommandHandler<AvailabilityPolicyUpdateInput, { polic
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(AvailabilityPolicy, { id: before.id })
+    if (record && ((before.productId ?? null) !== (record.productId ?? null) || (before.variantId ?? null) !== (record.variantId ?? null))) {
+      await assertPolicyCatalogTarget(em, ctx, before)
+    }
     if (!record) return
     applyUndoSnapshot(record, before)
     await flushUndo(em)

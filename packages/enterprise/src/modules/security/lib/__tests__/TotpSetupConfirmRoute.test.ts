@@ -54,9 +54,10 @@ function buildHarness() {
   registry.register(provider)
   const methods: PendingMethod[] = []
   const em = {
+    count: jest.fn(async () => 0),
     execute: jest.fn(async () => []),
     flush: jest.fn(async () => undefined),
-    transactional: jest.fn(async (callback: (manager: unknown) => Promise<unknown>) => callback(em)),
+    transactional: jest.fn(async (callback: (manager: unknown) => Promise<unknown>): Promise<unknown> => callback(em)),
   }
   const service = new MfaService(em as never, registry, defaultSecurityModuleConfig)
   const confirmMethod = jest.spyOn(service, 'confirmMethod')
@@ -64,6 +65,8 @@ function buildHarness() {
     resolve: (name: string) => {
       if (name === 'mfaService') return service
       if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+      if (name === 'mfaEnforcementService') return { checkUserCompliance: async () => ({ enforced: false, compliant: true }) }
+      if (name === 'sudoChallengeService') return { isProtected: async () => ({ protected: false }) }
       return {}
     },
   }

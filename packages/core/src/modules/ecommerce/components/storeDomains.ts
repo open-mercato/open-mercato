@@ -118,6 +118,12 @@ const DOMAIN_FAILURE_REASON_PATTERNS: readonly DomainFailureReasonPattern[] = [
     fallback: 'The A record points to {actual}, but apex domains are not enabled on this deployment',
     params: ['actual'],
   },
+  {
+    pattern: /^domain_ownership_txt_unverified$/,
+    key: 'ecommerce.backend.store.domains.failure.ownershipUnverified',
+    fallback: 'Add the required TXT ownership verification record and try again',
+    params: [],
+  },
 ]
 
 export function describeDomainFailureReason(reason: string): DomainFailureReasonLabel | null {

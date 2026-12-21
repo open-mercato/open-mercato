@@ -19,6 +19,32 @@ jest.mock('../injection/useInjectionDataWidgets', () => ({
 type Row = { id: string; name: string }
 
 describe('DataTable SSR render', () => {
+  it.each([
+    [320, '320px'],
+    ['300px', '300px'],
+    [undefined, '250px'],
+    [0, '250px'],
+    [Number.NaN, '250px'],
+  ])('renders maxWidth %s as %s on the cell content', (maxWidth, expectedWidth) => {
+    const columns: ColumnDef<Row>[] = [
+      { accessorKey: 'name', header: 'Name', meta: { maxWidth } },
+    ]
+    const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <I18nProvider locale="en" dict={{}}>
+            <DataTable columns={columns} data={[{ id: '1', name: 'Ada' }]} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      )
+      const cell = screen.getByRole('cell', { name: 'Ada' })
+      expect(cell.querySelector('.text-ellipsis')).toHaveStyle({ maxWidth: expectedWidth })
+    } finally {
+      queryClient.clear()
+    }
+  })
+
   it('keeps section-level title semantics by default and supports an explicit page heading', () => {
     const columns: ColumnDef<Row>[] = [
       { accessorKey: 'name', header: 'Name' },

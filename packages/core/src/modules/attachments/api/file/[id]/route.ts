@@ -53,8 +53,12 @@ async function readAttachmentFile(
   const scopedAuth = auth ? { ...auth, orgId: requestScope.organizationId } : auth;
   const findFilter: Record<string, unknown> = { id };
   if (scopedAuth && !isSuperAdminAuth(scopedAuth)) {
-    if (scopedAuth.tenantId) findFilter.tenantId = scopedAuth.tenantId;
-    if (scopedAuth.orgId) findFilter.organizationId = scopedAuth.orgId;
+    const scopedBranch: Record<string, unknown> = {};
+    if (scopedAuth.tenantId) scopedBranch.tenantId = scopedAuth.tenantId;
+    if (scopedAuth.orgId) scopedBranch.organizationId = scopedAuth.orgId;
+    if (Object.keys(scopedBranch).length > 0) {
+      findFilter.$or = [scopedBranch, { tenantId: null, organizationId: null }];
+    }
   }
   const attachment = await em.findOne(Attachment, findFilter);
   if (!attachment) {
@@ -75,9 +79,13 @@ async function readAttachmentFile(
   const url = new URL(req.url);
   const forceDownload = url.searchParams.get("download") === "1";
   const renderInline = !forceDownload && canRenderInlineAttachment(attachment.mimeType);
+  if (!partition.isPublic && attachment.tenantId == null && attachment.organizationId == null && scopedAuth && !isSuperAdminAuth(scopedAuth)) {
+    return attachmentAccessErrorResponse({ ok: false, status: 403, reason: 'private_global_attachment' })
+  }
   const access = await evaluateAttachmentAccess({
-    auth: scopedAuth, attachment, partition, action: renderInline ? 'render' : 'read',
-    context: createAttachmentAccessContext(container),
+    auth: scopedAuth, attachment, partition, requirePrivateReadFeature: true, allowOrganizationLogoRender: renderInline,
+    requireParentEntityAccess: !partition.isPublic, action: renderInline ? 'render' : 'read',
+    context: createAttachmentAccessContext(container), em,
   });
   if (!access.ok) return attachmentAccessErrorResponse(access);
 
@@ -125,7 +133,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: "Download or serve attachment file",
       description:
-        "Returns the raw file content for an attachment. Path parameter: {id} - Attachment UUID. Query parameter: ?download=1 - Force file download with Content-Disposition header. Access control is enforced based on partition settings.",
+        "Returns the raw file content for an attachment. Path parameter: {id} - Attachment UUID. Query parameter: ?download=1 - Force file download with Content-Disposition header. Private partitions require current attachments.view permission in addition to scope and owner policies. Public partition behavior is preserved.",
       responses: [
         {
           status: 200,

@@ -141,17 +141,19 @@ describe('notification write routes run the mutation guard registry', () => {
     resolveNotificationDeliveryConfigMock.mockResolvedValue({ strategies: {} })
   })
 
-  it('guards create (POST /api/notifications)', async () => {
+  it('passes the saved notification ID to the create guard callback', async () => {
     const response = await createNotification(
       jsonRequest('http://localhost/api/notifications', 'POST', { type: 'test', title: 'Hi', recipientUserId }),
     )
 
     expect(response.status).toBe(201)
+    await expect(response.json()).resolves.toEqual({ id: notificationId })
     expect(serviceMock.create).toHaveBeenCalled()
     expect(runRouteMutationGuardsMock).toHaveBeenCalledWith(
       guardCall({ resourceKind: 'notifications.notification', operation: 'create' }),
     )
-    expect(runAfterSuccessMock).toHaveBeenCalled()
+    expect(runAfterSuccessMock).toHaveBeenCalledTimes(1)
+    expect(runAfterSuccessMock).toHaveBeenCalledWith(notificationId)
   })
 
   it('guards bulk create (POST /api/notifications/batch)', async () => {
@@ -164,11 +166,13 @@ describe('notification write routes run the mutation guard registry', () => {
     )
 
     expect(response.status).toBe(201)
+    await expect(response.json()).resolves.toEqual({ ok: true, count: 1, ids: [notificationId] })
     expect(serviceMock.createBatch).toHaveBeenCalled()
     expect(runRouteMutationGuardsMock).toHaveBeenCalledWith(
       guardCall({ resourceKind: 'notifications.notification', operation: 'create' }),
     )
-    expect(runAfterSuccessMock).toHaveBeenCalled()
+    expect(runAfterSuccessMock).toHaveBeenCalledTimes(1)
+    expect(runAfterSuccessMock).toHaveBeenCalledWith()
   })
 
   it('guards single-action update (PUT /api/notifications/[id]/read)', async () => {

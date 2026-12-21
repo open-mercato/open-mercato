@@ -1,7 +1,7 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import {
   CustomerCompanyProfile,
   CustomerDealCompanyLink,
@@ -67,6 +67,8 @@ const listSchema = z
     createdFrom: z.string().optional(),
     createdTo: z.string().optional(),
     id: z.string().uuid().optional(),
+    exactOrganizationId: z.string().uuid().optional(),
+    exactTenantId: z.string().uuid().optional(),
     tagIds: z
       .string()
       .optional()
@@ -142,6 +144,8 @@ const crud = makeCrudRoute({
       const advancedFilterTree = expandCreatedAtDayRules(consumeAdvancedFilterState(query), 'UTC')
       const filters: Record<string, unknown> = { kind: { $eq: 'company' } }
       if (query.id) filters.id = { $eq: query.id }
+      if (query.exactOrganizationId) filters.organization_id = { $eq: query.exactOrganizationId }
+      if (query.exactTenantId) filters.tenant_id = { $eq: query.exactTenantId }
       if (query.search) {
         const matchingIds = ctx
           ? await findMatchingEntityIdsBySearchTokensAcrossSources({
@@ -409,7 +413,9 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        const scoped = withScopedPayload(raw ?? {}, ctx, translate, { maskOrganizationDenial: true })
+        const scoped = withScopedPayload(raw ?? {}, ctx, translate, {
+          organizationForbiddenError: () => notFound(translate('customers.errors.company_not_found', 'Company not found')),
+        })
         const normalized = normalizeCompanyProfilePayload(scoped, translate)
         const { base, custom } = splitCustomFieldPayload(normalized)
         const parsed = withExactAmounts(companyUpdateSchema.parse(base), base, COMPANY_MONEY_FIELDS)

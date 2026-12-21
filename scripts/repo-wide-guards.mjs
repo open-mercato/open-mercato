@@ -49,6 +49,10 @@ export const REPO_WIDE_GUARDS = [
     jestConfig: 'jest.config.cjs',
     tests: [
       {
+        path: 'src/__tests__/api-server-error-responses.test.ts',
+        scans: 'every apps/* and packages/* api/ route — catch blocks returning 5xx responses built from raw exception messages (#11206)',
+      },
+      {
         path: 'src/__tests__/di-classic-proxy.test.ts',
         scans: 'module DI registrations across packages, host apps and the create-app template — CLASSIC factories require PROXY for destructuring',
       },
@@ -124,6 +128,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/design_system/gallery/__tests__/inventory-parity.test.ts',
         scans: 'packages/create-app/scripts/design-system-sources.mjs and its derived inventory asset — the only guard that compares the runtime gallery registry against the statically derived inventory, so a reader change that silently under-reports a family is caught here and nowhere else. It lives in core while the reader lives in create-app, and core is a dependency of create-app rather than a dependent, so the turbo filter never selects it for a reader-only PR (#4991).',
       },
+      {
+        path: 'src/modules/query_index/__tests__/pg-schema-isolation.test.ts',
+        scans: 'every packages/* PostgreSQL integration test — unsafe drops of production-named tables without ephemeral schema isolation (#12038)',
+      },
     ],
   },
   {
@@ -138,6 +146,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/__tests__/documented-queue-subcommands.test.ts',
         scans: 'apps/docs/docs/**/*.mdx — documented queue subcommands resolve through the real CLI dispatcher (#8511)',
+      },
+      {
+        path: 'src/__tests__/mercato.test.ts',
+        scans: 'docker/scripts and packages/create-app/template/docker/scripts — actual initialization output preserves credential redaction, exit status and marker behavior through both first-run flows (#7822)',
       },
       {
         path: 'src/lib/generators/__tests__/attachment-access.test.ts',

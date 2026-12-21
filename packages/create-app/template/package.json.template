@@ -23,7 +23,7 @@
     "lint": "eslint .",
     "ds:check": "node scripts/ds-check.mjs",
     "i18n:check-hardcoded": "node scripts/i18n-check-hardcoded.mjs",
-    "typecheck": "cross-env NODE_OPTIONS=--max-old-space-size=8192 tsc --noEmit",
+    "typecheck": "node ./scripts/typecheck.mjs",
     "test": "jest --config jest.config.cjs",
     "test:integration": "npx playwright test --config .ai/qa/tests/playwright.config.ts",
     "test:integration:ephemeral": "yarn mercato test:integration",
@@ -169,6 +169,7 @@
     "ioredis": "^6.0.0"
   },
   "resolutions": {
+    "css-what": "8.1.0",
     "lodash": "4.18.1",
     "lodash-es": "4.18.1",
     "node-forge": "1.4.3",

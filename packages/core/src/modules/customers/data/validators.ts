@@ -1,3 +1,4 @@
+import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
 import { z } from 'zod'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
 import { withDecimalCaps } from '@open-mercato/shared/lib/decimal'
@@ -176,6 +177,16 @@ export const companyUpdateSchema = z
   })
   .merge(companyCreateSchema.partial())
 
+const dealTypeErrorKey = 'customers.deals.form.dealType.invalid'
+const dealTypeSchema = z.preprocess(
+  emptyStringToNull,
+  z.string(dealTypeErrorKey)
+    .max(DEAL_TYPE_MAX_LENGTH, dealTypeErrorKey)
+    .refine((value) => !value.includes('\u0000'), dealTypeErrorKey)
+    .nullable()
+    .optional(),
+)
+
 export const dealCreateSchema = scopedSchema.extend({
   title: z.string().min(1).max(200),
   description: z.string().max(DEAL_DESCRIPTION_MAX_LENGTH).optional(),
@@ -192,6 +203,7 @@ export const dealCreateSchema = scopedSchema.extend({
   // ZodError "expected string, received null" inside the queue worker (TC-CRM-069).
   ownerUserId: uuid().optional().nullable(),
   source: z.string().max(150).optional(),
+  dealType: dealTypeSchema,
   closureOutcome: z.enum(['won', 'lost']).optional(),
   lossReasonId: uuid().optional(),
   lossNotes: z.string().max(4000).optional(),
@@ -312,8 +324,8 @@ export const tagCreateSchema = scopedSchema.extend({
     .max(80)
     .regex(/^[a-z0-9_-]+$/, 'Slug must be lowercase and may contain dashes or underscores'),
   label: z.string().min(1).max(120),
-  color: z.string().max(30).optional(),
-  description: z.string().max(400).optional(),
+  color: z.string().max(30).optional().nullable(),
+  description: z.string().max(400).optional().nullable(),
 })
 
 export const tagUpdateSchema = z
@@ -380,7 +392,13 @@ export const customerDictionaryEntryCreateSchema = scopedSchema.extend({
   color: dictionaryColorSchema.nullable().optional(),
   icon: dictionaryIconSchema.nullable().optional(),
   behavior: calendarEventTypeBehaviorSchema.nullable().optional(),
-}).superRefine(validateDictionaryBehavior)
+  createOnly: z.boolean().optional(),
+  expectedOperation: z.enum(['create', 'update']).optional(),
+  expectedEntryId: uuid().nullable().optional(),
+}).superRefine(validateDictionaryBehavior).refine(
+  (entry) => !entry.createOnly || entry.kind === 'activity_type',
+  { path: ['createOnly'], message: 'Create-only is only supported for activity types' },
+)
 
 export type CustomerDictionaryEntryCreateInput = z.infer<typeof customerDictionaryEntryCreateSchema>
 

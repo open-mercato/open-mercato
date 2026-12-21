@@ -1,8 +1,9 @@
 "use client"
 
+import { conflictFieldLabel } from '../../../lib/conflictPresentation'
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, type ApiCallResult } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
@@ -35,6 +36,7 @@ import {
 import { isUuid, resolveConflictId, runAcceptIncoming } from './conflictResolution'
 import { isOptimisticLockFloorConflict } from '@open-mercato/enterprise/modules/record_locks/lib/optimisticLockFloor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('record_locks').child({ component: 'record-locking-widget' })
 
@@ -82,6 +84,29 @@ type AcquireResponse = {
   code?: string
 }
 
+export const RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE = 'record_lock_validation_unavailable' as const
+export const RECORD_LOCK_RECORD_NOT_FOUND_CODE = 'record_not_found' as const
+
+const RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY = 'record_locks.errors.validation_unavailable'
+
+type TranslateFn = ReturnType<typeof useT>
+
+const recordLockTranslators = new Map<symbol, TranslateFn>()
+
+function getRecordLockTranslator(): TranslateFn | undefined {
+  return Array.from(recordLockTranslators.values()).at(-1)
+}
+
+export function translateRecordLockMessage(key: string, fallback: string): string {
+  return getRecordLockTranslator()?.(key, fallback) ?? fallback
+}
+
+export function resolveValidationUnavailableMessage(): string {
+  return getRecordLockTranslator()?.(
+    RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY,
+    'Lock validation is temporarily unavailable. Try saving again in a moment.',
+  ) ?? RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY
+}
 type ValidateResponse = {
   ok: boolean
   status?: number
@@ -712,7 +737,17 @@ export default function RecordLockingWidget({
     if (isPrimaryInstance) return
     if (hasAnotherOwnerForForm()) return
     const current = getRecordLockFormState(formId)
-    if (!current?.lock?.token || !current.resourceKind || !current.resourceId) {
+    if (current?.conflict) return
+    const activeOwner = ownerKey ? getRecordLockOwnerMap().get(ownerKey) : undefined
+    const handedOffToAnotherOwnerForSameRecord = Boolean(
+      activeOwner && activeOwner.instanceId !== instanceId,
+    )
+    if (
+      !current?.lock?.token
+      || !current.resourceKind
+      || !current.resourceId
+      || handedOffToAnotherOwnerForSameRecord
+    ) {
       clearRecordLockFormState(formId)
       return
     }
@@ -725,7 +760,7 @@ export default function RecordLockingWidget({
       logger.warn('Failed to release lock while demoting owner', { err: error })
     })
     clearRecordLockFormState(formId)
-  }, [formId, hasAnotherOwnerForForm, isPrimaryInstance])
+  }, [formId, hasAnotherOwnerForForm, instanceId, isPrimaryInstance, ownerKey])
 
   React.useEffect(() => {
     setMounted(true)
@@ -791,6 +826,20 @@ export default function RecordLockingWidget({
         ? currentState.latestActionLogId
         : (payload.latestActionLogId ?? null)
       if (!call.ok) {
+        if (call.status === 404 && payload.code === RECORD_LOCK_RECORD_NOT_FOUND_CODE) {
+          setRecordLockFormState(formId, {
+            formId,
+            resourceKind,
+            resourceId,
+            acquired: false,
+            lock: null,
+            currentUserId: payload.currentUserId ?? null,
+            heartbeatSeconds: payload.heartbeatSeconds ?? 15,
+            latestActionLogId,
+            allowForceUnlock: false,
+          })
+          return
+        }
         const defaultMessage = call.status === 403
           ? t('api.errors.forbidden', 'Forbidden')
           : t('record_locks.errors.acquire_failed', 'Failed to load record lock status.')
@@ -1373,11 +1422,11 @@ export default function RecordLockingWidget({
   const noneLabel = t('audit_logs.common.none')
   const conflictChangeRows = React.useMemo<ChangeRow[]>(
     () => (state?.conflict?.changes ?? []).map((change) => ({
-      field: change.field,
+      field: conflictFieldLabel(state?.resourceKind ?? resourceKind, change.field, t),
       from: change.incomingValue,
       to: change.mineValue,
     })),
-    [state?.conflict?.changes],
+    [state?.conflict?.changes, state?.resourceKind, resourceKind, t],
   )
   const canKeepMyChanges = Boolean(
     state?.conflict?.allowIncomingOverride
@@ -1623,20 +1672,33 @@ export async function validateBeforeSave(
     ? undefined
     : (state?.pendingConflictId ?? state?.conflict?.id ?? undefined)
   const conflictId = isUuid(rawConflictId) ? rawConflictId : undefined
-  const call = await apiCall<ValidateResponse>('/api/record_locks/validate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      resourceKind,
-      resourceId,
-      method: 'PUT',
-      token: state?.lock?.token ?? undefined,
-      baseLogId: state?.latestActionLogId ?? state?.lock?.baseActionLogId ?? undefined,
-      conflictId,
-      resolution,
-      mutationPayload: data,
-    }),
-  })
+  let call: ApiCallResult<ValidateResponse>
+  try {
+    call = await apiCall<ValidateResponse>('/api/record_locks/validate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        resourceKind,
+        resourceId,
+        method: 'PUT',
+        token: state?.lock?.token ?? undefined,
+        baseLogId: state?.latestActionLogId ?? state?.lock?.baseActionLogId ?? undefined,
+        conflictId,
+        resolution,
+        mutationPayload: data,
+      }),
+    })
+  } catch (error) {
+    logger.warn('Record lock validation request failed', { err: error })
+    reportTelemetryError(error, { module: 'record_locks', code: 'record_locks.validate_request_failed' })
+    return { ok: false, code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE }
+  }
+  if (call.status >= 500 && !call.result?.conflict) {
+    return { ok: false, status: call.status, code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE }
+  }
+  if (call.status === 404 && call.result?.code === RECORD_LOCK_RECORD_NOT_FOUND_CODE) {
+    return { ok: false, status: 404, code: RECORD_LOCK_RECORD_NOT_FOUND_CODE, lock: null }
+  }
   const payload = call.result ?? { ok: false }
   if (payload.ok) {
     const nextResolution = resolution === 'normal' ? 'normal' : resolution

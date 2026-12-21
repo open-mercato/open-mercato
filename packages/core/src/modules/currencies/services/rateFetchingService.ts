@@ -1,3 +1,6 @@
+import type { EntityManager as PgEntityManager } from '@mikro-orm/postgresql'
+import { lockCurrencyWriteScope as lockBaseCurrencyScope } from '../commands/scope'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager } from '@mikro-orm/core'
 import { RateProvider, RateProviderResult } from './providers/base'
 import { Currency, ExchangeRate } from '../data/entities'
@@ -157,12 +160,36 @@ export class RateFetchingService {
     let stored = 0
 
     await this.em.transactional(async (em) => {
+      // Acquire the scope advisory lock before any ExchangeRate row lock to
+      // match currency-command lock order and ensure rates are only persisted
+      // for currency codes that are still live after any concurrent rename.
+      await lockBaseCurrencyScope(em as unknown as PgEntityManager, scope)
+      const liveCurrencies = await findWithDecryption(
+        em as unknown as PgEntityManager,
+        Currency,
+        {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          deletedAt: null,
+        },
+        undefined,
+        {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+        },
+      )
+      const liveCodes = new Set(liveCurrencies.map((currency) => currency.code))
+      const liveRates = rates.filter(
+        (rate) => liveCodes.has(rate.fromCurrencyCode) && liveCodes.has(rate.toCurrencyCode),
+      )
+      if (liveRates.length === 0) return
+
       // Prefetch every existing rate that could match this batch in a single query,
       // then index by composite key so the per-rate loop never hits the database.
-      const fromCurrencyCodes = Array.from(new Set(rates.map((rate) => rate.fromCurrencyCode)))
-      const toCurrencyCodes = Array.from(new Set(rates.map((rate) => rate.toCurrencyCode)))
-      const sources = Array.from(new Set(rates.map((rate) => rate.source)))
-      const dates = Array.from(new Set(rates.map((rate) => rate.date.getTime()))).map(
+      const fromCurrencyCodes = Array.from(new Set(liveRates.map((rate) => rate.fromCurrencyCode)))
+      const toCurrencyCodes = Array.from(new Set(liveRates.map((rate) => rate.toCurrencyCode)))
+      const sources = Array.from(new Set(liveRates.map((rate) => rate.source)))
+      const dates = Array.from(new Set(liveRates.map((rate) => rate.date.getTime()))).map(
         (time) => new Date(time)
       )
 
@@ -184,7 +211,7 @@ export class RateFetchingService {
       }
 
       const now = new Date()
-      for (const rate of rates) {
+      for (const rate of liveRates) {
         const key = exchangeRateKey(rate.fromCurrencyCode, rate.toCurrencyCode, rate.date, rate.source)
         const existing = existingByKey.get(key)
 

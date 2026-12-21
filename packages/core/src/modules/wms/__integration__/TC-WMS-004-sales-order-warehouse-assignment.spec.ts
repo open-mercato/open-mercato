@@ -225,6 +225,15 @@ test.describe('TC-WMS-004 sales order warehouse assignment', () => {
       )
       const clearedBody = await readJsonSafe<WarehouseAssignmentResponse>(clearedResponse)
       expect(clearedBody?.assignment).toBeNull()
+
+      const deleted = await apiRequest(request, 'DELETE', `/api/sales/orders?id=${orderId}`, { token: adminToken })
+      expect(deleted.ok()).toBe(true)
+      const assignDeletedOrder = await apiRequest(
+        request, 'PUT', `/api/wms/sales-orders/${orderId}/warehouse-assignment`,
+        { token: adminToken, data: { ...scope, warehouseId } },
+      )
+      expect(assignDeletedOrder.status()).toBe(404)
+      expect(await readJsonSafe(assignDeletedOrder)).toMatchObject({ error: 'Sales order not found.' })
     } finally {
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
       await deleteSalesEntityIfExists(request, adminToken, '/api/sales/orders', orderId)

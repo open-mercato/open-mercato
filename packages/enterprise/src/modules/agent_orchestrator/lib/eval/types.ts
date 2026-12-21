@@ -124,6 +124,8 @@ export type ScorerField =
       labelKey: string
       hintKey?: string
       required?: boolean
+      /** Longest value accepted on write, in UTF-16 code units; the form checks it before submitting. */
+      maxLength?: number
       /** Shown in the empty control — an EXAMPLE, not an instruction. */
       placeholderKey?: string
       /**

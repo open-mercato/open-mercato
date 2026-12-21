@@ -1,4 +1,5 @@
 import { asFunction } from 'awilix'
+import { createRecordAccess } from './lib/recordReadAccess'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
@@ -24,6 +25,7 @@ export function register(container: AppContainer) {
         moduleConfigService: cradle.moduleConfigService ?? null,
         actionLogService: cradle.actionLogService ?? null,
         rbacService: cradle.rbacService ?? null,
+        resolveRecordAccess: () => createRecordAccess(),
       }),
     ).scoped().proxy(),
     // CRUD guard decorator: chains the OSS `updated_at` floor first (built here

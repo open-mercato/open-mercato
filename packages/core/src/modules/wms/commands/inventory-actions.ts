@@ -30,8 +30,15 @@ import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { decimalToString } from '@open-mercato/shared/lib/decimal'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import {
+  onTransactionLifetimeComplete,
+  ownsTransactionLifetime,
+} from '@open-mercato/shared/lib/commands/transaction-lifetime'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitWmsEvent } from '../events'
 import { E } from '#generated/entities.ids.generated'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
@@ -71,9 +78,11 @@ import {
 } from '../lib/inventoryPolicy'
 import { enforceInventoryTrackingRequirements } from '../lib/inventoryTrackingValidation'
 import {
+  buildCycleCountIdempotencyKey,
   buildMovementIdempotencyKey,
   buildReservationIdempotencyKey,
 } from '../lib/inventoryIdempotency'
+import { inventoryImportIdentity, type InventoryImportCommandContext } from '../lib/inventoryImportIdentity'
 import {
   ensureOrganizationScope,
   ensureTenantScope,
@@ -108,6 +117,7 @@ type ReservationMetadata = {
   allocatedAt?: string
   [key: string]: unknown
 }
+const logger = createLogger('wms').child({ component: 'inventory-actions' })
 
 type ReservationCommandResult = {
   reservationId: string
@@ -244,6 +254,7 @@ async function findExistingMovementByIdempotencyKey(
     InventoryMovement,
     {
       organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       idempotencyKey,
       deletedAt: null,
     },
@@ -264,6 +275,48 @@ async function findExistingActiveReservationByIdempotencyKey(
       organizationId: scope.organizationId,
       idempotencyKey,
       status: 'active',
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+}
+
+/**
+ * A cycle count accepted before the request-keyed idempotency rollout stored a
+ * `movement|…` key built from the computed delta, which the current `cycle_count|…`
+ * lookup never matches. Falling through to a fresh delta computation in that case can
+ * double-apply the adjustment once other movements have shifted on-hand. This matches
+ * on the actual reference/bucket columns instead of the key string, scoped to legacy
+ * keys only, so it cannot shadow the request+quantity identity of post-rollout counts.
+ */
+async function findLegacyCycleCountMovementByReference(
+  em: EntityManager,
+  scope: Scope,
+  input: {
+    referenceId: string
+    warehouseId: string
+    locationId: string
+    catalogVariantId: string
+    lotId?: string | null
+    serialNumber?: string | null
+  },
+): Promise<InventoryMovement | null> {
+  return findOneWithDecryption(
+    em,
+    InventoryMovement,
+    {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      referenceType: 'manual',
+      referenceId: input.referenceId,
+      type: 'cycle_count',
+      warehouse: input.warehouseId,
+      locationTo: input.locationId,
+      catalogVariantId: input.catalogVariantId,
+      lot: input.lotId ?? null,
+      serialNumber: input.serialNumber?.trim() || null,
+      idempotencyKey: { $like: 'movement|%' },
       deletedAt: null,
     },
     undefined,
@@ -343,7 +396,7 @@ async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, w
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { id: warehouseId, deletedAt: null },
+    { id: warehouseId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
     undefined,
     resolvedScope,
   )
@@ -358,7 +411,7 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
-    { id: locationId, deletedAt: null },
+    { id: locationId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
     undefined,
     resolvedScope,
   )
@@ -366,6 +419,29 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   ensureTenantScope(ctx, location.tenantId)
   ensureOrganizationScope(ctx, location.organizationId)
   return location
+}
+
+async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope: Scope, catalogVariantId: string) {
+  const lot = await findOneWithDecryption(
+    em,
+    InventoryLot,
+    {
+      id: lotId,
+      catalogVariantId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      deletedAt: null,
+    },
+    { lockMode: LockMode.PESSIMISTIC_READ },
+    scope,
+  )
+  if (!lot) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('wms.backend.lot.errors.notFound') })
+  }
+  ensureTenantScope(ctx, lot.tenantId)
+  ensureOrganizationScope(ctx, lot.organizationId)
+  return lot
 }
 
 async function requireReservation(em: EntityManager, ctx: CommandRuntimeContext, reservationId: string, scope?: Scope, lock = false) {
@@ -393,7 +469,7 @@ async function loadProfileForVariant(
   const profile = await findOneWithDecryption(
     em,
     ProductInventoryProfile,
-    { catalogVariantId, deletedAt: null },
+    { catalogVariantId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
     undefined,
     resolvedScope,
   )
@@ -401,6 +477,21 @@ async function loadProfileForVariant(
   ensureTenantScope(ctx, profile.tenantId)
   ensureOrganizationScope(ctx, profile.organizationId)
   return profile
+}
+
+async function loadScopedCatalogProductId(
+  em: EntityManager,
+  catalogVariantId: string,
+  scope: Scope,
+): Promise<string | null> {
+  const sql = `select product_id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     limit 1`
+  const params = [catalogVariantId, scope.organizationId, scope.tenantId]
+  const rows = typeof em.execute === 'function'
+    ? await em.execute<Array<{ product_id: string }>>(sql, params)
+    : await em.getConnection().execute<Array<{ product_id: string }>>(sql, params)
+  return rows[0]?.product_id ?? null
 }
 
 async function loadEffectiveProfileForVariant(
@@ -411,13 +502,7 @@ async function loadEffectiveProfileForVariant(
 ) {
   const variantProfile = await loadProfileForVariant(em, ctx, catalogVariantId, scope)
   if (variantProfile) return variantProfile
-  const rows = await em.getConnection().execute<Array<{ product_id: string | null }>>(
-    `select product_id from catalog_product_variants
-     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
-     limit 1`,
-    [catalogVariantId, scope.organizationId, scope.tenantId],
-  )
-  const catalogProductId = rows[0]?.product_id
+  const catalogProductId = await loadScopedCatalogProductId(em, catalogVariantId, scope)
   if (!catalogProductId) return null
   const productProfile = await findOneWithDecryption(
     em,
@@ -444,7 +529,10 @@ async function resolveReceiveLotId(
   scope: Scope,
   input: Pick<InventoryReceiveInput, 'catalogVariantId' | 'lotId' | 'lotNumber'>,
 ): Promise<string | undefined> {
-  if (input.lotId?.trim()) return input.lotId.trim()
+  if (input.lotId?.trim()) {
+    const lot = await requireLot(em, ctx, input.lotId.trim(), scope, input.catalogVariantId)
+    return lot.id
+  }
   const lotNumber = input.lotNumber?.trim()
   if (!lotNumber) return undefined
 
@@ -452,6 +540,8 @@ async function resolveReceiveLotId(
     em,
     InventoryLot,
     {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       catalogVariantId: input.catalogVariantId,
       lotNumber,
       deletedAt: null,
@@ -506,6 +596,8 @@ async function listCandidateBalances(
   scope: Scope,
 ) {
   const where: Record<string, unknown> = {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
     warehouse: input.warehouseId,
     catalogVariantId: input.catalogVariantId,
     deletedAt: null,
@@ -545,6 +637,8 @@ async function listBalancesForVariant(
     em,
     InventoryBalance,
     {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       catalogVariantId,
       deletedAt: null,
     },
@@ -601,6 +695,7 @@ async function loadReceivedAtByBucket(
     em,
     InventoryMovement,
     {
+      tenantId: scope.tenantId,
       warehouse: warehouseId,
       catalogVariantId,
       deletedAt: null,
@@ -672,7 +767,7 @@ async function resolveReservationStrategy(
   input: InventoryReservationCreateInput,
   scope: Scope,
 ): Promise<InventoryStrategy> {
-  const profile = await loadProfileForVariant(em, ctx, input.catalogVariantId, scope)
+  const profile = await loadEffectiveProfileForVariant(em, ctx, input.catalogVariantId, scope)
   return resolveReservationStrategyFromProfile(profile, input.strategy)
 }
 
@@ -697,6 +792,8 @@ async function findExactBalanceForUpdate(
     em,
     InventoryBalance,
     {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -740,6 +837,25 @@ async function findReservationBucketBalance(
   })
 }
 
+async function emitLowStockEventSafely(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: Scope,
+  catalogVariantId: string,
+): Promise<void> {
+  try {
+    await emitLowStockEventIfNeeded(em, ctx, scope, catalogVariantId)
+  } catch (err) {
+    logger.warn('low-stock check failed', {
+      catalogVariantId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      err,
+    })
+    getTelemetryRuntime()?.reportError(err, { module: 'wms', code: 'wms.low_stock_check_failed' })
+  }
+}
+
 type BalanceBucketInput = {
   warehouseId: string
   locationId: string
@@ -750,9 +866,11 @@ type BalanceBucketInput = {
 
 const BALANCE_BUCKET_CREATE_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
 
-function balanceBucketCreateLockKey(input: BalanceBucketInput): string {
+function balanceBucketCreateLockKey(scope: Scope, input: BalanceBucketInput): string {
   return [
     'wms:inventory-balance-bucket',
+    scope.tenantId.toLowerCase(),
+    scope.organizationId.toLowerCase(),
     input.warehouseId.toLowerCase(),
     input.locationId.toLowerCase(),
     input.catalogVariantId.toLowerCase(),
@@ -761,16 +879,53 @@ function balanceBucketCreateLockKey(input: BalanceBucketInput): string {
   ].join(':')
 }
 
+async function lockBalanceBucket(
+  em: EntityManager,
+  scope: Scope,
+  input: BalanceBucketInput,
+): Promise<InventoryBalance | null> {
+  const existing = await findExactBalanceForUpdate(em, scope, input)
+  if (existing) return existing
+  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(scope, input)])
+  return findExactBalanceForUpdate(em, scope, input)
+}
+
 async function upsertBalanceBucket(
   em: EntityManager,
   scope: Scope,
   input: BalanceBucketInput,
+  moveSource?: InventoryBalance,
+  beforeCreate?: () => Promise<void>,
 ): Promise<{ balance: InventoryBalance; created: boolean }> {
-  const existing = await findExactBalanceForUpdate(em, scope, input)
+  const existing = await lockBalanceBucket(em, scope, input)
   if (existing) return { balance: existing, created: false }
-  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(input)])
-  const createdConcurrently = await findExactBalanceForUpdate(em, scope, input)
-  if (createdConcurrently) return { balance: createdConcurrently, created: false }
+  return { balance: await createBalanceBucket(em, scope, input, moveSource, beforeCreate), created: true }
+}
+
+async function createBalanceBucket(em: EntityManager, scope: Scope, input: BalanceBucketInput, moveSource?: InventoryBalance, beforeCreate?: () => Promise<void>): Promise<InventoryBalance> {
+  if (!moveSource && !(await loadScopedCatalogProductId(em, input.catalogVariantId, scope))) {
+    const { t } = await resolveTranslations()
+    throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
+  }
+  if (!moveSource && input.lotId) {
+    const lot = await findOneWithDecryption(
+      em,
+      InventoryLot,
+      {
+        id: input.lotId,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        catalogVariantId: input.catalogVariantId,
+        deletedAt: null,
+      },
+      undefined,
+      scope,
+    )
+    if (!lot) {
+      throw new CrudHttpError(422, { error: 'invalid_lot' })
+    }
+  }
+  await beforeCreate?.()
   const balance = em.create(InventoryBalance, {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
@@ -786,7 +941,7 @@ async function upsertBalanceBucket(
   })
   em.persist(balance)
   await em.flush()
-  return { balance, created: true }
+  return balance
 }
 
 async function resolveReceivedAtForBalance(
@@ -804,6 +959,8 @@ async function resolveReceivedAtForBalance(
     em,
     InventoryMovement,
     {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: warehouseId,
       catalogVariantId: balance.catalogVariantId,
       lot: lotId,
@@ -885,6 +1042,7 @@ type MovementMutationInput = {
   reason?: string | null
   reasonCode?: string | null
   metadata?: Record<string, unknown> | null
+  idempotencyKey?: string
 }
 
 async function persistMovementWithIdempotency(
@@ -892,7 +1050,7 @@ async function persistMovementWithIdempotency(
   scope: Scope,
   input: MovementMutationInput,
 ): Promise<{ movement: InventoryMovement; idempotentReplay: boolean }> {
-  const idempotencyKey = buildMovementIdempotencyKey({
+  const idempotencyKey = input.idempotencyKey ?? buildMovementIdempotencyKey({
     referenceType: input.referenceType,
     referenceId: input.referenceId,
     type: input.type,
@@ -968,9 +1126,14 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
       await requireWarehouse(trx, ctx, input.warehouseId, scope)
+      if (input.requiredQuantity !== undefined) {
+        const demandKey = ['wms:inventory-reservation-demand', scope.organizationId, input.sourceType, input.sourceId, input.catalogVariantId].join(':').toLowerCase()
+        await trx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [demandKey])
+      }
       const reservationIdempotencyKey = buildReservationIdempotencyKey({
         sourceType: input.sourceType,
         sourceId: input.sourceId,
+        priorReservationCount: input.priorReservationCount,
         catalogVariantId: input.catalogVariantId,
         warehouseId: input.warehouseId,
         quantity: input.quantity,
@@ -998,6 +1161,18 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
           idempotentReplay: true,
         }
       }
+      let effectiveQuantity = input.quantity
+      if (input.requiredQuantity !== undefined) {
+        const active = await findWithDecryption(trx, InventoryReservation, {
+          ...scope, sourceType: input.sourceType, sourceId: input.sourceId,
+          catalogVariantId: input.catalogVariantId, status: 'active', deletedAt: null,
+        }, undefined, scope)
+        const reserved = active.reduce((total, row) => total + toNumber(row.quantity), 0)
+        effectiveQuantity = Math.min(input.quantity, input.requiredQuantity - reserved)
+        if (effectiveQuantity <= 0.000001) {
+          throw new CrudHttpError(409, { error: 'reservation_demand_already_covered' })
+        }
+      }
       const strategy = await resolveReservationStrategy(trx, ctx, input, scope)
       const balances = await listCandidateBalances(trx, ctx, input, scope)
       const receiptMap = await loadReceivedAtByBucket(trx, balances, scope)
@@ -1009,7 +1184,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         strategy,
         receiptMap,
       )
-      let remaining = input.quantity
+      let remaining = effectiveQuantity
       const buckets: AllocationBucket[] = []
       const touchedBalances: InventoryBalance[] = []
       for (const balance of ordered) {
@@ -1055,7 +1230,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
           catalogVariantId: input.catalogVariantId,
           lot: buckets.length === 1 && buckets[0].lotId ? trx.getReference(InventoryLot, buckets[0].lotId) : null,
           serialNumber: buckets.length === 1 ? buckets[0].serialNumber : null,
-          quantity: toNumericString(input.quantity),
+          quantity: toNumericString(effectiveQuantity),
           sourceType: input.sourceType,
           sourceId: input.sourceId,
           expiresAt: input.expiresAt ?? null,
@@ -1089,7 +1264,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
           organizationId: scope.organizationId,
           warehouseId: input.warehouseId,
           catalogVariantId: input.catalogVariantId,
-          quantity: input.quantity,
+          quantity: effectiveQuantity,
           reservationEntity: raced,
           touchedBalances: [] as InventoryBalance[],
           idempotentReplay: true,
@@ -1102,7 +1277,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         organizationId: scope.organizationId,
         warehouseId: input.warehouseId,
         catalogVariantId: input.catalogVariantId,
-        quantity: input.quantity,
+        quantity: effectiveQuantity,
         reservationEntity: reservation,
         touchedBalances,
         idempotentReplay: false,
@@ -1122,12 +1297,12 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         tenantId: result.tenantId,
         organizationId: result.organizationId,
       }).catch(() => undefined)
-      void emitLowStockEventIfNeeded(
+      void emitLowStockEventSafely(
         resolveEm(ctx),
         ctx,
         { tenantId: result.tenantId, organizationId: result.organizationId },
         result.catalogVariantId,
-      ).catch(() => undefined)
+      )
     }
     return {
       reservationId: result.reservationId,
@@ -1168,46 +1343,41 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
       const metadata = extractReservationMetadata(reservation)
       const buckets = Array.isArray(metadata.allocatedBuckets) ? (metadata.allocatedBuckets as AllocationBucket[]) : []
       const allocationState = metadata.allocationState ?? 'reserved'
-      const touchedBalances: InventoryBalance[] = []
-      for (const bucket of buckets) {
-        const balance = await findReservationBucketBalance(
-          trx,
-          scope,
-          reservation,
-          bucket,
-        )
-        if (!balance) continue
-        if (allocationState === 'allocated') {
-          enforceNonNegativeBalance(
-            balance,
-            'quantityAllocated',
-            toNumber(balance.quantityAllocated) - bucket.quantity,
-            reservation.id,
-            scope,
-          )
-        } else {
-          enforceNonNegativeBalance(
-            balance,
-            'quantityReserved',
-            toNumber(balance.quantityReserved) - bucket.quantity,
-            reservation.id,
-            scope,
-          )
-        }
-        touchedBalances.push(balance)
+      if (input.rejectIfAllocated && allocationState === 'allocated') {
+        throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
       }
-      reservation.status = 'released'
-      reservation.metadata = {
-        ...metadata,
-        releasedReason: input.reason,
-        releasedAt: new Date().toISOString(),
+      const total = toNumber(reservation.quantity)
+      const releaseQuantity = input.quantity ?? total
+      if (releaseQuantity > total + 0.000001) throw new CrudHttpError(422, { error: 'invalid_release_quantity' })
+      const touchedBalances: InventoryBalance[] = []
+      const kept: AllocationBucket[] = []
+      let remaining = releaseQuantity
+      for (const bucket of [...buckets].reverse()) {
+        const released = Math.min(bucket.quantity, remaining)
+        if (released > 0) {
+          const balance = await findReservationBucketBalance(trx, scope, reservation, bucket)
+          if (balance) {
+            const field = allocationState === 'allocated' ? 'quantityAllocated' : 'quantityReserved'
+            enforceNonNegativeBalance(balance, field, toNumber(balance[field]) - released, reservation.id, scope)
+            touchedBalances.push(balance)
+          }
+          remaining -= released
+        }
+        if (bucket.quantity - released > 0.000001) kept.unshift({ ...bucket, quantity: bucket.quantity - released })
+      }
+      if (releaseQuantity < total - 0.000001) {
+        reservation.quantity = toNumericString(total - releaseQuantity)
+        reservation.metadata = { ...metadata, allocatedBuckets: kept, lastTrimmedReason: input.reason, lastTrimmedAt: new Date().toISOString() }
+      } else {
+        reservation.status = 'released'
+        reservation.metadata = { ...metadata, releasedReason: input.reason, releasedAt: new Date().toISOString() }
       }
       await trx.flush()
       return {
         reservationId: reservation.id,
         warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
         catalogVariantId: reservation.catalogVariantId,
-        quantity: reservation.quantity,
+        quantity: toNumericString(releaseQuantity),
         tenantId: reservation.tenantId,
         organizationId: reservation.organizationId,
         reservationEntity: reservation,
@@ -1227,12 +1397,12 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
       tenantId: result.tenantId,
       organizationId: result.organizationId,
     }).catch(() => undefined)
-    void emitLowStockEventIfNeeded(
+    void emitLowStockEventSafely(
       resolveEm(ctx),
       ctx,
       { tenantId: result.tenantId, organizationId: result.organizationId },
       result.catalogVariantId,
-    ).catch(() => undefined)
+    )
     return { reservationId: result.reservationId }
   },
   buildLog: async ({ input, result, ctx }) =>
@@ -1355,8 +1525,26 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
     const input = inventoryAdjustSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
-    const em = resolveEm(ctx)
-    const result = await runInTransaction(em, async (trx) => {
+    const ambientEm = ctx.transactionalEm && ownsTransactionLifetime(ctx.transactionalEm, ctx.transactionLifetime)
+      ? ctx.transactionalEm
+      : null
+    const importIdentity = (ctx as InventoryImportCommandContext)[inventoryImportIdentity]
+    if (importIdentity) {
+      if (!ambientEm) throw new Error('[internal] Inventory import requires its owned row transaction')
+      if (
+        input.tenantId.toLowerCase() !== importIdentity.tenantId.toLowerCase() ||
+        input.organizationId.toLowerCase() !== importIdentity.organizationId.toLowerCase()
+      ) {
+        throw new CrudHttpError(403, { error: 'import_scope_mismatch' })
+      }
+      input.referenceType = 'manual'
+      input.referenceId = importIdentity.referenceId
+      input.metadata = { ...input.metadata, ...importIdentity.metadata }
+    } else if (input.metadata) {
+      delete input.metadata.csvImportSubmittedRowFingerprint
+    }
+    const adjust = async (trx: EntityManager) => {
+      await ctx.beforeTransactionalWrite?.(trx, input)
       const scope = resolveScope(ctx, input)
       await requireWarehouse(trx, ctx, input.warehouseId, scope)
       const location = await requireLocation(trx, ctx, input.locationId, scope)
@@ -1364,13 +1552,23 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
+      if (input.lotId) {
+        await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
+      }
+      const checkTracking = async () => {
+        const profile = await loadEffectiveProfileForVariant(trx, ctx, input.catalogVariantId, scope)
+        enforceInventoryTrackingRequirements(profile, {
+          lotId: input.lotId ?? null,
+          serialNumber: input.serialNumber ?? null,
+        })
+      }
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,
         locationId: input.locationId,
         catalogVariantId: input.catalogVariantId,
         lotId: input.lotId,
         serialNumber: input.serialNumber,
-      })
+      }, undefined, checkTracking)
       const delta = input.delta
       const performedAt = input.performedAt ?? new Date()
       const movementInput: MovementMutationInput = {
@@ -1378,7 +1576,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         locationToId: input.locationId,
         catalogVariantId: input.catalogVariantId,
         lotId: input.lotId ?? null,
-        serialNumber: input.serialNumber ?? null,
+        serialNumber: input.serialNumber?.trim() || null,
         quantity: delta,
         type: 'adjust',
         referenceType: input.referenceType,
@@ -1417,6 +1615,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           idempotentReplay: true,
         }
       }
+      if (!balanceWasNew && delta > 0) await checkTracking()
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, { error: 'insufficient_stock' })
       }
@@ -1455,27 +1654,37 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         balanceAction: balanceWasNew ? ('created' as const) : ('updated' as const),
         idempotentReplay: false,
       }
-    })
+    }
+    const result = ambientEm ? await adjust(ambientEm) : await runInTransaction(resolveEm(ctx), adjust)
     if (!result.idempotentReplay) {
       await emitInventorySideEffects(ctx, {
         movements: [{ entity: result.movementEntity, action: 'created' }],
         balances: [{ entity: result.balanceEntity, action: result.balanceAction }],
       })
-      void emitWmsEvent('wms.inventory.adjusted', {
-        id: result.movementId,
-        movementId: result.movementId,
-        warehouseId: result.warehouseId,
-        catalogVariantId: result.catalogVariantId,
-        quantity: toNumericString(result.quantity),
-        tenantId: result.tenantId,
-        organizationId: result.organizationId,
-      }).catch(() => undefined)
-      void emitLowStockEventIfNeeded(
-        resolveEm(ctx),
-        ctx,
-        { tenantId: result.tenantId, organizationId: result.organizationId },
-        result.catalogVariantId,
-      ).catch(() => undefined)
+      const publishAdjustEvents = () => {
+        void emitWmsEvent('wms.inventory.adjusted', {
+          id: result.movementId,
+          movementId: result.movementId,
+          warehouseId: result.warehouseId,
+          catalogVariantId: result.catalogVariantId,
+          quantity: toNumericString(result.quantity),
+          tenantId: result.tenantId,
+          organizationId: result.organizationId,
+        }).catch(() => undefined)
+        void emitLowStockEventSafely(
+          resolveEm(ctx),
+          ctx,
+          { tenantId: result.tenantId, organizationId: result.organizationId },
+          result.catalogVariantId,
+        )
+      }
+      if (ambientEm) {
+        onTransactionLifetimeComplete(ambientEm, (outcome) => {
+          if (outcome === 'committed') publishAdjustEvents()
+        })
+      } else {
+        publishAdjustEvents()
+      }
     }
     return { movementId: result.movementId }
   },
@@ -1528,12 +1737,8 @@ export async function applyInventoryReceiveInTransaction(
   if (locationWarehouseId !== input.warehouseId) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
   }
-  const profile = await loadProfileForVariant(trx, ctx, input.catalogVariantId, scope)
+  const profile = await loadEffectiveProfileForVariant(trx, ctx, input.catalogVariantId, scope)
   const resolvedLotId = await resolveReceiveLotId(trx, ctx, scope, input)
-  enforceInventoryTrackingRequirements(profile, {
-    lotId: resolvedLotId ?? null,
-    serialNumber: input.serialNumber ?? null,
-  })
   const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
     warehouseId: input.warehouseId,
     locationId: input.locationId,
@@ -1592,6 +1797,10 @@ export async function applyInventoryReceiveInTransaction(
       idempotentReplay: true,
     }
   }
+  enforceInventoryTrackingRequirements(profile, {
+    lotId: resolvedLotId ?? null,
+    serialNumber: input.serialNumber ?? null,
+  })
   // Persist movement before bumping balance so a unique-constraint replay cannot
   // leave an inflated on-hand and still report idempotentReplay: false.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
@@ -1652,12 +1861,12 @@ export async function emitInventoryReceiveSideEffects(
     tenantId: result.tenantId,
     organizationId: result.organizationId,
   }).catch(() => undefined)
-  void emitLowStockEventIfNeeded(
+  void emitLowStockEventSafely(
     resolveEm(ctx),
     ctx,
     { tenantId: result.tenantId, organizationId: result.organizationId },
     result.catalogVariantId,
-  ).catch(() => undefined)
+  )
 }
 
 const receiveInventoryCommand: CommandHandler<InventoryReceiveInput, { movementId: string }> = {
@@ -1724,6 +1933,9 @@ export async function applyInventoryMoveInTransaction(
   if (sourceWarehouseId !== input.warehouseId || targetWarehouseId !== input.warehouseId) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
   }
+  if (input.lotId) {
+    await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
+  }
   const sourceBalance = await findExactBalanceForUpdate(trx, scope, {
     warehouseId: input.warehouseId,
     locationId: input.fromLocationId,
@@ -1741,7 +1953,7 @@ export async function applyInventoryMoveInTransaction(
     catalogVariantId: input.catalogVariantId,
     lotId: input.lotId,
     serialNumber: input.serialNumber,
-  })
+  }, sourceBalance)
   const targetBalance = targetResult.balance
   const targetBalanceAction = targetResult.created ? ('created' as const) : ('updated' as const)
   const performedAt = input.performedAt ?? new Date()
@@ -1860,12 +2072,12 @@ export async function emitInventoryMoveSideEffects(
     tenantId: result.tenantId,
     organizationId: result.organizationId,
   }).catch(() => undefined)
-  void emitLowStockEventIfNeeded(
+  void emitLowStockEventSafely(
     resolveEm(ctx),
     ctx,
     { tenantId: result.tenantId, organizationId: result.organizationId },
     result.catalogVariantId,
-  ).catch(() => undefined)
+  )
 }
 
 /** Find a putaway-complete movement by stable task reference (qty-independent). */
@@ -1938,31 +2150,55 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
-      const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
+      if (input.lotId) {
+        await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
+      }
+      const existingBalance = await lockBalanceBucket(trx, scope, input)
+      const currentOnHand = decimalToString(existingBalance?.quantityOnHand ?? '0')
+      const idempotencyKey = buildCycleCountIdempotencyKey({
+        referenceId: input.referenceId,
+        warehouseId: input.warehouseId,
+        locationId: input.locationId,
+        catalogVariantId: input.catalogVariantId,
+        lotId: input.lotId,
+        serialNumber: input.serialNumber,
+        countedQuantity: input.countedQuantity,
+      })
+      const replay = (movement: InventoryMovement) => ({
+        adjustmentDelta: toNumericString(toNumber(movement.quantity)),
+        movementId: movement.id as string | null,
+        warehouseId: input.warehouseId,
+        catalogVariantId: input.catalogVariantId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        movementEntity: movement as InventoryMovement | null,
+        balanceEntity: existingBalance,
+        balanceAction: 'updated' as const,
+        idempotentReplay: true as const,
+      })
+      const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, idempotencyKey)
+      if (existingMovement) return replay(existingMovement)
+      const legacyMovement = await findLegacyCycleCountMovementByReference(trx, scope, {
+        referenceId: input.referenceId,
         warehouseId: input.warehouseId,
         locationId: input.locationId,
         catalogVariantId: input.catalogVariantId,
         lotId: input.lotId,
         serialNumber: input.serialNumber,
       })
-      const currentOnHand = toNumber(balance.quantityOnHand)
-      const delta = input.countedQuantity - currentOnHand
-      if (delta === 0) {
-        return {
-          adjustmentDelta: '0',
-          movementId: null as string | null,
-          warehouseId: input.warehouseId,
-          catalogVariantId: input.catalogVariantId,
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          movementEntity: null as InventoryMovement | null,
-          balanceEntity: balance,
-          balanceAction: ('updated' as const),
-        }
+      if (legacyMovement) return replay(legacyMovement)
+      if (input.expectedOnHand !== undefined && input.expectedOnHand !== currentOnHand) {
+        throw new CrudHttpError(409, { error: 'stale_balance', currentOnHand })
       }
-      if (!input.autoAdjust) {
-        throw new CrudHttpError(422, { error: 'auto_adjust_required' })
+      const delta = input.countedQuantity - toNumber(currentOnHand)
+      if (!existingBalance || delta > 0) {
+        const profile = await loadEffectiveProfileForVariant(trx, ctx, input.catalogVariantId, scope)
+        enforceInventoryTrackingRequirements(profile, {
+          lotId: input.lotId ?? null,
+          serialNumber: input.serialNumber ?? null,
+        })
       }
+      const balance = existingBalance ?? await createBalanceBucket(trx, scope, input)
       const performedAt = input.performedAt ?? new Date()
       const receivedAt = await resolveReceivedAtForBalance(trx, balance, scope, performedAt)
       const movementInput: MovementMutationInput = {
@@ -1970,7 +2206,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         locationToId: input.locationId,
         catalogVariantId: input.catalogVariantId,
         lotId: input.lotId ?? null,
-        serialNumber: input.serialNumber ?? null,
+        serialNumber: input.serialNumber?.trim() || null,
         quantity: delta,
         type: 'cycle_count',
         referenceType: 'manual',
@@ -1980,33 +2216,32 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         receivedAt,
         reason: input.reason,
         metadata: input.metadata ?? null,
+        idempotencyKey,
       }
-      const idempotencyKey = buildMovementIdempotencyKey({
-        referenceType: movementInput.referenceType,
-        referenceId: movementInput.referenceId,
-        type: movementInput.type,
-        warehouseId: movementInput.warehouseId,
-        locationFromId: movementInput.locationFromId,
-        locationToId: movementInput.locationToId,
-        catalogVariantId: movementInput.catalogVariantId,
-        lotId: movementInput.lotId,
-        serialNumber: movementInput.serialNumber,
-        quantity: movementInput.quantity,
-      })
-      const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, idempotencyKey)
-      if (existingMovement) {
+      if (delta === 0) {
+        // Persist a receipt even though there is nothing to adjust, so a retry whose
+        // response was lost replays this exact request instead of recomputing a fresh
+        // delta against on-hand that other movements may have shifted since.
+        const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
+        if (!idempotentReplay) {
+          // The id is DB-generated (gen_random_uuid()); flush before reading it.
+          await trx.flush()
+        }
         return {
-          adjustmentDelta: toNumericString(delta),
-          movementId: existingMovement.id,
+          adjustmentDelta: idempotentReplay ? toNumericString(toNumber(movement.quantity)) : '0',
+          movementId: movement.id as string | null,
           warehouseId: input.warehouseId,
           catalogVariantId: input.catalogVariantId,
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
-          movementEntity: existingMovement,
+          movementEntity: movement as InventoryMovement | null,
           balanceEntity: balance,
-          balanceAction: ('updated' as const),
-          idempotentReplay: true,
+          balanceAction: existingBalance ? ('updated' as const) : ('created' as const),
+          idempotentReplay,
         }
+      }
+      if (!input.autoAdjust) {
+        throw new CrudHttpError(422, { error: 'auto_adjust_required' })
       }
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {
@@ -2020,20 +2255,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       // Persist movement before setting on-hand so a unique-constraint replay cannot
       // skew the balance and still report idempotentReplay: false.
       const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
-      if (idempotentReplay) {
-        return {
-          adjustmentDelta: toNumericString(delta),
-          movementId: movement.id,
-          warehouseId: input.warehouseId,
-          catalogVariantId: input.catalogVariantId,
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          movementEntity: movement,
-          balanceEntity: balance,
-          balanceAction: ('updated' as const),
-          idempotentReplay: true,
-        }
-      }
+      if (idempotentReplay) return replay(movement)
       setNumeric(
         balance as unknown as Record<string, unknown>,
         'quantityOnHand',
@@ -2049,14 +2271,14 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         organizationId: scope.organizationId,
         movementEntity: movement as InventoryMovement | null,
         balanceEntity: balance,
-        balanceAction: balanceWasNew ? ('created' as const) : ('updated' as const),
+        balanceAction: existingBalance ? ('updated' as const) : ('created' as const),
         idempotentReplay: false,
       }
     })
     if (!result.idempotentReplay) {
       await emitInventorySideEffects(ctx, {
         movements: result.movementEntity ? [{ entity: result.movementEntity, action: 'created' }] : [],
-        balances: [{ entity: result.balanceEntity, action: result.balanceAction }],
+        balances: result.balanceEntity ? [{ entity: result.balanceEntity, action: result.balanceAction }] : [],
       })
       if (result.movementId) {
         void emitWmsEvent('wms.inventory.reconciled', {
@@ -2068,12 +2290,12 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           tenantId: result.tenantId,
           organizationId: result.organizationId,
         }).catch(() => undefined)
-        void emitLowStockEventIfNeeded(
+        void emitLowStockEventSafely(
           resolveEm(ctx),
           ctx,
           { tenantId: result.tenantId, organizationId: result.organizationId },
           result.catalogVariantId,
-        ).catch(() => undefined)
+        )
       }
     }
     return {

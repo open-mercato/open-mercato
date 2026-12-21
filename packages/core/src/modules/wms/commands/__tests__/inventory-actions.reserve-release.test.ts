@@ -49,6 +49,7 @@ const BALANCE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 function createEm() {
   const em = {
+    execute: jest.fn(async () => []),
     findOne: jest.fn(),
     create: jest.fn((_entity: unknown, payload: Record<string, unknown>) => ({
       id: 'generated-id',
@@ -146,6 +147,33 @@ describe('wms inventory reserve command', () => {
   beforeEach(() => {
     findOneWithDecryption.mockReset()
     findWithDecryption.mockReset()
+  })
+
+  it('scopes profile and candidate balances by tenant/org and FIFO movements by tenant on the live reserve command', async () => {
+    const em = createEm()
+    const balance = makeBalance()
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryBalance) return balance
+      if (entity === ProductInventoryProfile) return { tenantId: TENANT, organizationId: ORG, catalogVariantId: VARIANT_ID }
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => entity === InventoryBalance ? [balance] : [])
+
+    await commandRegistry.get('wms.inventory.reserve')!.execute!(makeReserveInput({ quantity: 4 }), createCtx(em))
+
+    const profileCalls = findOneWithDecryption.mock.calls.filter((call) => call[1] === ProductInventoryProfile)
+    expect(profileCalls.length).toBeGreaterThan(0)
+    for (const call of profileCalls) expect(call[2]).toMatchObject({ tenantId: TENANT, organizationId: ORG })
+    const balanceCalls = findWithDecryption.mock.calls.filter((call) => call[1] === InventoryBalance)
+    expect(balanceCalls.length).toBeGreaterThan(0)
+    for (const call of balanceCalls) expect(call[2]).toMatchObject({ tenantId: TENANT, organizationId: ORG })
+    const movementCalls = findWithDecryption.mock.calls.filter((call) => call[1] === InventoryMovement)
+    expect(movementCalls.length).toBeGreaterThan(0)
+    for (const call of movementCalls) {
+      expect(call[2]).toMatchObject({ tenantId: TENANT })
+      expect(call[2]).not.toHaveProperty('organizationId')
+    }
   })
 
   it('reserves stock and returns a reservation id', async () => {
@@ -546,6 +574,39 @@ describe('wms inventory release command', () => {
     expect(result).toMatchObject({ reservationId: RESERVATION_ID })
     expect(Number(balance.quantityReserved)).toBe(0)
     expect(reservation.status).toBe('released')
+    expect(em.flush).toHaveBeenCalled()
+  })
+
+  it('trims only the excess and keeps the remaining hold', async () => {
+    const em = createEm()
+    const reservation = makeReservation()
+    const balance = makeBalance({ quantityReserved: '5' })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID || where?.location === LOCATION_A) return balance
+      }
+      return null
+    })
+
+    const handler = commandRegistry.get('wms.inventory.release')
+    const result = await handler!.execute!(
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        reservationId: RESERVATION_ID,
+        reason: 'manual_release', quantity: 2, rejectIfAllocated: true,
+        reasonCode: 'manual_release',
+        performedBy: USER_ID,
+      },
+      createCtx(em),
+    )
+
+    expect(result).toMatchObject({ reservationId: RESERVATION_ID })
+    expect(Number(balance.quantityReserved)).toBe(3)
+    expect(reservation.status).toBe('active')
+    expect(Number(reservation.quantity)).toBe(3)
     expect(em.flush).toHaveBeenCalled()
   })
 

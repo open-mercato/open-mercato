@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { collectDealTypeFilterTokens, readDealListFilterTreeFromParams } from '../../../lib/dealsListHref'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
@@ -10,9 +11,10 @@ import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
 import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { createEmptyTree, makeRuleTree, makeMultiRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
-import { deserializeTree, deserializeAdvancedFilter, flatToTree, mapDictionaryColorToTone, serializeTree, type FilterFieldDef, type FilterOption as AdvancedFilterOption } from '@open-mercato/shared/lib/query/advanced-filter'
+import { mapDictionaryColorToTone, serializeTree, type FilterFieldDef, type FilterOption as AdvancedFilterOption } from '@open-mercato/shared/lib/query/advanced-filter'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
-import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -43,12 +45,18 @@ import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/u
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import {
+  DictionaryValue,
+  dictionaryValueAppearance,
   type CustomerDictionaryKind,
   type CustomerDictionaryMap,
 } from '../../../lib/dictionaries'
+import { DEAL_TYPE_FILTER_FIELD, DEAL_TYPE_ROUTE_KIND } from '../../../lib/dealTypeConstants'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getDealTypeFilterOptions, isCustomerDictionaryOrganizationRequired } from '../../../components/detail/utils'
 import {
   ensureCustomerDictionary,
   invalidateCustomerDictionary,
+  type CustomerDictionaryQueryData,
 } from '../../../components/detail/hooks/useCustomerDictionary'
 import {
   useCustomFieldDefs,
@@ -121,6 +129,7 @@ type DealRow = {
   id: string
   title: string
   status?: string | null
+  dealType?: string | null
   pipelineStage?: string | null
   pipelineStageId?: string | null
   pipelineId?: string | null
@@ -144,7 +153,7 @@ type DealsResponse = {
 type FilterOption = { value: string; label: string }
 type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
 
-type DictionaryKey = Extract<CustomerDictionaryKind, 'deal-statuses' | 'pipeline-stages'>
+type DictionaryKey = Extract<CustomerDictionaryKind, 'deal-statuses' | 'pipeline-stages' | typeof DEAL_TYPE_ROUTE_KIND>
 
 const PAGE_SIZE = 20
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -207,6 +216,8 @@ function formatGroupedAmount(amount: number | null | undefined): string | null {
 
 export default function CustomersDealsPage() {
   const t = useT()
+  const { payload: chrome } = useBackendChrome()
+  const canManageDeals = hasFeature(chrome?.grantedFeatures, 'customers.deals.manage')
   // Resolved through the component registry so downstream apps can hide a view
   // (or replace the whole switcher) without forking this page.
   const DealsViewTabsRow = useRegisteredComponent<ViewTabsRowProps>(
@@ -245,16 +256,7 @@ export default function CustomersDealsPage() {
   // parallel `useState<AdvancedFilterTree>` (see spec "Migration & Backward
   // Compatibility" → state ownership).
   const initialFilterTree = React.useMemo<AdvancedFilterTree>(() => {
-    if (!searchParams) return createEmptyTree()
-    const record: Record<string, string> = {}
-    searchParams.forEach((value, key) => {
-      if (key.startsWith('filter[')) record[key] = value
-    })
-    const v2 = deserializeTree(record)
-    if (v2) return v2
-    const flat = deserializeAdvancedFilter(record)
-    if (flat) return flatToTree(flat)
-    return createEmptyTree()
+    return readDealListFilterTreeFromParams(searchParams)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   // `filterPanel` lives at the top of the component so derived state below
@@ -291,34 +293,50 @@ export default function CustomersDealsPage() {
   const [selectedPersonIds, setSelectedPersonIds] = React.useState<string[]>(initialPersonIds)
   const [selectedCompanyIds, setSelectedCompanyIds] = React.useState<string[]>(initialCompanyIds)
 
-  const [dictionaryMaps, setDictionaryMaps] = React.useState<Record<DictionaryKey, CustomerDictionaryMap>>({
-    'deal-statuses': {},
-    'pipeline-stages': {},
-  })
-
   const [pipelineNames, setPipelineNames] = React.useState<Record<string, string>>({})
-
-  const fetchDictionaryEntries = React.useCallback(
-    async (kind: DictionaryKey) => {
-      try {
-        const data = await ensureCustomerDictionary(queryClient, kind, scopeVersion)
-        setDictionaryMaps((prev) => ({ ...prev, [kind]: data.map }))
-      } catch {
-        setDictionaryMaps((prev) => ({ ...prev, [kind]: {} }))
-      }
-    },
-    [queryClient, scopeVersion],
-  )
-
+  const [dictionaryState, setDictionaryState] = React.useState<{
+    scopeVersion: number
+    data: Partial<Record<DictionaryKey, CustomerDictionaryQueryData>>
+  }>({ scopeVersion, data: {} })
   React.useEffect(() => {
     let cancelled = false
-    async function loadDictionaries() {
+    async function fetchDictionaryEntries(kind: DictionaryKey) {
+      const data = await ensureCustomerDictionary(queryClient, kind, scopeVersion).catch((error: unknown) => {
+        if (!isCustomerDictionaryOrganizationRequired(error)) {
+          reportTelemetryError(error, { module: 'customers', code: 'customers.deals_list_dictionary_failed' })
+        }
+        return undefined
+      })
       if (cancelled) return
-      await Promise.all([fetchDictionaryEntries('deal-statuses'), fetchDictionaryEntries('pipeline-stages')])
+      setDictionaryState((previous) => ({
+        scopeVersion,
+        data: { ...(previous.scopeVersion === scopeVersion ? previous.data : {}), [kind]: data },
+      }))
     }
-    loadDictionaries().catch(() => {})
+    void fetchDictionaryEntries('deal-statuses')
+    void fetchDictionaryEntries('pipeline-stages')
+    void fetchDictionaryEntries(DEAL_TYPE_ROUTE_KIND)
     return () => { cancelled = true }
-  }, [fetchDictionaryEntries, reloadToken])
+  }, [queryClient, reloadToken, scopeVersion])
+  const dictionaries = dictionaryState.scopeVersion === scopeVersion ? dictionaryState.data : undefined
+  const dealTypeEntries = dictionaries?.[DEAL_TYPE_ROUTE_KIND]?.entries
+  const dictionaryMaps = React.useMemo<Record<DictionaryKey, CustomerDictionaryMap>>(() => {
+    const dealTypeMap: CustomerDictionaryMap = Object.create(null)
+    for (const entry of dealTypeEntries ?? []) dealTypeMap[entry.value] = entry
+    return {
+      'deal-statuses': dictionaries?.['deal-statuses']?.map ?? {},
+      'pipeline-stages': dictionaries?.['pipeline-stages']?.map ?? {},
+      [DEAL_TYPE_ROUTE_KIND]: dealTypeMap,
+    }
+  }, [dealTypeEntries, dictionaries])
+  const dealTypeFilterOptions = React.useMemo(
+    () => getDealTypeFilterOptions(
+      dealTypeEntries ?? [],
+      [...rows.map((row) => row.dealType), ...collectDealTypeFilterTokens(advancedFilterState)],
+      t('customers.deals.dealType.notInList'),
+    ),
+    [advancedFilterState, dealTypeEntries, rows, t],
+  )
   const dictionaryOptions = React.useMemo(() => {
     const toOptions = (map?: CustomerDictionaryMap | null): DictionaryOptionWithTone[] =>
       Object.values(map ?? {})
@@ -467,6 +485,7 @@ export default function CustomersDealsPage() {
   const handleRefresh = React.useCallback(() => {
     void Promise.all([
       invalidateCustomerDictionary(queryClient, 'deal-statuses'),
+      invalidateCustomerDictionary(queryClient, DEAL_TYPE_ROUTE_KIND),
       invalidateCustomerDictionary(queryClient, 'pipeline-stages'),
     ])
     void refetchCustomFieldDefs()
@@ -944,6 +963,26 @@ export default function CustomersDealsPage() {
         },
       },
       {
+        accessorKey: 'dealType',
+        header: t('customers.deals.fields.dealType'),
+        enableSorting: false,
+        meta: {
+          filterType: 'select' as const,
+          filterKey: DEAL_TYPE_FILTER_FIELD,
+          filterOptions: dealTypeFilterOptions,
+          columnChooserGroup: t('customers.columnGroups.basicInfo'),
+          filterGroup: t('customers.columnGroups.deal'),
+        },
+        cell: ({ row }) => (
+          <DictionaryValue
+            value={row.original.dealType}
+            map={dictionaryMaps[DEAL_TYPE_ROUTE_KIND]}
+            appearance={dictionaryValueAppearance(DEAL_TYPE_ROUTE_KIND)}
+            fallback={noValue}
+          />
+        ),
+      },
+      {
         accessorKey: 'pipelineStage',
         header: t('customers.deals.list.columns.pipelineStage'),
         meta: {
@@ -1164,7 +1203,7 @@ export default function CustomersDealsPage() {
       },
       ...customColumns,
     ]
-  }, [customFieldDefs, dictionaryMaps, dictionaryOptions, isDealOverdue, loadOwnerFilterOptions, locale, ownerNames, pipelineNames, resolvedOwnerFilterOptions, t])
+  }, [customFieldDefs, dealTypeFilterOptions, dictionaryMaps, dictionaryOptions, isDealOverdue, loadOwnerFilterOptions, locale, ownerNames, pipelineNames, resolvedOwnerFilterOptions, t])
 
   const { advancedFilterFields } = useAutoDiscoveredFields({ columns, customFieldDefs })
 
@@ -1253,13 +1292,13 @@ export default function CustomersDealsPage() {
           actionsColumnAlign="center"
           title={t('customers.deals.list.title')}
           titleHeadingLevel={1}
-          actions={(
+          actions={canManageDeals ? (
             <Button asChild>
               <Link href="/backend/customers/deals/create">
                 {t('customers.deals.list.actions.new', 'New deal')}
               </Link>
             </Button>
-          )}
+          ) : undefined}
           columns={columns}
           columnChooser={{ auto: true }}
           data={rows}
@@ -1430,7 +1469,7 @@ export default function CustomersDealsPage() {
           emptyState={(
             <ListEmptyState
               entityName={t('customers.deals.entityPlural', 'deals')}
-              createHref="/backend/customers/deals/create"
+              createHref={canManageDeals ? '/backend/customers/deals/create' : undefined}
               createLabel={t('customers.deals.list.actions.new', 'New deal')}
             />
           )}
@@ -1469,6 +1508,7 @@ function mapDeal(item: Record<string, unknown>): DealRow | null {
   if (!id) return null
   const title = typeof item.title === 'string' ? item.title : ''
   const status = typeof item.status === 'string' ? item.status : null
+  const dealType = typeof item.deal_type === 'string' ? item.deal_type : null
   const pipelineStage = typeof item.pipeline_stage === 'string' ? item.pipeline_stage : null
   const pipelineStageId = typeof item.pipeline_stage_id === 'string' ? item.pipeline_stage_id : null
   const pipelineId = typeof item.pipeline_id === 'string' ? item.pipeline_id : null
@@ -1523,6 +1563,7 @@ function mapDeal(item: Record<string, unknown>): DealRow | null {
     id,
     title,
     status,
+    dealType,
     pipelineStage,
     pipelineStageId,
     pipelineId,

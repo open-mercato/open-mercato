@@ -50,7 +50,7 @@ const mockEm = {
 const mockContainer = { resolve: (key: string) => ({
   em: mockEm, storageDriverFactory: { resolveForPartition: mockResolveDriver },
   dataEngine: { flushOrmEntityChanges: jest.fn(async () => undefined) }, queryEngine: null,
-  rbacService: { loadAcl: async () => ({ isSuperAdmin: false, organizations: null }), getEffectiveFeatures: async () => ['documents.edit'] },
+  rbacService: { loadAcl: async () => ({ isSuperAdmin: false, organizations: null }), getEffectiveFeatures: async () => ['documents.edit', 'attachments.view', 'attachments.manage'] },
 })[key] }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: async () => mockAuth }))

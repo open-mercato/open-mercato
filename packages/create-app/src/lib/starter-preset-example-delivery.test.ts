@@ -102,6 +102,11 @@ for (const presetId of PRESET_IDS) {
         existsSync(join(exampleDir, 'README.md')),
         `preset ${presetId} routes the spec gate at src/modules/example/README.md, which must exist`,
       )
+      assert.match(rootInstructions, /CrudForm section policy: `umes` → `extension-branches` → `form-sections\.ts`/)
+      assert.ok(
+        existsSync(join(exampleDir, 'form-sections.ts')),
+        `preset ${presetId} must emit the separate Example form policy entrypoint`,
+      )
       const exampleReadme = readFileSync(join(exampleDir, 'README.md'), 'utf8')
       assert.match(
         exampleReadme,

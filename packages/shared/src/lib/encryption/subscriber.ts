@@ -85,10 +85,6 @@ function isJsonColumnProperty(prop: unknown): boolean {
   return typeof customTypeName === 'string' && customTypeName.toLowerCase().includes('json')
 }
 
-// Encryption is configured on but the service reports disabled — the KMS is
-// unreachable, so this write lands as plaintext. Throttle the warning so a long
-// outage does not flood the log while still leaving an ongoing signal that the
-// fail-open window is open (#5948).
 const ENCRYPTION_PAUSED_WARN_INTERVAL_MS = 60_000
 let lastEncryptionPausedWarnAt = 0
 
@@ -98,7 +94,7 @@ function warnEncryptionPaused(entity: string | undefined): void {
   lastEncryptionPausedWarnAt = now
   try {
     logger.warn(
-      'Tenant data encryption is enabled but the KMS is unavailable - entity writes persist as plaintext until it recovers',
+      'Tenant data encryption is enabled but the KMS is unavailable',
       { entity },
     )
   } catch {
@@ -287,11 +283,11 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
     changeSet?: { payload?: Record<string, unknown> },
   ) {
     const encryptionConfigured = isTenantDataEncryptionEnabled()
-    if (!encryptionConfigured || !this.service.isEnabled()) {
+    if (!encryptionConfigured) {
       debug('⚪️ subscriber.skip', { reason: 'disabled', entity: meta?.className || meta?.name })
-      if (encryptionConfigured) warnEncryptionPaused(meta?.className || meta?.name)
       return
     }
+    if (!this.service.isEnabled()) warnEncryptionPaused(meta?.className || meta?.name)
     const resolvedMeta = this.resolveMeta(meta, target, em)
     const entityId = this.resolveEntityId(resolvedMeta)
     if (!entityId) {
@@ -308,6 +304,7 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
     // pool once every slot is held by such a transaction).
     const encrypted = await this.service.encryptEntityPayload(entityId, target, tenantId, organizationId, {
       em: em as EntityManager | undefined,
+      requireEncryption: true,
     })
     const metaProps: Record<string, unknown> = resolvedMeta?.properties && typeof resolvedMeta.properties === 'object'
       ? resolvedMeta.properties

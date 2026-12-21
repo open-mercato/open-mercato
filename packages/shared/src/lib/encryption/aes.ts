@@ -131,7 +131,7 @@ export function isEncryptedPayloadShape(value: unknown): value is string {
 }
 
 function runAesGcmDecrypt(dek: Buffer, iv: Buffer, ciphertext: Buffer, tag: Buffer): string {
-  const decipher = crypto.createDecipheriv('aes-256-gcm', dek, iv)
+  const decipher = crypto.createDecipheriv('aes-256-gcm', dek, iv, { authTagLength: AES_GCM_TAG_BYTES })
   decipher.setAuthTag(tag)
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8')
 }

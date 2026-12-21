@@ -58,6 +58,12 @@ describe('feature_toggles override mutation guard lifecycle', () => {
     mockFindOne.mockResolvedValue(null)
   })
 
+  it('rejects malformed JSON before guard evaluation', async () => {
+    const response = await PUT(new Request(putRequest().url, { method: 'PUT', body: '{' }))
+    expect(response.status).toBe(400)
+    expect(mockValidateMutation).not.toHaveBeenCalled()
+  })
+
   it('blocks the command when the mutation guard denies the write', async () => {
     mockValidateMutation.mockResolvedValue({ ok: false, status: 403, body: { error: 'blocked-by-guard' } })
 

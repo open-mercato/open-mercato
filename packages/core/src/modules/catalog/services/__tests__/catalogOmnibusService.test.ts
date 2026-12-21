@@ -480,6 +480,15 @@ describe('catalogOmnibusService edge cases', () => {
     expect(result.lowestRow?.id).toBe(earliest.id)
   })
 
+  it('keeps a backoffice preview on the requested price kind', async () => {
+    const config = baseConfig({
+      channels: { [CH_PL]: { presentedPriceKindId: CHANNEL_KIND, countryCode: 'PL', lookbackDays: 7 } },
+    })
+    addRow({ gross: '89.00', recordedAt: '2026-06-05T00:00:00.000Z', priceKindId: PRICE_KIND })
+    const block = await buildService(config).resolveOmnibusBlock(em, ctx({ priceKindId: PRICE_KIND, previewPriceKind: true }), null, true)
+    expect(block).toMatchObject({ presentedPriceKindId: PRICE_KIND, lookbackDays: 7, lowestPriceGross: '89.0000' })
+  })
+
   it('uses the channel lookback and the channel presented price kind', async () => {
     const config = baseConfig({
       channels: { [CH_PL]: { presentedPriceKindId: CHANNEL_KIND, countryCode: 'PL', lookbackDays: 7 } },

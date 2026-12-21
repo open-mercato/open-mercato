@@ -27,10 +27,13 @@ function request(body: unknown): Request {
 // The route takes an advisory lock inside a transaction; the stub keeps the section running
 // without a database, which is the only thing these cases need from it.
 function createEm() {
-  return {
+  const em = {
+    config: { get: () => ({ max: 2 }) },
+    fork: () => em,
     transactional: async <T>(run: (tx: unknown) => Promise<T>): Promise<T> =>
-      run({ getConnection: () => ({ execute: async () => undefined }) }),
+      run({ execute: async () => [{ locked: true }] }),
   }
+  return em
 }
 
 function createProgressService(overrides: Record<string, jest.Mock> = {}) {

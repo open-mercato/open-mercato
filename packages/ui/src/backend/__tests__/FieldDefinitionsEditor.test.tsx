@@ -37,6 +37,16 @@ describe('FieldDefinitionsEditor', () => {
     expect(source).toMatch(/from ['"]\.\.\/\.\.\/primitives\/checkbox-field['"]/)
   })
 
+  it('declares every editor action button as type="button" so it never submits a host form', () => {
+    const source = readEditorSource()
+    const buttonOpenings = source.match(/<Button\b[^>]*>/g) ?? []
+
+    expect(buttonOpenings.length).toBeGreaterThan(0)
+    for (const opening of buttonOpenings) {
+      expect(opening).toMatch(/\btype="button"/)
+    }
+  })
+
   it('assigns a field to a fieldset without triggering a render-time parent update warning', () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
     const handleDefinitionChange = jest.fn()

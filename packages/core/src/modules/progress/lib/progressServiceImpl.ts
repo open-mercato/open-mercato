@@ -13,7 +13,7 @@ import {
 } from './progressService'
 import { PROGRESS_EVENTS } from './events'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { buildProgressOrganizationFilter } from './organizationScope'
+import { buildProgressListVisibilityFilter, buildProgressOrganizationFilter } from './organizationScope'
 
 const DEFAULT_BROADCAST_MIN_INTERVAL_MS = 250
 
@@ -54,8 +54,21 @@ type JobUpdateThrottleEntry = {
   absoluteCountsPending: boolean
 }
 
+// The DOM Event Bridge streams an event with neither organization nor recipient scope to
+// every staff connection in the tenant, while the progress API lists organization-less jobs
+// only to callers with unrestricted organization access. Address such a job's events to its
+// starter; a job nobody started gets a recipient no user matches, so only the top bar's
+// scoped polling surfaces it.
+const UNMATCHABLE_RECIPIENT_USER_ID = '00000000-0000-0000-0000-000000000000'
+
+function buildBroadcastAudience(job: ProgressJob): Record<string, unknown> {
+  if (typeof job.organizationId === 'string' && job.organizationId.length > 0) return {}
+  return { recipientUserId: job.startedByUserId ?? UNMATCHABLE_RECIPIENT_USER_ID }
+}
+
 function buildJobPayload(job: ProgressJob): Record<string, unknown> {
   return {
+    ...buildBroadcastAudience(job),
     jobId: job.id,
     jobType: job.jobType,
     name: job.name,
@@ -280,7 +293,8 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
         }
       }
 
-      const job = em.create(ProgressJob, {
+      const targetEm = ctx.em ?? em
+      const job = targetEm.create(ProgressJob, {
         jobType: input.jobType,
         name: input.name,
         description: input.description,
@@ -296,13 +310,17 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
         status: 'pending',
       })
 
-      await em.persist(job).flush()
+      await targetEm.persist(job).flush()
 
-      await eventBus.emit(PROGRESS_EVENTS.JOB_CREATED, {
-        ...buildJobPayload(job),
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-      })
+      const emitCreated = async () => {
+        await eventBus.emit(PROGRESS_EVENTS.JOB_CREATED, {
+          ...buildJobPayload(job),
+          tenantId: ctx.tenantId,
+          organizationId: ctx.organizationId,
+        })
+      }
+      if (ctx.deferAfterCommit) ctx.deferAfterCommit(emitCreated)
+      else await emitCreated()
 
       return job
     },
@@ -697,6 +715,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       return em.find(ProgressJob, {
         tenantId: ctx.tenantId,
         ...buildProgressOrganizationFilter(ctx),
+        ...buildProgressListVisibilityFilter(ctx.listViewer),
         status: { $in: ['pending', 'running'] },
         parentJobId: null,
       }, {
@@ -710,6 +729,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       return em.find(ProgressJob, {
         tenantId: ctx.tenantId,
         ...buildProgressOrganizationFilter(ctx),
+        ...buildProgressListVisibilityFilter(ctx.listViewer),
         status: { $in: ['completed', 'failed'] },
         finishedAt: { $gte: cutoff },
         parentJobId: null,

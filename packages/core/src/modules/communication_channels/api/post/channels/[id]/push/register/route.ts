@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -124,17 +125,30 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     return NextResponse.json({ ok: true, ...result }, { status: 202 })
   } catch (err) {
     const candidate = err as CrudFormError
-    if (candidate && typeof candidate.status === 'number') {
+    if (typeof candidate?.status === 'number') {
+      if (candidate.status >= 500) {
+        return toRouteErrorResponse(err, {
+          request: req,
+          module: 'communication_channels',
+          code: 'communication_channels.push_registration_failed',
+          status: candidate.status,
+          body: (message) => ({
+            error: message,
+            fieldErrors: candidate.fieldErrors ? { channelId: message } : undefined,
+          }),
+        })
+      }
       return NextResponse.json(
         { error: candidate.message, fieldErrors: candidate.fieldErrors },
         { status: candidate.status },
       )
     }
     logger.error('push register failed for channel', { channelId: id, err })
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Failed to register push' },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'communication_channels',
+      code: 'communication_channels.push_registration_failed',
+    })
   }
 }
 

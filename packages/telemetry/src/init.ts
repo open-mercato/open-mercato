@@ -88,7 +88,10 @@ async function initializeTelemetry(): Promise<void> {
   activeProvider = provider
   disposeLoggerExtension = registerTelemetryLogger(provider)
   disposeRuntime = registerTelemetryRuntime(createRuntime(provider))
-  disposeRuntimeMetrics = startRuntimeMetrics()
+  const runtimeMetricsOptions = isOtlpBackend(provider.name as TelemetryBackendName)
+    ? { intervalMs: env.metricExportIntervalMs }
+    : undefined
+  disposeRuntimeMetrics = startRuntimeMetrics(undefined, runtimeMetricsOptions)
   initialized = true
 
   logger.info('Telemetry initialized', {

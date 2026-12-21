@@ -127,13 +127,20 @@ describe('OrganizationBrandingPage', () => {
 
   it('loads the newly selected organization without retaining the previous file selection', async () => {
     const otherOrganizationId = '33333333-3333-4333-8333-333333333333'
-    const otherBranding = { ...brandingPayload, organizationId: otherOrganizationId, organizationName: 'Other organization' }
+    const otherBranding = {
+      ...brandingPayload,
+      organizationId: otherOrganizationId,
+      organizationName: 'Other organization',
+      logoUrl: '/api/attachments/file/other-organization-logo.png',
+    }
     readApiResultOrThrowMock.mockResolvedValueOnce(brandingPayload).mockResolvedValue(otherBranding)
 
     renderWithProviders(<OrganizationBrandingPage />)
 
     const fileInput = await screen.findByLabelText('Upload logo')
     fireEvent.change(fileInput, { target: { files: [new File(['logo'], 'acme.png', { type: 'image/png' })] } })
+
+    await waitFor(() => expect(screen.getByAltText('Acme logo preview')).toHaveAttribute('src', 'blob:organization-logo-preview'))
 
     act(() => {
       emitOrganizationScopeChanged({ organizationId: otherOrganizationId, tenantId: brandingPayload.tenantId })
@@ -142,7 +149,7 @@ describe('OrganizationBrandingPage', () => {
     expect(await screen.findByText('Other organization')).toBeInTheDocument()
     await waitFor(() => {
       expect(screen.queryByText('Acme')).not.toBeInTheDocument()
-      expect(screen.getByAltText('Other organization logo preview')).toHaveAttribute('src', brandingPayload.logoUrl)
+      expect(screen.getByAltText('Other organization logo preview')).toHaveAttribute('src', otherBranding.logoUrl)
     })
     fireEvent.click(screen.getByRole('button', { name: /Save branding/ }))
     await waitFor(() => expect(apiCallOrThrowMock).toHaveBeenCalled())

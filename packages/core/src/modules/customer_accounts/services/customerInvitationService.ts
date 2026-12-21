@@ -11,6 +11,7 @@ import { generateSecureToken, hashToken } from '@open-mercato/core/modules/custo
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
+import { isOwnedCompanyEntity } from '../lib/customerEntityOwnership'
 
 const BCRYPT_COST = 10
 const INVITATION_TTL_MS = 72 * 60 * 60 * 1000 // 72 hours
@@ -242,15 +243,22 @@ export class CustomerInvitationService {
       scope: { tenantId: string; organizationId: string },
       transactionEm?: EntityManager,
     ) => Promise<boolean>,
+    beforeConsume?: (tenantId: string) => Promise<void>,
   ): Promise<{ user: CustomerUser; invitation: CustomerUserInvitation } | null> {
     const invitation = await this.findByToken(token)
     if (!invitation) return null
     if (!(await isCustomerTenantActive(this.em, invitation.tenantId))) return null
 
+    await beforeConsume?.(invitation.tenantId)
+
     const passwordHash = await hash(password, BCRYPT_COST)
     try {
       const result = await this.em.transactional(async (transactionEm) => {
         const scope = { tenantId: invitation.tenantId, organizationId: invitation.organizationId }
+        const customerEntityId = invitation.customerEntityId || null
+        if (customerEntityId && !await isOwnedCompanyEntity(transactionEm, customerEntityId, scope)) {
+          return null
+        }
         const roleIds = Array.isArray(invitation.roleIdsJson) ? invitation.roleIdsJson : []
         const roles = roleIds.length > 0
           ? await findWithDecryption(
@@ -262,7 +270,7 @@ export class CustomerInvitationService {
                 organizationId: invitation.organizationId,
                 deletedAt: null,
               },
-              { lockMode: LockMode.PESSIMISTIC_READ },
+              { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
               scope,
             )
           : []
@@ -306,7 +314,7 @@ export class CustomerInvitationService {
           displayName: displayName || invitation.displayName || invitation.email,
           tenantId: invitation.tenantId,
           organizationId: invitation.organizationId,
-          customerEntityId: invitation.customerEntityId || null,
+          customerEntityId,
           personEntityId: invitation.personEntityId || null,
           isActive: true,
           emailVerifiedAt: acceptedAt,

@@ -1,3 +1,4 @@
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { attachmentPartitionVisibility, canUseAttachmentPartition, resolveAttachmentPartition } from '../lib/partitionScope'
 import { attachmentErrorSchema } from './openapi'
 import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
@@ -5,9 +6,10 @@ import { assertAttachmentStoragePartitionExists, getAttachmentStoragePolicy } fr
 import { LockMode } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { prepareAttachmentMutation } from '../lib/access-mutation'
-import { throwAttachmentAccessError } from '../lib/access-errors'
-import { createAttachmentAccessContext } from '../lib/access-runner'
+import { attachmentAccessErrorBody, throwAttachmentAccessError } from '../lib/access-errors'
+import { createAttachmentAccessContext, evaluateAttachmentAccess } from '../lib/access-runner'
 import { assertAttachmentOwnerAccess, requiresAttachmentAccessScan, scanAuthorizedAttachments } from '../lib/access-query'
+import { authorizeAttachmentParentEntityRequest } from '../lib/parent-entity-access'
 import { withAttachmentAccessErrors } from '../lib/access-errors'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -227,6 +229,22 @@ async function listRecordAttachments(req: Request) {
   const requestScope = await resolveAttachmentRequestScope(container, auth, req)
   if (requestScope.denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const orgId = requestScope.organizationId
+  const parentAccess = await authorizeAttachmentParentEntityRequest({
+    container,
+    em,
+    auth: { ...auth, orgId },
+    entityId,
+    recordId,
+    action: 'view',
+    tenantId: auth.tenantId,
+    organizationId: orgId,
+  })
+  if (!parentAccess.ok) {
+    return NextResponse.json(
+      await attachmentAccessErrorBody(parentAccess.status),
+      { status: parentAccess.status },
+    )
+  }
   const filter: Record<string, unknown> = { entityId, recordId, tenantId: auth.tenantId! }
   if (orgId) filter.organizationId = orgId
   const orderBy: Record<string, 'ASC' | 'DESC'> = { createdAt: 'DESC', id: 'DESC' }
@@ -283,7 +301,7 @@ async function listRecordAttachments(req: Request) {
           totalPages,
         }
       : {}),
-  }, { headers: protectedScan ? { 'Cache-Control': 'private, no-store' } : undefined })
+  }, { headers: { 'Cache-Control': 'private, no-store' } })
 }
 
 export const GET = withAttachmentAccessErrors(listRecordAttachments)
@@ -355,8 +373,8 @@ async function uploadAttachment(req: Request) {
   }
   const formPayload = buildFormPayload(form)
   const customFieldValues = splitCustomFieldPayload(formPayload).custom
-  const entityId = String(form.get('entityId') || '')
-  const recordId = String(form.get('recordId') || '')
+  const entityId = String(form.get('entityId') || '').trim()
+  const recordId = String(form.get('recordId') || '').trim()
   const fieldKey = String(form.get('fieldKey') || '')
   const file = form.get('file') as unknown as File | null
   if (!entityId || !recordId || !file) return NextResponse.json({ error: 'entityId, recordId and file are required' }, { status: 400 })
@@ -477,7 +495,6 @@ async function uploadAttachment(req: Request) {
     assertAttachmentStoragePartitionExists(false)
     return NextResponse.json({ error: 'Storage partition is not configured.' }, { status: 400 })
   }
-  await ensureAttachmentPartitionProtection(em, partition)
   const requestedPublicOverride =
     typeof partitionOverride === 'string' &&
     partitionOverride.length > 0 &&
@@ -488,6 +505,31 @@ async function uploadAttachment(req: Request) {
   if (requestedPublicOverride) {
     return NextResponse.json({ error: t('attachments.errors.publicPartitionBlocked', 'Public storage partitions cannot be selected explicitly for this upload.') }, { status: 403 })
   }
+  let assignments = assignmentsFromForm.slice()
+  if (entityId !== LIBRARY_ENTITY_ID) {
+    assignments = upsertAssignment(assignments, { type: entityId, id: recordId })
+  }
+  const metadata = mergeAttachmentMetadata(null, { assignments, tags })
+  const attachmentId = randomUUID()
+  assertAttachmentScopeInvariant({ tenantId, organizationId: orgId })
+  // Creating an attachment adds owner links. Apply the same manage policy as reassignment
+  // to the proposed row and every destination before reserving quota or storing bytes.
+  const authorizeOwner = (manager: EntityManager) => evaluateAttachmentAccess({
+    auth: { ...auth, orgId }, context: createAttachmentAccessContext(container), em: manager, partition,
+    attachment: {
+      id: attachmentId, entityId, recordId, partitionCode: partition.code,
+      tenantId, organizationId: orgId, fileName: displayName, mimeType: fileMimeType,
+      storageMetadata: metadata,
+    },
+    action: 'reassign', requireAuthForPublic: true, requireParentEntityAccess: true,
+    requireAllParentEntities: true,
+  })
+  const ownerAccess = await authorizeOwner(em)
+  if (!ownerAccess.ok) {
+    return NextResponse.json(await attachmentAccessErrorBody(ownerAccess.status), { status: ownerAccess.status })
+  }
+
+  await ensureAttachmentPartitionProtection(em, partition)
   const uploadDriver = await storageDriverFactory.resolveForPartition(partition.code, { tenantId, organizationId: orgId })
   const preparedStoragePath = attachmentQuotaService
     ? uploadDriver.prepareStoragePath?.({
@@ -598,13 +640,6 @@ async function uploadAttachment(req: Request) {
     }
   }
 
-  let assignments = assignmentsFromForm.slice()
-  if (entityId !== LIBRARY_ENTITY_ID) {
-    assignments = upsertAssignment(assignments, { type: entityId, id: recordId })
-  }
-  const metadata = mergeAttachmentMetadata(null, { assignments, tags })
-  const attachmentId = randomUUID()
-  assertAttachmentScopeInvariant({ tenantId: auth.tenantId, organizationId: orgId })
   const att = em.create(Attachment, {
     id: attachmentId,
     entityId,
@@ -625,6 +660,8 @@ async function uploadAttachment(req: Request) {
   // custom-field failure cannot leave behind a committed orphan attachment.
   try {
     await em.transactional(async (tx) => {
+      const authorization = await authorizeOwner(tx)
+      if (!authorization.ok) await throwAttachmentAccessError(authorization.status)
       await tx.persist(att).flush()
       if (dataEngine) {
         await setCustomFieldsIfAny({
@@ -651,6 +688,7 @@ async function uploadAttachment(req: Request) {
     } catch (cleanupError) {
       logger.error('Failed to compensate attachment persistence', { err: cleanupError })
     }
+    if (isCrudHttpError(error)) throw error
     return NextResponse.json({ error: 'Failed to save attachment attributes.' }, { status: 500 })
   }
 
@@ -832,7 +870,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Attachment storage configuration rejected by policy', schema: attachmentErrorSchema },
         { status: 400, description: 'Payload validation error', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Attachment violates field constraints', schema: errorSchema },
+        { status: 403, description: 'Owner policy, partition, or field constraints deny the upload', schema: errorSchema },
+        { status: 404, description: 'Attachment owner is unavailable', schema: errorSchema },
+        { status: 504, description: 'Owner authorization timed out', schema: errorSchema },
       ],
     },
     DELETE: {

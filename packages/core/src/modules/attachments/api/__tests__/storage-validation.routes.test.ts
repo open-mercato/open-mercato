@@ -35,7 +35,8 @@ jest.mock('../../lib/documentStructure/purge', () => ({
 }))
 
 const attachment = {
-  id: 'attachment-test', tenantId: 'tenant-test', organizationId: 'org-test',
+  id: 'attachment-test', entityId: 'attachments:library', recordId: 'library-test',
+  tenantId: 'tenant-test', organizationId: 'org-test',
   partitionCode: 'privateAttachments', storageDriver: 'consumer-proof', storagePath: 'provider/file',
   fileName: 'image.png', mimeType: 'image/png', fileSize: 0,
 }
@@ -92,6 +93,7 @@ const validate = jest.fn(({ config }: { config: Readonly<Record<string, unknown>
 function mockResolve<T>(key: string): T {
   const values: Record<string, unknown> = {
     em: mockEm, dataEngine: null, attachmentQuotaService: quota,
+    rbacService: { loadAcl: async () => ({ isSuperAdmin: false, organizations: null }), getEffectiveFeatures: async () => ['attachments.view', 'attachments.manage'] },
     storageDriverFactory: new StorageDriverFactory(mockEm as unknown as EntityManager),
   }
   return values[key] as T

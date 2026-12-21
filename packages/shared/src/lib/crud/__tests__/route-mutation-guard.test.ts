@@ -161,7 +161,65 @@ describe('runRouteMutationGuards', () => {
     )
   })
 
-  it('swallows afterSuccess callback errors so a committed write still succeeds', async () => {
+  it.each([['create', 'create', 'create'], ['custom', 'custom', 'update'], ['custom', 'create', 'create']] as const)(
+    'preserves legacy %s while route %s runs registry %s with the committed resource ID',
+    async (legacyOperation, routeOperation, operation) => {
+      const service = {
+        validateMutation: jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: true }),
+        afterMutationSuccess: jest.fn(),
+      }
+      const guard = makeGuard({
+        id: 'registry',
+        validate: jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: true }),
+        afterSuccess: jest.fn(),
+      })
+      registerStoreGuards([guard])
+      const result = await runRouteMutationGuards({
+        container: makeContainer({ crudMutationGuardService: service }),
+        req: makeRequest(),
+        auth: baseAuth,
+        input: { ...baseInput, operation: routeOperation },
+        legacyOperation,
+        legacyValidationResourceId: '',
+      })
+      expect(service.validateMutation).toHaveBeenCalledWith(expect.objectContaining({
+        operation: legacyOperation, resourceId: '',
+      }))
+      expect(guard.validate).toHaveBeenCalledWith(expect.objectContaining({ operation, resourceId: baseInput.resourceId }))
+      if (!result.ok) throw new Error('expected passed result')
+      await result.runAfterSuccess('committed-id')
+      expect(service.afterMutationSuccess).toHaveBeenCalledWith(expect.objectContaining({ operation: legacyOperation, resourceId: 'committed-id' }))
+      expect(guard.afterSuccess).toHaveBeenCalledWith(expect.objectContaining({ operation, resourceId: 'committed-id' }))
+    },
+  )
+
+  it('keeps the legacy callback resource identity when a create guard receives the committed ID', async () => {
+    const service = {
+      validateMutation: jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: true }),
+      afterMutationSuccess: jest.fn(),
+    }
+    const guard = makeGuard({
+      id: 'registry',
+      validate: jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: true }),
+      afterSuccess: jest.fn(),
+    })
+    registerStoreGuards([guard])
+    const result = await runRouteMutationGuards({
+      container: makeContainer({ crudMutationGuardService: service }),
+      req: makeRequest(),
+      auth: baseAuth,
+      input: { ...baseInput, resourceId: 'legacy-organization-id', operation: 'create' },
+      legacyOperation: 'create',
+    })
+
+    if (!result.ok) throw new Error('expected passed result')
+    await result.runAfterSuccess('committed-label-id', 'legacy-organization-id')
+
+    expect(service.afterMutationSuccess).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'legacy-organization-id' }))
+    expect(guard.afterSuccess).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'committed-label-id' }))
+  })
+
+  it('reports afterSuccess errors without failing the committed write during a telemetry outage', async () => {
     loggerError.mockClear()
     const guard = makeGuard({
       id: 'throwing-after-guard',

@@ -1,16 +1,25 @@
 // Note: Generated files and DI container are imported statically to avoid ESM/CJS interop issues.
 // Commands that need to run before generation (e.g., `init`) handle missing modules gracefully.
 
+import { buildNextStartArgs } from './lib/next-start-args'
+import { assertTenantEncryptionKeyConfigured, DEV_SERVER_CHILD_ENV } from '@open-mercato/shared/lib/encryption/keyRequirement'
 import { registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { redactCliArgs, redactCliText } from './lib/cli-output'
 import { formatInitSummary } from './lib/init-summary'
-import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
+import {
+  createInitTranslator,
+  resolveInitDerivedSecrets,
+  resolveInitSuperadminCredentials,
+  resolveInitSuperadminDisplayPassword,
+} from './lib/init-secrets'
 import { decideExistingDatabase, formatSkipIfInitializedMessage } from './lib/init-existing-database'
 import {
   resolveAutoSpawnWorkersMode,
@@ -36,7 +45,9 @@ import {
   startInProcessGenerateWatcher,
   type GenerateWatcherHandle,
 } from './lib/in-process-generate-watcher'
-import { runGenerateChildProcess } from './lib/generate-child-process'
+import type { GenerateWatchPlan, GenerateWatchSnapshot } from './lib/generate-watch-plan'
+import type { GenerateWatchModuleTarget } from './lib/generate-watch-events'
+import { readGenerateWatchRequest, runGenerateChildProcess } from './lib/generate-child-process'
 import {
   resolveGenerateWatcherMode,
   type GenerateWatcherMode,
@@ -254,18 +265,10 @@ const SENSITIVE_MODULE_CLI_OPTIONS_BY_COMMAND = new Map<string, string[]>([
   ['seeds:load', ['--key']],
 ])
 
-function redactSensitiveModuleCliArgs(args: string[], commandKey: string): string[] {
+function getSensitiveModuleCliOptions(commandKey: string): ReadonlySet<string> {
   const sensitive = new Set(SENSITIVE_MODULE_CLI_OPTIONS)
   for (const option of SENSITIVE_MODULE_CLI_OPTIONS_BY_COMMAND.get(commandKey) ?? []) sensitive.add(option)
-  return args.map((argument, index) => {
-    const separatorIndex = argument.indexOf('=')
-    if (separatorIndex > 0) {
-      const option = argument.slice(0, separatorIndex)
-      if (sensitive.has(option)) return `${option}=****`
-    }
-    if (index > 0 && sensitive.has(args[index - 1]!)) return '****'
-    return argument
-  })
+  return sensitive
 }
 
 function formatInitFailureMessage(error: unknown): string {
@@ -843,33 +846,15 @@ async function runPostGenerateStructuralInvalidation(quiet: boolean): Promise<vo
   }
 }
 
-/** Full one-shot suite; long-lived watchers invoke this in a disposable CLI process. */
-async function runGeneratorSuite(quiet: boolean): Promise<boolean> {
-  const { createResolver } = await import('./lib/resolver')
-  const {
-    generateEntityIds,
-    generateModuleRegistries,
-    generateModuleEntities,
-    generateModuleDi,
-    generateModulePackageSources,
-    generateOpenApi,
-    generateWebResearchAdapters,
-  } = await import('./lib/generators')
-  const resolver = createResolver()
-  const results = [
-    await generateEntityIds({ resolver, quiet }),
-    ...(await generateModuleRegistries({ resolver, quiet })),
-    await generateModuleEntities({ resolver, quiet }),
-    await generateModuleDi({ resolver, quiet }),
-    await generateModulePackageSources({ resolver, quiet }),
-    await generateWebResearchAdapters({ resolver, quiet }),
-    await generateOpenApi({ resolver, quiet }),
-  ]
-  return results.some((result) => (result?.filesWritten.length ?? 0) > 0)
-}
 
-async function runGeneratorSuiteWithStructuralInvalidation(quiet: boolean): Promise<void> {
-  const generatedFilesChanged = await runGeneratorSuite(quiet)
+async function runGeneratorSuiteWithStructuralInvalidation(
+  quiet: boolean,
+  plan?: GenerateWatchPlan,
+  onOpenApiCascade?: (reason: string) => void,
+): Promise<void> {
+  // Keep the generator/compiler graph out of ordinary CLI and server bootstrap.
+  const { runGenerateWatchSuite } = await import('./lib/generate-watch-runner')
+  const generatedFilesChanged = await runGenerateWatchSuite(quiet, plan, undefined, onOpenApiCascade)
   if (!generatedFilesChanged) {
     if (!quiet) {
       console.log('[generate] Generated outputs unchanged; skipping structural invalidation.')
@@ -879,7 +864,7 @@ async function runGeneratorSuiteWithStructuralInvalidation(quiet: boolean): Prom
   await runPostGenerateStructuralInvalidation(quiet)
 }
 
-async function runWatchGeneratorSuite(): Promise<void> {
+async function runWatchGeneratorSuite(plan: GenerateWatchPlan | undefined, logCascade: boolean): Promise<void> {
   // Keep resolver setup behind command dispatch; other CLI modes do not need it.
   const { resolveEnvironment } = await import('./lib/resolver')
   const { rootDir, appDir } = resolveEnvironment()
@@ -887,64 +872,104 @@ async function runWatchGeneratorSuite(): Promise<void> {
     mercatoBin: resolveInstalledBinary([rootDir, appDir], '@open-mercato/cli/bin/mercato'),
     cwd: process.cwd(),
     quiet: true,
+    watchRequest: { plan, logCascade },
   })
 }
 
-/**
- * Builds the event-gated structural fingerprint runtime used by generate
- * watchers. Filesystem events mark the tree dirty; the existing full content
- * checksum remains the final authority and the fallback when watching fails.
- */
+/** Shared snapshot and event runtime for standalone and embedded watchers. */
 async function createGenerateWatchRuntime(quiet = false) {
+  // Compiler-backed discovery is only needed by the generation watcher.
   const [
     { createResolver },
-    { calculateGenerateWatchStructureChecksum },
+    {
+      collectGenerateWatchStructureSnapshot,
+      createGenerateWatchStructureCache,
+      diffGenerateWatchStructureSnapshots,
+    },
+    { planGenerateWatchChanges },
     { createGenerateWatchChangeSignal, resolveGenerateWatchTargets },
     { resolveStandaloneSourceMirrorBase },
+    { getOpenApiWatchInputs },
+    { getWebResearchAdapterWatchInputs },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
+    import('./lib/generate-watch-plan'),
     import('./lib/generate-watch-events'),
     import('./lib/generators/scanner'),
+    import('./lib/generators/openapi'),
+    import('./lib/generators/web-research-adapters'),
   ])
+
+  let latestSnapshot: GenerateWatchSnapshot | undefined
+  const structureCache = createGenerateWatchStructureCache()
 
   const collectWatchState = () => {
     const resolver = createResolver()
-    const moduleRoots: Array<{
-      appBase: string
-      pkgBase: string
-      watchPackageBase: boolean
-    }> = []
+    const moduleRoots: Array<GenerateWatchModuleTarget & { moduleId: string; from?: string }> = []
+    const additionalInputs = new Set<string>()
+    const outputDirectories = new Set<string>([resolver.getOutputDir()])
+    for (const directory of [resolver.getRootDir(), resolver.getAppDir()]) {
+      for (const fileName of ['package.json', 'tsconfig.json', 'tsconfig.base.json', 'yarn.lock', 'package-lock.json', 'pnpm-lock.yaml']) {
+        additionalInputs.add(path.join(directory, fileName))
+      }
+    }
+    const adapterInputs = getWebResearchAdapterWatchInputs(resolver)
+    const openapiInputs = getOpenApiWatchInputs(resolver)
     const watchAppPackageFallbacks = resolver.isMonorepo()
     for (const entry of resolver.loadEnabledModules()) {
+      if (watchAppPackageFallbacks) {
+        outputDirectories.add(resolver.getPackageOutputDir(entry.from ?? '@open-mercato/core'))
+      }
       const roots = resolver.getModulePaths(entry)
+      const watchPackageBase = entry.from !== '@app' || watchAppPackageFallbacks
+      // Monorepo modules generate from source; their compiled dist trees are build output.
+      const compiledBase = watchAppPackageFallbacks && !roots.pkgBase.includes(`${path.sep}dist${path.sep}`) ? [] : ['dist']
+      const additionalModuleBases = watchPackageBase
+        ? ['src', ...compiledBase].map((folder) => path.join(resolver.getPackageRoot(entry.from), folder, 'modules', entry.id))
+        : []
       moduleRoots.push({
         ...roots,
-        watchPackageBase: entry.from !== '@app' || watchAppPackageFallbacks,
+        moduleId: entry.id,
+        from: entry.from,
+        watchPackageBase,
+        additionalModuleBases,
       })
     }
     return {
       modulesFile: resolver.getModulesConfigPath(),
       moduleRoots,
+      additionalInputs: [...additionalInputs],
+      openapiInputs,
+      webResearchAdapterInputs: adapterInputs.manifestPaths,
+      webResearchAdapterFullReasons: adapterInputs.fullReasons,
+      shallowDirectories: adapterInputs.directoryPaths,
+      appSourceDir: path.join(resolver.getAppDir(), 'src'),
+      outputDir: resolver.getOutputDir(),
+      outputDirectories: [...outputDirectories].sort((left, right) => left.localeCompare(right)),
     }
   }
 
   return {
-    computeStructureChecksum: async () => {
-      return calculateGenerateWatchStructureChecksum(collectWatchState())
+    computeStructureChecksum: () =>
+      collectGenerateWatchStructureSnapshot(collectWatchState(), structureCache).checksum,
+    incremental: {
+      capture: () => {
+        latestSnapshot = collectGenerateWatchStructureSnapshot(collectWatchState(), structureCache)
+        return latestSnapshot
+      },
+      plan: (previous: GenerateWatchSnapshot, next: GenerateWatchSnapshot) =>
+        planGenerateWatchChanges(diffGenerateWatchStructureSnapshots(previous, next), next.fullReasons),
     },
     changeSignal: createGenerateWatchChangeSignal({
       onSkippedDirectory: quiet
         ? undefined
         : (directory) => console.log(`[generate:watch] Skipping missing watch directory: ${directory}`),
-      getWatchTargets: () => {
-        const state = collectWatchState()
-        return resolveGenerateWatchTargets({
-          modulesFile: state.modulesFile,
-          moduleRoots: state.moduleRoots,
-          resolveSourceMirrorBase: resolveStandaloneSourceMirrorBase,
-        })
-      },
+      getWatchTargets: () => resolveGenerateWatchTargets({
+        ...collectWatchState(),
+        snapshot: latestSnapshot,
+        resolveSourceMirrorBase: resolveStandaloneSourceMirrorBase,
+      }),
     }),
   }
 }
@@ -1230,7 +1255,7 @@ export async function run(argv = process.argv) {
         }
       }
 
-      const { email, password, skipPasswordPolicy } = credentials ?? resolveInitSuperadminCredentials(initArgs)
+      const { email, password, skipPasswordPolicy, isDemoOwner } = credentials ?? resolveInitSuperadminCredentials(initArgs)
 
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
@@ -1295,9 +1320,7 @@ export async function run(argv = process.argv) {
       // unset, so without this the summary banner (which reads adminEmailDerived/
       // employeeEmailDerived directly) and the actually-seeded accounts silently disagree
       // for any --email domain other than acme.com (#5806). Skip when --no-demo-users
-      // (no accounts are created) or when the derived address equals the superadmin's
-      // own email — otherwise deactivateDemoUsersIfSelfOnboardingEnabled would treat
-      // the superadmin as a demo account and lock them out.
+      // is set or when the derived address already belongs to the setup owner.
       const primaryEmailLower = email.trim().toLowerCase()
       if (
         !skipDemoUsers &&
@@ -1333,6 +1356,7 @@ export async function run(argv = process.argv) {
       if (skipPasswordPolicy) {
         setupArgs.push('--skip-password-policy')
       }
+      if (isDemoOwner) Object.defineProperty(setupArgs, BOOTSTRAP_DEMO_OWNER, { value: true })
       await runModuleCommand(allModules, 'auth', 'setup', setupArgs)
       // Query DB to get tenant/org IDs using pg directly
       const { Client } = await import('pg')
@@ -1472,27 +1496,30 @@ export async function run(argv = process.argv) {
         console.log('')
       }
 
-      const adminPasswordOverride = derivedSecrets.adminPassword
-      const employeePasswordOverride = derivedSecrets.employeePassword
-      const createdUsers: Array<{ label: string; icon: string; email: string }> = []
-      const createdPasswords = new Map<string, string>()
-      const pushUser = (label: string, icon: string, value: string | null, passwordValue: string) => {
+      const createdUsers: Array<{ label: string; icon: string; email: string; password: string }> = []
+      const pushUser = (label: string, icon: string, value: string | null, password: string) => {
         if (!value) return
         if (createdUsers.some((entry) => entry.email.toLowerCase() === value.toLowerCase())) return
-        createdUsers.push({ label, icon, email: value })
-        createdPasswords.set(value.toLowerCase(), passwordValue)
+        createdUsers.push({ label, icon, email: value, password })
       }
       pushUser('Superadmin', '👑', email, password)
       if (!skipDemoUsers) {
-        pushUser('Admin', '🧰', adminEmailDerived, adminPasswordOverride ?? password)
-        pushUser('Employee', '👷', employeeEmailDerived, employeePasswordOverride ?? password)
+        pushUser('Admin', '🧰', adminEmailDerived, derivedSecrets.adminPassword ?? password)
+        pushUser('Employee', '👷', employeeEmailDerived, derivedSecrets.employeePassword ?? password)
       }
+      console.log(`🎉 ${createInitTranslator(process.env)('cli.init.complete')}\n`)
       const summaryColor = parseBooleanToken(process.env.OM_INIT_SUMMARY_COLOR)
       const summaryColumns = Number(process.env.OM_INIT_SUMMARY_COLUMNS ?? process.stdout.columns)
+      const integrationMode = parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
+      const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
       const summary = formatInitSummary({
         users: createdUsers.map((entry) => ({
           ...entry,
-          password: createdPasswords.get(entry.email.toLowerCase()) ?? password,
+          password: integrationMode
+            ? '[redacted]'
+            : isProduction
+              ? entry.email.toLowerCase() === email.toLowerCase() ? resolveInitSuperadminDisplayPassword(entry.password) : '****'
+              : entry.password,
         })),
         autoStart: parseBooleanToken(process.env.OM_INIT_DEV_AUTOSTART) === true,
         columns: summaryColumns,
@@ -1502,7 +1529,7 @@ export async function run(argv = process.argv) {
 
       return 0
     } catch (error: unknown) {
-      console.error('❌ Initialization failed:', formatInitFailureMessage(error))
+      console.error('❌ Initialization failed:', redactCliText(formatInitFailureMessage(error), parts))
       return 1
     }
   }
@@ -2057,7 +2084,11 @@ export async function run(argv = process.argv) {
           const quiet = args.includes('--quiet') || args.includes('-q')
 
           if (!quiet) console.log('Running all generators...')
-          await runGeneratorSuiteWithStructuralInvalidation(quiet)
+          const watchRequest = readGenerateWatchRequest()
+          await runGeneratorSuiteWithStructuralInvalidation(quiet, watchRequest?.plan,
+            watchRequest?.logCascade
+              ? (reason) => console.log(`[generate:watch] Cascading; groups=openapi; reason=${reason}`)
+              : undefined)
           if (!quiet) console.log('All generators completed.')
         },
       },
@@ -2076,7 +2107,9 @@ export async function run(argv = process.argv) {
             skipInitial,
             quiet,
             ...generateWatchRuntime,
-            runGenerators: runWatchGeneratorSuite,
+            runGenerators: async (_reason, plan) => {
+              await runWatchGeneratorSuite(plan, !quiet)
+            },
           })
 
           const shutdownSignals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM']
@@ -2405,6 +2438,7 @@ export async function run(argv = process.argv) {
             while (!stopping) {
               envReloader.reload()
               const runtimeEnv = buildServerProcessEnvironment(process.env)
+              runtimeEnv[DEV_SERVER_CHILD_ENV] = String(process.pid)
               // buildServerProcessEnvironment forces NODE_ENV=production, so the
               // logging facade's dev defaults (pretty output, debug level) never
               // apply to the spawned Next.js/worker/scheduler processes on their
@@ -2559,7 +2593,9 @@ export async function run(argv = process.argv) {
                   skipInitial: true,
                   quiet: false,
                   ...generateWatchRuntime,
-                  runGenerators: runWatchGeneratorSuite,
+                  runGenerators: async (_reason, plan) => {
+                    await runWatchGeneratorSuite(plan, true)
+                  },
                 })
               } else {
                 console.log('[server] Legacy out-of-process generate watcher selected via OM_DEV_GENERATE_WATCH_MODE=legacy — expect the dev orchestrator to spawn `mercato generate watch --skip-initial`.')
@@ -2609,6 +2645,8 @@ export async function run(argv = process.argv) {
           applyEventsSingleDeliveryGuard({ processEnv: process.env, runtimeEnv, autoSpawnWorkersMode })
           // Throws on single-instance strategies under a multi-instance topology,
           // aborting before the start lock is acquired or any process is spawned.
+          delete runtimeEnv[DEV_SERVER_CHILD_ENV]
+          assertTenantEncryptionKeyConfigured(runtimeEnv)
           assertSingleInstanceStrategies(runtimeEnv)
           const schedulerCommand = lookupModuleCommand(getCliModules(), 'scheduler', 'start')
           const serverStartLock = acquireServerStartLock(appDir, {
@@ -2679,7 +2717,7 @@ export async function run(argv = process.argv) {
 
           try {
             // Start Next.js production server
-            const nextProcess = spawn('node', [nextBin, 'start'], {
+            const nextProcess = spawn('node', buildNextStartArgs(nextBin, runtimeEnv), {
               stdio: 'inherit',
               env: runtimeEnv,
               cwd: appDir,
@@ -2825,6 +2863,9 @@ export async function run(argv = process.argv) {
     return 0
   }
 
+  if (!helpRequested && ['queue:worker', 'scheduler:start', 'search:worker', 'ai_assistant:mcp:serve', 'ai_assistant:mcp:serve-http', 'workflows:start-worker', 'channel_discord:start-gateway'].includes(`${modName}:${cmdName}`)) {
+    assertTenantEncryptionKeyConfigured()
+  }
   const mod = all.find((m) => m.id === modName)
   if (!mod) {
     console.error(`❌ Module not found: "${modName}"`)
@@ -2865,12 +2906,14 @@ export async function run(argv = process.argv) {
 
   if (!quietGeneration) console.log('')
   const started = Date.now()
+  const sensitiveOptions = getSensitiveModuleCliOptions(`${modName}:${cmdName}`)
   if (!quietGeneration) {
     const commandArgs = modName === 'deploy' && cmdName === 'railway'
       ? (await import('./lib/deploy/railway/options')).redactRailwayCliArgs(rest)
       : rest
-    const loggedArgs = redactSensitiveModuleCliArgs(commandArgs, `${modName}:${cmdName}`)
-    console.log(`🚀 Running ${modName}:${cmdName} ${loggedArgs.join(' ')}`)
+    const loggedArgs = redactCliArgs(rest, sensitiveOptions)
+      .map((argument, index) => argument === rest[index] ? commandArgs[index]! : argument)
+    console.log(`🚀 Running ${modName}:${cmdName} ${redactCliText(loggedArgs.join(' '), [], {})}`)
   }
   try {
     const commandExitCode = await runWithCapturedExitCode(async () => {
@@ -2881,8 +2924,9 @@ export async function run(argv = process.argv) {
       console.log(`⏱️ Done in ${ms}ms`)
     }
     return commandExitCode
-  } catch (e: any) {
-    console.error(`💥 Failed: ${formatCliFailureMessage(modName, cmdName, e)}`)
+  } catch (error: unknown) {
+    const message = redactCliText(formatCliFailureMessage(modName, cmdName, error), rest, process.env, sensitiveOptions)
+    console.error(`💥 Failed: ${message}`)
     return 1
   }
 }

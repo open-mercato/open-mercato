@@ -88,6 +88,39 @@ describe('price cross-field validators', () => {
   })
 })
 
+describe('price customer group clearing', () => {
+  const priceId = '66666666-6666-4666-8666-666666666666'
+  const groupId = '88888888-8888-4888-8888-888888888888'
+
+  it('accepts customerGroupId: null on update so a deleted or unwanted group can be cleared', () => {
+    const result = priceUpdateSchema.safeParse({
+      id: priceId,
+      customerGroupId: null,
+    })
+    expect(result.success).toBe(true)
+    if (result.success) {
+      expect(result.data.customerGroupId).toBeNull()
+    }
+  })
+
+  it('keeps customerGroupId optional and validates UUIDs on update', () => {
+    const omitted = priceUpdateSchema.safeParse({ id: priceId })
+    expect(omitted.success).toBe(true)
+    if (omitted.success) {
+      expect(omitted.data).not.toHaveProperty('customerGroupId')
+    }
+
+    const withUuid = priceUpdateSchema.safeParse({ id: priceId, customerGroupId: groupId })
+    expect(withUuid.success).toBe(true)
+    if (withUuid.success) {
+      expect(withUuid.data.customerGroupId).toBe(groupId)
+    }
+
+    expect(priceUpdateSchema.safeParse({ id: priceId, customerGroupId: '' }).success).toBe(false)
+    expect(priceUpdateSchema.safeParse({ id: priceId, customerGroupId: 'not-a-uuid' }).success).toBe(false)
+  })
+})
+
 describe('price kind update schema', () => {
   const priceKindId = '77777777-7777-4777-8777-777777777777'
 

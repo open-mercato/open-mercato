@@ -64,6 +64,19 @@ function makeQuery(items: AvailabilityQuery['items'], overrides: Partial<Availab
 }
 
 describe('computeAvailability — sellable quantity (R1)', () => {
+  it('only sums balances belonging to a live warehouse in the same scope', async () => {
+    const { em, execute } = makeEm()
+    const resolveMany = jest.fn().mockResolvedValue([overlay()])
+    await computeAvailability(em, makeContainer(resolveMany), makeQuery([
+      { catalogProductId: 'p1', catalogVariantId: 'v1', quantity: 1 },
+    ]))
+
+    expect(execute).toHaveBeenCalledWith(
+      expect.stringMatching(/join wms_warehouses w\s+on w\.id = b\.warehouse_id\s+and w\.tenant_id = b\.tenant_id\s+and w\.organization_id = b\.organization_id\s+and w\.deleted_at is null/),
+      [ORG, TENANT, 'v1'],
+    )
+  })
+
   it('subtracts safety stock once per variant after aggregating across 4 locations with asymmetric balances', async () => {
     const { em } = makeEm({
       balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '20' }],
@@ -385,5 +398,19 @@ describe('computeAvailability — no policy service registered (availability eje
     expect(result.byItem['p1:v1'].state).toBe('in_stock')
     expect(result.byItem['p2:v2'].state).toBe('not_tracked')
     expect(result.byItem['p2:v2'].canFulfil).toBe(true)
+  })
+})
+
+describe('computeAvailability — location eligibility', () => {
+  it('ignores archived locations', async () => {
+    const { em, execute } = makeEm({ balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '5' }] })
+    const resolveMany = jest.fn().mockResolvedValue([overlay()])
+    await computeAvailability(em, makeContainer(resolveMany), makeQuery([
+      { catalogProductId: 'p1', catalogVariantId: 'v1', quantity: 1 },
+    ]))
+    const balanceCall = execute.mock.calls.find(([sql]) => String(sql).includes('wms_inventory_balances'))
+    const balanceSql = String(balanceCall?.[0] ?? '').replace(/\s+/g, ' ')
+    expect(balanceSql).toContain('join wms_warehouse_locations loc on loc.id = b.location_id')
+    expect(balanceSql).toContain('loc.deleted_at is null')
   })
 })

@@ -1,3 +1,6 @@
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { test, expect, type APIRequestContext, type Locator, type Page, type Request } from '@playwright/test'
 import {
   openWorkflowDetailsDrawer,
@@ -242,6 +245,7 @@ test.describe('TC-LOCK-OSS-044: workflows definition + custom-entity optimistic-
    */
   test('ENT-01 stale custom-entity record update is refused with a 409 conflict', async ({ page }) => {
     const token = await getAuthToken(page.request, 'admin')
+    const fixtureScope = getTokenContext(token)
     const stamp = Date.now()
     const entityId = `qa_lock_044:rec_${stamp}`
     const fieldKey = 'qa_value'

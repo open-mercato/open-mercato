@@ -2,6 +2,10 @@ import { z } from "zod";
 import type { EntityManager } from "@mikro-orm/postgresql";
 import { makeCrudRoute } from "@open-mercato/shared/lib/crud/factory";
 import { CrudHttpError } from "@open-mercato/shared/lib/crud/errors";
+import {
+  OPTIMISTIC_LOCK_CONFLICT_CODE,
+  OPTIMISTIC_LOCK_CONFLICT_ERROR,
+} from "@open-mercato/shared/lib/crud/optimistic-lock-headers";
 import { extractAllCustomFieldEntries } from "@open-mercato/shared/lib/crud/custom-fields";
 import { resolveTranslations } from "@open-mercato/shared/lib/i18n/server";
 import {
@@ -19,6 +23,12 @@ import {
   productCreateSchema,
   productUpdateSchema,
 } from "../../data/validators";
+import {
+  offerChangesHeader,
+  offerChangesProtocol,
+  offerChangesResultSchema,
+  offerProtocolMismatch,
+} from "../../lib/offerChangesProtocol";
 import { parseScopedCommandInput, resolveCrudRecordId } from "../utils";
 import { splitCustomFieldPayload } from "@open-mercato/shared/lib/crud/custom-fields";
 import { E } from "#generated/entities.ids.generated";
@@ -57,11 +67,15 @@ import {
 } from "../../lib/productFilters";
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { parseBooleanWithDefault } from "@open-mercato/shared/lib/boolean";
 
 const logger = createLogger('catalog')
 const rawBodySchema = z.object({}).passthrough();
 
-const listSchema = catalogProductFilterQuerySchema;
+const listSchema = catalogProductFilterQuerySchema.extend({
+  exactOrganizationId: z.string().uuid().optional(),
+  exactTenantId: z.string().uuid().optional(),
+});
 
 type ProductsQuery = CatalogProductFilterQuery;
 
@@ -128,6 +142,7 @@ type ProductListItem = Record<string, unknown> & {
   custom_fieldset_code?: string | null;
   option_schema_id?: string | null;
   offers?: Array<Record<string, unknown>>;
+  offerChangesProtocol?: typeof offerChangesProtocol;
   channelIds?: string[];
   categories?: Array<Record<string, unknown>>;
   categoryIds?: string[];
@@ -419,6 +434,7 @@ async function decorateProductsAfterList(
       "catalogPricingService",
     );
 
+    const advertiseOfferChanges = parseBooleanWithDefault(process.env.OM_CATALOG_OFFER_CHANGES_ADVERTISE, false);
     const pricingEntries: Array<{ rows: PriceRow[]; context: PricingContext } | null> = [];
     for (const item of items) {
       const id = typeof item.id === "string" ? item.id : null;
@@ -428,6 +444,7 @@ async function decorateProductsAfterList(
       }
       const offerEntries = offersByProduct.get(id) ?? [];
       item.offers = offerEntries;
+      if (advertiseOfferChanges) item.offerChangesProtocol = offerChangesProtocol;
       const channelIds = Array.from(
         new Set(
           offerEntries
@@ -641,7 +658,11 @@ const crud = makeCrudRoute({
       createdAt: F.created_at,
       updatedAt: F.updated_at,
     },
-    buildFilters: buildProductFilters,
+    buildFilters: async (query, ctx) => ({
+      ...await buildProductFilters(query, ctx),
+      ...(query.exactOrganizationId ? { organization_id: { $eq: query.exactOrganizationId } } : {}),
+      ...(query.exactTenantId ? { tenant_id: { $eq: query.exactTenantId } } : {}),
+    }),
     transformItem: (item: ProductListItem | null | undefined) => {
       if (!item) return item;
       const normalized = { ...item };
@@ -700,6 +721,10 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations();
+        const marked = ctx.request?.headers.get(offerChangesHeader) === offerChangesProtocol;
+        if (marked !== (raw?.offerChanges !== undefined)) {
+          throw new CrudHttpError(409, offerProtocolMismatch);
+        }
         const parsed = parseScopedCommandInput(
           productUpdateSchema,
           raw ?? {},
@@ -714,6 +739,10 @@ const crud = makeCrudRoute({
       response: ({ result }) => ({
         ok: true,
         updatedAt: result?.updatedAt ?? null,
+        ...(result?.offerChangesProtocol === offerChangesProtocol && {
+          offers: result.offers,
+          offerChangesProtocol,
+        }),
       }),
     },
     delete: {
@@ -738,7 +767,13 @@ const crud = makeCrudRoute({
 
 export const GET = crud.GET;
 export const POST = crud.POST;
-export const PUT = crud.PUT;
+export function PUT(request: Request) {
+  const protocol = request.headers.get(offerChangesHeader);
+  if (protocol !== null && protocol !== offerChangesProtocol) {
+    return Response.json(offerProtocolMismatch, { status: 409 });
+  }
+  return crud.PUT(request);
+}
 export const DELETE = crud.DELETE;
 
 const productListItemSchema = z.object({
@@ -808,6 +843,7 @@ const productListItemSchema = z.object({
   created_at: z.string().nullable().optional(),
   updated_at: z.string().nullable().optional(),
   offers: z.array(z.record(z.string(), z.unknown())).optional(),
+  offerChangesProtocol: offerChangesResultSchema.shape.offerChangesProtocol.optional(),
   channelIds: z.array(z.string()).optional(),
   categories: z.array(z.record(z.string(), z.unknown())).optional(),
   categoryIds: z.array(z.string()).optional(),
@@ -833,8 +869,10 @@ export const openApi = createCatalogCrudOpenApi({
     schema: productUpdateSchema,
     responseSchema: defaultOkResponseSchema.extend({
       updatedAt: z.string().nullable().optional(),
+      offers: offerChangesResultSchema.shape.offers.optional(),
+      offerChangesProtocol: offerChangesResultSchema.shape.offerChangesProtocol.optional(),
     }),
-    description: "Updates an existing product by id.",
+    description: "Updates an existing product by id. Versioned offer changes require the x-om-ext-catalog-offer-changes-protocol request header with value catalog.product.offer-changes/v1.",
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),
@@ -842,3 +880,22 @@ export const openApi = createCatalogCrudOpenApi({
     description: "Deletes a product by id.",
   },
 });
+
+if (openApi.methods.PUT) {
+  openApi.methods.PUT.errors = [{
+    status: 409,
+    description: "The product or offer has changed, or the request's offer changes protocol does not match.",
+    schema: z.union([
+      z.object({
+        error: z.literal(OPTIMISTIC_LOCK_CONFLICT_ERROR),
+        code: z.literal(OPTIMISTIC_LOCK_CONFLICT_CODE),
+        currentUpdatedAt: z.string(),
+        expectedUpdatedAt: z.string(),
+      }),
+      z.object({
+        error: z.literal(offerProtocolMismatch.error),
+        code: z.literal(offerProtocolMismatch.code),
+      }),
+    ]),
+  }];
+}

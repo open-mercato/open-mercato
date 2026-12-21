@@ -1,3 +1,4 @@
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { buildChanges, requireId, parseWithCustomFields, setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
@@ -28,6 +29,8 @@ import {
 import { loadCustomFieldSnapshot, buildCustomFieldResetMap } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import { E } from '#generated/entities.ids.generated'
+import { assertOfferVersion, offerWriteLock } from './offerChanges'
+import { nextCatalogVersion } from '../lib/recordVersion'
 
 type OfferSnapshot = {
   id: string
@@ -257,11 +260,12 @@ const createOfferCommand: CommandHandler<OfferCreateInput, { offerId: string }> 
   }),
 }
 
-const updateOfferCommand: CommandHandler<OfferUpdateInput, { offerId: string }> = {
+const updateOfferCommand: CommandHandler<OfferUpdateInput, { offerId: string; updatedAt: string }> = {
   id: 'catalog.offers.update',
+  prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Offer id is required.')
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
     const snapshot = await loadOfferSnapshot(em, id, commandScopeWhere(ctx))
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
@@ -272,72 +276,82 @@ const updateOfferCommand: CommandHandler<OfferUpdateInput, { offerId: string }> 
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(offerUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await findOneWithDecryption(em, CatalogOffer, {
-      id: parsed.id,
-      deletedAt: null,
-      ...commandScopeWhere(ctx),
-    })
-    if (!record) throw new CrudHttpError(404, { error: 'Catalog offer not found' })
-    await em.populate(record, ['product'])
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
-    let productEntity =
-      typeof record.product === 'string'
-        ? await requireProduct(em, record.product, {
+    let updatedOffer!: CatalogOffer
+    try {
+      await withAtomicFlush(em, [async () => {
+        const found = await findOneWithDecryption(em, CatalogOffer, {
+          id: parsed.id,
+          deletedAt: null,
+          ...commandScopeWhere(ctx),
+        }, offerWriteLock)
+        if (found) {
+          ensureTenantScope(ctx, found.tenantId)
+          ensureOrganizationScope(ctx, found.organizationId)
+        }
+        const record = await assertOfferVersion(ctx, found, parsed.id)
+        await ctx.beforeTransactionalWrite?.(em, rawInput)
+        await em.populate(record, ['product'])
+        let productEntity =
+          typeof record.product === 'string'
+            ? await requireProduct(em, record.product, {
+                tenantId: record.tenantId,
+                organizationId: record.organizationId,
+              })
+            : record.product
+        if (parsed.productId && parsed.productId !== record.product.id) {
+          const nextProduct = await requireProduct(em, parsed.productId, {
             tenantId: record.tenantId,
             organizationId: record.organizationId,
           })
-        : record.product
-    if (parsed.productId && parsed.productId !== record.product.id) {
-      const nextProduct = await requireProduct(em, parsed.productId, {
-        tenantId: record.tenantId,
-        organizationId: record.organizationId,
-      })
-      ensureSameScope(nextProduct, record.organizationId, record.tenantId)
-      productEntity = nextProduct
+          ensureSameScope(nextProduct, record.organizationId, record.tenantId)
+          productEntity = nextProduct
+        }
+        const nextChannelId = parsed.channelId ?? record.channelId
+        const conflict = await em.findOne(CatalogOffer, {
+          product: typeof productEntity === 'string' ? productEntity : productEntity.id,
+          channelId: nextChannelId,
+          tenantId: record.tenantId,
+          organizationId: record.organizationId,
+          deletedAt: null,
+          id: { $ne: record.id },
+        })
+        if (conflict) {
+          throw new CrudHttpError(400, {
+            error: 'This product already has an offer in this channel.',
+            details: { offerId: conflict.id },
+          })
+        }
+        record.product = productEntity
+        record.channelId = nextChannelId
+        if (parsed.title !== undefined) {
+          record.title =
+            parsed.title && parsed.title.trim().length ? parsed.title.trim() : productEntity.title
+        }
+        if (parsed.description !== undefined) {
+          record.description =
+            parsed.description && parsed.description.trim().length
+              ? parsed.description.trim()
+              : productEntity.description ?? null
+        }
+        if (parsed.defaultMediaId !== undefined) {
+          record.defaultMediaId = parsed.defaultMediaId ?? null
+        }
+        if (parsed.defaultMediaUrl !== undefined) {
+          record.defaultMediaUrl = parsed.defaultMediaUrl ?? null
+        }
+        if (parsed.metadata !== undefined) {
+          record.metadata = parsed.metadata ? cloneJson(parsed.metadata) : null
+        }
+        if (parsed.isActive !== undefined) {
+          record.isActive = parsed.isActive
+        }
+        record.updatedAt = nextCatalogVersion(record.updatedAt)
+        updatedOffer = record
+      }], { transaction: true, label: 'catalog.offers.update' })
+    } catch (error) {
+      handleUniqueOfferError(error)
     }
-    const nextChannelId = parsed.channelId ?? record.channelId
-    const conflict = await em.findOne(CatalogOffer, {
-      product: typeof productEntity === 'string' ? productEntity : productEntity.id,
-      channelId: nextChannelId,
-      deletedAt: null,
-      id: { $ne: record.id },
-    })
-    if (conflict) {
-      throw new CrudHttpError(400, {
-        error: 'This product already has an offer in this channel.',
-        details: { offerId: conflict.id },
-      })
-    }
-    record.product = productEntity
-    record.channelId = nextChannelId
-    if (parsed.title !== undefined) {
-      record.title =
-        parsed.title && parsed.title.trim().length ? parsed.title.trim() : productEntity.title
-    }
-    if (parsed.description !== undefined) {
-      record.description =
-        parsed.description && parsed.description.trim().length
-          ? parsed.description.trim()
-          : productEntity.description ?? null
-    }
-    if (parsed.defaultMediaId !== undefined) {
-      record.defaultMediaId = parsed.defaultMediaId ?? null
-    }
-    if (parsed.defaultMediaUrl !== undefined) {
-      record.defaultMediaUrl = parsed.defaultMediaUrl ?? null
-    }
-    if (parsed.metadata !== undefined) {
-      record.metadata = parsed.metadata ? cloneJson(parsed.metadata) : null
-    }
-    if (parsed.isActive !== undefined) {
-      record.isActive = parsed.isActive
-    }
-    try {
-      await em.flush()
-    } catch (err) {
-      handleUniqueOfferError(err)
-    }
+    const record = updatedOffer
     await setCustomFieldsIfAny({
       dataEngine: ctx.container.resolve('dataEngine'),
       entityId: E.catalog.catalog_offer,
@@ -353,7 +367,7 @@ const updateOfferCommand: CommandHandler<OfferUpdateInput, { offerId: string }> 
       tenantId: record.tenantId,
       action: 'updated',
     })
-    return { offerId: record.id }
+    return { offerId: record.id, updatedAt: record.updatedAt.toISOString() }
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -455,13 +469,30 @@ const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> =
   async execute(input, ctx) {
     const parsed = { id: requireId(input, 'Offer id is required.') }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await requireOffer(em, parsed.id, commandActorScope(ctx))
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
-    const baseEm = ctx.container.resolve('em') as EntityManager
-    const snapshot = await loadOfferSnapshot(baseEm, parsed.id)
-    em.remove(record)
-    await em.flush()
+    const actorScope = commandActorScope(ctx)
+    const organizationId = actorScope.organizationId
+    let record!: CatalogOffer
+    let custom: OfferSnapshot['custom'] = null
+    await withAtomicFlush(em, [
+      async () => {
+        const locked = await findOneWithDecryption(em, CatalogOffer, {
+          id: parsed.id,
+          ...(actorScope.tenantId && { tenantId: actorScope.tenantId }),
+          ...(organizationId && { organizationId: Array.isArray(organizationId) ? { $in: organizationId } : organizationId }),
+        }, offerWriteLock)
+        record = await assertOfferVersion(ctx, locked, parsed.id)
+        ensureTenantScope(ctx, record.tenantId)
+        ensureOrganizationScope(ctx, record.organizationId)
+        const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
+        custom = await loadCustomFieldSnapshot(em, {
+          entityId: E.catalog.catalog_offer,
+          recordId: parsed.id,
+          ...scope,
+        })
+        await ctx.beforeTransactionalWrite?.(em, input)
+        em.remove(record)
+      },
+    ], { transaction: true, label: 'catalog.offers.delete' })
     await emitCatalogQueryIndexEvent(ctx, {
       entityType: E.catalog.catalog_offer,
       recordId: parsed.id,
@@ -469,15 +500,15 @@ const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> =
       tenantId: record.tenantId,
       action: 'deleted',
     })
-    if (snapshot?.custom && Object.keys(snapshot.custom).length) {
-      const resetValues = buildCustomFieldResetMap(snapshot.custom, undefined)
+    if (custom && Object.keys(custom).length) {
+      const resetValues = buildCustomFieldResetMap(custom, undefined)
       if (Object.keys(resetValues).length) {
         await setCustomFieldsIfAny({
           dataEngine: ctx.container.resolve('dataEngine'),
           entityId: E.catalog.catalog_offer,
           recordId: parsed.id,
-          organizationId: snapshot.organizationId,
-          tenantId: snapshot.tenantId,
+          organizationId: record.organizationId,
+          tenantId: record.tenantId,
           values: resetValues,
         })
       }

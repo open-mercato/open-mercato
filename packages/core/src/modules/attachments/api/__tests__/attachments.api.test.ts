@@ -73,11 +73,30 @@ let mockRateLimiterService: {
   trustProxyDepth: number
 } | null = null
 
+let mockGrantedFeatures: string[] | null = null
+
+const mockRbacService = {
+  loadAcl: jest.fn(async () => ({
+    isSuperAdmin: Boolean((mockGetAuthFromRequest() as { isSuperAdmin?: boolean } | null)?.isSuperAdmin),
+    organizations: null,
+    features: mockGrantedFeatures ?? ['attachments.view', 'attachments.manage', 'example.todos.view', 'example.todos.manage'],
+  })),
+  getEffectiveFeatures: jest.fn(async () =>
+    mockGrantedFeatures ?? [
+      'attachments.view',
+      'attachments.manage',
+      'example.todos.view',
+      'example.todos.manage',
+    ],
+  ),
+}
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (k: string) => {
       if (k === 'em') return mockEm
       if (k === 'dataEngine') return mockDataEngine
+      if (k === 'rbacService') return mockRbacService
       if (k === 'attachmentQuotaService') return mockAttachmentQuotaService
       if (k === 'attachmentQuotaRecoveryScheduler') return mockAttachmentQuotaRecoveryScheduler
       if (k === 'rateLimiterService') return mockRateLimiterService
@@ -184,6 +203,7 @@ describe('attachments API', () => {
     mockAttachmentQuotaService = null
     mockAttachmentQuotaRecoveryScheduler.mockClear()
     mockRateLimiterService = null
+    mockGrantedFeatures = null
     mockRequestOcrProcessing.mockReset()
     mockRequestOcrProcessing.mockImplementation(async () => {})
     delete process.env.OPENMERCATO_DEFAULT_ATTACHMENT_OCR_ENABLED
@@ -254,6 +274,24 @@ describe('attachments API', () => {
     expect(res.status).toBe(400)
     const payload = await res.json()
     expect(payload.error).toMatch(/active content/i)
+  })
+
+  it('rechecks all owners after storage and before persistence', async () => {
+    const { POST: upload } = await loadHandlers()
+    const access = await import('../../lib/access-runner')
+    const authorize = jest.spyOn(access, 'evaluateAttachmentAccess')
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: false, status: 403, reason: 'revoked' })
+    try {
+      const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+      const response = await upload(new Request('http://x/api/attachments', { method: 'POST', body: fdWith(file) }))
+      expect(response.status).toBe(403)
+      expect(authorize).toHaveBeenCalledTimes(2)
+      expect(authorize.mock.calls[0][0].context).not.toBe(authorize.mock.calls[1][0].context)
+      expect(mockEm.persist).not.toHaveBeenCalled()
+    } finally {
+      authorize.mockRestore()
+    }
   })
 
   it('accepts allowed small pdf', async () => {
@@ -528,6 +566,10 @@ describe('attachments API', () => {
   })
 
   it('applies normalized tags and assignments from form payload', async () => {
+    const grantedFeatures = ['attachments.manage', 'example.todos.manage', 'catalog.products.manage']
+    mockRbacService.getEffectiveFeatures
+      .mockResolvedValueOnce(grantedFeatures)
+      .mockResolvedValueOnce(grantedFeatures)
     const { POST: upload } = await loadHandlers()
     const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
     const fd = fdWith(file)
@@ -535,8 +577,8 @@ describe('attachments API', () => {
     fd.set(
       'assignments',
       JSON.stringify([
-        { type: 'catalog.products', id: 'prod-1', href: '/products/1', label: '' },
-        { type: 'catalog.products', id: 'prod-1', href: '/products/1', label: ' Spec Sheet ' },
+        { type: 'catalog:catalog_product', id: 'prod-1', href: '/products/1', label: '' },
+        { type: 'catalog:catalog_product', id: 'prod-1', href: '/products/1', label: ' Spec Sheet ' },
       ]),
     )
     const req = new Request('http://x/api/attachments', { method: 'POST', body: fd as any })
@@ -546,7 +588,7 @@ describe('attachments API', () => {
     expect(body.item.tags).toEqual(['primary'])
     expect(body.item.assignments).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ type: 'catalog.products', id: 'prod-1', href: '/products/1', label: 'Spec Sheet' }),
+        expect.objectContaining({ type: 'catalog:catalog_product', id: 'prod-1', href: '/products/1', label: 'Spec Sheet' }),
         expect.objectContaining({ type: 'example:todo', id: 'r1' }),
       ]),
     )
@@ -710,6 +752,8 @@ describe('attachments API', () => {
       if (entity?.name === 'Attachment') {
         return {
           id: 'att-1',
+          entityId: 'attachments:library',
+          recordId: 'r1',
           tenantId: 't1',
           organizationId: 'org-owned-by-another-org',
           partitionCode: 'privateAttachments',
@@ -747,6 +791,8 @@ describe('attachments API', () => {
     })
     const storedAttachment = {
       id: 'att-1',
+      entityId: 'attachments:library',
+      recordId: 'r1',
       tenantId: 't1',
       organizationId: 'org',
       partitionCode: 'productsMedia',
@@ -885,7 +931,7 @@ describe('attachments API', () => {
     ])('retains metadata and bytes when deletion configuration is rejected with references $referenceIds', async ({ referenceIds }) => {
       mockEm.getKysely.mockReturnValue(buildUsageKysely(0, referenceIds))
       mockEm.findOne.mockImplementation(async (entity: { name?: string }) => entity.name === 'Attachment'
-        ? { id: 'protected', tenantId: 't1', organizationId: 'org', partitionCode: 'privateAttachments', storagePath: 'private/file' }
+        ? { id: 'protected', entityId: 'attachments:library', recordId: 'r1', tenantId: 't1', organizationId: 'org', partitionCode: 'privateAttachments', storagePath: 'private/file' }
         : { ...partitions[0], storageDriver: 'unregistered' })
       const { DELETE } = await loadHandlers()
       const response = await DELETE(new Request('http://x/api/attachments?id=protected', { method: 'DELETE' }))
@@ -927,6 +973,32 @@ describe('attachments API', () => {
       } finally {
         unregister()
       }
+    })
+  })
+
+  describe('GET parent-entity authorization (GHSA-w32x-583w-gx4c)', () => {
+    it('returns 403 when caller has attachments.view but lacks the parent module feature (sync_excel:upload)', async () => {
+      mockRbacService.getEffectiveFeatures.mockResolvedValueOnce(['attachments.view'])
+      const { GET: list } = await loadHandlers()
+      const res = await list(new Request('http://x/api/attachments?entityId=sync_excel:upload&recordId=upload-1'))
+      expect(res.status).toBe(403)
+      expect(mockEm.find).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 when caller has attachments.view but lacks sales invoice permissions', async () => {
+      mockRbacService.getEffectiveFeatures.mockResolvedValueOnce(['attachments.view'])
+      const { GET: list } = await loadHandlers()
+      const res = await list(new Request('http://x/api/attachments?entityId=sales:sales_invoice&recordId=inv-1'))
+      expect(res.status).toBe(403)
+      expect(mockEm.find).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 for unregistered entity types', async () => {
+      mockRbacService.getEffectiveFeatures.mockResolvedValueOnce(['attachments.view', 'attachments.manage'])
+      const { GET: list } = await loadHandlers()
+      const res = await list(new Request('http://x/api/attachments?entityId=unknown_mod:secret&recordId=rec-1'))
+      expect(res.status).toBe(403)
+      expect(mockEm.find).not.toHaveBeenCalled()
     })
   })
 

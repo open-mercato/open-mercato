@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -261,8 +262,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       providerError: result.error ?? null,
     })
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'send failed'
-    return NextResponse.json({ status: 'failed', error: message }, { status: 502 })
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'communication_channels',
+      code: 'communication_channels.test_send_failed',
+      status: 502,
+      body: (message) => ({ status: 'failed', error: message }),
+    })
   }
 }
 

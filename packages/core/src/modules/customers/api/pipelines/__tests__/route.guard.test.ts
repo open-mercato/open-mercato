@@ -30,6 +30,8 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: jest.fn(async () => ({
     selectedId: organizationId,
     filterIds: [organizationId],
+    allowedIds: [organizationId],
+    tenantId,
   })),
 }))
 
@@ -106,6 +108,14 @@ describe('customers pipelines route mutation guard', () => {
     )
     expect(commandBusExecuteMock).toHaveBeenCalledWith('customers.pipelines.update', expect.anything())
     expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalled()
+  })
+
+  it('refuses an explicit outside organization before running the update guard', async () => {
+    const response = await PUT(jsonRequest('PUT', { id: pipelineId, organizationId: userId }))
+
+    expect(response.status).toBe(404)
+    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
   it('short-circuits delete when the guard blocks the mutation', async () => {

@@ -156,6 +156,17 @@ None identified.
 ### Verdict
 - **Fully compliant**: Approved — ready for implementation
 
+## Migration & Backward Compatibility
+
+`mercato auth set-password` retires outstanding reset and invitation links and revokes sessions for the updated staff user in the same transaction. The command keeps its existing arguments and account lookup.
+
+Users who still need recovery after a password change must request a fresh link through Forgot password. Administrators can resend an invitation while the user is still setting up their first password. Existing token formats and API contracts remain supported. No schema migration or operator configuration is required. See the [password change upgrade note](../../../upgrade-notes/unreleased/2026-12-11-core-reset-credential-retirement.md) and [CLI upgrade note](../../../upgrade-notes/unreleased/2026-12-14-cli-password-credential-revocation.md).
+
 ## Changelog
+
+### 2026-12-14
+
+- Extended credential retirement to `mercato auth set-password` ([#12550](https://github.com/open-mercato/open-mercato/issues/12550)).
+
 ### 2026-02-23
 - Initial specification drafted following "Martin Fowler" spec-writing guidelines.

@@ -3,6 +3,7 @@ import type {
   MessageContentProps,
   ObjectPreviewData,
 } from '@open-mercato/shared/modules/messages/types'
+import type { ResolvedMessageAction } from '../../lib/actions'
 
 export type MessageDetailRecipient = {
   userId: string
@@ -33,6 +34,7 @@ export type MessageAttachment = {
 
 export type MessageAction = {
   id: string
+  source?: ResolvedMessageAction['source']
   label: string
   labelKey?: string
   variant?: 'default' | 'secondary' | 'destructive' | 'outline' | 'ghost'

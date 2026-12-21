@@ -304,6 +304,13 @@ export class ActivityRefusalError extends Error {
   }
 }
 
+class InvokeAgentInputRefusalError extends ActivityRefusalError {
+  constructor(message: string) {
+    super(message)
+    this.name = 'InvokeAgentInputRefusalError'
+  }
+}
+
 function isActivityRefusal(error: unknown): error is ActivityRefusalError {
   if (!error || typeof error !== 'object') return false
   return (error as { activityRefused?: unknown }).activityRefused === true
@@ -392,12 +399,14 @@ export async function enqueueActivity(
 
   // Interpolate config variables NOW (before queuing) — strict mode is
   // enforced here, at enqueue-time, before the job serializes frozen config.
-  const interpolatedConfig = interpolateActivityConfig(
-    activity.config,
-    context,
-    activity.activityType,
-    activity.activityName
-  )
+  const interpolatedConfig = activity.activityType === 'INVOKE_AGENT'
+    ? await interpolateInvokeAgentConfig(activity, context)
+    : interpolateActivityConfig(
+        activity.config,
+        context,
+        activity.activityType,
+        activity.activityName
+      )
 
   // Create job payload
   const job: WorkflowActivityJob = {
@@ -847,13 +856,9 @@ async function executeActivityByType(
   context: ActivityContext,
   signal?: AbortSignal
 ): Promise<any> {
-  // Interpolate config variables from context (including workflow metadata)
-  const interpolatedConfig = interpolateActivityConfig(
-    activity.config,
-    context,
-    activity.activityType,
-    activity.activityName
-  )
+  const interpolatedConfig = activity.activityType === 'INVOKE_AGENT'
+    ? await interpolateInvokeAgentConfig(activity, context)
+    : interpolateActivityConfig(activity.config, context, activity.activityType, activity.activityName)
 
   const entry = getActivityType(activity.activityType)
   if (!entry) {
@@ -1863,7 +1868,7 @@ export async function executeCallApi(
   const resolvedRoleIds = await resolveCallApiRoleIds(apiKeyEm, context.workflowInstance)
 
   if (resolvedRoleIds.length === 0) {
-    throw new Error(
+    throw new ActivityRefusalError(
       `[CALL_API] Refusing to execute CALL_API for workflow instance ${context.workflowInstance.id}: ` +
       `no traceable user roles could be resolved from the workflow instance or definition. ` +
       `CALL_API activities must run under the identity of the user who triggered them.`
@@ -1922,7 +1927,7 @@ export async function executeCallApi(
       // Validate tenant match (security check)
       if (validateTenantMatch && responseBody && typeof responseBody === 'object') {
         if (responseBody.tenantId && responseBody.tenantId !== context.workflowInstance.tenantId) {
-          throw new Error(
+          throw new ActivityRefusalError(
             `Tenant ID mismatch: workflow expects ${context.workflowInstance.tenantId} but API returned ${responseBody.tenantId}`
           )
         }
@@ -2268,6 +2273,12 @@ function resolveInterpolationBaseValue(
   if (path.startsWith('workflow.') && workflowInstance) {
     const workflowKey = path.substring('workflow.'.length)
     switch (workflowKey) {
+      case 'initiatedBy': {
+        const initiator = typeof workflowInstance.metadata?.initiatedBy === 'string'
+          ? workflowInstance.metadata.initiatedBy.trim()
+          : ''
+        return { status: 'resolved', value: initiator.startsWith('trigger:') || initiator.startsWith('api_key:') ? '' : initiator }
+      }
       case 'instanceId':
         return { status: 'resolved', value: workflowInstance.id }
       case 'tenantId':
@@ -2428,6 +2439,43 @@ function interpolateActivityConfig(
       throw new ActivityExecutionError(error.message, activityType, activityName, { token: error.token })
     }
     throw error
+  }
+}
+
+async function interpolateInvokeAgentConfig(
+  activity: ActivityDefinition,
+  context: ActivityContext,
+): Promise<unknown> {
+  const { config, activityType, activityName } = activity
+  const authoredConfig: unknown = config
+  if (
+    !authoredConfig ||
+    typeof authoredConfig !== 'object' ||
+    Array.isArray(authoredConfig) ||
+    !('input' in authoredConfig)
+  ) {
+    return interpolateActivityConfig(config, context, activityType, activityName)
+  }
+
+  const { input, ...otherConfig } = authoredConfig
+  let resolvedInput: unknown
+  try {
+    resolvedInput = interpolateVariables(input, context.workflowContext, context.workflowInstance, { mode: 'strict' })
+  } catch (error) {
+    if (!(error instanceof WorkflowInterpolationError)) throw error
+    const token = parseInterpolationToken(error.token)
+    const reference = token.ok ? token.path : 'input'
+    const { translate } = await resolveTranslations()
+    throw new InvokeAgentInputRefusalError(translate(
+      'workflows.errors.invokeAgent.unresolvedInput',
+      'INVOKE_AGENT could not resolve the input reference "{reference}". Check the workflow context and input mapping.',
+      { reference },
+    ))
+  }
+
+  return {
+    ...interpolateActivityConfig(otherConfig, context, activityType, activityName),
+    input: resolvedInput,
   }
 }
 

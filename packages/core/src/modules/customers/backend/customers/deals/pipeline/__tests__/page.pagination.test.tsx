@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { DealCardData } from '../components/DealCard'
 import type { SortOption } from '../components/SortByPopover'
@@ -12,8 +12,12 @@ let mockOrganizationId = 'organization-1'
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
-  const translate = (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key
-  return { useT: () => translate }
+  const translations: Record<string, string> = jest.requireActual('../../../../../i18n/en.json')
+  const { createTranslator } = jest.requireActual<typeof import('@open-mercato/shared/lib/i18n/translate')>(
+    '@open-mercato/shared/lib/i18n/translate',
+  )
+  const translate = createTranslator(translations)
+  return { useT: () => translate, useOptionalLocale: () => 'en' }
 })
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => mockScopeVersion,
@@ -24,6 +28,7 @@ jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
 jest.mock('@open-mercato/ui/backend/utils/useCurrentUserId', () => ({ useCurrentUserId: () => 'user-1' }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
+  apiCallOrThrow: (...args: unknown[]) => mockApiCall(...args),
   readApiResultOrThrow: async (...args: unknown[]) => (await mockApiCall(...args)).result,
 }))
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: jest.fn() }))
@@ -33,7 +38,10 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({ useAppEvent: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
-  useGuardedMutation: () => ({ runMutation: jest.fn(), retryLastMutation: jest.fn() }),
+  useGuardedMutation: () => ({
+    runMutation: ({ operation }: { operation: () => Promise<unknown> }) => operation(),
+    retryLastMutation: jest.fn(),
+  }),
 }))
 jest.mock('@open-mercato/ui/backend/injection/useRegisteredComponent', () => ({
   useRegisteredComponent: (_id: string, fallback: unknown) => fallback,
@@ -43,7 +51,10 @@ jest.mock('../../../../../components/detail/assignableStaff', () => ({ fetchAssi
 jest.mock('../components/ViewTabsRow', () => ({ ViewTabsRow: () => null }))
 jest.mock('../components/QuickDealDialog', () => ({ QuickDealDialog: () => null }))
 jest.mock('../components/AddStageDialog', () => ({ AddStageDialog: () => null }))
-jest.mock('../components/CustomizeViewDialog', () => ({ CustomizeViewDialog: () => null }))
+jest.mock('../components/CustomizeViewDialog', () => ({
+  CustomizeViewDialog: ({ open, onResetToDefault }: { open: boolean; onResetToDefault: () => void }) =>
+    open ? <button type="button" onClick={onResetToDefault}>Reset to default</button> : null,
+}))
 jest.mock('../components/ActivityComposerDialog', () => ({ ActivityComposerDialog: () => null }))
 jest.mock('../components/ChangeStageDialog', () => ({ ChangeStageDialog: () => null }))
 jest.mock('../components/ChangeOwnerDialog', () => ({ ChangeOwnerDialog: () => null }))
@@ -55,7 +66,7 @@ jest.mock('../components/StatusFilterPopover', () => ({ StatusFilterPopover: () 
 jest.mock('../components/PipelineFilterPopover', () => ({ PipelineFilterPopover: () => null }))
 jest.mock('../components/LaneCurrencyBreakdown', () => ({ LaneCurrencyBreakdown: () => null }))
 jest.mock('../components/FilterBarRow', () => ({
-  FilterBarRow: ({ leadingChips, sortNode }: { leadingChips: React.ReactNode; sortNode: React.ReactNode }) => <>{leadingChips}{sortNode}</>,
+  FilterBarRow: ({ leadingChips, sortNode }: { leadingChips: React.ReactNode; sortNode: React.ReactNode }) => <div role="group" aria-label="Filter">{leadingChips}{sortNode}</div>,
 }))
 jest.mock('../components/SortByPopover', () => ({
   SortByPopover: ({ value, onApply }: { value: SortOption; onApply: (value: SortOption) => void }) => (
@@ -88,7 +99,7 @@ jest.mock('../components/Lane', () => ({
   ),
 }))
 
-type DealRecord = { id: string; title: string; value_amount: number; value_currency: string; pipeline_stage_id: string }
+type DealRecord = { id: string; title: string; deal_type: string; value_amount: number; value_currency: string; pipeline_stage_id: string }
 type ApiResult = { ok: boolean; result: { items: DealRecord[]; total: number } }
 
 const allDeals: DealRecord[] = Array.from({ length: 60 }, (_, index) => ({
@@ -96,6 +107,7 @@ const allDeals: DealRecord[] = Array.from({ length: 60 }, (_, index) => ({
   title: `Deal ${index + 1}`,
   value_amount: index + 1,
   value_currency: 'EUR',
+  deal_type: 'Legacy',
   pipeline_stage_id: 'stage-1',
 }))
 
@@ -121,8 +133,8 @@ function loadMoreRequests() {
     .filter((url) => url.pathname === '/api/customers/deals' && Number(url.searchParams.get('page')) > 1)
 }
 
-function renderBoard() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+function renderBoard(gcTime = 0) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime } } })
   const board = render(<DealsKanbanPage />, {
     wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
   })
@@ -147,6 +159,9 @@ describe('Deals Kanban pagination', () => {
       if (pathname === '/api/customers/deals/aggregate') return { ok: true, result: {
         baseCurrencyCode: 'EUR',
         perStage: [{ stageId: 'stage-1', count: 60, openCount: 60, totalInBaseCurrency: 1830, byCurrency: [{ currency: 'EUR', total: 1830, count: 60 }] }],
+      } }
+      if (pathname === '/api/customers/deals/type-options') return { ok: true, result: {
+        items: ['a,b', 'a', 'b'].map((value) => ({ id: value, value, label: value })),
       } }
       if (pathname === '/api/customers/deals') return pageResponse(url)
       return { ok: true, result: { items: [] } }
@@ -209,6 +224,72 @@ describe('Deals Kanban pagination', () => {
     await waitFor(() => expect(visibleIds()).toHaveLength(50))
     expect(screen.getByRole('button', { name: 'Show more' })).toBeEnabled()
     expect(loadMoreRequests().at(-1)?.searchParams.get('page')).toBe('2')
+  })
+
+  it('uses distinct cache keys and identical deal type parameters for totals, cards and load-more', async () => {
+    const { client } = renderBoard(Infinity)
+    await waitFor(() => expect(visibleIds()).toHaveLength(25))
+    const row = screen.getByRole('group', { name: 'Filter' })
+    const chip = within(row).getByRole('button', { name: 'Deal type: All' })
+
+    async function applyChoices(names: string[]) {
+      fireEvent.click(chip)
+      const dialog = within(await screen.findByRole('dialog', { name: 'Deal type' }))
+      expect(dialog.getByRole('button', { name: 'Legacy (not in list)' })).toBeInTheDocument()
+      for (const name of names) fireEvent.click(dialog.getByRole('button', { name }))
+      fireEvent.click(dialog.getByRole('button', { name: 'Apply' }))
+    }
+
+    async function expectRequestParams(tokens: string[], empty: string | null) {
+      await waitFor(() => expect(visibleIds()).toHaveLength(25))
+      fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+      await waitFor(() => expect(visibleIds()).toHaveLength(50))
+      const requests = mockApiCall.mock.calls.map(([url]) => new URL(String(url), 'http://localhost'))
+      for (const [pathname, page] of [
+        ['/api/customers/deals/aggregate', null], ['/api/customers/deals', '1'], ['/api/customers/deals', '2'],
+      ]) {
+        const request = requests.findLast((url) => url.pathname === pathname && url.searchParams.get('page') === page)
+        expect(request?.searchParams.getAll('dealType')).toEqual(tokens)
+        expect(request?.searchParams.get('dealTypeEmpty')).toBe(empty)
+      }
+    }
+
+    await expectRequestParams([], null)
+    await applyChoices(['a,b'])
+    await expectRequestParams(['a,b'], null)
+    await applyChoices(['a,b', 'a', 'b'])
+    await expectRequestParams(['a', 'b'], null)
+    await applyChoices(['Unspecified'])
+    await expectRequestParams([], 'true')
+    for (const kind of ['kanban-lane', 'kanban-aggregate']) {
+      const queries = client.getQueryCache().findAll({
+        queryKey: ['customers', 'deals', kind],
+        predicate: (query) => query.queryKey.includes('pipeline:pipeline-1'),
+      })
+      expect(queries).toHaveLength(4)
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Customize view' }))
+    fireEvent.click(screen.getByRole('button', { name: /Reset to default/ }))
+    expect(within(row).getByRole('button', { name: 'Deal type: All' })).toHaveAttribute('aria-pressed', 'false')
+    await waitFor(() => expect(visibleIds()).toHaveLength(25))
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    await waitFor(() => expect(visibleIds()).toHaveLength(50))
+    const resetParams = loadMoreRequests().at(-1)?.searchParams
+    expect(resetParams?.has('dealType')).toBe(false)
+    expect(resetParams?.has('dealTypeEmpty')).toBe(false)
+  })
+
+  it('loads the deal type chip vocabulary from the current scope rather than the chrome organization', async () => {
+    const { rerender } = renderBoard()
+    await waitFor(() => expect(visibleIds()).toHaveLength(25))
+    mockScopeVersion = 1
+    rerender(<DealsKanbanPage />)
+    await waitFor(() => expect(visibleIds()).toHaveLength(25))
+    const dictionaryRequests = mockApiCall.mock.calls
+      .map(([url]) => new URL(String(url), 'http://localhost'))
+      .filter((url) => url.pathname === '/api/customers/deals/type-options')
+    expect(dictionaryRequests.length).toBeGreaterThan(0)
+    for (const request of dictionaryRequests) expect(request.searchParams.has('organizationId')).toBe(false)
   })
 
   it('uses the current currency filter when requesting another page', async () => {

@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { AwilixContainer } from 'awilix'
+import { asFunction, createContainer, type AwilixContainer } from 'awilix'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { RoleAcl, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
@@ -1024,5 +1024,24 @@ describe('request-bound feature scope with explicit tenant overrides', () => {
     })
     expect(explicitScope.selectedId).toBe('org-b')
     expect(explicitScope.filterIds).toEqual(['org-b', 'org-b-child'])
+  })
+
+  it('propagates registered dependency initialization errors on a real Awilix container while falling back when unregistered', async () => {
+    const auth = createAuth({ sub: 'user-1', orgId: ORG_A.id })
+
+    const emptyContainer = createContainer()
+    await expect(resolveOrganizationScopeForRequest({ container: emptyContainer, auth })).resolves.toEqual({
+      selectedId: ORG_A.id,
+      filterIds: [ORG_A.id],
+      allowedIds: [ORG_A.id],
+      tenantId: 'tenant-1',
+    })
+
+    const failingContainer = createContainer()
+    failingContainer.register('rbacService', asFunction(() => {
+      throw new Error('[internal] RBAC init failure')
+    }))
+    await expect(resolveOrganizationScopeForRequest({ container: failingContainer, auth }))
+      .rejects.toThrow('[internal] RBAC init failure')
   })
 })

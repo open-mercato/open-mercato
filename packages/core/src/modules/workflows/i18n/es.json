@@ -655,6 +655,7 @@
   "workflows.errors.callApi.redirectRefused": "CALL_API se negó a seguir la redirección {status} a {location}",
   "workflows.errors.createFailed": "No se pudo crear el flujo de trabajo",
   "workflows.errors.fetchFailed": "No se pudo obtener el flujo de trabajo",
+  "workflows.errors.invokeAgent.unresolvedInput": "INVOKE_AGENT no pudo resolver la referencia de entrada \"{reference}\". Revisa el contexto del flujo de trabajo y la asignación de entradas.",
   "workflows.errors.loadFailed": "No se pudo cargar el flujo de trabajo. Intentalo de nuevo.",
   "workflows.errors.notFound": "Flujo de trabajo no encontrado.",
   "workflows.errors.updateFailed": "No se pudo actualizar el flujo de trabajo",

@@ -122,6 +122,7 @@ export type OmnibusResolutionContext = {
   priceKindId?: string | null
   currencyCode: string
   isStorefront?: boolean
+  previewPriceKind?: boolean
   now?: Date
 }
 

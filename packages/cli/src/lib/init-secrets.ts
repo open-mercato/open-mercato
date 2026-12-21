@@ -72,7 +72,7 @@ export function resolveInitDerivedSecrets(options: {
     // Non-production (dev/test/staging defaults): seed the documented demo
     // password so `yarn dev` / `mercato init` workflows stay predictable.
     // Production: generate a fresh random secret so credentials are never
-    // hardcoded and the operator-facing CLI prints the value once.
+    // hardcoded. Operators can supply known credentials through environment overrides.
     return isProduction ? randomSecret() : DEMO_DERIVED_PASSWORD
   }
 
@@ -86,9 +86,11 @@ export function resolveInitDerivedSecrets(options: {
 
 export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.ProcessEnv = process.env) {
   const argValue = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) || undefined
-  const email = argValue('--email') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL') ?? 'superadmin@acme.com'
+  const suppliedEmail = argValue('--email') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL')
   const suppliedPassword = argValue('--password') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_PASSWORD')
   const isProduction = (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+  const developmentEnv = isProduction ? {} : env
+  const email = suppliedEmail ?? readEnvValue(developmentEnv, 'OM_INIT_DEV_FALLBACK_EMAIL') ?? 'superadmin@acme.com'
   const skipPolicyArg = args.find((arg) =>
     arg === '--skip-password-policy' || arg.startsWith('--skip-password-policy=') ||
     arg === '--allow-weak-password' || arg.startsWith('--allow-weak-password='),
@@ -106,5 +108,15 @@ export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.Pro
       throw new Error(t('cli.init.errors.superadminPasswordPolicy'))
     }
   }
-  return { email, password: suppliedPassword ?? 'secret', skipPasswordPolicy }
+  const isDemoOwner = !isProduction && suppliedPassword === undefined
+  const password = suppliedPassword ?? readEnvValue(developmentEnv, 'OM_INIT_DEV_FALLBACK_PASSWORD') ?? 'secret'
+  return { email, password, skipPasswordPolicy, isDemoOwner }
 }
+
+export function resolveInitSuperadminDisplayPassword(password: string, env: NodeJS.ProcessEnv = process.env): string {
+  return (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+    ? initTranslator(env)('cli.init.passwordProvided')
+    : password
+}
+
+export { initTranslator as createInitTranslator }

@@ -7,6 +7,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { flashMutationError } from '../../lib/flashMutationError'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { ComboboxInput } from '@open-mercato/ui/backend/inputs/ComboboxInput'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import {
   buildOptimisticLockHeader,
@@ -27,11 +28,15 @@ import { FormField } from '@open-mercato/ui/primitives/form-field'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { KbdShortcut } from '@open-mercato/ui/primitives/kbd'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
-  loadBinLocationOptions,
+  loadPutawayTargetLocationOptions,
   resolveLocationLabel,
 } from './inventoryMutationLoaders'
 import type { WmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
+
+const logger = createLogger('wms.putaway')
 
 export type PutawayTaskTarget = {
   id: string
@@ -82,6 +87,9 @@ export function CompletePutawayTaskDialog({
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({})
   const [submitting, setSubmitting] = React.useState(false)
   const [lockUpdatedAt, setLockUpdatedAt] = React.useState<string | null>(null)
+  const [locationErrorScope, setLocationErrorScope] = React.useState<string | null>(null)
+  const [locationRetryVersion, setLocationRetryVersion] = React.useState(0)
+  const locationRequestId = React.useRef(0)
   /** Fresh If-Match after 409; ref so guarded retry reads latest without re-seed. */
   const lockUpdatedAtRef = React.useRef<string | null>(null)
 
@@ -92,14 +100,67 @@ export function CompletePutawayTaskDialog({
 
   const warehouseId = task?.warehouseId?.trim() || ''
   const expectedSerial = task?.serialNumber?.trim() ?? ''
+  // Ignore the initial null -> concrete scope hydration from OrganizationSwitcher
+  // so opening the dialog right after navigation does not remount the combobox
+  // (dropping focus, typed text, and in-flight suggestions). Only real scope
+  // switches after hydration increment the generation and reset the combobox.
+  const normalizedTenantId = access.tenantId ?? null
+  const normalizedOrganizationId = access.organizationId ?? null
+  const [scopeState, setScopeState] = React.useState(() => ({
+    hydrated: Boolean(normalizedTenantId || normalizedOrganizationId),
+    tenantId: normalizedTenantId,
+    organizationId: normalizedOrganizationId,
+    generation: 0,
+  }))
+  if (
+    scopeState.tenantId !== normalizedTenantId
+    || scopeState.organizationId !== normalizedOrganizationId
+  ) {
+    const isInitialHydration = !scopeState.hydrated && Boolean(normalizedTenantId || normalizedOrganizationId)
+    setScopeState({
+      hydrated: scopeState.hydrated || Boolean(normalizedTenantId || normalizedOrganizationId),
+      tenantId: normalizedTenantId,
+      organizationId: normalizedOrganizationId,
+      generation: isInitialHydration ? scopeState.generation : scopeState.generation + 1,
+    })
+  }
+
+  const locationScope = `${open}:${scopeState.generation}:${warehouseId}:${locationRetryVersion}`
+  const locationScopeRef = React.useRef(locationScope)
+  locationScopeRef.current = locationScope
+
+  React.useEffect(() => () => {
+    locationRequestId.current += 1
+  }, [locationScope])
 
   // Stable identity so ComboboxInput's debounced suggestion effect is not torn
   // down on every parent re-render (queue refetch / access churn) — an inline
   // arrow would recreate each render and can starve the fetch, leaving the
   // portaled list stuck on "Loading suggestions…" with no selectable options.
   const loadTargetLocationSuggestions = React.useCallback(
-    async (query?: string) => (warehouseId ? loadBinLocationOptions(warehouseId, query) : []),
-    [warehouseId],
+    async (query?: string, signal?: AbortSignal) => {
+      if (!warehouseId || !open) return []
+      const requestId = ++locationRequestId.current
+      try {
+        const options = await loadPutawayTargetLocationOptions(warehouseId, query)
+        if (signal?.aborted || locationScopeRef.current !== locationScope || requestId !== locationRequestId.current) return []
+        setLocationErrorScope(null)
+        return options
+      } catch {
+        if (signal?.aborted || locationScopeRef.current !== locationScope || requestId !== locationRequestId.current) return []
+        setLocationErrorScope(locationScope)
+        try {
+          reportTelemetryError(new Error('[internal] Putaway location lookup failed'), {
+            module: 'wms',
+            code: 'wms.putaway_location_lookup_failed',
+          })
+        } catch {
+          logger.warn('[internal] Putaway location lookup reporting failed')
+        }
+        return []
+      }
+    },
+    [locationScope, open, warehouseId],
   )
 
   const resolveTargetLocationLabel = React.useCallback(
@@ -274,7 +335,7 @@ export function CompletePutawayTaskDialog({
             <DialogDescription>
               {t(
                 'wms.backend.putaway.complete.dialog.description',
-                'Confirm quantity and destination bin to move stock from staging.',
+                'Confirm quantity and destination location to move stock from staging.',
               )}
             </DialogDescription>
           </DialogHeader>
@@ -327,18 +388,35 @@ export function CompletePutawayTaskDialog({
               error={fieldErrors.targetLocationId}
             >
               <ComboboxInput
+                key={`${scopeState.generation}:${warehouseId}`}
                 value={targetLocationId}
                 onChange={setTargetLocationId}
                 loadSuggestions={loadTargetLocationSuggestions}
                 resolveLabel={resolveTargetLocationLabel}
                 placeholder={t(
                   'wms.backend.putaway.complete.form.targetPlaceholder',
-                  'Select destination bin',
+                  'Select destination location',
                 )}
                 allowCustomValues={false}
-                disabled={submitting}
+                disabled={submitting || locationErrorScope === locationScope}
               />
             </FormField>
+            {locationErrorScope === locationScope ? (
+              <ErrorMessage
+                label={t('wms.backend.putaway.complete.errors.locationsLoad')}
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={submitting}
+                    onClick={() => setLocationRetryVersion((version) => version + 1)}
+                  >
+                    {t('wms.backend.putaway.complete.retryLocations')}
+                  </Button>
+                }
+              />
+            ) : null}
           </div>
 
           <DialogFooter bordered={false} className="border-t px-6 py-4 sm:justify-between">

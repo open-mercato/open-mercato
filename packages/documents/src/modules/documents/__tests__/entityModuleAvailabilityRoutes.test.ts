@@ -175,7 +175,7 @@ describe('Documents API peer-module availability gates', () => {
     expect(mockVerifyEntityRegistryTargetAccess).toHaveBeenCalledWith(request, {
       entityType: 'product',
       entityId: PRODUCT_ID,
-    })
+    }, { scope: expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }) })
     expect(body.items).toEqual([{
       id: LINK_ID,
       entityType: 'product',
@@ -315,7 +315,7 @@ describe('Documents API peer-module availability gates', () => {
     expect(mockGetVisibleDocumentPage).not.toHaveBeenCalled()
   })
 
-  it('rejects a relation filter before querying when the exact peer record is restricted or missing', async () => {
+  it.each(['product', 'document'] as const)('rejects a %s relation filter before querying when the exact peer record is restricted or missing', async (entityType) => {
     mockIsDocumentEntityRegistryModuleEnabled.mockReturnValue(true)
     mockVerifyEntityRegistryTargetAccess.mockRejectedValue({
       status: 403,
@@ -324,19 +324,19 @@ describe('Documents API peer-module availability gates', () => {
     const { GET } = await import('../api/route')
 
     const response = await GET(new Request(
-      `http://localhost/api/documents?entityType=product&entityId=${PRODUCT_ID}`,
+      `http://localhost/api/documents?entityType=${entityType}&entityId=${PRODUCT_ID}`,
     ))
 
     expect(response.status).toBe(403)
     expect(mockGetVisibleDocumentPage).not.toHaveBeenCalled()
   })
 
-  it('filters only by the peer identity returned from the authenticated exact-record lookup', async () => {
+  it.each(['product', 'document'] as const)('filters only by the %s identity returned from the authenticated exact-record lookup', async (entityType) => {
     mockIsDocumentEntityRegistryModuleEnabled.mockReturnValue(true)
     mockVerifyEntityRegistryTargetAccess.mockResolvedValue({ id: PRODUCT_ID })
     const { GET } = await import('../api/route')
     const request = new Request(
-      `http://localhost/api/documents?entityType=product&entityId=${PRODUCT_ID}`,
+      `http://localhost/api/documents?entityType=${entityType}&entityId=${PRODUCT_ID}`,
       { headers: { authorization: 'Bearer caller-token' } },
     )
 
@@ -344,11 +344,12 @@ describe('Documents API peer-module availability gates', () => {
 
     expect(response.status).toBe(200)
     expect(mockVerifyEntityRegistryTargetAccess).toHaveBeenCalledWith(request, {
-      entityType: 'product',
+      entityType,
       entityId: PRODUCT_ID,
-    })
+    }, { scope: expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }) })
+    expect(mockAssertTier).not.toHaveBeenCalled()
     expect(mockGetVisibleDocumentPage).toHaveBeenCalledWith(expect.objectContaining({
-      relationFilter: { entityType: 'product', entityId: PRODUCT_ID },
+      relationFilter: { entityType, entityId: PRODUCT_ID },
     }))
   })
 })

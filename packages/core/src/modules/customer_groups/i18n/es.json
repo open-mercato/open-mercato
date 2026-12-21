@@ -207,5 +207,6 @@
   "customer_groups.widgets.groupPicker.label": "Grupo de clientes",
   "customer_groups.widgets.groupPicker.placeholder": "Buscar grupos de clientes…",
   "customer_groups.widgets.groupPicker.priority": "Prioridad {priority}",
-  "customer_groups.widgets.groupPicker.unknownGroup": "Grupo desconocido ({id})"
+  "customer_groups.widgets.groupPicker.unknownGroup": "Grupo desconocido ({id})",
+  "customer_groups.widgets.groupPicker.unknownGroupLabel": "Grupo eliminado o desconocido"
 }

@@ -134,8 +134,13 @@ export class AuthService {
   }
 
   async deleteSessionByToken(token: string) {
+    await this.deleteSessionByTokenWithResult(token)
+  }
+
+  async deleteSessionByTokenWithResult(token: string): Promise<boolean> {
     const hashedToken = hashAuthToken(token)
-    await this.em.nativeDelete(Session, { token: hashedToken })
+    const deleted = await this.em.nativeDelete(Session, { token: hashedToken })
+    return deleted > 0
   }
 
   async deleteSessionById(sessionId: string) {
@@ -157,7 +162,7 @@ export class AuthService {
     const now = new Date()
     const hashedToken = hashAuthToken(token)
     const sess = await this.em.findOne(Session, { token: hashedToken })
-    if (!sess || sess.expiresAt <= now) return null
+    if (!sess || sess.deletedAt || sess.expiresAt <= now) return null
     const user = await findOneWithDecryption(this.em, User, { id: sess.user.id, deletedAt: null })
     if (!user) return null
     if (!(await isStaffTenantActive(this.em, user.tenantId))) return null
@@ -174,8 +179,10 @@ export class AuthService {
       if (!currentUser || currentUser.email !== requestedEmail) return null
       const rawToken = generateAuthToken()
       const tokenHash = hashAuthToken(rawToken)
-      const expiresAt = new Date(Date.now() + 60 * 60 * 1000)
-      const row = txEm.create(PasswordReset, { user: currentUser, token: tokenHash, expiresAt, createdAt: new Date() })
+      const now = new Date()
+      const expiresAt = new Date(now.getTime() + 60 * 60 * 1000)
+      await txEm.nativeUpdate(PasswordReset, { user: currentUser.id, usedAt: null }, { usedAt: now })
+      const row = txEm.create(PasswordReset, { user: currentUser, token: tokenHash, expiresAt, createdAt: now })
       await txEm.persist(row).flush()
       return { user: currentUser, token: rawToken }
     })
@@ -217,6 +224,7 @@ export class AuthService {
         { usedAt: now },
       )
       if (affected === 0) return null
+      await txEm.nativeUpdate(PasswordReset, { user: userId, usedAt: null }, { usedAt: now })
       user.passwordHash = passwordHash
       await txEm.flush()
       await txEm.nativeDelete(Session, { user: userId })

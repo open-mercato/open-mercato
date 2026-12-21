@@ -1208,6 +1208,8 @@ Fixed fields (firstName, lastName, email, phone) are rendered first in their own
 
 Submitted customer data is stored in `CheckoutTransaction.customerData` as encrypted JSON. The four fixed fields are also denormalized to encrypted columns (`first_name`, `last_name`, `email`, `phone`) for list display and filtering.
 
+Public submit filters to keys declared in the link's `customerFieldsSchema` before value validation. Collected email values are validated; blank optional email values become null. Collected first and last names are limited to 100 characters. Undeclared values never reach transaction storage or gateway payer metadata (#9159).
+
 ### UMES Extension
 
 Other modules can register additional customer field types by injecting into the `checkout.pay-page:customer-fields:after` spot or by extending the `FieldDefinitionsEditor` via the custom fields module's extension mechanism.
@@ -1503,6 +1505,8 @@ All emails:
 - Sent asynchronously via the `email-sender` worker queue
 - Support i18n (locale resolved from link or system default)
 - React components can be replaced via UMES component replacement
+
+Email bodies render merchant-authored Markdown before interpolating HTML-escaped variables into text nodes. Variables are single-line literal text, cannot introduce Markdown structure, and are not expanded inside HTML attributes. Default greetings and subjects also collapse line breaks. Start emails consume tenant/organization-scoped budgets of three messages per recipient per hour across links and 100 messages per link per hour across recipients. Recipient keys use a SHA-256 digest of the trimmed, lowercased address. The worker suppresses over-budget start emails; an unavailable limiter prevents sending. With QUEUE_STRATEGY=async, failures use the queue's retry handling; default local delivery runs inline and its subscriber logs the failure without scheduling a retry. Success/error emails remain outside this pre-payment budget. Configure `RATE_LIMIT_CHECKOUT_START_EMAIL_{RECIPIENT|LINK}_{POINTS|DURATION|BLOCK_DURATION}` with the shared rate-limiter configuration. Use its Redis strategy for budgets shared across worker processes; memory strategy counts within each process. Redis-configured budgets require shared storage and never use the limiter's per-process insurance fallback during an outage. Explicitly disabling the global limiter disables these budgets too.
 
 ---
 
@@ -1959,6 +1963,14 @@ Preferred doc locations:
 
 ## Migration & Backward Compatibility
 
+### Checkout email and customer-data hardening (#9159, 2026-11-15)
+
+The public submit schema and email-template interpretation are stable surfaces with intentional security narrowing. Undeclared payer fields, malformed nonempty email addresses, names over 100 characters and Markdown or multiline interpretation of variable values enabled merchant-branded email injection. Preserving those branches during a bridge release would retain the vulnerability. Route URLs, response shapes, events, database schema and exported signatures remain unchanged.
+
+The endpoint filters undeclared fields before validating collected values, retains `422` with combined field errors for invalid declared customer data, and leaves malformed request envelopes at `400`. `TC-CHKT-036` covers email/phone errors, oversized names and discarded unsolicited customer data with persisted transaction read-back; worker and limiter unit tests cover literal email rendering and shared-budget failures. The Redis dispatch integration in workers/__tests__/send-email.worker.redis.test.ts uses the existing QUEUE_TEST_REDIS_URL CI fixture, two independently initialized limiter/worker contexts, a namespaced real BullMQ queue and a test-owned TCP outage proxy. It verifies recipient/link exhaustion across contexts, tenant/organization and link isolation, inline subscriber failure handling, three actual async retry attempts with no start-mail delivery, and success/error receipts during the outage. The fixture supplies record reads, translations, delivery configuration and request containers; transport is captured and the queue factory adds a unique test namespace while retaining its real implementation. Redis, limiter, dispatch, subscriber and worker behavior remain real. Each test closes its connections/queues/proxy and deletes only its unique keys.
+
+Clients must submit only declared customer fields, use valid email addresses, and limit first/last names to 100 characters. Template authors must put formatting in the template and variables in text, rather than URL attributes. Operators rebuild/deploy checkout and worker processes together, configure the new budgets for their expected volume, and use the shared Redis limiter in multi-process deployments. Existing stored customer data is not rewritten; rendering protects queued historical records too. No database migration is required. The emergency waiver of deprecation steps 1–3 and the client/operator migration were approved by `@pkarw` on 2026-12-18 ([acknowledgment](https://github.com/open-mercato/open-mercato/pull/13058#issuecomment-7845984038)). See UPGRADE_NOTES.md.
+
 Phase A keeps core changes minimal, but it does introduce one **additive** contract surface in `payment_gateways`: a generic provider-descriptor registry/service/API for session settings, supported currencies, payment types, and presentation capabilities.
 
 - **Auto-discovery conventions**: additive only; new package/module files follow existing conventions
@@ -1972,6 +1984,20 @@ Phase A keeps core changes minimal, but it does introduce one **additive** contr
 - **Widget spots**: additive only; checkout adds new UMES spots and checkout-owned widgets
 
 Optional future enhancements to generic payment-source correlation in `payment_gateways` must be specified separately and follow the full deprecation / BC process if they alter existing contracts.
+
+### Transaction PII search and relation labels (#12179, 2026-12-10)
+
+`checkout.viewPii` also governs transaction search matching: callers without it receive an empty page for non-UUID `search` terms, without plaintext PII predicates or token lookup. Exact transaction UUID lookup remains available with the existing masked response. Authorized transaction-list search and the global-search requirement for both `checkout.view` and `checkout.viewPii` stay unchanged.
+
+`GET /api/entities/relations/options?entityId=checkout:checkout_transaction&labelField=email` now returns `400` for every caller, including a caller with `checkout.viewPii`. The generic relation endpoint only exposes transaction IDs as labels; the default label was already `id`. Entity aliases resolving to `checkout_transactions` receive the same restriction.
+
+This changes **STABLE API behavior (§7)**. The unrestricted email label is itself a payer-data disclosure, and matching search results without PII permission is a search oracle. A bridge, flag or opt-in retaining either path would preserve that exposure. Deprecation steps 1–3 are [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/12179#issuecomment-7592754149) under the Emergency Security Exception, limited to these two paths.
+
+**Client migration:** use the relation endpoint without `labelField` (or with `labelField=id`) and render transaction IDs. Obtain payer labels only through authenticated checkout list/detail reads with `checkout.viewPii`; handle `400` for the unsafe relation selector. Without PII permission, search by exact transaction UUID rather than payer email or name. Keep the existing response-envelope handling.
+
+**Operator migration:** deploy the patched checkout and core packages together. Review affected integrations and role grants, grant `checkout.viewPii` only where payer-data access is intended, and discard cached email relation labels held by clients without that permission. Assess prior access to those labels or search results under the deployment's incident procedures. No database migration, reindex, data rewrite, credential rotation or new configuration is required. Rolling back reopens the two disclosure paths.
+
+**Coverage:** transaction route unit tests assert the non-UUID early return never calls PII/token queries and UUID lookup preserves scope and masking. Relation route unit tests reject payer field selectors and retain ID-only projection. `TC-CHKT-049-transaction-pii-gating.spec.ts` exercises global search, transaction search and relation lookup with a self-created non-PII role, including an indexed positive control for an authorized caller. A separate self-created organization and caller with PII permission verify that exact transaction UUID search, payer-email search and relation lookup cannot read another organization's transaction; their fixtures are cleaned up in `finally`.
 
 ### Public pay-link disclosure fix (#7823, 2026-10-27)
 
@@ -2101,3 +2127,20 @@ None identified.
 
 ### 2026-10-29
 - Recorded @haxiorz’s human approval of the security exception for all 18 administrative fields and acknowledgment of the client/operator migration; independent review and QA remain required.
+
+### 2026-11-15
+- Hardened email variable rendering, public customer-data validation and declared-field filtering; added recipient/link start-email budgets with regression coverage and recorded `@pkarw`'s security exception waiver on 2026-12-18 (#9159, [acknowledgment](https://github.com/open-mercato/open-mercato/pull/13058#issuecomment-7845984038)).
+
+### 2026-12-10
+- Documented transaction PII search gating and ID-only relation labels, client/operator migration, regression coverage, and `@pkarw`'s Emergency Security Exception acknowledgement (`#12179#issuecomment-7592754149`).
+
+### 2026-12-11
+- Added a wrong-organization integration control with a PII-authorized caller for transaction search and relation lookup.
+
+### 2026-12-11 — v0.10 backport #12251
+- Resolved transaction-route conflicts using the release line's existing tenant/organization-scoped token lookup signature; the keyed-token subsystem is not introduced by this backport. The non-PII early return, exact-UUID masking, relation selector restrictions, and source regression cases are retained.
+- Compatibility documentation retains the target's existing CRUD-enrichment note and adds only #12179's named exception. Manual release adaptation requires fresh protected QA/compatibility assessment before merge.
+- Included the merged #12126 prerequisite (`1d405d7bfa85cfcc114b01934a8dd7ffe02c70dc`): transaction global search requires both `checkout.view` and `checkout.viewPii`. The release had only the first gate, so TC-CHKT-049 correctly failed. The prerequisite retains link/template visibility and includes four behavioral shared-ACL cases, including PII-only denial and wildcard access. No integration assertion is relaxed. The separately claimed #12137 backport is not modified or closed.
+
+### 2026-12-19
+- Adapted the #13058 backport to v0.10: retained the public submit schema hardening and email rendering tests, excluded unrelated newer session schemas, and exercised shared Redis/local memory budgets through the release service API. Manual release resolution still requires fresh human compatibility and QA assessment.

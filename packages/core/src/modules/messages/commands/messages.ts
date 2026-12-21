@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
@@ -23,6 +24,8 @@ import {
   linkLibraryAttachmentsToMessage,
   type DeletedMessageAttachmentRows,
 } from '../lib/attachments'
+import { sanitizeMessageActionHref } from '../lib/action-href'
+import { resolveMessageActionData } from '../lib/actions'
 import { resolveAttachmentLinkAccess } from '../lib/attachmentLinkAccess'
 import {
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
@@ -569,6 +572,19 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       )
     ) {
       throw new Error('Access denied')
+    }
+
+    if (
+      isSending &&
+      input.actionData === undefined &&
+      resolveMessageActionData(message)?.actions.some((action) =>
+        action.href != null && sanitizeMessageActionHref(action.href) == null,
+      )
+    ) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate('messages.errors.actionLinkUnavailable', 'This action link is unavailable.'),
+      })
     }
 
     const nextMessageType = input.type ?? message.type

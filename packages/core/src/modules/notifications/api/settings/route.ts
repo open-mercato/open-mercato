@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -101,10 +102,12 @@ export async function POST(req: Request) {
     if (!guarded.ok) return guarded.response
     return NextResponse.json({ ok: true, settings: guarded.result })
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : t('api.errors.internal', 'Internal error') },
-      { status: 500 }
-    )
+    return await toRouteErrorResponse(error, {
+      request: req,
+      module: 'notifications',
+      code: 'notifications.settings_save_failed',
+      translate: t,
+    })
   } finally {
     const disposable = container as unknown as { dispose?: () => Promise<void> }
     if (typeof disposable.dispose === 'function') {

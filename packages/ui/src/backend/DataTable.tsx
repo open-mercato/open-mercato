@@ -841,7 +841,7 @@ type ColumnTruncateConfig = {
 
 type ColumnTruncateMeta = {
   truncate?: boolean
-  maxWidth?: string
+  maxWidth?: string | number
 }
 
 function hasExplicitCellRenderer(columnDef: unknown): boolean {
@@ -850,7 +850,13 @@ function hasExplicitCellRenderer(columnDef: unknown): boolean {
 
 function getColumnTruncateConfig(columnId: string, accessorKey?: string, columnMeta?: ColumnTruncateMeta): ColumnTruncateConfig {
   const key = accessorKey || columnId
-  const metaMaxWidth = typeof columnMeta?.maxWidth === 'string' ? columnMeta.maxWidth.trim() : ''
+  const rawMaxWidth = columnMeta?.maxWidth
+  const metaMaxWidth =
+    typeof rawMaxWidth === 'string'
+      ? rawMaxWidth.trim()
+      : typeof rawMaxWidth === 'number' && Number.isFinite(rawMaxWidth) && rawMaxWidth > 0
+        ? `${rawMaxWidth}px`
+        : ''
 
   // Custom fields get narrower width
   if (key.startsWith('cf_') || key.startsWith('cf:')) {
@@ -1184,17 +1190,17 @@ function ColumnResizeHandle({
       onPointerDown={handlePointerDown}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); onReset(columnId) }}
-      className="group/resize absolute right-0 top-0 z-10 flex h-full w-3 translate-x-1/2 cursor-col-resize touch-none select-none items-center justify-center"
+      className="group/resize absolute -right-1.5 top-0 z-10 flex h-full w-3 cursor-col-resize touch-none select-none items-center justify-center"
     >
       {/* Always-visible short grip marks the column edge as resizable; it grows
           to full height and brightens on header/handle hover and while dragging. */}
       <span
         aria-hidden
         className={cn(
-          'w-0.5 rounded-full transition-all',
+          'w-0 border-l-2 transition-all',
           active
-            ? 'h-full bg-primary'
-            : 'h-3.5 bg-border group-hover:h-full group-hover:bg-border group-hover/resize:h-full group-hover/resize:bg-primary',
+            ? 'h-full border-primary'
+            : 'h-3.5 border-border group-hover:h-full group-hover:border-border group-hover/resize:h-full group-hover/resize:border-primary',
         )}
       />
     </div>
@@ -1978,8 +1984,7 @@ function DataTableImpl<T extends RowData>({
       onSortingChange?.(next)
     },
     onColumnVisibilityChange: (updater) => {
-      const next = typeof updater === 'function' ? updater(columnVisibility) : updater
-      setColumnVisibility(next)
+      setColumnVisibility(updater)
     },
     onColumnOrderChange: (updater) => {
       const next = typeof updater === 'function' ? updater(columnOrder) : updater

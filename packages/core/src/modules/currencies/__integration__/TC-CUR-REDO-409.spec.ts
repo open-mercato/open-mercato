@@ -1,3 +1,4 @@
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { generateUniqueCurrencyCode } from '@open-mercato/core/helpers/integration/currenciesFixtures';
@@ -148,6 +149,82 @@ test.describe('TC-CUR-REDO-409: redo keeps the original id; duplicate create ret
       await deleteCurrency(request, token, toId);
     }
   });
+
+  for (const operation of ['create', 'reactivate', 'redo'] as const) {
+    test(`serializes rate ${operation} ahead of a concurrent currency rename`, async ({ request }) => {
+      const token = await getAuthToken(request, 'admin');
+      const { organizationId, tenantId } = getTokenContext(token);
+      const fromCurrencyCode = randomCode();
+      const toCurrencyCode = randomCode();
+      const ids: string[] = [];
+      let rateId: string | null = null;
+      try {
+        for (const code of [fromCurrencyCode, toCurrencyCode]) {
+          const currency = await apiRequest(request, 'POST', '/api/currencies/currencies', {
+            token, data: { organizationId, tenantId, code, name: `Rate race ${code}` },
+          });
+          expect(currency.status()).toBe(201);
+          ids.push((await currency.json()).id);
+        }
+        const createRate = (isActive: boolean) => apiRequest(request, 'POST', '/api/currencies/exchange-rates', {
+          token,
+          data: { organizationId, tenantId, fromCurrencyCode, toCurrencyCode, rate: '1.2345', date: '2026-01-15T10:00:00.000Z', source: 'qa-race', isActive },
+        });
+        let write = () => createRate(true);
+        if (operation !== 'create') {
+          const initial = await createRate(operation === 'redo');
+          expect(initial.status()).toBe(201);
+          rateId = (await initial.json()).id;
+          if (operation === 'redo') {
+            const original = readOperation(initial);
+            await undo(request, token, original.undoToken);
+            expect(await getRateById(request, token, rateId!)).toBeFalsy();
+            write = () => redo(request, token, original.id);
+          } else {
+            write = () => apiRequest(request, 'PUT', '/api/currencies/exchange-rates', {
+              token, data: { id: rateId, isActive: true },
+            });
+          }
+        }
+
+        await withClient(async (client) => {
+          await client.query('begin');
+          const pending: Promise<APIResponse>[] = [];
+          try {
+            await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [`currencies:base:${tenantId}:${organizationId}`]);
+            const waiters = async () => {
+              const result = await client.query<{ count: number }>(
+                `select count(*)::int as count from pg_locks held
+                 join pg_locks waiting using (locktype, database, classid, objid, objsubid)
+                 where held.pid = pg_backend_pid() and held.locktype = 'advisory'
+                   and held.granted and not waiting.granted`,
+              );
+              return result.rows[0].count;
+            };
+            pending.push(write());
+            await expect.poll(waiters).toBe(1);
+            pending.push(apiRequest(request, 'PUT', '/api/currencies/currencies', {
+              token, data: { id: ids[0], code: randomCode() },
+            }));
+            await expect.poll(waiters).toBe(2);
+          } finally {
+            await client.query('rollback');
+            const [written, renamed] = await Promise.all(pending);
+            if (operation === 'create' && written?.ok()) rateId = (await written.json()).id;
+            if (renamed) {
+              expect(written.status()).toBe(operation === 'create' ? 201 : 200);
+              expect(renamed.status()).toBe(400);
+            }
+          }
+        });
+        expect((await getCurrencyById(request, token, ids[0]))?.code).toBe(fromCurrencyCode);
+        expect(await getRateById(request, token, rateId!)).toMatchObject({ id: rateId, fromCurrencyCode, toCurrencyCode, isActive: true });
+      } finally {
+        await deleteRate(request, token, rateId);
+        for (const id of ids) await deleteCurrency(request, token, id);
+      }
+    });
+  }
 
   test('duplicate currency code create returns 409', async ({ request }) => {
     let token: string | null = null;

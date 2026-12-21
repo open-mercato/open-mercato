@@ -1,5 +1,6 @@
 const findOneWithDecryption = jest.fn()
 const createOrUpdateRequest = jest.fn()
+const clearLastEmailSent = jest.fn()
 const sendEmail = jest.fn()
 const getSecurityEmailBaseUrl = jest.fn()
 const consume = jest.fn()
@@ -47,7 +48,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/service', () => ({
-  OnboardingService: jest.fn().mockImplementation(() => ({ createOrUpdateRequest })),
+  OnboardingService: jest.fn().mockImplementation(() => ({ createOrUpdateRequest, clearLastEmailSent })),
 }))
 
 jest.mock('@open-mercato/core/modules/auth/data/entities', () => ({
@@ -180,6 +181,8 @@ describe('onboarding start does not disclose whether an email already has an acc
     expect(existing.status).toBe(502)
     expect(fresh.status).toBe(502)
     expect(existing.body).toEqual(fresh.body)
+    expect(clearLastEmailSent).toHaveBeenCalledTimes(1)
+    expect(clearLastEmailSent).toHaveBeenCalledWith(expect.objectContaining({ email: NEW_EMAIL }))
   })
 
   it('answers identically when the base URL is misconfigured on either branch', async () => {

@@ -69,8 +69,12 @@ async function readAttachmentImage(
   const scopedAuth = auth ? { ...auth, orgId: requestScope.organizationId } : auth
   const findFilter: Record<string, unknown> = { id }
   if (scopedAuth && !isSuperAdminAuth(scopedAuth)) {
-    if (scopedAuth.tenantId) findFilter.tenantId = scopedAuth.tenantId
-    if (scopedAuth.orgId) findFilter.organizationId = scopedAuth.orgId
+    const scopedBranch: Record<string, unknown> = {}
+    if (scopedAuth.tenantId) scopedBranch.tenantId = scopedAuth.tenantId
+    if (scopedAuth.orgId) scopedBranch.organizationId = scopedAuth.orgId
+    if (Object.keys(scopedBranch).length > 0) {
+      findFilter.$or = [scopedBranch, { tenantId: null, organizationId: null }]
+    }
   }
   const attachment = await em.findOne(Attachment, findFilter)
   if (!attachment) {
@@ -81,8 +85,13 @@ async function readAttachmentImage(
   if (!partition) {
     return NextResponse.json({ error: 'Partition misconfigured' }, { status: 500 })
   }
+  if (!partition.isPublic && attachment.tenantId == null && attachment.organizationId == null && scopedAuth && !isSuperAdminAuth(scopedAuth)) {
+    return attachmentAccessErrorResponse({ ok: false, status: 403, reason: 'private_global_attachment' })
+  }
   const access = await evaluateAttachmentAccess({
-    auth: scopedAuth, attachment, partition, action: 'render', context: createAttachmentAccessContext(container),
+    auth: scopedAuth, attachment, partition, requirePrivateReadFeature: true, allowOrganizationLogoRender: true,
+    requireParentEntityAccess: !partition.isPublic, action: 'render',
+    context: createAttachmentAccessContext(container), em,
   })
   if (!access.ok) return attachmentAccessErrorResponse(access)
   if (!canRenderInlineAttachment(attachment.mimeType)) {
@@ -159,7 +168,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Serve image with optional resizing',
-      description: 'Returns an image attachment with optional on-the-fly resizing and cropping. Resized images are cached for performance. Only works with image MIME types. Path parameter: {id} - Attachment UUID. Query parameters: ?width=N (1-4000 pixels), ?height=N (1-4000 pixels), ?cropType=cover|contain (resize behavior).',
+      description: 'Returns an image attachment with optional on-the-fly resizing and cropping. Resized images are cached for performance. Private partitions require current attachments.view permission in addition to scope and owner policies, before cached images are read. Only works with image MIME types. Path parameter: {id} - Attachment UUID. Query parameters: ?width=N (1-4000 pixels), ?height=N (1-4000 pixels), ?cropType=cover|contain (resize behavior).',
       responses: [
         {
           status: 200,
