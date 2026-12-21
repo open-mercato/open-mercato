@@ -171,6 +171,10 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         return obj
       }),
       persist: jest.fn(),
+      execute: jest.fn(async () => [{ id: 'claim' }]),
+      begin: jest.fn(),
+      commit: jest.fn(),
+      rollback: jest.fn(),
       flush: jest.fn(async () => undefined),
     }
     em.fork = () => em
@@ -353,6 +357,10 @@ describe('deliverOutboundMessageCommand — outbound reply threading', () => {
     const em: any = {
       create: jest.fn((_entity: unknown, data: Record<string, any>) => ({ ...data })),
       persist: jest.fn(),
+      execute: jest.fn(async () => [{ id: 'claim' }]),
+      begin: jest.fn(),
+      commit: jest.fn(),
+      rollback: jest.fn(),
       flush: jest.fn(async () => undefined),
     }
     em.fork = () => em
@@ -649,6 +657,10 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
   type TestEm = {
     create: jest.Mock
     persist: jest.Mock
+    execute: jest.Mock
+    begin: jest.Mock
+    commit: jest.Mock
+    rollback: jest.Mock
     flush: jest.Mock
     fork?: () => unknown
     transactional?: (callback: (tx: unknown) => Promise<unknown>) => Promise<unknown>
@@ -662,6 +674,10 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
     const em: TestEm = {
       create: jest.fn((_entity: unknown, data: Row) => ({ ...data })),
       persist: jest.fn(),
+      execute: jest.fn(async () => [{ id: 'claim' }]),
+      begin: jest.fn(),
+      commit: jest.fn(),
+      rollback: jest.fn(),
       flush: jest.fn(async () => undefined),
     }
     em.fork = () => em
@@ -719,6 +735,18 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
 
   beforeEach(() => {
     mockEmit.mockClear()
+  })
+
+  it('skips the provider when another worker owns the link', async () => {
+    const { ctx, em, adapter } = makeCtx({ status: 'sent' })
+    primeFinds(outboundMapping(), pendingLink())
+    em.execute.mockResolvedValueOnce([])
+    const result = await deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never,
+      ctx,
+    )
+    expect(statusOf(result)).toBe('already_delivered')
+    expect(adapter.sendMessage).not.toHaveBeenCalled()
   })
 
   it('records the Message-ID the provider actually sent, not the client-built one', async () => {
@@ -859,6 +887,10 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
     const parentEm: TestEm = {
       create: jest.fn((_entity: unknown, data: Row) => ({ ...data })),
       persist: jest.fn(),
+      execute: jest.fn(async () => [{ id: 'claim' }]),
+      begin: jest.fn(),
+      commit: jest.fn(),
+      rollback: jest.fn(),
       flush: jest.fn(async () => undefined),
     }
     const adoptionFork: Pick<TestEm, 'flush' | 'transactional'> = {

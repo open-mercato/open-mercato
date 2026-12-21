@@ -233,6 +233,7 @@
   "agent_orchestrator.audit.title": "Audit log",
   "agent_orchestrator.caseload.actions.approveAria": "Approve proposal",
   "agent_orchestrator.caseload.actions.rejectAria": "Reject proposal",
+  "agent_orchestrator.caseload.agentNameUnavailable": "Agent name unavailable",
   "agent_orchestrator.caseload.bulk.clear": "Clear",
   "agent_orchestrator.caseload.bulk.needsOption": "{count} need an option chosen before they can be approved.",
   "agent_orchestrator.caseload.bulk.selectAll": "Select all",

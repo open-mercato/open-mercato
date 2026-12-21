@@ -600,15 +600,18 @@ export function CompanyPeopleSection({
   if (!listLoading && totalLinkedPeople === 0) {
     return (
       <>
-        <EmptyState
-          icon={<Users className="h-10 w-10 text-muted-foreground" />}
-          title={emptyState.title}
-          actionLabel={emptyState.actionLabel}
-          onAction={() => setCreateDialogOpen(true)}
-        >
-          <p className="text-sm text-muted-foreground">{emptyLabel}</p>
-          <div className="mt-4">{linkAction}</div>
-        </EmptyState>
+        <div className="space-y-4" data-company-empty-people>
+          <RolesSection entityType="company" entityId={companyId} entityName={companyName ?? null} />
+          <EmptyState
+            icon={<Users className="h-10 w-10 text-muted-foreground" />}
+            title={emptyState.title}
+            actionLabel={emptyState.actionLabel}
+            onAction={() => setCreateDialogOpen(true)}
+          >
+            <p className="text-sm text-muted-foreground">{emptyLabel}</p>
+            <div className="mt-4">{linkAction}</div>
+          </EmptyState>
+        </div>
         <LinkEntityDialog
           open={linkDialogOpen}
           onOpenChange={setLinkDialogOpen}

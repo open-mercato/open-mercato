@@ -700,7 +700,7 @@ export function PhoneNumberField({
           disabled
             ? 'bg-bg-disabled border-border-disabled cursor-not-allowed'
             : [
-                'bg-control',
+                'bg-background',
                 focused ? containerFocusBorder : `${containerErrorBorder} hover:border-foreground/30`,
               ],
         )}

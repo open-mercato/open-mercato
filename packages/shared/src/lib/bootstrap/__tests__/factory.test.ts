@@ -1,3 +1,4 @@
+import { getApiRouteManifests, registerApiRouteManifests } from '../../../modules/registry'
 import type { BootstrapData } from '../types'
 import { createBootstrap, isBootstrapped, resetBootstrapState, waitForAsyncRegistration } from '../factory'
 
@@ -31,6 +32,11 @@ describe('partitioned bootstrap registration', () => {
     registerCoreInjectionWidgetsMock.mockReset()
     registerCoreInjectionTablesMock.mockReset()
     registerEnabledModuleIdsMock.mockReset()
+    registerApiRouteManifests([])
+  })
+
+  afterEach(() => {
+    registerApiRouteManifests([])
   })
 
   afterAll(() => {

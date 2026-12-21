@@ -64,6 +64,25 @@ export function createMeilisearchDriver(
     return value.replace(/["\\]/g, '\\$&')
   }
 
+  async function waitForDeletionTask(
+    meiliClient: Meilisearch,
+    enqueued: { taskUid?: unknown } | null | undefined,
+    operation: string,
+    indexName?: string,
+  ): Promise<void> {
+    if (!enqueued || typeof enqueued.taskUid !== 'number' || !Number.isFinite(enqueued.taskUid)) {
+      throw new Error(`[internal] Meilisearch ${operation} did not return a taskUid`)
+    }
+    const task = await meiliClient.tasks.waitForTask(enqueued.taskUid, { timeout: requestTimeoutMs })
+    if (task.status === 'succeeded') return
+    if (task.error?.code === 'index_not_found') {
+      if (indexName) initializedIndexes.delete(indexName)
+      return
+    }
+    const errorCode = task.error?.code ? ` (${task.error.code})` : ''
+    throw new Error(`[internal] Meilisearch ${operation} task ${task.uid} ended with status ${task.status}${errorCode}`)
+  }
+
   function buildFilters(options: FullTextSearchQuery): string[] {
     const filters: string[] = []
 
@@ -309,9 +328,7 @@ export function createMeilisearchDriver(
 
       try {
         const index = meiliClient.index(indexName)
-        await index.deleteDocuments({
-          filter,
-        })
+        await waitForDeletionTask(meiliClient, await index.deleteDocuments({ filter }), 'purge', indexName)
       } catch (error: unknown) {
         const meilisearchError = error as { code?: string }
         if (meilisearchError.code === 'index_not_found') {
@@ -327,7 +344,7 @@ export function createMeilisearchDriver(
 
       try {
         const index = meiliClient.index(indexName)
-        await index.deleteAllDocuments()
+        await waitForDeletionTask(meiliClient, await index.deleteAllDocuments(), 'clearIndex', indexName)
       } catch (error: unknown) {
         const meilisearchError = error as { code?: string }
         if (meilisearchError.code === 'index_not_found') {

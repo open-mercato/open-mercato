@@ -194,6 +194,8 @@
   "search.settings.reindexErrorLabel": "Reindex failed",
   "search.settings.reindexInProgress": "Reindex in progress",
   "search.settings.reindexInProgressDetails": "A reindex operation is currently running. Please wait for it to complete.",
+  "search.settings.reindexQueuedLabel": "Reindex started ({{count}} jobs queued)",
+  "search.settings.reindexSuccessCountLabel": "{{label}}: {{count}} documents indexed",
   "search.settings.reindexSuccessLabel": "Reindex completed",
   "search.settings.status.configured": "Vector search configured",
   "search.settings.status.notConfigured": "Vector search not configured",

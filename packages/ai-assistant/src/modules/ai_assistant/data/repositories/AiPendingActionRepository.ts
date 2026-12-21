@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   findOneWithDecryption,
@@ -246,7 +247,7 @@ export class AiPendingActionRepository {
           tenantId: ctx.tenantId,
           organizationId: ctx.organizationId ?? null,
         } as any,
-        {},
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         {
           tenantId: ctx.tenantId ?? null,
           organizationId: ctx.organizationId ?? null,

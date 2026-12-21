@@ -3,8 +3,8 @@ import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgr
 import type { EvaluationContext } from './expression-evaluator'
 import { getNestedValue, resolveSpecialValue } from './value-resolver'
 import {
+  findCurrentOpenMercatoEndpointOption,
   findOpenMercatoEndpointOption,
-  getCurrentOpenMercatoEndpointOptions,
   resolveOpenMercatoApiKeyProfile,
 } from './openmercato-call-options'
 import type { OpenMercatoEndpointOption } from './openmercato-call-options-types'
@@ -446,12 +446,9 @@ async function handleCallOpenMercato(
     throw new Error('CALL_OPEN_MERCATO action requires an API key profile')
   }
 
-  const endpointOptions = context.openMercatoEndpointOptions ?? await getCurrentOpenMercatoEndpointOptions()
-  const endpointOption = findOpenMercatoEndpointOption(
-    endpoint,
-    method,
-    endpointOptions,
-  )
+  const endpointOption = context.openMercatoEndpointOptions
+    ? findOpenMercatoEndpointOption(endpoint, method, context.openMercatoEndpointOptions)
+    : await findCurrentOpenMercatoEndpointOption(endpoint, method)
   if (!endpointOption) {
     throw new Error('CALL_OPEN_MERCATO action requires a currently available /api/* endpoint')
   }

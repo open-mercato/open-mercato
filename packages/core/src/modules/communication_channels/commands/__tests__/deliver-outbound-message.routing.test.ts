@@ -65,6 +65,10 @@ const OTHER_TENANT_ID = '550e8400-e29b-41d4-a716-446655440040'
 const OTHER_ORGANIZATION_ID = '550e8400-e29b-41d4-a716-446655440050'
 
 type TestEntityManager = {
+  execute: jest.Mock
+  begin: jest.Mock
+  commit: jest.Mock
+  rollback: jest.Mock
   fork(): TestEntityManager
   create(entity: new () => object, data: Record<string, unknown>): object
   persist(record: object): void
@@ -194,6 +198,10 @@ function makeFixture(options: {
       return record
     }),
     persist: jest.fn(),
+    execute: jest.fn(async () => [{ id: 'claim' }]),
+    begin: jest.fn(),
+    commit: jest.fn(),
+    rollback: jest.fn(),
     flush: jest.fn(async () => undefined),
   }
   const originalAdapter = makeAdapter(originalChannel.providerKey)

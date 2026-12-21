@@ -1,5 +1,6 @@
 "use client"
 
+import { useOptionalLocale } from '@open-mercato/shared/lib/i18n/context'
 import * as React from 'react'
 import { format } from 'date-fns/format'
 import { parseISO } from 'date-fns/parseISO'
@@ -52,6 +53,7 @@ export function DealDetailsFields({
   ownerInitialOption,
   tr,
 }: DealDetailsFieldsProps) {
+  const locale = useOptionalLocale()
   return (
     <>
       <DealFormField
@@ -119,7 +121,7 @@ export function DealDetailsFields({
             suffix={values.valueCurrency}
             inputMode="decimal"
             value={values.valueAmount}
-            onChange={(event) => patch({ valueAmount: sanitizeAmount(event.target.value) })}
+            onChange={(event) => patch({ valueAmount: sanitizeAmount(event.target.value, locale) })}
             placeholder="0"
             aria-invalid={errors.valueAmount ? true : undefined}
             disabled={isSubmitting}

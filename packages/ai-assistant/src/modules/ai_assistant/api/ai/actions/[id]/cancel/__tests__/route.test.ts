@@ -1,3 +1,4 @@
+import { AiPendingActionStateError } from '../../../../../../lib/pending-action-types'
 const authMock = jest.fn()
 const loadAclMock = jest.fn()
 const createRequestContainerMock = jest.fn()
@@ -273,6 +274,15 @@ describe('POST /api/ai/actions/:id/cancel route (Step 5.9)', () => {
     expect(body.pendingAction.executionResult).toEqual({
       error: { code: 'cancelled_by_user', message: 'Cancelled by user' },
     })
+  })
+
+  it('returns 409 without emitting cancellation when confirmation wins the transition', async () => {
+    repoGetByIdMock.mockResolvedValueOnce(makeRow())
+    repoSetStatusMock.mockRejectedValueOnce(new AiPendingActionStateError('confirmed', 'cancelled'))
+    const response = await POST(buildRequest() as Parameters<typeof POST>[0], buildContext('pa_123'))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'invalid_status' })
+    expect(emitEventMock).not.toHaveBeenCalled()
   })
 
   it('500 cancel_internal_error when the repo throws unexpectedly', async () => {
