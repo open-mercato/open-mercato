@@ -15,7 +15,7 @@ type JsonDisplayProps = {
   className?: string
   defaultExpanded?: boolean
   maxInitialDepth?: number
-  /** @deprecated Colors come from theme tokens and follow the app's light/dark mode. */
+  /** @deprecated Colors come from theme tokens and follow the app's light/dark mode. earliest-removal=0.13.0 */
   theme?: 'light' | 'dark'
   showCopy?: boolean
   maxHeight?: string
