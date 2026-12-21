@@ -72,6 +72,8 @@
   "promotions.codes.detail.notFound.description": "This code may have been deleted.",
   "promotions.codes.detail.notFound.title": "Promotional code not found",
   "promotions.codes.detail.title": "Promotional code details",
+  "promotions.codes.errors.undoHasUsage": "Este código promocional ya ha sido canjeado y no se puede deshacer su creación.",
+  "promotions.codes.errors.undoStale": "Este código promocional cambió desde la acción que estás deshaciendo. Se rechazó deshacerla.",
   "promotions.codes.form.errors.amountRequired": "Pool size is required for a dynamic code",
   "promotions.codes.form.errors.codeRequired": "Code is required for a static code",
   "promotions.codes.form.errors.nameRequired": "Name is required",

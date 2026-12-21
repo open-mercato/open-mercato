@@ -355,6 +355,8 @@
   "catalog.priceKinds.table.title": "Título",
   "catalog.priceKinds.title": "Tipos de precio",
   "catalog.prices.errors.taxClassUnavailable": "Las clases de impuesto no están disponibles.",
+  "catalog.prices.errors.undoRemoved": "Este precio ya fue eliminado, por lo que no se puede deshacer la acción.",
+  "catalog.prices.errors.undoStale": "Este precio cambió desde la acción que estás deshaciendo. Se rechazó deshacerla.",
   "catalog.prices.flash.created": "Regla de precio creada",
   "catalog.prices.flash.deleted": "Regla de precio eliminada",
   "catalog.prices.flash.updated": "Regla de precio actualizada",

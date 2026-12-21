@@ -72,6 +72,8 @@
   "promotions.codes.detail.notFound.description": "This code may have been deleted.",
   "promotions.codes.detail.notFound.title": "Promotional code not found",
   "promotions.codes.detail.title": "Promotional code details",
+  "promotions.codes.errors.undoHasUsage": "Dieser Aktionscode wurde bereits eingelöst und seine Erstellung kann nicht rückgängig gemacht werden.",
+  "promotions.codes.errors.undoStale": "Dieser Aktionscode wurde seit der Aktion, die Sie rückgängig machen möchten, geändert. Das Rückgängigmachen wurde abgelehnt.",
   "promotions.codes.form.errors.amountRequired": "Pool size is required for a dynamic code",
   "promotions.codes.form.errors.codeRequired": "Code is required for a static code",
   "promotions.codes.form.errors.nameRequired": "Name is required",

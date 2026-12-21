@@ -1764,7 +1764,13 @@ export function LineItemDialog({
               "Currency is required.",
             ),
           },
+
         );
+      }
+
+      if (resolvedCurrency !== normalizeCurrencyCode(currencyCode)) {
+        const message = t('sales.documents.currencyMismatch', 'Item and adjustment currencies must match the document currency. Enter a price in the document currency.')
+        throw createCrudFormError(message, { currencyCode: message })
       }
 
       const resolvedNameRaw = (values.name ?? "").toString().trim();

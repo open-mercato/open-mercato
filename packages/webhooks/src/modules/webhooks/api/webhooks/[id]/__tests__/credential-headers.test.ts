@@ -125,7 +125,7 @@ describe('webhook custom credential headers (issue #7237)', () => {
   })
 
   describe('GET', () => {
-    it('redacts credential-like header values for a webhooks.view-only caller', async () => {
+    it('redacts all custom header values for a webhooks.view-only caller', async () => {
       grantedFeatures = ['webhooks.view']
 
       const headers = await readHeaders(await GET(request('GET'), context))
@@ -134,7 +134,7 @@ describe('webhook custom credential headers (issue #7237)', () => {
         Authorization: REDACTED,
         'x-api-key': REDACTED,
         'x-mock-webhook-token': REDACTED,
-        'x-source': 'open-mercato',
+        'x-source': REDACTED,
       })
     })
 

@@ -123,7 +123,22 @@ describe('deliverOutboundMessageCommand — idempotency (no double-send)', () =>
   const VALID_ORG = '550e8400-e29b-41d4-a716-446655440030'
 
   function makeCtx(adapter: Record<string, unknown>) {
-    const em: any = { create: jest.fn(), persist: jest.fn(), flush: jest.fn() }
+    const em: any = {
+      create: jest.fn(),
+      persist: jest.fn(),
+      flush: jest.fn(),
+      begin: jest.fn(async () => undefined),
+      commit: jest.fn(async () => undefined),
+      rollback: jest.fn(async () => undefined),
+      getConnection: () => ({
+        execute: jest.fn(async (sql: string) =>
+          sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+        ),
+      }),
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+      ),
+    }
     em.fork = () => em
     return {
       container: {
@@ -176,6 +191,17 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       }),
       persist: jest.fn(),
       flush: jest.fn(async () => undefined),
+      begin: jest.fn(async () => undefined),
+      commit: jest.fn(async () => undefined),
+      rollback: jest.fn(async () => undefined),
+      getConnection: () => ({
+        execute: jest.fn(async (sql: string) =>
+          sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+        ),
+      }),
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+      ),
     }
     em.fork = () => em
     em.transactional = jest.fn((callback: (tx: unknown) => Promise<unknown>) => callback(em))
@@ -667,7 +693,6 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         .mockResolvedValueOnce(freshLink as never)
         .mockResolvedValueOnce({ id: 'ch-1', status: 'connected' } as never)
       em.flush = jest.fn()
-        .mockResolvedValueOnce(undefined)
         .mockRejectedValueOnce(uniqueViolation())
         .mockResolvedValue(undefined)
 
@@ -883,6 +908,17 @@ describe('deliverOutboundMessageCommand — outbound reply threading', () => {
       create: jest.fn((_entity: unknown, data: Record<string, any>) => ({ ...data })),
       persist: jest.fn(),
       flush: jest.fn(async () => undefined),
+      begin: jest.fn(async () => undefined),
+      commit: jest.fn(async () => undefined),
+      rollback: jest.fn(async () => undefined),
+      getConnection: () => ({
+        execute: jest.fn(async (sql: string) =>
+          sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+        ),
+      }),
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+      ),
     }
     em.fork = () => em
     const adapter = {
@@ -1179,6 +1215,11 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
     create: jest.Mock
     persist: jest.Mock
     flush: jest.Mock
+    begin?: jest.Mock
+    commit?: jest.Mock
+    rollback?: jest.Mock
+    execute?: jest.Mock
+    getConnection?: () => { execute: jest.Mock }
     fork?: () => unknown
     transactional?: (callback: (tx: unknown) => Promise<unknown>) => Promise<unknown>
   }
@@ -1192,6 +1233,17 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
       create: jest.fn((_entity: unknown, data: Row) => ({ ...data })),
       persist: jest.fn(),
       flush: jest.fn(async () => undefined),
+      begin: jest.fn(async () => undefined),
+      commit: jest.fn(async () => undefined),
+      rollback: jest.fn(async () => undefined),
+      getConnection: () => ({
+        execute: jest.fn(async (sql: string) =>
+          sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+        ),
+      }),
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+      ),
     }
     em.fork = () => em
     em.transactional = (callback) => callback(em)
@@ -1389,6 +1441,17 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
       create: jest.fn((_entity: unknown, data: Row) => ({ ...data })),
       persist: jest.fn(),
       flush: jest.fn(async () => undefined),
+      begin: jest.fn(async () => undefined),
+      commit: jest.fn(async () => undefined),
+      rollback: jest.fn(async () => undefined),
+      getConnection: () => ({
+        execute: jest.fn(async (sql: string) =>
+          sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+        ),
+      }),
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+      ),
     }
     const adoptionFork: Pick<TestEm, 'flush' | 'transactional'> = {
       flush: jest.fn(async () => {
@@ -1522,5 +1585,384 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
 
       expect(reportError).not.toHaveBeenCalled()
     })
+  })
+})
+
+// ── #9077: redelivery send claim, persistence lock, and providerMessageId ──
+describe('deliverOutboundMessageCommand — redelivery claim and providerMessageId (#9077)', () => {
+  const MSG = '550e8400-e29b-41d4-a716-446655440010'
+  const TENANT = '550e8400-e29b-41d4-a716-446655440020'
+  const ORG = '550e8400-e29b-41d4-a716-446655440030'
+
+  type LinkRow = {
+    id: string
+    deliveryStatus: string
+    externalMessageId: string | null
+    channelPayload: Record<string, unknown> | null
+    channelMetadata: Record<string, unknown> | null
+  }
+
+  function deferred() {
+    let resolve: () => void = () => undefined
+    const promise = new Promise<void>((done) => {
+      resolve = done
+    })
+    return { promise, resolve }
+  }
+
+  function createAtomicFixture(options: {
+    initialLink: LinkRow
+    sendMessage: () => Promise<Record<string, unknown>>
+    channelStatus?: string
+    failPersistWith?: Error
+  }) {
+    const LINK_ID = options.initialLink.id
+    const CHANNEL_ID = '550e8400-e29b-41d4-a716-446655440050'
+    const row = options.initialLink
+    const createdExternalMessages: Array<Record<string, unknown>> = []
+    const channel = {
+      id: CHANNEL_ID,
+      isActive: true,
+      providerKey: 'gmail',
+      channelType: 'email',
+      userId: 'u-1',
+      credentialsRef: null,
+      status: options.channelStatus ?? 'connected',
+    }
+    const mapping = {
+      id: 'map-1',
+      messageThreadId: 'thread-1',
+      channelId: CHANNEL_ID,
+      externalConversationId: 'conv-1',
+      externalThreadRef: 'gmail-thread:gm-1',
+    }
+    const message = { id: MSG, threadId: 'thread-1', body: 'hello', bodyFormat: 'text' }
+
+    const lockDeliveredStatuses = ['queued', 'sent', 'delivered', 'read']
+    const makeEm = () => {
+      const pending: Array<{ entity: unknown; data: Record<string, unknown> }> = []
+      let snapshot: LinkRow | null = null
+      const em: any = {
+        create: jest.fn((entity: unknown, data: Record<string, unknown>) => {
+          const obj = { ...data }
+          pending.push({ entity, data: obj })
+          return obj
+        }),
+        persist: jest.fn(),
+        begin: jest.fn(async () => {
+          snapshot = structuredClone(row)
+        }),
+        commit: jest.fn(async () => {
+          snapshot = null
+        }),
+        rollback: jest.fn(async () => {
+          pending.length = 0
+          if (snapshot) {
+            Object.assign(row, snapshot)
+            snapshot = null
+          }
+        }),
+        flush: jest.fn(async () => {
+          if (options.failPersistWith) throw options.failPersistWith
+          for (const item of pending.splice(0)) {
+            if (item.entity === ExternalMessage) createdExternalMessages.push(item.data)
+          }
+        }),
+        execute: jest.fn(async (sql: string, params: unknown[] = []) => {
+          if (sql.includes('SELECT delivery_status')) {
+            return [{ delivery_status: row.deliveryStatus }]
+          }
+          if (sql.includes("SET delivery_status = 'pending'")) {
+            const [claimToken, expiresAtIso, , , , , nowIso] = params as string[]
+            const meta = row.channelMetadata ?? {}
+            const currentExpiry = typeof meta.deliveryClaimExpiresAt === 'string'
+              ? meta.deliveryClaimExpiresAt
+              : null
+            const canClaim =
+              (row.deliveryStatus === 'pending' || row.deliveryStatus === 'failed') &&
+              (currentExpiry === null || currentExpiry <= nowIso)
+            if (!canClaim) return []
+            row.deliveryStatus = 'pending'
+            row.channelMetadata = {
+              ...meta,
+              deliveryClaimToken: claimToken,
+              deliveryClaimExpiresAt: expiresAtIso,
+            }
+            return [{ id: row.id }]
+          }
+          if (sql.includes("SET delivery_status = 'failed'")) {
+            const [metadataJson, , , , , claimToken, , nullClaimCheck, nowIso] = params as Array<string | null>
+            if (lockDeliveredStatuses.includes(row.deliveryStatus)) return []
+            const meta = row.channelMetadata ?? {}
+            const storedToken = typeof meta.deliveryClaimToken === 'string' ? meta.deliveryClaimToken : null
+            const currentExpiry = typeof meta.deliveryClaimExpiresAt === 'string'
+              ? meta.deliveryClaimExpiresAt
+              : null
+            const matches =
+              (claimToken !== null && storedToken === claimToken) ||
+              (nullClaimCheck === null && (currentExpiry === null || currentExpiry <= (nowIso ?? '')))
+            if (!matches) return []
+            row.deliveryStatus = 'failed'
+            row.channelMetadata = JSON.parse(metadataJson ?? '{}') as Record<string, unknown>
+            return [{ id: row.id }]
+          }
+          return []
+        }),
+      }
+      em.fork = () => makeEm()
+      em.transactional = (cb: (tx: unknown) => Promise<unknown>) => cb(em)
+      return em
+    }
+
+    const adapter = {
+      providerKey: 'gmail',
+      capabilities: {},
+      convertOutbound: jest.fn(async (input: { channelMetadata: Record<string, unknown> }) => ({
+        content: { text: 'hello' },
+        metadata: { ...input.channelMetadata, messageId: '<client-built@gmail.com>' },
+      })),
+      sendMessage: jest.fn(options.sendMessage),
+    }
+
+    const makeCtx = () => {
+      const em = makeEm()
+      return {
+        container: {
+          resolve: (name: string) => {
+            if (name === 'em') return em
+            if (name === 'channelAdapterRegistry') return { get: () => adapter }
+            if (name === 'integrationCredentialsService') return { resolve: async () => ({}) }
+            if (name === 'integrationLogService') return { error: jest.fn() }
+            throw new Error(`unexpected resolve: ${name}`)
+          },
+        },
+      } as never
+    }
+
+    mockFindOne.mockReset()
+    mockFindOne.mockImplementation((async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => {
+      if ('threadId' in where || where.id === MSG) return message
+      if ('messageId' in where && where.messageId === message.id) return row
+      if ('messageThreadId' in where) return mapping
+      if (where.id === CHANNEL_ID) return channel
+      return null
+    }) as never)
+
+    return { row, channel, adapter, createdExternalMessages, makeCtx, LINK_ID }
+  }
+
+  beforeEach(() => {
+    mockEmit.mockClear()
+  })
+
+  it('sends only once when two deliveries of the same pending job overlap during read-back', async () => {
+    const readBackStarted = deferred()
+    const releaseReadBack = deferred()
+    let sendCount = 0
+    const fixture = createAtomicFixture({
+      initialLink: {
+        id: 'link-1',
+        deliveryStatus: 'pending',
+        externalMessageId: null,
+        channelPayload: { text: 'hello' },
+        channelMetadata: { to: ['bob@example.com'] },
+      },
+      sendMessage: async () => {
+        sendCount += 1
+        readBackStarted.resolve()
+        await releaseReadBack.promise
+        return {
+          status: 'sent',
+          externalMessageId: '<client-built@gmail.com>',
+          conversationId: 'gmail-thread:gm-1',
+          metadata: {
+            gmailMessageId: 'gm-msg-1',
+            providerMessageId: 'gm-msg-1',
+            messageId: 'gmail-minted-1@mail.gmail.com',
+          },
+        }
+      },
+    })
+
+    const first = deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never,
+      fixture.makeCtx(),
+    )
+    await readBackStarted.promise
+
+    const second = await deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never,
+      fixture.makeCtx(),
+    )
+    releaseReadBack.resolve()
+    const firstResult = await first
+
+    expect(sendCount).toBe(1)
+    expect(second).toEqual({ status: 'already_delivered', messageId: MSG, channelLinkId: 'link-1' })
+    expect(firstResult).toMatchObject({ status: 'delivered', messageId: MSG, channelLinkId: 'link-1' })
+    expect(fixture.createdExternalMessages).toHaveLength(1)
+    expect(fixture.row.deliveryStatus).toBe('sent')
+    expect(fixture.row.channelMetadata).toMatchObject({
+      messageId: 'gmail-minted-1@mail.gmail.com',
+      providerMessageId: 'gm-msg-1',
+    })
+    expect(fixture.row.channelMetadata).not.toHaveProperty('deliveryClaimToken')
+    expect(fixture.row.channelMetadata).not.toHaveProperty('deliveryClaimExpiresAt')
+    expect(fixture.adapter.convertOutbound.mock.calls[0][0].channelMetadata).not.toHaveProperty('deliveryClaimToken')
+    expect(fixture.adapter.convertOutbound.mock.calls[0][0].channelMetadata).not.toHaveProperty('deliveryClaimExpiresAt')
+  })
+
+  it('reclaims an expired send claim so a retry after a stalled worker still delivers', async () => {
+    const fixture = createAtomicFixture({
+      initialLink: {
+        id: 'link-1',
+        deliveryStatus: 'pending',
+        externalMessageId: null,
+        channelPayload: { text: 'hello' },
+        channelMetadata: {
+          to: ['bob@example.com'],
+          deliveryClaimToken: 'stale-token',
+          deliveryClaimExpiresAt: '2020-01-01T00:00:00.000Z',
+        },
+      },
+      sendMessage: async () => ({
+        status: 'sent',
+        externalMessageId: '<client-built@gmail.com>',
+        conversationId: 'gmail-thread:gm-1',
+        metadata: { gmailMessageId: 'gm-msg-expired', providerMessageId: 'gm-msg-expired' },
+      }),
+    })
+
+    const result = await deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never,
+      fixture.makeCtx(),
+    )
+
+    expect(result).toMatchObject({ status: 'delivered' })
+    expect(fixture.adapter.sendMessage).toHaveBeenCalledTimes(1)
+    expect(fixture.row.channelMetadata).toMatchObject({
+      messageId: 'client-built@gmail.com',
+      providerMessageId: 'gm-msg-expired',
+    })
+    expect(fixture.row.channelMetadata).not.toHaveProperty('deliveryClaimToken')
+    expect(fixture.row.channelMetadata).not.toHaveProperty('deliveryClaimExpiresAt')
+  })
+
+  it('does not let a failing loser overwrite a winner that already marked the link sent', async () => {
+    const fixture = createAtomicFixture({
+      initialLink: {
+        id: 'link-1',
+        deliveryStatus: 'pending',
+        externalMessageId: null,
+        channelPayload: { text: 'hello' },
+        channelMetadata: { to: ['bob@example.com'] },
+      },
+      sendMessage: async () => {
+        fixture.row.deliveryStatus = 'sent'
+        fixture.row.externalMessageId = 'winner-ext'
+        fixture.row.channelMetadata = { messageId: 'winner-msg-id', providerMessageId: 'gm-winner' }
+        return { status: 'failed', externalMessageId: '', error: '401 Unauthorized' }
+      },
+    })
+
+    const result = await deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never,
+      fixture.makeCtx(),
+    )
+
+    expect(result).toEqual({ status: 'already_delivered', messageId: MSG, channelLinkId: 'link-1' })
+    expect(fixture.row.deliveryStatus).toBe('sent')
+    expect(fixture.row.channelMetadata).toEqual({ messageId: 'winner-msg-id', providerMessageId: 'gm-winner' })
+    expect(fixture.channel.status).toBe('connected')
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('skips creating a second ExternalMessage when persistAcceptedDelivery sees the link already delivered', async () => {
+    const fixture = createAtomicFixture({
+      initialLink: {
+        id: 'link-1',
+        deliveryStatus: 'pending',
+        externalMessageId: null,
+        channelPayload: { text: 'hello' },
+        channelMetadata: { to: ['bob@example.com'] },
+      },
+      sendMessage: async () => {
+        fixture.row.deliveryStatus = 'sent'
+        fixture.row.externalMessageId = 'winner-ext'
+        fixture.row.channelMetadata = { messageId: 'winner-msg-id', providerMessageId: 'gm-winner' }
+        return {
+          status: 'sent',
+          externalMessageId: '<loser-client@gmail.com>',
+          conversationId: 'gmail-thread:gm-2',
+          metadata: { messageId: 'loser-minted@mail.gmail.com', providerMessageId: 'gm-loser' },
+        }
+      },
+    })
+
+    const result = await deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never,
+      fixture.makeCtx(),
+    )
+
+    expect(result).toEqual({ status: 'already_delivered', messageId: MSG, channelLinkId: 'link-1' })
+    expect(fixture.createdExternalMessages).toHaveLength(0)
+    expect(fixture.row.channelMetadata).toEqual({ messageId: 'winner-msg-id', providerMessageId: 'gm-winner' })
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('carries providerMessageId on AcceptedOutboundPersistenceError and drops invalid whitespace values', async () => {
+    const dbFailure = new Error('connection reset')
+    const LINK_UUID = '550e8400-e29b-41d4-a716-446655440040'
+    const valid = createAtomicFixture({
+      initialLink: {
+        id: LINK_UUID,
+        deliveryStatus: 'pending',
+        externalMessageId: null,
+        channelPayload: { text: 'hello' },
+        channelMetadata: { to: ['bob@example.com'] },
+      },
+      failPersistWith: dbFailure,
+      sendMessage: async () => ({
+        status: 'sent',
+        externalMessageId: '<client-built@gmail.com>',
+        conversationId: 'gmail-thread:gm-1',
+        metadata: { providerMessageId: 'gm-msg-500' },
+      }),
+    })
+
+    const validErr = await deliverOutboundMessageCommand
+      .execute({ messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never, valid.makeCtx())
+      .then(() => null, (err: unknown) => err)
+
+    expect(validErr).toBeInstanceOf(AcceptedOutboundPersistenceError)
+    expect((validErr as AcceptedOutboundPersistenceError).receipt).toMatchObject({
+      providerMessageId: 'gm-msg-500',
+    })
+    expect(valid.row.channelMetadata).toHaveProperty('deliveryClaimToken')
+
+    const invalid = createAtomicFixture({
+      initialLink: {
+        id: LINK_UUID,
+        deliveryStatus: 'pending',
+        externalMessageId: null,
+        channelPayload: { text: 'hello' },
+        channelMetadata: { to: ['bob@example.com'] },
+      },
+      failPersistWith: dbFailure,
+      sendMessage: async () => ({
+        status: 'sent',
+        externalMessageId: '<client-built@gmail.com>',
+        conversationId: 'gmail-thread:gm-1',
+        metadata: { providerMessageId: 'bad id with spaces' },
+      }),
+    })
+
+    const invalidErr = await deliverOutboundMessageCommand
+      .execute({ messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } } as never, invalid.makeCtx())
+      .then(() => null, (err: unknown) => err)
+
+    expect(invalidErr).toBeInstanceOf(AcceptedOutboundPersistenceError)
+    expect((invalidErr as AcceptedOutboundPersistenceError).receipt).toBeDefined()
+    expect((invalidErr as AcceptedOutboundPersistenceError).receipt?.providerMessageId).toBeUndefined()
   })
 })

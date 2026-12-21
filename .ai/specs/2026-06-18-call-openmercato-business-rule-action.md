@@ -235,6 +235,23 @@ Rejected for the initial implementation. Parameterized routes need dedicated UI 
 - Mitigation: Parameterized routes are excluded until a typed parameter UI is available.
 - Residual risk: Initial endpoint coverage is intentionally narrower.
 
+<<<<<<< HEAD
+=======
+## Migration & Backward Compatibility
+
+### Standalone worker route manifests (#7361, PR #13381)
+
+`BootstrapData.apiRoutes` is an optional `ApiRouteManifestEntry[]`. Existing callers of `createBootstrap` can omit it without changing their registration behavior. Standalone `loadBootstrapData` loads `api-routes.generated.ts` separately with code splitting, keeping route implementations lazy and outside the shared bootstrap bundle graph. Older apps without this generated file receive an empty manifest; malformed or unloadable manifests also yield an empty result, with load failures reported through telemetry. Endpoint execution remains unavailable when no eligible route can be resolved.
+
+The bootstrap factory registers a nonempty supplied manifest only when the process API registry is empty. A registry already populated by the host dispatcher takes precedence. The host dispatcher still registers its generated facades after bootstrap. No generated export, API route, required bootstrap field, or existing signature is removed or renamed, and no data migration or deprecation bridge is required.
+
+Coverage: `packages/shared/src/lib/bootstrap/__tests__/dynamicLoader.apiRoutes.test.ts` checks missing/malformed manifests, isolated compilation, cache reuse and concurrent loads; `factory.test.ts` checks standalone registration and existing-registry precedence. `apps/mercato/src/__tests__/api-dispatcher.integration.test.ts` checks host-facade registration, lazy route loading and authorization. `packages/core/src/modules/business_rules/__integration__/TC-BR-7361-event-call-open-mercato.spec.ts` covers event-worker execution, revoked author grants and excluded targets.
+
+### Existing action configuration
+
+The change narrows the existing dynamic target list within `CALL_OPEN_MERCATO`. API URLs, methods, response schemas, and rule configuration fields stay stable. Existing rules keep their stored configuration. Operators with excluded targets can disable the affected rule, remove the action, or select another eligible endpoint. An excluded action that remains stored records an execution failure without sending a request. No data migration is needed.
+
+>>>>>>> 3b4e352c40 (fix(business_rules): register API route manifests in standalone workers (#7361) (#13381))
 ## Final Compliance Report
 
 - Additive action type; no migration required.
@@ -246,6 +263,17 @@ Rejected for the initial implementation. Parameterized routes need dedicated UI 
 
 ## Changelog
 
+<<<<<<< HEAD
+=======
+### 2026-12-20
+
+- Document the optional standalone bootstrap route manifest, existing-registry precedence, older-app fallback and regression coverage (#7361, PR #13381).
+
+### 2026-11-29
+
+- Specify shared endpoint exclusions across discovery, save and execution and document how operators can remediate affected rules (#4879).
+
+>>>>>>> 3b4e352c40 (fix(business_rules): register API route manifests in standalone workers (#7361) (#13381))
 ### 2026-10-16
 
 - Review follow-ups for the grant ceiling: the execute routes and the CRUD trigger subscriber pass their container's `rbacService` to the engine; the two execution refusals are translated instead of `[internal]`; an edit-form save that only switches the rule off counts as a disable; the rules list shows the server's refusal reason; `TC-BR-016` covers the picker, edit form and list toggle in a browser (#7362).
