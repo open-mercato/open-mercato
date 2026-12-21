@@ -1968,7 +1968,7 @@ therefore recognises the anchor instead of guessing it, trying the zones in this
   writer: each 24-hour piece of it, counted from its start, is one day, and that day is the date of
   the piece's **middle**, read in the subject's zone. The middle of a day-long piece sits at noon
   of the zone whose midnight anchored it, so it lands on the right date unless the subject is
-  twelve hours or more from that zone;
+  twelve hours or more ahead of that zone, or more than twelve hours behind it;
 - **a window with real hours** (any other length): its days are all the calendar days in the
   subject's zone that it touches. A window from 23:00 to 01:00 blocks both days.
 
@@ -1995,7 +1995,7 @@ rule would have put it on Tuesday there.
 The rule needs no new column and no change in planner beyond the expansion function. Its limit is only the
 fallback: a window anchored to the midnight of a server none of the known zones owns — in practice
 an all-day entry written before #8110 by a server in a third zone — for a subject twelve hours or
-more from the zone of the server that wrote the entry. Such a window lands on the neighbouring day.
+more ahead of the zone of the server that wrote the entry, or more than twelve hours behind it. Such a window lands on the neighbouring day.
 Under `advisory` that shows a block one day off. Under `reject` (section 9) the shifted block can
 also refuse a write on the neighbouring day, while the day the entry meant is not blocked. This is
 a documented limit of phase 1, kept as a corner case (P11, P15 of section 21); the workaround is to
@@ -2126,8 +2126,12 @@ dates; the visit example refuses the same way, with 503 (`visitAvailabilityGuard
 the added time counts here too, so a cancel, an unplace, a close or a shortening resize passes.
 Under `advisory` the write passes, and its answer carries, for each such subject, a conflict of kind
 `unavailability` marked `unknown`, so a dispatcher can tell "checked and free" from "not checked".
-In both modes the rows stay marked as unknown. This is the product decision of 21 December 2026
-(P17 of section 21). An organization that switches the built-in `unavailability` source off
+In both modes the rows stay marked as unknown. A write under `reject` that meets both a known
+window and windows that cannot be read — two participants, one on leave and one whose provider is
+switched off — fails with 503 `unavailability_unknown`, not 409, as the visit example answers when
+a subject is unknown (`visitAvailabilityGuard.ts:157`). The `confirm` mode is left to phase 2: its
+specification decides whether a write whose windows cannot be read is put on the list to confirm.
+This is the product decision of 21 December 2026 (P17 of section 21). An organization that switches the built-in `unavailability` source off
 (section 20) has chosen not to check unavailability at all: no window is asked for, none counts and
 no write is refused or warned for one; the settings screen says so next to the switch.
 One exception, in every mode: a `blocking` interval of a product's occupancy source (section 20)
@@ -3190,8 +3194,8 @@ This table is also the definition of done: until a row has coverage, the module 
 | conflicts, advisory mode | the write passes, conflicts come back in the response with their kind and the other side: the other reservation and its target |
 | conflicts, reject mode | a second write for the same slot fails, and the error names the subject and the slot; two parallel writes — only one succeeds; a write into an unavailability window fails too (row "conflict with unavailability") |
 | conflict policy | default mode from settings; a per-category exception wins; a reservation with participants from different categories gets the stricter mode; changing the setting changes the write behaviour |
-| conflict with unavailability | under `advisory` it warns and the write passes; under `reject` a write that adds time onto a window fails with 409 `booking_conflict` of kind `unavailability`, a category exception set to `reject` refuses it whenever a participant of that category is in the reservation, by the stricter-mode rule of section 9 — a reservation of a doctor under `reject` and an ultrasound under `advisory` is refused by a window on the ultrasound, while the ultrasound booked alone only warns, and a cancel, an unplace, a close or a shortening resize under a window passes; a window written in planner onto an existing reservation is reported, not refused, in every mode; with `planner` unreadable, with the provider's module disabled or with the provider switched off, a write that adds time for that subject fails under `reject` with 503 `unavailability_unknown`, naming the subject and no dates, also for a user without window access, while a cancel, an unplace, a close or a shortening resize passes; under `advisory` it passes and its answer carries a conflict of kind `unavailability` marked `unknown` for that subject; with the `unavailability` source switched off no write is refused or warned for a window, in any mode; the settings screen states the effect next to both switches; a user with window access gets the conflict with the window's dates in the write's answer, in the 409 and in the conflict read; a user without `planner.view`, or without the registry's view feature, gets it in all three with kind and subject only — no `window`, no `other` — and is still refused under `reject`; a `bookings.conflict` notification of kind `unavailability` reaches only holders of `bookings.manage_bookings` who also have window access; no response of the module carries a window's reason or note, for any user, also one who holds `planner.view` and also for an HR leave; the loader asks planner for no reason column; a window written directly in planner is visible in the conflict read and detected by the scan |
-| day of a planner window | a Monday leave stored at UTC midnight lands on Monday in a UTC+2 zone; an all-day inspection stored at Warsaw midnight lands on its own day, not the day before; a 23:00–01:00 window blocks both days; a reservation from Tuesday does not conflict with the Monday leave; a two-day window Mon 00:00Z–Wed 00:00Z blocks Monday and Tuesday in a UTC+2 zone, not Wednesday; a one-day window from the planner date editor on a UTC server lands on its own day; windows anchored to midnights of the subject's zone, of UTC and of the organization's zone are each recognised; a whole-day window anchored to none of them falls back to the middle rule per day; a date-specific rule written under #5868 in `Europe/Warsaw` lands on its own day for a Warsaw subject through its declared zone, also when the server runs on UTC; a whole-day window anchored to the midnight of a server twelve hours or more from the subject's zone, and to none of the known zones, lands on the neighbouring day and under `reject` refuses a write there — the documented limit of section 8 |
+| conflict with unavailability | under `advisory` it warns and the write passes; under `reject` a write that adds time onto a window fails with 409 `booking_conflict` of kind `unavailability`, a category exception set to `reject` refuses it whenever a participant of that category is in the reservation, by the stricter-mode rule of section 9 — a reservation of a doctor under `reject` and an ultrasound under `advisory` is refused by a window on the ultrasound, while the ultrasound booked alone only warns, and a cancel, an unplace, a close or a shortening resize under a window passes; a window written in planner onto an existing reservation is reported, not refused, in every mode; with `planner` unreadable, with the provider's module disabled or with the provider switched off, a write that adds time for that subject fails under `reject` with 503 `unavailability_unknown`, naming the subject and no dates, also for a user without window access; a write under `reject` with one participant on a known window and another whose windows cannot be read fails with 503 `unavailability_unknown`, not 409 `booking_conflict`; while a cancel, an unplace, a close or a shortening resize passes; under `advisory` it passes and its answer carries a conflict of kind `unavailability` marked `unknown` for that subject; with the `unavailability` source switched off no write is refused or warned for a window, in any mode; the settings screen states the effect next to both switches; a user with window access gets the conflict with the window's dates in the write's answer, in the 409 and in the conflict read; a user without `planner.view`, or without the registry's view feature, gets it in all three with kind and subject only — no `window`, no `other` — and is still refused under `reject`; a `bookings.conflict` notification of kind `unavailability` reaches only holders of `bookings.manage_bookings` who also have window access; no response of the module carries a window's reason or note, for any user, also one who holds `planner.view` and also for an HR leave; the loader asks planner for no reason column; a window written directly in planner is visible in the conflict read and detected by the scan |
+| day of a planner window | a Monday leave stored at UTC midnight lands on Monday in a UTC+2 zone; an all-day inspection stored at Warsaw midnight lands on its own day, not the day before; a 23:00–01:00 window blocks both days; a reservation from Tuesday does not conflict with the Monday leave; a two-day window Mon 00:00Z–Wed 00:00Z blocks Monday and Tuesday in a UTC+2 zone, not Wednesday; a one-day window from the planner date editor on a UTC server lands on its own day; windows anchored to midnights of the subject's zone, of UTC and of the organization's zone are each recognised; a whole-day window anchored to none of them falls back to the middle rule per day; a date-specific rule written under #5868 in `Europe/Warsaw` lands on its own day for a Warsaw subject through its declared zone, also when the server runs on UTC; a whole-day window anchored to the midnight of a server in none of the known zones, for a subject twelve hours or more ahead of that server's zone or more than twelve hours behind it, lands on the neighbouring day and under `reject` refuses a write there — the documented limit of section 8 |
 | time zone change | a target's zone change is refused with 409 `target_zone_locked` while it has open placed reservations in working days, with their count, and allowed when there are none or only reservations in minutes; the organization's zone change leaves existing targets and subjects unchanged |
 | occupancy service | bulk answer shape per subject; open reservations only; unavailability not included; another organization's reservations not returned; a range above 366 days rejected |
 | undo | undo into a slot that now conflicts fails under `reject` and succeeds under `advisory` with the conflict returned; undo from the message on the board restores the previous dates; undo of a create removes the reservation; undo of a cancel restores the open reservation under the same checks; a cancel stays undoable by its author after their writes on other reservations; another user can undo it only with `audit_logs.undo_tenant`; an older entry on a cancelled reservation, including its create, cannot be undone (`booking_closed`); only the user's latest entry on a record can be undone — an earlier move of a reservation moved again is refused; a role without `audit_logs.undo_self` gets no "Undo" in the confirming message; undo with a subject taken out of use since gives `subject_inactive`; undoing the addition of a subject that reservations name gives `subject_in_use` |
@@ -3273,11 +3277,12 @@ What happens in the module is best seen through its events: what was placed, whe
 came up, where a coverage gap is coming. They can be listened to with a subscription, sent to the
 browser or turned into a notification. The module adds no counters or charts of its own.
 
-Every path that degrades and carries on — instead of failing the request — reports the failure to
-the platform's error reporting with a stable code, so a silent degradation is still seen:
+Every path that degrades — one that carries on instead of failing the request, or one that refuses
+a write it cannot check — reports the failure to the platform's error reporting with a stable code,
+so a degradation is still seen:
 
 ```
-bookings.planner_unreadable      unavailability unknown because planner did not answer; under reject the write was refused
+bookings.planner_unreadable      planner did not answer: unavailability shown as unknown; under reject the write is refused with 503 unavailability_unknown
 bookings.provider_failed         a provider plugin failed; its rows are read-only
 bookings.name_refresh_failed     a registry's update event could not refresh a subject's name
 bookings.notification_failed     a notification could not be created or removed
@@ -5039,7 +5044,7 @@ shifted window can refuse a write on the neighbouring day.
 **P12, a roadmap note, not a contract.** A crew's unavailability, when crews come, follows from
 unavailability entered on the crew's own row of the timeline or calendar; leave of a single member
 does not make the crew unavailable. Crews themselves are out of phase 1 and the MVP (P14): the
-`staff_teams` provider and the "Team" kind of screens 9–11 are not delivered; the prototype draws
+`staff_teams` provider and the "Team" kind of screens 2 and 9–12 are not delivered; the prototype draws
 them because it shows all four phases. The architecture keeps the way open: the provider contract
 is public and the same for built-in and foreign plugins, a subject's kind is not a fixed list in
 the database, and the engine, the timeline and the data model do not branch on the kind (sections
@@ -5178,9 +5183,12 @@ prototype's; lines are of `index.html`.
 - **Crews out of phase 1 (P14).** Screens 9 Subjects, 10 New subject and 11 Add existing subjects
   draw a third kind, "Team": the "Team" chip (`:636`), the "Night team" row (`:654`) and its note
   (`:667`), the "Team" state of the new subject form with a team name and members (`:678`, `:688`,
-  `:697`–`:698`), and the tab "From Staff, teams" (`:727`). Screen 2 has a "Night team" row
-  (`:273`) and screen 12 a "Teams" category (`:767`). Phase 1 offers the kinds person and thing
-  only; teams stay in the prototype as a later phase.
+  `:697`–`:698`), and the tab "From Staff, teams" (`:727`). The screens' descriptions name teams
+  too: screen 9's "vets, nurses and teams side by side" (`:623`), screen 10's "a person and a team
+  go to Staff" (`:676`) and its note on "the members of a team" (`:711`). Screen 2 has a "Night
+  team" row (`:273`) and screen 12 a "Teams" category (`:767`). So screens 2 and 9–12 are
+  concerned. Phase 1 offers the kinds person and thing only; teams stay in the prototype as a later
+  phase.
 
 Nothing visible changes from reading `staff` through the query engine — the same tabs on screen 11
 (`:727`), names and registry links on screen 9 (`:651`–`:655`) — nor, inside this module, from the
@@ -5675,7 +5683,8 @@ Risks of phase 1 come first; later phases are marked.
 
 #### The day of an all-day window is wrong far from UTC
 - **Scenario**: a whole-day window anchored to the midnight of a server in no known zone, for a
-  subject twelve hours or more from that server's zone, lands on the neighbouring day; under
+  subject twelve hours or more ahead of that server's zone or more than twelve hours behind it,
+  lands on the neighbouring day; under
   `reject` it can refuse a write on that day (P15).
 - **Severity**: Low
 - **Affected area**: conflicts with unavailability on the day scale
@@ -5683,7 +5692,7 @@ Risks of phase 1 come first; later phases are marked.
   UTC and the organization's — so HR leaves and rules written since #8110 are always right; only the
   last fallback reads the middle of the window (section 8).
 - **Residual risk**: rows written before #8110 by a server in a third zone, for subjects twelve
-  hours or more from that server's zone; a documented corner case of phase 1 (P11, P15). Planner does not re-anchor them; each goes away when its date is saved again.
+  hours or more ahead of that server's zone or more than twelve hours behind it; a documented corner case of phase 1 (P11, P15). Planner does not re-anchor them; each goes away when its date is saved again.
 
 #### Pull request 1b changes the `staff` calendar by accident
 - **Scenario**: `staff` moves its expansion of unavailability rules onto planner's shared function
@@ -6073,7 +6082,7 @@ owners. What changes in this report:
   does, so the module no longer differs from the example on that point (P17, sections 5, 9, 12, 13,
   20); section 25 lowers the risk of the switches to Low and adds the risk of refusals while
   planner cannot be read;
-- one more point for design: the "Team" kind on screens 9–11 is out of phase 1 (section 21).
+- one more point for design: the "Team" kind on screens 2 and 9–12 is out of phase 1 (section 21).
 
 Pending items are those above less the owners' points: the two questions to the maintainer and the
 points for design.
@@ -6098,6 +6107,12 @@ points for design.
 - Window access, `planner.view` with the registry's view feature next to `bookings.view`, is
   confirmed (5, 21).
 - One more point for design, crews out of phase 1 on screens 2 and 9–12; an addendum to section 26.
+- After the fourth pass of the audit (go): a write that meets a known window and an unreadable one
+  fails with 503 under `reject`; the logging line of `bookings.planner_unreadable` agrees with the
+  refusal; the `confirm` mode with unreadable windows is left to phase 2; the design point quotes the
+  screens' descriptions that name teams, and screens 2 and 9–12 are counted the same everywhere; the
+  bound is twelve hours or more ahead of the writer's zone, or more than twelve hours behind it
+  (8, 9, 13, 14, 21, 25, 26).
 
 ### 2026-12-18 — version 4.6
 - Record the owners' product decisions of 18 December 2026 on the questions version 4.5 left open,
