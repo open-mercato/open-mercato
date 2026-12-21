@@ -6,6 +6,7 @@ type StoredMessage = { uid: number; source: Buffer }
 
 const mailboxes = new Map<string, StoredMessage[]>()
 const sourceFetchedUids: number[] = []
+const uidNextOverride = new Map<string, number>()
 let lockedPath = 'INBOX'
 let lastImapFlowOptions: Record<string, unknown> | undefined
 
@@ -25,7 +26,14 @@ function selectUids(range: string, messages: StoredMessage[]): StoredMessage[] {
     const to = end === '*' ? Number.POSITIVE_INFINITY : Number(end)
     for (const message of messages) if (message.uid >= from && message.uid <= to) wanted.add(message.uid)
   }
-  return messages.filter((message) => wanted.has(message.uid))
+  const selected = messages.filter((message) => wanted.has(message.uid))
+  if (selected.length === 0 && range.endsWith(':*') && messages.length > 0) return [messages[messages.length - 1]]
+  return selected
+}
+
+function uidNextOf(path: string, messages: StoredMessage[]): number {
+  const highest = messages.reduce((max, message) => Math.max(max, message.uid), 0)
+  return uidNextOverride.get(path) ?? highest + 1
 }
 
 jest.mock('imapflow', () => {
@@ -41,14 +49,12 @@ jest.mock('imapflow', () => {
     async getMailboxLock(path: string) {
       lockedPath = path
       const messages = mailboxes.get(path) ?? []
-      const highest = messages.reduce((max, message) => Math.max(max, message.uid), 0)
-      this.mailbox = { uidValidity: BigInt(3), uidNext: highest + 1, exists: messages.length }
+      this.mailbox = { uidValidity: BigInt(3), uidNext: uidNextOf(path, messages), exists: messages.length }
       return { release() {} }
     }
     async status(path: string) {
       const messages = mailboxes.get(path) ?? []
-      const highest = messages.reduce((max, message) => Math.max(max, message.uid), 0)
-      return { path, uidValidity: BigInt(3), uidNext: highest + 1, messages: messages.length }
+      return { path, uidValidity: BigInt(3), uidNext: uidNextOf(path, messages), messages: messages.length }
     }
     async search() {
       return (mailboxes.get(lockedPath) ?? []).map((message) => message.uid)
@@ -122,6 +128,7 @@ const ORIGINAL_ENV = { ...process.env }
 beforeEach(() => {
   mailboxes.clear()
   sourceFetchedUids.length = 0
+  uidNextOverride.clear()
   lastImapFlowOptions = undefined
   process.env.OM_CHANNEL_IMAP_MAX_MIME_BYTES = '2000'
   process.env.OM_CHANNEL_IMAP_MAX_PAGE_BYTES = '2500'
@@ -219,5 +226,34 @@ describe('IMAP inbound fetch byte limits', () => {
     expect(second.hasMore).toBe(false)
     const imported = [...first.messages, ...second.messages].map((message) => message.externalMessageId).sort()
     expect(imported).toEqual(['m10@example.com', 'm11@example.com', 'm20@example.com', 'm21@example.com'])
+  })
+
+  it('AC-8: a selected-mailboxes poll does not report more mail when only a message below the cursor was deferred', async () => {
+    mailboxes.set('Offers', [mime(10, 2000)])
+    mailboxes.set('Archive', [mime(20, 1000)])
+    uidNextOverride.set('Archive', 25)
+    const channelState = { folders: { Offers: { uidValidity: 3, uidNext: 10 }, Archive: { uidValidity: 3, uidNext: 21 } } }
+    const page = await getImapChannelAdapter().fetchHistory({
+      conversationId: 'alice@example.com', credentials, scope, channelState, inboundSources: ['Offers', 'Archive'],
+    })
+    expect(page.messages.map((message) => message.externalMessageId)).toEqual(['m10@example.com'])
+    expect(page.hasMore).toBe(false)
+    expect(state(page.nextCursor)).toMatchObject({ folders: { Archive: { uidNext: 21 } } })
+  })
+
+  it('AC-9: a selected-mailboxes poll whose probe was filled by a skipped message still reports more mail', async () => {
+    mailboxes.set('Offers', [mime(10, 50_000), mime(11, 500), mime(12, 500), mime(13, 500)])
+    const adapter = getImapChannelAdapter()
+    const channelState = { folders: { Offers: { uidValidity: 3, uidNext: 10 } } }
+    const first = await adapter.fetchHistory({
+      conversationId: 'alice@example.com', credentials, scope, channelState, inboundSources: ['Offers'], limit: 2,
+    })
+    expect(first.messages.map((message) => message.externalMessageId)).toEqual(['m11@example.com', 'm12@example.com'])
+    expect(first.hasMore).toBe(true)
+    const second = await adapter.fetchHistory({
+      conversationId: 'alice@example.com', credentials, scope, channelState: state(first.nextCursor), inboundSources: ['Offers'], limit: 2,
+    })
+    expect(second.messages.map((message) => message.externalMessageId)).toEqual(['m13@example.com'])
+    expect(second.hasMore).toBe(false)
   })
 })

@@ -329,7 +329,7 @@ class ImapChannelAdapter implements ChannelAdapter {
       const result = await imap.fetchUidRange(connection, range, { limit: probeLimit })
       const raw = result.filter((item) => item.uid >= Number(previousUidNext))
       const skipped = (result.skippedUids ?? []).filter((uid) => uid >= Number(previousUidNext))
-      const deferred = result.deferredUids ?? []
+      const deferred = (result.deferredUids ?? []).filter((uid) => uid >= Number(previousUidNext))
       fetched = raw.slice(0, HARD_CAP)
       hasMore = raw.length + skipped.length + deferred.length > HARD_CAP || deferred.length > 0
       skippedThrough = highestSkippedBelow(skipped, [...raw.slice(HARD_CAP).map((item) => item.uid), ...deferred])
@@ -465,12 +465,10 @@ class ImapChannelAdapter implements ChannelAdapter {
       }
       const fresh = fetched.filter((item) => item.uid >= fromUid)
       const taken = fresh.length > remaining ? fresh.slice(0, remaining) : fresh
-      const deferred = fetched.deferredUids ?? []
-      if (fresh.length > remaining || deferred.length > 0) hasMore = true
-      const skippedThrough = highestSkippedBelow(
-        (fetched.skippedUids ?? []).filter((uid) => uid >= fromUid),
-        [...fresh.slice(remaining).map((item) => item.uid), ...deferred],
-      )
+      const skipped = (fetched.skippedUids ?? []).filter((uid) => uid >= fromUid)
+      const deferred = (fetched.deferredUids ?? []).filter((uid) => uid >= fromUid)
+      if (fresh.length + skipped.length + deferred.length > remaining || deferred.length > 0) hasMore = true
+      const skippedThrough = highestSkippedBelow(skipped, [...fresh.slice(remaining).map((item) => item.uid), ...deferred])
       heldBytes += fetchedRawBytes(fetched)
       remaining -= taken.length
       for (const item of taken) {
