@@ -2,12 +2,14 @@
 
 import * as React from 'react'
 import type { Editor } from '@tiptap/core'
-import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { EntityRefAttributes } from '../../../lib/editorConfig'
-import { insertEntityRef } from '../../../lib/entitySuggestion'
+import { insertEntityRef, trackEntityInsertion } from '../../../lib/entitySuggestion'
 import type { EntityPickerSelection } from '../components/EntityPicker'
 import type { EditorSelectionRange } from './editorTypes'
 
@@ -41,6 +43,12 @@ export function useEditorInsertions(input: {
   const [entityPickerOpen, setEntityPickerOpen] = React.useState(false)
   const [recordFieldsLinkId, setRecordFieldsLinkId] = React.useState<string | null>(null)
   const [uploading, setUploading] = React.useState(false)
+  const sessionRef = React.useRef<AbortSignal | null>(null)
+  React.useEffect(() => {
+    const session = new AbortController()
+    sessionRef.current = session.signal
+    return () => session.abort()
+  }, [input.documentId, input.disabled])
   const mutationContextId = `documents-insertions:${input.documentId}`
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -105,32 +113,58 @@ export function useEditorInsertions(input: {
 
   const handleEntityPick = React.useCallback(async (pick: EntityPickerSelection) => {
     const editor = input.editorRef.current
-    if (!editor || input.disabled) return
+    const session = sessionRef.current
+    if (!editor || input.disabled || !session || session.aborted || editor.isDestroyed || !editor.isEditable) return
+    const target = trackEntityInsertion(editor, input.suggestionRange)
+    if (!target) {
+      flash(t('documents.editor.error.insertionChanged'), 'warning')
+      return
+    }
+    const linksUrl = `/api/documents/${encodeURIComponent(input.documentId)}/links`
+    const context = { formId: mutationContextId, resourceKind: 'documents.document_entity_link', resourceId: input.documentId, retryLastMutation }
     try {
       const call = await runMutation({
         operation: () => apiCallOrThrow(
-          `/api/documents/${encodeURIComponent(input.documentId)}/links`,
+          linksUrl,
           {
             method: 'POST', headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ entityType: pick.type, entityId: pick.id, label: pick.label, href: pick.href, source: 'chip' }),
           },
           { errorMessage: t('documents.relatedRecords.error.link') },
         ),
-        context: { formId: mutationContextId, resourceKind: 'documents.document_entity_link', resourceId: input.documentId, retryLastMutation },
+        context,
         mutationPayload: { entityType: pick.type, entityId: pick.id },
       })
-      const linkId = readRecord(call.result)?.id
+      const link = readRecord(call.result)
+      const linkId = link?.id
       if (typeof linkId !== 'string' || linkId.length === 0) {
         throw new Error(t('documents.relatedRecords.error.link'))
       }
       const attrs: EntityRefAttributes = { entityType: pick.type, entityId: pick.id, label: pick.label, href: pick.href }
-      if (input.suggestionRange) editor.chain().focus().deleteRange(input.suggestionRange).run()
-      insertEntityRef(editor, attrs)
-      setEntityPickerOpen(false)
+      const range = !session.aborted && input.editorRef.current === editor ? target.resolve() : null
+      if (!range || !insertEntityRef(editor, attrs, range)) {
+        if (call.status === 201) {
+          const updatedAt = link?.updatedAt
+          if (typeof updatedAt !== 'string' || !updatedAt.trim()) throw new Error(t('documents.relatedRecords.error.unlink'))
+          await runMutation({
+            operation: () => withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(updatedAt),
+              () => apiCallOrThrow(`${linksUrl}/${encodeURIComponent(linkId)}`, { method: 'DELETE' }, { errorMessage: t('documents.relatedRecords.error.unlink') }),
+            ),
+            context: { ...context, resourceId: linkId },
+            mutationPayload: { linkId },
+          })
+        }
+        if (!session.aborted) flash(t('documents.editor.error.insertionChanged'), 'warning')
+        return
+      }
       setRecordFieldsLinkId(linkId)
-      input.setSuggestionRange(null)
-    } catch (error) { flash(error instanceof Error ? error.message : t('documents.relatedRecords.error.link'), 'error') }
-  }, [input.disabled, input.documentId, input.editorRef, input.setSuggestionRange, input.suggestionRange, mutationContextId, retryLastMutation, runMutation, t])
+    } catch (error) {
+      if (!surfaceRecordConflict(error, t)) flash(error instanceof Error ? error.message : t('documents.relatedRecords.error.link'), 'error')
+    } finally {
+      target.dispose()
+    }
+  }, [input.disabled, input.documentId, input.editorRef, input.suggestionRange, mutationContextId, retryLastMutation, runMutation, t])
 
   const setPickerOpen = React.useCallback((open: boolean) => {
     setEntityPickerOpen(open)

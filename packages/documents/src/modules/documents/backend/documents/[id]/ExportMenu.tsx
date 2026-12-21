@@ -4,6 +4,7 @@ import * as React from 'react'
 import { ChevronDown, FileDown, FileText } from 'lucide-react'
 import type { Editor } from '@tiptap/core'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
@@ -12,6 +13,8 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 type ExportMenuProps = {
   documentId: string
   editor: Editor | null
+  savedContentHtml?: string
+  onBeforeExport?: () => Promise<boolean>
 }
 
 type ExportFormat = 'docx' | 'pdf'
@@ -87,15 +90,34 @@ export async function downloadDocumentExport(
   }
 }
 
-export function ExportMenu({ documentId, editor }: ExportMenuProps) {
+export function ExportMenu({ documentId, editor, savedContentHtml, onBeforeExport }: ExportMenuProps) {
   const t = useT()
+  const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const [busy, setBusy] = React.useState(false)
   const label = t('documents.actions.export')
-  const download = React.useCallback((format: ExportFormat) => {
-    const snapshot = format === 'docx' ? buildDocxPaginationSnapshot(editor) : null
-    void downloadDocumentExport(documentId, format, snapshot, t('documents.export.error')).catch((error) => {
+  const download = React.useCallback(async (format: ExportFormat) => {
+    setBusy(true)
+    try {
+      // Only inline raster images are embedded by the export renderers.
+      const hasLinkedImages = editor && !editor.isDestroyed
+        ? Boolean(editor.view.dom.querySelector('img[src]:not([src^="data:" i])'))
+        : /<img\b[^>]*\bsrc\s*=\s*["'](?!data:)/i.test(savedContentHtml ?? '')
+      if (hasLinkedImages && !await confirm({
+        title: t('documents.export.omittedImages'),
+        confirmText: label,
+      })) return
+      if (onBeforeExport && !await onBeforeExport()) {
+        flash(t('documents.editor.error.save'), 'error')
+        return
+      }
+      const snapshot = format === 'docx' ? buildDocxPaginationSnapshot(editor) : null
+      await downloadDocumentExport(documentId, format, snapshot, t('documents.export.error'))
+    } catch (error) {
       flash(error instanceof Error ? error.message : t('documents.export.runtimeUnavailable'), 'error')
-    })
-  }, [documentId, editor, t])
+    } finally {
+      setBusy(false)
+    }
+  }, [confirm, documentId, editor, label, onBeforeExport, savedContentHtml, t])
   const items = React.useMemo(() => [
     {
       id: 'docx',
@@ -112,33 +134,36 @@ export function ExportMenu({ documentId, editor }: ExportMenuProps) {
   ], [download, t])
 
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button type="button" variant="outline" size="sm" aria-label={label} aria-haspopup="menu">
-          {label}
-          <ChevronDown className="size-3.5" aria-hidden="true" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent role="menu" align="end" className="w-52 min-w-52 p-1">
-        {items.map((item) => {
-          const Icon = item.icon
-          return (
-            <PopoverClose key={item.id} asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                role="menuitem"
-                className="h-auto min-h-8 w-full justify-start py-1.5 text-left leading-snug whitespace-normal"
-                onClick={item.onSelect}
-              >
-                <Icon className="size-4" aria-hidden="true" />
-                {item.label}
-              </Button>
-            </PopoverClose>
-          )
-        })}
-      </PopoverContent>
-    </Popover>
+    <>
+      {ConfirmDialogElement}
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button type="button" variant="outline" size="sm" aria-label={label} aria-haspopup="menu" disabled={busy}>
+            {label}
+            <ChevronDown className="size-3.5" aria-hidden="true" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent role="menu" align="end" className="w-52 min-w-52 p-1">
+          {items.map((item) => {
+            const Icon = item.icon
+            return (
+              <PopoverClose key={item.id} asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  role="menuitem"
+                  className="h-auto min-h-8 w-full justify-start py-1.5 text-left leading-snug whitespace-normal"
+                  onClick={item.onSelect}
+                >
+                  <Icon className="size-4" aria-hidden="true" />
+                  {item.label}
+                </Button>
+              </PopoverClose>
+            )
+          })}
+        </PopoverContent>
+      </Popover>
+    </>
   )
 }

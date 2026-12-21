@@ -8,10 +8,20 @@ const apiCallOrThrowMock = jest.fn()
 const runMutationMock = jest.fn()
 const routerPushMock = jest.fn()
 const translate = (key: string) => key
+const mockSaveContent = jest.fn()
 
 jest.mock('next/dynamic', () => ({
   __esModule: true,
-  default: () => function MockDocumentEditorIsland() { return null },
+  default: () => function MockDocumentEditorIsland({ onSaveReady, archiving }: {
+    onSaveReady: (save: (() => Promise<boolean>) | null) => void
+    archiving: boolean
+  }) {
+    React.useEffect(() => {
+      onSaveReady(mockSaveContent)
+      return () => onSaveReady(null)
+    }, [onSaveReady])
+    return archiving ? <span>Saving before archive</span> : null
+  },
 }))
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -101,6 +111,33 @@ describe('document duplicate single-flight', () => {
         }
         throw new Error(`Unexpected API call: ${path}`)
       })
+    })
+
+    it('locks editing and waits for the last save before archiving exactly once', async () => {
+      const pending = deferred<boolean>()
+      mockSaveContent.mockReturnValueOnce(pending.promise)
+      apiCallOrThrowMock.mockResolvedValueOnce({ ok: true })
+      render(<DocumentPageClient documentId={DOCUMENT_ID} />)
+      const archive = await screen.findByRole('button', { name: 'documents.actions.archive' })
+      act(() => { archive.click(); archive.click() })
+      expect(mockSaveContent).toHaveBeenCalledTimes(1)
+      expect(screen.getByText('Saving before archive')).toBeTruthy()
+      expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+
+      await act(async () => { pending.resolve(true) })
+      expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+      expect(apiCallOrThrowMock).toHaveBeenCalledWith(`/api/documents/${DOCUMENT_ID}/archive`, { method: 'POST' })
+    })
+
+    it('keeps the active editor mounted and releases the archive lock after a failed save', async () => {
+      mockSaveContent.mockResolvedValueOnce(false)
+      render(<DocumentPageClient documentId={DOCUMENT_ID} />)
+      const archive = await screen.findByRole('button', { name: 'documents.actions.archive' })
+      await act(async () => { archive.click() })
+      expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+      expect(screen.queryByText('Saving before archive')).toBeNull()
+      expect(archive.isConnected).toBe(true)
+      expect(archive.hasAttribute('disabled')).toBe(false)
     })
 
     it('issues one duplicate request when the action is activated repeatedly', async () => {

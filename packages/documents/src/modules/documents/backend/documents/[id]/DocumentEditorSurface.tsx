@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { useContentSecurityPolicyNonce } from '@open-mercato/ui/theme/ContentSecurityPolicyProvider'
 import { Link2, Unlink } from 'lucide-react'
+import { Alert } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
@@ -22,6 +23,7 @@ import { useFallbackContentPersistence } from './useFallbackContentPersistence'
 import { useDocumentTitle } from './useDocumentTitle'
 import { useEditorInsertions } from './useEditorInsertions'
 import { saveCollaborativeContent } from './saveCollaborativeContent'
+import { downloadDocumentDraft } from './downloadDocumentDraft'
 
 type Props = DocumentEditorIslandProps & {
   transport: 'collab' | 'fallback'
@@ -38,7 +40,6 @@ export function DocumentEditorSurface(input: Props) {
   const [outlineOpen, setOutlineOpen] = React.useState(false)
   const [suggestionRange, setSuggestionRange] = React.useState<{ from: number; to: number } | null>(null)
   const modeChangeInFlightRef = React.useRef(false)
-  const effectiveReadOnly = input.readOnly || input.mode === 'preview'
   const openSuggestion = React.useCallback((range: { from: number; to: number }) => setSuggestionRange(range), [])
   const closeSuggestion = React.useCallback(() => setSuggestionRange(null), [])
   const fallbackPersistence = useFallbackContentPersistence({
@@ -47,6 +48,8 @@ export function DocumentEditorSurface(input: Props) {
     enabled: input.transport === 'fallback' && !input.readOnly,
     onConflictRefresh: input.onContentConflict,
   })
+  const { conflictDraft } = fallbackPersistence
+  const effectiveReadOnly = input.readOnly || input.mode === 'preview' || Boolean(input.archiving || conflictDraft)
   const editorModel = useDocumentEditor({
     documentId: input.documentId,
     initialContentHtml: input.initialContentHtml,
@@ -136,6 +139,19 @@ export function DocumentEditorSurface(input: Props) {
   return (
     <div className={cn('space-y-3', input.transport === 'collab' && 'om-doc-collab', input.mode === 'preview' && 'om-doc-preview')}>
       <style nonce={nonce}>{EDITOR_PRESENCE_STYLES}</style>
+      {conflictDraft ? (
+        <Alert status="warning" style="lighter">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="min-w-0 flex-1">{t('documents.editor.conflict.hint')}</p>
+            <Button type="button" variant="outline" onClick={() => downloadDocumentDraft(input.documentId, conflictDraft.contentText)}>
+              {t('documents.editor.conflict.download')}
+            </Button>
+            {input.onContentConflict ? (
+              <Button type="button" onClick={input.onContentConflict}>{t('documents.editor.conflict.reload')}</Button>
+            ) : null}
+          </div>
+        </Alert>
+      ) : null}
       <div className="overflow-hidden rounded-lg border border-border bg-muted shadow-sm">
         <div className="sticky top-0 z-sticky border-b border-border bg-card/95">
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
@@ -144,9 +160,9 @@ export function DocumentEditorSurface(input: Props) {
               users={input.presenceUsers}
               counts={editorModel.counts}
               mode={input.mode}
-              canEdit={!input.readOnly}
+              canEdit={!input.readOnly && !conflictDraft && !input.archiving}
               onModeChange={(nextMode) => { void handleModeChange(nextMode) }}
-              fallbackSave={input.transport === 'fallback' && !input.readOnly ? {
+              fallbackSave={input.transport === 'fallback' && !input.readOnly && !conflictDraft ? {
                 status: fallbackPersistence.status,
                 onSave: fallbackPersistence.saveNow,
               } : undefined}

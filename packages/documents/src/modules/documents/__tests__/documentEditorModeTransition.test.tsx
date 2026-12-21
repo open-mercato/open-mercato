@@ -87,6 +87,38 @@ describe('fallback editor mode transition', () => {
     surfaceRecordConflictMock.mockReturnValue(false)
   })
 
+  it('makes no write on open, preview or return to edit until content changes', async () => {
+    let editor: Editor | null = null
+    render(<EditorHarness onEditorReady={(next) => { if (next) editor = next }} />)
+    await waitFor(() => expect(editor).not.toBeNull())
+    const toggle = screen.getByRole('button', { name: 'toggle-mode' })
+    await act(async () => { toggle.click() })
+    expect(editor!.isEditable).toBe(false)
+    await act(async () => { toggle.click() })
+    expect(editor!.isEditable).toBe(true)
+    await act(async () => { toggle.click() })
+    expect(apiCallMock).not.toHaveBeenCalled()
+  })
+
+  it('freezes the newest draft on conflict and keeps the recovery action visible', async () => {
+    const pending = deferred<{ ok: boolean; status: number; result: unknown }>()
+    apiCallMock.mockReturnValueOnce(pending.promise)
+    surfaceRecordConflictMock.mockReturnValue(true)
+    let editor: Editor | null = null
+    render(<EditorHarness onEditorReady={(next) => { if (next) editor = next }} />)
+    await waitFor(() => expect(editor).not.toBeNull())
+    act(() => { editor!.commands.setContent('<p>First edit</p>') })
+    fireEvent.click(screen.getByRole('button', { name: 'toggle-mode' }))
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(1))
+    act(() => { editor!.commands.setContent('<p>Newest draft</p>') })
+    await act(async () => { pending.resolve({ ok: false, status: 409, result: {} }) })
+    expect(editor!.isEditable).toBe(false)
+    expect(editor!.getText()).toBe('Newest draft')
+    expect(screen.getByRole('button', { name: 'documents.editor.conflict.download' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'toggle-mode' }))
+    expect(apiCallMock).toHaveBeenCalledTimes(1)
+  })
+
   it('explains how to enable realtime without replacing the editable fallback', async () => {
     let editor: Editor | null = null
     render(<EditorHarness onEditorReady={(next) => { if (next) editor = next }} />)

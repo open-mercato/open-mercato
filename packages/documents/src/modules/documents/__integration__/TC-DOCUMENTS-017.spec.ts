@@ -257,6 +257,17 @@ test.describe('TC-DOCUMENTS-017: realtime rollover, pages, PDF, and record snaps
       await page.getByRole('button', { name: 'Save', exact: true }).click()
       expect((await rejectedSave).status()).toBe(409)
       await expect(page.getByTestId('record-conflict-banner')).toBeVisible()
+      await expect(editor).toHaveAttribute('contenteditable', 'false')
+      await expect(editor).toContainText(rejectedMarker.trim())
+      await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
+      const [draft] = await Promise.all([
+        page.waitForEvent('download'),
+        page.getByRole('button', { name: 'Download draft text', exact: true }).click(),
+      ])
+      const stream = await draft.createReadStream()
+      const chunks: Buffer[] = []
+      for await (const chunk of stream) chunks.push(Buffer.from(chunk))
+      expect(Buffer.concat(chunks).toString('utf8')).toContain(rejectedMarker.trim())
 
       const afterConflictResponse = await apiRequest(
         request,

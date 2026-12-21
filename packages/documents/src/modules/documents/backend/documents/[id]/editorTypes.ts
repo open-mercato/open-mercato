@@ -18,6 +18,7 @@ export type DocumentEditorIslandProps = {
   initialContentHtml: string
   contentUpdatedAt?: string | null
   documentUpdatedAt?: string | null
+  archiving?: boolean
   readOnly: boolean
   onEditorReady?: (editor: Editor | null) => void
   onSaveReady?: (save: (() => Promise<boolean>) | null) => void
@@ -26,10 +27,11 @@ export type DocumentEditorIslandProps = {
   onTitleChange?: (title: string, updatedAt: string | null) => void
 }
 
+export type CollaborationDraftScope = { documentId: string; userId: string; generation: number }
 export type CollabState =
   | { mode: 'connecting' }
-  | { mode: 'fallback'; readOnly: boolean }
-  | { mode: 'collab'; resources: CollabResources; connectionStatus: ConnectionStatus; presenceUsers: PresenceUser[]; serverReadOnly: boolean }
+  | { mode: 'fallback'; readOnly: boolean; draftScope?: CollaborationDraftScope }
+  | { mode: 'collab'; draftScope: CollaborationDraftScope; resources: CollabResources; connectionStatus: ConnectionStatus; presenceUsers: PresenceUser[]; serverReadOnly: boolean }
 
 export function resolveEditorMode(readOnly: boolean, serverReadOnly: boolean, requested: EditorMode): EditorMode {
   return readOnly || serverReadOnly ? 'preview' : requested
