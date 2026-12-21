@@ -4960,6 +4960,7 @@ async function assertQuoteGraphUndoCurrent(
   const current = await loadQuoteSnapshot(em, quoteId);
   const unchanged =
     !!current &&
+    (!restoring || sameUndoDocumentHeader(current.quote, expected.quote)) &&
     sameIds(current.lines, expected.lines) &&
     sameIds(current.adjustments, expected.adjustments) &&
     sameRecords(current.notes, expected.notes) &&
@@ -5442,6 +5443,18 @@ function customFieldsByRecordInAnyOrder(customFieldsByRecord: unknown): unknown 
   );
 }
 
+function sameUndoDocumentHeader(current: ComparableRecord, expected: ComparableRecord): boolean {
+  return Object.entries(expected).every(([key, value]) => {
+    if (key === "addressCustomValues" || key === "updatedAt" || !Object.hasOwn(current, key)) {
+      return true;
+    }
+    if (key === "customFields") {
+      return isDeepStrictEqual(customFieldsInAnyOrder(current[key]), customFieldsInAnyOrder(value));
+    }
+    return isDeepStrictEqual(current[key], value);
+  });
+}
+
 function comparableShipment(shipment: ComparableRecord): ComparableRecord {
   return {
     ...shipment,
@@ -5552,6 +5565,7 @@ async function assertOrderGraphUndoCurrent(
     return throwDocumentUndoStale("order");
   }
   const unchanged =
+    (!restoring || sameUndoDocumentHeader(current.order, expected.order)) &&
     sameLineProgress(current.lines, expected.lines) &&
     sameIds(current.adjustments, expected.adjustments) &&
     sameRecords(current.shipments, expected.shipments, comparableShipment) &&
@@ -11756,7 +11770,7 @@ const createInvoiceCommand: CommandHandler<
       { includeDeleted: true },
     );
 
-    const invoiceId = randomUUID();
+    const invoiceId = readDocumentCreateReplay(ctx, parsed)?.id ?? randomUUID();
     const invoice = em.create(SalesInvoice, {
       id: invoiceId,
       organizationId: parsed.organizationId,
@@ -11911,6 +11925,23 @@ const createInvoiceCommand: CommandHandler<
       tx.remove(invoice);
       await tx.flush();
     });
+  },
+  async redo({ input, ctx, logEntry }) {
+    const original = extractUndoPayload<InvoiceUndoPayload>(logEntry)?.after?.invoice;
+    if (!original) return createInvoiceCommand.execute(input, ctx);
+    const replayCtx: DocumentCreateReplayContext = {
+      ...ctx,
+      [documentCreateReplay]: {
+        id: original.id,
+        documentNumber: original.invoiceNumber,
+        tenantId: original.tenantId,
+        organizationId: original.organizationId,
+        lines: [],
+      },
+    };
+    const issueDate = original.issueDate ? new Date(original.issueDate) : input.issueDate;
+    const dueDate = original.dueDate ? new Date(original.dueDate) : input.dueDate;
+    return createInvoiceCommand.execute({ ...input, issueDate, dueDate }, replayCtx);
   },
 };
 
@@ -12333,7 +12364,7 @@ const createCreditMemoCommand: CommandHandler<
       { includeDeleted: true },
     );
 
-    const creditMemoId = randomUUID();
+    const creditMemoId = readDocumentCreateReplay(ctx, parsed)?.id ?? randomUUID();
     const creditMemo = em.create(SalesCreditMemo, {
       id: creditMemoId,
       organizationId: parsed.organizationId,
@@ -12484,6 +12515,22 @@ const createCreditMemoCommand: CommandHandler<
       tx.remove(creditMemo);
       await tx.flush();
     });
+  },
+  async redo({ input, ctx, logEntry }) {
+    const original = extractUndoPayload<CreditMemoUndoPayload>(logEntry)?.after?.creditMemo;
+    if (!original) return createCreditMemoCommand.execute(input, ctx);
+    const replayCtx: DocumentCreateReplayContext = {
+      ...ctx,
+      [documentCreateReplay]: {
+        id: original.id,
+        documentNumber: original.creditMemoNumber,
+        tenantId: original.tenantId,
+        organizationId: original.organizationId,
+        lines: [],
+      },
+    };
+    const issueDate = original.issueDate ? new Date(original.issueDate) : input.issueDate;
+    return createCreditMemoCommand.execute({ ...input, issueDate }, replayCtx);
   },
 };
 
