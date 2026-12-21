@@ -295,7 +295,8 @@ export const CLI_BUNDLE_LOADERS: Record<string, 'json' | 'empty'> = {
   ...Object.fromEntries(CLI_BUNDLE_EMPTY_ASSET_EXTENSIONS.map((extension) => [extension, 'empty' as const])),
 }
 
-const DYNAMIC_LOADER_CACHE_VERSION = 6
+/** Exported for tests that seed cache sidecars; bump it whenever the sidecar shape changes. */
+export const DYNAMIC_LOADER_CACHE_VERSION = 6
 
 type DynamicLoaderCacheMetadata = {
   version: number
