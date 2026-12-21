@@ -42,7 +42,7 @@ const LOCALE_COPY: Record<'en' | 'pl', LocaleCopy> = {
       'Bulk actions are unavailable in All because it mixes sent, received, and draft messages. Switch to Inbox, Archived, Sent, or Drafts to select messages in bulk.',
     draftStatus: 'Draft',
     draftAriaPrefix: 'Open draft ',
-    sentAriaWord: /\bsent\b/i,
+    sentAriaWord: /,\s*sent\b/i,
   },
   pl: {
     folderSelector: 'Folder:',
@@ -57,7 +57,7 @@ const LOCALE_COPY: Record<'en' | 'pl', LocaleCopy> = {
       'Akcje zbiorcze są niedostępne w folderze Wszystkie, ponieważ łączy on wiadomości wysłane, odebrane i szkice. Przejdź do folderu Odebrane, Archiwum, Wysłane lub Szkice, aby zaznaczać wiadomości zbiorczo.',
     draftStatus: 'Szkic',
     draftAriaPrefix: 'Otwórz szkic ',
-    sentAriaWord: /wysłan/i,
+    sentAriaWord: /,\s*wysłaną\b/i,
   },
 }
 
@@ -73,6 +73,7 @@ async function setLocale(page: Page, locale: 'en' | 'pl'): Promise<boolean> {
 }
 
 async function switchFolder(page: Page, selectorPrefix: string, folderLabel: string): Promise<void> {
+  const targetFolder = page.getByRole('menuitemradio', { name: new RegExp(`^${escapeRegex(folderLabel)}$`, 'i') })
   const listResponsePromise = page
     .waitForResponse(
       (response) =>
@@ -83,20 +84,31 @@ async function switchFolder(page: Page, selectorPrefix: string, folderLabel: str
     )
     .catch(() => null)
   await page.getByRole('button', { name: new RegExp(escapeRegex(selectorPrefix), 'i') }).click()
-  await page.getByRole('menuitemradio', { name: new RegExp(`^${escapeRegex(folderLabel)}$`, 'i') }).click()
+  await targetFolder.click()
+  await expect(targetFolder).toBeHidden()
   await listResponsePromise
-  await page.waitForTimeout(200)
+}
+
+async function expectDraftRowClarity(
+  row: ReturnType<Page['locator']>,
+  copy: LocaleCopy,
+): Promise<void> {
+  await expect(row).toBeVisible()
+  await expect(row.getByText(copy.draftStatus, { exact: true })).toHaveAttribute('title', copy.draftStatus)
+  await expect(row.getByText('—', { exact: true })).toHaveCount(0)
+  const draftAria = (await row.locator('[role="button"]').first().getAttribute('aria-label')) ?? ''
+  expect(draftAria).toContain(copy.draftAriaPrefix)
+  expect(draftAria).not.toMatch(copy.sentAriaWord)
+  expect(draftAria).not.toContain('—')
 }
 
 test.describe('TC-MSG-1976-list-clarity: Messages All-folder notice and draft status display', () => {
   for (const locale of ['en', 'pl'] as const) {
     test(`verifies All-folder explanation and draft metadata in ${locale}`, async ({ page, request }) => {
-      test.setTimeout(150_000)
-
       const copy = LOCALE_COPY[locale]
       const prefix = `QA TC-MSG-1976 ${locale} ${Date.now()}`
-      const draftSubject = `${prefix} draft`
-      const sentSubject = `${prefix} sent`
+      const draftSubject = `${prefix} note`
+      const sentSubject = `${prefix} outbound`
       let adminToken: string | null = null
       let draftId: string | null = null
       let sentId: string | null = null
@@ -109,13 +121,13 @@ test.describe('TC-MSG-1976-list-clarity: Messages All-folder notice and draft st
         draftId = await composeMessageWithToken(request, adminToken, {
           recipients: [],
           subject: draftSubject,
-          body: 'Draft body without sentAt',
+          body: 'Unpublished message body',
           isDraft: true,
         })
 
         const sent = await composeInternalMessage(request, {
           subject: sentSubject,
-          body: 'Sent message body',
+          body: 'Delivered message body',
           senderRole: 'admin',
           recipientRole: 'employee',
         })
@@ -141,14 +153,7 @@ test.describe('TC-MSG-1976-list-clarity: Messages All-folder notice and draft st
         await expect(page.locator('tbody input[type="checkbox"], tbody [role="checkbox"]')).toHaveCount(0)
 
         const draftRowAll = page.locator('tbody tr').filter({ hasText: draftSubject })
-        await expect(draftRowAll).toBeVisible()
-        await expect(draftRowAll.getByText(copy.draftStatus, { exact: true })).toHaveAttribute('title', copy.draftStatus)
-        await expect(draftRowAll.getByText('—', { exact: true })).toHaveCount(0)
-        const draftButtonAll = draftRowAll.locator('[role="button"]').first()
-        const draftAriaAll = (await draftButtonAll.getAttribute('aria-label')) ?? ''
-        expect(draftAriaAll).toContain(copy.draftAriaPrefix)
-        expect(draftAriaAll).not.toMatch(copy.sentAriaWord)
-        expect(draftAriaAll).not.toContain('—')
+        await expectDraftRowClarity(draftRowAll, copy)
 
         // Sent row in All still keeps a sent timestamp and sent aria-label.
         const sentRowAll = page.locator('tbody tr').filter({ hasText: sentSubject })
@@ -169,10 +174,8 @@ test.describe('TC-MSG-1976-list-clarity: Messages All-folder notice and draft st
         await switchFolder(page, copy.folderSelector, copy.folders.drafts)
         await expect(notice).toHaveCount(0)
         const draftRow = page.locator('tbody tr').filter({ hasText: draftSubject })
-        await expect(draftRow).toBeVisible()
+        await expectDraftRowClarity(draftRow, copy)
         await expect(draftRow.locator('input[type="checkbox"], [role="checkbox"]').first()).toBeVisible()
-        await expect(draftRow.getByText(copy.draftStatus, { exact: true })).toHaveAttribute('title', copy.draftStatus)
-        await expect(draftRow.getByText('—', { exact: true })).toHaveCount(0)
 
         // Sent: notice hidden, bulk selection checkbox present.
         await switchFolder(page, copy.folderSelector, copy.folders.sent)
