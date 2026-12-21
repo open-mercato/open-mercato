@@ -22,7 +22,7 @@ The selected shipment method also need not match the provider in the order's per
 
 ## Proposed Solution
 
-The implemented correction uses the existing request-authorized organization helper for currencies GET. It also reads the current scoped order before a checked shipping-charge mutation and refuses unsupported provider combinations before shipment creation. It retains existing automatic same-currency behavior, manual override metadata and later transport-error warnings. No native quote is rewritten and no rate, conversion or supersession policy is inferred.
+The implemented correction resolves currencies GET scope through the existing `organizationScopeService.resolveForRequest` host contract, which reuses the dispatcher-bound scope. It also reads the current scoped order before a checked shipping-charge mutation and refuses unsupported provider combinations before shipment creation. It retains existing automatic same-currency behavior, manual override metadata and later transport-error warnings. No native quote is rewritten and no rate, conversion or supersession policy is inferred.
 
 ## Architecture
 
@@ -31,13 +31,13 @@ Source references: [currencies GET](../../packages/core/src/modules/currencies/a
 | Boundary | Existing mechanism and responsibility |
 | --- | --- |
 | Currency request authorization | API dispatcher metadata retains `requireAuth` and `currencies.view`; its feature scope is bound to the request. |
-| Currency organization selection | `resolveAuthorizedOrganizationIdForRequest` consumes the actual request/selected cookie and authorized scope; no raw query/body organization ID is trusted. |
+| Currency organization selection | The `organizationScopeService.resolveForRequest` host contract consumes the actual request and dispatcher-bound authorized scope; no raw query/body organization ID is trusted. The shared `getRouteFeatureContext` preserves the dispatcher-authorized nullable organization ID; without bound route context the route retains selected/home/first-allowed selection. Existing denied/stale-selection responses are unchanged. |
 | Currency persistence read | Existing custom GET retains authenticated tenant, `deletedAt`, row shape and page-size limit; ordinary null scope cannot become tenant-wide. |
 | Client precision and Money | Returned tenant/org must match the document. `moneyInputSchema` and `resolveMoney` resolve explicit amounts in that scope; negative/overprecision inputs are refused. |
 | Shipping preflight | Client `ShipmentDialog` uses existing `apiCall` order list-by-ID, verifies ID/tenant/org/document currency and inspects the actual persisted native provider. |
 | Mutations and totals | Existing `CrudForm`, CRUD helpers, optimistic version checks, commands and DI calculation service remain. Matching manual charges retain `shipping-provider:<key>` and `metadata.manualOverride`. |
 
-The currencies GET uses the helper's existing `allowAllOrganizations` behavior to preserve legitimate superadmin selected/All-organization reads within the tenant. Ordinary home/selected scopes remain concrete and authorized. Helper errors retain their bodies/status/headers, including 403 denial and 422 stale-selection expiry. Unknown helper errors remain errors instead of a successful fallback. Direct handler invocation without dispatcher authorization is not permission-boundary evidence.
+The currencies GET preserves the existing `allowAllOrganizations` behavior to preserve legitimate superadmin selected/All-organization reads within the tenant. Ordinary home/selected scopes remain concrete and authorized. Scope errors retain their bodies/status/headers, including 403 denial and 422 stale-selection expiry. Unknown host-service errors remain errors instead of a successful fallback. Direct handler invocation without dispatcher authorization is not permission-boundary evidence.
 
 Before a create operation with shipping charge checked, the order read must match the document context. A manual charge cannot target a different active provider, including a selected non-provider method. An automatic charge is also refused when the active provider quote is foreign; otherwise regeneration can deterministically fail after the shipment commits. An absent active provider and ordinary same-currency/unchecked paths retain their existing handling.
 

@@ -186,7 +186,7 @@ describe('order/quote update undo restores custom fields under their definition 
 
     function buildAddressSnapshot(addressCustomValues: typeof beforeValues | undefined) {
       const { [kind]: doc } = buildSnapshot(kind)
-      return { [kind]: { ...doc, addressCustomValues }, lines: [], adjustments: [], addresses: [], notes: [], tags: [] }
+      return { [kind]: { ...doc, customFields: null, addressCustomValues }, lines: [], adjustments: [], addresses: [], notes: [], tags: [] }
     }
 
     async function undoAddressValues(currentValues: typeof beforeValues, legacy = false) {
