@@ -4,6 +4,7 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -229,6 +230,7 @@ export function buildEntityRolesOpenApi(entityType: EntityType): OpenApiRouteDoc
           { status: 400, description: 'Invalid request', schema: errorSchema },
           { status: 401, description: 'Unauthorized', schema: errorSchema },
           { status: 404, description: 'Role not found', schema: errorSchema },
+          { status: 409, description: 'Role assignment conflict', schema: errorSchema },
         ],
       },
       DELETE: {
@@ -418,9 +420,16 @@ export function createEntityRolesHandlers(entityType: EntityType) {
       let parsed = entityRoleUpdateSchema.parse(scoped)
 
       const guardUserId = resolveAuthActorId(auth)
+      // The incoming optimistic-lock header versions the child role assignment
+      // (`customers.entityRole`), not the parent company/person (`resourceKind`).
+      // Strip it for parent-scoped route guards so they never compare the role's
+      // updatedAt against the parent entity's updatedAt; `commandCtx.request`
+      // retains the original header for `updateEntityRoleCommand`.
+      const parentGuardHeaders = new Headers(request.headers)
+      parentGuardHeaders.delete(OPTIMISTIC_LOCK_HEADER_NAME)
       const guardResult = await runRouteMutationGuards({
         container,
-        req: request,
+        req: { method: request.method, headers: parentGuardHeaders },
         auth: {
           tenantId: targetScope.tenantId,
           organizationId: targetScope.organizationId,
