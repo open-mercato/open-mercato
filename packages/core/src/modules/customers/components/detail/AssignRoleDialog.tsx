@@ -14,6 +14,7 @@ import { Input } from '@open-mercato/ui/primitives/input'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -46,6 +47,7 @@ interface AssignRoleDialogProps {
   existingAssignments?: RoleAssignment[]
   initialRoleType?: string | null
   canManageRoleTypes?: boolean
+  onRestoreFocus?: () => boolean
 }
 
 type StepId = 1 | 2 | 3
@@ -70,6 +72,7 @@ export function AssignRoleDialog({
   existingAssignments = [],
   initialRoleType = null,
   canManageRoleTypes = false,
+  onRestoreFocus,
 }: AssignRoleDialogProps) {
   const t = useT()
   const activeOrgId = useCurrentOrganization()?.id ?? null
@@ -93,6 +96,15 @@ export function AssignRoleDialog({
   const requestSequenceRef = React.useRef(0)
   const saveButtonRef = React.useRef<HTMLButtonElement>(null)
   const restoreSaveFocusRef = React.useRef(false)
+  const previousFocusRef = React.useRef<HTMLElement | null>(null)
+  const wasOpenRef = React.useRef(false)
+
+  React.useLayoutEffect(() => {
+    if (open && !wasOpenRef.current) {
+      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    }
+    wasOpenRef.current = open
+  }, [open])
 
   React.useEffect(() => {
     if (open && !saving && restoreSaveFocusRef.current) {
@@ -105,12 +117,22 @@ export function AssignRoleDialog({
   const editingAssignmentId = editingAssignment?.id
   const editingRoleType = editingAssignment?.roleType
   const editingUserId = editingAssignment?.userId
+  const incumbentRosterMember = React.useMemo(
+    () => (editingUserId ? users.find((user) => user.id === editingUserId) ?? null : null),
+    [editingUserId, users],
+  )
+  const incumbentDisplayName =
+    incumbentRosterMember?.displayName
+    ?? editingAssignment?.userName
+    ?? editingAssignment?.userEmail
+    ?? editingAssignment?.userId
+    ?? ''
   const selectedUser = React.useMemo(() => pickedUser ?? (editingAssignment ? {
     id: editingAssignment.userId,
-    displayName: editingAssignment.userName ?? editingAssignment.userEmail ?? editingAssignment.userId,
-    email: editingAssignment.userEmail ?? null,
-    teamName: null,
-  } : null), [editingAssignment, pickedUser])
+    displayName: incumbentDisplayName,
+    email: incumbentRosterMember?.email ?? editingAssignment.userEmail ?? null,
+    teamName: incumbentRosterMember?.teamName ?? null,
+  } : null), [editingAssignment, incumbentDisplayName, incumbentRosterMember, pickedUser])
   const availableRoleTypes = React.useMemo(
     () =>
       roleTypes.filter(
@@ -396,6 +418,14 @@ export function AssignRoleDialog({
       <DialogContent
         className="min-h-0 max-h-[min(90vh,760px)] overflow-hidden p-0 sm:max-w-[580px]"
         onKeyDown={handleKeyDown}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          const restored = onRestoreFocus?.() ?? false
+          if (!restored && previousFocusRef.current?.isConnected) {
+            previousFocusRef.current.focus()
+          }
+          previousFocusRef.current = null
+        }}
       >
         <DialogHeader className="border-b border-border/70 px-6 py-5">
           <DialogTitle className="text-2xl font-semibold leading-none">
@@ -403,7 +433,7 @@ export function AssignRoleDialog({
               ? t('customers.roles.dialog.reassignTitle', 'Change assignee')
               : t('customers.roles.dialog.title', 'Assign role')}
           </DialogTitle>
-          <p className="mt-2 text-sm text-muted-foreground">
+          <DialogDescription className="mt-2 text-sm text-muted-foreground">
             {isEditing
               ? t('customers.roles.dialog.reassignSubtitle', 'Change who holds {{role}} for {{name}}', {
                   role: selectedRole?.label ?? selectedRoleType,
@@ -412,7 +442,7 @@ export function AssignRoleDialog({
               : t('customers.roles.dialog.subtitle', 'Multi-role assignment for {{name}}', {
                   name: entityName,
                 })}
-          </p>
+          </DialogDescription>
         </DialogHeader>
 
         <div className="border-b border-border/70 px-6 py-4">
@@ -504,13 +534,13 @@ export function AssignRoleDialog({
             {step === 2 ? (
               <div className="space-y-4">
                 <div className="rounded-lg bg-muted/30 px-4 py-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
                       <p className="text-overline font-semibold uppercase tracking-[0.12em] text-muted-foreground">
                         {t('customers.roles.dialog.roleTypeLabel', 'Role type')}
                       </p>
-                      <div className="mt-1 flex items-center gap-2">
-                        <span className="text-lg font-semibold text-foreground">
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        <span className="break-words text-lg font-semibold text-foreground">
                           {selectedRole?.label ?? selectedRoleType}
                         </span>
                         <Badge
@@ -523,12 +553,12 @@ export function AssignRoleDialog({
                       {editingAssignment ? (
                         <p className="mt-1 text-xs text-muted-foreground">
                           {t('customers.roles.dialog.currentAssignee', 'Currently: {{name}}', {
-                            name: editingAssignment.userName ?? editingAssignment.userEmail ?? editingAssignment.userId,
+                            name: incumbentDisplayName,
                           })}
                         </p>
                       ) : null}
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {canManageRoleTypes ? (
                         <Button asChild variant="ghost" size="sm">
                           <Link
@@ -621,6 +651,7 @@ export function AssignRoleDialog({
                           key={user.id}
                           type="button"
                           variant="ghost"
+                          aria-pressed={isSelected}
                           onClick={() => setPickedUser(user)}
                           className={`h-auto flex w-full items-center gap-3 whitespace-normal break-words rounded-lg border px-4 py-3 text-left transition-colors ${
                             isSelected
@@ -699,7 +730,7 @@ export function AssignRoleDialog({
                 <p className="text-sm text-muted-foreground">
                   {t(
                     'customers.roles.dialog.constraint',
-                    'One person per role. The assignment can be changed at any time.',
+                    'Each role has one assignee. The assignment can be changed at any time.',
                   )}
                 </p>
               </div>
@@ -714,7 +745,7 @@ export function AssignRoleDialog({
             <p className="text-xs text-muted-foreground sm:max-w-2xs">
               {t(
                 'customers.roles.dialog.footerNote',
-                'One person per role. Can be changed at any time.',
+                'Each role has one assignee. Can be changed at any time.',
               )}
             </p>
           }

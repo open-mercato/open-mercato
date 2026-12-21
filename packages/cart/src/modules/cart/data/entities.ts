@@ -125,8 +125,8 @@ export class Cart {
   // (`set null`, which Postgres would reject anyway the moment it tried to null this
   // column on a row where kind = 'proposal', since that violates the CHECK constraint —
   // but as a confusing cross-table CHECK failure rather than a direct FK error). Carts
-  // are never hard-deleted except by the 90-day purge sweeper (§12), which already
-  // excludes carts a live proposal still points at, so this constraint never actually
+  // are never hard-deleted except by the 90-day purge sweeper (§12), which skips every
+  // cart another cart's `proposedToCartId` still references, so this constraint never
   // fires in practice.
   @ManyToOne(() => Cart, { fieldName: 'proposed_to_cart_id', nullable: true, mapToPk: true, deleteRule: 'restrict' })
   proposedToCartId?: string | null
