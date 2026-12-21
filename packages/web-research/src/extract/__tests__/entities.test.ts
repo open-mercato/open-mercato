@@ -21,4 +21,13 @@ describe('decodeEntities on adversarial input', () => {
     expect(decodeEntities(`&${'a'.repeat(31)};`)).toBe(`&${'a'.repeat(31)};`)
     expect(decodeEntities('&#65;')).toBe('A')
   })
+
+  it('AC-1: decodes a numeric reference ending exactly at the window edge and rejects one a character past it', () => {
+    const atEdge = `&#${'0'.repeat(28)}65;`
+    const pastEdge = `&#${'0'.repeat(29)}65;`
+    expect(atEdge.indexOf(';')).toBe(32)
+    expect(pastEdge.indexOf(';')).toBe(33)
+    expect(decodeEntities(atEdge)).toBe('A')
+    expect(decodeEntities(pastEdge)).toBe(pastEdge)
+  })
 })
