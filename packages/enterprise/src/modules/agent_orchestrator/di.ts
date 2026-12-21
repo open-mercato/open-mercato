@@ -1,3 +1,5 @@
+import { createAgentOrchestratorKmsReadinessStub } from './lib/kmsReadinessStub'
+import { kmsReadinessSourceKey } from '@open-mercato/shared/lib/encryption/kmsReadiness'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue, asFunction } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -250,6 +252,7 @@ function registerLegacy(container: AppContainer) {
     [AGENT_ARTIFACT_DATA_EXIT_SERVICE_DI_KEY]: asScopedService((scope) =>
       createAgentArtifactDataExitService(scope),
     ),
+    [kmsReadinessSourceKey('agent_orchestrator')]: asValue(createAgentOrchestratorKmsReadinessStub()),
   })
 }
 

@@ -1653,6 +1653,22 @@ export async function prepareRateLimitAdmissionProviderFromAppRoot(
 }
 
 /**
+ * True when the current CLI invocation is `entities check-kms-readiness`, which inspects KMS
+ * readiness through its own strict read-only Vault reader and must not crash during bootstrap if
+ * `OM_KMS_DRIVER` is already set or unreachable.
+ */
+export function isKmsReadinessCheckCliInvocation(argv: ReadonlyArray<string> = process.argv): boolean {
+  const positional: string[] = []
+  for (const arg of argv.slice(2)) {
+    if (arg === '--') break
+    if (arg.startsWith('-')) continue
+    positional.push(arg)
+    if (positional.length === 2) break
+  }
+  return positional[0] === 'entities' && positional[1] === 'check-kms-readiness'
+}
+
+/**
  * Early KMS provider phase for processes that consume tenant keys without the full app bootstrap
  * (the encryption preflight child process, key-consuming maintenance commands). Loads the app
  * registrations when `OM_KMS_DRIVER` is set, runs any registered database binding check, then
@@ -1875,7 +1891,12 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
       await prepareRateLimitProviderSelection({ skipStartupHealthcheck: true })
     }
     await prepareRateLimitAdmissionProviderFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
-    await prepareKmsDriverFromAppRoot(resolved.appDir)
+    // Register the KMS driver manifest loader lazily even when OM_KMS_DRIVER is unset so read-only
+    // diagnostics like `entities check-kms-readiness` can resolve registered driver settings.
+    setKmsDriverManifestLoader(() => readNodeKmsManifest(resolved.appDir, { generatedDir: resolved.generatedDir }))
+    if (!isKmsReadinessCheckCliInvocation()) {
+      await prepareKmsDriverFromAppRoot(resolved.appDir)
+    }
     await prepareOcrProviderFromAppRoot(resolved.appDir)
     await prepareSearchTokenProviderFromAppRoot(resolved.appDir, {
       generatedDir: resolved.generatedDir,
