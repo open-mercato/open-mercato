@@ -1,5 +1,10 @@
 import { getApiInterceptorsForRoute } from '@open-mercato/shared/lib/crud/interceptor-registry'
-import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/interceptor-runner'
+import { mergeAdvancedFilters } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { mergeIdFilter, parseIdsParam, isIdsParamProvided } from '@open-mercato/shared/lib/crud/ids'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { parseExtensionHeaders } from '@open-mercato/shared/lib/umes/extension-headers'
+import { CustomerDeal } from '../../../data/entities'
 import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -24,7 +29,7 @@ import {
   isCrudCacheEnabled,
   resolveCrudCache,
 } from '@open-mercato/shared/lib/crud/cache'
-import { readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
+import { buildQueryParams, readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { fetchStuckDealIds } from '../../../lib/stuckDeals'
@@ -182,7 +187,7 @@ function readArrayParam(searchParams: URLSearchParams, key: string): string[] | 
   return values.length ? values : null
 }
 
-function restrictToIds(where: string[], values: Array<string | number | null>, ids: string[]) {
+function restrictToIds(where: string[], values: unknown[], ids: string[]) {
   if (ids.length === 0) {
     where.push('id = ?')
     values.push('00000000-0000-0000-0000-000000000000')
@@ -193,48 +198,92 @@ function restrictToIds(where: string[], values: Array<string | number | null>, i
   values.push(...ids)
 }
 
-const dealListPage = z.object({
-  items: z.array(z.object({ id: z.string().uuid() })),
-  page: z.number().int().positive(),
-  totalPages: z.number().int().nonnegative(),
-})
-
-async function resolveBoardDealIds(
-  request: Request,
+async function applyBoardInterceptors(
+  ctx: CrudCtx & { auth: NonNullable<CrudCtx['auth']>; request: Request },
   query: AggregateQuery,
-  em: CoreEntityManager,
+  em: PgEntityManager,
   where: string[],
-  values: Array<string | number | null>,
-): Promise<string[] | Response> {
-  const { GET: listDeals } = await import('../route')
-  const url = new URL('/api/customers/deals', request.url)
+  values: unknown[],
+): Promise<Response | boolean> {
+  const { ownerListQuerySchema, buildScopedDealListFilters } = await import('../route')
+  const url = new URL('/api/customers/deals', ctx.request.url)
   for (const [key, value] of Object.entries(query)) {
     if (value === undefined) continue
     for (const token of Array.isArray(value) ? value : [value]) url.searchParams.append(key, String(token))
   }
   url.searchParams.set('pageSize', '100')
+  url.searchParams.set('page', '1')
+  const headers = Object.fromEntries(ctx.request.headers.entries())
+  const rbac = ctx.container.resolve<{
+    getGrantedFeatures: (userId: string, scope: { tenantId: string | null; organizationId: string | null }) => Promise<string[]>
+  }>('rbacService', { allowUnregistered: true })
+  const context = {
+    userId: ctx.auth.sub,
+    tenantId: ctx.auth.tenantId ?? '',
+    organizationId: ctx.selectedOrganizationId ?? '',
+    userFeatures: await rbac?.getGrantedFeatures(ctx.auth.sub, {
+      tenantId: ctx.auth.tenantId ?? null,
+      organizationId: ctx.selectedOrganizationId,
+    }),
+    em,
+    container: ctx.container,
+    extensionHeaders: parseExtensionHeaders(headers),
+  }
   const stages = query.pipelineId
     ? await em.getConnection().execute<Array<{ pipeline_stage_id: string | null }>>(
       `SELECT DISTINCT pipeline_stage_id FROM customer_deals WHERE ${where.join(' AND ')}`,
       values,
     )
     : []
-  const ids = new Set<string>()
+  const groups = new Map<string, { query: Record<string, unknown>; stages: Array<string | null> }>()
+  let rewritten = false
   for (const stage of stages.length ? stages : [null]) {
-    if (stage) url.searchParams.set('pipelineStageId', stage.pipeline_stage_id ?? '__unassigned')
-    let page = 1
-    for (;;) {
-      url.searchParams.set('page', String(page))
-      const response = await listDeals(new Request(url, { headers: request.headers, signal: request.signal }))
-      if (!response.ok) return response
-      const result = dealListPage.safeParse(await readJsonSafe(response))
-      if (!result.success || result.data.page !== page) return new Response(null, { status: 502 })
-      for (const item of result.data.items) ids.add(item.id)
-      if (page >= result.data.totalPages || result.data.items.length === 0) break
-      page += 1
-    }
+    const stageId = stage ? stage.pipeline_stage_id ?? '__unassigned' : undefined
+    if (stageId) url.searchParams.set('pipelineStageId', stageId)
+    const input = ownerListQuerySchema.parse(buildQueryParams(url.searchParams))
+    const original = JSON.stringify(input)
+    const result = await runApiInterceptorsBefore({
+      routePath: 'customers/deals',
+      method: 'GET',
+      request: { method: 'GET', url: url.href, query: input, headers },
+      context,
+    })
+    if (!result.ok) return NextResponse.json(result.body, { status: result.statusCode })
+    const effective = { ...(result.request.query ?? input) }
+    if (JSON.stringify(effective) !== original) rewritten = true
+    if (effective.pipelineStageId === stageId) delete effective.pipelineStageId
+    const key = JSON.stringify(effective)
+    const group = groups.get(key) ?? { query: effective, stages: [] }
+    if (stage) group.stages.push(stage.pipeline_stage_id)
+    groups.set(key, group)
   }
-  return [...ids]
+
+  if (!rewritten) return false
+  url.searchParams.delete('pipelineStageId')
+  const listCtx: CrudCtx = { ...ctx, request: new Request(url, { headers, signal: ctx.request.signal }) }
+  const branches: Record<string, unknown>[] = []
+  for (const group of groups.values()) {
+    const parsed = ownerListQuerySchema.safeParse(group.query)
+    if (!parsed.success) return NextResponse.json({ code: 'invalid_query' }, { status: 400 })
+    const base = await buildScopedDealListFilters(parsed.data, listCtx)
+    const filters = mergeIdFilter(mergeAdvancedFilters(base, parsed.data), parseIdsParam(group.query.ids), {
+      idsParamProvided: isIdsParamProvided(group.query.ids),
+    })
+    const assigned = group.stages.filter((id): id is string => id !== null)
+    const stageFilters = [
+      ...(assigned.length ? [{ pipeline_stage_id: { $in: assigned } }] : []),
+      ...(group.stages.includes(null) ? [{ pipeline_stage_id: { $eq: null } }] : []),
+    ]
+    branches.push(stageFilters.length ? { $and: [filters, { $or: stageFilters }] } : filters)
+  }
+  const subquery = em.createQueryBuilder(CustomerDeal, 'visible')
+    .select('id')
+    .where({ tenantId: ctx.auth.tenantId, organizationId: { $in: ctx.organizationIds ?? [] }, deletedAt: null })
+    .andWhere({ $or: branches })
+    .toQuery()
+  where.push(`id IN (${subquery.sql})`)
+  values.push(...subquery.params)
+  return true
 }
 
 export async function GET(req: Request) {
@@ -344,18 +393,37 @@ export async function GET(req: Request) {
     `organization_id IN (${orgPlaceholders})`,
     'deleted_at IS NULL',
   ]
-  const values: Array<string | number | null> = [effectiveTenantId, ...orgFilterIds]
+  const values: unknown[] = [effectiveTenantId, ...orgFilterIds]
 
   if (parsed.data.pipelineId) {
     where.push('pipeline_id = ?')
     values.push(parsed.data.pipelineId)
   }
+  let rewritten = false
   if (hasListInterceptors) {
-    const ids = await resolveBoardDealIds(req, parsed.data, em, where, values)
-    if (ids instanceof Response) return ids
-    where.push('id = ANY(?::uuid[])')
-    values.push(`{${ids.join(',')}}`)
-  } else {
+    if (scope.selectionRejected) {
+      return NextResponse.json({ code: 'organization_selection_invalid' }, {
+        status: 422, headers: { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' },
+      })
+    }
+    const selectedOrganizationId = scope.selectedId ?? null
+    try {
+      const result = await applyBoardInterceptors({
+        container,
+        auth: { ...auth, tenantId: effectiveTenantId, orgId: selectedOrganizationId },
+        organizationScope: scope,
+        selectedOrganizationId,
+        organizationIds: orgFilterIds,
+        request: req,
+      }, parsed.data, em as PgEntityManager, where, values)
+      if (result instanceof Response) return result
+      rewritten = result
+    } catch (error) {
+      if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+      throw error
+    }
+  }
+  if (!rewritten) {
     const search = parsed.data.search?.trim()
     if (search) {
       const searchCtx: CrudCtx = {
