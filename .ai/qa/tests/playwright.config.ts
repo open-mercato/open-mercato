@@ -61,6 +61,7 @@ const filteredSpecPaths = filteredSpecs.map((entry) => entry.path);
 
 export default defineConfig({
   testDir: projectRoot,
+  respectGitIgnore: true,
   testMatch: filteredSpecPaths.length > 0 ? filteredSpecPaths : ['.ai/qa/tests/__no_tests__/*.spec.ts'],
   testIgnore: [
     ...STATIC_TEST_IGNORES,
