@@ -97,8 +97,11 @@ describeWithPostgres('Migration20261221205006_catalog partial price-history inde
   afterAll(async () => {
     try {
       if (client) {
-        await client.query(`drop schema if exists "${schema}" cascade`)
-        await client.end()
+        try {
+          await client.query(`drop schema if exists "${schema}" cascade`)
+        } finally {
+          await client.end()
+        }
       }
     } finally {
       await postgres?.stop()
@@ -106,11 +109,36 @@ describeWithPostgres('Migration20261221205006_catalog partial price-history inde
   }, 30_000)
 
   it('converts all three indexes to partial indexes with recorded_at DESC on up() and restores non-partial indexes on down()', async () => {
+    const tenantId = randomUUID()
+    const orgId = randomUUID()
+    const productId = randomUUID()
+    const variantId = randomUUID()
+    const offerId = randomUUID()
+    const channelId = randomUUID()
+    const priceKindId = randomUUID()
+    const now = new Date('2026-12-21T12:00:00.000Z').toISOString()
+
+    await client.query(
+      `insert into catalog_price_history_entries
+         (id, tenant_id, organization_id, price_id, product_id, variant_id, offer_id, channel_id,
+          price_kind_id, price_kind_code, currency_code, recorded_at, change_type, source)
+       values
+         ($1, $2, $3, $4, $5, null, null, null, $6, 'regular', 'EUR', $7, 'create', 'api'),
+         ($8, $2, $3, $9, $5, $10, $11, $12, $6, 'sale', 'EUR', $7, 'create', 'api')`,
+      [randomUUID(), tenantId, orgId, randomUUID(), productId, priceKindId, now, randomUUID(), randomUUID(), variantId, offerId, channelId],
+    )
+
     await runMigration(Migration20261221205006_catalog, 'up')
     const upIndexes = await installedIndexes()
     for (const [name, definition] of Object.entries(PARTIAL_INDEXES)) {
       expect(upIndexes[name]).toEqual({ definition: definition.replace('{schema}', schema), valid: true })
     }
+
+    const afterUp = await client.query<{ count: string }>(
+      'select count(*)::text as count from catalog_price_history_entries where tenant_id = $1 and organization_id = $2',
+      [tenantId, orgId],
+    )
+    expect(afterUp.rows[0]?.count).toBe('2')
 
     await runMigration(Migration20261221205006_catalog, 'down')
     const downIndexes = await installedIndexes()
