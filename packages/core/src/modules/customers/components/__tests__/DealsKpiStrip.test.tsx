@@ -159,7 +159,7 @@ describe('DealsKpiStrip', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: '12M' }))
     await screen.findByRole('tab', { name: /Pipeline value/ })
-    expect(mockedApiCall).toHaveBeenLastCalledWith('/api/customers/deals/summary?range=12m')
+    expect(mockedApiCall).toHaveBeenLastCalledWith('/api/customers/deals/summary?range=12m', { signal: expect.any(AbortSignal) })
   })
 
   it('shows the period control while the strip is folded', async () => {
@@ -206,7 +206,7 @@ describe('DealsKpiStrip', () => {
     mockedApiCall.mockResolvedValueOnce({ ok: true, result: { ...validSummary, range: '12m' }, cacheStatus: null } as unknown as ApiResult)
     fireEvent.click(screen.getByRole('radio', { name: '12M' }))
     await waitFor(() => expect(screen.queryByText("Couldn't load deal metrics")).not.toBeInTheDocument())
-    expect(mockedApiCall).toHaveBeenLastCalledWith('/api/customers/deals/summary?range=12m')
+    expect(mockedApiCall).toHaveBeenLastCalledWith('/api/customers/deals/summary?range=12m', { signal: expect.any(AbortSignal) })
     expect(screen.getByRole('radio', { name: '12M' })).toBeChecked()
   })
 

@@ -31,9 +31,6 @@ import {
   buildSenderOptionsFromMessages,
   type SenderOption,
 } from './inboxFilters'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-
-const logger = createLogger('messages').child({ component: 'MessagesInboxPageClient' })
 
 type MessageListItem = {
   id: string
@@ -246,24 +243,20 @@ export function MessagesInboxPageClient() {
         description: email && email !== label ? email : null,
       }]
     })
-    if (senderOptionsScopeRef.current === scopeVersion) {
-      mergeSenderOptions(next)
-    }
+    if (senderOptionsScopeRef.current !== scopeVersion) return []
+    mergeSenderOptions(next)
     return next
   }, [canListUsers, mergeSenderOptions, scopeVersion])
+
+  React.useEffect(() => {
+    senderOptionsScopeRef.current = scopeVersion
+    setSenderOptions([])
+  }, [scopeVersion])
 
   React.useEffect(() => {
     const items = listQuery.data?.items ?? []
     mergeSenderOptions(buildSenderOptionsFromMessages(items))
   }, [listQuery.data?.items, mergeSenderOptions])
-
-  React.useEffect(() => {
-    senderOptionsScopeRef.current = scopeVersion
-    setSenderOptions([])
-    loadSenderOptions().catch((error: unknown) => {
-      logger.warn('Failed to load sender filter options', { err: error })
-    })
-  }, [loadSenderOptions, scopeVersion])
 
   const listItemComponentKeyByType = React.useMemo(() => {
     const map: Record<string, string | null> = {}
