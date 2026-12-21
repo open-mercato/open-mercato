@@ -680,6 +680,174 @@ describe('staff.timesheets.reports.close (US-G3)', () => {
     ).rejects.toMatchObject({ status: 409, body: expect.objectContaining({ code: 'report_closed' }) })
   })
 
+  it('refuses to close when an included entry has a running timer and leaves every entry unlocked', async () => {
+    const running = entry({
+      id: 'e-running',
+      startedAt: new Date('2026-06-10T09:00:00.000Z'),
+      endedAt: null,
+      durationMinutes: 0,
+      roundedMinutes: 0,
+    })
+    const finished = entry({
+      id: 'e-finished',
+      startedAt: new Date('2026-06-10T07:00:00.000Z'),
+      endedAt: new Date('2026-06-10T08:00:00.000Z'),
+      durationMinutes: 60,
+      roundedMinutes: 60,
+    })
+    const { commands, reportRow, em, persisted } = await closeFixture([running, finished])()
+
+    await expect(
+      commands['staff.timesheets.reports.close'].execute({ id: REPORT_ID }, createCtx(em)),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: expect.objectContaining({
+        code: 'report_has_running_timer',
+        runningEntryIds: ['e-running'],
+      }),
+    })
+
+    expect(reportRow.status).toBe('draft')
+    expect(running.lockedReportId).toBeNull()
+    expect(finished.lockedReportId).toBeNull()
+    expect(persisted).toHaveLength(0)
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(em.commit).not.toHaveBeenCalled()
+    expect(mockEmitStaffEvent).not.toHaveBeenCalled()
+  })
+
+  it('closes normally once the running timer has stopped or for manual entries without timestamps', async () => {
+    const stopped = entry({
+      id: 'e-stopped',
+      startedAt: new Date('2026-06-10T09:00:00.000Z'),
+      endedAt: new Date('2026-06-10T10:00:00.000Z'),
+      durationMinutes: 60,
+      roundedMinutes: 60,
+    })
+    const manual = entry({
+      id: 'e-manual',
+      startedAt: null,
+      endedAt: null,
+      durationMinutes: 30,
+      roundedMinutes: 30,
+    })
+    const { commands, reportRow, em } = await closeFixture([stopped, manual])()
+
+    const result = (await commands['staff.timesheets.reports.close'].execute(
+      { id: REPORT_ID },
+      createCtx(em),
+    )) as { lockedEntryCount: number }
+
+    expect(result.lockedEntryCount).toBe(2)
+    expect(reportRow.status).toBe('closed')
+    expect(stopped.lockedReportId).toBe(REPORT_ID)
+    expect(manual.lockedReportId).toBe(REPORT_ID)
+  })
+
+  it('ignores running timers excluded as non-billable or outside the report scope', async () => {
+    const finished = entry({ id: 'e-finished', durationMinutes: 60, roundedMinutes: 60, isBillable: true })
+    const nonBillableRunning = entry({
+      id: 'e-nonbillable-running',
+      startedAt: new Date('2026-06-10T09:00:00.000Z'),
+      endedAt: null,
+      durationMinutes: 0,
+      roundedMinutes: 0,
+      isBillable: false,
+    })
+    const otherProjectRunning = entry({
+      id: 'e-other-project',
+      timeProjectId: OTHER_PROJECT_ID,
+      startedAt: new Date('2026-06-10T09:00:00.000Z'),
+      endedAt: null,
+    })
+    const otherTenantRunning = entry({
+      id: 'e-other-tenant',
+      tenantId: 'other-tenant',
+      startedAt: new Date('2026-06-10T09:00:00.000Z'),
+      endedAt: null,
+    })
+    const otherOrgRunning = entry({
+      id: 'e-other-org',
+      organizationId: 'other-org',
+      startedAt: new Date('2026-06-10T09:00:00.000Z'),
+      endedAt: null,
+    })
+    const outOfPeriodRunning = entry({
+      id: 'e-out-of-period',
+      date: new Date('2026-07-05T00:00:00.000Z'),
+      startedAt: new Date('2026-07-05T09:00:00.000Z'),
+      endedAt: null,
+    })
+    const { commands, reportRow, em } = await closeFixture(
+      [finished, nonBillableRunning, otherProjectRunning, otherTenantRunning, otherOrgRunning, outOfPeriodRunning],
+      { nonbillableMode: 'exclude' },
+    )()
+
+    const result = (await commands['staff.timesheets.reports.close'].execute(
+      { id: REPORT_ID },
+      createCtx(em),
+    )) as { lockedEntryCount: number }
+
+    expect(result.lockedEntryCount).toBe(1)
+    expect(reportRow.status).toBe('closed')
+    expect(finished.lockedReportId).toBe(REPORT_ID)
+    expect(nonBillableRunning.lockedReportId).toBeNull()
+    expect(otherProjectRunning.lockedReportId).toBeNull()
+    expect(otherTenantRunning.lockedReportId).toBeNull()
+    expect(otherOrgRunning.lockedReportId).toBeNull()
+    expect(outOfPeriodRunning.lockedReportId).toBeNull()
+  })
+
+  it('does not block re-reporting an already-locked entry when includeAlreadyReported is enabled', async () => {
+    const { commands, entities } = await load()
+    const reportRow = report({ includeAlreadyReported: true })
+    const alreadyLockedRunning = entry({
+      id: 'e-legacy-locked',
+      lockedReportId: EARLIER_REPORT_ID,
+      startedAt: new Date('2026-06-10T09:00:00.000Z'),
+      endedAt: null,
+      durationMinutes: 0,
+      roundedMinutes: 0,
+    })
+    const rows: Rows = new Map([
+      [
+        entities.StaffTimeReport,
+        [reportRow, report({ id: EARLIER_REPORT_ID, reference: 'RAP-2026-0041', status: 'closed' })],
+      ],
+      [entities.StaffTimeReportProject, [{ reportId: REPORT_ID, timeProjectId: PROJECT_ID, tenantId: TENANT_ID, organizationId: ORG_ID }]],
+      [entities.StaffTimeProject, [project()]],
+      [entities.StaffTimeEntry, [alreadyLockedRunning]],
+      [entities.StaffTimeTask, []],
+      [
+        entities.StaffTimeReportEntry,
+        [
+          {
+            reportId: EARLIER_REPORT_ID,
+            timeEntryId: 'e-legacy-locked',
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            frozenRawMinutes: 0,
+            frozenRoundedMinutes: 0,
+            frozenRateAmount: '300.0000',
+            frozenCurrencyCode: 'PLN',
+            frozenAmount: '0.00',
+            frozenIsBillable: true,
+          },
+        ],
+      ],
+    ])
+    const { em } = makeEm(rows)
+
+    const result = (await commands['staff.timesheets.reports.close'].execute(
+      { id: REPORT_ID },
+      createCtx(em),
+    )) as { lockedEntryCount: number }
+
+    expect(result.lockedEntryCount).toBe(0)
+    expect(reportRow.status).toBe('closed')
+    expect(alreadyLockedRunning.lockedReportId).toBe(EARLIER_REPORT_ID)
+  })
+
   it('never reaches outside the caller tenant', async () => {
     const { commands, entities } = await load()
     const rows: Rows = new Map([[entities.StaffTimeReport, [report({ tenantId: 'other-tenant' })]]])

@@ -105,6 +105,7 @@ export const REPORT_CLOSED_CODE = 'report_closed'
 export const REPORT_NOT_CLOSED_CODE = 'report_not_closed'
 export const REPORT_REFERENCE_CONFLICT_CODE = 'report_reference_conflict'
 export const REPORT_EMPTY_CODE = 'report_empty'
+export const REPORT_HAS_RUNNING_TIMER_CODE = 'report_has_running_timer'
 
 const logger = createLogger('staff').child({ component: 'commands/timesheets-reports' })
 
@@ -957,6 +958,17 @@ function reportEmptyError(translate: Translate): CrudHttpError {
   })
 }
 
+function reportHasRunningTimerError(translate: Translate, runningEntryIds: string[]): CrudHttpError {
+  return new CrudHttpError(409, {
+    code: REPORT_HAS_RUNNING_TIMER_CODE,
+    error: translate(
+      'staff.time_tracking.reports.errors.runningTimer',
+      'Cannot close this report while a timer is still running for an included entry. Stop the timer first.',
+    ),
+    runningEntryIds,
+  })
+}
+
 const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeReportCloseResult> = {
   id: staffTimeReportCommandIds.close,
   async prepare(rawInput, ctx) {
@@ -1051,6 +1063,16 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
             organizationId: report.organizationId,
           })
           const entryById = new Map(entryRows.map((row) => [row.id, row]))
+
+          // Locking a running timer freezes it at 0 minutes and leaves the employee
+          // unable to stop it (409 time_entry_locked) or start another one (409).
+          const runningEntryIds = included
+            .map((entry) => entryById.get(entry.id) ?? null)
+            .filter((row): row is StaffTimeEntry => Boolean(row && !row.lockedReportId && row.startedAt && !row.endedAt))
+            .map((row) => row.id)
+          if (runningEntryIds.length > 0) {
+            throw reportHasRunningTimerError(translate, runningEntryIds)
+          }
 
           closePlan = included.map((entry) => ({
             entry,

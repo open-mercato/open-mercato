@@ -1766,6 +1766,7 @@
   "staff.time_tracking.reports.errors.projectsRequired": "Elige al menos un proyecto para este informe.",
   "staff.time_tracking.reports.errors.reasonRequired": "Se requiere un motivo de desbloqueo.",
   "staff.time_tracking.reports.errors.referenceConflict": "No se pudo asignar un número de informe ahora. Inténtalo de nuevo.",
+  "staff.time_tracking.reports.errors.runningTimer": "No se puede cerrar este informe mientras haya un temporizador en marcha para una entrada incluida. Detén el temporizador primero.",
   "staff.time_tracking.reports.errors.unlockFailed": "No se pudo desbloquear este informe.",
   "staff.time_tracking.reports.errors.unsupportedFormat": "Los formatos de exportación admitidos son pdf, csv y xlsx.",
   "staff.time_tracking.reports.export.billable": "Facturable",

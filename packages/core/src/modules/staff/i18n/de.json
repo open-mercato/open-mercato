@@ -1766,6 +1766,7 @@
   "staff.time_tracking.reports.errors.projectsRequired": "Wählen Sie mindestens ein Projekt für diesen Bericht.",
   "staff.time_tracking.reports.errors.reasonRequired": "Ein Grund für die Entsperrung ist erforderlich.",
   "staff.time_tracking.reports.errors.referenceConflict": "Es konnte gerade keine Berichtsnummer vergeben werden. Bitte erneut versuchen.",
+  "staff.time_tracking.reports.errors.runningTimer": "Dieser Bericht kann nicht geschlossen werden, solange ein Timer für einen enthaltenen Eintrag läuft. Stoppen Sie den Timer zuerst.",
   "staff.time_tracking.reports.errors.unlockFailed": "Dieser Bericht konnte nicht entsperrt werden.",
   "staff.time_tracking.reports.errors.unsupportedFormat": "Unterstützte Exportformate sind pdf, csv und xlsx.",
   "staff.time_tracking.reports.export.billable": "Abrechenbar",
