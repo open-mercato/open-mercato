@@ -265,7 +265,7 @@ test.describe('TC-CART-R13-01: a restricted line merged from an exempt-channel c
           configuration: Record<string, unknown> | null;
           addedByActorType: string;
           addedByActorId: string | null;
-          deletedAt: string | null;
+          deletedAt: Date | null;
         }>(
           `select id, product_id as "productId", quantity, configuration,
                   added_by_actor_type as "addedByActorType",
@@ -283,7 +283,7 @@ test.describe('TC-CART-R13-01: a restricted line merged from an exempt-channel c
             configuration: Record<string, unknown> | null;
             addedByActorType: string;
             addedByActorId: string | null;
-            deletedAt: string | null;
+            deletedAt: Date | null;
           }>;
         }).rows;
       });
@@ -386,12 +386,12 @@ test.describe('TC-CART-R13-01: a restricted line merged from an exempt-channel c
       expect(targetLinesAfterUndo.find((line) => line.id === mergedUnionLine!.id)).toMatchObject({
         addedByActorType: 'rep',
         addedByActorId: adminScope.userId,
-        deletedAt: expect.any(String),
+        deletedAt: expect.any(Date),
       });
       expect(targetLinesAfterUndo.find((line) => line.id === mergedConflictLine!.id)).toMatchObject({
         addedByActorType: 'ai_agent',
         addedByActorId: agentActorId,
-        deletedAt: expect.any(String),
+        deletedAt: expect.any(Date),
       });
       const restoredTargetLine = targetLinesAfterUndo.find((line) => line.id === targetSeedLineId);
       expect(Number(restoredTargetLine?.quantity)).toBe(1);
