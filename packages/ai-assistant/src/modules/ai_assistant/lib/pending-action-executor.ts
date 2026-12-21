@@ -22,6 +22,7 @@ import { AiPendingActionStateError } from './pending-action-types'
 import { z } from 'zod'
 import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AiPendingActionRepository } from '../data/repositories/AiPendingActionRepository'
 import type { AiPendingAction } from '../data/entities'
 import { emitAiAssistantEvent } from '../events'
@@ -567,13 +568,44 @@ export async function executeRecheckedPendingActionConfirm(
     mergeFailedRecords(blockedFailedRecords, handlerFailedRecords),
     droppedDuplicateFailedRecords,
   )
-  const finalRow = await repo.setStatus(executingRow.id, executionError ? 'failed' : 'confirmed', scope, {
-    expectedStatus: 'executing',
-    resolvedByUserId: ctx.userId,
-    executionResult,
-    now: clock,
-    ...(thrownFailure ? {} : { failedRecords: mergedFailedRecords }),
-  })
+  let finalRow: AiPendingAction
+  const targetStatus = executionError ? 'failed' : 'confirmed'
+  try {
+    finalRow = await repo.setStatus(executingRow.id, targetStatus, scope, {
+      expectedStatus: 'executing',
+      resolvedByUserId: ctx.userId,
+      executionResult,
+      now: clock,
+      ...(thrownFailure ? {} : { failedRecords: mergedFailedRecords }),
+    })
+  } catch (error) {
+    if (!(error instanceof AiPendingActionStateError)) throw error
+    // Another actor (e.g., an operator reconciliation after staleness) already
+    // transitioned this row out of `executing`. Do not overwrite its recorded
+    // outcome and do not emit a conflicting second lifecycle event.
+    logger.warn('Pending action finalization skipped: state changed before handler completed', {
+      pendingActionId: executingRow.id,
+      attemptedStatus: targetStatus,
+      currentStatus: error.from,
+      correlationId: action.correlationId ?? null,
+    })
+    reportTelemetryError(error, {
+      module: 'ai_assistant',
+      code: 'ai_assistant.pending_action_late_completion_conflict',
+    })
+    const current = await repo.getByIdForApprover(
+      executingRow.id,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      { userId: scope.userId, canApproveAny: (action.channel ?? 'agent') !== 'agent' },
+    )
+    const fallbackRow = current ?? executingRow
+    return {
+      ok: false,
+      action: fallbackRow,
+      executionResult: fallbackRow.executionResult ?? executionResult,
+      cause: error,
+    }
+  }
   const emitFailedRecordsPayload =
     !thrownFailure && Array.isArray(mergedFailedRecords) && mergedFailedRecords.length > 0
       ? mergedFailedRecords

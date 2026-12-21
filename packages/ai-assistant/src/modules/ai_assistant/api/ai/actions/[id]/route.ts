@@ -9,6 +9,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { AiPendingActionRepository } from '../../../../data/repositories/AiPendingActionRepository'
 import { hasRequiredFeatures } from '../../../../lib/auth'
 import { serializePendingActionWithRequester } from '../../../../lib/pending-action-client'
+import { evaluateExecutingReconciliation } from '../../../../lib/pending-action-reconcile'
 import { AI_PENDING_ACTION_APPROVE_FEATURE } from '../../../../lib/pending-action-types'
 import { ensureModuleToolsLoaded } from '../../../../lib/tool-loader'
 import { toolRegistry } from '../../../../lib/tool-registry'
@@ -120,16 +121,17 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
 
     const em = container.resolve<EntityManager>('em')
     const repo = new AiPendingActionRepository(em)
+    const canApproveAny = hasRequiredFeatures(
+      [AI_PENDING_ACTION_APPROVE_FEATURE],
+      acl.features,
+      acl.isSuperAdmin,
+    )
     const row = await repo.getByIdForApprover(
       pendingActionId,
       { tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
       {
         userId: auth.sub,
-        canApproveAny: hasRequiredFeatures(
-          [AI_PENDING_ACTION_APPROVE_FEATURE],
-          acl.features,
-          acl.isSuperAdmin,
-        ),
+        canApproveAny,
       },
     )
 
@@ -142,6 +144,12 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
     }
 
     const action = serializePendingActionWithRequester(row)
+    if (row.status === 'executing') {
+      const reconciliation = evaluateExecutingReconciliation(row, {
+        canReconcile: canApproveAny,
+      })
+      if (reconciliation) action.reconciliation = reconciliation
+    }
     if (!action.fieldDiff.length && !action.records?.length && !action.targetRecordId) {
       await ensureModuleToolsLoaded()
       const schema = toolRegistry.getTool(row.toolName)?.inputSchema

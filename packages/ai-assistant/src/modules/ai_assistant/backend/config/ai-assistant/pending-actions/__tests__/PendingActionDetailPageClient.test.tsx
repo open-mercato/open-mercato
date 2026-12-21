@@ -375,6 +375,98 @@ describe('PendingActionDetailPageClient', () => {
     expect(screen.queryByText(dict['ai_assistant.pendingActions.actions.reject'])).toBeNull()
   })
 
+  it('shows stale executing alert with audit ids and submits audit-verified reconciliation', async () => {
+    let action = makeAction({
+      status: 'executing',
+      resolvedAt: '2026-10-22T10:01:00.000Z',
+      reconciliation: {
+        eligible: true,
+        stale: true,
+        startedAt: '2026-10-22T10:01:00.000Z',
+        staleAfterSeconds: 1800,
+        ageSeconds: 2400,
+        retryAfterSeconds: 0,
+        correlationId: 'corr-audit-99',
+        canReconcile: true,
+      },
+    })
+    respondWith((url) => {
+      if (url.endsWith('/reconcile')) {
+        action = makeAction({
+          status: 'failed',
+          resolvedAt: '2026-10-22T10:01:00.000Z',
+          executionResult: {
+            error: { code: 'reconciled_not_applied', message: 'No audit entry found' },
+            reconciliation: {
+              outcome: 'not_applied',
+              auditVerified: true,
+              reconciledByUserId: 'approver-1',
+              reconciledAt: '2026-10-22T10:41:00.000Z',
+              reason: 'No audit entry found',
+            },
+          },
+        })
+        return { ok: true, status: 200, result: { ok: true, pendingAction: action } }
+      }
+      return { ok: true, status: 200, result: action }
+    })
+    renderWithProviders(<PendingActionDetailPageClient id={ACTION_ID} />, { dict })
+
+    expect(await screen.findByText(dict['ai_assistant.pendingActions.detail.executingStaleTitle'])).toBeTruthy()
+    expect(screen.getByText(/corr-audit-99/)).toBeTruthy()
+    fireEvent.click(screen.getByText(dict['ai_assistant.pendingActions.actions.reconcile']))
+
+    const submit = await screen.findByText(dict['ai_assistant.pendingActions.reconcileDialog.submit'])
+    expect((submit as HTMLButtonElement).disabled).toBe(true)
+
+    fireEvent.change(screen.getByLabelText(dict['ai_assistant.pendingActions.reconcileDialog.reasonLabel']), {
+      target: { value: 'No audit entry found' },
+    })
+    fireEvent.click(screen.getByLabelText(dict['ai_assistant.pendingActions.reconcileDialog.auditVerifiedLabel']))
+    expect((submit as HTMLButtonElement).disabled).toBe(false)
+
+    await act(async () => {
+      fireEvent.click(submit)
+    })
+
+    await waitFor(() => expect(postedCalls()).toHaveLength(1))
+    const [url, init] = postedCalls()[0] as [string, RequestInit]
+    expect(url).toBe(`${DETAIL_URL}/reconcile`)
+    expect(JSON.parse(String(init.body))).toEqual({
+      outcome: 'not_applied',
+      auditVerified: true,
+      reason: 'No audit entry found',
+    })
+    expect(flashMock).toHaveBeenCalledWith(dict['ai_assistant.pendingActions.flash.reconciled'], 'success')
+    expect(await screen.findByText(dict['ai_assistant.pendingActions.detail.reconciledNotApplied'])).toBeTruthy()
+    expect(screen.getByText('No audit entry found')).toBeTruthy()
+  })
+
+  it('hides reconcile button while executing row is still within the safety window', async () => {
+    respondWith(() => ({
+      ok: true,
+      status: 200,
+      result: makeAction({
+        status: 'executing',
+        reconciliation: {
+          eligible: false,
+          stale: false,
+          startedAt: '2026-10-22T10:01:00.000Z',
+          staleAfterSeconds: 1800,
+          ageSeconds: 120,
+          retryAfterSeconds: 1680,
+          correlationId: null,
+          canReconcile: true,
+        },
+      }),
+    }))
+    renderWithProviders(<PendingActionDetailPageClient id={ACTION_ID} />, { dict })
+
+    expect(await screen.findByText(dict['ai_assistant.pendingActions.detail.executingTitle'])).toBeTruthy()
+    expect(screen.queryByText(dict['ai_assistant.pendingActions.actions.reconcile'])).toBeNull()
+    expect(screen.getByText(/1680s/)).toBeTruthy()
+  })
+
   it('renders the not-found state on 404', async () => {
     respondWith(() => ({ ok: false, status: 404, result: { error: 'nope', code: 'pending_action_not_found' } }))
     renderWithProviders(<PendingActionDetailPageClient id={ACTION_ID} />, { dict })
