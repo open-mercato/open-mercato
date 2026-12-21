@@ -139,6 +139,12 @@ function buildFixture(sendMessageImpl: jest.Mock) {
 
   const em = {
     fork: jest.fn(),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
+    execute: jest.fn(async (sql: string) =>
+      sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: LINK_ID }],
+    ),
     flush: jest.fn(async () => undefined),
     persist: jest.fn(),
     create: jest.fn((entity: unknown, data: Record<string, unknown>) => ({ __entity: entity, id: 'ext-msg-1', ...data })),
