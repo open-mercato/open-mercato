@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 export const REPOSITORY = 'open-mercato/open-mercato'
 export const MAINTENANCE_BOT = 'open-mercato-maintenance[bot]'
 const normalize = (value) => String(value ?? '').toLowerCase()
+const compareLabels = (left, right) => left < right ? -1 : left > right ? 1 : 0
 const labelsOf = (pr) => pr.labels.map((label) => typeof label === 'string' ? label : label.name)
 
 export async function selectQueue(page, limit = 10) {
@@ -147,7 +148,7 @@ export async function scan({ api, state = {}, scheduler = {}, coreTeam = [], pro
       const decision = decide(pr, evidence)
       const fresh = await api(`/pulls/${pr.number}`)
       const freshTarget = await api(`/commits/${encodeURIComponent(pr.base.ref)}`)
-      const stale = fresh.base.ref !== pr.base.ref || JSON.stringify(fresh.assignees) !== JSON.stringify(pr.assignees) || fresh.head.sha !== pr.head.sha || freshTarget.sha !== target.sha || fresh.state !== pr.state || fresh.draft !== pr.draft || JSON.stringify(labelsOf(fresh).sort()) !== JSON.stringify(labelsOf(pr).sort())
+      const stale = fresh.base.ref !== pr.base.ref || JSON.stringify(fresh.assignees) !== JSON.stringify(pr.assignees) || fresh.head.sha !== pr.head.sha || freshTarget.sha !== target.sha || fresh.state !== pr.state || fresh.draft !== pr.draft || JSON.stringify(labelsOf(fresh).sort(compareLabels)) !== JSON.stringify(labelsOf(pr).sort(compareLabels))
       row = { number: pr.number, url: pr.html_url, createdAt: pr.created_at, author: pr.user.login, head: pr.head.sha, target: target.sha, targetBranch: pr.base.ref,
         ...decision, evidence, key: `${REPOSITORY}#${pr.number}@${pr.head.sha}:${target.sha}` }
       if (stale) { row.outcome = 'stale-snapshot'; row.blockers.push('Head, target or queue state changed; rerun before acting'); row.actions = [] }
