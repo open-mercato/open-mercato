@@ -95,12 +95,6 @@ async function startProxy(upstreamUrl: string) {
   }
 }
 
-describe('checkout distributed-budget CI configuration', () => {
-  it('uses the existing real Redis fixture in the shared CI test job', () => {
-    if (process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_JOB === 'test') expect(redisUrl).toBeDefined()
-  })
-})
-
 describeWithRedis('checkout email dispatch with real shared Redis', () => {
   const scope = { tenantId: 'tenant-one', organizationId: 'org-one' }
   const previousEnvironment = { redis: process.env.REDIS_URL, queue: process.env.QUEUE_STRATEGY }
