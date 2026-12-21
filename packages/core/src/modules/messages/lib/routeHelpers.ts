@@ -16,6 +16,11 @@ export function hasOrganizationAccess(
   return messageOrganizationId == null
 }
 
+export type ChannelThreadCallerContext = {
+  container: { resolve: <T = unknown>(name: string) => T }
+  auth?: unknown
+}
+
 export type MessageScope = {
   tenantId: string
   organizationId: string | null
@@ -101,7 +106,7 @@ export async function canUseChannelThreadFallback(
  * message that is not explicitly public.
  */
 export async function hasChannelThreadReadAccess(
-  ctx: Awaited<ReturnType<typeof resolveRequestContext>>['ctx'],
+  ctx: ChannelThreadCallerContext,
   scope: MessageScope,
   message: { id: string; threadId?: string | null; sourceEntityType?: string | null },
 ): Promise<boolean> {

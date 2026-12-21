@@ -18,6 +18,7 @@ import {
 } from '@open-mercato/core/modules/audit_logs/lib/projections'
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
+import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import { loadAuditLogDisplayMaps } from '../../display'
 import { canViewTenantAuditLogs, requireResolvedTenantScope } from '../../readScope'
 
@@ -190,7 +191,15 @@ export async function GET(req: Request) {
     }
     throw err
   }
-  const entries = entriesResult.items
+  // Redact viewer-restricted resources (e.g. `messages.*`) before CSV serialization
+  // so `extractChangeRows` cannot leak protected diffs or snapshot fields.
+  const entries = await redactActionLogEntries(
+    container,
+    em,
+    { tenantId: auth.tenantId ?? '', organizationId: organizationId ?? null },
+    auth.sub,
+    entriesResult.items,
+  )
 
   const displayMaps = await loadAuditLogDisplayMaps(em, {
     userIds: entries.map((entry: any) => entry.actorUserId).filter((value: any): value is string => Boolean(value)),
