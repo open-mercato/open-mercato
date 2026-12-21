@@ -32,12 +32,14 @@ const cache = {
 }
 
 const entityManager = {
+  createQueryBuilder: jest.fn(() => listBuilder),
   getConnection: () => ({ execute: executeMock }),
 }
 
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return entityManager
+    if (name === 'rbacService') return { getGrantedFeatures: mockGetFeatures }
     if (name === 'cache') return cache
     if (name === 'exchangeRateService') return { getRates: getRatesMock }
     throw new Error(`Unexpected container resolve: ${name}`)
@@ -332,41 +334,104 @@ describe('GET /api/customers/deals/aggregate caching', () => {
   })
 })
 
-const mockListDeals = jest.fn()
-const mockListRegistry = jest.fn((): Array<{ interceptor: { before: () => void } }> => [])
-jest.mock('../../route', () => ({ GET: (request: Request) => mockListDeals(request) }))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => key }),
+}))
+
+const mockBefore = jest.fn()
+const mockGetFeatures = jest.fn()
+const mockListRegistry = jest.fn((): unknown[] => [])
+const listBuilder = {
+  select: jest.fn().mockReturnThis(),
+  where: jest.fn().mockReturnThis(),
+  andWhere: jest.fn().mockReturnThis(),
+  toQuery: jest.fn(() => ({ sql: 'SELECT listed.* FROM customer_deals listed WHERE listed.tenant_id = ?', params: [tenantId] })),
+}
 jest.mock('@open-mercato/shared/lib/crud/interceptor-registry', () => ({
   getApiInterceptorsForRoute: () => mockListRegistry(),
 }))
 
 describe('intercepted board totals (#10531)', () => {
+  const request = () => new Request(`http://localhost/api/customers/deals/aggregate?pipelineId=${pipelineId}&status=open`, {
+    headers: { 'x-om-ext-example-key': 'value' },
+  })
+
   beforeEach(() => {
     process.env.ENABLE_CRUD_API_CACHE = 'true'
-    mockListRegistry.mockReturnValue([{ interceptor: { before: () => {} } }])
-  })
-  afterEach(() => { mockListRegistry.mockReturnValue([]) })
-
-  it('uses every scoped list page, including unassigned deals, and bypasses aggregate cache', async () => {
+    mockGetFeatures.mockResolvedValue(['customers.deals.view'])
+    mockListRegistry.mockReturnValue([{
+      moduleId: 'example',
+      interceptor: { id: 'list', before: mockBefore, features: ['customers.deals.view'] },
+    }])
+    mockBefore.mockResolvedValue({ ok: true })
     executeMock.mockResolvedValueOnce([{ pipeline_stage_id: ownerUserId }, { pipeline_stage_id: null }])
-    mockListDeals
-      .mockResolvedValueOnce(Response.json({ items: [{ id: personId }], page: 1, totalPages: 2 }))
-      .mockResolvedValueOnce(Response.json({ items: [{ id: companyId }], page: 2, totalPages: 2 }))
-      .mockResolvedValueOnce(Response.json({ items: [], page: 1, totalPages: 0 }))
+  })
+  afterEach(() => {
+    mockListRegistry.mockReturnValue([])
+    executeMock.mockReset()
+  })
+
+  it.each([2, 1_000_000])('uses two statements and one request context for %i deals including unassigned', async (count) => {
+    executeMock.mockResolvedValueOnce([{ ...aggregateRows[0], count }])
     const { GET } = await loadRoute()
-    const response = await GET(new Request(`http://localhost/api/customers/deals/aggregate?pipelineId=${pipelineId}&status=open`))
+    const response = await GET(request())
     expect(response.status).toBe(200)
+    expect((await response.json()).perStage[0].count).toBe(count)
     expect(cache.get).not.toHaveBeenCalled()
     expect(cache.set).not.toHaveBeenCalled()
-    expect(mockListDeals.mock.calls.map(([request]) => new URL(request.url).searchParams.get('pipelineStageId')))
-      .toEqual([ownerUserId, ownerUserId, '__unassigned'])
-    expect(executeMock.mock.calls[1][1]).toEqual([tenantId, organizationId, pipelineId, `{${personId},${companyId}}`])
+    expect(mockBefore.mock.calls.map(([input]) => input.query.pipelineStageId)).toEqual([ownerUserId, '__unassigned'])
+    expect(mockBefore.mock.calls[0][1].extensionHeaders).toEqual({ example: { key: 'value' } })
+    expect(mockGetFeatures).toHaveBeenCalledTimes(1)
+    expect(mockGetFeatures).toHaveBeenCalledWith(userId, { tenantId, organizationId })
+    expect(getAuthFromRequestMock).toHaveBeenCalledTimes(1)
+    expect(resolveOrganizationScopeForRequestMock).toHaveBeenCalledTimes(1)
+    expect(executeMock).toHaveBeenCalledTimes(2)
+    expect(entityManager.createQueryBuilder).toHaveBeenCalledTimes(1)
+    expect(listBuilder.where).toHaveBeenCalledWith({ tenantId, organizationId: { $in: [organizationId] }, deletedAt: null })
+    expect(listBuilder.andWhere).toHaveBeenCalledWith({
+      $or: [{ $and: [
+        { $or: [{ pipelineStageId: { $in: [ownerUserId] } }, { pipelineStageId: null }] },
+        expect.objectContaining({ status: { $eq: 'open' } }),
+      ] }],
+    })
+    expect(executeMock.mock.calls[1][0]).toContain('FROM (SELECT listed.* FROM customer_deals')
+    expect(executeMock.mock.calls[1][1]).toEqual([tenantId, tenantId, organizationId, pipelineId])
+  })
+
+  it('keeps stage-specific rewrites and ids restrictions separate in a single aggregate', async () => {
+    mockBefore.mockImplementationOnce(async ({ query }) => ({ ok: true, query: { ...query, status: 'lost', ids: companyId } }))
+    const { GET } = await loadRoute()
+    expect((await GET(request())).status).toBe(200)
+    const [assigned, unassigned] = listBuilder.andWhere.mock.calls[0][0].$or
+    expect(assigned.$and[1].id).toEqual({ $in: [companyId] })
+    expect(assigned.$and[1].status).not.toEqual({ $eq: 'open' })
+    expect(unassigned.$and[1].status).toEqual({ $eq: 'open' })
+    expect(executeMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips feature-gated rewrites for an ineligible user', async () => {
+    mockGetFeatures.mockResolvedValueOnce([])
+    const { GET } = await loadRoute()
+    expect((await GET(request())).status).toBe(200)
+    expect(mockBefore).not.toHaveBeenCalled()
+    expect(executeMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects stale organization selections before invoking any interceptor', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ ...makeScope(), selectionRejected: true })
+    const { GET } = await loadRoute()
+    const response = await GET(request())
+    expect(response.status).toBe(422)
+    expect(response.headers.get('set-cookie')).toContain('Max-Age=0')
+    expect(mockBefore).not.toHaveBeenCalled()
+    expect(executeMock).not.toHaveBeenCalled()
   })
 
   it('propagates a list refusal even on an empty pipeline', async () => {
-    executeMock.mockResolvedValueOnce([])
-    mockListDeals.mockResolvedValueOnce(new Response(null, { status: 403 }))
+    executeMock.mockReset().mockResolvedValueOnce([])
+    mockBefore.mockResolvedValueOnce({ ok: false, statusCode: 403, message: 'Denied' })
     const { GET } = await loadRoute()
-    const response = await GET(new Request(`http://localhost/api/customers/deals/aggregate?pipelineId=${pipelineId}`))
+    const response = await GET(request())
     expect(response.status).toBe(403)
     expect(executeMock).toHaveBeenCalledTimes(1)
   })
