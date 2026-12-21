@@ -24,6 +24,7 @@ import {
 } from '../../../../../data/types'
 
 const SERVICES_MANAGE_FEATURE = 'catalog.services.manage'
+const CATEGORIES_VIEW_FEATURE = 'catalog.categories.view'
 
 type ServiceResponse = {
   items?: Array<Record<string, unknown>>
@@ -76,12 +77,16 @@ function normalizeService(record: Record<string, unknown>, serviceId: string): S
     .map((item, index) => item && typeof item === 'object' ? normalizeWorkRequirement(item as Record<string, unknown>, index) : null)
     .filter((item): item is ServiceWorkRequirementDraft => item !== null)
   const customValues = extractCustomFieldEntries(record)
+  const categoryRecord = record.category && typeof record.category === 'object' && !Array.isArray(record.category)
+    ? record.category as Record<string, unknown>
+    : null
   return createServiceInitialValues({
     id: text(record.id) ?? serviceId,
     title: text(record.title) ?? '',
     description: text(record.description) ?? '',
     scope: text(record.scope) ?? '',
-    categoryId: text(record.categoryId) ?? text(record.category_id) ?? '',
+    categoryId: text(record.categoryId) ?? text(record.category_id) ?? text(categoryRecord?.id) ?? '',
+    categoryName: text(categoryRecord?.name) ?? text(record.categoryName) ?? text(record.category_name) ?? '',
     defaultPriceAmount: text(record.defaultPriceAmount) ?? text(record.default_price_amount) ?? '',
     defaultPriceCurrencyCode: text(record.defaultPriceCurrencyCode) ?? text(record.default_price_currency_code) ?? '',
     defaultMediaId: text(record.defaultMediaId) ?? text(record.default_media_id),
@@ -103,20 +108,27 @@ export default function EditCatalogServicePage({ params }: { params?: { id?: str
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
   const [canManage, setCanManage] = React.useState(false)
+  const [canViewCategories, setCanViewCategories] = React.useState<boolean | null>(null)
 
   React.useEffect(() => {
     let cancelled = false
     apiCall<{ granted?: string[] }>('/api/auth/feature-check', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ features: [SERVICES_MANAGE_FEATURE] }),
+      body: JSON.stringify({ features: [SERVICES_MANAGE_FEATURE, CATEGORIES_VIEW_FEATURE] }),
     })
       .then((call) => {
         const granted = Array.isArray(call.result?.granted) ? call.result.granted : []
-        if (!cancelled) setCanManage(hasFeature(granted, SERVICES_MANAGE_FEATURE))
+        if (!cancelled) {
+          setCanManage(hasFeature(granted, SERVICES_MANAGE_FEATURE))
+          setCanViewCategories(hasFeature(granted, CATEGORIES_VIEW_FEATURE))
+        }
       })
       .catch(() => {
-        if (!cancelled) setCanManage(false)
+        if (!cancelled) {
+          setCanManage(false)
+          setCanViewCategories(false)
+        }
       })
     return () => {
       cancelled = true
@@ -221,6 +233,7 @@ export default function EditCatalogServicePage({ params }: { params?: { id?: str
             })
           } : undefined}
           readOnly={!canManage}
+          canViewCategories={canViewCategories}
         />
       </PageBody>
     </Page>

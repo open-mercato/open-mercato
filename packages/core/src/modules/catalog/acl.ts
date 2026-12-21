@@ -28,7 +28,7 @@ export const features = [
     id: 'catalog.services.manage',
     title: 'Manage catalog services',
     module: 'catalog',
-    dependsOn: ['catalog.services.view'],
+    dependsOn: ['catalog.services.view', 'catalog.categories.view'],
   },
   { id: 'catalog.categories.view', title: 'View catalog categories', module: 'catalog' },
   {
