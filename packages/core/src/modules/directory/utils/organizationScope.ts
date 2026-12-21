@@ -24,6 +24,7 @@ import { getCurrentCacheTenant, runWithCacheTenant, type CacheStrategy } from '@
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from './scopeCookies'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
 import {
   parseEffectiveOrganizationHeader,
@@ -180,6 +181,7 @@ function getGlobalRequestWeakMap<V>(symbol: symbol): WeakMap<object, V> {
 const orgScopeRequestMemo = getGlobalRequestWeakMap<Map<string, Promise<OrganizationScope>>>(
   ORG_SCOPE_REQUEST_MEMO_SYMBOL,
 )
+const aclErrorScopes = new WeakSet<OrganizationScope>()
 
 type BoundFeatureScope = {
   userId: string
@@ -353,13 +355,16 @@ export async function resolveOrganizationScope({
     acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: contextOrgId })
   } catch (err) {
     logger.error('Failed to resolve ACL for organization scope', { err, userId: auth.sub, tenantId })
-    return {
+    reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_acl_failed', attributes: { userId: auth.sub, tenantId } })
+    const failedScope: OrganizationScope = {
       selectedId: null,
       filterIds: [],
       allowedIds: [],
       tenantId: actorTenantId ?? tenantId,
       ...(normalizedSelectedId ? { selectionRejected: true } : {}),
     }
+    aclErrorScopes.add(failedScope)
+    return failedScope
   }
   let aclIsSuperAdmin = acl?.isSuperAdmin === true
   if (usingOverride && actorTenantId && !aclIsSuperAdmin && tenantId !== actorTenantId) {
@@ -368,13 +373,16 @@ export async function resolveOrganizationScope({
       acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: actorOrgId })
     } catch (err) {
       logger.error('Failed to resolve ACL for clamped organization scope', { err, userId: auth.sub, tenantId })
-      return {
+      reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_clamped_acl_failed', attributes: { userId: auth.sub, tenantId } })
+      const failedScope: OrganizationScope = {
         selectedId: null,
         filterIds: [],
         allowedIds: [],
         tenantId,
         ...(normalizedSelectedId ? { selectionRejected: true } : {}),
       }
+      aclErrorScopes.add(failedScope)
+      return failedScope
     }
     aclIsSuperAdmin = acl?.isSuperAdmin === true
   }
@@ -626,7 +634,14 @@ export async function resolveOrganizationScopeForRequest({
       tenantId: effectiveTenantId,
     })
 
-    if (crossRequestCache && cacheKey && userId && baseScope.tenantId === effectiveTenantId && typeof crossRequestCache.set === 'function') {
+    if (
+      crossRequestCache
+      && cacheKey
+      && userId
+      && baseScope.tenantId === effectiveTenantId
+      && !aclErrorScopes.has(baseScope)
+      && typeof crossRequestCache.set === 'function'
+    ) {
       try {
         await crossRequestCache.set(cacheKey, baseScope, {
           ttl: ttlMs,

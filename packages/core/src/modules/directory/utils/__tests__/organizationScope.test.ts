@@ -712,6 +712,86 @@ describe('resolveOrganizationScopeForRequest', () => {
       tenantId: 'actor-tenant',
     })
   })
+
+  it('skips cross-request cache writes when scope is clamped or loadAcl fails (#5580)', async () => {
+    const prevTtl = process.env.OM_ORG_SCOPE_CACHE_TTL_MS
+    process.env.OM_ORG_SCOPE_CACHE_TTL_MS = '60000'
+    try {
+      const em = createMockEm([ORG_HOME, ORG_A])
+      const cache = {
+        get: jest.fn().mockResolvedValue(null),
+        set: jest.fn().mockResolvedValue(undefined),
+      }
+      const rbacClamped = {
+        loadAcl: jest.fn(async (_sub: string, scope: { tenantId: string | null }) => (
+          scope.tenantId === 'target-tenant'
+            ? { isSuperAdmin: false, features: [], organizations: [] }
+            : { isSuperAdmin: false, features: ['*'], organizations: [HOME_ID] }
+        )),
+      }
+      const clampedContainer = {
+        resolve: (name: string) => {
+          if (name === 'em') return em
+          if (name === 'rbacService') return rbacClamped
+          if (name === 'cache') return cache
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      } as unknown as AwilixContainer
+
+      const clampedScope = await resolveOrganizationScopeForRequest({
+        container: clampedContainer,
+        auth: {
+          sub: 'clamped-user',
+          tenantId: 'switched-tenant',
+          orgId: 'switched-org',
+          actorTenantId: 'actor-tenant',
+          actorOrgId: HOME_ID,
+          isSuperAdmin: true,
+        } as unknown as AuthContext,
+        request: {
+          headers: {
+            get: (name: string) => name === 'cookie'
+              ? `om_selected_tenant=target-tenant; om_selected_org=${ALL_ORGANIZATIONS_COOKIE_VALUE}`
+              : null,
+          },
+        },
+      })
+      expect(clampedScope.tenantId).toBe('actor-tenant')
+      expect(cache.set).not.toHaveBeenCalled()
+
+      const rbacError = {
+        loadAcl: jest.fn().mockRejectedValue(new Error('transient db blip')),
+      }
+      const errorContainer = {
+        resolve: (name: string) => {
+          if (name === 'em') return em
+          if (name === 'rbacService') return rbacError
+          if (name === 'cache') return cache
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      } as unknown as AwilixContainer
+
+      const errorScope = await resolveOrganizationScopeForRequest({
+        container: errorContainer,
+        auth: {
+          sub: 'error-user',
+          tenantId: 'actor-tenant',
+          orgId: HOME_ID,
+          isSuperAdmin: true,
+        } as unknown as AuthContext,
+      })
+      expect(errorScope).toEqual({
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+        tenantId: 'actor-tenant',
+      })
+      expect(cache.set).not.toHaveBeenCalled()
+    } finally {
+      if (prevTtl === undefined) delete process.env.OM_ORG_SCOPE_CACHE_TTL_MS
+      else process.env.OM_ORG_SCOPE_CACHE_TTL_MS = prevTtl
+    }
+  })
 })
 
 describe('malformed organization selections', () => {

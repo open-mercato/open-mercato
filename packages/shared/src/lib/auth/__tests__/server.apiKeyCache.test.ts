@@ -1014,13 +1014,14 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       expect(auth).toMatchObject({ isApiKey: true, isSuperAdmin: true })
     })
 
-    it('withholds it from a tenant-less API key without querying RoleAcl (#5580)', async () => {
+    it.each([null, '   '])('withholds it from a tenant-less API key (%j) without querying RoleAcl (#5580)', async (tenantId) => {
       const { Role, RoleAcl } = await import('@open-mercato/core/modules/auth/data/entities')
       const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const { Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
       findApiKeyBySecret.mockResolvedValue({
-        id: 'key-no-tenant',
+        id: `key-no-tenant-${tenantId === null ? 'null' : 'ws'}`,
         name: 'tenantless key',
-        tenantId: null,
+        tenantId,
         organizationId: null,
         rolesJson: ['role-super'],
         sessionTokenHash: null,
@@ -1031,15 +1032,19 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
         expiresAt: null,
         lastUsedAt: null,
       })
+      emFindOne.mockImplementation(async (entity: unknown) => {
+        if (entity === Tenant) return tenantId ? { id: tenantId } : null
+        return null
+      })
       emFind.mockImplementation(async (entity: unknown) => {
         if (entity === Role) return [{ id: 'role-super', name: 'privileged', deletedAt: null }]
         if (entity === RoleAcl) return [{ isSuperAdmin: true, organizationsJson: null }]
         return []
       })
 
-      const auth = await getAuthFromRequest(buildRequest('super-no-tenant'))
+      const auth = await getAuthFromRequest(buildRequest(`super-no-tenant-${tenantId === null ? 'null' : 'ws'}`))
 
-      expect(auth).toMatchObject({ isApiKey: true, isSuperAdmin: false, tenantId: null })
+      expect(auth).toMatchObject({ isApiKey: true, isSuperAdmin: false, tenantId })
       expect(emFind.mock.calls.some(([entity]) => entity === RoleAcl)).toBe(false)
     })
 

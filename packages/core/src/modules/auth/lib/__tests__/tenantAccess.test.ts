@@ -63,19 +63,42 @@ describe('enforceTenantSelection', () => {
   it('fails closed when rbac.loadAcl throws even if auth.isSuperAdmin is true (#5580)', async () => {
     const loadAcl = jest.fn().mockRejectedValue(new Error('db unavailable'))
     const resolve = jest.fn(() => ({ loadAcl }))
+    const ctx = {
+      auth: {
+        sub: 'user-1',
+        tenantId: 'tenant-header',
+        orgId: 'org-header',
+        isSuperAdmin: true,
+      },
+      container: { resolve },
+    }
+
+    await expect(enforceTenantSelection(ctx, 'tenant-other')).rejects.toMatchObject<Partial<CrudHttpError>>({
+      status: 403,
+      body: { error: 'Not authorized to target this tenant.' },
+    })
+    await expect(resolveIsSuperAdmin(ctx)).resolves.toBe(false)
+    expect(loadAcl).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses actorTenantId instead of switched tenantId in enforceTenantSelection (#5580)', async () => {
+    const loadAcl = jest.fn().mockResolvedValue({ isSuperAdmin: false, features: [], organizations: ['actor-org'] })
+    const resolve = jest.fn(() => ({ loadAcl }))
 
     await expect(
       enforceTenantSelection(
         {
           auth: {
-            sub: 'user-1',
-            tenantId: 'tenant-header',
-            orgId: 'org-header',
+            sub: 'user-switched',
+            tenantId: 'switched-tenant',
+            orgId: 'switched-org',
+            actorTenantId: 'actor-tenant',
+            actorOrgId: 'actor-org',
             isSuperAdmin: true,
           },
           container: { resolve },
         },
-        'tenant-other',
+        'switched-tenant',
       ),
     ).rejects.toMatchObject<Partial<CrudHttpError>>({
       status: 403,

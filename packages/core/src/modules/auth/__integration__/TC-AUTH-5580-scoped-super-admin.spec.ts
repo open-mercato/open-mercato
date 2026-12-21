@@ -16,6 +16,11 @@ import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integr
 export const integrationMeta = { dependsOnModules: ['auth', 'directory', 'api_keys'] }
 
 const PASSWORD = 'StrongSecret123!'
+const ALL_ORGS = '__all__'
+
+type OrganizationListResponse = {
+  items?: Array<{ id?: string }>
+}
 
 test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay scoped', () => {
   test('org-restricted super-admin role does not grant global super-admin to staff sessions or API keys, and soft-deleted RoleAcl does not resurrect', async ({ request }) => {
@@ -30,7 +35,6 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
     let userId: string | null = null
     let apiKeyId: string | null = null
     let revokedKeyId: string | null = null
-    let apiKeySecret: string | null = null
     const keyContexts: APIRequestContext[] = []
 
     try {
@@ -52,7 +56,7 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
         data: {
           roleId,
           isSuperAdmin: true,
-          features: ['auth.users.list'],
+          features: ['auth.users.list', 'directory.organizations.view'],
           organizations: [orgAId],
         },
       })
@@ -66,7 +70,7 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
         name: 'QA TC-AUTH-5580',
       })
 
-      // 1. Staff session scoped to Org A must NOT gain access in Org B or superadmin-only tenant routes.
+      // 1. Staff session scoped to Org A must NOT gain global super-admin or see Org B even with __all__.
       const userToken = await getAuthToken(request, email, PASSWORD)
 
       const tenantsResponse = await apiRequest(request, 'GET', '/api/directory/tenants', {
@@ -74,23 +78,33 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
       })
       expect(tenantsResponse.status(), 'org-restricted super-admin must not access superadmin tenant CRUD').toBe(403)
 
-      const featureCheckOrgB = await apiRequestWithSelectedOrg(request, 'POST', '/api/auth/feature-check', {
-        token: userToken,
-        selectedOrgId: orgBId,
-        data: { features: ['auth.users.list'] },
-      })
-      const featureCheckOrgBBody = await readJsonSafe<{ ok?: boolean }>(featureCheckOrgB)
-      expect(featureCheckOrgB.status()).toBe(200)
-      expect(featureCheckOrgBBody?.ok, 'org-restricted super-admin must not be granted features in Org B').toBe(false)
+      const foreignTenantOrgs = await apiRequest(
+        request,
+        'GET',
+        `/api/directory/organizations?view=options&tenantId=${randomUUID()}`,
+        { token: userToken },
+      )
+      expect(foreignTenantOrgs.status(), 'org-restricted super-admin must not query another tenant').toBe(400)
 
-      const featureCheckOrgA = await apiRequestWithSelectedOrg(request, 'POST', '/api/auth/feature-check', {
-        token: userToken,
-        selectedOrgId: orgAId,
-        data: { features: ['auth.users.list'] },
-      })
-      const featureCheckOrgABody = await readJsonSafe<{ ok?: boolean }>(featureCheckOrgA)
-      expect(featureCheckOrgA.status()).toBe(200)
-      expect(featureCheckOrgABody?.ok, 'org-restricted super-admin should retain access in Org A').toBe(true)
+      const userOrgBList = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/directory/organizations?view=options&includeInactive=true&ids=${encodeURIComponent(orgBId)}`,
+        { token: userToken, selectedOrgId: ALL_ORGS },
+      )
+      const userOrgBBody = await readJsonSafe<OrganizationListResponse>(userOrgBList)
+      expect(userOrgBList.status()).toBe(200)
+      expect(userOrgBBody?.items ?? [], 'org-restricted super-admin must not see Org B under __all__').toEqual([])
+
+      const userOrgAList = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/directory/organizations?view=options&includeInactive=true&ids=${encodeURIComponent(orgAId)}`,
+        { token: userToken, selectedOrgId: ALL_ORGS },
+      )
+      const userOrgABody = await readJsonSafe<OrganizationListResponse>(userOrgAList)
+      expect(userOrgAList.status()).toBe(200)
+      expect((userOrgABody?.items ?? []).map((item) => item.id), 'org-restricted super-admin should see Org A').toContain(orgAId)
 
       // 2. Unbound API key with org-restricted super-admin role must NOT receive global super-admin access.
       const keyCreate = await apiRequest(request, 'POST', '/api/api_keys/keys', {
@@ -106,26 +120,24 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
       expect(keyCreate.status()).toBe(201)
       expect(typeof keyBody?.id).toBe('string')
       expect(typeof keyBody?.secret).toBe('string')
-      apiKeySecret = keyBody!.secret!
 
       const keyContext = await playwrightRequest.newContext({
         baseURL: process.env.BASE_URL,
-        extraHTTPHeaders: { 'x-api-key': apiKeySecret },
+        extraHTTPHeaders: { 'x-api-key': keyBody!.secret! },
       })
       keyContexts.push(keyContext)
 
       const keyTenantsResponse = await retryApiKeyVerification(() => keyContext.get('/api/directory/tenants'))
       expect(keyTenantsResponse.status(), 'API key with org-restricted super-admin role must not access superadmin tenant CRUD').toBe(403)
 
-      const keyFeatureOrgB = await retryApiKeyVerification(() =>
-        keyContext.post('/api/auth/feature-check', {
-          headers: { cookie: `om_selected_org=${orgBId}` },
-          data: { features: ['auth.users.list'] },
+      const keyOrgBList = await retryApiKeyVerification(() =>
+        keyContext.get(`/api/directory/organizations?view=options&includeInactive=true&ids=${encodeURIComponent(orgBId!)}`, {
+          headers: { cookie: `om_selected_org=${ALL_ORGS}` },
         }),
       )
-      const keyFeatureOrgBBody = await readJsonSafe<{ ok?: boolean }>(keyFeatureOrgB)
-      expect(keyFeatureOrgB.status()).toBe(200)
-      expect(keyFeatureOrgBBody?.ok, 'API key with org-restricted super-admin role must not access Org B').toBe(false)
+      const keyOrgBBody = await readJsonSafe<OrganizationListResponse>(keyOrgBList)
+      expect(keyOrgBList.status()).toBe(200)
+      expect(keyOrgBBody?.items ?? [], 'API key with org-restricted super-admin role must not see Org B under __all__').toEqual([])
 
       const keyFeatureOrgA = await retryApiKeyVerification(() =>
         keyContext.post('/api/auth/feature-check', {
@@ -151,7 +163,7 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
         data: {
           name: `QA 5580 revoked key ${stamp}`,
           roles: [roleId],
-          organizationId: orgAId,
+          organizationId: null,
         },
       })
       const revokedKeyBody = await readJsonSafe<{ id?: string; secret?: string }>(revokedKeyCreate)
@@ -167,6 +179,7 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
       keyContexts.push(revokedContext)
       const revokedFeature = await retryApiKeyVerification(() =>
         revokedContext.post('/api/auth/feature-check', {
+          headers: { cookie: `om_selected_org=${orgAId}` },
           data: { features: ['auth.users.list'] },
         }),
       )
@@ -174,18 +187,42 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
       expect(revokedFeature.status()).toBe(200)
       expect(revokedFeatureBody?.ok, 'soft-deleted RoleAcl must not grant features to a fresh API key').toBe(false)
     } finally {
-      for (const ctx of keyContexts) await ctx.dispose()
+      const cleanupErrors: unknown[] = []
+      for (const ctx of keyContexts) {
+        try {
+          await ctx.dispose()
+        } catch (err) {
+          cleanupErrors.push(err)
+        }
+      }
       for (const keyId of [revokedKeyId, apiKeyId]) {
         if (!keyId) continue
-        const deleted = await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(keyId)}`, {
-          token: superadminToken,
-        })
-        expect(deleted.ok(), `cleanup for API key ${keyId} should succeed`).toBeTruthy()
+        try {
+          const deleted = await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(keyId)}`, {
+            token: superadminToken,
+          })
+          if (!deleted.ok()) {
+            cleanupErrors.push(new Error(`API key cleanup failed for ${keyId}: HTTP ${deleted.status()}`))
+          }
+        } catch (err) {
+          cleanupErrors.push(err)
+        }
       }
-      await deleteUserIfExists(request, superadminToken, userId)
-      await deleteRoleIfExists(request, superadminToken, roleId)
-      await deleteOrganizationIfExists(request, superadminToken, orgBId)
-      await deleteOrganizationIfExists(request, superadminToken, orgAId)
+      for (const teardown of [
+        () => deleteUserIfExists(request, superadminToken, userId),
+        () => deleteRoleIfExists(request, superadminToken, roleId),
+        () => deleteOrganizationIfExists(request, superadminToken, orgBId),
+        () => deleteOrganizationIfExists(request, superadminToken, orgAId),
+      ]) {
+        try {
+          await teardown()
+        } catch (err) {
+          cleanupErrors.push(err)
+        }
+      }
+      if (cleanupErrors.length > 0) {
+        throw cleanupErrors[0]
+      }
     }
   })
 })

@@ -62,7 +62,9 @@ export async function resolveIsSuperAdmin(ctx: TenantGuardCtx): Promise<boolean>
 
 export async function enforceTenantSelection(ctx: TenantGuardCtx, requested: unknown): Promise<string | null> {
   const normalized = normalizeTenantId(requested)
-  const actorTenant = normalizeTenantId(ctx.auth?.tenantId ?? null) ?? null
+  const actorTenant = ctx.auth?.actorTenantId !== undefined
+    ? (normalizeTenantId(ctx.auth.actorTenantId) ?? null)
+    : (normalizeTenantId(ctx.auth?.tenantId ?? null) ?? null)
   const isSuperAdmin = await resolveIsSuperAdmin(ctx)
 
   if (isSuperAdmin) {
