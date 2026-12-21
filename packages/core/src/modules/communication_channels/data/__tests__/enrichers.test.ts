@@ -516,7 +516,7 @@ describe('messageReactionsEnricher — public shared-channel reader fallback (#1
   function setupChannelReadCtx(options: {
     userFeatures?: string[]
     messages?: Array<{ id: string; threadId?: string | null }>
-    mappings?: Array<{ messageThreadId: string; channelId: string }>
+    mappings?: Array<{ messageThreadId: string; channelId: string; assignedUserId?: string | null }>
     channels?: Array<{ id: string; userId: string | null }>
     reactions?: Array<{
       id: string
@@ -654,5 +654,32 @@ describe('messageReactionsEnricher — public shared-channel reader fallback (#1
     expect(find.mock.calls.filter(([entity]) => entity === ChannelThreadMapping)).toHaveLength(1)
     expect(find.mock.calls.filter(([entity]) => entity === CommunicationChannel)).toHaveLength(1)
     expect(find.mock.calls.filter(([entity]) => entity === MessageReaction)).toHaveLength(1)
+  })
+
+  it('denies _reactions when the channel thread is assigned to another operator and allows the assignee', async () => {
+    const reassigned = setupChannelReadCtx({
+      mappings: [{ messageThreadId: 't1', channelId: 'ch-shared', assignedUserId: 'colleague-1' }],
+    })
+    const deniedOut = (await enricher.enrichMany!([{ id: 'm1' }] as any, reassigned.ctx)) as any[]
+    expect(deniedOut[0]._reactions).toEqual([])
+    expect(reassigned.find.mock.calls.some(([entity]) => entity === MessageReaction)).toBe(false)
+
+    const assignedToSelf = setupChannelReadCtx({
+      mappings: [{ messageThreadId: 't1', channelId: 'ch-shared', assignedUserId: 'EMPLOYEE-1' }],
+    })
+    const allowedOut = (await enricher.enrichMany!([{ id: 'm1' }] as any, assignedToSelf.ctx)) as any[]
+    expect(allowedOut[0]._reactions).toEqual([
+      expect.objectContaining({ emoji: '🔥', count: 1, reactedByMe: true, myReactionId: 'r-own' }),
+    ])
+
+    const mixed = setupChannelReadCtx({
+      mappings: [
+        { messageThreadId: 't1', channelId: 'ch-shared', assignedUserId: null },
+        { messageThreadId: 't1', channelId: 'ch-shared', assignedUserId: 'colleague-1' },
+      ],
+    })
+    const mixedOut = (await enricher.enrichMany!([{ id: 'm1' }] as any, mixed.ctx)) as any[]
+    expect(mixedOut[0]._reactions).toEqual([])
+    expect(mixed.find.mock.calls.some(([entity]) => entity === MessageReaction)).toBe(false)
   })
 })

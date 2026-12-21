@@ -1039,12 +1039,14 @@ export async function addCustomLine(page: Page, options: AddLineOptions): Promis
   const dialog = lineDialog(page);
   await expect(dialog).toBeVisible();
 
+  const readyForm = dialog.locator('form:not([aria-busy="true"])');
+  await expect(readyForm).toBeVisible({ timeout: TEST_WAIT_TIMEOUT_MS });
   const customLineButton = dialog.getByRole('button', { name: /Custom line/i });
   await expect(customLineButton).toBeVisible({ timeout: TEST_WAIT_TIMEOUT_MS });
   await customLineButton.click();
 
   const nameInput = dialog.getByLabel('Name', { exact: false });
-  await expect(nameInput).toBeVisible({ timeout: TEST_WAIT_TIMEOUT_MS });
+  await waitForDialogFieldReady(dialog, nameInput);
   await nameInput.fill(options.name);
   await dialog.getByRole('textbox', { name: '0.00' }).fill(String(options.unitPriceGross));
   // CrudForm now associates every field with its label, so the quantity control's
@@ -1071,7 +1073,8 @@ export async function addCustomLine(page: Page, options: AddLineOptions): Promis
     }
   }
 
-  const submitButton = dialog.getByRole('button', { name: /Add item/i });
+  await expect(nameInput).toHaveValue(options.name, { timeout: TEST_WAIT_TIMEOUT_MS });
+  const submitButton = readyForm.getByRole('button', { name: /Add item/i });
   await expect(submitButton).toBeVisible({ timeout: TEST_WAIT_TIMEOUT_MS });
   await expect(submitButton).toBeEnabled({ timeout: TEST_WAIT_TIMEOUT_MS });
   const lineRow = page.getByRole('row', { name: new RegExp(escapeRegExp(options.name), 'i') });
