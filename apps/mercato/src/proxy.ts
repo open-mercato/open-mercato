@@ -14,6 +14,13 @@ import {
   devServerLoopbackFrameAncestorOrigins,
 } from '@open-mercato/shared/lib/security/contentSecurityPolicy'
 import { resolveGuidedTourFrameAncestors } from '@open-mercato/shared/lib/guided-tours/frame-ancestors'
+import {
+  EMBEDDED_MODE_COOKIE,
+  EMBEDDED_MODE_QUERY_PARAM,
+  buildEmbeddedModeCookieOptions,
+  parseEmbeddedModeToggle,
+  rewriteCookieHeader,
+} from '@open-mercato/shared/lib/embedded/mode'
 import { stripeContentSecurityPolicy } from '@open-mercato/gateway-stripe/contentSecurityPolicy'
 import { resolveDocumentsCollaborationCspOrigins } from '@open-mercato/documents/contentSecurityPolicy'
 
@@ -76,8 +83,17 @@ export async function proxy(req: NextRequest) {
       ...resolveGuidedTourFrameAncestors(process.env),
     ],
   })
+  // `?embed=1` / `?embed=0` toggles the per-browser-session embedded layout mode
+  // (see @open-mercato/shared/lib/embedded/mode). The request cookie header is
+  // rewritten too so the requested page already renders in the new mode.
+  const embedToggle = parseEmbeddedModeToggle(req.nextUrl.searchParams.get(EMBEDDED_MODE_QUERY_PARAM))
+  if (embedToggle !== null) {
+    requestHeaders.set('cookie', rewriteCookieHeader(requestHeaders.get('cookie'), EMBEDDED_MODE_COOKIE, embedToggle ? '1' : null))
+  }
   function withContentSecurityPolicy(response: NextResponse) {
     response.headers.set('Content-Security-Policy', contentSecurityPolicy)
+    if (embedToggle === true) response.cookies.set(EMBEDDED_MODE_COOKIE, '1', buildEmbeddedModeCookieOptions())
+    else if (embedToggle === false) response.cookies.set(EMBEDDED_MODE_COOKIE, '', { ...buildEmbeddedModeCookieOptions(), maxAge: 0 })
     return response
   }
 

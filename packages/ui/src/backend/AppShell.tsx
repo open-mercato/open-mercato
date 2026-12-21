@@ -159,6 +159,14 @@ export type AppShellProps = {
    */
   hideFooter?: boolean
   /**
+   * Embedded layout mode for hosting the backoffice inside another application
+   * (for example a same-origin iframe that drives a guided tour). Hides the
+   * sidebars, the mobile menu, the account area of the top bar and the footer,
+   * while page content, injection spots and the guided-tour runtime keep working.
+   * Resolved per browser session by the host app, never per user. Defaults to `false`.
+   */
+  embedded?: boolean
+  /**
    * How long (ms) to keep successfully completed progress operations visible
    * before auto-hiding. Pass `false` or `0` to disable. Defaults to 10 000 ms.
    */
@@ -651,7 +659,7 @@ export function AppShell(props: AppShellProps) {
   )
 }
 
-function AppShellBody({ productName, logo, initialBrand, email, canManageUpgradeActions, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, progressCompletedAutoHideMs }: AppShellProps) {
+function AppShellBody({ productName, logo, initialBrand, email, canManageUpgradeActions, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, embedded = false, progressCompletedAutoHideMs }: AppShellProps) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const t = useT()
@@ -1500,9 +1508,11 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
   const isSectionView =
     (sidebarMode === 'settings' && !!resolvedSettingsSections && resolvedSettingsSections.length > 0) ||
     (sidebarMode === 'profile' && !!resolvedProfileSections && resolvedProfileSections.length > 0)
-  const gridColsClass = isSectionView
-    ? (effectiveCollapsed ? 'lg:grid-cols-[80px_240px_1fr]' : 'lg:grid-cols-[240px_240px_1fr]')
-    : (effectiveCollapsed ? 'lg:grid-cols-[80px_1fr]' : 'lg:grid-cols-[240px_1fr]')
+  const gridColsClass = embedded
+    ? 'lg:grid-cols-1'
+    : isSectionView
+      ? (effectiveCollapsed ? 'lg:grid-cols-[80px_240px_1fr]' : 'lg:grid-cols-[240px_240px_1fr]')
+      : (effectiveCollapsed ? 'lg:grid-cols-[80px_1fr]' : 'lg:grid-cols-[240px_1fr]')
   const headerCtxValue = React.useMemo(() => ({
     setBreadcrumb: setHeaderBreadcrumb,
     setTitle: setHeaderTitle,
@@ -1544,6 +1554,8 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
     <SidebarCollapseContext.Provider value={sidebarCollapseValue}>
     <div
       className={`relative min-h-svh lg:grid transition-[grid-template-columns] duration-200 ease-out ${gridColsClass}`}
+      data-embedded={embedded ? 'true' : undefined}
+      data-testid="appshell-root"
       style={{
         '--topbar-height': '61px',
         // Left offset of the content column (sidebar, plus the section sidebar on
@@ -1552,7 +1564,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
         // `calc(100vw - var(--app-content-offset))` instead of being capped by
         // `main`'s centered max-width. Only meaningful at `lg` and up, where the
         // grid (and the sidebar) is active.
-        '--app-content-offset': isSectionView ? `calc(${asideWidth} + 240px)` : asideWidth,
+        '--app-content-offset': embedded ? '0px' : isSectionView ? `calc(${asideWidth} + 240px)` : asideWidth,
       } as React.CSSProperties}
     >
       <a
@@ -1561,6 +1573,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
       >
         {t('appShell.skipToMainContent', 'Skip to main content')}
       </a>
+      {embedded ? null : (<>
       {/* Desktop sidebar collapse/expand toggle — sits on the divider line between
           sidebar and content, like Notion/Vercel. Hidden on mobile (hamburger in
           topbar handles the drawer). */}
@@ -1633,6 +1646,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
           />
         </aside>
       ) : null}
+      </>)}
 
       <div className="flex min-h-svh flex-col min-w-0">
         <div className="sticky top-0 z-sticky flex max-h-svh flex-col" data-testid="appshell-sticky-top">
@@ -1644,9 +1658,11 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
           />
           <div className="flex items-center gap-2 min-w-0">
             {/* Mobile menu button */}
-            <IconButton variant="ghost" size="sm" className="lg:hidden" aria-label={t('appShell.openMenu')} onClick={() => setMobileOpen(true)}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
-            </IconButton>
+            {embedded ? null : (
+              <IconButton variant="ghost" size="sm" className="lg:hidden" aria-label={t('appShell.openMenu')} onClick={() => setMobileOpen(true)}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+              </IconButton>
+            )}
             {/* Header breadcrumb: always starts with Dashboard */}
             {(() => {
               const dashboardLabel = t('dashboard.title')
@@ -1730,7 +1746,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
             />
             {renderedTopbarInjectedActions}
             <AiAssistantLauncher variant="topbar" />
-            {rightHeaderSlot ? (
+            {embedded ? null : rightHeaderSlot ? (
               rightHeaderSlot
             ) : (
               <span className="opacity-80">{email || t('appShell.userFallback')}</span>
@@ -1765,7 +1781,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
           </OrganizationScopeBoundary>
           <InjectionSpot spotId={BACKEND_LAYOUT_FOOTER_INJECTION_SPOT_ID} context={injectionContext} />
         </main>
-        {hideFooter ? null : (
+        {hideFooter || embedded ? null : (
           <footer className="border-t bg-background/80 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-4 py-1 flex flex-wrap items-center justify-end gap-4">
             {version ? (
               <span className="text-xs text-muted-foreground">
@@ -1785,7 +1801,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
       </div>
 
       {/* Mobile drawer */}
-      {mobileOpen && (
+      {mobileOpen && !embedded && (
         <div className="lg:hidden fixed inset-0 z-modal">
           <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={() => setMobileOpen(false)} aria-hidden="true" />
           <aside className="absolute left-0 top-0 flex h-full w-[280px] max-w-[85vw] flex-col bg-background border-r shadow-lg overflow-hidden">

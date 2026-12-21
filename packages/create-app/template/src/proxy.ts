@@ -6,6 +6,13 @@ import {
   devServerLoopbackFrameAncestorOrigins,
 } from '@open-mercato/shared/lib/security/contentSecurityPolicy'
 import { resolveGuidedTourFrameAncestors } from '@open-mercato/shared/lib/guided-tours/frame-ancestors'
+import {
+  EMBEDDED_MODE_COOKIE,
+  EMBEDDED_MODE_QUERY_PARAM,
+  buildEmbeddedModeCookieOptions,
+  parseEmbeddedModeToggle,
+  rewriteCookieHeader,
+} from '@open-mercato/shared/lib/embedded/mode'
 import { stripeContentSecurityPolicy } from '@open-mercato/gateway-stripe/contentSecurityPolicy'
 import { resolveDocumentsCollaborationCspOrigins } from '@open-mercato/documents/contentSecurityPolicy'
 
@@ -19,10 +26,18 @@ export function proxy(req: NextRequest): NextResponse | Promise<NextResponse> {
       ...resolveGuidedTourFrameAncestors(process.env),
     ],
   })
+  // `?embed=1` / `?embed=0` toggles the per-browser-session embedded layout mode
+  // (see @open-mercato/shared/lib/embedded/mode).
+  const embedToggle = parseEmbeddedModeToggle(req.nextUrl.searchParams.get(EMBEDDED_MODE_QUERY_PARAM))
+  if (embedToggle !== null) {
+    requestHeaders.set('cookie', rewriteCookieHeader(requestHeaders.get('cookie'), EMBEDDED_MODE_COOKIE, embedToggle ? '1' : null))
+  }
   const passThrough = () => {
     requestHeaders.set('x-next-url', req.nextUrl.pathname)
     const response = NextResponse.next({ request: { headers: requestHeaders } })
     response.headers.set('Content-Security-Policy', contentSecurityPolicy)
+    if (embedToggle === true) response.cookies.set(EMBEDDED_MODE_COOKIE, '1', buildEmbeddedModeCookieOptions())
+    else if (embedToggle === false) response.cookies.set(EMBEDDED_MODE_COOKIE, '', { ...buildEmbeddedModeCookieOptions(), maxAge: 0 })
     return response
   }
   if (!hasRequestGates()) return passThrough()

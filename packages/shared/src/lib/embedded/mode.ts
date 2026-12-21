@@ -39,3 +39,17 @@ export function parseEmbeddedModeToggle(raw: string | null | undefined): boolean
   if (normalized === '0' || normalized === 'false' || normalized === 'off' || normalized === 'no') return false
   return null
 }
+
+/**
+ * Returns a `Cookie` request header with `name` set to `value` (or removed when
+ * `value` is `null`) so the current request renders with the toggled mode
+ * before the browser has stored the response cookie.
+ */
+export function rewriteCookieHeader(header: string | null | undefined, name: string, value: string | null): string {
+  const kept = (header ?? '')
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && part.split('=')[0]?.trim() !== name)
+  if (value !== null) kept.push(`${name}=${value}`)
+  return kept.join('; ')
+}
