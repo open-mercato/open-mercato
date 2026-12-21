@@ -30,7 +30,8 @@ import {
   type TelemetryMetricPoint,
   type TelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
-import { getCachedCacheService } from '../bootstrap'
+import { bootstrap, getCachedCacheService } from '../bootstrap'
+import { createContainer } from 'awilix'
 
 const CACHE_GLOBAL_KEY = '__openMercatoCacheService__'
 const tenantId = '0f6b3c9e-6d1f-4a8e-9b21-3c7a5d2e8f40'
@@ -135,16 +136,27 @@ describe('core bootstrap persistent cache sealing', () => {
     expect(stored).not.toContain(response.items[0].email)
   })
 
-  it('reports a sealer failure to the error reporter with a stable code and no tenant id', async () => {
-    jest.mocked(getOrm).mockRejectedValueOnce(new Error('database unavailable'))
+  it('reports a sealer failure to the error reporter with a stable code, throttles repeats, and leaks no tenant id', async () => {
+    jest.mocked(getOrm).mockRejectedValue(new Error('database unavailable'))
     const { reportError } = installTelemetry()
     const cache = getCachedCacheService()!
-    await runWithCacheTenant(tenantId, () => cache.set('nav:failed', response))
+    await runWithCacheTenant(tenantId, async () => {
+      await cache.set('nav:failed-1', response)
+      await cache.set('nav:failed-2', response)
+    })
+    expect(reportError).toHaveBeenCalledTimes(1)
     expect(reportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
       module: 'cache',
       code: 'cache.seal_failed',
       attributes: { operation: 'seal', reason: 'error', strategy: 'jsonfile' },
     }))
     expect(JSON.stringify(reportError.mock.calls)).not.toContain(tenantId)
+    jest.mocked(getOrm).mockResolvedValue({ em: {} } as never)
+  })
+
+  it('validates sealing mode during bootstrap() even when OM_CACHE_SINGLETON=off', async () => {
+    process.env.OM_CACHE_SINGLETON = 'off'
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'invalid'
+    await expect(bootstrap(createContainer())).rejects.toThrow('Invalid CACHE_PERSISTENCE_ENCRYPTION_MODE')
   })
 })

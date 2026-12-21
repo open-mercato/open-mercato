@@ -109,6 +109,14 @@ describe('tenant cache record envelopes', () => {
     await expect(sealer.open(tenantId, invalidUtf8Envelope)).resolves.toBeNull()
   })
 
+  it('rejects non-canonical base64 inside v2 envelopes', async () => {
+    const sealed = await sealer.seal(tenantId, 'sample')
+    if (sealed === null) throw new Error('[internal] Expected sealed record')
+    const [prefix, salt, iv, ciphertext, tag, version] = sealed.split(':')
+    const nonCanonical = [prefix, salt, `${iv}\n`, ciphertext, tag, version].join(':')
+    await expect(sealer.open(tenantId, nonCanonical)).resolves.toBeNull()
+  })
+
   it('throws ENCRYPTION_UNAVAILABLE when opening with no read keys', async () => {
     const keyless = createTenantCacheRecordSealer(async () => ({
       getDek: async () => null,

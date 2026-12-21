@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import Redis from 'ioredis'
 import { z } from 'zod'
 import { createCacheService, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
+import { decodeCacheText } from '@open-mercato/cache/codec'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { collectCrudCacheStats, purgeCrudCacheSegment } from '@open-mercato/shared/lib/crud/cache-stats'
@@ -84,6 +85,12 @@ async function fixture(
   queryEngine.query.mockClear(); accessLogService.log.mockClear(); registerApiInterceptors([])
   const previousSealingMode = process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE
   const previousEncryption = process.env.TENANT_DATA_ENCRYPTION
+  const restoreEnv = () => {
+    if (previousSealingMode === undefined) delete process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE
+    else process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = previousSealingMode
+    if (previousEncryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = previousEncryption
+  }
   const tenantKeys = new Map(tenants.map((tenantId) => [tenantId, { tenantId, key: generateDek(), fetchedAt: 0 }]))
   const lookup = (tenantId: string) => tenantKeys.get(tenantId) ?? null
   const recordSealer = sealed ? createTenantCacheRecordSealer(async () => ({
@@ -93,11 +100,12 @@ async function fixture(
       return current ? [current] : []
     },
   })) : undefined
-  process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = sealed ? 'write' : 'off'
-  if (sealed) process.env.TENANT_DATA_ENCRYPTION = 'yes'
-  mockCache = createCacheService({ strategy: 'redis', redisUrl, compression, defaultTtl: 60_000, recordSealer })
-  const admin = new Redis(redisUrl!, { protocol: 2, maxRetriesPerRequest: 1 })
+  let admin: Redis | undefined
   try {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = sealed ? 'write' : 'off'
+    if (sealed) process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    mockCache = createCacheService({ strategy: 'redis', redisUrl, compression, defaultTtl: 60_000, recordSealer })
+    admin = new Redis(redisUrl!, { protocol: 2, maxRetriesPerRequest: 1 })
     expect(mockCache.healthcheck).toEqual(expect.any(Function))
     await mockCache.healthcheck!()
     // A raw physical read in every fixture catches dependency fallback and missing tenant wrapping.
@@ -111,21 +119,20 @@ async function fixture(
   } finally {
     // Collect our tenant namespaces first so deleting pages does not perturb SCAN iteration.
     try {
-      for (const tenant of tenants) {
-        const keys = new Set<string>(); let cursor = '0'
-        do {
-          const [next, page] = await admin.scan(cursor, 'MATCH', `*tenant:${tenant}:*`, 'COUNT', 256)
-          cursor = next; for (const key of page) keys.add(key)
-        } while (cursor !== '0')
-        const ownKeys = [...keys]
-        for (let offset = 0; offset < ownKeys.length; offset += 256) await admin.del(...ownKeys.slice(offset, offset + 256))
+      if (admin) {
+        for (const tenant of tenants) {
+          const keys = new Set<string>(); let cursor = '0'
+          do {
+            const [next, page] = await admin.scan(cursor, 'MATCH', `*tenant:${tenant}:*`, 'COUNT', 256)
+            cursor = next; for (const key of page) keys.add(key)
+          } while (cursor !== '0')
+          const ownKeys = [...keys]
+          for (let offset = 0; offset < ownKeys.length; offset += 256) await admin.del(...ownKeys.slice(offset, offset + 256))
+        }
       }
     } finally {
-      if (previousSealingMode === undefined) delete process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE
-      else process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = previousSealingMode
-      if (previousEncryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
-      else process.env.TENANT_DATA_ENCRYPTION = previousEncryption
-      await Promise.all([admin.quit(), mockCache.close?.()])
+      restoreEnv()
+      await Promise.all([admin?.quit(), mockCache?.close?.()])
     }
   }
 }
@@ -172,8 +179,9 @@ describeWithRedis.each(['off', 'gzip'] as const)('CRUD factory with live Redis (
       const physicalKey = `${root}sealed:v1:${kind}:${digest}`
       const stored = await admin.getBuffer(physicalKey)
       expect(stored).not.toBeNull()
-      expect(stored!.includes(Buffer.from(expected.title))).toBe(false)
-      expect(stored!.includes(Buffer.from(key))).toBe(false)
+      const decoded = decodeCacheText(stored!)
+      expect(decoded).not.toContain(expected.title)
+      expect(decoded).not.toContain(key)
       expect(await admin.exists(`${root}${kind}:${digest}`)).toBe(0)
     }
 

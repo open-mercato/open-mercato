@@ -82,6 +82,11 @@ function reportCacheSealingIssue(issue: CacheSealingIssue): void {
   const labels = { operation: issue.operation, reason: issue.reason, strategy: issue.strategy }
   try {
     recordTelemetryMetric({ kind: 'counter', name: 'om.cache.sealing_issues', value: 1, unit: '{issue}', labels })
+    if (issue.reason === 'unscoped') return
+    const throttleKey = `${issue.operation}:${issue.reason}:${issue.strategy}`
+    const now = Date.now()
+    if (now - (cacheSealingLoggedAt.get(throttleKey) ?? 0) < CACHE_SEALING_LOG_INTERVAL_MS) return
+    cacheSealingLoggedAt.set(throttleKey, now)
     if (issue.error !== undefined) {
       reportTelemetryError(issue.error, {
         module: 'cache',
@@ -89,11 +94,6 @@ function reportCacheSealingIssue(issue: CacheSealingIssue): void {
         attributes: labels,
       })
     }
-    if (issue.reason === 'unscoped') return
-    const throttleKey = `${issue.operation}:${issue.reason}:${issue.strategy}`
-    const now = Date.now()
-    if (now - (cacheSealingLoggedAt.get(throttleKey) ?? 0) < CACHE_SEALING_LOG_INTERVAL_MS) return
-    cacheSealingLoggedAt.set(throttleKey, now)
     const message = issue.operation === 'seal'
       ? 'Persistent cache fill skipped because the record could not be sealed'
       : 'Sealed persistent cache record could not be opened; serving a miss'

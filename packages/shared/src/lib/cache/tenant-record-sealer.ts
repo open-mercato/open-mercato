@@ -44,6 +44,9 @@ function decryptUtf8Payload(payload: string, keyBase64: string): string | null {
     || iv.length !== AES_GCM_IV_BYTES
     || tag.length !== AES_GCM_TAG_BYTES
     || (ciphertextB64 !== '' && ciphertext.length === 0)
+    || iv.toString('base64') !== ivB64
+    || ciphertext.toString('base64') !== ciphertextB64
+    || tag.toString('base64') !== tagB64
   ) {
     return null
   }
