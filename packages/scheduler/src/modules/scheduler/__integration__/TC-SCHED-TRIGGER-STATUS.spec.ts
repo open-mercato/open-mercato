@@ -182,7 +182,8 @@ test.describe('TC-SCHED-TRIGGER-STATUS: Scheduler trigger provider status API an
       })
 
       await login(page, 'admin')
-      await page.goto(SCHEDULED_JOBS_PAGE, { waitUntil: 'domcontentloaded' })
+      const search = new URLSearchParams({ search: scheduleName })
+      await page.goto(`${SCHEDULED_JOBS_PAGE}?${search}`, { waitUntil: 'domcontentloaded' })
 
       await expect(page.getByText(scheduleName)).toBeVisible()
       await expect(page.getByTestId('scheduler-trigger-status-panel')).toHaveCount(0)

@@ -311,6 +311,8 @@ When enabled (`true`, default), `CrudForm` emits:
 - `transformDisplayData` when initial form values are applied
 - `transformValidation` before setting form field errors
 
+For a working example of `onFieldChange` side effects, see [Map a module’s product kinds to catalog behavior](../api/catalog.mdx#map-a-modules-product-kinds-to-catalog-behavior). The injected preset updates the native type and the variant setting together.
+
 ### Example Injection Widgets Toggle
 
 The `example` module ships demo injection widgets (CRUD validation panel, sales todos tab, catalog SEO report, sample menu items).

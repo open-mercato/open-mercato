@@ -80,15 +80,58 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
     ref,
   ) => {
     const [internalValue, setInternalValue] = React.useState<string[]>([])
-    const [internalInputText, setInternalInputText] = React.useState('')
     const [error, setError] = React.useState<string | null>(null)
     const rootRef = React.useRef<HTMLDivElement>(null)
+    const inputRef = React.useRef<HTMLInputElement | null>(null)
     const focusBeforeChange = React.useRef<Element | null>(null)
+    // Track DOM-originated text values reported through onInputValueChange so a
+    // deferred React commit echoing an earlier keystroke never overwrites newer
+    // characters already typed in the DOM input.
+    const pendingEchoesRef = React.useRef<string[]>([])
+    const prevInputValueRef = React.useRef<string | undefined>(inputValue)
 
     const isControlled = valueProp !== undefined
     const value = isControlled ? (valueProp as string[]) : internalValue
-    const inputText = inputValue ?? internalInputText
+    const latestValueRef = React.useRef<string[]>(value)
+
+    React.useLayoutEffect(() => {
+      latestValueRef.current = value
+    }, [value])
+
     const limitReached = typeof maxTags === 'number' && value.length >= maxTags
+
+    const setMergedInputRef = React.useCallback(
+      (node: HTMLInputElement | null) => {
+        inputRef.current = node
+        if (typeof ref === 'function') ref(node)
+        else if (ref) ref.current = node
+      },
+      [ref],
+    )
+
+    React.useLayoutEffect(() => {
+      if (inputValue === undefined) {
+        prevInputValueRef.current = undefined
+        pendingEchoesRef.current.length = 0
+        return
+      }
+      const prevProp = prevInputValueRef.current
+      prevInputValueRef.current = inputValue
+      const queue = pendingEchoesRef.current
+      const echoIndex = queue.indexOf(inputValue)
+      if (echoIndex !== -1) {
+        queue.splice(0, echoIndex + 1)
+        return
+      }
+      if (
+        inputRef.current &&
+        inputRef.current.value !== inputValue &&
+        (prevProp !== inputValue || queue.length === 0)
+      ) {
+        queue.length = 0
+        inputRef.current.value = inputValue
+      }
+    }, [inputValue])
 
     React.useLayoutEffect(() => {
       const previous = focusBeforeChange.current
@@ -108,16 +151,30 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
       root.querySelector<HTMLElement>(target)?.focus()
     }, [disabled, limitReached, value])
 
-    const setInputText = (next: string) => {
-      if (inputValue === undefined) setInternalInputText(next)
-      onInputValueChange?.(next)
-    }
+    const setInputText = React.useCallback(
+      (next: string, syncDom = true) => {
+        if (syncDom && inputRef.current && inputRef.current.value !== next) {
+          inputRef.current.value = next
+        }
+        if (onInputValueChange) {
+          if (inputValue !== undefined) {
+            pendingEchoesRef.current.push(next)
+            if (pendingEchoesRef.current.length > 128) {
+              pendingEchoesRef.current.splice(0, pendingEchoesRef.current.length - 128)
+            }
+          }
+          onInputValueChange(next)
+        }
+      },
+      [inputValue, onInputValueChange],
+    )
 
     const commitValue = React.useCallback(
       (next: string[]) => {
         const root = rootRef.current
         const activeElement = root?.ownerDocument.activeElement
         focusBeforeChange.current = activeElement && root?.contains(activeElement) ? activeElement : null
+        latestValueRef.current = next
         if (!isControlled) setInternalValue(next)
         onChange?.(next)
       },
@@ -141,7 +198,8 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
 
     const tryAddManyTags = React.useCallback(
       (rawTags: string[]) => {
-        let acc = value
+        const current = latestValueRef.current
+        let acc = current
         let pendingError: string | null = null
         for (const raw of rawTags) {
           const outcome = appendToList(acc, raw)
@@ -152,21 +210,29 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
           }
           acc = outcome.next
         }
-        if (acc !== value) commitValue(acc)
+        if (acc !== current) commitValue(acc)
         if (pendingError !== null) setError(pendingError)
-        else if (acc !== value) setError(null)
+        else if (acc !== current) setError(null)
       },
-      [appendToList, commitValue, value],
+      [appendToList, commitValue],
     )
 
     const removeTagAt = React.useCallback(
-      (index: number) => {
-        if (index < 0 || index >= value.length) return
-        const next = value.slice(0, index).concat(value.slice(index + 1))
+      (index: number, expectedTag?: string) => {
+        const current = latestValueRef.current
+        let targetIndex = index
+        if (
+          expectedTag !== undefined &&
+          (targetIndex < 0 || targetIndex >= current.length || current[targetIndex] !== expectedTag)
+        ) {
+          targetIndex = current.indexOf(expectedTag)
+        }
+        if (targetIndex < 0 || targetIndex >= current.length) return
+        const next = current.slice(0, targetIndex).concat(current.slice(targetIndex + 1))
         commitValue(next)
         setError(null)
       },
-      [commitValue, value],
+      [commitValue],
     )
 
     const splitter = React.useMemo(() => buildSplitter(separator), [separator])
@@ -179,40 +245,42 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
         const parts = text.split(splitter)
         const trailing = parts.pop() ?? ''
         tryAddManyTags(parts)
-        setInputText(trailing)
+        setInputText(trailing, true)
         return
       }
-      setInputText(text)
+      setInputText(text, false)
       if (error) setError(null)
     }
 
     const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+      const currentText = inputRef.current?.value ?? inputValue ?? ''
       if (event.key === 'Enter') {
         event.preventDefault()
-        const outcome = appendToList(value, inputText)
+        const current = latestValueRef.current
+        const outcome = appendToList(current, currentText)
         if (outcome) {
           setError(outcome.errorText)
-          if (outcome.next === value) return
+          if (outcome.next === current) return
           commitValue(outcome.next)
         }
-        setInputText('')
+        setInputText('', true)
         return
       }
-      if (event.key === 'Backspace' && inputText.length === 0 && value.length > 0) {
+      if (event.key === 'Backspace' && currentText.length === 0 && latestValueRef.current.length > 0) {
         event.preventDefault()
-        removeTagAt(value.length - 1)
+        removeTagAt(latestValueRef.current.length - 1)
       }
     }
 
     return (
       <div ref={rootRef} className={cn('flex w-full flex-col gap-1', className)} data-slot="tag-input">
         <Input
-          ref={ref}
+          ref={setMergedInputRef}
           type="text"
           size={size}
           id={id}
           name={name}
-          value={inputText}
+          defaultValue={inputValue ?? ''}
           onChange={handleChange}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
@@ -233,7 +301,7 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
                 variant="default"
                 shape="square"
                 disabled={disabled}
-                onRemove={() => removeTagAt(index)}
+                onRemove={() => removeTagAt(index, tag)}
                 removeAriaLabel={removeTagLabel(tag)}
               >
                 {tag}

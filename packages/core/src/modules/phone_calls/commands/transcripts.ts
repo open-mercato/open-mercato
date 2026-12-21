@@ -12,6 +12,7 @@ import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/
 import { ensureEncryptionMapFields, invalidateEncryptionMapScopes } from '@open-mercato/shared/lib/encryption/maps'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { PHONE_CALL_RESOURCE_KIND } from '@open-mercato/shared/modules/phone_calls/types'
 import type { PhoneCallTranscriptSegment } from '@open-mercato/shared/modules/phone_calls/types'
@@ -282,7 +283,7 @@ const recordTranscriptCommand: CommandHandler<RecordTranscriptInput, RecordTrans
         segmentCount: segments.length,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
-      }).catch((error: unknown) => {
+      }, organizationEventScope(scope)).catch((error: unknown) => {
         reportError(error, { module: 'phone_calls', code: 'phone_calls.transcript_recorded_emit_failed' })
       })
     }
@@ -431,7 +432,7 @@ const eraseTranscriptsCommand: CommandHandler<EraseTranscriptsInput, EraseTransc
       versionCount,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    }).catch((error: unknown) => {
+    }, organizationEventScope(scope)).catch((error: unknown) => {
       reportError(error, { module: 'phone_calls', code: 'phone_calls.transcript_erased_emit_failed' })
     })
     return { phoneCallId: input.phoneCallId, versionCount }

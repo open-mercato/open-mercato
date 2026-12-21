@@ -105,6 +105,7 @@ Use shared helpers from `@open-mercato/core/helpers/integration/*`. These are pu
 | `@open-mercato/core/helpers/integration/requestBudget` | `measureRequest`, `expectWithinBudget` | Request budgets (#8993): per-request statements, encryption-policy reads, containers and schema probes from the integration-mode `x-om-request-cost` headers. Reference: `TC-CUSTOMERS-BUDGET-001`. Lower a budget in the PR that makes a route cheaper; raise one only on purpose |
 | `@open-mercato/core/modules/integrations/lib/oauth/testing/fakeAuthorizationServer` | `startFakeAuthorizationServer` | In-process fake OAuth2 authorization server (rotation modes, injected failures, revocation, counters) for Jest suites of OAuth grant code; no `@playwright/test` import |
 | `@open-mercato/core/helpers/integration/oauthGrantTestRoute` | `isOAuthGrantTestRouteAvailable`, `connectTestGrant`, `refreshTestGrant`, `corruptTestGrant`, `resetTestGrants` | Drives the `test_oauth_grant` grant through the test-only route (`OM_ENABLE_TEST_OAUTH_GRANTS`); skip the spec when unavailable, `resetTestGrants` in setup and teardown |
+| `@open-mercato/core/helpers/integration/appInstance` | `startIsolatedAppInstance`, `isolatedAppInstanceUnavailableReason` | Starts a dedicated Next server from the same build/DB with custom env (`beforeAll` / `afterAll`) for features gated by instance env vars |
 
 Import pattern from module tests:
 
@@ -116,6 +117,9 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 Queue-backed tests:
 - If a test creates a local queue job and then waits for a result, call `drainIntegrationQueue('<queue-name>')` instead of importing worker handlers or `createRequestContainer` directly in the spec.
 - This is required for standalone parity (`OM_TEST_APP_ROOT`) because the Playwright process is the monorepo, while the job was created by the scaffolded app. The helper runs the drain from the target app root so env, generated files, package versions, and encryption keys match.
+
+Instance-env-gated feature tests:
+- Tests for features enabled by an instance-level environment variable MUST use `startIsolatedAppInstance` (with `isolatedAppInstanceUnavailableReason()` for non-ephemeral skips) rather than env-dependent `test.skip`, and MUST NOT change the shared CI instance's environment.
 
 > **Barrel import** (subset): `@open-mercato/core/testing/integration` re-exports the most common helpers as a single import for convenience.
 

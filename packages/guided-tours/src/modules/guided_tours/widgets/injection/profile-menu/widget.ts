@@ -1,23 +1,13 @@
-import { InjectionPosition } from '@open-mercato/shared/modules/widgets/injection-position'
-import type { InjectionMenuItemWidget } from '@open-mercato/shared/modules/widgets/injection'
-import { openGuidedToursDialog } from '../../../lib/dialog-event'
+import type { InjectionWidgetModule } from '@open-mercato/shared/modules/widgets/injection'
+import GuidedToursProfileMenu from './widget.client'
 
-const widget: InjectionMenuItemWidget = {
+const widget: InjectionWidgetModule<Record<string, unknown>, Record<string, unknown>> = {
   metadata: {
     id: 'guided_tours.injection.profile-menu',
     title: 'Guided tours profile menu item',
+    features: ['guided_tours.view'],
   },
-  menuItems: [
-    {
-      id: 'guided-tours-profile-link',
-      labelKey: 'guided_tours.menu.label',
-      label: 'Guided tours',
-      icon: 'Map',
-      onClick: openGuidedToursDialog,
-      features: ['guided_tours.view'],
-      placement: { position: InjectionPosition.After, relativeTo: 'change-password' },
-    },
-  ],
+  Widget: GuidedToursProfileMenu,
 }
 
 export default widget

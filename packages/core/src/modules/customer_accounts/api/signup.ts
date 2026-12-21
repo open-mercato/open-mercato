@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
-import { UniqueConstraintViolationException } from '@mikro-orm/core'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -29,6 +30,7 @@ import {
 } from '@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext'
 import { urlForCustomerOrg } from '@open-mercato/core/modules/customer_accounts/lib/customerUrl'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
 import { pendingSignup, signupExpiryCutoff } from '../lib/pendingSignup'
 import { provisionDefaultCustomerRoles } from '../lib/defaultCustomerRoles'
 import { organizationCustomerRoleSlug } from '../lib/customerRoleSlugs'
@@ -108,6 +110,7 @@ export async function POST(req: Request) {
   }
 
   const bootstrapContainer = await createRequestContainer()
+  await requireCustomerPortalEnabled(bootstrapContainer, tenantId)
   const bootstrapEm = bootstrapContainer.resolve('em') as import('@mikro-orm/postgresql').EntityManager
   const orgRow = await findOrganizationInTenant(bootstrapEm, organizationId, tenantId)
   if (!orgRow) {
@@ -128,7 +131,7 @@ export async function POST(req: Request) {
         const now = new Date()
         const cutoff = signupExpiryCutoff(now)
         if (existing?.isActive && !existing.emailVerifiedAt
-          && !existing.lastLoginAt && existing.createdAt <= cutoff) {
+          && !existing.lastLoginAt && !existing.sessionsRevokedAt && existing.createdAt <= cutoff) {
           const retired = await em.nativeUpdate(CustomerUser, {
             id: existing.id,
             tenantId,
@@ -179,7 +182,8 @@ export async function POST(req: Request) {
         const signupScope = { tenantId, organizationId }
         const signup = await em.transactional(async (tx) => {
           const defaultRoleFilter = { ...signupScope, isDefault: true, deletedAt: null }
-          let defaultRole = await tx.findOne(CustomerRole, defaultRoleFilter)
+          const roleLock = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
+          let defaultRole = await findOneWithDecryption(tx, CustomerRole, defaultRoleFilter, roleLock, signupScope)
           if (!defaultRole) {
             const buyer = await tx.findOne(CustomerRole, {
               ...signupScope,
@@ -187,7 +191,7 @@ export async function POST(req: Request) {
             })
             if (!buyer) {
               await provisionDefaultCustomerRoles(tx, signupScope)
-              defaultRole = await tx.findOne(CustomerRole, defaultRoleFilter)
+              defaultRole = await findOneWithDecryption(tx, CustomerRole, defaultRoleFilter, roleLock, signupScope)
             }
           }
           const user = await customerUserService.createUser(email, null, displayName, signupScope)
@@ -279,6 +283,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 202, description: 'Signup accepted', schema: signupAcceptedSchema },
   ],
   errors: [
+    { status: 403, description: 'Customer portal is disabled', schema: errorSchema },
     { status: 400, description: 'Validation failed or invalid request origin', schema: errorSchema },
     { status: 429, description: 'Too many signup attempts', schema: rateLimitErrorSchema },
     { status: 500, description: 'Signup email origin is not configured, or the tenant encryption key is unavailable', schema: errorSchema },
