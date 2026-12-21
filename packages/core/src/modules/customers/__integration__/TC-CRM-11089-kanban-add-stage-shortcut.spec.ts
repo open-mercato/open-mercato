@@ -39,11 +39,9 @@ test.describe('TC-CRM-11089: Kanban New stage dialog submits from focused color 
       await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true', { timeout: 15_000 })
       const newStageButton = page.getByRole('button', { name: 'New stage', exact: true }).first()
       await expect(newStageButton).toBeEnabled({ timeout: 15_000 })
-      const pipelineSwitcher = page.getByRole('combobox').first()
-      if (await pipelineSwitcher.isVisible().catch(() => false)) {
-        await pipelineSwitcher.click()
-        await page.getByRole('option', { name: pipelineName, exact: true }).click()
-      }
+      await page.getByRole('button', { name: /^Pipeline:/ }).click()
+      await page.getByRole('radio', { name: pipelineName, exact: true }).click()
+      await page.getByRole('button', { name: 'Apply', exact: true }).click()
       await expect(page.getByText(`Initial Stage ${stamp}`)).toBeVisible({ timeout: 15_000 })
       await expect(newStageButton).toBeVisible({ timeout: 10_000 })
 
