@@ -238,7 +238,7 @@ test.describe('TC-CAT-053: catalog services CRUD', () => {
 
       const currencySelect = page.getByRole('combobox', { name: 'Currency', exact: true });
       await currencySelect.click();
-      const option = page.getByRole('listbox').getByRole('option').first();
+      const option = page.getByRole('listbox').getByRole('option').filter({ hasNotText: /^None$/ }).first();
       const currencyLabel = await option.innerText();
       await option.click();
       await expect(page.getByRole('combobox').filter({ hasText: currencyLabel })).toBeVisible();
@@ -249,6 +249,20 @@ test.describe('TC-CAT-053: catalog services CRUD', () => {
       await expect(page.getByText('Provide both default price and currency, or leave both empty.', { exact: true }).first()).toBeVisible();
       await expect(page).toHaveURL(/\/backend\/catalog\/services\/create$/);
       expect(await listServices(request, token, search)).toEqual([]);
+
+      // Clearing both fields must allow creating an unpriced service.
+      const price = page.getByRole('textbox', { name: 'Default price', exact: true });
+      await price.fill('1250.50');
+      await price.fill('');
+      await currencySelect.click();
+      await page.getByRole('listbox').getByRole('option', { name: 'None', exact: true }).click();
+      await expect(currencySelect).toHaveText('Select currency…');
+      await page.getByRole('button', { name: 'Create', exact: true }).first().click();
+      await expect(page).toHaveURL(/\/backend\/catalog\/services(?:\?|$)/);
+      const services = await listServices(request, token, search);
+      expect(services).toHaveLength(1);
+      expect(services[0].default_price_amount).toBeNull();
+      expect(services[0].default_price_currency_code).toBeNull();
     } finally {
       const services = await listServices(request, token, search);
       for (const service of services.filter((row) => row.title === title)) {
@@ -282,6 +296,20 @@ test.describe('TC-CAT-053: catalog services CRUD', () => {
       const service = await readService(request, token, serviceId);
       expect(Number(service.default_price_amount)).toBe(1250.5);
       expect(service.default_price_currency_code).toBe('PLN');
+
+      await page.goto(`/backend/catalog/services/${serviceId}/edit`);
+      const price = page.getByRole('textbox', { name: 'Cena domyślna', exact: true });
+      await expect(price).toHaveValue('1250,50');
+      await price.fill('');
+      const currencySelect = page.getByRole('combobox', { name: 'Waluta', exact: true });
+      await currencySelect.click();
+      await page.getByRole('listbox').getByRole('option', { name: 'Brak', exact: true }).click();
+      await expect(currencySelect).toHaveText('Wybierz walutę…');
+      await page.getByRole('button', { name: 'Zapisz', exact: true }).first().click();
+      await expect(page).toHaveURL(/\/backend\/catalog\/services(?:\?|$)/);
+      const cleared = await readService(request, token, serviceId);
+      expect(cleared.default_price_amount).toBeNull();
+      expect(cleared.default_price_currency_code).toBeNull();
     } finally {
       await deleteGeneralEntityIfExists(request, token, SERVICES_PATH, serviceId);
     }

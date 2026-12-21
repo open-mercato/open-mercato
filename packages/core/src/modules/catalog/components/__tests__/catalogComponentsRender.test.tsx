@@ -471,6 +471,7 @@ describe('catalog module components', () => {
     expect(screen.getAllByText('Work requirements')).toHaveLength(1)
     expect(screen.getByDisplayValue('6767.00')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('option', { name: 'USD' })).toBeInTheDocument())
+    expect(screen.getByRole('option', { name: 'None', exact: true })).toBeInTheDocument()
   })
 
   it('starts new services without a hidden default currency selection', () => {
@@ -515,6 +516,8 @@ describe('catalog module components', () => {
     ['de', '1250.5', '1250,50'],
     ['es', '1250.5', '1250,50'],
     ['en', '1250.5', '1250.50'],
+    ['fa', '1250.5', '1250.50'],
+    ['fa', '12345678901234567.123456789012345678', '12345678901234567.123456789012345678'],
     ['pl', '0', '0,00'],
     ['pl', '12345678901234567.123456789012345678', '12345678901234567,123456789012345678'],
     ['pl', '', ''],

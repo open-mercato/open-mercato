@@ -112,7 +112,9 @@ function localizeServiceDefaultPriceAmount(value: unknown, locale: string): stri
   if (!match) return amount
   const [, integerPart, fractionPart = ''] = match
   const { decimal } = resolveLocaleNumberSeparators(locale)
-  return `${integerPart}${decimal}${fractionPart.padEnd(2, '0')}`
+  // The submit parser accepts a dot or comma regardless of the app locale.
+  const displaySeparator = decimal === ',' ? ',' : '.'
+  return `${integerPart}${displaySeparator}${fractionPart.padEnd(2, '0')}`
 }
 
 function mediaUrl(item: CatalogMediaItem): string {
@@ -237,6 +239,8 @@ function ServiceMediaField({
   )
 }
 
+const NO_CURRENCY_VALUE = '__none__'
+
 const FALLBACK_CURRENCY_OPTIONS: DictionaryOption[] = AMOUNT_CURRENCIES.map((currency) => ({
   value: currency.code,
   label: `${currency.code} — ${currency.label}`,
@@ -260,13 +264,19 @@ function DefaultServicePriceField({
   setFormValue?: (id: string, value: unknown) => void
 }) {
   const t = useT()
-  const selectedCurrency = trimOptional(values?.defaultPriceCurrencyCode) ?? trimOptional(initialCurrencyCode) ?? ''
+  const selectedCurrency = trimOptional(
+    values && 'defaultPriceCurrencyCode' in values ? values.defaultPriceCurrencyCode : initialCurrencyCode,
+  ) ?? ''
 
   const currencyOptionsLoader = React.useCallback(async (): Promise<DictionaryOption[]> => {
     const ensureSelectedOption = (options: DictionaryOption[]) => {
-      if (!selectedCurrency || options.some((option) => option.value === selectedCurrency)) return options
-      return [
+      const optionsWithEmptyChoice = [
+        { value: NO_CURRENCY_VALUE, label: t('common.none', 'None'), color: null, icon: null },
         ...options,
+      ]
+      if (!selectedCurrency || options.some((option) => option.value === selectedCurrency)) return optionsWithEmptyChoice
+      return [
+        ...optionsWithEmptyChoice,
         {
           value: selectedCurrency,
           label: selectedCurrency,
@@ -320,7 +330,7 @@ function DefaultServicePriceField({
         <DictionaryEntrySelect
           id={`${id}-currency`}
           value={selectedCurrency}
-          onChange={(next) => setFormValue?.('defaultPriceCurrencyCode', next ?? '')}
+          onChange={(next) => setFormValue?.('defaultPriceCurrencyCode', next === NO_CURRENCY_VALUE ? '' : next ?? '')}
           fetchOptions={currencyOptionsLoader}
           labels={currencyLabels}
           allowInlineCreate={false}
