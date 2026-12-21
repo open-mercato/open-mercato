@@ -5,6 +5,8 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
+import { mergeBlockRequest, useBlockQueryScope } from '../blockQuery'
 import { DashboardScreenLegacy } from '../legacy/DashboardScreenLegacy'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { getDashboardWidgets, loadDashboardWidgetModule } from '../widgetRegistry'
@@ -153,6 +155,34 @@ describe('DashboardScreen', () => {
     expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
     // Then wait for the widget module to load
     expect(await screen.findByText('Widget body')).toBeInTheDocument()
+  })
+
+  it('keeps distinct CRM block filters and the saved view range on the legacy page', async () => {
+    const filters = [{ dimension: 'owner', operator: 'in', values: ['user-1'] }]
+    const dateRange = { preset: 'custom', from: '2026-07-01', to: '2026-07-31', compare: 'none' }
+    const items = ['open', 'won'].map((outcome, order) => ({
+      ...widgetResponse.layout.items[0], id: outcome, order,
+      query: {
+        entityType: 'customers:deals',
+        dateField: 'expectedCloseAt',
+        filters: [{ filterId: 'closureOutcome', operator: 'in', values: [outcome] }],
+      },
+    }))
+    ;(apiCall as jest.Mock).mockResolvedValue(successfulApiCall({
+      ...widgetResponse, layout: { items, preferences: { dateRange, filters } },
+    }))
+    function Metric({ layout, context }: DashboardWidgetComponentProps) {
+      const scope = useBlockQueryScope()
+      const request = { entityType: 'customers:deals', dateRange: { ...context.dateRange, field: 'createdAt' } }
+      return <output data-testid={layout.id}>{JSON.stringify(scope ? mergeBlockRequest(request, scope) : request)}</output>
+    }
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({ Widget: Metric })
+    renderWithProviders(<DashboardScreenLegacy />, { dict })
+    for (const item of items) {
+      expect(JSON.parse((await screen.findByTestId(item.id)).textContent ?? '{}')).toMatchObject({
+        dateRange: { ...dateRange, field: 'expectedCloseAt' }, viewFilters: filters, fieldFilters: item.query.filters,
+      })
+    }
   })
 
   it('shows a translated notice alongside readable widgets when part of the layout is unavailable', async () => {

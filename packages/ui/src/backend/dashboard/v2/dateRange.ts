@@ -72,3 +72,14 @@ export const GLOBAL_RANGE_COMPARE_OPTIONS: DashboardDateRangeCompare[] = [
   'previous_year',
   'none',
 ]
+
+/** Resolve stored presets at display time in both dashboard renderers. */
+export function normalizeDateRange(raw?: Partial<DashboardGlobalDateRange> | null): DashboardGlobalDateRange {
+  const preset = raw?.preset && GLOBAL_RANGE_PRESETS.includes(raw.preset) ? raw.preset : 'last_30_days'
+  const compare = raw?.compare && GLOBAL_RANGE_COMPARE_OPTIONS.includes(raw.compare) ? raw.compare : 'previous_period'
+  try {
+    return { preset, ...resolveGlobalDateRange(preset, raw?.from, raw?.to), compare }
+  } catch {
+    return defaultGlobalRange()
+  }
+}

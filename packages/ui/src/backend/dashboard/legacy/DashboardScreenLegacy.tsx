@@ -9,7 +9,10 @@ import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/fro
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { getDashboardWidgets, loadDashboardWidgetModule } from '../widgetRegistry'
-import type { DashboardLayoutItem as LayoutItem, DashboardWidgetModule, DashboardWidgetSize } from '@open-mercato/shared/modules/dashboard/widgets'
+import { normalizeViewFilters } from '@open-mercato/shared/modules/dashboard/blockQuery'
+import { BlockQueryProvider, useBlockQueryController } from '../blockQuery'
+import { normalizeDateRange } from '../v2/dateRange'
+import type { DashboardLayoutItem as LayoutItem, DashboardWidgetModule, DashboardWidgetSize, DashboardGlobalDateRange, DashboardViewFilter } from '@open-mercato/shared/modules/dashboard/widgets'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { GripVertical, Plus, RefreshCw, Settings2, Trash2, X, Loader2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -35,6 +38,7 @@ type WidgetMeta = {
 }
 
 type LayoutContext = {
+  dateRange?: DashboardGlobalDateRange
   userId: string
   tenantId: string | null
   organizationId: string | null
@@ -45,7 +49,11 @@ type LayoutContext = {
 
 type LayoutResponse = {
   updatedAt?: string | null
-  layout: { items: LayoutItem[] }
+  layout: {
+    items: LayoutItem[]
+    preferences?: { dateRange?: Partial<DashboardGlobalDateRange>; filters?: DashboardViewFilter[] }
+    activePresetId?: string
+  }
   widgets: WidgetMeta[]
   allowedWidgetIds: string[]
   canConfigure: boolean
@@ -107,6 +115,7 @@ function ScopedLegacyDashboard({ scopeVersion }: { scopeVersion: number }) {
   const [widgetCatalog, setWidgetCatalog] = React.useState<WidgetMeta[]>([])
   const [allowedWidgetIds, setAllowedWidgetIds] = React.useState<string[]>([])
   const [canConfigure, setCanConfigure] = React.useState(false)
+  const [viewFilters, setViewFilters] = React.useState<DashboardViewFilter[]>([])
   const [context, setContext] = React.useState<LayoutContext | null>(null)
   const [editing, setEditing] = React.useState(false)
   const [settingsId, setSettingsId] = React.useState<string | null>(null)
@@ -140,6 +149,7 @@ function ScopedLegacyDashboard({ scopeVersion }: { scopeVersion: number }) {
         && layoutRevisionAtStart === layoutRevisionRef.current
       ) {
         versionRef.current = data.updatedAt ?? null
+        setViewFilters(normalizeViewFilters(data.layout?.preferences?.filters))
         setLayout(normalizedLayout)
       }
       setWidgetCatalog(data.widgets ?? [])
@@ -147,7 +157,9 @@ function ScopedLegacyDashboard({ scopeVersion }: { scopeVersion: number }) {
       setAllowedWidgetIds(data.allowedWidgetIds ?? [])
       setCanConfigure(!!data.canConfigure)
       if (data.context) {
+        const savedRange = data.layout?.preferences?.dateRange
         setContext({
+          ...(savedRange || data.layout?.activePresetId ? { dateRange: normalizeDateRange(savedRange) } : {}),
           userId: data.context.userId,
           tenantId: data.context.tenantId ?? null,
           organizationId: data.context.organizationId ?? null,
@@ -480,6 +492,7 @@ function ScopedLegacyDashboard({ scopeVersion }: { scopeVersion: number }) {
               title={title}
               description={description}
               context={context}
+              viewFilters={viewFilters}
               editing={editing && canConfigure}
               activeSettings={settingsId === item.id}
               onToggleSettings={() => setSettingsId((current) => (current === item.id ? null : item.id))}
@@ -523,6 +536,7 @@ type DashboardWidgetCardProps = {
   title: string
   description: string | null
   context: LayoutContext | null
+  viewFilters: DashboardViewFilter[]
   editing: boolean
   activeSettings: boolean
   onToggleSettings: () => void
@@ -542,6 +556,7 @@ function DashboardWidgetCard({
   title,
   description,
   context,
+  viewFilters,
   editing,
   activeSettings,
   onToggleSettings,
@@ -555,6 +570,7 @@ function DashboardWidgetCard({
   sizeClass,
 }: DashboardWidgetCardProps) {
   const t = useT()
+  const blockQuery = useBlockQueryController(item.query, viewFilters, item.id)
   const [module, setModule] = React.useState<WidgetModule | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState<string | null>(null)
@@ -740,15 +756,17 @@ function DashboardWidgetCard({
           <div className="text-sm text-muted-foreground">{loadError}</div>
         )}
         {!loading && !loadError && WidgetComponent && (
-          <WidgetComponent
-            mode={mode as 'view' | 'settings'}
-            layout={item}
-            context={context ?? { userId: '', tenantId: null, organizationId: null, userName: null, userEmail: null, userLabel: null }}
-            settings={hydratedSettings}
-            onSettingsChange={handleSettingsChange}
-            refreshToken={refreshToken}
-            onRefreshStateChange={handleRefreshStateChange}
-          />
+          <BlockQueryProvider scope={blockQuery.scope}>
+            <WidgetComponent
+              mode={mode as 'view' | 'settings'}
+              layout={item}
+              context={context ?? { userId: '', tenantId: null, organizationId: null, userName: null, userEmail: null, userLabel: null }}
+              settings={hydratedSettings}
+              onSettingsChange={handleSettingsChange}
+              refreshToken={refreshToken}
+              onRefreshStateChange={handleRefreshStateChange}
+            />
+          </BlockQueryProvider>
         )}
       </div>
     </div>

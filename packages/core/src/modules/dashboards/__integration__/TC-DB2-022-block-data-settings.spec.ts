@@ -132,6 +132,20 @@ test.describe('TC-DB2-022: block data settings', () => {
       await page.reload({ waitUntil: 'domcontentloaded' })
       await expect(card.locator('[data-slot=tile-date]')).toHaveText('Expected close date', { timeout: 60_000 })
       await expect(card.locator('[data-slot=block-filter-count]'), 'the block shows that it has its own filter').toContainText('1')
+
+      // The legacy renderer must send the same filtered query for the saved block.
+      const legacyBatch = page.waitForRequest((request) => {
+        if (request.method() !== 'POST' || !request.url().includes('/api/dashboards/widgets/data/batch')) return false
+        const batch = request.postDataJSON() as { requests: Array<{ request: { entityType: string } }> }
+        return batch.requests.some(({ request }) => request.entityType === 'customers:deals')
+      })
+      await page.goto('/backend/dashboard/legacy', { waitUntil: 'domcontentloaded' })
+      const payload = (await legacyBatch).postDataJSON() as { requests: Array<{ request: { entityType: string } }> }
+      expect(payload.requests.find(({ request }) => request.entityType === 'customers:deals')?.request).toMatchObject({
+        fieldFilters: [{ filterId: 'status', operator: 'in', values: ['open'] }],
+        dateRange: { field: 'expectedCloseAt' },
+        groupBy: { field: 'status', sort: { by: 'value', direction: 'asc' } },
+      })
     } finally {
       await apiRequest(request, 'PUT', LAYOUT, { token, data: restorePayload(original) })
       await deleteEntityIfExists(request, token, DEALS, dealId)

@@ -29,7 +29,7 @@ import { DashboardHeader } from './DashboardHeader'
 import { DashboardToolbar } from './DashboardToolbar'
 import { EmptyViewCreator } from './EmptyViewCreator'
 import { GridLayout, sizeToSpanClass } from './GridLayout'
-import { defaultGlobalRange, GLOBAL_RANGE_PRESETS, resolveGlobalDateRange, type DashboardDateRangeCompare, type DashboardDateRangePreset } from './dateRange'
+import { defaultGlobalRange, normalizeDateRange } from './dateRange'
 import { emptyLayoutHistory, pushLayoutHistory, redoLayoutHistory, undoLayoutHistory, type LayoutHistory } from './layoutHistory'
 import { AddWidgetDrawer, CUSTOM_METRIC_WIDGET_ID } from './AddWidgetDrawer'
 import { ComposeViewDialog, type ComposeResult } from './ComposeViewDialog'
@@ -106,18 +106,6 @@ export function reorderLayoutItems(items: DashboardLayoutItem[], activeId: strin
   const [moved] = next.splice(from, 1)
   next.splice(to, 0, moved)
   return next.map((item, index) => ({ ...item, order: index, priority: index }))
-}
-
-function normalizeDateRange(raw?: Partial<DashboardGlobalDateRange> | null): DashboardGlobalDateRange {
-  const preset = GLOBAL_RANGE_PRESETS.includes(raw?.preset as DashboardDateRangePreset) ? raw?.preset as DashboardDateRangePreset : defaultGlobalRange().preset
-  const compareValues: DashboardDateRangeCompare[] = ['previous_period', 'previous_year', 'none']
-  const compare = compareValues.includes(raw?.compare as DashboardDateRangeCompare) ? raw?.compare as DashboardDateRangeCompare : defaultGlobalRange().compare
-  try {
-    const resolved = resolveGlobalDateRange(preset, raw?.from, raw?.to)
-    return { preset, from: resolved.from, to: resolved.to, compare }
-  } catch {
-    return defaultGlobalRange()
-  }
 }
 
 function normalizeLayout(data: LayoutResponse) {
