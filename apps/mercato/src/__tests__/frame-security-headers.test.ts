@@ -18,10 +18,17 @@ const configFiles = {
   template: path.resolve(__dirname, '../../../../packages/create-app/template/next.config.ts'),
 }
 
-async function loadHeaderRules(configFile: string, phase: string, nodeEnv: string): Promise<HeaderRule[]> {
+async function loadHeaderRules(
+  configFile: string,
+  phase: string,
+  nodeEnv: string,
+  extraEnv: Record<string, string> = {},
+): Promise<HeaderRule[]> {
   const previousNodeEnv = process.env.NODE_ENV
   const mutableEnv = process.env as Record<string, string | undefined>
+  const previousExtra = Object.fromEntries(Object.keys(extraEnv).map((key) => [key, mutableEnv[key]]))
   mutableEnv.NODE_ENV = nodeEnv
+  Object.assign(mutableEnv, extraEnv)
   try {
     let loaded: LoadedNextConfig | undefined
     jest.isolateModules(() => {
@@ -32,6 +39,10 @@ async function loadHeaderRules(configFile: string, phase: string, nodeEnv: strin
     return await loaded.headers()
   } finally {
     mutableEnv.NODE_ENV = previousNodeEnv
+    for (const [key, value] of Object.entries(previousExtra)) {
+      if (value === undefined) delete mutableEnv[key]
+      else mutableEnv[key] = value
+    }
   }
 }
 
@@ -97,6 +108,48 @@ describe.each(Object.entries(configFiles))('%s next.config frame headers', (_lab
 
     expect(frameAncestorsOf(rules)).toBe("frame-ancestors 'self'")
     expect(findHeader(rules, '/:path*', 'X-Frame-Options')).toBe('SAMEORIGIN')
+  })
+
+  describe('guided tour embedding', () => {
+    const origins = 'https://studio.example.com,http://localhost:4000'
+    const enabledEnv = {
+      GUIDED_TOUR_ENABLED: 'true',
+      GUIDED_TOUR_EMBEDDED_ENABLED: 'true',
+      GUIDED_TOUR_ALLOWED_ORIGINS: origins,
+    }
+
+    it('adds the allowed origins and drops X-Frame-Options when both flags are on', async () => {
+      const rules = await loadHeaderRules(configFile, PHASE_PRODUCTION_BUILD, 'production', enabledEnv)
+
+      expect(frameAncestorsOf(rules)).toBe("frame-ancestors 'self' https://studio.example.com http://localhost:4000")
+      expect(findHeader(rules, '/:path*', 'X-Frame-Options')).toBeUndefined()
+    })
+
+    it.each([
+      ['only GUIDED_TOUR_ENABLED', { GUIDED_TOUR_ENABLED: 'true', GUIDED_TOUR_ALLOWED_ORIGINS: origins }],
+      ['only GUIDED_TOUR_EMBEDDED_ENABLED', { GUIDED_TOUR_EMBEDDED_ENABLED: 'true', GUIDED_TOUR_ALLOWED_ORIGINS: origins }],
+    ])('keeps the strict headers with %s', async (_name, env) => {
+      const rules = await loadHeaderRules(configFile, PHASE_PRODUCTION_BUILD, 'production', env)
+
+      expect(frameAncestorsOf(rules)).toBe("frame-ancestors 'self'")
+      expect(findHeader(rules, '/:path*', 'X-Frame-Options')).toBe('SAMEORIGIN')
+    })
+
+    it('combines loopback framing with the allowed origins on the development server', async () => {
+      const rules = await loadHeaderRules(configFile, PHASE_DEVELOPMENT_SERVER, 'development', enabledEnv)
+
+      expect(frameAncestorsOf(rules)).toBe(
+        "frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://studio.example.com http://localhost:4000",
+      )
+      expect(findHeader(rules, '/:path*', 'X-Frame-Options')).toBeUndefined()
+    })
+
+    it('keeps the sandboxed file routes on SAMEORIGIN when embedding is on', async () => {
+      const rules = await loadHeaderRules(configFile, PHASE_PRODUCTION_BUILD, 'production', enabledEnv)
+
+      expect(findHeader(rules, '/api/attachments/file/:path*', 'X-Frame-Options')).toBe('SAMEORIGIN')
+      expect(findHeader(rules, '/api/gateway_autopay/launch', 'X-Frame-Options')).toBe('DENY')
+    })
   })
 
   it.each([PHASE_DEVELOPMENT_SERVER, PHASE_PRODUCTION_BUILD])('keeps the Autopay launch policy in %s', async (phase) => {

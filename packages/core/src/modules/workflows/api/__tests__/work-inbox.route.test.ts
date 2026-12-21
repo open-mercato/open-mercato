@@ -9,6 +9,10 @@
 
 import { describe, test, expect, jest, beforeEach } from '@jest/globals'
 import { NextRequest } from 'next/server'
+import {
+  applyAclFeatureOverrides,
+  resetModuleContractOverridesForTests,
+} from '@open-mercato/shared/modules/overrides'
 import { GET as listWorkInboxRoute } from '../work-inbox/route'
 import { POST as claimNextRoute } from '../work-inbox/next/route'
 import {
@@ -382,6 +386,38 @@ describe('GET /api/workflows/work-inbox — merge and row shape', () => {
     ])
     expect(body.pagination.total).toBe(2)
     expect(body.meta.kinds.sort()).toEqual(['agent_disposition', 'user_task'])
+  })
+
+  test('honors feature overrides before adding an administrative queue source', async () => {
+    const queueFeature = 'agent_orchestrator.proposals.manage'
+    const source = stubSource('agent_disposition', 'agent_orchestrator', [
+      makeRow({ id: 'disposition-1' }),
+    ])
+    registerWorkInboxSources([{
+      moduleId: 'agent_orchestrator',
+      sources: [{ ...source, administrativeQueueFeature: queueFeature }],
+    }])
+    visibilityStubs.rbacService.loadAcl.mockImplementation(async () => ({
+      isSuperAdmin: false,
+      features: ['workflows.tasks.view', 'agent_orchestrator.*'],
+    }))
+
+    const permitted = await runList()
+    expect(permitted.status).toBe(200)
+    expect((await permitted.json()).data).toEqual([
+      expect.objectContaining({ id: 'disposition-1' }),
+    ])
+
+    try {
+      applyAclFeatureOverrides({ [queueFeature]: null })
+      const restricted = await runList()
+      expect(restricted.status).toBe(200)
+      const body = await restricted.json()
+      expect(body.data).toEqual([])
+      expect(body.meta.kinds).not.toContain('agent_disposition')
+    } finally {
+      resetModuleContractOverridesForTests()
+    }
   })
 
   test('reports a failing source instead of emptying the inbox', async () => {

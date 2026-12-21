@@ -398,7 +398,7 @@ describe('invoice and credit memo header updates', () => {
     )
   })
 
-  it('sales.invoices.update builds audit changes from snapshots and retains the undo envelope', async () => {
+  it('sales.invoices.update builds audit changes from snapshots without duplicate undo graphs', async () => {
     const invoice = makeInvoice()
     const { ctx } = makeHarness(invoice)
     const handler = getInvoiceUpdateHandler()
@@ -425,7 +425,9 @@ describe('invoice and credit memo header updates', () => {
       invoiceNumber: { from: 'INV-BEFORE', to: 'INV-AFTER' },
       subtotalNetAmount: { from: '100', to: '125.5' },
     })
-    expect(metadata?.payload).toStrictEqual({ undo: { before, after } })
+    expect(metadata?.snapshotBefore).toBe(before)
+    expect(metadata?.snapshotAfter).toBe(after)
+    expect(metadata?.payload).toBeUndefined()
   })
 
   it('sales.invoices.update omits equal-valued dates and metadata from audit changes', async () => {
@@ -462,7 +464,9 @@ describe('invoice and credit memo header updates', () => {
     })
 
     expect(metadata?.changes).toBeNull()
-    expect(metadata?.payload).toStrictEqual({ undo: { before, after } })
+    expect(metadata?.snapshotBefore).toBe(before)
+    expect(metadata?.snapshotAfter).toBe(after)
+    expect(metadata?.payload).toBeUndefined()
   })
 
   it('sales.credit_memos.update assigns scalar values, normalizes numbers, and preserves omitted fields', async () => {
@@ -543,7 +547,7 @@ describe('invoice and credit memo header updates', () => {
     )
   })
 
-  it('sales.credit_memos.update builds audit changes from snapshots and retains the undo envelope', async () => {
+  it('sales.credit_memos.update builds audit changes from snapshots without duplicate undo graphs', async () => {
     const creditMemo = makeCreditMemo()
     const { ctx } = makeHarness(creditMemo)
     const handler = getCreditMemoUpdateHandler()
@@ -570,7 +574,9 @@ describe('invoice and credit memo header updates', () => {
       reason: { from: 'Before reason', to: 'After reason' },
       grandTotalGrossAmount: { from: '61.5', to: '75.25' },
     })
-    expect(metadata?.payload).toStrictEqual({ undo: { before, after } })
+    expect(metadata?.snapshotBefore).toBe(before)
+    expect(metadata?.snapshotAfter).toBe(after)
+    expect(metadata?.payload).toBeUndefined()
   })
 
   it('sales.credit_memos.update omits equal-valued dates and metadata from audit changes', async () => {
@@ -603,6 +609,8 @@ describe('invoice and credit memo header updates', () => {
     })
 
     expect(metadata?.changes).toBeNull()
-    expect(metadata?.payload).toStrictEqual({ undo: { before, after } })
+    expect(metadata?.snapshotBefore).toBe(before)
+    expect(metadata?.snapshotAfter).toBe(after)
+    expect(metadata?.payload).toBeUndefined()
   })
 })

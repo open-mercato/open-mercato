@@ -14,9 +14,15 @@ const mockReportTelemetryError = jest.fn()
 const mockEndEmployment = jest.fn()
 const mockCreateCompanyEditFields = jest.fn((..._args: unknown[]) => [])
 let mockGrantedFeatures: string[] | null = null
+let mockSelectedOrganization: string | null = 'org-1'
+let mockScopeVersion = 0
 const scopedDeleteHeaderCalls: Array<Record<string, string>> = []
 const companyDetailTabsPropsCapture: {
-  current: { injectedTabs?: Array<{ id: string; label: string; priority?: number }> } | null
+  current: {
+    activeTab?: string
+    onTabChange?: (tab: string) => void
+    injectedTabs?: Array<{ id: string; label: string; priority?: number }>
+  } | null
 } = { current: null }
 let activeTabParam: string | null = 'activity-log'
 let injectedTabWidgets: Array<Record<string, unknown>> = []
@@ -27,9 +33,14 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
 }))
 
+const mockRouterReplace = jest.fn()
+
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn() }),
-  useSearchParams: () => ({ get: (key: string) => (key === 'tab' ? activeTabParam : null) }),
+  useRouter: () => ({ push: jest.fn(), replace: mockRouterReplace }),
+  useSearchParams: () => ({
+    get: (key: string) => (key === 'tab' ? activeTabParam : null),
+    toString: () => (activeTabParam ? `tab=${activeTabParam}` : ''),
+  }),
   usePathname: () => '/backend/customers/companies-v2/test',
 }))
 
@@ -130,7 +141,8 @@ jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
-  useOrganizationScopeDetail: () => ({ organizationId: 'org-1' }),
+  useOrganizationScopeDetail: () => ({ organizationId: mockSelectedOrganization }),
+  useOrganizationScopeVersion: () => mockScopeVersion,
 }))
 
 jest.mock('#generated/entities.ids.generated', () => ({
@@ -145,6 +157,11 @@ jest.mock('../../../../../components/formConfig', () => ({
   buildCompanyEditPayload: (...args: unknown[]) => mockBuildCompanyEditPayload(...args),
 }))
 
+jest.mock('../../../../../components/identifiers/CompanyIdentifiersSection', () => ({
+  __esModule: true,
+  default: () => <input aria-label="Identifier draft" />,
+}))
+
 jest.mock('../../../../../components/detail/CompanyDetailHeader', () => ({
   CompanyDetailHeader: () => <div>header</div>,
 }))
@@ -156,21 +173,25 @@ jest.mock('../../../../../components/detail/CompanyKpiBar', () => ({
 jest.mock('../../../../../components/detail/CompanyDetailTabs', () => ({
   COMPANY_DETAIL_TAB_IDS: jest.requireActual<typeof import('../../../../../components/detail/CompanyDetailTabs')>('../../../../../components/detail/CompanyDetailTabs').COMPANY_DETAIL_TAB_IDS,
   resolveLegacyTab: (tab?: string | null) => {
-    if (tab === 'activity-log' || tab === 'files' || tab === 'hierarchy') {
+    if (tab === 'activity-log' || tab === 'files' || tab === 'hierarchy' || tab === 'identifiers') {
       return tab
     }
     return 'people'
   },
   CompanyDetailTabs: ({
     children,
+    activeTab,
+    onTabChange,
     injectedTabs,
     peopleCount,
   }: {
     children: React.ReactNode
+    activeTab?: string
+    onTabChange?: (tab: string) => void
     injectedTabs?: Array<{ id: string; label: string; priority?: number }>
     peopleCount?: number
   }) => {
-    companyDetailTabsPropsCapture.current = { injectedTabs }
+    companyDetailTabsPropsCapture.current = { activeTab, onTabChange, injectedTabs }
     return <div><span data-testid="company-people-count">{peopleCount}</span>{children}</div>
   },
 }))
@@ -269,13 +290,15 @@ jest.mock('../../../../../components/detail/ChangelogTab', () => ({
 describe('CompanyDetailV2Page', () => {
   beforeEach(() => {
     activeTabParam = 'activity-log'
+    mockSelectedOrganization = 'org-1'
+    mockScopeVersion = 0
     injectedTabWidgets = []
     companyDetailTabsPropsCapture.current = null
     mockReportTelemetryError.mockReset()
     mockPeopleRefresh = undefined
     mockEndEmployment.mockReset().mockResolvedValue({ ok: true })
     mockCreateCompanyEditFields.mockClear()
-    mockGrantedFeatures = null
+    mockGrantedFeatures = ['customers.companies.manage']
     readApiResultOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockResolvedValue({
       company: {
@@ -340,6 +363,22 @@ describe('CompanyDetailV2Page', () => {
         expect.objectContaining({ method: 'POST' }),
       )
     })
+  })
+
+  it('keeps the identifier draft on delayed initial selection and resets it on a tenant switch', async () => {
+    activeTabParam = 'identifiers'
+    mockGrantedFeatures = ['customers.*']
+    mockSelectedOrganization = null
+    const renderPage = () => <CompanyDetailV2Page params={{ id: 'company-123' }} />
+    const view = renderWithProviders(renderPage())
+    const draft = await screen.findByRole('textbox', { name: 'Identifier draft' })
+    fireEvent.change(draft, { target: { value: 'PL 001-23' } })
+    mockSelectedOrganization = 'org-1'
+    view.rerender(renderPage())
+    expect(screen.getByRole('textbox', { name: 'Identifier draft' })).toHaveValue('PL 001-23')
+    mockScopeVersion += 1
+    view.rerender(renderPage())
+    expect(screen.getByRole('textbox', { name: 'Identifier draft' })).toHaveValue('')
   })
 
   it('opens a hierarchy deep link and refreshes it after saving against the initial parent', async () => {
@@ -450,6 +489,44 @@ describe('CompanyDetailV2Page', () => {
     expect(crudFormPropsCapture.current?.optimisticLockUpdatedAt).toBe(
       '2026-05-25T11:00:00.000Z',
     )
+  })
+
+  it.each([
+    { features: ['customers.companies.view', 'customers.people.manage'], canEdit: true },
+    { features: ['*'], canEdit: false },
+    { features: null, canEdit: true },
+  ])('prevents company writes with features $features and record canEdit=$canEdit', async ({ features, canEdit }) => {
+    mockGrantedFeatures = features
+    readApiResultOrThrowMock.mockResolvedValue({
+      company: { id: 'company-123', displayName: 'Acme Corp', _access: { canEdit }, relationshipType: ['investor'] },
+      interactionMode: 'legacy',
+      tags: [],
+      todos: [],
+      people: [],
+      deals: [],
+      interactions: [],
+    })
+    crudFormPropsCapture.current = null
+    const { updateCrud, deleteCrud } = jest.requireMock('@open-mercato/ui/backend/utils/crud')
+    updateCrud.mockClear()
+    deleteCrud.mockClear()
+
+    renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+
+    await waitFor(() => expect(crudFormPropsCapture.current?.readOnly).toBe(true))
+    expect(crudFormPropsCapture.current?.readOnlyDisplay).toBe('fields')
+    expect(crudFormPropsCapture.current?.customFieldsManageMode).toBe('hidden')
+    expect(mockCreateCompanyEditFields).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ includeRelationshipTypes: true, readOnlyRelationshipTypes: true }),
+    )
+    const submit = crudFormPropsCapture.current?.onSubmit as (values: { displayName: string }) => Promise<void>
+    const remove = crudFormPropsCapture.current?.onDelete as () => Promise<void>
+    await submit({ displayName: 'Edited company' })
+    await remove()
+
+    expect(updateCrud).not.toHaveBeenCalled()
+    expect(deleteCrud).not.toHaveBeenCalled()
   })
 
   it('sends the optimistic-lock header on company delete (PR #2055 QA)', async () => {
@@ -599,5 +676,41 @@ describe('CompanyDetailV2Page', () => {
       expect(screen.getByText('people')).toBeInTheDocument()
       expect(mockEndEmployment).toHaveBeenCalledTimes(1)
     })
+  })
+
+  it('keeps a newly selected tab mounted when injected tabs load before searchParams catch up', async () => {
+    activeTabParam = null
+    mockGrantedFeatures = ['customers.companies.manage', 'customers.deals.view']
+    mockRouterReplace.mockReset()
+    const { rerender } = renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+
+    await waitFor(() => {
+      expect(companyDetailTabsPropsCapture.current?.activeTab).toBe('people')
+    })
+
+    act(() => {
+      companyDetailTabsPropsCapture.current?.onTabChange?.('activity-log')
+    })
+    expect(await screen.findByTestId('activity-log-scope')).toBeInTheDocument()
+    expect(mockRouterReplace).toHaveBeenCalledWith(
+      '/backend/customers/companies-v2/test?tab=activity-log',
+      { scroll: false },
+    )
+
+    // Simulate injected tabs arriving asynchronously while router.replace has not updated searchParams yet.
+    injectedTabWidgets = [
+      {
+        widgetId: 'custom-injected-tab',
+        placement: { groupId: 'custom-injected-tab', groupLabel: 'Custom Tab', priority: 10 },
+        module: {
+          metadata: { id: 'custom-injected-tab', title: 'Custom Tab', priority: 10 },
+          Widget: () => <div>custom-tab-body</div>,
+        },
+      },
+    ]
+    rerender(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+
+    expect(companyDetailTabsPropsCapture.current?.activeTab).toBe('activity-log')
+    expect(screen.getByTestId('activity-log-scope')).toBeInTheDocument()
   })
 })

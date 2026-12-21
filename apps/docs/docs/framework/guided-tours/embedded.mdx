@@ -1,0 +1,186 @@
+---
+title: Embedded Mode
+description: Drive guided tours in the backend from an embedding host page over the om-guided-tour postMessage protocol
+---
+
+# Embedded Mode
+
+Embedded mode lets a host page that Open Mercato does not render (for example a demo or tutorial site) embed the backend in an `<iframe>` and control guided tour highlights through `window.postMessage`. The host can highlight a registered anchor, block interaction with the page, navigate to an allowlisted route, and receive events such as an anchor click.
+
+The module never sends personal data to the host. Outbound messages carry only anchor ids, registered parameter values, and the pathname.
+
+## Requirements
+
+- **Same-site only.** The host and the Open Mercato app must share a site (same registrable domain, for example `app.example.com` embedding into `demo.example.com`). The backend uses `SameSite=Lax` session cookies. A cross-site iframe does not send them, so the iframe shows the sign-in page and the host never receives `tour.ready`. Cross-site embedding is not supported in v1.
+- The end user must already be signed in to the backend inside the iframe.
+- The host must be able to load the app over `https` in production.
+
+## Enabling
+
+Embedded mode needs both flags, a non-empty origin allowlist, and the module installed. If any condition is missing, the tour runtime stays idle.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GUIDED_TOUR_ENABLED` | `false` | Master switch for guided tours. When false, the config endpoint reports the feature as disabled. |
+| `GUIDED_TOUR_EMBEDDED_ENABLED` | `false` | Turns on the embedded driver and widens `frame-ancestors` for the allowed origins. |
+| `GUIDED_TOUR_ALLOWED_ORIGINS` | empty | Comma-separated exact origins of the host pages, for example `https://demo.example.com`. Wildcards are rejected. `https` is required outside development and for non-loopback hosts. |
+| `GUIDED_TOUR_NAV_ALLOWLIST` | empty | Comma-separated extra route patterns the host may navigate to, for example `/backend/customers/people/:id`. |
+| `GUIDED_TOUR_ANCHOR_TIMEOUT_MS` | `5000` | How long a highlight waits for its anchor element before `tour.anchorMissing`. Clamped to 500 to 30000. |
+
+Invalid values (wildcards, malformed origins, non-https origins outside development, navigation patterns that do not start with `/`) fail with an `[internal]` error when the configuration is first resolved. They are never silently ignored.
+
+`GUIDED_TOUR_ENABLED`, `GUIDED_TOUR_EMBEDDED_ENABLED` and `GUIDED_TOUR_ALLOWED_ORIGINS` also decide the `frame-ancestors` and `X-Frame-Options` headers, which Next.js computes when the app is built and started. Set them in the build and deployment environment, and rebuild or restart the app after changing them.
+
+## Security Model
+
+**Origin handshake.** The module accepts no messages until a valid `tour.hello` arrives from an origin in `GUIDED_TOUR_ALLOWED_ORIGINS`. That origin is then bound for the session:
+
+- only messages whose `event.origin` equals the bound origin are processed, and `event.source` must be the parent window;
+- every outbound message is posted with the bound origin as `targetOrigin`;
+- a second `tour.hello` from the same origin repeats the handshake and re-emits `tour.ready`. A `tour.hello` from a different allowed origin is ignored until the iframe reloads.
+
+Messages from non-allowlisted origins are dropped and logged once per origin per page load at `warn` in the browser console, with the origin only.
+
+**Limited capabilities.** The host can highlight anchors, block interaction (`none`, `outside` or `all`), navigate, and clear. It cannot click elements, read the DOM or form values, or call APIs.
+
+**Navigation allowlist.** A `tour.navigate` route is accepted only if it matches a route declared by a registered anchor or an entry in `GUIDED_TOUR_NAV_ALLOWLIST`, after parameter substitution. Anything else returns `route_not_allowed`.
+
+**PII-free outbound contract.** Every outbound payload is validated against a strict schema. `params` values are limited to strings and numbers, at most 64 characters, for keys the anchor declares. `tour.routeChanged` carries the pathname only, never the query string or hash, because queries can hold search terms.
+
+**Pointer-only blocking.** `block: "all"` blocks pointer input only. Keyboard focus and keyboard interaction with the page remain usable.
+
+**Blocking safety.** If `block` is `all` and the host stops responding, the module lifts blocking locally after 60 seconds and sends `tour.error` with `blocking_timeout`, so the host can re-synchronize.
+
+**Frame policy and clickjacking.** When embedded mode is on, the backend sends `Content-Security-Policy: frame-ancestors` with the allowed origins, and the global `X-Frame-Options: SAMEORIGIN` header is removed because CSP supersedes it. When embedded mode is off or the origin list is empty, the headers are unchanged and the app cannot be framed by other sites.
+
+> **Threat note.** Allowing an origin to frame the backend means any page on that origin can place the authenticated backend in an iframe. A malicious or compromised allowed origin can use that frame for clickjacking, tricking the user into clicking real buttons while they look at something else. Treat every entry in `GUIDED_TOUR_ALLOWED_ORIGINS` as fully trusted code running next to your users' sessions. Use the exact origins you control, use `https`, keep the list as short as possible, and review it whenever a host is retired. Operators are warned with the effective `frame-ancestors` value in the server log on the first config request.
+
+## Protocol Reference
+
+Every message is a JSON object with this envelope:
+
+```ts
+{
+  protocol: 'om-guided-tour',
+  v: 1,
+  id: string,          // unique per sender, 1 to 64 characters
+  replyTo?: string,    // id of the message being answered
+  type: string,        // up to 64 characters
+  payload: unknown,
+}
+```
+
+A message with an unknown `type` or `v` other than `1` gets `tour.error` with `unsupported`. A payload that fails its schema gets `tour.error` with `invalid_payload`. Payload schemas are strict, so unknown keys are rejected.
+
+### Host to module
+
+| Type | Payload | Behaviour and reply |
+| --- | --- | --- |
+| `tour.hello` | `{ hostVersion }` | Binds the origin. Reply: `tour.ready`. |
+| `tour.highlight` | `{ anchor, params?, title?, body?, placement?, block?, variant?, advanceOn? }` | Replaces the current highlight. Reply: `tour.highlighted`, or `tour.anchorMissing` on timeout. An unregistered `anchor` returns `unknown_anchor`. `title` is at most 120 characters and `body` at most 1000. `block` is `none`, `outside` or `all`. `variant` is `spotlight` or `pulse`. `placement` is `auto`, `top`, `right`, `bottom` or `left`. `advanceOn` is `click` or `none`. |
+| `tour.clear` | `{}` | Removes the overlay and popover and resets blocking to `none`. Reply: `tour.cleared`. |
+| `tour.navigate` | `{ route, params? }` | Navigates in the app. Route must be allowed (see the navigation allowlist). Reply: `tour.routeChanged` after the navigation, or `route_not_allowed`. |
+| `tour.setBlocking` | `{ block }` | Changes only the blocking mode. Reply: `tour.blockingChanged`. |
+| `tour.ping` | `{}` | Reply: `tour.pong`. |
+
+### Module to host
+
+| Type | Payload | When it is sent |
+| --- | --- | --- |
+| `tour.ready` | `{ moduleVersion, route, anchors }` | After the handshake and after each iframe reload. `route` is the matched route pattern, and `anchors` lists the registered ids whose routes match the current page. |
+| `tour.highlighted` | `{ anchor, params }` | The element was found and highlighted. |
+| `tour.anchorMissing` | `{ anchor, params, route }` | The element did not appear within `GUIDED_TOUR_ANCHOR_TIMEOUT_MS`. |
+| `tour.anchorClicked` | `{ anchor, params }` | The user clicked the highlighted element while `advanceOn` is `click`. Sent after the click's default action has run. |
+| `tour.routeChanged` | `{ route, path }` | Every pathname change. `path` is the pathname only. |
+| `tour.dismissed` | `{ anchor }` | The user pressed Escape or the Close button. |
+| `tour.cleared` | `{}` | Acknowledges `tour.clear`. |
+| `tour.blockingChanged` | `{}` | Acknowledges `tour.setBlocking`. |
+| `tour.pong` | `{}` | Acknowledges `tour.ping`. |
+| `tour.error` | `{ code, message, replyTo? }` | A request failed. `message` is a fixed English string for each code. |
+
+### Error codes
+
+| Code | Meaning |
+| --- | --- |
+| `unsupported` | The message type or protocol version is not supported. |
+| `invalid_payload` | The payload failed validation. |
+| `unknown_anchor` | The anchor is not registered. |
+| `route_not_allowed` | The route is not in the navigation allowlist. |
+| `not_ready` | The guided tour runtime is not ready yet. |
+| `blocking_timeout` | Blocking was lifted after the host stopped responding. |
+
+## Host Example
+
+The host sends `tour.hello` once the iframe has loaded, waits for `tour.ready`, highlights an anchor, and listens for clicks. The types come from the package's protocol export.
+
+```ts
+import type { InboundPayloads, OutboundMessage } from '@open-mercato/guided-tours/protocol'
+
+const APP_ORIGIN = 'https://app.example.com'
+const frame = document.querySelector<HTMLIFrameElement>('#om-frame')
+let sequence = 0
+
+function send<K extends keyof InboundPayloads>(type: K, payload: InboundPayloads[K]) {
+  sequence += 1
+  frame?.contentWindow?.postMessage(
+    { protocol: 'om-guided-tour', v: 1, id: `host-${sequence}`, type, payload },
+    APP_ORIGIN,
+  )
+}
+
+frame?.addEventListener('load', () => {
+  send('tour.hello', { hostVersion: '1.0.0' })
+})
+
+window.addEventListener('message', (event: MessageEvent<OutboundMessage>) => {
+  if (event.origin !== APP_ORIGIN || event.source !== frame?.contentWindow) return
+  const message = event.data
+  if (message.protocol !== 'om-guided-tour') return
+  if (message.type === 'tour.ready') {
+    send('tour.highlight', { anchor: 'customers.people.create-button', advanceOn: 'click' })
+  }
+  if (message.type === 'tour.anchorClicked') {
+    const clicked = message as OutboundMessage<'tour.anchorClicked'>
+    console.log('Anchor clicked', clicked.payload.anchor)
+  }
+})
+```
+
+Replace `app.example.com` with your Open Mercato origin and add it to `GUIDED_TOUR_ALLOWED_ORIGINS` on the server. The host's own origin must also be allowed, because the module binds the origin that sends `tour.hello`.
+
+## Troubleshooting
+
+**The iframe shows the sign-in page.** The iframe is cross-site, so the browser does not send the session cookies. Serve the host and the app from the same site. Cross-site embedding is not supported in v1.
+
+**No `tour.ready` arrives.** Check in this order:
+
+1. Both `GUIDED_TOUR_ENABLED` and `GUIDED_TOUR_EMBEDDED_ENABLED` are `true`, and the server log shows the effective `frame-ancestors` value.
+2. The host origin appears exactly in `GUIDED_TOUR_ALLOWED_ORIGINS`, including the scheme and port. A mismatch is logged as a `warn` in the browser console.
+3. The iframe is in the same site and the user is signed in inside it.
+
+**`anchorMissing` for a known anchor.** The anchor exists, but the current page is not one of its routes, or the element is not rendered for the given parameters. Check the route and parameter values against the table below, and make sure the user has the required records and permissions to see the element.
+
+**`route_not_allowed`.** Add the route pattern to `GUIDED_TOUR_NAV_ALLOWLIST`, or navigate to a route that a registered anchor declares.
+
+## Shipped Anchors
+
+These anchors are registered in v1 by the `planner`, `workflows` and `customers` modules.
+
+| Anchor | Parameters | Routes |
+| --- | --- | --- |
+| `planner.rulesets.create-button` | none | `/backend/planner/availability-rulesets` |
+| `planner.rulesets.row` | `id` (string) | `/backend/planner/availability-rulesets` |
+| `planner.schedule.slot` | `weekday` (number), `time` (string) | `/backend/planner/availability-rulesets/:id` |
+| `planner.schedule.slot-remove` | `weekday` (number), `time` (string) | `/backend/planner/availability-rulesets/:id` |
+| `workflows.definitions.row` | `id` (string) | `/backend/definitions` |
+| `workflows.definition.steps` | none | `/backend/definitions/visual-editor` |
+| `workflows.definition.start-button` | none | `/backend/definitions/visual-editor` |
+| `workflows.instances.row` | `id` (string) | `/backend/instances` |
+| `workflows.instance.step` | `stepKey` (string) | `/backend/instances/:id` |
+| `workflows.tasks.complete-button` | none | `/backend/tasks/:id` |
+| `customers.people.create-button` | none | `/backend/customers/people` |
+| `customers.people.row` | `id` (string) | `/backend/customers/people` |
+| `customers.person.call-notes` | none | `/backend/customers/people/:id`, `/backend/customers/people-v2/:id` |
+| `customers.person.add-activity` | none | `/backend/customers/people/:id`, `/backend/customers/people-v2/:id` |
+
+Anchor ids are part of the module contract and only grow. Renames go through a deprecation alias, as described in `BACKWARD_COMPATIBILITY.md`.

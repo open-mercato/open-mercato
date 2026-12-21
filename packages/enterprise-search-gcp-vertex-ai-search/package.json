@@ -1,0 +1,56 @@
+{
+  "name": "@open-mercato/enterprise-search-gcp-vertex-ai-search",
+  "version": "0.11.0",
+  "description": "Google Cloud Vertex AI Search full-text provider for Open Mercato",
+  "license": "SEE LICENSE IN LICENSE.md",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json",
+    "./registration": {
+      "types": "./src/registration.ts",
+      "default": "./dist/registration.js"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "jest --config jest.config.cjs"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.4.0",
+    "jest": "^30.4.2",
+    "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/enterprise-search-gcp-vertex-ai-search"
+  },
+  "dependencies": {
+    "@google-cloud/discoveryengine": "^3.7.0",
+    "@open-mercato/enterprise-search-kit": "workspace:*",
+    "@open-mercato/shared": "workspace:*",
+    "zod": "^4.6.6"
+  },
+  "private": true,
+  "peerDependencies": {
+    "@open-mercato/search": "^0.11.0"
+  },
+  "openMercato": {
+    "fulltextDriver": {
+      "contractVersion": 1,
+      "id": "open-mercato/gcp-vertex-ai-search",
+      "edition": "enterprise"
+    }
+  }
+}

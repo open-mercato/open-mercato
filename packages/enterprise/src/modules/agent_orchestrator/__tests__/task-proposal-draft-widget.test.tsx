@@ -24,7 +24,7 @@ const apiCallMock = apiCall as jest.Mock
 const PROPOSAL = {
   id: 'proposal-1',
   runId: 'run-1',
-  payload: { actions: [{ type: 'update' }], rationale: 'The deal looks stale.' },
+  payload: { options: [{ id: 'primary', actions: [{ type: 'update' }] }], rationale: 'The deal looks stale.' },
   confidence: 0.42,
   disposition: 'pending',
 }

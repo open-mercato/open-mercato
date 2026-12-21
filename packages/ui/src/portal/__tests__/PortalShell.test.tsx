@@ -350,3 +350,19 @@ describe('PortalShell', () => {
     expect(darkImgs[0]).toHaveClass('hidden', 'dark:block')
   })
 })
+
+it.each([
+  [null, null, false],
+  ['tenant-1', null, false],
+  [null, 'org-1', false],
+  ['tenant-1', 'org-1', true],
+])('only shows public auth links for a resolved organization (%s, %s)', (tenantId, organizationId, visible) => {
+  render(
+    <PortalLayoutShell orgSlug="acme" tenantId={tenantId} organizationId={organizationId}
+      organizationName={null} authenticated={false} userName={null} userEmail={null} customerAuth={null}>
+      <div>Page</div>
+    </PortalLayoutShell>,
+  )
+  expect(!!screen.queryByRole('link', { name: 'Log In' })).toBe(visible)
+  expect(!!screen.queryByRole('link', { name: 'Sign Up' })).toBe(visible)
+})

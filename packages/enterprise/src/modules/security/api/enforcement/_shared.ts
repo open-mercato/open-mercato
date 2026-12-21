@@ -150,7 +150,7 @@ export async function mapEnforcementError(error: unknown): Promise<NextResponse>
     return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
   }
   if (isMfaEnforcementServiceError(error)) {
-    return securityApiError(error.statusCode, error.message)
+    return securityApiError(error.statusCode, error.denial ?? error.message)
   }
   logger.error('Enforcement route failure', { err: error })
   return securityApiError(500, 'Failed to process enforcement request.')

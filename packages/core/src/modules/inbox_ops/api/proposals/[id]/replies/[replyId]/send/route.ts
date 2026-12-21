@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { raw } from '@mikro-orm/core'
 import { z } from 'zod'
@@ -25,6 +26,10 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('inbox_ops').child({ component: 'reply-send' })
 const budgetSubjectSchema = z.uuid()
+
+function normalizeReplyHeader(value: string): string {
+  return value.replace(/[\r\n]+[ \t]*/g, ' ').trim()
+}
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['inbox_ops.replies.send'] },
@@ -89,7 +94,7 @@ export async function POST(req: Request) {
     if (!payloadResult.success) {
       return NextResponse.json({ error: 'Reply payload missing required fields (to, subject, body)' }, { status: 400 })
     }
-    const { to: toAddress, toName, subject, body } = payloadResult.data
+    const { to: toAddress, toName, subject: draftSubject, body } = payloadResult.data
 
     const apiKey = process.env.RESEND_API_KEY
     if (!apiKey) {
@@ -120,14 +125,18 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) }, { status: 503 })
     }
 
+    const subject = normalizeReplyHeader(draftSubject)
     const headers: Record<string, string> = {}
-    const inReplyTo = inReplyToMessageId || email?.messageId
+    const inReplyTo = normalizeReplyHeader(inReplyToMessageId || email?.messageId || '')
     if (inReplyTo) {
       headers['In-Reply-To'] = inReplyTo
     }
-    const references = payloadReferences || (email?.emailReferences as string[])
-    if (references && references.length > 0) {
-      headers['References'] = references.join(' ')
+    const references = (payloadReferences ?? email?.emailReferences ?? [])
+      .map(normalizeReplyHeader)
+      .filter(Boolean)
+      .join(' ')
+    if (references) {
+      headers['References'] = references
     }
 
     // Atomically claim the send right before calling the external email provider so
@@ -239,7 +248,7 @@ export async function POST(req: Request) {
         toAddress,
         sentMessageId,
         messageRecordId: messagesResult?.messageId ?? null,
-      })
+      }, organizationEventScope(ctx))
     } catch (eventError) {
       logger.error('Failed to emit event', { err: eventError })
     }

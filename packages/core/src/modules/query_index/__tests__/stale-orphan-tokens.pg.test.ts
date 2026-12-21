@@ -20,6 +20,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { createQueryIndexPrivacyHandler } from '../lib/privacy'
 import { purgeOrphans } from '../lib/stale'
+import { upsertIndexRow } from '../lib/indexer'
+import { upsertIndexBatch } from '../lib/batch'
 
 const PG_URL = process.env.OM_QUERY_INDEX_PG_URL ?? process.env.OM_COUNT_CAP_PG_URL
 const maybe = PG_URL ? describe : describe.skip
@@ -134,6 +136,45 @@ maybe('purgeOrphans orphan-token sweep against PostgreSQL', () => {
     `.execute(db)
     return rows.rows.map((row) => row.entity_id)
   }
+
+  it('clears only the revisited projection and tokens for a configured exclusion', async () => {
+    const environment = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_QUERY_INDEX_ENTITY_BLOCKLIST: ENTITY,
+    })
+    try {
+      const targetId = randomUUID()
+      const targetScope = { tenantId: TENANT, organizationId: ORG_A }
+      const siblingScope = { tenantId: OTHER_TENANT, organizationId: ORG_B }
+      await addProjection(targetId, targetScope)
+      await addToken(targetId, targetScope)
+      await addProjection(targetId, siblingScope)
+      await addToken(targetId, siblingScope)
+      await addProjection(targetId, targetScope, { entityType: OTHER_ENTITY })
+      await addToken(targetId, targetScope, { entityType: OTHER_ENTITY })
+
+      const em = { getKysely: () => db } as unknown as EntityManager
+      await expect(upsertIndexRow(em, { entityType: ENTITY, recordId: targetId, ...targetScope }))
+        .resolves.toMatchObject({ doc: null, existed: true })
+      await upsertIndexBatch(db, ENTITY, [{ id: targetId, title: 'Sample title' }], {
+        orgId: ORG_A,
+        tenantId: TENANT,
+      })
+
+      const projections = await sql`select entity_type, tenant_id, organization_id from entity_indexes`.execute(db)
+      const tokens = await sql`select entity_type, tenant_id, organization_id from search_tokens`.execute(db)
+      const untouchedScopes = [
+        { entity_type: ENTITY, tenant_id: OTHER_TENANT, organization_id: ORG_B },
+        { entity_type: OTHER_ENTITY, tenant_id: TENANT, organization_id: ORG_A },
+      ]
+      expect(projections.rows).toHaveLength(2)
+      expect(projections.rows).toEqual(expect.arrayContaining(untouchedScopes))
+      expect(tokens.rows).toHaveLength(2)
+      expect(tokens.rows).toEqual(expect.arrayContaining(untouchedScopes))
+    } finally {
+      environment.restore()
+    }
+  })
 
   const projectionIds = async (): Promise<string[]> => {
     const rows = await sql<{ entity_id: string }>`

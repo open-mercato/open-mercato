@@ -31,6 +31,10 @@ jest.mock('next/link', () => ({
   default: ({ href, children, ...rest }: any) => <a href={typeof href === 'string' ? href : '#'} {...rest}>{children}</a>,
 }))
 
+jest.mock('@open-mercato/ui/frontend/LanguageSwitcher', () => ({
+  LanguageSwitcher: () => null,
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => mockTranslate,
 }))

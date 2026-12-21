@@ -38,7 +38,15 @@ test.describe('TC-CAT-056: Product-create mobile layout', () => {
     await expect(navigation.getByRole('button')).toHaveCount(steps.length)
     await expectViewportContained(page)
     await page.getByPlaceholder('e.g., Summer sneaker').fill('long-product-name-'.repeat(30))
+    const fieldChangeEcho = page.getByTestId('widget-field-change')
+    if ((await fieldChangeEcho.count()) > 0) {
+      await expect(fieldChangeEcho.first()).toContainText('long-product-name-', { timeout: 5_000 })
+      const box = await fieldChangeEcho.first().boundingBox()
+      expect(box).not.toBeNull()
+      expect(box!.height).toBeLessThanOrEqual(40)
+    }
     for (const step of steps) {
+      await navigation.scrollIntoViewIfNeeded()
       const button = navigation.getByRole('button', { name: step.name, exact: true })
       await expect(button).toBeInViewport({ ratio: 1 })
       await button.click()

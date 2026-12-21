@@ -621,6 +621,29 @@ or the channel may have become unavailable. Use only provider continuation
 state in the cursor and omit credentials and message content. Folder discovery,
 scheduling and provider calls remain the host worker's responsibility.
 
+### 7a. Optional: let a channel read only selected sources
+
+A mailbox-style provider can let its owners pick the folders or labels the channel reads
+(`.ai/specs/2026-11-29-channel-inbound-sources.md`). Opt in by declaring
+`capabilities.inboundSources: true` and implementing:
+
+- `listInboundSources({ credentials, scope })` — every source with `selectable` and, when not
+  selectable, an `unselectableReason` (`not_inbound` for sent/drafts/trash/spam, `not_selectable`,
+  `unsupported`). The hub validates saved entries against this list.
+- optionally `prepareInboundSourcesChange(...)` (provider calls before the hub locks the row, e.g.
+  capturing start positions of added folders) and `applyInboundSourcesChange(...)` (pure; rebases
+  `channelState` under the row lock).
+- honour `inboundSources` on `fetchHistory`, `applyPushNotification`, `importHistory` and
+  `registerPush`. `undefined` / `null` (or exactly `['INBOX']`) MUST keep the calls and cursor shape
+  your provider made before; report an unreadable source in `HistoryPage.sourceIssues` (or
+  `ImportHistoryPage.sourceIssues` for an import, without provider text) instead of failing the
+  whole page. An import that reports one ends as a failed job naming the skipped sources.
+
+The hub owns the rest: the `GET` / `PUT /api/communication_channels/channels/{id}/inbound-sources`
+route (the owner of a personal channel, or a holder of `communication_channels.channel.inbound_sources.manage`
+for a shared one), the setting's version, and the ingest fence that keeps mail from a removed source out once a
+change is saved.
+
 ### 8. Integration manifest, health check and DI
 
 `integration.ts` is what the **Integrations** admin UI renders: title, description, credential

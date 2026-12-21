@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveStorageProviderRequest } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
 import {
   detectAttachmentMimeType,
   hasDangerousExecutableExtension,
@@ -18,7 +17,8 @@ import {
 } from '@open-mercato/core/modules/attachments/lib/upload-limits'
 import { isS3KeyScopedToTenant } from '../../../../lib/key-scope'
 import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
-import { S3StorageDriver } from '../../../../lib/s3-driver'
+import type { S3StorageDriver } from '../../../../lib/s3-driver'
+import { resolveTenantS3Driver } from '../../../../lib/tenant-credentials'
 import type { AttachmentQuotaService } from '@open-mercato/core/modules/attachments/lib/quota-service'
 import { reconcileTenantS3Objects } from '../../../../lib/quota-accounting'
 import { randomUUID } from 'crypto'
@@ -37,19 +37,6 @@ const responseSchema = z.object({
 
 function sanitizeFileName(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, '_') || 'upload'
-}
-
-async function resolveDriver(
-  tenantId: string,
-  orgId: string,
-): Promise<S3StorageDriver | null> {
-  const { resolve } = await createRequestContainer()
-  const credentialsService = resolve('integrationCredentialsService') as {
-    resolve(integrationId: string, scope: { tenantId: string; organizationId: string }): Promise<Record<string, unknown> | null>
-  }
-  const creds = await credentialsService.resolve('storage_s3', { tenantId, organizationId: orgId })
-  if (!creds) return null
-  return new S3StorageDriver({ ...creds, organizationId: orgId, tenantId })
 }
 
 async function readTenantStorageUsageBytes(
@@ -75,10 +62,9 @@ async function readTenantStorageUsageBytes(
 
 export async function POST(req: Request) {
   const { t } = await resolveTranslations()
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
-    return NextResponse.json({ error: t('storage_s3.errors.unauthorized', 'Unauthorized') }, { status: 401 })
-  }
+  const request = await resolveStorageProviderRequest(req, t)
+  if (!request.ok) return request.response
+  const { scope } = request.ctx
 
   if (!isMultipartRequestWithinUploadLimit(req.headers.get('content-length'))) {
     return NextResponse.json({ error: t('storage_s3.errors.maxUploadSize', 'Attachment exceeds the maximum upload size.') }, { status: 413 })
@@ -105,7 +91,7 @@ export async function POST(req: Request) {
 
   const keyOverride = form.get('key') ? String(form.get('key')) : null
 
-  if (keyOverride !== null && !isS3KeyScopedToTenant(keyOverride, auth.orgId, auth.tenantId)) {
+  if (keyOverride !== null && !isS3KeyScopedToTenant(keyOverride, scope.organizationId, scope.tenantId)) {
     return NextResponse.json(
       { error: t('storage_s3.errors.keyOverrideAccessDenied', 'Access denied: key override is not scoped to this tenant.') },
       { status: 403 },
@@ -123,9 +109,9 @@ export async function POST(req: Request) {
 
   let driver: S3StorageDriver | null
   try {
-    driver = await resolveDriver(auth.tenantId, auth.orgId)
+    driver = await resolveTenantS3Driver(request.ctx)
   } catch (error) {
-    return credentialsErrorResponse(error, t, auth.tenantId)
+    return credentialsErrorResponse(error, t, scope.tenantId)
   }
   if (!driver) {
     return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
@@ -140,17 +126,16 @@ export async function POST(req: Request) {
 
   const key =
     keyOverride ??
-    `uploads/org_${auth.orgId}/tenant_${auth.tenantId}/${Date.now()}_${randomUUID().slice(0, 8)}_${safeName}`
+    `uploads/org_${scope.organizationId}/tenant_${scope.tenantId}/${Date.now()}_${randomUUID().slice(0, 8)}_${safeName}`
 
-  const { resolve } = await createRequestContainer()
   let attachmentQuotaService: AttachmentQuotaService | null = null
   let recoveryScheduler: ((
     payload: { reservationId: string; tenantId: string; organizationId: string },
     delayMs: number,
   ) => Promise<void>) | null = null
   try {
-    attachmentQuotaService = resolve('attachmentQuotaService') as AttachmentQuotaService
-    recoveryScheduler = resolve('storageS3QuotaRecoveryScheduler') as (
+    attachmentQuotaService = request.ctx.container.resolve('attachmentQuotaService') as AttachmentQuotaService
+    recoveryScheduler = request.ctx.container.resolve('storageS3QuotaRecoveryScheduler') as (
       payload: { reservationId: string; tenantId: string; organizationId: string },
       delayMs: number,
     ) => Promise<void>
@@ -163,12 +148,12 @@ export async function POST(req: Request) {
       await reconcileTenantS3Objects({
         driver,
         quotaService: attachmentQuotaService,
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
       })
       reservation = await attachmentQuotaService.reserve({
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
         bytes: buffer.length,
         source: 'storage_s3_upload',
         storageDriver: 's3',
@@ -177,8 +162,8 @@ export async function POST(req: Request) {
       if (!recoveryScheduler) throw new Error('[internal] Storage quota recovery is unavailable.')
       await recoveryScheduler({
         reservationId: reservation.id,
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
       }, Math.max(1_000, reservation.expiresAt.getTime() - Date.now()))
       await attachmentQuotaService.beginStorage(reservation.id, reservation.leaseToken)
     } catch (error) {
@@ -196,7 +181,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: t('storage_s3.errors.quotaUnavailable', 'Storage quota accounting is unavailable.') }, { status: 500 })
     }
   } else {
-    const tenantUsageBytes = await readTenantStorageUsageBytes(driver, auth.tenantId, auth.orgId)
+    const tenantUsageBytes = await readTenantStorageUsageBytes(driver, scope.tenantId, scope.organizationId)
     if (willExceedAttachmentTenantQuota(tenantUsageBytes, buffer.length)) {
       return NextResponse.json({ error: t('storage_s3.errors.quotaExceeded', 'Attachment storage quota exceeded for this tenant.') }, { status: 413 })
     }

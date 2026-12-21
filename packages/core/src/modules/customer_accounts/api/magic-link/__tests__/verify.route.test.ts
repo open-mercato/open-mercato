@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/magic-link/verify'
+import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 
 const mockVerifyEmailToken = jest.fn()
 const mockResetFailedAttempts = jest.fn()
@@ -99,7 +100,7 @@ describe('POST /api/customer_accounts/magic-link/verify', () => {
       email: user.email,
       tenantId,
       organizationId,
-    })
+    }, { tenantId, organizationId })
     expect(mockCreateSession.mock.invocationCallOrder[0]).toBeLessThan(mockEmitCustomerAccountsEvent.mock.invocationCallOrder[0])
   })
 
@@ -131,5 +132,34 @@ describe('POST /api/customer_accounts/magic-link/verify', () => {
     expect(res.status).toBe(400)
     await expect(res.json()).resolves.toEqual({ ok: false, error: 'Invalid or expired token' })
     expect(mockCreateSession).not.toHaveBeenCalled()
+  })
+
+  it.each(['deadline', 'transient_db'] as const)(
+    'returns 503 without Retry-After or cookies when session issuance fails with %s',
+    async (reason) => {
+      mockCreateSession.mockRejectedValueOnce(new AdvisoryLockUnavailableError(reason, 'synthetic-lock-key'))
+
+      const res = await POST(makeRequest())
+
+      expect(res.status).toBe(503)
+      expect(res.headers.get('retry-after')).toBeNull()
+      expect(res.headers.get('cache-control')).toBe('no-store')
+      expect(res.headers.get('set-cookie')).toBeNull()
+      await expect(res.json()).resolves.toEqual({
+        ok: false,
+        error: 'Sign-in is temporarily unavailable. Go to the sign-in page and start again in a moment.',
+      })
+      expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    new AdvisoryLockUnavailableError('commit_unknown', 'synthetic-lock-key'),
+    new Error('Unrelated session failure'),
+  ])('propagates %s from session issuance', async (error) => {
+    mockCreateSession.mockRejectedValueOnce(error)
+
+    await expect(POST(makeRequest())).rejects.toBe(error)
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
   })
 })

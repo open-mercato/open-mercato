@@ -59,7 +59,9 @@ export function mapEntityIdToSubjectKind(entityId: string): string {
 }
 
 export function mapSubjectKindToEntityIds(subjectKind: string): string[] {
-  return SUBJECT_KIND_TO_ENTITY_IDS[subjectKind] ?? [subjectKind]
+  return Object.prototype.hasOwnProperty.call(SUBJECT_KIND_TO_ENTITY_IDS, subjectKind)
+    ? [...SUBJECT_KIND_TO_ENTITY_IDS[subjectKind]]
+    : []
 }
 
 function rawValueFromRow(row: CustomFieldValue): unknown {

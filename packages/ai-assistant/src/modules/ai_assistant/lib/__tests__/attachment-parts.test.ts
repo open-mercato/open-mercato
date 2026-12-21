@@ -110,13 +110,20 @@ function makeRow(overrides: RowOverrides = {}): Record<string, unknown> {
   }
 }
 
-function makeContainer(options?: { signer?: AttachmentSigner | null; omitEm?: boolean }) {
+function makeContainer(options?: {
+  signer?: AttachmentSigner | null
+  omitEm?: boolean
+  storageDriverFactory?: Record<string, unknown> | null
+}) {
   const registry: Record<string, unknown> = {}
   if (!options?.omitEm) {
     registry.em = { __label: 'em-stub', find: async () => [] }
   }
   if (options?.signer) {
     registry.attachmentSigner = options.signer
+  }
+  if (options?.storageDriverFactory) {
+    registry.storageDriverFactory = options.storageDriverFactory
   }
   return {
     resolve: (key: string) => {
@@ -239,6 +246,72 @@ describe('resolveAttachmentParts — source classification', () => {
       attachmentIds: ['img-3'],
       authContext: makeAuth(),
       container: makeContainer(),
+    })
+
+    expect(parts).toHaveLength(1)
+    expect(parts[0].source).toBe('metadata-only')
+  })
+
+  it('reads image/PDF bytes via storageDriverFactory.resolveForAttachmentRecord when registered in container', async () => {
+    findOneWithDecryptionMock.mockResolvedValueOnce(
+      makeRow({
+        id: 'img-cloud',
+        fileName: 'receipt.png',
+        mimeType: 'image/png',
+        fileSize: 128,
+        partitionCode: 'private',
+        storageDriver: 'gcs',
+        storagePath: 'private/org_org-1/tenant_tenant-1/receipt.png',
+      }),
+    )
+    const read = jest.fn(async () => ({ buffer: Buffer.from([9, 8, 7]) }))
+    const resolveForAttachmentRecord = jest.fn(async () => ({ key: 'gcs', read }))
+    const resolveForPartition = jest.fn()
+
+    const parts = await resolveAttachmentParts({
+      attachmentIds: ['img-cloud'],
+      authContext: makeAuth(),
+      container: makeContainer({
+        storageDriverFactory: { resolveForAttachmentRecord, resolveForPartition },
+      }),
+    })
+
+    expect(resolveForAttachmentRecord).toHaveBeenCalledWith(
+      { partitionCode: 'private', storageDriver: 'gcs' },
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(resolveForPartition).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledWith('private', 'private/org_org-1/tenant_tenant-1/receipt.png')
+    expect(fsReadFileMock).not.toHaveBeenCalled()
+    expect(parts).toHaveLength(1)
+    expect(parts[0].source).toBe('bytes')
+    expect(Array.from(parts[0].data as Uint8Array)).toEqual([9, 8, 7])
+  })
+
+  it('degrades cleanly to metadata-only when storageDriverFactory reports object_not_found', async () => {
+    const { StorageDriverError } = await import('@open-mercato/shared/lib/storage/storage-driver')
+    findOneWithDecryptionMock.mockResolvedValueOnce(
+      makeRow({
+        id: 'img-missing',
+        fileName: 'gone.jpg',
+        mimeType: 'image/jpeg',
+        fileSize: 128,
+        storageDriver: 'azure-blob',
+      }),
+    )
+    const resolveForAttachmentRecord = jest.fn(async () => ({
+      key: 'azure-blob',
+      read: jest.fn(async () => {
+        throw new StorageDriverError('object_not_found', 'BlobNotFound')
+      }),
+    }))
+
+    const parts = await resolveAttachmentParts({
+      attachmentIds: ['img-missing'],
+      authContext: makeAuth(),
+      container: makeContainer({
+        storageDriverFactory: { resolveForAttachmentRecord, resolveForPartition: jest.fn() },
+      }),
     })
 
     expect(parts).toHaveLength(1)

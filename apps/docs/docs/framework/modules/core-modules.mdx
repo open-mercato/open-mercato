@@ -34,6 +34,28 @@ Open Mercato ships with the following built-in modules in `@open-mercato/core`. 
 | **Customer Relationship Management** | `customers` | Core CRM capabilities for people, companies, deals, and activities. |
 | **Customer Identity & Portal Auth** | `customer_accounts` | Customer-facing authentication with two-tier identity model and full RBAC. |
 
+### Company identifier types
+
+The customers module ships `eu_vat`, `us_ein`, `gb_vat`, `gb_crn` and `de_hrb`. Extensions can call `registerCompanyIdentifierType` from `@open-mercato/core/modules/customers/lib/companyIdentifierTypes` during initialization in both the server and browser. Keep the returned cleanup function for teardown and tests. Registration is local to each runtime. Translations belong in the contributing module.
+
+```ts
+import { registerCompanyIdentifierType } from '@open-mercato/core/modules/customers/lib/companyIdentifierTypes'
+
+const unregister = registerCompanyIdentifierType({
+  type: 'example.registry',
+  labelKey: 'example.identifiers.registry',
+  category: 'registration',
+  countries: ['DE'],
+  version: 1,
+  normalize: ({ value }) => value.replace(/\s+/gu, '').toUpperCase(),
+  validate: ({ value }) => /^[A-Z0-9]+$/.test(value),
+})
+```
+
+Choose a unique, stable code of up to 64 characters. `generic_tax` is reserved for the VAT bridge. Each descriptor takes a draft with `category`, `type`, `country` and `value`. Use deterministic functions that work offline. The validator receives the normalized value. Keep leading zeros and punctuation that carry meaning. A change to normalization requires a new version and a reviewed backfill with a duplicate preview.
+
+Without a descriptor the stored value remains readable. Generic entry removes whitespace and preserves case, punctuation and leading zeros. Manual entry conveys no verification. Follow the [company identifier API](../../api/customers.mdx#company-identifiers) for writes and duplicate previews.
+
 ## Operations
 
 | Module | ID | Description |

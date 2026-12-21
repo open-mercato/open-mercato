@@ -56,6 +56,7 @@ export type InventoryReservationListResponse = {
     source_type?: string | null
     source_id?: string | null
     status?: string | null
+    allocation_state?: 'reserved' | 'allocated'
     metadata?: Record<string, unknown> | null
   }>
 }
@@ -245,6 +246,37 @@ export async function fetchBalance(
         item.catalog_variant_id === catalogVariantId,
     ) ?? null
   )
+}
+
+export async function deleteInventoryImportFixtures(
+  request: APIRequestContext,
+  token: string,
+  fixture: { productId: string | null; variantId: string | null; warehouseId: string | null; locationId: string | null },
+) {
+  const { productId, variantId, warehouseId, locationId } = fixture
+  try {
+    if (warehouseId && locationId && variantId) {
+      const balance = await fetchBalance(request, token, warehouseId, variantId)
+      const onHand = toNumber(balance?.quantity_on_hand)
+      if (onHand > 0) {
+        const scope = getTokenScope(token)
+        await postAction(request, token, '/api/wms/inventory/adjust', {
+          ...scope,
+          warehouseId,
+          locationId,
+          catalogVariantId: variantId,
+          delta: -onHand,
+          reason: 'Clean up CSV test stock',
+          referenceId: randomUUID(),
+          performedBy: scope.userId,
+        })
+      }
+    }
+  } finally {
+    await deleteGeneralEntityIfExists(request, token, '/api/wms/locations', locationId)
+    await deleteGeneralEntityIfExists(request, token, '/api/wms/warehouses', warehouseId)
+    await deleteCatalogProductIfExists(request, token, productId)
+  }
 }
 
 export async function fetchReservations(

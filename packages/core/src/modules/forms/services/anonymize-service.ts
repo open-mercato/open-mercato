@@ -79,125 +79,186 @@ export class AnonymizeService {
   ): Promise<{
     revisionsAnonymized: number
     submissionAnonymizedAt: Date
+    submissionErasedAt?: Date
     filesToDelete?: string[]
   }> {
     const mode: AnonymizeMode = options?.mode ?? 'sensitive'
-    const em = this.options.em
-    const submission = await em.findOne(FormSubmission, {
-      id: submissionId,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    })
-    if (!submission) {
-      throw new AnonymizeServiceError('SUBMISSION_NOT_FOUND', 'Submission not found.')
-    }
-    const revisions = await em.find(
-      FormSubmissionRevision,
-      { submissionId: submission.id },
-      { orderBy: { revisionNumber: 'asc' } },
-    )
-    const attachments = await em.find(FormAttachment, {
-      submissionId: submission.id,
-      organizationId: submission.organizationId,
-    })
-    const invitations = await em.find(FormInvitation, {
-      submissionId: submission.id,
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-    })
-    const accessAudits =
-      mode === 'erasure'
-        ? await em.find(FormAccessAudit, {
-            submissionId: submission.id,
-            organizationId: submission.organizationId,
-          })
-        : []
-
-    const pendingRevisions =
-      mode === 'erasure' ? revisions : revisions.filter((revision) => !revision.anonymizedAt)
-    let compiled: CompiledFormVersion | null = null
-    if (mode === 'sensitive' && pendingRevisions.length > 0) {
-      const formVersion = await em.findOne(FormVersion, {
-        id: submission.formVersionId,
+    const run = async (em: EntityManager) => {
+      const submission = await em.findOne(FormSubmission, {
+        id: submissionId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      if (!submission) {
+        throw new AnonymizeServiceError('SUBMISSION_NOT_FOUND', 'Submission not found.')
+      }
+      const revisions = await em.find(
+        FormSubmissionRevision,
+        { submissionId: submission.id, organizationId: submission.organizationId },
+        { orderBy: { revisionNumber: 'asc' } },
+      )
+      const attachments = await em.find(FormAttachment, {
+        submissionId: submission.id,
+        organizationId: submission.organizationId,
+      })
+      const invitations = await em.find(FormInvitation, {
+        submissionId: submission.id,
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
       })
-      if (!formVersion) {
-        throw new AnonymizeServiceError('FORM_VERSION_NOT_FOUND', 'Form version not found.')
-      }
-      compiled = this.options.compiler.compile({
-        id: formVersion.id,
-        updatedAt: formVersion.updatedAt,
-        schema: formVersion.schema,
-        uiSchema: formVersion.uiSchema,
-      })
-    }
-
-    let anonymizedCount = 0
-    const now = mode === 'erasure' ? new Date() : (submission.anonymizedAt ?? new Date())
-    for (const revision of pendingRevisions) {
-      const plaintext = await this.options.encryption.decrypt(submission.organizationId, revision.data)
-      const decoded = JSON.parse(plaintext.toString('utf-8')) as Record<string, unknown>
-      const tombstoned =
+      const accessAudits =
         mode === 'erasure'
-          ? applyFullTombstone(decoded)
-          : applyTombstone(decoded, compiled as CompiledFormVersion)
-      const buffer = Buffer.from(JSON.stringify(tombstoned), 'utf-8')
-      const reencrypted = await this.options.encryption.encrypt(submission.organizationId, buffer)
-      revision.data = reencrypted
-      revision.anonymizedAt = now
+          ? await em.find(FormAccessAudit, {
+              submissionId: submission.id,
+              organizationId: submission.organizationId,
+            })
+          : []
+
+      const alreadyFullyErased = mode === 'erasure' && Boolean(submission.erasedAt)
+      const pendingRevisions =
+        mode === 'erasure'
+          ? (alreadyFullyErased ? [] : revisions)
+          : revisions.filter((revision) => !revision.anonymizedAt)
+
+      let compiled: CompiledFormVersion | null = null
+      if (mode === 'sensitive' && pendingRevisions.length > 0) {
+        const formVersion = await em.findOne(FormVersion, {
+          id: submission.formVersionId,
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+        })
+        if (!formVersion) {
+          throw new AnonymizeServiceError('FORM_VERSION_NOT_FOUND', 'Form version not found.')
+        }
+        compiled = this.options.compiler.compile({
+          id: formVersion.id,
+          updatedAt: formVersion.updatedAt,
+          schema: formVersion.schema,
+          uiSchema: formVersion.uiSchema,
+        })
+      }
+
+      let anonymizedCount = 0
+      const now =
+        mode === 'erasure'
+          ? (submission.erasedAt ?? new Date())
+          : (submission.anonymizedAt ?? new Date())
+      const keyVersion =
+        pendingRevisions.length > 0 && typeof this.options.encryption.currentKeyVersion === 'function'
+          ? await this.options.encryption.currentKeyVersion(submission.organizationId)
+          : null
+
+      for (const revision of pendingRevisions) {
+        const ciphertext = Buffer.isBuffer(revision.data)
+          ? revision.data
+          : Buffer.from(revision.data as Uint8Array)
+        let plaintext: Buffer
+        try {
+          plaintext = await this.options.encryption.decrypt(submission.organizationId, ciphertext)
+        } catch (error) {
+          throw new AnonymizeServiceError(
+            'REVISION_DECRYPT_FAILED',
+            error instanceof Error ? error.message : 'Failed to decrypt submission revision.',
+          )
+        }
+        let decodedRaw: unknown
+        try {
+          decodedRaw = JSON.parse(plaintext.toString('utf-8'))
+        } catch {
+          throw new AnonymizeServiceError(
+            'INVALID_REVISION_PAYLOAD',
+            'Submission revision payload is not valid JSON.',
+          )
+        }
+        if (typeof decodedRaw !== 'object' || decodedRaw === null || Array.isArray(decodedRaw)) {
+          throw new AnonymizeServiceError(
+            'INVALID_REVISION_PAYLOAD',
+            'Submission revision payload must be a JSON object.',
+          )
+        }
+        const decoded = decodedRaw as Record<string, unknown>
+        const tombstoned =
+          mode === 'erasure'
+            ? applyFullTombstone(decoded)
+            : applyTombstone(decoded, compiled as CompiledFormVersion)
+        const buffer = Buffer.from(JSON.stringify(tombstoned), 'utf-8')
+        const reencrypted = await this.options.encryption.encrypt(submission.organizationId, buffer)
+        revision.data = reencrypted
+        if (keyVersion !== null) {
+          revision.encryptionKeyVersion = keyVersion
+        }
+        revision.anonymizedAt = now
+        if (mode === 'erasure') {
+          revision.changeSummary = null
+        }
+        anonymizedCount += 1
+      }
+
+      const fileIdSet = new Set<string>()
+      for (const attachment of attachments) {
+        if (attachment.fileId) {
+          fileIdSet.add(attachment.fileId)
+        }
+        attachment.removedAt = attachment.removedAt ?? now
+        attachment.payloadInline = null
+        attachment.fileId = null
+        attachment.contentType = null
+        attachment.filename = null
+        attachment.sizeBytes = null
+        attachment.uploadedBy = null
+      }
+
+      for (const invitation of invitations) {
+        invitation.recipientEmail = null
+        invitation.recipientName = null
+        invitation.recipientRef = null
+        if (mode === 'erasure') {
+          invitation.lastError = null
+          invitation.tokenHash = null
+        }
+      }
+
+      for (const audit of accessAudits) {
+        audit.ip = null
+        audit.ua = null
+      }
+
+      const submissionAnonymizedAt =
+        mode === 'erasure'
+          ? (alreadyFullyErased ? (submission.anonymizedAt ?? now) : now)
+          : now
+      submission.anonymizedAt = submissionAnonymizedAt
       if (mode === 'erasure') {
-        revision.changeSummary = null
+        submission.erasedAt = submission.erasedAt ?? now
       }
-      anonymizedCount += 1
-    }
+      submission.pdfSnapshotAttachmentId = null
+      submission.submitMetadata =
+        mode === 'erasure'
+          ? {
+              anonymized_at: submissionAnonymizedAt.toISOString(),
+              erasure_mode: 'erasure',
+            }
+          : {
+              anonymized_at: submissionAnonymizedAt.toISOString(),
+            }
+      await em.flush()
 
-    const fileIdSet = new Set<string>()
-    if (submission.pdfSnapshotAttachmentId) {
-      fileIdSet.add(submission.pdfSnapshotAttachmentId)
-    }
-    for (const attachment of attachments) {
-      if (attachment.fileId) {
-        fileIdSet.add(attachment.fileId)
+      return {
+        revisionsAnonymized: anonymizedCount,
+        submissionAnonymizedAt,
+        ...(mode === 'erasure'
+          ? {
+              submissionErasedAt: submission.erasedAt ?? now,
+              filesToDelete: Array.from(fileIdSet),
+            }
+          : {}),
       }
-      attachment.removedAt = attachment.removedAt ?? now
-      attachment.payloadInline = null
-      attachment.fileId = null
-      attachment.contentType = null
-      attachment.filename = null
-      attachment.sizeBytes = null
-      attachment.uploadedBy = null
     }
 
-    for (const invitation of invitations) {
-      invitation.recipientEmail = null
-      invitation.recipientName = null
-      invitation.recipientRef = null
+    if (typeof this.options.em.transactional === 'function') {
+      return this.options.em.transactional((txEm) => run(txEm))
     }
-
-    for (const audit of accessAudits) {
-      audit.ip = null
-      audit.ua = null
-    }
-
-    submission.anonymizedAt = now
-    submission.pdfSnapshotAttachmentId = null
-    submission.submitMetadata =
-      mode === 'erasure'
-        ? {
-            anonymized_at: now.toISOString(),
-            erasure_mode: 'erasure',
-          }
-        : {
-            anonymized_at: now.toISOString(),
-          }
-    await em.flush()
-
-    return {
-      revisionsAnonymized: anonymizedCount,
-      submissionAnonymizedAt: now,
-      ...(mode === 'erasure' ? { filesToDelete: Array.from(fileIdSet) } : {}),
-    }
+    return run(this.options.em)
   }
 }
 

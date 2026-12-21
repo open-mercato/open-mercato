@@ -401,9 +401,9 @@ export type SearchIndexSource = {
 export type SearchFieldPolicy = {
   /** Fields safe to send to external providers (fuzzy searchable) */
   searchable?: string[]
-  /** Fields for hash-based search only (encrypted/sensitive) */
+  /** Omit these fields from plaintext fulltext and vector field selection for hash-based lookup. Token indexing applies its own policy. */
   hashOnly?: string[]
-  /** Fields to exclude from all search */
+  /** Omit these fields from fulltext and vector field selection. Use OM_SEARCH_FIELD_BLOCKLIST to exclude fields from search_tokens. */
   excluded?: string[]
   /** Exact field names (case-insensitive) excluded from search_tokens when plaintext and routed via SQL ILIKE bypass */
   enumFields?: string[]

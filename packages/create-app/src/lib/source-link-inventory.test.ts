@@ -268,15 +268,20 @@ test('the inventory covers exactly the checked topic registry, in both direction
     assert.equal(record.requirement, topic?.requirement)
   }
   assert.equal(inventory.derived.recordCount, inventory.records.length)
-  assert.equal(inventory.derived.sourceRequiredCount, 146)
-  assert.equal(inventory.records.length, 172)
-  assert.equal(inventory.derived.renderedLinkCount, 148)
+  const privacyExample = recordFor(inventory, 'guides/privacy:.ai/guides/privacy-bookings-example.md')
+  assert.equal(privacyExample.requirement, 'source-required')
+  assert.equal(privacyExample.originAsset, '.ai/guides/privacy.md')
+  assert.equal(privacyExample.href, 'privacy-bookings-example.md')
+  assert.equal(privacyExample.resolvedPath, '.ai/guides/privacy-bookings-example.md')
+  assert.equal(inventory.derived.sourceRequiredCount, 151)
+  assert.equal(inventory.records.length, 177)
+  assert.equal(inventory.derived.renderedLinkCount, 153)
 })
 
 test('every source-required record resolves to a file a generated app really contains', () => {
   const inventory = checkedInventory()
   const sourceRequired = inventory.records.filter((record) => record.requirement === 'source-required')
-  assert.equal(sourceRequired.length, 146)
+  assert.equal(sourceRequired.length, 151)
   for (const record of sourceRequired) {
     assert.ok(record.href, `${record.topicId} must record the exact rendered href`)
 
@@ -470,6 +475,7 @@ test('capability joins come from the example surface inventory, not from the top
     [
       '.ai/guides/customers-calendar.md',
       '.ai/guides/infrastructure-providers.md',
+      '.ai/guides/privacy-bookings-example.md',
       '.ai/guides/privacy.md',
       '.ai/skills/om-data-model-design/references/sensitive-data.md',
       '.ai/skills/om-system-extension/references/extension-branches.md',
@@ -501,10 +507,14 @@ test('capability joins come from the example surface inventory, not from the top
       'src/modules/example/references/surface-inventory.json',
       'src/modules/example/references/surface-map.md',
       'src/providers/cache.ts',
+      'src/providers/event-transport.ts',
+      'src/providers/fulltext.ts',
       'src/providers/kms.ts',
       'src/providers/queue.example.ts',
       'src/providers/scheduler.ts',
       'src/providers/search-token.ts',
+      'src/providers/storage.ts',
+      'src/providers/vector.ts',
     ],
   )
 })

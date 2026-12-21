@@ -105,6 +105,7 @@ function makeRepoStub(initialRow: AiPendingAction) {
   return {
     setStatus,
     getById: jest.fn(async () => row),
+    getByIdForApprover: jest.fn(async () => row),
     get current() {
       return row
     },
@@ -179,6 +180,30 @@ describe('executePendingActionConfirm', () => {
     }
   })
 
+  it('returns the localized lost-claim result when an approver loses a non-agent confirm race', async () => {
+    const repo = makeRepoStub(makeAction({ channel: 'mcp' as never, status: 'expired' }))
+    const handler = jest.fn()
+    const emitEvent = jest.fn()
+    const result = await executePendingActionConfirm({
+      action: makeAction({ channel: 'mcp' as never, status: 'pending' }),
+      agent: null,
+      tool: makeTool({ handler }),
+      ctx: { ...makeCtx(), userId: 'approver-2' },
+      repo: repo as unknown as AiPendingActionRepository,
+      emitEvent,
+    })
+    expect(result.ok).toBe(false)
+    expect(result.action.status).toBe('expired')
+    expect(result.executionResult.error?.code).toBe('invalid_status')
+    expect(repo.getByIdForApprover).toHaveBeenCalledWith(
+      'pa_1',
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+      { userId: 'approver-2', canApproveAny: true },
+    )
+    expect(handler).not.toHaveBeenCalled()
+    expect(emitEvent).not.toHaveBeenCalled()
+  })
+
   it('transitions pending → confirmed → executing → confirmed on handler success and emits typed ai.action.confirmed', async () => {
     const repo = makeRepoStub(makeAction())
     const emitEvent = jest.fn().mockResolvedValue(undefined)
@@ -230,15 +255,18 @@ describe('executePendingActionConfirm', () => {
   })
 
   it('transitions pending → confirmed → executing → failed on handler throw and emits typed failure payload', async () => {
-    const repo = makeRepoStub(makeAction())
+    const action = makeAction({ normalizedInput: { title: 'Submitted' } })
+    const repo = makeRepoStub(action)
     const emitEvent = jest.fn().mockResolvedValue(undefined)
     const throwingTool = makeTool({
-      handler: async () => {
+      inputSchema: z.object({ title: z.string(), label: z.string().default('Schema default') }),
+      handler: async (input) => {
+        expect(input).toEqual({ title: 'Submitted' })
         throw new Error('db constraint')
       },
     })
     const result = await executePendingActionConfirm({
-      action: makeAction(),
+      action,
       agent: makeAgent(),
       tool: throwingTool,
       ctx: makeCtx(),
@@ -251,7 +279,12 @@ describe('executePendingActionConfirm', () => {
       'executing',
       'failed',
     ])
-    expect(result.executionResult.error).toMatchObject({ code: 'handler_error', message: 'db constraint' })
+    expect(result.executionResult.error).toMatchObject({
+      code: 'handler_error',
+      message: 'db constraint',
+      input: { title: 'Submitted' },
+    })
+    expect(result.executionResult.error?.input).not.toHaveProperty('label')
     expect(emitEvent).toHaveBeenCalledTimes(1)
     const [emittedId, emittedPayload] = emitEvent.mock.calls[0] as [
       'ai.action.confirmed',
@@ -262,6 +295,70 @@ describe('executePendingActionConfirm', () => {
     expect(emittedPayload.executionResult).toMatchObject({
       error: { code: 'handler_error', message: 'db constraint' },
     })
+  })
+
+  it('records an opaque returned failure without persisting or emitting tool diagnostics', async () => {
+    const action = makeAction()
+    const repo = makeRepoStub(action)
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+    const tool = makeTool({
+      handler: async () => ({
+        ok: false,
+        recordId: 'private result',
+        issues: [{ code: 'execution_failed', message: 'private diagnostic', details: { marker: 'private details' } }],
+        error: { code: 'private_code', message: 'private error' },
+        records: [{ recordId: 'private row', error: { code: 'private_code', message: 'private row error' } }],
+      }),
+    })
+    const result = await executePendingActionConfirm({
+      action,
+      agent: makeAgent(),
+      tool,
+      ctx: makeCtx(),
+      repo: repo as unknown as AiPendingActionRepository,
+      emitEvent,
+    })
+
+    const expected = { error: { code: 'execution_failed', message: 'The action was approved but failed while running.' } }
+    expect(result.ok).toBe(false)
+    expect(repo.setStatus.mock.calls.map((call) => call[1])).toEqual(['confirmed', 'executing', 'failed'])
+    expect(repo.current.executionResult).toEqual(expected)
+    expect(repo.current.failedRecords).toBeNull()
+    expect(result.executionResult).toEqual(expected)
+    expect(emitEvent).toHaveBeenCalledTimes(1)
+    expect(emitEvent).toHaveBeenCalledWith(
+      PENDING_ACTION_CONFIRMED_EVENT_ID,
+      expect.objectContaining({ status: 'failed', executionResult: expected }),
+    )
+  })
+
+  it.each([
+    ['workflows.start_test_run', 'e3107d8f-7a17-4cb0-a3e0-b13e745f5a26', { recordId: 'e3107d8f-7a17-4cb0-a3e0-b13e745f5a26' }],
+    ['workflows.start_test_run', 'invalid reference', {}],
+    ['other_tool', 'e3107d8f-7a17-4cb0-a3e0-b13e745f5a26', {}],
+  ])('projects only a supported dry-run reference from %s (%s)', async (name, instanceId, expected) => {
+    const action = makeAction({ toolName: name })
+    const repo = makeRepoStub(action)
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+    const result = await executePendingActionConfirm({
+      action,
+      agent: makeAgent(),
+      tool: makeTool({
+        name,
+        handler: async () => ({ ok: true, isDryRun: true, instanceId, wouldDo: [{ context: 'private result' }] }),
+      }),
+      ctx: makeCtx(),
+      repo: repo as unknown as AiPendingActionRepository,
+      emitEvent,
+    })
+
+    expect(result.ok).toBe(true)
+    expect(result.executionResult).toEqual(expected)
+    expect(repo.current.executionResult).toEqual(expected)
+    expect(emitEvent).toHaveBeenCalledWith(
+      PENDING_ACTION_CONFIRMED_EVENT_ID,
+      expect.objectContaining({ status: 'confirmed', executionResult: expected }),
+    )
   })
 
   it('idempotent: calling twice on already-confirmed row returns prior result without re-executing', async () => {
@@ -384,12 +481,14 @@ describe('executePendingActionConfirm', () => {
     expect(firstCallExtra).toMatchObject({ failedRecords: failed })
   })
 
-  it('Step 5.18 — batch handler returns per-record failures: merged into row.failedRecords[]', async () => {
+  it.each([undefined, false])('keeps mixed batch results confirmed when the handler returns ok=%s', async (ok) => {
     const repo = makeRepoStub(makeAction({ toolName: 'catalog.bulk_update_products' }))
     const emitEvent = jest.fn().mockResolvedValue(undefined)
     const batchTool = makeTool({
       name: 'catalog.bulk_update_products',
+      isBulk: true,
       handler: async () => ({
+        ok,
         commandName: 'catalog.products.update',
         records: [
           { recordId: 'p-1', status: 'updated', before: { title: 'A' }, after: { title: 'A*' } },

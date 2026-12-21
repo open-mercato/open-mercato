@@ -192,18 +192,19 @@ test('production Docker stage includes the telemetry workspace before focusing d
   assert.ok(runnerManifestCopyIndex >= 0 && runnerManifestCopyIndex < productionFocusIndex, 'expected staged manifests before production focus')
 })
 
-test('Docker stages install and seed the default npm cache and queue providers', async () => {
-  const [dockerfile, cacheManifest, queueManifest, entrypoint, ...composeFiles] = await Promise.all([
+test('Docker stages install and seed the default npm cache, queue, and rate-limit providers', async () => {
+  const [dockerfile, cacheManifest, queueManifest, sharedManifest, entrypoint, ...composeFiles] = await Promise.all([
     readFile(path.join(repoRoot, 'Dockerfile'), 'utf8'),
     readFile(path.join(repoRoot, 'packages/cache/package.json'), 'utf8'),
     readFile(path.join(repoRoot, 'packages/queue/package.json'), 'utf8'),
+    readFile(path.join(repoRoot, 'packages/shared/package.json'), 'utf8'),
     readFile(path.join(repoRoot, 'docker/scripts/dev-entrypoint.sh'), 'utf8'),
     readFile(path.join(repoRoot, 'docker-compose.fullapp.dev.yml'), 'utf8'),
     readFile(path.join(repoRoot, 'starters/docker/compose.fullapp.dev.yml'), 'utf8'),
   ])
-  const defaultPackages = [cacheManifest, queueManifest]
+  const defaultPackages = [cacheManifest, queueManifest, sharedManifest]
     .flatMap((source) => Object.keys(JSON.parse(source).dependencies))
-    .filter((dependency) => /^@open-mercato\/(cache|queue)-provider-/.test(dependency))
+    .filter((dependency) => /^@open-mercato\/(cache|queue|rate-limit)-provider-/.test(dependency))
     .map((dependency) => dependency.slice('@open-mercato/'.length))
   const builderStage = extractStage(dockerfile, 'builder')
   const runnerStage = extractStage(dockerfile, 'runner')
@@ -240,11 +241,15 @@ test('production focus can resolve optional queue driver workspace dependencies'
   assert.ok(runnerManifestCopyIndex >= 0 && runnerManifestCopyIndex < productionFocus, 'runner must copy staged manifests before production focus')
 
   const directories = await readdir(path.join(repoRoot, 'packages'))
-  for (const packageName of directories.filter((name) => name.startsWith('enterprise-queue-'))) {
+  for (const packageName of directories.filter((name) => name.startsWith('enterprise-queue-') || name.startsWith('enterprise-storage-'))) {
     const workspace = `packages/${packageName}`
     const builderManifestIndex = builderStage.indexOf(`COPY ${workspace}/package.json ./${workspace}/`)
     assert.ok(builderManifestIndex >= 0 && builderManifestIndex < stageManifestsIndex, `${packageName} must be staged into /tmp/manifests for opt-in app dependencies`)
   }
+  assert.ok(
+    dockerfile.includes('COPY --from=dev-build /app/packages/storage-provider-local/dist /opt/prebuilt/dist/storage-provider-local'),
+    'storage-provider-local must be copied into /opt/prebuilt/dist for dev volume seeding',
+  )
 })
 
 test('preview build stages provide the upstream guides required by package builds', async () => {

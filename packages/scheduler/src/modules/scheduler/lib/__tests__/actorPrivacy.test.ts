@@ -1,4 +1,4 @@
-import { ScheduledJob } from '../../data/entities'
+import { ScheduledJob, ScheduledJobExecution, ScheduledJobOccurrence } from '../../data/entities'
 import { createActorPrivacyHandler } from '../actorPrivacy'
 
 it('accounts for both scoped schedule actor references during staff erasure', async () => {
@@ -14,14 +14,23 @@ it('accounts for both scoped schedule actor references during staff erasure', as
   const preview = await handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })
   expect(preview.blockers).toEqual([
     expect.objectContaining({ table: 'scheduled_jobs', count: 1, requiresRootRef: subject }),
+    expect.objectContaining({ table: 'scheduled_job_occurrences', count: 1, requiresRootRef: subject }),
+    expect.objectContaining({ table: 'scheduled_job_executions', count: 1, requiresRootRef: subject }),
   ])
   const fallback = await handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete', fallbackToAnonymize: true })
   expect(fallback.blockers).toEqual([])
   expect(fallback.retained).toEqual([
     expect.objectContaining({ table: 'scheduled_jobs', count: 1, requiresRootRef: subject }),
+    expect.objectContaining({ table: 'scheduled_job_occurrences', count: 1, requiresRootRef: subject }),
+    expect.objectContaining({ table: 'scheduled_job_executions', count: 1, requiresRootRef: subject }),
   ])
   expect(count).toHaveBeenCalledWith(ScheduledJob, {
     ...scope,
     $or: [{ createdByUserId: subject.id }, { updatedByUserId: subject.id }],
   })
+  expect(count).toHaveBeenCalledWith(ScheduledJobOccurrence, {
+    ...scope,
+    $or: [{ triggeredByUserId: subject.id }, { resolvedByUserId: subject.id }],
+  })
+  expect(count).toHaveBeenCalledWith(ScheduledJobExecution, { ...scope, triggeredByUserId: subject.id })
 })

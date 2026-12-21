@@ -258,4 +258,80 @@ describeWithPostgres('sales document undo against PostgreSQL', () => {
     expect(await readLine(afterRetry)).toBeNull()
     expect(await afterRetry.findOne(ActionLog, { id: log.id })).toMatchObject({ executionState: 'undone', undoToken: null })
   })
+
+  it.each(['snapshot', 'legacy envelope'] as const)('restores a deleted credit memo and its lines from the %s', async (storage) => {
+    const em = orm.em.fork()
+    const scope = { organizationId: randomUUID(), tenantId: randomUUID() }
+    const actorUserId = randomUUID()
+    const invoice = em.create(SalesInvoice, {
+      ...scope, invoiceNumber: randomUUID(), currencyCode: 'USD',
+    }, { partial: true })
+    const memo = em.create(SalesCreditMemo, {
+      ...scope,
+      invoice,
+      creditMemoNumber: randomUUID(),
+      currencyCode: 'USD',
+      reason: 'Corrected service charge',
+      grandTotalGrossAmount: '12.30',
+    }, { partial: true })
+    const line = em.create(SalesCreditMemoLine, {
+      ...scope, creditMemo: memo, currencyCode: 'USD', name: 'Service', totalGrossAmount: '12.30',
+    }, { partial: true })
+    await em.flush()
+
+    const bus = new CommandBus()
+    const markChange = jest.fn()
+    const context = () => {
+      const requestEm = orm.em.fork()
+      return {
+        container: createContainer().register({
+          em: asValue(requestEm),
+          actionLogService: asValue(new ActionLogService(requestEm)),
+          dataEngine: asValue({ markOrmEntityChange: markChange, flushOrmEntityChanges: jest.fn() }),
+        }),
+        auth: { sub: actorUserId, tenantId: scope.tenantId, orgId: scope.organizationId },
+        organizationScope: null,
+        selectedOrganizationId: scope.organizationId,
+        organizationIds: [scope.organizationId],
+      }
+    }
+    const identifiers = { ...scope, id: memo.id }
+    const { logEntry } = await bus.execute('sales.credit_memos.delete', { input: identifiers, ctx: context() })
+    const reader = orm.em.fork()
+    const entry = await reader.findOneOrFail(ActionLog, { id: logEntry!.id!, ...scope })
+    const undoToken = entry.undoToken!
+    expect(undoToken).toBeTruthy()
+    if (storage === 'legacy envelope') {
+      entry.commandPayload = { ...entry.commandPayload, undo: { before: entry.snapshotBefore } }
+      entry.snapshotBefore = null
+      await reader.flush()
+    }
+
+    expect(await reader.findOne(SalesCreditMemo, { ...identifiers, deletedAt: null })).toBeNull()
+    expect(await reader.count(SalesCreditMemoLine, { ...scope, creditMemo: memo.id })).toBe(1)
+    markChange.mockClear()
+    await bus.undo(undoToken, context())
+
+    const restoredReader = orm.em.fork()
+    const restored = await restoredReader.findOneOrFail(SalesCreditMemo, { ...identifiers, deletedAt: null })
+    expect(restored).toMatchObject({
+      id: memo.id,
+      createdAt: memo.createdAt,
+      creditMemoNumber: memo.creditMemoNumber,
+      currencyCode: memo.currencyCode,
+      reason: memo.reason,
+      grandTotalGrossAmount: expect.stringMatching(/^12\.30*$/),
+    })
+    expect(restored.invoice?.id).toBe(invoice.id)
+    expect(await restoredReader.find(SalesCreditMemoLine, { ...scope, creditMemo: memo.id })).toEqual([
+      expect.objectContaining({ id: line.id, name: line.name, totalGrossAmount: expect.stringMatching(/^12\.30*$/) }),
+    ])
+    expect(await restoredReader.findOne(ActionLog, { id: entry.id })).toMatchObject({
+      executionState: 'undone', undoToken: null,
+    })
+    expect(markChange).toHaveBeenCalledTimes(1)
+    expect(markChange).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'created', identifiers, indexer: { entityType: 'sales:sales_credit_memo' },
+    }))
+  })
 })

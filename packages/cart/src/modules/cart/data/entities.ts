@@ -1,11 +1,16 @@
 import { OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, ManyToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Embedded, Entity, Index, ManyToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 
 export type CartChannel = 'storefront' | 'pos' | 'pay_link' | 'agent' | 'api'
 export type CartKind = 'basket' | 'proposal'
+export type CartLockPurpose = 'order' | 'quote'
+export type CartConvertedDocumentKind = 'order' | 'quote'
+
 export type CartStatus = 'active' | 'locked' | 'converted' | 'abandoned' | 'expired' | 'merged'
 export type CartTaxMode = 'gross' | 'net'
+export type CartLineUnitPriceOverrideBasis = 'net' | 'gross'
 
 export type CartLineOrigin = 'customer' | 'promotion'
 export type CartLineFlagState = 'product_unavailable'
@@ -43,6 +48,8 @@ export type CartMergeOutcomeEntry = {
 @Index({ name: 'carts_tenant_status_expires_idx', properties: ['tenantId', 'status', 'expiresAt'] })
 @Index({ name: 'carts_tenant_status_activity_idx', properties: ['tenantId', 'status', 'lastActivityAt'] })
 @Index({ name: 'carts_tenant_status_resolved_idx', properties: ['tenantId', 'status', 'resolvedAt'] })
+@Index({ name: 'carts_tenant_status_grand_total_idx', properties: ['tenantId', 'status', 'grandTotalGrossAmount'] })
+@Index({ name: 'carts_tenant_org_kind_activity_idx', properties: ['tenantId', 'organizationId', 'kind', 'lastActivityAt'] })
 @Index({
   // Partial index backing "what has been proposed to this buyer and is still live"
   // (§4.1) — only proposal carts carry a non-null proposed_to_cart_id in the first place,
@@ -75,6 +82,12 @@ export class Cart {
     | 'lockedAt'
     | 'lockExpiresAt'
     | 'checkoutSessionId'
+    | 'lockPurpose'
+    | 'checkoutAttempt'
+    | 'convertedCheckoutAttempt'
+    | 'convertedDocumentId'
+    | 'convertedDocumentKind'
+    | 'grandTotalGrossAmount'
     | 'resolvedAt'
     | 'createdAt'
     | 'updatedAt'
@@ -112,8 +125,8 @@ export class Cart {
   // (`set null`, which Postgres would reject anyway the moment it tried to null this
   // column on a row where kind = 'proposal', since that violates the CHECK constraint —
   // but as a confusing cross-table CHECK failure rather than a direct FK error). Carts
-  // are never hard-deleted except by the 90-day purge sweeper (§12), which already
-  // excludes carts a live proposal still points at, so this constraint never actually
+  // are never hard-deleted except by the 90-day purge sweeper (§12), which skips every
+  // cart another cart's `proposedToCartId` still references, so this constraint never
   // fires in practice.
   @ManyToOne(() => Cart, { fieldName: 'proposed_to_cart_id', nullable: true, mapToPk: true, deleteRule: 'restrict' })
   proposedToCartId?: string | null
@@ -175,6 +188,19 @@ export class Cart {
   @Property({ name: 'totals_computed_at', type: Date })
   totalsComputedAt!: Date
 
+  // Read-only sort projection of `totals` for the admin list (§4.1, §10.2), computed by
+  // Postgres from the exact key first. Unbounded `numeric`, so no total overflows a cart write.
+  // Its currency is `currency_code`; no code writes it or computes with it.
+  @Property({
+    name: 'grand_total_gross_amount',
+    type: 'string',
+    columnType: 'numeric',
+    nullable: true,
+    generated: (cols) =>
+      `(coalesce(${cols.totals}->>'grandTotalGrossAmountExact', ${cols.totals}->>'grandTotalGrossAmount')::numeric) stored`,
+  })
+  grandTotalGrossAmount?: string | null
+
   @Property({ name: 'promotion_effects', type: 'jsonb', nullable: true })
   promotionEffects?: unknown
 
@@ -212,6 +238,27 @@ export class Cart {
 
   @Property({ name: 'checkout_session_id', type: 'text', nullable: true })
   checkoutSessionId?: string | null
+
+  // §4.1 (rev 10.1 — D-R5-CA3): set by a fresh `cart.lock`, cleared with the other lock
+  // columns on unlock and timeout; `cart.markConverted` checks the outcome against it.
+  @Property({ name: 'lock_purpose', type: 'text', nullable: true })
+  lockPurpose?: CartLockPurpose | null
+
+  // §4.1/§9.1 (rev 10.2 — D-R5-CA14): the lock holder's checkout attempt, matched with
+  // `checkout_session_id` as one pair; null on an unversioned lock.
+  @Property({ name: 'checkout_attempt', type: 'integer', nullable: true })
+  checkoutAttempt?: number | null
+
+  // §4.1/§9.1 (D-R5-CA12, D-R5-CA14): the conversion identity a replay is matched against.
+  // `carts_converted_document_check` keeps the document pair both null or both set.
+  @Property({ name: 'converted_checkout_attempt', type: 'integer', nullable: true })
+  convertedCheckoutAttempt?: number | null
+
+  @Property({ name: 'converted_document_id', type: 'uuid', nullable: true })
+  convertedDocumentId?: string | null
+
+  @Property({ name: 'converted_document_kind', type: 'text', nullable: true })
+  convertedDocumentKind?: CartConvertedDocumentKind | null
 
   // (rev 9 — Q6/D-R4-20, C8) Set when a cart leaves `active` for any terminal-for-purge
   // reason; purge-expired-carts counts the 90-day retention window from here, not expires_at.
@@ -268,6 +315,8 @@ export class CartLine {
     | 'priceKindId'
     | 'priceRowId'
     | 'priceTierMinQuantity'
+    | 'unitPriceOverride'
+    | 'unitPriceOverrideBasis'
     | 'discountTotalNet'
     | 'promotionId'
     | 'origin'
@@ -341,6 +390,15 @@ export class CartLine {
 
   @Property({ name: 'price_tier_min_quantity', type: 'integer', nullable: true })
   priceTierMinQuantity?: number | null
+
+  // (rev 10.12 — D-R5-19, D-CA2b-1) A merchant-fixed unit price in the cart's currency, on
+  // `unitPriceOverrideBasis`. Written only by `cart.lines.add` on the trusted pay-link seeding
+  // path (§6a.4); catalog re-resolution never replaces it (§4.2).
+  @Embedded(() => MoneyColumns, { prefix: 'unit_price_override_', nullable: true })
+  unitPriceOverride?: MoneyColumns | null
+
+  @Property({ name: 'unit_price_override_basis', type: 'text', nullable: true })
+  unitPriceOverrideBasis?: CartLineUnitPriceOverrideBasis | null
 
   @Property({ name: 'priced_at', type: Date })
   pricedAt!: Date

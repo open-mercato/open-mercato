@@ -1,5 +1,8 @@
 import type { CrudFieldOption } from '@open-mercato/ui/backend/CrudForm'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
+import { CATALOG_VARIANT_LABELS_ENDPOINT } from './catalogVariantLookup'
 import {
   buildQuery,
   loadCatalogVariantOptions,
@@ -20,10 +23,20 @@ type InventoryLotListRow = {
   expires_at?: string | null
 }
 
+const OPTIONAL_LOOKUP_HEADERS = { 'x-om-forbidden-redirect': '0' }
+type LabelLookupOptions = { throwOnFailure: true }
+
+function assertLabelLookupSucceeded(status: number): void {
+  if (status !== 403 && status !== 404) {
+    throw new Error(`[internal] WMS label lookup failed with HTTP ${status}`)
+  }
+}
+
 async function loadCrudOptionsByIds<T>(
   endpoint: string,
   ids: string[],
   mapItem: (item: T) => CrudFieldOption | null,
+  options?: LabelLookupOptions,
 ): Promise<CrudFieldOption[]> {
   const normalizedIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
   if (normalizedIds.length === 0) return []
@@ -32,27 +45,51 @@ async function loadCrudOptionsByIds<T>(
     pageSize: normalizedIds.length,
     ids: normalizedIds.join(','),
   })
-  const call = await apiCall<PagedResponse<T>>(`${endpoint}?${params}`)
-  if (!call.ok) return []
+  const call = options
+    ? await apiCall<PagedResponse<T>>(`${endpoint}?${params}`, { headers: OPTIONAL_LOOKUP_HEADERS })
+    : await apiCall<PagedResponse<T>>(`${endpoint}?${params}`)
+  if (!call.ok) {
+    if (options) assertLabelLookupSucceeded(call.status)
+    return []
+  }
   return (call.result?.items ?? [])
     .map(mapItem)
     .filter((option): option is CrudFieldOption => option !== null)
 }
 
-export async function resolveCatalogVariantLabel(catalogVariantId: string): Promise<string | null> {
+function readStringList(value: unknown): string[] | null {
+  return Array.isArray(value) ? value.map((entry) => String(entry)) : null
+}
+
+function buildSilentForbiddenError(body: unknown): ForbiddenError {
+  const payload = body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
+  const message = typeof payload.error === 'string' ? payload.error : undefined
+  return new ForbiddenError(message, {
+    requiredFeatures: readStringList(payload.requiredFeatures),
+    requiredRoles: readStringList(payload.requiredRoles),
+  })
+}
+
+export async function resolveCatalogVariantLabel(catalogVariantId: string, options?: LabelLookupOptions): Promise<string | null> {
   const id = catalogVariantId.trim()
   if (!id) return null
   const params = buildQuery({ page: 1, pageSize: 1, id })
+  // Best-effort label: a 403 must not raise the global access-denied banner.
   const call = await apiCall<PagedResponse<{ id?: string | null; name?: string | null; sku?: string | null }>>(
-    `/api/catalog/variants?${params}`,
+    `${CATALOG_VARIANT_LABELS_ENDPOINT}?${params}`,
+    { headers: OPTIONAL_LOOKUP_HEADERS },
   )
-  if (!call.ok) return null
+  if (call.status === 403) throw buildSilentForbiddenError(call.result)
+  if (!call.ok) {
+    if (options) assertLabelLookupSucceeded(call.status)
+    return null
+  }
   const item = call.result?.items?.[0]
   if (!item) return null
   return item.sku?.trim() || item.name?.trim() || id
 }
 
-export async function resolveWarehouseLabel(warehouseId: string): Promise<string | null> {
+export async function resolveWarehouseLabel(warehouseId: string, options?: LabelLookupOptions): Promise<string | null> {
   const [option] = await loadCrudOptionsByIds<{ id?: string | null; name?: string | null; code?: string | null }>(
     '/api/wms/warehouses',
     [warehouseId],
@@ -61,11 +98,12 @@ export async function resolveWarehouseLabel(warehouseId: string): Promise<string
       if (!value) return null
       return { value, label: item.name || item.code || value }
     },
+    options,
   )
   return option?.label ?? null
 }
 
-export async function resolveLocationLabel(locationId: string): Promise<string | null> {
+export async function resolveLocationLabel(locationId: string, options?: LabelLookupOptions): Promise<string | null> {
   const [option] = await loadCrudOptionsByIds<{ id?: string | null; code?: string | null }>(
     '/api/wms/locations',
     [locationId],
@@ -74,6 +112,7 @@ export async function resolveLocationLabel(locationId: string): Promise<string |
       if (!value) return null
       return { value, label: item.code || value }
     },
+    options,
   )
   return option?.label ?? null
 }
@@ -113,7 +152,8 @@ export async function resolveCatalogVariantSku(catalogVariantId: string): Promis
   if (!id) return null
   const params = buildQuery({ page: 1, pageSize: 1, id })
   const call = await apiCall<PagedResponse<{ id?: string | null; sku?: string | null }>>(
-    `/api/catalog/variants?${params}`,
+    `${CATALOG_VARIANT_LABELS_ENDPOINT}?${params}`,
+    { headers: OPTIONAL_LOOKUP_HEADERS },
   )
   if (!call.ok) return null
   const sku = call.result?.items?.[0]?.sku?.trim()
@@ -125,17 +165,38 @@ type InventoryProfileListRow = {
   track_serial?: boolean | null
 }
 
+async function resolveCatalogProductIdForVariant(catalogVariantId: string): Promise<string | null> {
+  const params = buildQuery({ page: 1, pageSize: 1, id: catalogVariantId })
+  const call = await apiCall<PagedResponse<{ id?: string | null; product_id?: string | null }>>(
+    `/api/catalog/variants?${params}`,
+    { headers: OPTIONAL_LOOKUP_HEADERS },
+  )
+  if (!call.ok) return null
+  const productId = call.result?.items?.[0]?.product_id
+  return typeof productId === 'string' && productId.trim() ? productId.trim() : null
+}
+
 export async function loadInventoryProfileForVariant(
   catalogVariantId: string,
 ): Promise<InventoryProfileListRow | null> {
   const variantId = catalogVariantId.trim()
   if (!variantId) return null
-  const params = buildQuery({ page: 1, pageSize: 1, catalogVariantId: variantId })
-  const call = await apiCall<PagedResponse<InventoryProfileListRow>>(
-    `/api/wms/inventory-profiles?${params}`,
+  const variantParams = buildQuery({ page: 1, pageSize: 1, catalogVariantId: variantId })
+  const variantCall = await apiCall<PagedResponse<InventoryProfileListRow>>(
+    `/api/wms/inventory-profiles?${variantParams}`,
   )
-  if (!call.ok) return null
-  return call.result?.items?.[0] ?? null
+  if (!variantCall.ok) return null
+  const variantProfile = variantCall.result?.items?.[0]
+  if (variantProfile) return variantProfile
+
+  const catalogProductId = await resolveCatalogProductIdForVariant(variantId)
+  if (!catalogProductId) return null
+  const productParams = buildQuery({ page: 1, pageSize: 1, catalogProductId })
+  const productCall = await apiCall<PagedResponse<InventoryProfileListRow>>(
+    `/api/wms/inventory-profiles?${productParams}`,
+  )
+  if (!productCall.ok) return null
+  return productCall.result?.items?.[0] ?? null
 }
 
 export async function findLotIdByNumber(
@@ -472,6 +533,14 @@ export async function loadStagingLocationOptions(
   }
 }
 
+export async function hasStagingLocations(warehouseId: string): Promise<boolean> {
+  const [staging, dock] = await Promise.all([
+    loadLocationPage(warehouseId, { type: 'staging', isActive: true, pageSize: 1 }),
+    loadLocationPage(warehouseId, { type: 'dock', isActive: true, pageSize: 1 }),
+  ])
+  return [...(staging.items ?? []), ...(dock.items ?? [])].some(isLocationRowActive)
+}
+
 export async function loadZoneOptions(
   warehouseId: string,
   query?: string,
@@ -530,6 +599,13 @@ export async function resolveZoneWarehouseId(zoneId: string): Promise<string | n
   return option?.label ?? null
 }
 
+function fetchAssigneeUsers(params: string) {
+  return apiCall<PagedResponse<AuthUserListRow>>(
+    `/api/auth/users?${params}`,
+    { headers: OPTIONAL_LOOKUP_HEADERS },
+  ).catch(() => null)
+}
+
 export async function loadAssigneeOptions(
   query?: string,
   fallback?: { userId: string; label: string },
@@ -546,8 +622,8 @@ export async function loadAssigneeOptions(
     pageSize: 50,
     search: query?.trim() || undefined,
   })
-  const call = await apiCall<PagedResponse<AuthUserListRow>>(`/api/auth/users?${params}`)
-  if (!call.ok) {
+  const call = await fetchAssigneeUsers(params)
+  if (!call?.ok) {
     return {
       options: fallbackOption,
       canListUsers: false,
@@ -573,8 +649,8 @@ export async function loadAssigneeOptions(
 
 export async function resolveAssigneeLabel(userId: string): Promise<string | null> {
   const params = buildQuery({ page: 1, pageSize: 1, id: userId.trim() })
-  const call = await apiCall<PagedResponse<AuthUserListRow>>(`/api/auth/users?${params}`)
-  if (!call.ok) return null
+  const call = await fetchAssigneeUsers(params)
+  if (!call?.ok) return null
   const item = call.result?.items?.[0]
   if (!item?.id) return null
   const email = item.email?.trim() || item.id
@@ -647,6 +723,7 @@ export async function fetchCycleCountScopeEstimate(input: {
 
 export type InventoryBalanceLookupRow = {
   lot_id?: string | null
+  serial_number?: string | null
   quantity_on_hand?: string | number | null
   quantity_available?: number | null
 }
@@ -840,6 +917,7 @@ export type ScopeQueueItem = {
   locationCode: string
   catalogVariantId: string
   lotId: string | null
+  serialNumber: string | null
   expectedOnHand: number
 }
 
@@ -879,6 +957,7 @@ export async function buildCycleCountScopeQueue(input: {
     catalog_variant_id?: string | null
     location_id?: string | null
     lot_id?: string | null
+    serial_number?: string | null
     quantity_on_hand?: string | number | null
   }
 
@@ -900,6 +979,7 @@ export async function buildCycleCountScopeQueue(input: {
       const locationId = row.location_id?.trim()
       const variantId = row.catalog_variant_id?.trim()
       const lotId = row.lot_id?.trim() || null
+      const serialNumber = row.serial_number?.trim() || null
       const onHand = Number(row.quantity_on_hand ?? 0)
 
       if (!locationId || !variantId) continue
@@ -912,6 +992,7 @@ export async function buildCycleCountScopeQueue(input: {
         locationCode: bin?.code?.trim() ?? locationId,
         catalogVariantId: variantId,
         lotId,
+        serialNumber,
         expectedOnHand: onHand,
       })
     }
@@ -1016,19 +1097,23 @@ export async function fetchLocationCapacitySnapshot(input: {
   return { capacityUnits, totalOnHand }
 }
 
-export async function fetchBalanceOnHand(input: {
+type BalanceOnHandScope = {
   warehouseId: string
   locationId: string
   catalogVariantId: string
   lotId?: string | null
-}): Promise<number> {
+  serialNumber?: string | null
+}
+
+async function loadBalanceOnHandRows(input: BalanceOnHandScope, page = 1, pageSize = 20): Promise<InventoryBalanceLookupRow[]> {
   const params = buildQuery({
-    page: 1,
-    pageSize: 20,
+    page,
+    pageSize,
     warehouseId: input.warehouseId,
     locationId: input.locationId,
     catalogVariantId: input.catalogVariantId,
     lotId: input.lotId?.trim() || undefined,
+    serialNumber: input.serialNumber?.trim() || undefined,
   })
   const call = await apiCall<PagedResponse<InventoryBalanceLookupRow>>(
     `/api/wms/inventory/balances?${params}`,
@@ -1036,8 +1121,84 @@ export async function fetchBalanceOnHand(input: {
   if (!call.ok) {
     throw new BalanceLookupError()
   }
-  const row = selectBalanceLookupRow(call.result?.items ?? [], input.lotId)
+  return call.result?.items ?? []
+}
+
+export async function fetchBalanceOnHand(input: BalanceOnHandScope): Promise<number> {
+  const items = await loadBalanceOnHandRows(input)
+  const normalizedSerial = input.serialNumber?.trim()
+  let row: InventoryBalanceLookupRow | null
+  if (normalizedSerial) {
+    const normalizedLotId = normalizeBalanceLotId(input.lotId)
+    if (normalizedLotId) {
+      row = items.find((item) => normalizeBalanceLotId(item.lot_id) === normalizedLotId) ?? null
+    } else {
+      const lotIds = [
+        ...new Set(
+          items
+            .map((item) => normalizeBalanceLotId(item.lot_id))
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ]
+      if (lotIds.length > 0) {
+        throw new BalanceLookupError(
+          'Serial is stored in a lot; specify that lot.',
+          'LOT_REQUIRED',
+          lotIds,
+        )
+      }
+      row = items[0] ?? null
+    }
+  } else {
+    row = selectBalanceLookupRow(items, input.lotId)
+  }
   if (!row) return 0
   const onHand = Number(row.quantity_on_hand ?? 0)
   return Number.isFinite(onHand) ? onHand : 0
+}
+
+export async function fetchCycleCountOnHand(input: BalanceOnHandScope): Promise<string> {
+  const lotId = normalizeBalanceLotId(input.lotId)
+  const serialNumber = input.serialNumber?.trim() || null
+  const candidateLotIds = new Set<string>()
+  const pageSize = 100
+  for (let page = 1; ; page += 1) {
+    const items = await loadBalanceOnHandRows(input, page, pageSize)
+    if (page === 1 && items.length === 0) return '0'
+
+    const exactRows = items.filter((row) => {
+      const rowSerial = typeof row.serial_number === 'string' && row.serial_number.trim()
+        ? row.serial_number.trim()
+        : null
+      return rowSerial === serialNumber && normalizeBalanceLotId(row.lot_id) === lotId
+    })
+    if (exactRows.length > 0) {
+      const onHand = decimalStringSchema.safeParse(exactRows[0].quantity_on_hand)
+      if (exactRows.length === 1 && onHand.success) return onHand.data
+      throw new BalanceLookupError()
+    }
+
+    if (!lotId) {
+      for (const row of items) {
+        const rowSerial = typeof row.serial_number === 'string' && row.serial_number.trim()
+          ? row.serial_number.trim()
+          : null
+        if (serialNumber && rowSerial !== serialNumber) continue
+        const candidate = normalizeBalanceLotId(row.lot_id)
+        if (candidate) candidateLotIds.add(candidate)
+      }
+    }
+    if (items.length < pageSize) break
+  }
+  if (candidateLotIds.size > 0) {
+    throw new BalanceLookupError(
+      serialNumber
+        ? 'Serial is stored in a lot; specify that lot.'
+        : '[internal] Select the lot to count.',
+      'LOT_REQUIRED',
+      [...candidateLotIds],
+    )
+  }
+  if (serialNumber) return '0'
+  throw new BalanceLookupError()
 }

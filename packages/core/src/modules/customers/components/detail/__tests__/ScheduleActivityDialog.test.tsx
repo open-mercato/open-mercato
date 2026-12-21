@@ -6,6 +6,8 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/resolve'
+import { setClientDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-store'
 import { ScheduleActivityDialog } from '../ScheduleActivityDialog'
 import type { ScheduleActivityEditData } from '../schedule'
 import { calendarEventTypes } from '../../../calendar-event-types'
@@ -241,6 +243,25 @@ describe('ScheduleActivityDialog', () => {
     expect(payload).not.toHaveProperty('allDay')
     expect(payload).not.toHaveProperty('reminderMinutes')
     expect(payload).not.toHaveProperty('visibility')
+  })
+
+  it.each([null, 'Existing title'])('edits a composer task with title %s while preserving its historical schedule', async (title) => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog open onClose={() => undefined} entityId="owned-customer" entityType="person"
+        editData={{ id: 'composer-task', interactionType: 'task', title,
+          body: 'Call customer\nDiscuss pricing', occurredAt: '2025-11-15T10:00:00.000Z', scheduledAt: null }} />,
+    )
+    expect(screen.getByPlaceholderText('Activity title...')).toHaveValue(title ?? 'Call customer')
+    const updateButton = screen.getByRole('button', { name: /^Update activity$/ })
+    expect(updateButton).toBeEnabled()
+    await act(async () => { fireEvent.click(updateButton) })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload.title).toBe(title ?? 'Call customer')
+    expect(payload.body).toBe('Call customer\nDiscuss pricing')
+    expect(payload).not.toHaveProperty('status')
+    expect(payload).not.toHaveProperty('scheduledAt')
+    expect(payload).not.toHaveProperty('occurredAt')
   })
 
   it.each([null, '2025-11-15T10:00:23.456Z'])('preserves the untouched schedule %s on a reminder-only edit', async (scheduledAt) => {
@@ -564,22 +585,63 @@ describe('ScheduleActivityDialog', () => {
     expect(requestUrl.searchParams.get('excludeId')).toBe('11111111-1111-4111-8111-111111111111')
   })
 
-  it('passes the selected local timezone offset when checking conflicts', async () => {
-    jest.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-120)
+  describe('configured display zone (the zone the activity cards render in)', () => {
+    function lastSavedPayload() {
+      const requestInit = apiCallOrThrowMock.mock.calls.at(-1)?.[1] as { body?: string } | undefined
+      return JSON.parse(String(requestInit?.body ?? '{}')) as Record<string, unknown>
+    }
 
-    renderWithProviders(
-      <ScheduleActivityDialog
-        open
-        onClose={() => undefined}
-        entityId="person-1"
-        entityType="person"
-      />,
-    )
+    beforeEach(() => {
+      setClientDateLocaleSettings(resolveDateLocaleSettings({ tenant: { timeZone: 'Europe/Warsaw' }, env: {} }))
+      mockScheduleState = createScheduleState({ date: '2026-06-12', startTime: '10:00' })
+    })
 
-    await flushConflictCheck()
+    afterEach(() => setClientDateLocaleSettings(null))
 
-    const requestUrl = new URL(String(readApiResultOrThrowMock.mock.calls.at(-1)?.[0] ?? ''), 'http://localhost')
-    expect(requestUrl.searchParams.get('timezoneOffsetMinutes')).toBe('120')
+    it('sends the configured zone offset with the conflict check, whatever the device zone', async () => {
+      jest.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(300)
+      renderWithProviders(<ScheduleActivityDialog open onClose={() => undefined} entityId="person-1" entityType="person" />)
+
+      await flushConflictCheck()
+
+      const requestUrl = new URL(String(readApiResultOrThrowMock.mock.calls.at(-1)?.[0] ?? ''), 'http://localhost')
+      expect(requestUrl.searchParams.get('timezoneOffsetMinutes')).toBe('120')
+    })
+
+    it('names conflicts on the configured clock', async () => {
+      readApiResultOrThrowMock.mockResolvedValue({
+        ok: true,
+        result: {
+          hasConflicts: true,
+          conflicts: [
+            {
+              id: 'c-1',
+              title: 'Standup',
+              startTime: '08:00',
+              endTime: '08:30',
+              startsAt: '2026-06-12T08:00:00.000Z',
+              endsAt: '2026-06-12T08:30:00.000Z',
+              type: 'meeting',
+            },
+          ],
+        },
+      })
+      renderWithProviders(<ScheduleActivityDialog open onClose={() => undefined} entityId="person-1" entityType="person" />)
+
+      await flushConflictCheck()
+      await waitFor(() => expect(setConflictMock).toHaveBeenCalledWith(expect.stringMatching(/10:00.*10:30.*Standup/)))
+    })
+
+    it('saves the typed time as that wall clock in the configured zone', async () => {
+      renderWithProviders(<ScheduleActivityDialog open onClose={() => undefined} entityId="person-1" entityType="person" />)
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^Save activity$/ }))
+      })
+
+      expect(apiCallOrThrowMock).toHaveBeenCalled()
+      expect(lastSavedPayload().scheduledAt).toBe('2026-06-12T08:00:00.000Z')
+    })
   })
 
   describe('conflict warning envelope unwrap (#8047)', () => {
@@ -679,6 +741,53 @@ describe('ScheduleActivityDialog', () => {
     ).not.toThrow()
 
     expect(screen.getByText('Update activity')).toBeInTheDocument()
+  })
+
+  it('preserves a completed historical note schedule and visibility on a title-only edit', async () => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={() => undefined}
+        entityId="person-1"
+        entityType="person"
+        editData={{
+          id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          interactionType: 'note',
+          title: 'Historical note',
+          status: 'done',
+          scheduledAt: null,
+          occurredAt: '2026-11-10T13:00:00.000Z',
+          visibility: null,
+          body: 'Keep this body',
+        }}
+      />,
+    )
+    fireEvent.change(screen.getByDisplayValue('Historical note'), { target: { value: 'Renamed historical note' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload).toMatchObject({ title: 'Renamed historical note' })
+    for (const field of ['body', 'bodyFormat', 'scheduledAt', 'date', 'time', 'visibility', 'occurredAt', 'status']) {
+      expect(payload).not.toHaveProperty(field)
+    }
+  })
+
+  it('keeps visibility read-only when editing an existing public note', async () => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={() => undefined}
+        entityId="person-1"
+        entityType="person"
+        editData={{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', interactionType: 'note', title: 'Historical note', visibility: 'public' }}
+      />,
+    )
+    expect(screen.queryByText('Visibility')).not.toBeInTheDocument()
+    expect(screen.queryByDisplayValue('Public')).not.toBeInTheDocument()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload).not.toHaveProperty('visibility')
   })
 
   describe('undated backlog task (regression #5941)', () => {
@@ -1241,5 +1350,36 @@ describe('ScheduleActivityDialog', () => {
     )
 
     expect(screen.getByText('Save note')).toBeInTheDocument()
+  })
+
+  it('includes organizationId in the POST payload when scheduling on a child-organization record (#11959)', async () => {
+    const childOrgId = '22222222-2222-4222-8222-222222222222'
+    mockScheduleState = createScheduleState({
+      activityType: 'task' as const,
+      title: 'Child org follow-up',
+    })
+
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={() => undefined}
+        entityId="11111111-1111-4111-8111-111111111111"
+        dealId="33333333-3333-4333-8333-333333333333"
+        organizationId={childOrgId}
+        entityType="person"
+      />,
+    )
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Save task$/ }))
+    })
+
+    const postCall = apiCallOrThrowMock.mock.calls.find(
+      ([url, init]) => url === '/api/customers/interactions' && (init as RequestInit | undefined)?.method === 'POST',
+    )
+    expect(postCall).toBeDefined()
+    const body = JSON.parse(String((postCall![1] as RequestInit).body)) as Record<string, unknown>
+    expect(body.organizationId).toBe(childOrgId)
+    expect(body.dealId).toBe('33333333-3333-4333-8333-333333333333')
   })
 })

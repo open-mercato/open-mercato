@@ -132,14 +132,41 @@ function classifyGcsError(error: unknown, fallback: 'auth_failed' | 'permission_
   return new BackupStorageDriverError(fallback, `GCS operation failed: ${message}`, { cause: error })
 }
 
-export function createGcsDriverFromClient(
-  settings: GcsBackupStorageSettings,
-  storageClient: GcsStorageLike,
-): BackupStorageDriverInstance {
+function resolveGcsDescriptor(settings: GcsBackupStorageSettings) {
   const normalizedPrefix = normalizeStoragePrefix(settings.prefix, 'backups')
   const endpointHost = settings.endpoint ? extractEndpointHost(settings.endpoint) : null
   const timeoutMs = settings.timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS
   const fingerprint = computeGcsFingerprint(settings)
+
+  return {
+    providerId: GCS_PROVIDER_ID,
+    kind: 'gcs',
+    mode: 'remote',
+    label: `Google Cloud Storage · ${settings.bucket}`,
+    fingerprint,
+    timeoutMs,
+    capabilities: {
+      multipartUpload: true,
+      chunkVerification: true,
+      orphanedUploadCleanup: false,
+      atomicManifestPublish: true,
+    },
+    destination: {
+      bucket: settings.bucket,
+      prefix: normalizedPrefix,
+      endpointHost,
+    },
+  } satisfies BackupStorageTargetDescriptor
+}
+
+export function createGcsDriverFromClient(
+  settings: GcsBackupStorageSettings,
+  storageClient: GcsStorageLike,
+): BackupStorageDriverInstance {
+  const descriptor = resolveGcsDescriptor(settings)
+  const normalizedPrefix = descriptor.destination.prefix
+  const { timeoutMs } = descriptor
+
   const bucket = storageClient.bucket(settings.bucket)
 
   async function withDeadline<Result>(
@@ -163,25 +190,6 @@ export function createGcsDriverFromClient(
     }
   }
 
-  const descriptor: BackupStorageTargetDescriptor = {
-    providerId: GCS_PROVIDER_ID,
-    kind: 'gcs',
-    mode: 'remote',
-    label: `Google Cloud Storage · ${settings.bucket}`,
-    fingerprint,
-    timeoutMs,
-    capabilities: {
-      multipartUpload: true,
-      chunkVerification: true,
-      orphanedUploadCleanup: false,
-      atomicManifestPublish: true,
-    },
-    destination: {
-      bucket: settings.bucket,
-      prefix: normalizedPrefix,
-      endpointHost,
-    },
-  }
 
   const objectKey = (storagePrefix: string, relativePath: string): string => {
     const cleanPrefix = normalizeStoragePrefix(storagePrefix, normalizedPrefix)
@@ -354,6 +362,7 @@ export const gcsBackupStorageDriver = defineBackupStorageDriver<GcsBackupStorage
   mode: 'remote',
   edition: 'enterprise',
   settingsSchema: gcsSettingsSchema,
+  resolveStaticDescriptor: resolveGcsDescriptor,
   async create(settings): Promise<BackupStorageDriverInstance> {
     requireEnterpriseBackupStorageEnabled()
     if (settings.keyFilename) {

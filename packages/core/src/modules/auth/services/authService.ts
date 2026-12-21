@@ -174,8 +174,13 @@ export class AuthService {
   }
 
   async deleteSessionByToken(token: string) {
+    await this.deleteSessionByTokenWithResult(token)
+  }
+
+  async deleteSessionByTokenWithResult(token: string): Promise<boolean> {
     const hashedToken = hashAuthToken(token)
-    await this.em.nativeDelete(Session, { token: hashedToken })
+    const deleted = await this.em.nativeDelete(Session, { token: hashedToken })
+    return deleted > 0
   }
 
   async deleteSessionById(sessionId: string) {
@@ -191,6 +196,11 @@ export class AuthService {
 
   async deleteAllUserSessions(userId: string) {
     await this.em.nativeDelete(Session, { user: userId })
+  }
+
+  /** @internal Operator maintenance command. The caller owns the transaction. */
+  async deleteSessionsInScope(tenantId: string | null, em: EntityManager): Promise<number> {
+    return em.nativeDelete(Session, tenantId === null ? {} : { user: { tenantId } })
   }
 
   async isSessionEligible(session: Session, _user: User): Promise<boolean> {
@@ -214,8 +224,14 @@ export class AuthService {
     return { user, roles, session: sess }
   }
 
-  async requestPasswordReset(email: string) {
-    const user = await this.findUserByEmail(email)
+  async requestPasswordReset(email: string, tenantId?: string) {
+    let user: User | null
+    if (tenantId) {
+      user = await this.findUserByEmailAndTenant(email, tenantId)
+    } else {
+      const users = await this.findUsersByEmail(email)
+      user = users.length === 1 ? users[0] : null
+    }
     if (!user) return null
     const requestedEmail = user.email
     return this.em.transactional(async (txEm) => {

@@ -6,6 +6,7 @@ import { groupableCode } from '@open-mercato/shared/lib/telemetry/error-code'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 import type { ListIntegrationLogsQuery } from '../data/validators'
 import { IntegrationLog } from '../data/entities'
+import { pruneIntegrationLogs } from './retention'
 
 const logger = createLogger('integrations')
 
@@ -134,6 +135,35 @@ export async function findLatestIntegrationLogsByCodes(
 }
 
 export function createIntegrationLogService(em: EntityManager) {
+  type CountFilter = {
+    integrationId?: string
+    level?: 'info' | 'warn' | 'error'
+    runId?: string
+    scopeEntityType?: string
+    scopeEntityId?: string
+    code?: string
+    createdFrom?: Date | null
+  }
+
+  function scopedFilter(filter: CountFilter, scope: IntegrationScope): FilterQuery<IntegrationLog> {
+    const where: FilterQuery<IntegrationLog> = {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+    }
+    if (filter.integrationId) where.integrationId = filter.integrationId
+    if (filter.level) where.level = filter.level
+    if (filter.runId) where.runId = filter.runId
+    if (filter.scopeEntityType) where.scopeEntityType = filter.scopeEntityType
+    if (filter.scopeEntityId) where.scopeEntityId = filter.scopeEntityId
+    if (filter.code) where.code = filter.code
+    if (filter.createdFrom) where.createdAt = { $gte: filter.createdFrom }
+    return where
+  }
+
+  function count(filter: CountFilter, scope: IntegrationScope): Promise<number> {
+    return em.count(IntegrationLog, scopedFilter(filter, scope))
+  }
+
   return {
     async write(input: LogInput, scope: IntegrationScope): Promise<IntegrationLog> {
       const row = em.create(IntegrationLog, {
@@ -162,21 +192,17 @@ export function createIntegrationLogService(em: EntityManager) {
     },
 
     async query(query: ListIntegrationLogsQuery, scope: IntegrationScope): Promise<{ items: IntegrationLog[]; total: number }> {
-      const where: FilterQuery<IntegrationLog> = {
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
+      const filter = {
+        integrationId: query.integrationId,
+        level: query.level,
+        runId: query.runId,
+        scopeEntityType: query.entityType,
+        scopeEntityId: query.entityId,
       }
-
-      if (query.integrationId) where.integrationId = query.integrationId
-      if (query.level) where.level = query.level
-      if (query.runId) where.runId = query.runId
-      if (query.entityType) where.scopeEntityType = query.entityType
-      if (query.entityId) where.scopeEntityId = query.entityId
-
       const items = await findWithDecryption(
         em,
         IntegrationLog,
-        where,
+        scopedFilter(filter, scope),
         {
           orderBy: { createdAt: 'DESC' },
           limit: query.pageSize,
@@ -184,18 +210,46 @@ export function createIntegrationLogService(em: EntityManager) {
         },
         scope,
       )
-      const total = await em.count(IntegrationLog, where)
+      const total = await count(filter, scope)
       return { items, total }
     },
 
+    count,
+
+    async countErrorsByEntity(
+      filter: { tenantId: string; scopeEntityType: string; code: string },
+      entities: ReadonlyArray<{
+        organizationId: string
+        integrationId: string
+        entityId: string
+        createdFrom?: Date | null
+      }>,
+    ): Promise<Map<string, number>> {
+      if (!entities.length) return new Map()
+      const rows = await em.getConnection().execute<{ entity_id: string; total: number }[]>(
+        `select logs.scope_entity_id as entity_id, count(*)::int as total
+         from integration_logs as logs
+         join jsonb_to_recordset(?::jsonb) as targets(
+           "organizationId" uuid, "integrationId" text, "entityId" uuid, "createdFrom" timestamptz
+         ) on logs.organization_id = targets."organizationId"
+           and logs.integration_id = targets."integrationId"
+           and logs.scope_entity_id = targets."entityId"
+           and (targets."createdFrom" is null or logs.created_at >= targets."createdFrom")
+         where logs.tenant_id = ? and logs.scope_entity_type = ? and logs.code = ? and logs.level = 'error'
+         group by logs.scope_entity_id`,
+        [JSON.stringify(entities), filter.tenantId, filter.scopeEntityType, filter.code],
+      )
+      return new Map(rows.map(row => [row.entity_id, row.total]))
+    },
+
     async pruneOlderThan(days: number, scope: IntegrationScope): Promise<number> {
-      const threshold = new Date(Date.now() - days * 24 * 60 * 60 * 1000)
-      const deletedCount = await em.nativeDelete(IntegrationLog, {
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-        createdAt: { $lt: threshold },
+      const result = await pruneIntegrationLogs({
+        em,
+        scope,
+        retentionDays: days,
+        continuationQueue: null,
       })
-      return deletedCount
+      return result.affected
     },
 
     async aggregateAnalytics(

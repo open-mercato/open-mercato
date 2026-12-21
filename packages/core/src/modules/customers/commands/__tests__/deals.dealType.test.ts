@@ -1,6 +1,7 @@
 import { asValue, createContainer } from 'awilix'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { CustomerDeal } from '../../data/entities'
 import '../deals'
 
@@ -31,8 +32,12 @@ function harness(initial?: DealRow) {
   const em = {
     fork: (): unknown => em,
     find: async () => [],
-    findOne: async (entity: unknown, where: { id: string }) =>
-      entity === CustomerDeal ? rows.get(where.id) ?? null : null,
+    findOne: async (entity: unknown, where: { id: string; tenant?: string; deletedAt?: null }) => {
+      if (entity === Organization && where.id === scope.organizationId && where.tenant === scope.tenantId && where.deletedAt === null) {
+        return { id: scope.organizationId }
+      }
+      return entity === CustomerDeal ? rows.get(where.id) ?? null : null
+    },
     nativeDelete: jest.fn(),
     create: jest.fn((_entity: unknown, fields: Record<string, unknown>) => ({ id: dealId, ...fields })),
     persist: (deal: DealRow) => rows.set(deal.id, deal),

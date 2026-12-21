@@ -208,19 +208,31 @@ function applyConversionSnapshot(
 async function ensureDefaultSalesUnitIsNotRemoved(
   em: EntityManager,
   record: CatalogProductUnitConversion,
+  nextUnitCode: string,
   nextIsActive: boolean,
 ): Promise<void> {
   if (nextIsActive) return;
   const product =
     typeof record.product === "string"
-      ? await findOneWithDecryption(em, CatalogProduct, {
-          id: record.product,
-          deletedAt: null,
-        })
+      ? await findOneWithDecryption(
+          em,
+          CatalogProduct,
+          {
+            id: record.product,
+            organizationId: record.organizationId,
+            tenantId: record.tenantId,
+            deletedAt: null,
+          },
+          {},
+          {
+            organizationId: record.organizationId,
+            tenantId: record.tenantId,
+          },
+        )
       : record.product;
   if (!product) return;
   const defaultSalesUnitKey = toUnitLookupKey(product.defaultSalesUnit);
-  const conversionUnitKey = toUnitLookupKey(record.unitCode);
+  const conversionUnitKey = toUnitLookupKey(nextUnitCode);
   if (
     defaultSalesUnitKey &&
     conversionUnitKey &&
@@ -427,7 +439,19 @@ const updateProductUnitConversionCommand: CommandHandler<
           })
         : undefined;
     if (parsed.isActive !== undefined) {
-      await ensureDefaultSalesUnitIsNotRemoved(em, record, parsed.isActive);
+      await ensureDefaultSalesUnitIsNotRemoved(em, record, record.unitCode, parsed.isActive);
+    }
+    if (
+      resolvedUnitCode !== undefined &&
+      toUnitLookupKey(resolvedUnitCode) !== toUnitLookupKey(record.unitCode)
+    ) {
+      await ensureDefaultSalesUnitIsNotRemoved(em, record, record.unitCode, false);
+      await ensureDefaultSalesUnitIsNotRemoved(
+        em,
+        record,
+        resolvedUnitCode,
+        parsed.isActive ?? record.isActive,
+      );
     }
 
     // Apply all scalar mutations after queries are complete
@@ -577,7 +601,7 @@ const deleteProductUnitConversionCommand: CommandHandler<
       });
     ensureTenantScope(ctx, record.tenantId);
     ensureOrganizationScope(ctx, record.organizationId);
-    await ensureDefaultSalesUnitIsNotRemoved(em, record, false);
+    await ensureDefaultSalesUnitIsNotRemoved(em, record, record.unitCode, false);
 
     em.remove(record);
     await em.transactional(async () => {

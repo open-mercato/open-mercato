@@ -1256,7 +1256,9 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
     let cancelled = false
     async function fetchAddressFormat() {
       try {
-        const call = await apiCall<{ addressFormat?: string }>('/api/customers/settings/address-format')
+        const call = await apiCall<{ addressFormat?: string }>('/api/customers/settings/address-format', {
+          headers: { 'x-om-forbidden-redirect': '0' },
+        })
         const format = typeof call.result?.addressFormat === 'string' ? call.result.addressFormat : null
         if (!cancelled && (format === 'street_first' || format === 'line_first')) {
           setAddressFormat(format)
@@ -1543,6 +1545,8 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
       component: ({ value, error, values, setValue }) => values?.documentKind === 'order' ? (
         <SalesOrderDraftLines
           currencyCode={typeof values.currencyCode === 'string' ? values.currencyCode : defaultCurrency}
+          customerId={typeof values.customerEntityId === 'string' ? values.customerEntityId : null}
+          channelId={typeof values.channelId === 'string' ? values.channelId : null}
           organizationId={organizationId ?? null}
           tenantId={tenantId ?? null}
           lines={Array.isArray(value) ? value as SalesOrderLineDraft[] : []}

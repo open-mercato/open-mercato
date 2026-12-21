@@ -9,6 +9,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import { Cart, CartLine } from '../../data/entities'
+import { DefaultSalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
 import {
   buildCartLineRepricePhases,
   buildRecomputeCartTotalsPhase,
@@ -74,7 +75,12 @@ function makeResolvedLinePrice(overrides: Row = {}) {
   }
 }
 
-function makeContainer(opts: { resolveLinePrice?: jest.Mock; calculateLine?: jest.Mock; calculateDocumentTotals?: jest.Mock }) {
+function makeContainer(opts: {
+  resolveLinePrice?: jest.Mock
+  calculateLine?: jest.Mock
+  calculateDocumentTotals?: jest.Mock
+  customerGroupsService?: unknown
+}) {
   const resolveLinePrice = opts.resolveLinePrice ?? jest.fn(async () => makeResolvedLinePrice())
   const calculateLine = opts.calculateLine ?? jest.fn(async ({ line }: any) => ({
     line,
@@ -103,6 +109,7 @@ function makeContainer(opts: { resolveLinePrice?: jest.Mock; calculateLine?: jes
     resolve: (token: string): any => {
       if (token === 'catalogBuyerPricingService') return { resolveLinePrice }
       if (token === 'salesCalculationService') return { calculateLine, calculateDocumentTotals }
+      if (token === 'customerGroupsService') return opts.customerGroupsService
       throw new Error(`Unexpected DI token: ${token}`)
     },
     resolveLinePrice,
@@ -209,6 +216,95 @@ describe('buildCartLineRepricePhases', () => {
     expect(giftLine.unitPriceNet).toBe('0')
   })
 
+  describe('unitPriceOverride lines (slice CA2b, §4.2, D-R5-19)', () => {
+    function makeOverrideLine(overrides: Row = {}): CartLine {
+      return makeLine({
+        id: 'line-override',
+        unitPriceOverride: { amount: '49.00', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+        unitPriceOverrideBasis: 'gross',
+        unitPriceNet: null,
+        unitPriceGross: '49.00',
+        taxRate: '20',
+        priceRowId: null,
+        priceTierMinQuantity: null,
+        ...overrides,
+      })
+    }
+
+    it('keeps the override on a re-price, refreshes the tax rate from the catalog and recomputes totals from the exact amount', async () => {
+      const cart = makeCart({ channel: 'pay_link' })
+      const plainLine = makeLine({ id: 'line-1' })
+      const overrideLine = makeOverrideLine()
+      const container = makeContainer({ resolveLinePrice: jest.fn(async () => makeResolvedLinePrice({ taxRatePercent: 23 })) })
+
+      const changes: CartPriceChange[] = []
+      const touched: CartLine[] = []
+      const phases = buildCartLineRepricePhases(em, container, cart, [plainLine, overrideLine], 'buyer_context_changed', new Date('2026-02-01T00:00:00.000Z'), changes, touched)
+      for (const phase of phases) await phase()
+
+      expect(plainLine.unitPriceNet).toBe('8')
+      expect(overrideLine.unitPriceGross).toBe('49.00')
+      expect(overrideLine.unitPriceNet).toBe('39.84')
+      expect(overrideLine.taxRate).toBe('23')
+      expect(overrideLine.priceRowId).toBeNull()
+      expect(overrideLine.priceKindId).toBeNull()
+      expect(overrideLine.priceTierMinQuantity).toBeNull()
+      expect(touched).toEqual([plainLine, overrideLine])
+      expect(changes.map((change) => change.lineId)).toEqual(['line-1'])
+      expect(container.calculateLine).toHaveBeenLastCalledWith(expect.objectContaining({
+        line: expect.objectContaining({ unitPriceNet: null, unitPriceGross: null, unitPriceGrossExact: '49.00', unitPriceNetExact: null, taxRate: 23 }),
+      }))
+    })
+
+    it('keeps the override under an admin_reprice (§10.2 trigger 7)', async () => {
+      const cart = makeCart({ channel: 'pay_link' })
+      const plainLine = makeLine({ id: 'line-1' })
+      const overrideLine = makeOverrideLine()
+      const container = makeContainer({ resolveLinePrice: jest.fn(async () => makeResolvedLinePrice({ taxRatePercent: 23 })) })
+
+      const changes: CartPriceChange[] = []
+      const phases = buildCartLineRepricePhases(em, container, cart, [plainLine, overrideLine], 'admin_reprice', new Date('2026-02-01T00:00:00.000Z'), changes, [])
+      for (const phase of phases) await phase()
+
+      expect(plainLine.unitPriceNet).toBe('8')
+      expect(overrideLine.unitPriceGross).toBe('49.00')
+      expect(changes.map((change) => change.lineId)).toEqual(['line-1'])
+      expect(changes[0].reason).toBe('admin_reprice')
+    })
+
+    it('keeps the stored tax rate when no catalog row resolves one, and never skips the override line as unpriceable', async () => {
+      const cart = makeCart({ channel: 'pay_link' })
+      const overrideLine = makeOverrideLine({ taxRate: '8' })
+      const container = makeContainer({ resolveLinePrice: jest.fn(async () => makeResolvedLinePrice({ priceRow: null, taxRatePercent: null, currentTier: null })) })
+
+      const touched: CartLine[] = []
+      const phases = buildCartLineRepricePhases(em, container, cart, [overrideLine], 'stale_snapshot', new Date('2026-02-01T00:00:00.000Z'), [], touched)
+      for (const phase of phases) await phase()
+
+      expect(overrideLine.unitPriceGross).toBe('49.00')
+      expect(overrideLine.unitPriceNet).toBe('45.37')
+      expect(overrideLine.taxRate).toBe('8')
+      expect(touched).toEqual([overrideLine])
+    })
+
+    it('reads the override at execution time, so an override set by an earlier phase of the same cycle is kept', async () => {
+      const cart = makeCart({ channel: 'pay_link' })
+      const line = makeLine({ id: 'line-late' })
+      const container = makeContainer({})
+
+      const phases = buildCartLineRepricePhases(em, container, cart, [line], 'stale_snapshot', new Date('2026-02-01T00:00:00.000Z'), [], [])
+      Object.assign(line, {
+        unitPriceOverride: { amount: '5.5', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+        unitPriceOverrideBasis: 'net',
+      })
+      for (const phase of phases) await phase()
+
+      expect(line.unitPriceNet).toBe('5.5')
+      expect(line.unitPriceGross).toBe('6.6')
+      expect(line.priceRowId).toBeNull()
+    })
+  })
+
   // QA F14 — `fetchLinePriceRows`'s `targetClause` is `{ $or: [{ product: productId }, {
   // variant: variantId }] }`, and every variant's price row ALSO carries the parent
   // `product_id` (not just `variant_id`), so the `{ product: productId }` arm returns every
@@ -269,6 +365,24 @@ describe('toCartTotalsLineSnapshot', () => {
       taxRate: 20,
       discountAmount: null,
       discountAmountBasis: null,
+    })
+  })
+
+  it('feeds an override line to the totals from its override side alone, never the derived side (slice CA2b, §4.2)', () => {
+    const line = makeLine({
+      unitPriceOverride: { amount: '49.00', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+      unitPriceOverrideBasis: 'gross',
+      unitPriceNet: '40.83',
+      unitPriceGross: '49.00',
+      taxRate: '20',
+    })
+    const snapshot = toCartTotalsLineSnapshot(line, 'USD')
+    expect(snapshot).toMatchObject({
+      unitPriceNet: null,
+      unitPriceGross: null,
+      unitPriceNetExact: null,
+      unitPriceGrossExact: '49.00',
+      taxRate: 20,
     })
   })
 
@@ -381,5 +495,231 @@ describe('buildRecomputeCartTotalsPhase', () => {
       { lineId: 'line-1', productId: 'product-1', oldUnitPriceNet: '10', newUnitPriceNet: '8', oldUnitPriceGross: '12', newUnitPriceGross: '9.6', reason: 'stale_snapshot' },
     ])()
     expect(changedCart.lastPriceChangeAt).toBe(now)
+  })
+
+  describe('requiresApproval (§9a.2)', () => {
+    function totalsWithGross(grandTotalGrossAmountExact: string) {
+      return jest.fn(async () => ({
+        totals: { grandTotalGrossAmount: Number(grandTotalGrossAmountExact), grandTotalGrossAmountExact },
+      }))
+    }
+
+    function termsService(approvalRequiredAbove: number | null, termsCurrencyCode: string | null = 'USD') {
+      return { resolveTerms: jest.fn(async () => ({ approvalRequiredAbove, termsCurrencyCode })) }
+    }
+
+    it('sets requiresApproval when the recomputed goods gross crosses the threshold', async () => {
+      const cart = makeCart({ customerId: 'customer-1', customerIds: ['customer-1'], requiresApproval: false })
+      const customerGroupsService = termsService(100)
+      const container = makeContainer({ calculateDocumentTotals: totalsWithGross('100.01'), customerGroupsService })
+
+      await buildRecomputeCartTotalsPhase(container, cart, [makeLine()], new Date(), [])()
+
+      expect(cart.requiresApproval).toBe(true)
+      expect(customerGroupsService.resolveTerms).toHaveBeenCalledWith({
+        customerId: 'customer-1',
+        customerIds: ['customer-1'],
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      })
+    })
+
+    it('clears requiresApproval when the recomputed goods gross is at or below the threshold', async () => {
+      const cart = makeCart({ requiresApproval: true })
+      const container = makeContainer({ calculateDocumentTotals: totalsWithGross('100'), customerGroupsService: termsService(100) })
+
+      await buildRecomputeCartTotalsPhase(container, cart, [makeLine()], new Date(), [])()
+
+      expect(cart.requiresApproval).toBe(false)
+    })
+
+    it('is false when no customerGroupsService is registered', async () => {
+      const cart = makeCart({ requiresApproval: true })
+      const container = makeContainer({ calculateDocumentTotals: totalsWithGross('1000000') })
+
+      await buildRecomputeCartTotalsPhase(container, cart, [makeLine()], new Date(), [])()
+
+      expect(cart.requiresApproval).toBe(false)
+    })
+
+    it("reads the terms on the caller's em through a child scope", async () => {
+      const lockEm = { name: 'lock-em' }
+      const requestEm = { name: 'request-em' }
+      const seenEms: unknown[] = []
+      const base = makeContainer({ calculateDocumentTotals: totalsWithGross('50') })
+      const buildScope = (scopeEm: unknown) => {
+        let currentEm = scopeEm
+        const scope = {
+          resolve: (token: string): any => {
+            if (token === 'customerGroupsService') {
+              seenEms.push(currentEm)
+              return termsService(10)
+            }
+            return base.resolve(token)
+          },
+          register: (registrations: Record<string, { resolve: () => unknown }>) => {
+            currentEm = registrations.em.resolve()
+          },
+          createScope: () => buildScope(currentEm),
+          dispose: jest.fn(async () => undefined),
+        }
+        return scope
+      }
+      const container = buildScope(requestEm)
+      const cart = makeCart()
+
+      await buildRecomputeCartTotalsPhase(container, cart, [makeLine()], new Date(), [], [], null, lockEm as never)()
+
+      expect(seenEms).toEqual([lockEm])
+      expect(cart.requiresApproval).toBe(true)
+    })
+  })
+
+  it('matches backoffice order totals for 2 x $20.00 gross (23% VAT) without 0.0001 rounding drift (#7710)', async () => {
+    const realSalesCalc = new DefaultSalesCalculationService()
+    const cart = makeCart({ taxMode: 'gross', currencyCode: 'USD' })
+    const line = makeLine({
+      quantity: '2',
+      unitPriceNet: '16.2602',
+      unitPriceGross: '20',
+      taxRate: '23',
+    })
+    const container = {
+      resolve: <T = unknown>(token: string): T => {
+        if (token === 'salesCalculationService') return realSalesCalc as T
+        if (token === 'customerGroupsService') return undefined as T
+        throw new Error(`Unexpected DI token: ${token}`)
+      },
+    }
+
+    await buildRecomputeCartTotalsPhase(container, cart, [line], new Date('2026-02-01T00:00:00.000Z'), [])()
+
+    expect(cart.totals).toMatchObject({
+      subtotalGrossAmount: 40,
+      grandTotalGrossAmount: 40,
+      subtotalNetAmount: 32.5203,
+      grandTotalNetAmount: 32.5203,
+      taxTotalAmount: 7.4797,
+    })
+
+    // 5 x $20.00 gross with 10% cart discount -> 90.00 gross (not 90.0002)
+    const fiveLine = makeLine({
+      quantity: '5',
+      unitPriceNet: '16.2602',
+      unitPriceGross: '20',
+      taxRate: '23',
+    })
+    await buildRecomputeCartTotalsPhase(
+      container,
+      cart,
+      [fiveLine],
+      new Date('2026-02-01T00:00:00.000Z'),
+      [],
+      [{ scope: 'order', kind: 'discount', amountNet: -8.1301, amountGross: -10, currencyCode: 'USD' }],
+    )()
+    expect(cart.totals).toMatchObject({
+      subtotalGrossAmount: 90,
+      grandTotalGrossAmount: 90,
+      discountTotalAmount: 8.1301,
+    })
+
+    // Net-mode control preserves unitPriceNet as authoritative
+    const netCart = makeCart({ taxMode: 'net', currencyCode: 'USD' })
+    const netSnap = toCartTotalsLineSnapshot(line, 'USD', netCart.taxMode)
+    expect(netSnap.unitPriceNetExact).toBe('16.2602')
+    const grossSnap = toCartTotalsLineSnapshot(line, 'USD', 'gross')
+    expect(grossSnap.unitPriceNet).toBeNull()
+    expect(grossSnap.unitPriceNetExact).toBeNull()
+    expect(grossSnap.unitPriceGrossExact).toBe('20')
+
+    // Fallback when unitPriceGross is null on a gross-mode cart: preserves unitPriceNet
+    const netOnlyLine = makeLine({ unitPriceNet: '16.2602', unitPriceGross: null, taxRate: '23' })
+    const fallbackSnap = toCartTotalsLineSnapshot(netOnlyLine, 'USD', 'gross')
+    expect(fallbackSnap.unitPriceNet).toBe(16.2602)
+    expect(fallbackSnap.unitPriceNetExact).toBe('16.2602')
+    expect(fallbackSnap.unitPriceGross).toBeNull()
+
+    // Net-basis unitPriceOverride on a gross-mode cart keeps unitPriceNetExact authoritative
+    const netOverrideLine = makeLine({
+      unitPriceNet: '15.00',
+      unitPriceGross: '18.45',
+      taxRate: '23',
+      unitPriceOverride: { amount: '15.00', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+      unitPriceOverrideBasis: 'net',
+    })
+    const overrideSnap = toCartTotalsLineSnapshot(netOverrideLine, 'USD', 'gross')
+    expect(overrideSnap.unitPriceNetExact).toBe('15.00')
+    expect(overrideSnap.unitPriceGrossExact).toBeNull()
+  })
+
+  it('preserves net-authored catalog price basis on a gross-mode cart without rounding drift (TC-ECOM-020)', async () => {
+    const realSalesCalc = new DefaultSalesCalculationService()
+    const cart = makeCart({ taxMode: 'gross', currencyCode: 'USD' })
+    const line = makeLine({
+      quantity: '2',
+      unitPriceNet: '1.031',
+      unitPriceGross: '1.0826',
+      taxRate: '5',
+      lineTotals: {},
+    })
+    const resolveLinePrice = jest.fn(async () => ({
+      priceRow: {
+        id: 'price-net-only',
+        unitPriceNet: '1.031',
+        unitPriceGross: null,
+        taxRate: null,
+        priceKind: { id: 'pk-gross', displayMode: 'including-tax' },
+      },
+      amountNet: 1.031,
+      amountNetExact: '1.031',
+      amountGross: 1.0826,
+      amountGrossExact: '1.0826',
+      taxRatePercent: 5,
+      priceBasis: 'net' as const,
+      priceIsPromotional: false,
+      currentTier: null,
+      nextTier: null,
+      tiers: [],
+    }))
+    const container = {
+      resolve: <T = unknown>(token: string): T => {
+        if (token === 'salesCalculationService') return realSalesCalc as T
+        if (token === 'catalogBuyerPricingService') return { resolveLinePrice } as T
+        if (token === 'customerGroupsService') return undefined as T
+        throw new Error(`Unexpected DI token: ${token}`)
+      },
+    }
+
+    const phases = buildCartLineRepricePhases(
+      em,
+      container,
+      cart,
+      [line],
+      'stale_snapshot',
+      new Date('2026-02-01T00:00:00.000Z'),
+      [],
+      [],
+      2,
+    )
+    for (const phase of phases) await phase()
+
+    expect(line.unitPriceNet).toBe('1.031')
+    expect(line.unitPriceGross).toBe('1.0826')
+    expect(line.lineTotals).toMatchObject({
+      netAmountExact: '2.062',
+      taxAmountExact: '0.1031',
+      grossAmountExact: '2.1651',
+    })
+
+    await buildRecomputeCartTotalsPhase(container, cart, [line], new Date('2026-02-01T00:00:00.000Z'), [], [], 2)()
+    expect(cart.totals).toMatchObject({
+      subtotalNetAmountExact: '2.062',
+      taxTotalAmountExact: '0.1031',
+      subtotalGrossAmountExact: '2.1651',
+      grandTotalGrossAmountExact: '2.1651',
+    })
+
+    const snap = toCartTotalsLineSnapshot(line, 'USD', 'gross')
+    expect(snap.unitPriceNetExact).toBe('1.031')
   })
 })

@@ -59,6 +59,25 @@ beforeEach(() => {
   modulesMock.mockReturnValue([])
 })
 
+it('can replay the legacy encryption registration after disposing the first caller', async () => {
+  const first = createContainer().register({ em: asValue({ id: 'first' }) })
+  await bootstrap(first)
+  const service = first.resolve('tenantEncryptionService')
+  const registration = first.registrations.tenantEncryptionService
+  await first.dispose()
+  const second = createContainer().register({
+    em: asValue({ id: 'second' }),
+    cache: asValue({}),
+    tenantEncryptionService: registration,
+  })
+  try {
+    expect(second.resolve('tenantEncryptionService')).not.toBe(service)
+    expect(second.resolve('tenantEncryptionService').em).toBe(second.resolve('em'))
+  } finally {
+    await second.dispose()
+  }
+})
+
 it('keeps process infrastructure across generations and encryption bound to the resolving caller', async () => {
   const firstRoot = createContainer()
   const secondRoot = createContainer()
@@ -227,6 +246,21 @@ it('an explicit queued-job resolver preserves the active job context', async () 
   expect(seen).toEqual(['job'])
 })
 
+
+it('a targeted queued retry through the bootstrapped bus runs only the named subscribers', async () => {
+  const root = createContainer()
+  const seen: string[] = []
+  registerProcessEventSetup(root, (bus) => {
+    bus.on('probe.retried', () => { seen.push('webhook') }, { persistent: true, id: 'probe.webhook' })
+    bus.on('probe.retried', () => { seen.push('failed') }, { persistent: true, id: 'probe.failed' })
+  })
+  await prepareProcessRoot(root)
+  const job = root.createScope().register({ identity: asValue('job') })
+  await job.resolve<EventBus>('eventBus')
+    .dispatchQueued!('probe.retried', {}, undefined, job.resolve.bind(job), job, ['probe.failed'])
+  expect(seen).toEqual(['failed'])
+  await Promise.all([job.dispose(), root.dispose()])
+})
 
 it('includes late app event hooks once and delivers them with each caller context', async () => {
   const root = createContainer()

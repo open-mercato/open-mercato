@@ -32,7 +32,7 @@ export function MessageDetailComposerDialogs(props: ComposerDialogsProps) {
         body: props.detail.body,
         bodyFormat: props.detail.bodyFormat,
         priority: props.detail.priority as 'low' | 'normal' | 'high' | 'urgent',
-        visibility: props.detail.visibility ?? 'internal',
+        visibility: props.detail.visibility ?? undefined,
         sourceEntityType: props.detail.sourceEntityType ?? null,
         sourceEntityId: props.detail.sourceEntityId ?? null,
         externalEmail: props.detail.externalEmail ?? null,

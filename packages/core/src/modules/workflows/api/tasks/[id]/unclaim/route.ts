@@ -11,6 +11,7 @@
  * separate authority.
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -106,13 +107,12 @@ export async function POST(
       return NextResponse.json({ error: (error as Error).message }, { status: 409 })
     }
 
-    return NextResponse.json(
-      {
-        error: 'Failed to release user task',
-        details: error instanceof Error ? error.message : String(error),
-      },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.task_unclaim_failed',
+      body: (message) => ({ error: 'Failed to release user task', details: message }),
+    })
   }
 }
 

@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 import { builtinModules } from 'node:module'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveAllowedDevOrigins } from './src/lib/dev-origins'
 import { telemetryServerExternalPackages } from '@open-mercato/telemetry/nextjs-config'
 import {
@@ -10,6 +11,7 @@ import {
 import { stripeContentSecurityPolicy } from '@open-mercato/gateway-stripe/contentSecurityPolicy'
 import { resolveDocumentsCollaborationCspOrigins } from '@open-mercato/documents/contentSecurityPolicy'
 import { openMercatoServerExternalPackages } from '@open-mercato/shared/lib/nextjs/server-external-packages'
+import { resolveGuidedTourFrameAncestors } from '@open-mercato/shared/lib/guided-tours/frame-ancestors'
 
 const isDevelopment = process.env.NODE_ENV !== 'production'
 const isCiGateBuild = process.env.OM_SKIP_NEXT_BUILD_TYPECHECK === '1'
@@ -45,17 +47,30 @@ const SANDBOXED_FILE_ROUTE_SOURCES = [
   '/api/storage-providers/s3/download',
 ]
 
-function buildSecurityHeaders(allowLoopbackFraming: boolean) {
+type SecurityHeadersOptions = {
+  allowLoopbackFraming: boolean
+  extraFrameAncestorOrigins: readonly string[]
+}
+
+function buildSecurityHeaders({ allowLoopbackFraming, extraFrameAncestorOrigins }: SecurityHeadersOptions) {
   const originHeaderName = (process.env.CUSTOMER_DOMAIN_ORIGIN_HEADER ?? 'X-Open-Mercato-Origin').trim()
   const contentSecurityPolicy = createContentSecurityPolicy({
     env: process.env,
     ...stripeContentSecurityPolicy,
     connectOrigins: [...stripeContentSecurityPolicy.connectOrigins, ...resolveDocumentsCollaborationCspOrigins()],
-    frameAncestorOrigins: allowLoopbackFraming ? devServerLoopbackFrameAncestorOrigins : [],
+    frameAncestorOrigins: [
+      ...(allowLoopbackFraming ? devServerLoopbackFrameAncestorOrigins : []),
+      ...extraFrameAncestorOrigins,
+    ],
   })
-  const globalFrameOptionsHeaders = allowLoopbackFraming
+  const globalFrameOptionsHeaders = allowLoopbackFraming || extraFrameAncestorOrigins.length > 0
     ? []
     : [{ key: 'X-Frame-Options', value: 'SAMEORIGIN' }]
+  const transportSecurityHeaders = process.env.NODE_ENV === 'production'
+    && !allowLoopbackFraming
+    && parseBooleanWithDefault(process.env.OM_HSTS_ENABLED, true)
+    ? [{ key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' }]
+    : []
   return [
     {
       source: '/:path*',
@@ -63,6 +78,8 @@ function buildSecurityHeaders(allowLoopbackFraming: boolean) {
         { key: 'Content-Security-Policy', value: contentSecurityPolicy },
         { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
         { key: 'X-Content-Type-Options', value: 'nosniff' },
+        { key: 'Permissions-Policy', value: 'accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), usb=()' },
+        ...transportSecurityHeaders,
         ...globalFrameOptionsHeaders,
       ],
     },
@@ -185,7 +202,7 @@ const nextConfig: NextConfig & { agentRules?: boolean } = {
     OM_DEV_SERVER_LOOPBACK_FRAMING: '',
   },
   async headers() {
-    return buildSecurityHeaders(false)
+    return buildSecurityHeaders({ allowLoopbackFraming: false, extraFrameAncestorOrigins: resolveGuidedTourFrameAncestors(process.env) })
   },
 }
 
@@ -201,6 +218,6 @@ export default function resolveNextConfig(phase: string): typeof nextConfig {
   return {
     ...nextConfig,
     env: { ...nextConfig.env, OM_DEV_SERVER_LOOPBACK_FRAMING: '1' },
-    headers: async () => buildSecurityHeaders(true),
+    headers: async () => buildSecurityHeaders({ allowLoopbackFraming: true, extraFrameAncestorOrigins: resolveGuidedTourFrameAncestors(process.env) }),
   }
 }

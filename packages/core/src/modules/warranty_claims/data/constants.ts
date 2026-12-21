@@ -19,6 +19,12 @@ export const CLAIM_STATUS_TRANSITIONS: Record<WarrantyClaimStatus, WarrantyClaim
 // can be reopened by the lifecycle, but it must not count toward active claims.
 export const CLAIM_METRIC_TERMINAL_STATUSES = ['resolved', 'closed', 'cancelled', 'rejected'] as const
 
+export const PORTAL_EVIDENCE_EDITABLE_STATUSES = ['draft', 'submitted', 'info_requested'] as const
+
+export function isPortalEvidenceEditableStatus(status: string | null | undefined): boolean {
+  return typeof status === 'string' && (PORTAL_EVIDENCE_EDITABLE_STATUSES as readonly string[]).includes(status)
+}
+
 export const DEFAULT_SLA_HOURS = 48
 
 export const CLAIM_NUMBER_PREFIXES: Record<WarrantyClaimType, string> = {
