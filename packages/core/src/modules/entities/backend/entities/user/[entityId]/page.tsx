@@ -132,15 +132,22 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
 
   useEffect(() => {
     let mounted = true
+    const controller = new AbortController()
     async function load() {
       setLoading(true)
       setLoadError(null)
       try {
-        const entJson = await readApiResultOrThrow<EntitiesListResponse>(
+        const metadata = readApiResultOrThrow<EntitiesListResponse>(
           '/api/entities/entities',
-          undefined,
+          { signal: controller.signal },
           { errorMessage: t('entities.userEntities.edit.errors.loadMetadataFailed', 'Failed to load entity metadata'), fallback: { items: [] } },
         )
+        const definitions = readApiResultOrThrow<DefinitionsManageResponse>(
+          `/api/entities/definitions.manage?entityId=${encodeURIComponent(entityId)}`,
+          { signal: controller.signal },
+          { errorMessage: t('entities.userEntities.edit.errors.loadDefinitionsFailed', 'Failed to load entity definitions'), fallback: { items: [], deletedKeys: [] } },
+        ).then((data) => ({ data }), (error: unknown) => ({ error }))
+        const entJson = await metadata
         const ent = (entJson.items || []).find((x: any) => x.entityId === entityId)
         if (!ent) throw createCrudFormError(t('entities.userEntities.edit.errors.loadMetadataFailed', 'Failed to load entity metadata'))
         if (mounted) {
@@ -170,11 +177,9 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
           })
           setEntityFormLoading(false)
         }
-        const json = await readApiResultOrThrow<DefinitionsManageResponse>(
-          `/api/entities/definitions.manage?entityId=${encodeURIComponent(entityId)}`,
-          undefined,
-          { errorMessage: t('entities.userEntities.edit.errors.loadDefinitionsFailed', 'Failed to load entity definitions'), fallback: { items: [], deletedKeys: [] } },
-        )
+        const result = await definitions
+        if ('error' in result) throw result.error
+        const json = result.data
         if (mounted) {
           const loaded: Def[] = (json.items || []).map((d: any) => ({ key: d.key, kind: d.kind, configJson: d.configJson || {}, isActive: d.isActive !== false }))
           loaded.sort(
@@ -196,13 +201,17 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
           setSingleFieldsetPerRecord(json.settings?.singleFieldsetPerRecord !== false)
         }
       } catch (error: unknown) {
+        controller.abort()
         if (mounted) setLoadError(error instanceof Error && error.message ? error.message : t('entities.userEntities.edit.errors.loadFailed', 'Failed to load'))
       } finally {
         if (mounted) setLoading(false)
       }
     }
     if (entityId) load()
-    return () => { mounted = false }
+    return () => {
+      mounted = false
+      controller.abort()
+    }
   }, [entityId, t])
 
   function addField() {
