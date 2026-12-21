@@ -107,7 +107,7 @@
   "customers.ai_assistant.dock.subtitle": "Customers",
   "customers.ai_assistant.popover.heading": "AI assistants",
   "customers.ai_assistant.sheet.composerPlaceholder": "Pregunta sobre personas, empresas, oportunidades...",
-  "customers.ai_assistant.sheet.description": "Asistente de solo lectura. Pregunta sobre personas, empresas, oportunidades y actividades del alcance de esta lista.",
+  "customers.ai_assistant.sheet.description": "Pregunta sobre personas, empresas, oportunidades y actividades del alcance de esta lista. Los cambios propuestos requieren tu confirmación.",
   "customers.ai_assistant.sheet.descriptionWithSelection": "Trabajando con {count} contactos seleccionados. Pregunta por sus datos, oportunidades, empresas y actividades.",
   "customers.ai_assistant.sheet.descriptionWithSelectionCompanies": "Trabajando con {count} empresas seleccionadas. Pregunta por sus oportunidades, contactos y actividades.",
   "customers.ai_assistant.sheet.descriptionWithSelectionDeals": "Trabajando con {count} negocios seleccionados. Pregunta por su etapa, valor y fechas de cierre.",

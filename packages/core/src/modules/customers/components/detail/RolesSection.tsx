@@ -14,6 +14,7 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import type { DictionaryEntryOption } from '@open-mercato/core/modules/dictionaries/lib/clientEntries'
 import { RoleAssignmentRow, type RoleAssignment } from './RoleAssignmentRow'
 import { AssignRoleDialog } from './AssignRoleDialog'
+import { isStaleRoleMutationError, resolveRoleMutationErrorMessage } from './roleMutationError'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -184,6 +185,7 @@ function RolesSectionContent({
   )
 
   const handleDialogAssign = React.useCallback(async (roleType: string, userId: string) => {
+    const fallbackMessage = t('customers.roles.assignError', 'Failed to assign role')
     try {
       await runMutationWithContext(
         () =>
@@ -197,7 +199,11 @@ function RolesSectionContent({
     } catch (error) {
       logger.error('customers.roles.assign failed', { err: error })
       reportRoleMutationError(error, 'customers.role_assign_failed')
-      flash(t('customers.roles.assignError', 'Failed to assign role'), 'error')
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
+      if (isStaleRoleMutationError(error)) {
+        await loadRoles()
+        return
+      }
       throw error
     }
     flash(t('customers.roles.assigned', 'Role assigned'), 'success')
@@ -205,6 +211,7 @@ function RolesSectionContent({
   }, [basePath, entityId, loadRoles, runMutationWithContext, t])
 
   const handleDialogReassign = React.useCallback(async (assignmentId: string, userId: string) => {
+    const fallbackMessage = t('customers.roles.updateFailed', 'Failed to update role assignment.')
     try {
       await runMutationWithContext(
         () =>
@@ -219,7 +226,11 @@ function RolesSectionContent({
     } catch (error) {
       logger.error('customers.roles.update failed', { err: error })
       reportRoleMutationError(error, 'customers.role_reassign_failed')
-      flash(t('customers.roles.updateFailed', 'Failed to update role assignment.'), 'error')
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
+      if (isStaleRoleMutationError(error)) {
+        await loadRoles()
+        return
+      }
       throw error
     }
     flash(t('customers.roles.reassigned', 'Assignee changed'), 'success')
@@ -257,7 +268,7 @@ function RolesSectionContent({
     setEditingAssignment(null)
     setInitialRoleType(roleType ?? null)
     setDialogOpen(true)
-  }, [hasConfiguredRoleTypes])
+  }, [canManageRoles, hasConfiguredRoleTypes])
 
   const openReassignDialog = React.useCallback((assignment: RoleAssignment) => {
     if (!canManageRoles) return
@@ -266,7 +277,7 @@ function RolesSectionContent({
     setEditingAssignment(assignment)
     setInitialRoleType(assignment.roleType)
     setDialogOpen(true)
-  }, [])
+  }, [canManageRoles])
 
   const restoreDialogFocus = React.useCallback((): boolean => {
     const trigger = lastDialogTriggerRef.current
@@ -353,7 +364,7 @@ function RolesSectionContent({
                 <p className="mt-2 text-xs text-muted-foreground">
                   {t('customers.roles.emptyState', 'No roles assigned yet. Click below to assign a person.')}
                 </p>
-                <Button
+                {canManageRoles && <Button
                   type="button"
                   variant="outline"
                   size="sm"
@@ -361,7 +372,7 @@ function RolesSectionContent({
                   onClick={() => openDialog(entry.roleType)}
                 >
                   {t('customers.roles.choosePerson', 'Choose person')}
-                </Button>
+                </Button>}
               </div>
             )
           })}
@@ -371,7 +382,7 @@ function RolesSectionContent({
           size="sm"
           icon={<UserCheck className="h-8 w-8" aria-hidden="true" />}
           title={t('customers.roles.emptyState', 'No roles assigned yet. Click below to assign a person.')}
-          actions={
+          actions={canManageRoles &&
             <Button
               type="button"
               variant="outline"
@@ -392,7 +403,7 @@ function RolesSectionContent({
             'customers.roles.noRoleTypesDescription',
             'Create role types in Customers config before assigning owners here.',
           )}
-          actions={
+          actions={canManageRoles &&
             <Button asChild type="button" variant="outline" size="sm">
               <Link href="/backend/config/customers">
                 {t('customers.roles.configureRoleTypes', 'Configure role types')}
@@ -403,7 +414,7 @@ function RolesSectionContent({
       )}
 
       {hasConfiguredRoleTypes ? (
-        unassignedRoleTypes.length > 0 ? (
+        canManageRoles && unassignedRoleTypes.length > 0 ? (
           <Button
             type="button"
             variant="ghost"

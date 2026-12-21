@@ -107,7 +107,7 @@
   "customers.ai_assistant.dock.subtitle": "Customers",
   "customers.ai_assistant.popover.heading": "AI assistants",
   "customers.ai_assistant.sheet.composerPlaceholder": "Frage nach Personen, Firmen, Deals...",
-  "customers.ai_assistant.sheet.description": "Read-only-Assistent. Fragen zu Personen, Firmen, Deals und Aktivitäten im Umfang dieser Liste.",
+  "customers.ai_assistant.sheet.description": "Stellen Sie Fragen zu Personen, Firmen, Deals und Aktivitäten im Umfang dieser Liste. Vorgeschlagene Änderungen erfordern Ihre Bestätigung.",
   "customers.ai_assistant.sheet.descriptionWithSelection": "Arbeit mit {count} ausgewählten Kontakten. Frag nach deren Daten, Deals, Unternehmen und Aktivitäten.",
   "customers.ai_assistant.sheet.descriptionWithSelectionCompanies": "Arbeit mit {count} ausgewählten Unternehmen. Frag nach deren Deals, Kontakten und Aktivitäten.",
   "customers.ai_assistant.sheet.descriptionWithSelectionDeals": "Arbeit mit {count} ausgewählten Deals. Fragen Sie nach Stage, Wert und Abschlussdaten.",

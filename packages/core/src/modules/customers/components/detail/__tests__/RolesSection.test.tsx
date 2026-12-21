@@ -2,6 +2,10 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
+
+beforeAll(() => {
+  if (typeof Response === 'undefined') Object.defineProperty(globalThis, 'Response', { value: class Response {}, configurable: true })
+})
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -42,8 +46,8 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 }))
 
 jest.mock('../RoleAssignmentRow', () => ({
-  RoleAssignmentRow: ({ role, onChangeUser }: { role: { id: string }; onChangeUser?: () => void }) => (
-    <button type="button" onClick={onChangeUser}>{`change-${role.id}`}</button>
+  RoleAssignmentRow: ({ role, onChangeUser }: { role: { id: string; userName?: string }; onChangeUser?: () => void }) => (
+    <>{role.userName}<button type="button" onClick={onChangeUser}>{`change-${role.id}`}</button></>
   ),
 }))
 
@@ -54,12 +58,14 @@ jest.mock('../AssignRoleDialog', () => ({
     editingAssignment,
     onAssign,
     onReassign,
+    onClose,
   }: {
     open: boolean
     roleTypes: Array<{ value: string; label: string }>
     editingAssignment?: { id: string; roleType: string; userId: string } | null
     onAssign?: (roleType: string, userId: string) => Promise<void>
     onReassign?: (assignmentId: string, userId: string) => Promise<void>
+    onClose?: () => void
   }) => {
     if (!open) return null
     return (
@@ -68,16 +74,27 @@ jest.mock('../AssignRoleDialog', () => ({
           <div key={roleType.value}>{roleType.label}</div>
         ))}
         {editingAssignment ? (
-          <button
-            type="button"
-            onClick={() => { onReassign?.(editingAssignment.id, 'user-2').catch(() => undefined) }}
-          >
-            {`reassign-${editingAssignment.id}`}
-          </button>
+          <>
+            <span>{`Currently: ${editingAssignment.userName}`}</span>
+            <button
+              type="button"
+              onClick={() => {
+                onReassign?.(editingAssignment.id, 'user-2')
+                  .then(() => onClose?.())
+                  .catch(() => undefined)
+              }}
+            >
+              {`reassign-${editingAssignment.id}`}
+            </button>
+          </>
         ) : (
           <button
             type="button"
-            onClick={() => { onAssign?.('account_manager', 'user-2').catch(() => undefined) }}
+            onClick={() => {
+              onAssign?.('account_manager', 'user-2')
+                .then(() => onClose?.())
+                .catch(() => undefined)
+            }}
           >
             create-mode
           </button>
@@ -89,7 +106,7 @@ jest.mock('../AssignRoleDialog', () => ({
 
 describe('RolesSection', () => {
   beforeEach(() => {
-    mockGrantedFeatures = ['customers.roles.view', 'customers.people.view']
+    mockGrantedFeatures = ['customers.roles.view', 'customers.roles.manage', 'customers.people.view']
     reportErrorMock.mockReset()
     jest.mocked(flash).mockClear()
     apiCallOrThrowMock.mockReset()
@@ -297,5 +314,117 @@ describe('RolesSection', () => {
       expect(flash).toHaveBeenCalledWith('Failed to assign role', 'error')
     })
     expect(reportErrorMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the server 409 reason, refreshes the cards, and closes the dialog on stale assign (#8880)', async () => {
+    let rolesFetches = 0
+    readApiResultOrThrowMock.mockImplementation(async (path: string) => {
+      if (path === '/api/customers/companies/company-1/roles') {
+        rolesFetches += 1
+        return {
+          items: rolesFetches === 1
+            ? []
+            : [{ id: 'role-1', roleType: 'account_manager', userId: 'user-other', userName: 'Priya Nair' }],
+        }
+      }
+      if (path === '/api/customers/dictionaries/person-company-roles') {
+        return {
+          items: [
+            { id: 'rt-1', value: 'account_manager', label: 'Account manager' },
+            { id: 'rt-2', value: 'service_owner', label: 'Service owner' },
+          ],
+        }
+      }
+      return { items: [] }
+    })
+    apiCallOrThrowMock.mockRejectedValueOnce(
+      Object.assign(new Error('Role type already assigned for this entity'), { status: 409 }),
+    )
+
+    renderWithProviders(<RolesSection entityType="company" entityId="company-1" entityName="Acme" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Assign role' }))
+    fireEvent.click(await screen.findByText('create-mode'))
+
+    await waitFor(() => {
+      expect(flash).toHaveBeenCalledWith(
+        'Role type already assigned for this entity. Showing the latest assignments.',
+        'error',
+      )
+    })
+    expect(await screen.findByText('Priya Nair')).toBeInTheDocument()
+    expect(screen.queryByText('create-mode')).not.toBeInTheDocument()
+    expect(rolesFetches).toBe(2)
+  })
+
+  it('shows the server 404 reason, refreshes the cards, and closes the dialog on stale reassign (#8880)', async () => {
+    let rolesFetches = 0
+    readApiResultOrThrowMock.mockImplementation(async (path: string) => {
+      if (path === '/api/customers/companies/company-1/roles') {
+        rolesFetches += 1
+        return {
+          items: rolesFetches === 1
+            ? [{ id: 'role-1', roleType: 'account_manager', userId: 'user-1', userName: 'Ada Lovelace' }]
+            : [],
+        }
+      }
+      if (path === '/api/customers/dictionaries/person-company-roles') {
+        return {
+          items: [{ id: 'rt-1', value: 'account_manager', label: 'Account manager' }],
+        }
+      }
+      return { items: [] }
+    })
+    apiCallOrThrowMock.mockRejectedValueOnce(
+      Object.assign(new Error('Role not found'), { status: 404 }),
+    )
+
+    renderWithProviders(<RolesSection entityType="company" entityId="company-1" entityName="Acme" />)
+
+    fireEvent.click(await screen.findByText('change-role-1'))
+    fireEvent.click(await screen.findByText('reassign-role-1'))
+
+    await waitFor(() => {
+      expect(flash).toHaveBeenCalledWith(
+        'Role not found. Showing the latest assignments.',
+        'error',
+      )
+    })
+    await waitFor(() => {
+      expect(screen.queryByText('Ada Lovelace')).not.toBeInTheDocument()
+    })
+    expect(screen.queryByText('reassign-role-1')).not.toBeInTheDocument()
+    expect(rolesFetches).toBe(2)
+  })
+
+  it('surfaces the server 400 validation reason and keeps the dialog open (#8880)', async () => {
+    let rolesFetches = 0
+    readApiResultOrThrowMock.mockImplementation(async (path: string) => {
+      if (path === '/api/customers/companies/company-1/roles') {
+        rolesFetches += 1
+        return { items: [] }
+      }
+      if (path === '/api/customers/dictionaries/person-company-roles') {
+        return { items: [{ id: 'rt-1', value: 'account_manager', label: 'Account manager' }] }
+      }
+      return { items: [] }
+    })
+    apiCallOrThrowMock.mockRejectedValueOnce(
+      Object.assign(new Error('Validation failed'), {
+        status: 400,
+        fieldErrors: { roleType: 'Role type is not configured in the dictionary' },
+      }),
+    )
+
+    renderWithProviders(<RolesSection entityType="company" entityId="company-1" entityName="Acme" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Assign role' }))
+    fireEvent.click(await screen.findByText('create-mode'))
+
+    await waitFor(() => {
+      expect(flash).toHaveBeenCalledWith('Role type is not configured in the dictionary', 'error')
+    })
+    expect(screen.getByText('create-mode')).toBeInTheDocument()
+    expect(rolesFetches).toBe(1)
   })
 })

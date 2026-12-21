@@ -107,7 +107,7 @@
   "customers.ai_assistant.dock.subtitle": "Klienci",
   "customers.ai_assistant.popover.heading": "Asystenci AI",
   "customers.ai_assistant.sheet.composerPlaceholder": "Zapytaj o osoby, firmy, transakcje...",
-  "customers.ai_assistant.sheet.description": "Asystent tylko do odczytu. Zadawaj pytania o osoby, firmy, transakcje i aktywności w zasięgu tej listy.",
+  "customers.ai_assistant.sheet.description": "Zadawaj pytania o osoby, firmy, transakcje i aktywności w zasięgu tej listy. Proponowane zmiany wymagają Twojego potwierdzenia.",
   "customers.ai_assistant.sheet.descriptionWithSelection": "Praca na {count} wybranych kontaktach. Pytaj o ich dane, szanse, firmy i aktywności.",
   "customers.ai_assistant.sheet.descriptionWithSelectionCompanies": "Praca na {count} wybranych firmach. Pytaj o ich szanse, kontakty i aktywności.",
   "customers.ai_assistant.sheet.descriptionWithSelectionDeals": "Pracujesz na {count} zaznaczonych transakcjach. Zadawaj pytania o etap, wartość i daty zamknięcia.",

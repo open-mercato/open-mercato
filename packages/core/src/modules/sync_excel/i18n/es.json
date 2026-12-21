@@ -103,5 +103,15 @@
   "sync_excel.widget.validation.readyMessage": "The current mapping is valid for the first customers.person slice.",
   "sync_excel.widget.validation.readyTitle": "Ready to import",
   "sync_excel.widget.validation.reimportMessage": "Iniciar otra importación desde el mismo CSV cargado puede crear duplicados si la estrategia de coincidencia no identifica de forma fiable a las personas existentes.",
-  "sync_excel.widget.validation.reimportTitle": "Esta carga ya tiene una ejecución"
+  "sync_excel.widget.validation.reimportTitle": "Esta carga ya tiene una ejecución",
+  "sync_excel.errors.mapping.ambiguous_header": "Asignación de columna ambigua para «{field}» (columnas {positions}). Seleccione una posición de columna específica antes de importar.",
+  "sync_excel.errors.mapping.blank_column": "La asignación de una columna vacía requiere una posición de columna explícita antes de importar.",
+  "sync_excel.errors.mapping.duplicate_column_index": "La columna {positions} («{field}») está asignada varias veces. Mantenga una sola asignación por columna de origen.",
+  "sync_excel.errors.mapping.duplicate_target_field": "Varias columnas CSV están asignadas a «{target}» (columnas {positions}). Asigne solo una columna a cada campo de destino antes de importar.",
+  "sync_excel.errors.mapping.header_mismatch": "El encabezado de la columna {positions} ya no coincide con «{field}». Seleccione de nuevo la posición de columna antes de importar.",
+  "sync_excel.errors.mapping.invalid_column_index": "Posición de columna {positions} no válida para «{field}». Seleccione una posición válida antes de importar.",
+  "sync_excel.errors.positionalPreview": "No se pudo cargar la vista previa de las posiciones de columna.",
+  "sync_excel.widget.mapping.columnPosition": "Columna {index}",
+  "sync_excel.widget.validation.ambiguousMappingMessage": "Varias columnas CSV comparten el mismo encabezado. Seleccione la posición exacta de columna para: {columns}",
+  "sync_excel.widget.validation.ambiguousMappingTitle": "Mapeo de columnas ambiguo"
 }

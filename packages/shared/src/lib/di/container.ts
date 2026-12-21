@@ -52,15 +52,11 @@ const BOOTSTRAP_CACHE_KEYS = [
   'searchIndexer',
 ] as const
 
-type BootstrapCacheEntry = Partial<Record<(typeof BOOTSTRAP_CACHE_KEYS)[number], unknown>>
+type BootstrapCacheEntry = Partial<Record<(typeof BOOTSTRAP_CACHE_KEYS)[number], unknown>> & {
+  eventBus?: Resolver<unknown>
+  tenantEncryptionService?: Resolver<unknown>
+}
 
-// Phase 5 is opt-in. Some bootstrap services close over per-request state
-// (e.g. tenantEncryptionService captures the first request's `em.fork`, the
-// event-bus's resolver closes over the first container) so naively replaying
-// them on later requests yields stale references — observed as a 500 from
-// CRUD list endpoints in `next start`. Default OFF preserves develop's
-// per-request bootstrap. Set `OM_BOOTSTRAP_CACHE=1` to opt in once each
-// cached service is verified safe for cross-request reuse.
 function isBootstrapCacheEnabled(): boolean {
   const raw = process.env.OM_BOOTSTRAP_CACHE
   if (raw === undefined) return false
@@ -73,7 +69,11 @@ function isBootstrapCacheEnabled(): boolean {
 function getBootstrapCache(): BootstrapCacheEntry | null {
   if (!isBootstrapCacheEnabled()) return null
   const existing = (globalThis as any)[BOOTSTRAP_CACHE_KEY]
-  return existing && typeof existing === 'object' ? (existing as BootstrapCacheEntry) : null
+  if (!existing || typeof existing !== 'object') return null
+  const entry = existing as BootstrapCacheEntry
+  if (entry.eventBus && typeof entry.eventBus.resolve !== 'function') return null
+  if (entry.tenantEncryptionService && typeof entry.tenantEncryptionService.resolve !== 'function') return null
+  return entry
 }
 
 function setBootstrapCache(entry: BootstrapCacheEntry): void {
@@ -85,8 +85,12 @@ function harvestBootstrapCache(container: AwilixContainer): BootstrapCacheEntry 
   const entry: BootstrapCacheEntry = {}
   for (const key of BOOTSTRAP_CACHE_KEYS) {
     try {
-      const value: unknown = container.resolve(key as never)
-      if (value !== undefined && value !== null) entry[key] = value
+      if (key === 'eventBus' || key === 'tenantEncryptionService') {
+        entry[key] = container.registrations[key]
+      } else {
+        const value: unknown = container.resolve(key as never)
+        if (value !== undefined && value !== null) entry[key] = value
+      }
     } catch {
       // not registered — skip
     }
@@ -271,7 +275,9 @@ export async function createRequestContainer(): Promise<AppContainer> {
     if (cached) {
       const replay: Record<string, any> = {}
       for (const [key, value] of Object.entries(cached)) {
-        if (value !== undefined && value !== null) replay[key] = asValue(value)
+        if (value !== undefined && value !== null) {
+          replay[key] = key === 'eventBus' || key === 'tenantEncryptionService' ? cached[key]! : asValue(value)
+        }
       }
       if (Object.keys(replay).length > 0) container.register(replay)
     } else {

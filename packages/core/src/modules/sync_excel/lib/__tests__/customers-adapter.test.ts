@@ -1110,4 +1110,131 @@ describe('sync_excel customers adapter', () => {
       }))
     })
   })
+
+  describe('duplicate CSV headers and positional mapping', () => {
+    it.each([
+      [1, 2, 'first@example.test'],
+      [2, 1, 'second@example.test'],
+    ])('imports only the selected duplicate Email column (%i, skipping %i) across initial and resumed runs', async (selectedIndex, skippedIndex, expectedEmail) => {
+      setUploadCsv([
+        'Id,Lead Name,Email,Email',
+        'ext-1,Ada Lovelace,first@example.test,second@example.test',
+        'ext-2,Grace Hopper,first@example.test,second@example.test',
+      ])
+      const mapping = {
+        entityType: 'customers.person',
+        matchStrategy: 'externalId' as const,
+        matchField: 'person.externalId',
+        fields: [
+          { externalField: 'Id', externalColumnIndex: 0, localField: 'person.externalId', mappingKind: 'external_id' as const, dedupeRole: 'primary' as const },
+          { externalField: 'Lead Name', externalColumnIndex: 1, localField: 'person.displayName', mappingKind: 'core' as const },
+          { externalField: 'Email', externalColumnIndex: selectedIndex + 1, localField: 'person.primaryEmail', mappingKind: 'core' as const, dedupeRole: 'secondary' as const },
+          { externalField: 'Email', externalColumnIndex: skippedIndex + 1, localField: 'person.primaryEmail', mappingKind: 'ignore' as const },
+        ],
+      }
+
+      const firstBatches = await runImport(mapping, 1)
+      expect(firstBatches).toHaveLength(2)
+      expect(JSON.parse(firstBatches[0].cursor)).toEqual({ uploadId: uploadRecord.id, offset: 1 })
+      expect(mockCommandBus.execute).toHaveBeenNthCalledWith(1, 'customers.people.create', expect.objectContaining({
+        input: expect.objectContaining({ displayName: 'Ada Lovelace', primaryEmail: expectedEmail }),
+      }))
+
+      mockCommandBus.execute.mockClear()
+      const resumedBatches = []
+      for await (const batch of syncExcelCustomersAdapter.streamImport!({
+        entityType: 'customers.person',
+        batchSize: 1,
+        cursor: firstBatches[0].cursor,
+        credentials: {},
+        mapping,
+        scope: { organizationId: 'org-1', tenantId: 'tenant-1' },
+        runId: 'run-1',
+        requestedBy: 'user-1',
+      })) {
+        resumedBatches.push(batch)
+      }
+
+      expect(resumedBatches).toHaveLength(1)
+      expect(JSON.parse(resumedBatches[0].cursor)).toEqual({ uploadId: uploadRecord.id, offset: 2 })
+      expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.people.create', expect.objectContaining({
+        input: expect.objectContaining({ displayName: 'Grace Hopper', primaryEmail: expectedEmail }),
+      }))
+    })
+
+    it('rejects ambiguous legacy mappings before writing any records', async () => {
+      setUploadCsv([
+        'Id,Lead Name,Email,Email',
+        'ext-1,Ada Lovelace,first@example.test,second@example.test',
+      ])
+
+      await expect(runImport({
+        entityType: 'customers.person',
+        matchStrategy: 'email',
+        matchField: 'person.primaryEmail',
+        fields: [
+          { externalField: 'Lead Name', localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Email', localField: 'person.primaryEmail', mappingKind: 'core' },
+        ],
+      })).rejects.toThrow('Ambiguous column mapping for "Email" (columns 3, 4)')
+
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      expect(uploadRecord.status).toBe('failed')
+    })
+
+    it('resolves blank generated-label collisions in both directions when selected by position', async () => {
+      setUploadCsv([
+        'Lead Name,,Column 2',
+        'Ada Lovelace,from-blank,from-literal',
+      ])
+      await runImport({
+        entityType: 'customers.person',
+        matchStrategy: 'custom',
+        fields: [
+          { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Column 2', externalColumnIndex: 1, localField: 'person.description', mappingKind: 'core' },
+        ],
+      })
+      expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.people.create', expect.objectContaining({
+        input: expect.objectContaining({ description: 'from-blank' }),
+      }))
+
+      mockCommandBus.execute.mockClear()
+      setUploadCsv([
+        'Lead Name,Column 3,',
+        'Grace Hopper,from-literal,from-blank',
+      ])
+      await runImport({
+        entityType: 'customers.person',
+        matchStrategy: 'custom',
+        fields: [
+          { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Column 3', externalColumnIndex: 2, localField: 'person.description', mappingKind: 'core' },
+        ],
+      })
+      expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.people.create', expect.objectContaining({
+        input: expect.objectContaining({ description: 'from-blank' }),
+      }))
+    })
+
+    it('uses the mapped duplicate Country column when normalizing imported phone numbers', () => {
+      const payload = buildPersonPayload(
+        ['Ada Lovelace', '416-893-2731', 'Poland', 'Canada'],
+        {
+          entityType: 'customers.person',
+          matchStrategy: 'custom',
+          fields: [
+            { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+            { externalField: 'Mobile', externalColumnIndex: 1, localField: 'person.primaryPhone', mappingKind: 'core' },
+            { externalField: 'Country', externalColumnIndex: 3, localField: 'address.country', mappingKind: 'core' },
+          ],
+        },
+        { organizationId: 'org-1', tenantId: 'tenant-1' },
+        { headers: ['Lead Name', 'Mobile', 'Country', 'Country'] },
+      )
+
+      expect(payload.values.primaryPhone).toBe('+14168932731')
+      expect(payload.addressValues.country).toBe('Canada')
+    })
+  })
 })

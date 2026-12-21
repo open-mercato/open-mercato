@@ -1290,5 +1290,13 @@
   "wms.widgets.sales.stockContext.title": "WMS stock context",
   "wms.widgets.sales.stockContext.unassignSuccess": "Warehouse assignment cleared.",
   "wms.widgets.sales.stockContext.unassigned": "Not assigned",
-  "wms.widgets.sales.stockContext.warehousePlaceholder": "Select a warehouse"
+  "wms.widgets.sales.stockContext.warehousePlaceholder": "Select a warehouse",
+  "wms.backend.inventory.import.mapping.columnPosition": "Column {index}",
+  "wms.backend.inventory.import.mapping.duplicateTargets": "Multiple columns are mapped to the same field. Skip or remap duplicates before continuing: {targets}",
+  "wms.errors.mapping.ambiguous_header": "Ambiguous column mapping for \"{field}\" (columns {positions}). Select a specific column position before importing.",
+  "wms.errors.mapping.blank_column": "Blank column mapping requires an explicit column position before importing.",
+  "wms.errors.mapping.duplicate_column_index": "Column {positions} (\"{field}\") is mapped more than once. Keep a single mapping per source column.",
+  "wms.errors.mapping.duplicate_target_field": "Multiple CSV columns map to \"{target}\" (columns {positions}). Keep only one column mapped to each target field before importing.",
+  "wms.errors.mapping.header_mismatch": "The header at column {positions} no longer matches \"{field}\". Select the column position again before importing.",
+  "wms.errors.mapping.invalid_column_index": "Invalid column position {positions} for \"{field}\". Select a valid column position before importing."
 }

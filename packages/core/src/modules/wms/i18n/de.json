@@ -1290,5 +1290,13 @@
   "wms.widgets.sales.stockContext.title": "WMS-Bestandskontext",
   "wms.widgets.sales.stockContext.unassignSuccess": "Lagerzuweisung entfernt.",
   "wms.widgets.sales.stockContext.unassigned": "Nicht zugewiesen",
-  "wms.widgets.sales.stockContext.warehousePlaceholder": "Lager auswählen"
+  "wms.widgets.sales.stockContext.warehousePlaceholder": "Lager auswählen",
+  "wms.backend.inventory.import.mapping.columnPosition": "Spalte {index}",
+  "wms.backend.inventory.import.mapping.duplicateTargets": "Mehrere Spalten sind demselben Feld zugeordnet. Überspringen Sie Duplikate oder ordnen Sie sie neu zu, bevor Sie fortfahren: {targets}",
+  "wms.errors.mapping.ambiguous_header": "Mehrdeutige Spaltenzuordnung für „{field}“ (Spalten {positions}). Wählen Sie vor dem Import eine bestimmte Spaltenposition aus.",
+  "wms.errors.mapping.blank_column": "Die Zuordnung einer leeren Spalte erfordert vor dem Import eine explizite Spaltenposition.",
+  "wms.errors.mapping.duplicate_column_index": "Spalte {positions} („{field}“) ist mehrfach zugeordnet. Behalten Sie nur eine Zuordnung pro Quellspalte bei.",
+  "wms.errors.mapping.duplicate_target_field": "Mehrere CSV-Spalten sind „{target}“ zugeordnet (Spalten {positions}). Ordnen Sie vor dem Import jedem Zielfeld nur eine Spalte zu.",
+  "wms.errors.mapping.header_mismatch": "Die Überschrift in Spalte {positions} entspricht nicht mehr „{field}“. Wählen Sie die Spaltenposition vor dem Import erneut aus.",
+  "wms.errors.mapping.invalid_column_index": "Ungültige Spaltenposition {positions} für „{field}“. Wählen Sie vor dem Import eine gültige Spaltenposition aus."
 }
