@@ -3,7 +3,7 @@
 | Field | Value |
 |-------|-------|
 | **Status** | Proposed |
-| **Created** | 2026-08-10 (version 1), 2026-10-07 (version 4), 2026-10-27 (version 4.3), 2026-12-17 (version 4.4, readiness update for phase 1; version 4.5, the maintainer's review of that update applied), 2026-12-18 (version 4.6, the product decisions on the open questions of phase 1) |
+| **Created** | 2026-08-10 (version 1), 2026-10-07 (version 4), 2026-10-27 (version 4.3), 2026-12-17 (version 4.4, readiness update for phase 1; version 4.5, the maintainer's review of that update applied), 2026-12-18 (version 4.6, the product decisions on the open questions of phase 1), 2026-12-21 (version 4.7, the owners' answers to the points version 4.6 left open) |
 | **Related** | `packages/core/src/modules/planner`, `resources`, `staff`, `customers`, `catalog`, `checkout`; `.ai/specs/2026-07-15-staff-member-directory.md`; `.ai/specs/implemented/2026-05-08-staff-decouple-from-core.md`; `.ai/specs/2026-11-15-modularize-core-business-modules.md` (the module is its own package, section 14); `.ai/prototypes/bookings-module/` (interactive prototype of every screen of phases 1–4, for design review) |
 
 Where the required spec sections are: Overview and Problem Statement — sections 1–3; User Stories —
@@ -146,7 +146,7 @@ The same mechanism serves three kinds of subjects:
 
 **Equipment** — excavator, forklift, ultrasound machine, event equipment.
 **Space** — meeting room, workstation, service bay.
-**People** — a doctor at a visit, a technician on a job, a crew on a site.
+**People** — a doctor at a visit, a technician on a job; a crew on a site after the MVP (section 6).
 
 The module does not know what a subject is. It sees an identifier, time windows, and nothing
 more. The product adds the meaning: what is a target, which fields it carries, which warnings it
@@ -373,7 +373,7 @@ unplaced reservation, so that a coverage gap is seen in time.
 
 **US-B1** As a dispatcher, I want to add a new excavator or a new doctor from the module, so that I
 do not have to leave it to register them.
-- the choice of kind — person, crew or thing — decides the registry; the form asks the name, the
+- the choice of kind — person or thing — decides the registry; the form asks the name, the
   category and the zone; the record is created in `staff` or `resources` and our row after it,
 - without the registry's own create permission the option is not offered,
 - if our row fails after the registry record was created, the error names that record and offers
@@ -637,12 +637,11 @@ The module still does not declare `staff` as a requirement. `staff` is optional 
 a hard requirement would stop the application from building once it moves. So the dependency is
 soft, the way the platform couples to an optional peer:
 
-- the `staff` and `staff_teams` provider plugins read team members and teams through the
-  platform's query engine, by the entities' string ids, after checking that `staff` is enabled and
-  that the user holds `staff.view` (section 6). They import nothing from `staff` and are not
-  registered when it is not enabled. The module adds no service, route or file to `staff`; the
+- the `staff` provider plugin reads team members through the platform's query engine, by the
+  entity's string id, after checking that `staff` is enabled and that the user holds `staff.view`
+  (section 6). It imports nothing from `staff` and is not registered when it is not enabled. The module adds no service, route or file to `staff`; the
   one change in `staff` is preparation pull request 1b's (below),
-- without `staff`, the module works for things only: people and crews are not offered, the
+- without `staff`, the module works for things only: people are not offered, the
   unavailability form is hidden, and the timeline marks unavailability of existing person rows as
   unknown. Planner's 403 is planner's documented degradation; the module does not paper over it.
 
@@ -702,7 +701,7 @@ This table is the one list; section 14 refers to it.
 |---|---|---|---|
 | `resources` | required | declared directly | nothing to reserve |
 | `planner` | required | declared directly; `resources` requires it too | no unavailability |
-| `staff` | optional, soft | `optionalRequires`; its entities read through the query engine behind a module check; never in `requires` | no people and crews; planner refuses rule writes, so the unavailability form is hidden |
+| `staff` | optional, soft | `optionalRequires`; its entities read through the query engine behind a module check; never in `requires` | no people; planner refuses rule writes, so the unavailability form is hidden |
 | `scheduler` | optional, soft | `optionalRequires`; its service resolved when present | no hourly scan, so none of the jobs listed above (5) |
 | `events`, `notifications` | platform | present in every application; declared as the coupling check asks (below) | — |
 | job queue | platform library | not a module, no declaration | — |
@@ -854,12 +853,12 @@ paging     sorted by id, 100 rows a page, until the pages run out
 
 A schedule id that belongs to another organization matches no rule; it is not an error. The engine does not apply planner's access rules by itself, so the module does. Windows are
 returned only to a user with **window access**: `bookings.view`, `planner.view`, and the view
-feature of the subject's registry that its provider declares (section 6) — `staff.view` for people
-and crews, `resources.view` for equipment. `planner.view` is the product decision of 18 December
-2026 (P9 of section 21); the registry's feature is the pair the visit example checks
+feature of the subject's registry that its provider declares (section 6) — `staff.view` for people,
+`resources.view` for equipment. `planner.view` is the product decision of 18 December 2026 (P9 of
+section 21), confirmed on 21 December (P18); the registry's feature is the pair the visit example checks
 (`visitAvailability.ts:133`: `['staff.view', 'planner.view']` for a member,
 `['resources.view', 'planner.view']` for a resource), which section 6 already requires for listing
-a registry's records. The module differs from the example on purpose in two ways:
+a registry's records. The module differs from the example on purpose in one way:
 
 - **Whose write is checked.** The example checks a visit's subjects only for an actor who holds
   the pair and refuses anyone else with 403 (`visitAvailabilityGuard.ts:157-163`). This module
@@ -867,9 +866,12 @@ a registry's records. The module differs from the example on purpose in two ways
   the schedule, not of the user, and a dispatcher without planner's feature must not book a
   doctor's day off under `reject`. What such a user is told is cut down to the fact, without dates
   (section 12).
-- **An answer that is not known.** The example refuses with 503 when it cannot read the windows.
-  This module does not refuse a write for unavailability it cannot read, and says so in the
-  write's answer (section 9). That is a reading of P6 the owners have not confirmed (section 21).
+
+An answer that is not known is handled as the example handles it. The example refuses with 503
+when it cannot read the windows (`visitAvailabilityGuard.ts:157-163`). Under `reject` this module
+refuses such a write with 503 `unavailability_unknown` too, for the time the write adds, as it
+refuses a known window (P6); under `advisory` the write passes and its answer carries a conflict
+marked `unknown` (section 9). This is the product decision of 21 December 2026 (P17 of section 21).
 
 The write of a rule stays under planner's own permission (section 10).
 
@@ -1105,7 +1107,7 @@ The module keeps its own list. A row holds only what is needed to reserve: where
 comes from, its identifier in that registry, a name to display, a category to group timeline
 rows, and whether it is still in use. No contact data and no equipment details are here — the
 truth stays with the provider. Every copied subject name is declared in this module's encryption
-map, including resource and team names. A person's name is personal data even when its source
+map, including resource names. A person's name is personal data even when its source
 registry does not encrypt it; the source's storage policy is not an exemption for this new copy.
 Provider reads and scoped booking reads use the platform's decrypting helpers (section 7.1).
 
@@ -1126,21 +1128,23 @@ four questions in phase 1, and two more from phase 3 — which subjects belong t
   (section 5), or with no zone when the registry has none,
 - **list what you have** — a paged list of records, from which an existing subject is picked.
 
-The module ships three plugins:
+The module ships two plugins in phase 1:
 
 ```
 resources     equipment, rooms, vehicles      kind resource   new records through resources' create command
 staff         people                          kind person     new records through staff's team-member command
-staff_teams   crews — a staff team             kind team       new records through staff's team command
 ```
 
 The `staff` plugin gives leaves for free, because an approved leave request becomes unavailability
-by itself. A crew on a site — section 3 names it among the people a reservation holds — is a team
-in `staff`, not a team member, so it needs its own plugin. Planner schedules members and
-resources, not teams, so a team has no availability of its own: the `staff_teams` plugin answers
-the unavailability question with "unknown", the timeline marks the row so, and the unavailability
-form offers no schedule for a team. Whether a team's unavailability should follow from its members
-is left open (section 21).
+by itself.
+
+**Crews come after the MVP.** A crew on a site is a team in `staff`, not a team member, so it would
+need a plugin of its own. The owners took crews out of phase 1 and the MVP (P14 of section 21);
+the prototype still draws them, because it shows all four phases. Nothing in phase 1 stands in the
+way of adding them later: a crew plugin is one more registration through the public provider
+contract below, with a kind of its own, and the engine, the timeline and the data model do not
+branch on the kind (7.3). How a crew's unavailability would be read is the roadmap note of P12
+(section 21).
 
 A new record is created under the registry's own permission — `resources.manage_resources`,
 `staff.manage_team` — checked before the provider's command runs, so the module never becomes a
@@ -1150,19 +1154,20 @@ record stays, because other modules may already use it.
 A product can add its own plugin if it keeps subjects elsewhere. A new kind of subject needs no
 change in the screens or in the engine.
 
-**The built-in plugins have no private path.** `resources`, `staff` and `staff_teams` are
+**The built-in plugins have no private path.** `resources` and `staff` are
 registered through the same public function and answer through the same public type,
 `BookingsSubjectProvider`, as a plugin of another module — the card link included, which each
 plugin builds itself (below). The engine, the routes and the screens reach a subject's registry
-only through the provider registry; they do not know the three keys. A test registers a fourth,
+only through the provider registry; they do not know the two keys. A test registers a third,
 foreign plugin and asserts that every screen and read treats it like the built-in ones
 (section 13). The review of 17 December 2026 asked for this to be explicit.
 
 **An organization can switch a provider off.** The settings hold a list of provider keys the
 organization does not use (7.5). A provider that is switched off is not offered when a subject is
-added, and its existing subjects behave as when its module is disabled (below). Under `reject` that
-also ends the refusal by unavailability for those subjects (section 9); the settings screen says so
-next to the switch (section 25). Nothing else changes for other organizations, and no application
+added, and its existing subjects behave as when its module is disabled (below). Under `reject` a
+write that adds time for those subjects is then refused with 503 `unavailability_unknown`, because
+their unavailability cannot be read (section 9, P17); the settings screen says so next to the
+switch (section 25). Nothing else changes for other organizations, and no application
 code is involved.
 
 A plugin registers under a name — the same name that later sits in the "provider" column.
@@ -1181,7 +1186,7 @@ getBookingsSubjectProvider(key: string): BookingsSubjectProvider | undefined
 listBookingsSubjectProviders(): BookingsSubjectProvider[]
 ```
 
-The three built-in plugins are registered by this module itself, from its own dependency
+The two built-in plugins are registered by this module itself, from its own dependency
 setup — the dependency points from `bookings` to `resources` and `staff`, never back, so those
 modules stay unaware of reservations. A
 third-party plugin is registered by the module that owns its registry. The name is short and
@@ -1193,7 +1198,7 @@ but read-only.
 
 Three of the four phase 1 questions are reads — the subject's name and card, the paged list behind
 "add existing", and its unavailability, for which the plugin first reads the schedule assigned to
-the subject. All three built-in plugins read the same way: through the platform's query engine, by
+the subject. Both built-in plugins read the same way: through the platform's query engine, by
 the entity's string id, with no import from the registry's module. The engine reads the entity's
 own table, live, and joins the search index only for custom fields; the plugins ask for none — the
 name, the schedule, the team and the resource type are base columns, so a change made a moment ago
@@ -1205,7 +1210,6 @@ resources     'resources:resources_resource'     id, name, is_active, availabili
                                                  the resource type
 staff         'staff:staff_team_member'          id, display_name, is_active, user_id, team_id,
                                                  availability_rule_set_id; role_ids from phase 3
-staff_teams   'staff:staff_team'                 id, name, is_active
 ```
 
 - **`resources`** stays in core and is a declared requirement.
@@ -1218,8 +1222,9 @@ staff_teams   'staff:staff_team'                 id, name, is_active
   and does not become a general directory API"; and the plugins are to "read
   `staff:staff_team_member` and `staff:staff_team` through `QueryEngine`, guarded by
   module-enabled checks and `staff.view` RBAC". So the `bookings` module adds nothing to `staff`, waits for
-  nothing in #4350, and the `staff` and `staff_teams` plugins read the two entities as the table
-  shows. This is the way the visit example on `main` already reads an optional `staff`
+  nothing in #4350, and the `staff` plugin reads `staff:staff_team_member` as the table shows;
+  `staff:staff_team`, which the review names too, is read by no plugin of phase 1, because crews
+  are out of it (P14). This is the way the visit example on `main` already reads an optional `staff`
   (`apps/mercato/src/modules/example/lib/visitAvailability.ts`: the same entity id and columns
   of the same table, after a module check and a feature check).
 
@@ -1234,14 +1239,13 @@ Each read through the engine:
 - **lookups by id** deduplicate their input, read in chunks of at most 100 ids, and return
   inactive records too, because a subject's name must still resolve after its member is
   deactivated. An id that is missing, soft-deleted or in another organization is simply absent;
-- a team's members are the member rows with that `team_id` — there is no join table.
 
 **The module check comes first.** Each `staff` read is preceded by `isModuleEnabled('staff')`
 (`@open-mercato/shared/security/enabledModulesRegistry`), in the same file. That is not a
 formality: asked for an entity of a module that is not enabled, the engine falls back to a table
 name guessed from the id, and the table may still be in the database. It is also the guard the
 module-coupling check asks for next to a reference to an optional module (section 5). When `staff`
-is not enabled the two plugins are not registered, and the rows of their subjects behave as "When
+is not enabled the plugin is not registered, and the rows of its subjects behave as "When
 the provider's module is disabled" says below.
 
 **Reading a registry needs that registry's permission.** Listing candidates for "add existing" and
@@ -1257,8 +1261,8 @@ the module itself, scoped by tenant and organization, and return to a user nothi
 module already shows — the copied name and the dates of unavailability.
 
 **The card link is built by the plugin, not by the registry.** A subject's card link is a backend
-path of the registry's module — `/backend/staff/team-members/{id}`, `/backend/staff/teams/{id}/edit`,
-and the resource page of `resources`. No service of `staff` returns it, so no backend route is
+path of the registry's module — `/backend/staff/team-members/{id}` and the resource page of
+`resources`. No service of `staff` returns it, so no backend route is
 frozen inside a DI contract; the review asked for exactly that ("UI `href`s must still stay out of
 DI DTOs and be built on the provider/UI side"). The path is a reference to another module in the
 sense of the coupling check, so it sits behind the same module check.
@@ -1285,7 +1289,7 @@ tests of section 13 is what notices a break.
 
 **Names stay fresh through the registry's events.** The name on our row is a copy (7.3). Each
 built-in plugin subscribes to the update events of its registry's records — the CRUD events of
-resources, team members and teams — and refreshes the copy of every subject that points at the
+resources and team members — and refreshes the copy of every subject that points at the
 record. When the registry's module is disabled, the last known name stays.
 
 The `resources` and `staff` plugins answer the unavailability question the same way: they take the
@@ -1298,8 +1302,9 @@ so that a foreign registry can answer differently — for example from its own c
 There is one list of subjects — excavators, doctors and rooms side by side, with a column that
 says what each one is.
 
-When adding, there is one choice of kind: a person, a crew or a thing. A person goes to the HR
-registry as a team member, a crew to the HR registry as a team, a thing to the resources registry.
+When adding, there is one choice of kind: a person or a thing. A person goes to the HR registry as
+a team member, a thing to the resources registry. Crews, which the prototype draws as a third kind,
+come after the MVP (above).
 The form asks only what reservations need — the name, the category and the zone. Everything else
 about a doctor or an excavator is described in its own registry, which the subject's card links
 to; the module does not copy those forms.
@@ -1349,7 +1354,9 @@ The subject row stays, and the reservation history does not break. The subject s
 available for new reservations, and its name comes from the last remembered state. Its
 unavailability is unknown from that moment — there is no plugin to ask — so the timeline marks
 the row as "unavailability unknown" instead of showing it as free, and the scan skips conflicts
-with unavailability for that subject.
+with unavailability for that subject. Under `reject` a write that adds time for it is refused with
+503 `unavailability_unknown`; under `advisory` it passes with a conflict marked `unknown`
+(section 9).
 
 ## 7. Data model
 
@@ -1553,7 +1560,7 @@ one participant leaves the others in place.
 | provider id | its key in that registry |
 | name | a copy of the name, to show on the list and the timeline |
 | category | optional pointer to a row of `bookings_subject_categories` (below) |
-| kind | person, resource or team — what the provider registers (section 6) |
+| kind | what the provider registers (section 6): `person` or `resource` in phase 1; stored as text, not as a database enumeration, so a later provider — one for crews — adds its kind without a migration |
 | time zone | the zone the subject's unavailability is read in; written from the organization's zone when the row is created (section 8). It can be edited at any time — no stored instant of ours depends on it — and the form warns that the days its existing unavailability lands on may shift |
 | in use | whether it can still be reserved |
 
@@ -1586,7 +1593,7 @@ this; it only does not block adding the same doctor again forever.
 | Column | What it holds |
 |---|---|
 | name | name of the target; for a person, taken from their record in `customers` |
-| kind | `person` or `other`, chosen when the target is created and not changed afterwards |
+| kind | `person` or `other`, chosen when the target is created and not changed afterwards (P16); how phase 4's provisional target fits it is decided with phase 4 (section 19) |
 | customer | for a person, the required link to a person in `customers`; for another target, an optional link to a company: its kind and identifier |
 | colour | optional, the colour of its bars on the timeline; a new target without one takes the least-used colour of a fixed palette that holds no red, orange or amber, because those mean conflicts and warnings |
 | time zone | the zone of the place where the work happens; decides the days of its reservations (section 8); written from the organization's zone when the row is created |
@@ -1959,8 +1966,9 @@ therefore recognises the anchor instead of guessing it, trying the zones in this
   zone and across a clock change;
 - **a window of whole days anchored to none of them** — a server in yet another zone, a foreign
   writer: each 24-hour piece of it, counted from its start, is one day, and that day is the date of
-  the piece's **middle**, read in the subject's zone. The middle of a day-long piece sits around
-  noon for any zone within eleven hours of UTC, far from every day boundary;
+  the piece's **middle**, read in the subject's zone. The middle of a day-long piece sits at noon
+  of the zone whose midnight anchored it, so it lands on the right date unless the subject is
+  twelve hours or more from that zone;
 - **a window with real hours** (any other length): its days are all the calendar days in the
   subject's zone that it touches. A window from 23:00 to 01:00 blocks both days.
 
@@ -1985,8 +1993,13 @@ leave from HR lands on Monday even in Auckland, because its UTC anchor is recogn
 rule would have put it on Tuesday there.
 
 The rule needs no new column and no change in planner beyond the expansion function. Its limit is only the
-fallback: a window anchored to a midnight none of the known zones owns, for a subject more than
-eleven hours from UTC. Since #8110 the declared zone answers every rule planner's editors write;
+fallback: a window anchored to the midnight of a server none of the known zones owns — in practice
+an all-day entry written before #8110 by a server in a third zone — for a subject twelve hours or
+more from the zone of the server that wrote the entry. Such a window lands on the neighbouring day.
+Under `advisory` that shows a block one day off. Under `reject` (section 9) the shifted block can
+also refuse a write on the neighbouring day, while the day the entry meant is not blocked. This is
+a documented limit of phase 1, kept as a corner case (P11, P15 of section 21); the workaround is to
+save the old entry again in planner. Since #8110 the declared zone answers every rule planner's editors write;
 the rest of the list stays for HR leaves, which are stored at UTC midnight, and for rows written
 before #8110, which planner does not re-anchor.
 
@@ -2103,13 +2116,20 @@ and earlier said a window never refuses. Only the time the write adds counts, by
 refused, so a reservation that a window landed on later can always be repaired. A window is never
 refused because of a reservation: a breakdown does not ask about the schedule, and planner's write
 does not pass through this module, so a window entered after a reservation is reported as a
-conflict in every mode (section 10). When the windows cannot be read — `planner` unreadable, the
-provider's module disabled, a team, which has none (section 6) — the write is not refused for
-unavailability, in any mode. Its answer carries, for each such subject, a conflict of kind
-`unavailability` marked `unknown`, so a dispatcher under `reject` can tell "checked and free" from
-"not checked"; the rows stay marked as unknown. The one precedent on `main`, the visit example,
-refuses instead, with 503 (`visitAvailabilityGuard.ts:157-163`). Which way phase 1 goes is open with
-the owners (section 21); this text keeps the current reading until they answer.
+conflict in every mode (section 10).
+
+**When the windows cannot be read** — `planner` unreadable, or the subject's provider module
+disabled or the provider switched off in the settings (section 6) — a schedule that cannot be read
+is not taken as free. Under `reject` a write that adds time for such a subject fails, as a known
+window refuses it (P6), with 503 `unavailability_unknown`, which names the subjects and carries no
+dates; the visit example refuses the same way, with 503 (`visitAvailabilityGuard.ts:157-163`). Only
+the added time counts here too, so a cancel, an unplace, a close or a shortening resize passes.
+Under `advisory` the write passes, and its answer carries, for each such subject, a conflict of kind
+`unavailability` marked `unknown`, so a dispatcher can tell "checked and free" from "not checked".
+In both modes the rows stay marked as unknown. This is the product decision of 21 December 2026
+(P17 of section 21). An organization that switches the built-in `unavailability` source off
+(section 20) has chosen not to check unavailability at all: no window is asked for, none counts and
+no write is refused or warned for one; the settings screen says so next to the switch.
 One exception, in every mode: a `blocking` interval of a product's occupancy source (section 20)
 fails the write with 409 `booking_conflict`, the conflict's severity `blocking`.
 
@@ -2843,6 +2863,9 @@ Errors carry a stable `code` next to the translated message:
 404 not_found                the record does not exist in this organization
 409 booking_conflict         reject mode refused an overlap or an unavailability window, or a `blocking` product source refused
                              the write in any mode (20); details.conflicts is the list above
+503 unavailability_unknown   reject mode refused the write because a participant's unavailability
+                             could not be read for the time the write adds (section 9); details
+                             name the subjects, never dates
 409 confirmation_required    phase 2, confirm mode; details.conflicts is the list to confirm
 409 settings_required        a write or the timeline read needs saved settings that do not exist yet (7.5)
 409 idempotency_key_reused   the key was used with another payload (section 4)
@@ -3156,7 +3179,7 @@ This table is also the definition of done: until a row has coverage, the module 
 | targets and subjects | write and read within organization bounds; rejection on a stale record version; removing a subject by undo and re-adding it returns to the same row, back in use with a fresh name; there is no route to delete a subject; a subject taken out of use keeps its bars and is refused in any new write with `subject_inactive`; a target with open reservations cannot be deleted and the refusal gives their count |
 | reservations | there is no delete route; cancel is the way out; place on a placed one gives `booking_placed`, move on an unplaced one `booking_not_placed`; resize of an unplaced one changes only its duration; unplace clears the dates, keeps duration and expected start, frees the slot and emits `unplaced`; unplace of a closed one gives `booking_closed`; changing the target of a placed one keeps its local start date and recomputes the window in the new target's zone; a duration above 365 working days, a note above 2000 characters and a name above 200 are rejected; a new target with an existing name is accepted with a warning |
 | subject categories | name unique per organization regardless of case; a category used by a subject cannot be deleted and the refusal gives the count; a policy exception points at a category |
-| providers | every built-in plugin is reached only through the provider registry and the public provider type: a fourth plugin registered by a test module is listed, attached, shown with its own card link and asked for unavailability exactly like the built-in ones; each built-in plugin builds its card link itself; a provider switched off in the organization's settings is not offered when adding, its subjects are read-only and marked "unavailability unknown", and another organization is unaffected; creating a subject through each of the three plugins; without the registry's own create permission the plugin is refused before its command runs; attaching a record that already exists in the registry; undoing an add removes only our row and keeps the registry record; a team subject reports unavailability as unknown; a subject from a disabled provider module does not disappear from history and takes no new reservations |
+| providers | every built-in plugin is reached only through the provider registry and the public provider type: a third plugin registered by a test module is listed, attached, shown with its own card link and asked for unavailability exactly like the built-in ones; each built-in plugin builds its card link itself; a provider switched off in the organization's settings is not offered when adding, its subjects are read-only and marked "unavailability unknown", and another organization is unaffected; creating a subject through both built-in plugins; adding a subject offers the kinds person and thing only, and no plugin for `staff` teams is registered; without the registry's own create permission the plugin is refused before its command runs; attaching a record that already exists in the registry; undoing an add removes only our row and keeps the registry record; a subject from a disabled provider module does not disappear from history and takes no new reservations |
 | expansion function in planner | a pure function, tested in `planner/lib/__tests__` with literal rules and no database: windows from the subject's own unavailability rules; windows from the schedule's rules when the subject has none of its own; a subject with only own unavailability rules (a leave, a rule from our form) keeps its schedule's windows too; an own availability rule switches the schedule off; one-off rules (leave) give windows that keep their stored start and duration, not snapped to a calendar day; a three-day one-off rule gives one three-day window; every window carries its rule's zone as stored and its `source`, and no reason; a rule anchored the pre-#8110 way is returned as stored; declared-zone recurrences reuse `respectTimezone: true` across both DST transitions and weekly templates; a rule of a subject not asked about is ignored; a subject type other than `member` and `resource` is expanded like any other; empty result for a subject with no rules; a rule with an empty or unresolvable zone is expanded in UTC and returned with its stored zone; a `FREQ=WEEKLY;COUNT=1` rule is expanded by the repeating path and gives its single occurrence, as planner does; an unparseable rule gives no window and no error |
 | expansion function, existing callers | `getMergedAvailabilityWindows` returns the same windows as before for the same input, with and without `respectTimezone`; `PlannerAvailabilityService` and its registrar are unchanged; in pull request 1b, `GET /api/staff/availability/windows` answers as before for a member with a schedule, a leave, a pending leave and a repeating manual rule, and the existing tests of `staff` pass unchanged |
 | `staff` on the shared function (pull request 1b) | route tests written before the change and passing unchanged after it: a one-off unavailability rule of two hours gives a two-hour window; a three-day one-off rule gives three days; a rule from 23:00 to 01:00 covers both days; "outside working hours" next to such a rule, for a member with hours of their own, covers the rest of that day; a mirror rule that no longer matches its leave request is expanded as stored; an excluded date of a one-off rule removes it; the mirror rules of an approved leave are still dropped before the expansion and the leave window is unchanged (section 5); a rule with an unresolvable zone answers as today, in UTC, not with an error; a date-only excluded date of a one-off rule in `Europe/Warsaw` removes the occurrence of that Warsaw day, also on a UTC server; a `FREQ=WEEKLY;COUNT=1` rule is expanded by the repeating path and gives its single occurrence, as today; an unparseable rule gives no window and no error, as today |
@@ -3167,8 +3190,8 @@ This table is also the definition of done: until a row has coverage, the module 
 | conflicts, advisory mode | the write passes, conflicts come back in the response with their kind and the other side: the other reservation and its target |
 | conflicts, reject mode | a second write for the same slot fails, and the error names the subject and the slot; two parallel writes — only one succeeds; a write into an unavailability window fails too (row "conflict with unavailability") |
 | conflict policy | default mode from settings; a per-category exception wins; a reservation with participants from different categories gets the stricter mode; changing the setting changes the write behaviour |
-| conflict with unavailability | under `advisory` it warns and the write passes; under `reject` a write that adds time onto a window fails with 409 `booking_conflict` of kind `unavailability`, a category exception set to `reject` refuses it whenever a participant of that category is in the reservation, by the stricter-mode rule of section 9 — a reservation of a doctor under `reject` and an ultrasound under `advisory` is refused by a window on the ultrasound, while the ultrasound booked alone only warns, and a cancel, an unplace, a close or a shortening resize under a window passes; a window written in planner onto an existing reservation is reported, not refused, in every mode; with `planner` unreadable, for a team, for a provider switched off or with the `unavailability` source switched off the write is not refused for unavailability, and its answer carries a conflict of kind `unavailability` marked `unknown` for that subject; the settings screen states the effect next to both switches; a user with window access gets the conflict with the window's dates in the write's answer, in the 409 and in the conflict read; a user without `planner.view`, or without the registry's view feature, gets it in all three with kind and subject only — no `window`, no `other` — and is still refused under `reject`; a `bookings.conflict` notification of kind `unavailability` reaches only holders of `bookings.manage_bookings` who also have window access; no response of the module carries a window's reason or note, for any user, also one who holds `planner.view` and also for an HR leave; the loader asks planner for no reason column; a window written directly in planner is visible in the conflict read and detected by the scan |
-| day of a planner window | a Monday leave stored at UTC midnight lands on Monday in a UTC+2 zone; an all-day inspection stored at Warsaw midnight lands on its own day, not the day before; a 23:00–01:00 window blocks both days; a reservation from Tuesday does not conflict with the Monday leave; a two-day window Mon 00:00Z–Wed 00:00Z blocks Monday and Tuesday in a UTC+2 zone, not Wednesday; a one-day window from the planner date editor on a UTC server lands on its own day; windows anchored to midnights of the subject's zone, of UTC and of the organization's zone are each recognised; a whole-day window anchored to none of them falls back to the middle rule per day; a date-specific rule written under #5868 in `Europe/Warsaw` lands on its own day for a Warsaw subject through its declared zone, also when the server runs on UTC |
+| conflict with unavailability | under `advisory` it warns and the write passes; under `reject` a write that adds time onto a window fails with 409 `booking_conflict` of kind `unavailability`, a category exception set to `reject` refuses it whenever a participant of that category is in the reservation, by the stricter-mode rule of section 9 — a reservation of a doctor under `reject` and an ultrasound under `advisory` is refused by a window on the ultrasound, while the ultrasound booked alone only warns, and a cancel, an unplace, a close or a shortening resize under a window passes; a window written in planner onto an existing reservation is reported, not refused, in every mode; with `planner` unreadable, with the provider's module disabled or with the provider switched off, a write that adds time for that subject fails under `reject` with 503 `unavailability_unknown`, naming the subject and no dates, also for a user without window access, while a cancel, an unplace, a close or a shortening resize passes; under `advisory` it passes and its answer carries a conflict of kind `unavailability` marked `unknown` for that subject; with the `unavailability` source switched off no write is refused or warned for a window, in any mode; the settings screen states the effect next to both switches; a user with window access gets the conflict with the window's dates in the write's answer, in the 409 and in the conflict read; a user without `planner.view`, or without the registry's view feature, gets it in all three with kind and subject only — no `window`, no `other` — and is still refused under `reject`; a `bookings.conflict` notification of kind `unavailability` reaches only holders of `bookings.manage_bookings` who also have window access; no response of the module carries a window's reason or note, for any user, also one who holds `planner.view` and also for an HR leave; the loader asks planner for no reason column; a window written directly in planner is visible in the conflict read and detected by the scan |
+| day of a planner window | a Monday leave stored at UTC midnight lands on Monday in a UTC+2 zone; an all-day inspection stored at Warsaw midnight lands on its own day, not the day before; a 23:00–01:00 window blocks both days; a reservation from Tuesday does not conflict with the Monday leave; a two-day window Mon 00:00Z–Wed 00:00Z blocks Monday and Tuesday in a UTC+2 zone, not Wednesday; a one-day window from the planner date editor on a UTC server lands on its own day; windows anchored to midnights of the subject's zone, of UTC and of the organization's zone are each recognised; a whole-day window anchored to none of them falls back to the middle rule per day; a date-specific rule written under #5868 in `Europe/Warsaw` lands on its own day for a Warsaw subject through its declared zone, also when the server runs on UTC; a whole-day window anchored to the midnight of a server twelve hours or more from the subject's zone, and to none of the known zones, lands on the neighbouring day and under `reject` refuses a write there — the documented limit of section 8 |
 | time zone change | a target's zone change is refused with 409 `target_zone_locked` while it has open placed reservations in working days, with their count, and allowed when there are none or only reservations in minutes; the organization's zone change leaves existing targets and subjects unchanged |
 | occupancy service | bulk answer shape per subject; open reservations only; unavailability not included; another organization's reservations not returned; a range above 366 days rejected |
 | undo | undo into a slot that now conflicts fails under `reject` and succeeds under `advisory` with the conflict returned; undo from the message on the board restores the previous dates; undo of a create removes the reservation; undo of a cancel restores the open reservation under the same checks; a cancel stays undoable by its author after their writes on other reservations; another user can undo it only with `audit_logs.undo_tenant`; an older entry on a cancelled reservation, including its create, cannot be undone (`booking_closed`); only the user's latest entry on a record can be undone — an earlier move of a reservation moved again is refused; a role without `audit_logs.undo_self` gets no "Undo" in the confirming message; undo with a subject taken out of use since gives `subject_inactive`; undoing the addition of a subject that reservations name gives `subject_in_use` |
@@ -3183,7 +3206,7 @@ This table is also the definition of done: until a row has coverage, the module 
 | timeline read | response shape: rows, bars, windows, calendar state; windows and their dates only for a user with window access (`planner.view` and the registry's view feature), none and "hide unavailable" ignored without it; a bar's unavailability conflict carries no dates without it; every window labelled by the screen "Unavailable"; paging by rows; category filter; "only conflicts" leaves only rows with a conflict; "hide unavailable" drops subjects with an unavailability window inside the requested range; a reservation with two participants gives a bar in each of their rows; conflict computed on read; completed and no-show bars returned, cancelled ones not; a subject not in use returned only with a bar in the range; rows sorted by category, then name, uncategorised last; overlaps labelled "several targets" before "same target"; only subjects of the own organization |
 | "unplaced" list | reservations without dates, paged, own organization only |
 | settings | a read with no row returns the defaults and creates nothing; the first save creates the row; write and read; rejection of an invalid time zone; a threshold outside 0–250 rejected; no weekday left as a working day rejected; a first save without a zone gives 400 `time_zone_required`; before the zone is chosen, creating a target or a subject, every reservation write and the timeline read answer 409 `settings_required` while lists still work, and the scan skips the organization; more than 1000 holidays or 200 exceptions rejected; an exception for an unknown category gives 400 `unknown_category`; holidays: one per date, a second entry for the same date refused; a policy exception per category, a missing one meaning the default; another organization's settings are not visible; a source severity for an unknown or built-in source gives 400 `unknown_source`, more than 100 are rejected; the screen lists every source of the service in use, built-in ones included, with an "in use" switch and, for product sources only, a severity; a provider key that is not registered gives 400 `unknown_provider`, more than 100 provider rows are rejected, and a provider switched off is not offered when a subject is added while another organization still gets it |
-| occupancy sources | a registered source's intervals show on the timeline and in the conflict read; a `warning` source warns, and under `reject` still only warns; a `blocking` source refuses the write in every mode with its kind named; the organization's severity setting overrides the source's default; a source the organization switched off is not asked for it on the timeline, in a write, in the conflict read or in the scan, while another organization still gets it; a built-in source can be switched off and a severity for it is refused with `unknown_source`; `createBookingsAvailabilityService({ sources, disabledSourceIds })` drops the named ids for every organization; an `unknown` answer lets a staff write pass with a warning, also from a `blocking` source; a source that throws answers `unknown` and is logged; the built-in `unknown` of a team gives no warning; the source's intervals are not returned by the occupancy service and create no notifications; an interval carrying the booking id of a reservation of this module, also a cancelled one, is ignored; intervals are clipped to the range, and one ending before it starts or for a subject not asked about is dropped; a cancel, an unplace and a resize that shortens a reservation pass under a `blocking` interval that landed on it later, and a move refused by it names only the added time; a participant swap in an unchanged window is refused when the joining subject is blocked; a target change that shifts the window onto a `blocking` interval is refused; when the whole service throws, its product sources count as `unknown` and the overlap still refuses under `reject`; a `blocking` interval refuses under `advisory` too, with 409 `booking_conflict` and severity `blocking`; a compound Save with a refused middle change keeps the others, and the change after it is checked without it; an undo onto a `blocking` interval is refused, and the undo of a compound Save is refused whole; reopening a completed or no-show reservation, and undoing a cancel, onto a `blocking` interval are refused |
+| occupancy sources | a registered source's intervals show on the timeline and in the conflict read; a `warning` source warns, and under `reject` still only warns; a `blocking` source refuses the write in every mode with its kind named; the organization's severity setting overrides the source's default; a source the organization switched off is not asked for it on the timeline, in a write, in the conflict read or in the scan, while another organization still gets it; a built-in source can be switched off and a severity for it is refused with `unknown_source`; `createBookingsAvailabilityService({ sources, disabledSourceIds })` drops the named ids for every organization; an `unknown` answer lets a staff write pass with a warning, also from a `blocking` source; a source that throws answers `unknown` and is logged; the built-in `unknown` of a subject whose windows cannot be read refuses under `reject` with 503 `unavailability_unknown` and warns under `advisory`; the source's intervals are not returned by the occupancy service and create no notifications; an interval carrying the booking id of a reservation of this module, also a cancelled one, is ignored; intervals are clipped to the range, and one ending before it starts or for a subject not asked about is dropped; a cancel, an unplace and a resize that shortens a reservation pass under a `blocking` interval that landed on it later, and a move refused by it names only the added time; a participant swap in an unchanged window is refused when the joining subject is blocked; a target change that shifts the window onto a `blocking` interval is refused; when the whole service throws, its product sources count as `unknown` and the overlap still refuses under `reject`; a `blocking` interval refuses under `advisory` too, with 409 `booking_conflict` and severity `blocking`; a compound Save with a refused middle change keeps the others, and the change after it is checked without it; an undo onto a `blocking` interval is refused, and the undo of a compound Save is refused whole; reopening a completed or no-show reservation, and undoing a cancel, onto a `blocking` interval are refused |
 | availability override | a `blocking` product source that marks one doctor busy on Monday: registered by a module, it refuses a write on that Monday and shows in the conflict read and on the timeline; built into the set through `overrides.di` in `modules.ts`, it does the same (free slots and the automatic pick: phase 3 rows); a set built without `unavailability` lets a write into a leave pass with no warning, and the timeline and the scan no longer show or report that leave; a service built from an empty list still detects and, under `reject`, refuses an overlap; `null` on the key makes a write and the conflict read fail with the internal error; with an override in both a module's `di.ts` and `modules.ts`, the one in `modules.ts` wins; registering a built-in id is ignored with one logged error and does not throw, so the module's other registrations stay; registering the same id twice keeps the first, silently |
 | time zones | a reservation's days resolved in its target's zone, a window's in its subject's, never the browser's; a Monday leave in Lisbon does not conflict with a Tuesday visit in Warsaw; a Monday HR leave lands on Monday for a subject in Auckland; two visits on one date in Kiritimati and Honolulu are both found by the widened query; coverage "today" is the target's; both clock-change cases; the date library is imported only in its adapter |
 | coverage gap, read | working days counted from the calendar (free days, holidays); today counts when it is a working day; the expected start day gives 0 days, not overdue; the day after gives "overdue"; a reservation placed after its expected start shows "starts N working days late"; the same result on the server and in the browser |
@@ -3201,7 +3224,7 @@ This table is also the definition of done: until a row has coverage, the module 
 | notifications, many users | with more than 200 holders of the feature in the organization, every holder still gets the notification; holders in another organization of the tenant do not — a regression test of the platform behaviour the module relies on, not of a change |
 | notifications, sender scope | the write path, the planner subscriber and the scan each call `createForFeature` with the tenant and organization of the processed reservation or target, never an ambient scope; a scan started from the system-scope scheduler entry still notifies the holders of each organization; a call that returns no recipient is logged with the organization id, reported and counted, and does not stop the other organizations |
 | scan, one at a time | two workers on the same organization at the same moment — one processes it, the other skips; a run longer than the tick does not start a second one |
-| optional modules | without `staff` the module builds and runs: the `staff` and `staff_teams` plugins are not registered and no query names a `staff` entity, no people or crews offered, the unavailability form hidden, person rows marked "unavailability unknown"; without the scheduler no scan entry is registered and the settings screen says so |
+| optional modules | without `staff` the module builds and runs: the `staff` plugin is not registered and no query names a `staff` entity, no people offered, the unavailability form hidden, person rows marked "unavailability unknown"; without the scheduler no scan entry is registered and the settings screen says so |
 | reading rules under the locks | inside a reservation write the planner rules are read through the engine of the question, which the write path builds on the transaction's entity manager, on the same connection as the locks — asserted against a real database with a pool of one connection, where a read on a second connection would hang; outside a transaction the question carries the container's engine; `lib/availability` imports no engine class; a rule committed just before the read is seen; rules arrive complete across more than one page of 100 |
 | privacy and retention | `privacy.ts` validates, claims or exempts every table of the snapshot, and passes the platform's privacy coverage check with no baseline entry; export for a person in `customers` returns the targets linked to them with their reservations and notes, and for a team member the subject row and the windows of their reservations; erasure anonymizes — the target's name and customer link and the notes for a person, the copied name for a team member — keeps dates, statuses and participant rows, and takes the member's subject out of use; the notes of a completed reservation are emptied too, no reservation event is emitted, and the erased name reads "Removed person"; after it the old name is found neither in the tables nor through search; without Enterprise the handler is registered and never called; `registerModuleRetentionSchedules` registers `bookings:retention-prune` once, and returns without throwing when the scheduler is absent |
 | data exit | `__tests__/data-exit.test.ts`: the declaration validates; every entity and every table of the snapshot is either in `gdprReturn.entities` or in `exclude`; every allowed field is a real column, is not `tenant_id` and matches no secret pattern; a projected row carries the allowed fields only; the idempotency keys, the scan state and the reported conflicts are excluded with a reason |
@@ -3222,7 +3245,7 @@ Phases 2–4 bring their rows with their code:
 | pools (3) | round robin over free members in a stable order; a busy member is skipped; a count of two gives two different members; no free member fails with the requirement named; two parallel writes for the last free member — only one gets it; a hand-picked busy member gives a normal conflict; a registered strategy named by a requirement is used instead of round robin; a strategy that returns a member outside the free list, or too few, fails the write; a requirement naming an unregistered strategy fails with the requirement named; a member a product source marks busy, `warning` or `blocking`, or `unknown`, is never picked |
 | definition of a day (3) | three nights from 1 June are 1 June 15:00 to 4 June 11:00; a stay leaving at 11:00 and one arriving at 15:00 do not conflict |
 | free slots (3) | only starts where every requirement has a free member; the grid and the ninety-day cap; computed on committed data; a start hidden by a product source, and the same start refused by a write when the source is `blocking`, also when the source comes from `overrides.di` in `modules.ts`; every start the read returns unmarked is accepted by a write under `reject` on unchanged data, with no product write check registered; a start only a member with an `unknown` source could fill is returned marked, and is absent from the public page |
-| pages (4) | slots respect lead time, horizon and grid; a public free slots call longer than fourteen days is rejected; a request holds its slot; a slot taken a second earlier gives "just taken"; so does a slot that a `warning` interval or an `unknown` answer of a product source reached before the request, under every mode, while a team whose built-in unavailability is unknown passes; `planner` unreadable gives no slots; rate limit and origin check; the same request twice gives one reservation; a reused key with other details is refused and returns nothing of the first request; the organization comes from the page, never from the request |
+| pages (4) | slots respect lead time, horizon and grid; a public free slots call longer than fourteen days is rejected; a request holds its slot; a slot taken a second earlier gives "just taken"; so does a slot that a `warning` interval or an `unknown` answer of a product source reached before the request, under every mode; `planner` unreadable gives no slots; rate limit and origin check; the same request twice gives one reservation; a reused key with other details is refused and returns nothing of the first request; the organization comes from the page, never from the request |
 | confirmation (4) | confirm and decline; an unconfirmed request expires on time through its delayed job, and through the hourly safety net when the job is lost; "close to expiring" notifies staff; changing time or person of an unpaid request sets it back to awaiting and restarts the waiting time — the old expiry job does nothing; a paid reservation moved by staff stays confirmed and the customer gets an e-mail |
 | customer (4) | an anonymous request links to no person and creates none, whatever e-mail is typed; its provisional target is absent from the target list and picker; at confirmation staff see the matching targets and attach or create a person, and a confirmation with the person left unlinked is refused; attaching moves the reservation and soft-deletes the provisional target; decline and expiry soft-delete it; in all three cases the soft-deleted target's name is replaced with the fixed marker in the same transaction; with the account option the target is linked to the logged-in person at once; contact fields are stored encrypted with the consent proof; after the page's retention the clearing job empties them — with the scheduler off too — and a test then reads the request, the soft-deleted target, the audit entries of the request, confirm and decline commands and of the expiry, and the staff notifications, and finds neither the name nor the e-mail nor the phone; a clearing job that runs after the retention was lengthened puts itself back |
 | payment (4) | confirming with payment on creates a checkout link for the reservation's gross total; an incomplete total, or no line, refuses the confirm with 422 `price_incomplete`; a completed transaction marks it paid; a change after confirmation supersedes the sent link at once and sets it inactive after the commit, retrying while `checkout` refuses the edit during a payment; a transaction completing on a superseded link, or with another amount or currency than the current gross total, does not mark it paid; the new confirmation sends a link for the new gross total |
@@ -3254,7 +3277,7 @@ Every path that degrades and carries on — instead of failing the request — r
 the platform's error reporting with a stable code, so a silent degradation is still seen:
 
 ```
-bookings.planner_unreadable      unavailability shown as unknown because planner did not answer
+bookings.planner_unreadable      unavailability unknown because planner did not answer; under reject the write was refused
 bookings.provider_failed         a provider plugin failed; its rows are read-only
 bookings.name_refresh_failed     a registry's update event could not refresh a subject's name
 bookings.notification_failed     a notification could not be created or removed
@@ -4102,8 +4125,7 @@ writes the reservation and the request; it does not create or change anything in
   second earlier gives a clear "this slot was just taken" instead of a second booking. The recheck
   uses the read rule of section 17, not the write rule: any interval of any source, of any
   severity, or an `unknown` answer of a product source makes the member busy, with the same
-  answer; `planner` unreadable at the recheck gives the same answer; the built-in `unknown` of a
-  team keeps the rule of section 6 — a customer can
+  answer; `planner` unreadable at the recheck gives the same answer — a customer can
   neither land on a doctor's meeting that only warns nor be asked to confirm (section 20),
 - the free slots read on the public route covers at most fourteen days per call; the page moves
   through the horizon week by week. The cost of one call is bounded: one bulk read of the
@@ -4135,6 +4157,13 @@ declined or expired                        the provisional target is soft-delete
 
 So "one person, one target" (7.4) holds for everything staff see: a returning customer is attached
 to their existing target at confirmation, and the provisional one disappears.
+
+**The kind of a provisional target is a point for phase 4.** Phase 1 fixes a target's `kind` when
+it is created and requires a person to be linked to `customers` (7.4, P16). A provisional target
+has no link, so before confirmation it is neither a valid person nor meant to stay `other`. Phase
+4's specification decides between a single change of kind, from a provisional `other` to `person`
+at confirmation, and a kind of its own for provisional targets. Phase 1's column holds either
+answer, so the point does not hold up phase 1.
 
 A soft-deleted row is still a row, so a provisional target that is soft-deleted does not keep the
 customer's name: the same transaction replaces it with a fixed marker, which screens render through
@@ -4311,7 +4340,8 @@ planner window has is its reason, and phase 1 returns none (section 5); the scre
 
 The built-in kinds keep the rules of section 9; their severity is not a setting. An organization
 can switch any source of the set off for itself, built-in or not (below). Switching the built-in
-`unavailability` source off ends the refusal by unavailability under `reject` for every subject;
+`unavailability` source off means unavailability is not checked at all: no window counts and no
+write is refused or warned for one, under any mode and for every subject;
 the settings screen says so next to the switch (section 25). A product adds
 its own sources the same way: the `customers` calendar's meetings, busy time mirrored from an
 external calendar, a person's hours in another system, a machine's maintenance plan.
@@ -4348,8 +4378,10 @@ timeline is marked. A write by staff passes with a warning that names the source
 `confirm` that warning is on the list to confirm. This holds for a `blocking` source too: an
 integration that is down must not stop an organization from booking, and the reservation it would
 have refused shows as a conflict once the source answers again. The built-in `unavailability`
-answering `unknown` for a team keeps the rule of section 6: the row is marked, the write is not refused and
-its answer carries the `unknown` conflict (section 9), and the automatic pick may take the team.
+answering `unknown` keeps the rule of section 9 instead: the row is marked; under `reject` a write
+that adds time for the subject is refused with 503 `unavailability_unknown`, and under `advisory`
+it passes with the `unknown` conflict; the automatic pick skips the subject, as for a product
+source.
 
 **When a source fails.** The engine clips intervals to the range and drops an interval whose end
 is not after its start and one for a subject not asked about. A
@@ -4580,6 +4612,24 @@ configuration of the same reservation: its services, its custom fields, its vali
 replaced components.
 
 ## 21. What changed and what we do not know yet
+
+### Changes in version 4.7
+
+On 21 December 2026 the product owner answered the points version 4.6 left open with the owners
+(P14–P18 under "Product decisions of 21 December 2026" below). This version applies them:
+
+- **Crews leave phase 1 and the MVP**: no `staff_teams` provider and no "Team" kind in phase 1;
+  the provider contract and a subject's kind stay open for crews later, a roadmap note with P12
+  (3, 4, 5, 6, 7.3, 13, 21, 22, 23, 25).
+- **The day-of-window limit** is stated as twelve hours from the zone of the server that wrote the
+  entry, and under `reject` a shifted block can refuse a write on the neighbouring day (8, 13, 25).
+- **The `kind` column of targets** is approved; phase 4's provisional target is a point for phase 4
+  (7.4, 19).
+- **Unreadable windows refuse under `reject`**, with 503 `unavailability_unknown`, as the visit
+  example does; under `advisory` the write passes with a conflict marked `unknown` (5, 9, 12, 13,
+  14, 19, 20, 25).
+- **Window access confirmed**: `planner.view` and the registry's view feature next to
+  `bookings.view` (5).
 
 ### Changes in version 4.6
 
@@ -4922,7 +4972,7 @@ next to this table.
 | 2 | Precedence between a subject's rules and its schedule's | "**Decision 2:** **Proposal**" | own unavailability always counts; the schedule's counts too unless the subject has an own availability rule (section 5) |
 | 3 | Two calculations of a person's unavailability | "Prefer **Option B** in a small prep PR (move `staff/lib/availabilityWindows.ts` onto the shared pure expansion function so the platform keeps one unavailability calculation). If both must coexist temporarily (**Option A**), place the parity test in `packages/bookings` (or `planner`), **not** inside `packages/core/src/modules/staff/lib/__tests__`" | option B is the plan, with what it changes on the `staff` route written out (section 5); one point is put back to the maintainer below |
 | 4 | Rules written before #8110 | "**Decision 4:** **Proposal**" | the function returns every rule as stored; nothing more is needed from #5862 (sections 5, 8) |
-| 5 | The `staff` directory service | "**Drop from Phase 1**" — "Keep `staff` in `optionalRequires` and read via guarded `QueryEngine`; do not expand `staffMemberDirectory`" | the `staff` and `staff_teams` plugins read `staff:staff_team_member` and `staff:staff_team` through the query engine behind a module check and `staff.view`; nothing is added to `staff`; phase 1 no longer depends on #4350 (section 6) |
+| 5 | The `staff` directory service | "**Drop from Phase 1**" — "Keep `staff` in `optionalRequires` and read via guarded `QueryEngine`; do not expand `staffMemberDirectory`" | the `staff` plugin reads `staff:staff_team_member` through the query engine behind a module check and `staff.view` (`staff:staff_team` only once crews come, P14); nothing is added to `staff`; phase 1 no longer depends on #4350 (section 6) |
 | 6 | `vis-timeline` as a production dependency | "**Proposal**" — "Keep lazy single-file adapter + 170 KB provisional budget gate" | section 11 unchanged; step 9 still reports the built chunk against the budget |
 | 7 | Module id and package name | "**Proposal**" ("confirm package id") | `bookings`, `packages/bookings`, `@open-mercato/bookings` |
 | 8 | How the changes outside the module reach `main` | "**Proposal**" — "Land small `planner` prep PR first (Decision 8)" | two preparation pull requests, 1a and 1b, before the bookings one (P13; section 22) |
@@ -4972,8 +5022,8 @@ that apply it.
 | P8 | Erasure of a team member | Takes their subject out of use, as section 14 specifies | 14 |
 | P9 | Who sees unavailability | Only a user who holds `planner.view` next to `bookings.view`; without it no window is shown. Applied with the registry's view feature added (`staff.view`, `resources.view`), as the visit example checks it, and with conflicts that carry no dates for anyone else (audit of 18 December) | 5, 10, 12, 13, 25 |
 | P10 | A person entered by hand | A person in a reservation is linked to a person in `customers`; a reservation with an unlinked person is not possible. The risk of section 25 on unlinked targets narrows to a person typed as a target of kind `other` (Low) | 4, 7.4, 12, 13, 14, 19, 25 |
-| P11 | The eleven-hour limit of the day-of-window rule | A documented limit of phase 1; no remedy in phase 1; reconsidered once all phases are delivered (below) | 21; section 8 unchanged until the owners answer the two points below |
-| P12 | A crew's unavailability | Out of scope: phases 1 and 2, the MVP, have no crews. A roadmap note below, not a contract | below |
+| P11 | The eleven-hour limit of the day-of-window rule | A documented limit of phase 1; no remedy in phase 1; reconsidered once all phases are delivered (below). Its two open points are answered by P15 | 8, 13, 21, 25 |
+| P12 | A crew's unavailability | Out of scope: phases 1 and 2, the MVP, have no crews. A roadmap note below, not a contract. Crews leave phase 1 too (P14) | below; 6 |
 | P13 | The preparation changes in the platform | Two pull requests: the planner function, then `staff` on it | 22, 23 |
 
 **P11, the product owner's reasoning, in summary.** The shifted day needs four conditions at once:
@@ -4982,50 +5032,32 @@ whose zone is not UTC and is neither the organization's nor the subject's; and a
 twelve hours from the server's zone. New entries, HR leave and entries from this module's form are
 read correctly. The effect is a block shown one day off. The workaround is to correct the old
 entries in planner; nothing changes in this module. Two points stay with the owners, because they
-meet P6 and the text of section 8: section 8 states the bound as eleven hours from UTC, not twelve
-from the server's zone; and with P6 a shifted window can refuse a write under `reject` on the
-neighbouring day, so "does not block a write" holds under `advisory` only. Section 8 is not
-changed by this version on the bound; its one sentence on one-off rules is corrected after the
-rebase (section 8).
+meet P6 and the text of section 8; both are answered by P15 below. Section 8 now states the bound
+as twelve hours from the zone of the server that wrote the entry, and says that under `reject` a
+shifted window can refuse a write on the neighbouring day.
 
 **P12, a roadmap note, not a contract.** A crew's unavailability, when crews come, follows from
 unavailability entered on the crew's own row of the timeline or calendar; leave of a single member
-does not make the crew unavailable. One point stays with the owners: phase 1 as written includes
-crews — the `staff_teams` provider (section 6) and the prototype's "Team" kind on screens 9–11.
-This version does not remove them; doing so is a change of scope the owners confirm first.
+does not make the crew unavailable. Crews themselves are out of phase 1 and the MVP (P14): the
+`staff_teams` provider and the "Team" kind of screens 9–11 are not delivered; the prototype draws
+them because it shows all four phases. The architecture keeps the way open: the provider contract
+is public and the same for built-in and foreign plugins, a subject's kind is not a fixed list in
+the database, and the engine, the timeline and the data model do not branch on the kind (sections
+6, 7.3). Crews can come later as one more provider, with their unavailability read as this note
+says.
 
-#### Still open with the owners (Artur, Marta)
+#### Product decisions of 21 December 2026
 
-These points come out of the product decisions above and are not decided by this version. The
-text of the document keeps its current reading of each until the owners answer.
+Source: product decision (Marta, 2026-12-21). Each row answers a point version 4.6 left open with
+the owners; no point stays open with them.
 
-- **Crews in phase 1 (P12).** P12 places crews outside phases 1 and 2, while section 6 and screens
-  9–11 of the prototype still carry the `staff_teams` provider and the "Team" kind. Open: whether
-  phase 1 drops `staff_teams` and the "Team" kind, or keeps them without unavailability.
-- **The two discrepancies of P11.** Section 8 states the bound as eleven hours from UTC, the
-  product owner's reasoning as twelve hours from the server's zone; and under `reject` (P6) a
-  shifted window can refuse a write on the neighbouring day, so "does not block a write" holds
-  under `advisory` only. Open: which bound section 8 states, and whether the limit is reworded for
-  `reject`. Checked after the rebase: #13068 changes how planner's editor writes weekly rules and
-  warns on an unresolvable zone; it re-anchors no stored row, so the old all-day entries P11 is
-  about are unchanged and so are its conditions.
-- **The `kind` column of targets (P10).** This version carries P10 as a column `kind` (`person` or
-  `other`) fixed when the target is created, with a person required to link to `customers`
-  (sections 7.4, 13). Open: whether the owners confirm this mechanism, or prefer the link alone
-  deciding the kind. One collision to decide with it, because phase 1 fixes the column: in phase 4
-  a public request gets a provisional target "named after the customer" with no link, which later
-  "becomes a normal target" (section 19). Before confirmation it is either a person without a link,
-  which `customer_required` forbids, or `other`, which cannot become `person`. Either the kind may
-  change once, from a provisional `other` to `person` at confirmation, or the provisional target
-  gets a third kind; phase 4's specification needs the answer, phase 1's column needs to allow it.
-- **No refusal when the windows cannot be read (P6).** This version reads P6 so that a write is not
-  refused for unavailability when the windows cannot be read — `planner` unreadable, the
-  provider's module disabled, a provider or the `unavailability` source switched off, a crew — and
-  the write's answer carries a conflict marked `unknown` while the rows stay marked as unknown
-  (sections 9, 20). The only precedent on `main` fails closed: the visit example refuses such a
-  write with 503 (`visitAvailabilityGuard.ts:157-163`), and the public pages of this module do the
-  same (section 19). Open: whether `reject` should refuse in that case too. Section 25 carries the
-  risk of switching a provider or the source off under `reject`.
+| # | Question | Decision | Applied in |
+|---|---|---|---|
+| P14 | Crews (`staff_teams`) in phase 1 | Out of phase 1 and the MVP. The `staff_teams` provider and the "Team" kind leave phase 1. The provider contract stays open so that crews can be added later; a roadmap note together with P12 | 3, 4, 5, 6, 7.3, 13, 21, 22, 23, 25 |
+| P15 | The two discrepancies of P11 | The limit stays, as a corner case. The bound is twelve hours from the zone of the server that wrote the entry; under `reject` a shifted block can refuse a write on the neighbouring day | 8, 13, 25 |
+| P16 | The `kind` column of targets (P10) | Approved: `person` or `other`, fixed when the target is created. The collision with phase 4's provisional target is a point for phase 4 and does not hold up phase 1 | 7.4, 19 |
+| P17 | A write when the windows cannot be read | Under `reject` it is refused, as a known window refuses it (P6), with 503 as the visit example does; under `advisory` it passes with a conflict marked `unknown` | 5, 9, 12, 13, 14, 19, 20, 25 |
+| P18 | Who sees unavailability blocks (P9) | Approved: `planner.view` and the registry's view feature (`staff.view` or `resources.view`) next to `bookings.view`. Everyone else sees a conflict without dates | 5; 10, 12 and 13 unchanged |
 
 #### Questions to the maintainer
 
@@ -5128,7 +5160,9 @@ prototype's; lines are of `index.html`.
 - **The refusal under Block (P6).** Screen 3's refused change (`:317`) stays a refusal; it names
   the subject as unavailable on the day, without a reason unless P3's applies. A user without
   window access is refused too and is told only that the subject is unavailable during part of the
-  reservation, with no dates; whether that is enough is for design.
+  reservation, with no dates; whether that is enough is for design. A write is refused under Block
+  also when the subject's unavailability cannot be read (P17); its message says that the
+  reservation cannot be checked against unavailability right now.
 - **Screen 1 Bookings settings (P4).** An "In use" switch per source, built-in ones included, next
   to the severity column (`:183`–`:184`), and a list of providers with the same switch; a provider
   switched off shows on screens 9–11 in states the prototype already draws.
@@ -5141,6 +5175,12 @@ prototype's; lines are of `index.html`.
   target picker (`:380`, `:381`); such a person is no longer there. In later phases, screen 21's
   customer list shows "no customer" (`:1030`) and screen 25 offers "Leave unlinked" (`:1222`).
 - **Erased names (P5).** "Removed person" in place of the name on screens 2–6, 8, 9 and 13.
+- **Crews out of phase 1 (P14).** Screens 9 Subjects, 10 New subject and 11 Add existing subjects
+  draw a third kind, "Team": the "Team" chip (`:636`), the "Night team" row (`:654`) and its note
+  (`:667`), the "Team" state of the new subject form with a team name and members (`:678`, `:688`,
+  `:697`–`:698`), and the tab "From Staff, teams" (`:727`). Screen 2 has a "Night team" row
+  (`:273`) and screen 12 a "Teams" category (`:767`). Phase 1 offers the kinds person and thing
+  only; teams stay in the prototype as a later phase.
 
 Nothing visible changes from reading `staff` through the query engine — the same tabs on screen 11
 (`:727`), names and registry links on screen 9 (`:651`–`:655`) — nor, inside this module, from the
@@ -5246,9 +5286,9 @@ adds a service, a route or a file to `staff`.
    screen with its translations; defaults in memory until the first save; the zone change rule of
    7.5.
 5. **Targets, categories, subjects.** Factory routes and `PUT /subjects` with its guards; the
-   provider registry; the `resources`, `staff` and `staff_teams` plugins, all three through the
-   public provider type and reading through the query engine — the last two behind the module
-   check and `staff.view`, registered only when `staff` is enabled; the local row types and the
+   provider registry; the `resources` and `staff` plugins, both through the public provider type
+   and reading through the query engine — the second behind the module check and `staff.view`,
+   registered only when `staff` is enabled; the local row types and the
    import-boundary test; the provider switch of the settings; adding a new or an existing record;
    name refresh from the registries' events; the target kind, the required link of a person target
    to `customers` and its name from that record; `search.ts` for targets
@@ -5358,7 +5398,7 @@ release, under the rules of `BACKWARD_COMPATIBILITY.md`:
 | widget spot ids and extension hosts | every host in the module's `extension-points.ts` (section 20) | frozen |
 | DI keys | `bookingsOccupancyService`, `bookingsAvailabilityService`, `bookingsPrivacyHandler` (section 14) | stable |
 | privacy and data exit | the data class ids `bookings.customer_bookings` and `bookings.staff_subjects`, the schedule key `bookings:retention-prune` and its worker on the shared `retention-prune` queue, the `data-exit.ts` declaration (section 14) | stable; classes, tables and allowed fields only added |
-| provider registry | the registry of subject providers (section 6) — no DI key, because one key holds one implementation: `registerBookingsSubjectProvider`, `getBookingsSubjectProvider`, `listBookingsSubjectProviders`, the type `BookingsSubjectProvider`, the import path `lib/providers`, and the provider keys `resources`, `staff` and `staff_teams`; listed in the module's `AGENTS.md` | stable from the first release; only optional fields added to the provider type |
+| provider registry | the registry of subject providers (section 6) — no DI key, because one key holds one implementation: `registerBookingsSubjectProvider`, `getBookingsSubjectProvider`, `listBookingsSubjectProviders`, the type `BookingsSubjectProvider`, the import path `lib/providers`, and the provider keys `resources` and `staff` (a provider for crews, later, adds a key); listed in the module's `AGENTS.md` | stable from the first release; only optional fields added to the provider type |
 | availability contract | `createBookingsAvailabilityService` with its options `sources` and `disabledSourceIds`, `listBookingsOccupancySources`, `registerBookingsOccupancySource`, `registerBookingsPickingStrategy`, the source and strategy types, the ids `unavailability`, `working_hours` and `round_robin`, the import path `lib/availability` (section 20) | stable from the phase that ships each part (strategies: phase 3); only optional fields added, so an existing source or strategy keeps compiling |
 | services in code | `defineBookableService`, `seedBookableServices`, the definition type, the import path `lib/services`, the rule that an administrator's change wins over a later seed (section 16) | stable from phase 3; only optional fields added |
 | queue and scheduler | the `bookings-scan` queue, the `bookings-requests` queue (phase 4) and the fixed UUID of the scheduler entry | stable |
@@ -5510,13 +5550,12 @@ Risks of phase 1 come first; later phases are marked.
 - **Residual risk**: none for the build, while the test stands.
 
 #### `staff` changes a table or a column the plugins read
-- **Scenario**: the `staff` and `staff_teams` plugins read `staff:staff_team_member` and
-  `staff:staff_team` through the query engine. `staff` renames an entity class — which changes the
+- **Scenario**: the `staff` plugin reads `staff:staff_team_member` through the query engine. `staff` renames an entity class — which changes the
   entity id — or a column, in core or after it has moved to its own package and repository.
 - **Severity**: Medium
-- **Affected area**: people and crews: the "add existing" list, names, card links, schedules
+- **Affected area**: people: the "add existing" list, names, card links, schedules
 - **Mitigation**: table and column names are protected as additive-only schema by
-  `BACKWARD_COMPATIBILITY.md`; the plugins read the columns section 6 lists, of two tables, and nothing else; the
+  `BACKWARD_COMPATIBILITY.md`; the plugin reads the columns section 6 lists, of one table, and nothing else; the
   provider tests of section 13 run against the real `staff` module and fail on a break; a plugin
   that fails is reported as `bookings.provider_failed` and its rows become read-only instead of
   breaking the timeline (section 14).
@@ -5530,8 +5569,8 @@ Risks of phase 1 come first; later phases are marked.
 - **Scenario**: an application enables reservations without `staff`, or `staff` leaves
   `packages/core` as planned.
 - **Severity**: Medium
-- **Affected area**: people and crews, the unavailability form
-- **Mitigation**: no hard dependency; the people plugins check that `staff` is enabled and are
+- **Affected area**: people, the unavailability form
+- **Mitigation**: no hard dependency; the people plugin checks that `staff` is enabled and is
   not registered without it; the module builds and runs for things (sections 5, 6).
 - **Residual risk**: without `staff`, planner refuses rule writes, so inspections cannot be entered
   from our screen — planner's limitation, until it has an access path without HR.
@@ -5570,19 +5609,30 @@ Risks of phase 1 come first; later phases are marked.
 - **Residual risk**: a staff write made while the source was down can stand on a slot the calendar
   had busy; the conflict read shows it once the source answers again.
 
-#### Switching a provider or the unavailability source off ends refusals
-- **Scenario**: an organization under `reject` switches a provider off (section 6) or the built-in
-  `unavailability` source off (section 20), or a provider's module is disabled. From then on no
-  write for those subjects is refused for unavailability, and nobody is told at the time.
-- **Severity**: Medium
+#### Switching the unavailability source off ends refusals
+- **Scenario**: an organization under `reject` switches the built-in `unavailability` source off
+  (section 20). From then on no window is checked and no write is refused for one.
+- **Severity**: Low
 - **Affected area**: organizations that rely on `reject` to keep bookings off days off
-- **Mitigation**: the settings screen says, next to each switch, that the subjects concerned are no
-  longer checked against unavailability, also under `reject`; every write answer carries a conflict
-  marked `unknown` for such a subject, and its row on the timeline is marked "unavailability
-  unknown" (sections 6, 9, 20).
-- **Residual risk**: a reservation made while the switch was off can stand on a window; the
-  conflict read shows it once the switch is back on. Whether `reject` should instead refuse when it
-  cannot check is open with the owners (section 21).
+- **Mitigation**: the settings screen says next to the switch that unavailability is no longer
+  checked, also under `reject`. A provider switched off, or a provider's module disabled, no longer
+  ends refusals: under `reject` a write that adds time for its subjects is refused with 503
+  `unavailability_unknown` (section 9, P17).
+- **Residual risk**: a reservation made while the source was off can stand on a window; the
+  conflict read and the scan show it once the source is back on.
+
+#### `reject` refuses while planner cannot be read
+- **Scenario**: `planner` cannot be read, or a provider's module is disabled or the provider
+  switched off. Under `reject` every write that adds time for the subjects concerned fails with 503
+  `unavailability_unknown` until the windows can be read again (P17).
+- **Severity**: Medium
+- **Affected area**: dispatchers in organizations or categories under `reject`
+- **Mitigation**: only the added time is refused, so a cancel, an unplace, a close or a shortening
+  resize passes; categories under `advisory` book on, with a conflict marked `unknown`; the failure
+  is logged as `bookings.planner_unreadable`; the visit example and this module's public pages fail
+  closed the same way.
+- **Residual risk**: under `reject`, booking the subjects concerned stops for as long as planner
+  cannot be read; an administrator can set the category to `advisory` meanwhile.
 
 #### A busy interval appears after the check
 - **Scenario**: a product source reads another module's data — an external calendar mirror — and a
@@ -5624,15 +5674,16 @@ Risks of phase 1 come first; later phases are marked.
   never late.
 
 #### The day of an all-day window is wrong far from UTC
-- **Scenario**: a whole-day window anchored to a midnight of no known zone, for a subject more than
-  eleven hours from UTC, lands on the neighbouring day.
+- **Scenario**: a whole-day window anchored to the midnight of a server in no known zone, for a
+  subject twelve hours or more from that server's zone, lands on the neighbouring day; under
+  `reject` it can refuse a write on that day (P15).
 - **Severity**: Low
 - **Affected area**: conflicts with unavailability on the day scale
 - **Mitigation**: the anchor is recognised first — the rule's declared zone, then the subject's,
   UTC and the organization's — so HR leaves and rules written since #8110 are always right; only the
   last fallback reads the middle of the window (section 8).
-- **Residual risk**: rows written before #8110 by a server in a third zone, for subjects far from
-  UTC. Planner does not re-anchor them; each goes away when its date is saved again.
+- **Residual risk**: rows written before #8110 by a server in a third zone, for subjects twelve
+  hours or more from that server's zone; a documented corner case of phase 1 (P11, P15). Planner does not re-anchor them; each goes away when its date is saved again.
 
 #### Pull request 1b changes the `staff` calendar by accident
 - **Scenario**: `staff` moves its expansion of unavailability rules onto planner's shared function
@@ -6005,7 +6056,48 @@ again: weekly editor writes anchored to the declared zone, a warning for an unre
 on P11 was checked after the audit: it changes how weekly rules are written and re-anchors no
 stored row, so P11's conditions are unchanged (section 21).
 
+### Addendum — 2026-12-21, the owners' answers
+
+The owners answered the four points the addendum above left open, and confirmed window access
+(P14–P18 of section 21, product decision of Marta, 21 December 2026). No point stays open with the
+owners. What changes in this report:
+
+- crews leave phase 1 and the MVP (P14): the `staff` plugin reads one `staff` table instead of two,
+  and the risk of section 25 on `staff`'s tables narrows accordingly; the provider contract keeps
+  crews possible later;
+- the limit of the day-of-window rule is stated as twelve hours from the zone of the server that
+  wrote the entry, with its effect under `reject` (P15, sections 8, 25);
+- the `kind` column of targets is approved; phase 4's provisional target is a point for phase 4
+  (P16, sections 7.4, 19);
+- a write whose windows cannot be read is refused under `reject` with 503, as the visit example
+  does, so the module no longer differs from the example on that point (P17, sections 5, 9, 12, 13,
+  20); section 25 lowers the risk of the switches to Low and adds the risk of refusals while
+  planner cannot be read;
+- one more point for design: the "Team" kind on screens 9–11 is out of phase 1 (section 21).
+
+Pending items are those above less the owners' points: the two questions to the maintainer and the
+points for design.
+
 ## Changelog
+
+### 2026-12-21 — version 4.7
+- Record the product owner's answers to the points version 4.6 left open, as P14–P18 of section
+  21, source "product decision (Marta, 2026-12-21)"; the list of points open with the owners is
+  closed.
+- Crews are out of phase 1 and the MVP: the `staff_teams` provider and the "Team" kind are removed
+  from phase 1, the `staff` plugin reads one table, and the provider contract and the subject's
+  kind stay open for crews later, a roadmap note with P12 (3, 4, 5, 6, 7.3, 13, 21, 22, 23, 25).
+- The limit of the day-of-window rule is twelve hours from the zone of the server that wrote the
+  entry; under `reject` a shifted block can refuse a write on the neighbouring day (8, 13, 21, 25).
+- The `kind` column of targets is approved; the provisional target of phase 4 is a point for phase
+  4 (7.4, 19, 21).
+- A write whose windows cannot be read is refused under `reject` with 503 `unavailability_unknown`,
+  as the visit example does, and passes with an `unknown` conflict under `advisory`; switching the
+  `unavailability` source off means nothing is checked; the risk of the switches is lowered to Low
+  and a risk of refusals while planner cannot be read is added (5, 9, 12, 13, 14, 19, 20, 25).
+- Window access, `planner.view` with the registry's view feature next to `bookings.view`, is
+  confirmed (5, 21).
+- One more point for design, crews out of phase 1 on screens 2 and 9–12; an addendum to section 26.
 
 ### 2026-12-18 — version 4.6
 - Record the owners' product decisions of 18 December 2026 on the questions version 4.5 left open,
