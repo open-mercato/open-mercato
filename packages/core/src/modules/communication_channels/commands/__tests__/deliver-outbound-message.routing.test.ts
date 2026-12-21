@@ -69,6 +69,11 @@ type TestEntityManager = {
   create(entity: new () => object, data: Record<string, unknown>): object
   persist(record: object): void
   flush(): Promise<void>
+  begin(): Promise<void>
+  commit(): Promise<void>
+  rollback(): Promise<void>
+  execute(sql: string, params?: unknown[]): Promise<unknown[]>
+  getConnection(): { execute(sql: string, params?: unknown[]): Promise<unknown[]> }
 }
 
 function makeAdapter(providerKey: string) {
@@ -195,6 +200,17 @@ function makeFixture(options: {
     }),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
+    execute: jest.fn(async (sql: string) =>
+      sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: link.id }],
+    ),
+    getConnection: () => ({
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: link.id }],
+      ),
+    }),
   }
   const originalAdapter = makeAdapter(originalChannel.providerKey)
   const selectedAdapter = makeAdapter(selectedChannel.providerKey)

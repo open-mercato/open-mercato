@@ -275,6 +275,7 @@
   "agent_orchestrator.audit.traceCapturePolicy.update": "추적 캡처 정책 업데이트",
   "agent_orchestrator.caseload.actions.approveAria": "제안 승인",
   "agent_orchestrator.caseload.actions.rejectAria": "제안 거부",
+  "agent_orchestrator.caseload.agentNameUnavailable": "에이전트 이름을 확인할 수 없음",
   "agent_orchestrator.caseload.bulk.clear": "선택 해제",
   "agent_orchestrator.caseload.bulk.needsOption": "{count}건은 승인하기 전에 옵션을 선택해야 합니다.",
   "agent_orchestrator.caseload.bulk.selectAll": "전체 선택",

@@ -686,6 +686,10 @@ None.
 
 ## Changelog
 
+### 2026-12-19
+
+- The inventory import dialog queues batches of 100 or more rows and displays their durable progress and final per-row results. `POST /api/wms/inventory/import/apply?async=1` returns `202` with `progressJobId` for staff in the selected organization. The synchronous `200` contract stays available and is used by installations without the optional Progress module. `GET /api/wms/inventory/import/apply?progressJobId=...` returns the requesting actor's status and results. Identical active jobs and recent successful jobs can be reused. Per-row movement identities protect stock when the original job falls out of the progress listing or a partial import is retried. An edited payload cannot replace a running job.
+
 ### 2026-12-16
 - The cycle count wizard requires confirmation against the reviewed on-hand. Unit coverage: `inventory-actions.cycleCount.test.ts` and `inventoryMutationLoaders.test.ts`.
 - Product-level inventory profiles require a non-deleted catalog product in the profile's tenant and organization when a reference is first assigned or restored. `TC-WMS-11605` covers creation and update under a selected organization other than the actor's home organization.

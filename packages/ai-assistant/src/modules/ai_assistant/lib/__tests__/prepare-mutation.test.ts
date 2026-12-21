@@ -1042,6 +1042,17 @@ describe('resolveAiAgentTools mutation interception (Step 5.6)', () => {
     expect(String(secondOutcome)).toMatch(/already-executed/)
     expect(String(secondOutcome)).not.toMatch(/pending-confirmation/)
     expect(String(secondOutcome)).toMatch(/"recordId": "p-1"/)
+    // Issue #7774: tell the model explicitly that no approval card was shown and nothing awaits confirmation.
+    const parsedSecond = JSON.parse(String(secondOutcome)) as Record<string, unknown>
+    expect(parsedSecond.alreadyApplied).toBe(true)
+    expect(parsedSecond.approvalCardShown).toBe(false)
+    expect(parsedSecond.awaitingConfirmation).toBe(false)
+    expect(String(parsedSecond.message)).toMatch(/No approval card was shown/i)
+    expect(String(parsedSecond.message)).toMatch(/already applied/i)
+    // Drain queue after initial call left it empty — no second approval card was enqueued.
+    resolved.uiPartQueue.drain()
+    await adapted.execute({ productId: 'p-1', patch: { name: 'new' } })
+    expect(resolved.uiPartQueue.size()).toBe(0)
   })
 
   it('a reused executing row reports status=executing, not pending-confirmation (issue #7550)', async () => {

@@ -11,8 +11,10 @@ import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { fetchAssignableStaffMembers } from './assignableStaff'
+import { isStaleRoleMutationError, resolveRoleMutationErrorMessage } from './roleMutationError'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
@@ -65,6 +67,7 @@ export function RoleAssignmentRow({
   onChangeUser,
 }: RoleAssignmentRowProps) {
   const t = useT()
+  const canManage = hasFeature(useBackendChrome().payload?.grantedFeatures ?? [], 'customers.roles.manage')
   const activeOrgId = useCurrentOrganization()?.id ?? null
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [removing, setRemoving] = React.useState(false)
@@ -87,6 +90,7 @@ export function RoleAssignmentRow({
   const handleUserChange = React.useCallback(async (userId: string | null) => {
     if (!userId || userId === role.userId) return
     const basePath = entityType === 'company' ? 'companies' : 'people'
+    const fallbackMessage = t('customers.roles.updateFailed', 'Failed to update role assignment.')
     try {
       await runMutationWithContext(
         () =>
@@ -102,8 +106,11 @@ export function RoleAssignmentRow({
       onUpdated()
     } catch (error) {
       logger.error('customers.roles.update failed', { err: error })
-      flash(t('customers.roles.updateFailed', 'Failed to update role assignment.'), 'error')
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
       setChangingUser(false)
+      if (isStaleRoleMutationError(error)) {
+        onUpdated()
+      }
     }
   }, [entityId, entityType, onUpdated, role.id, role.userId, runMutationWithContext, t])
 
@@ -116,6 +123,7 @@ export function RoleAssignmentRow({
 
     setRemoving(true)
     const basePath = entityType === 'company' ? 'companies' : 'people'
+    const fallbackMessage = t('customers.roles.removeFailed', 'Failed to remove role assignment.')
     try {
       await runMutationWithContext(
         () =>
@@ -128,7 +136,10 @@ export function RoleAssignmentRow({
       onRemoved()
     } catch (error) {
       logger.error('customers.roles.remove failed', { err: error })
-      flash(t('customers.roles.removeFailed', 'Failed to remove role assignment.'), 'error')
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
+      if (isStaleRoleMutationError(error)) {
+        onRemoved()
+      }
     } finally {
       setRemoving(false)
     }
@@ -161,7 +172,7 @@ export function RoleAssignmentRow({
           <Badge variant="outline" className="max-w-full break-words rounded-full px-2 py-0 text-left text-xs font-semibold">
             {roleTypeLabel}
           </Badge>
-          <IconButton
+          {canManage && <IconButton
             type="button"
             variant="ghost"
             size="sm"
@@ -170,7 +181,7 @@ export function RoleAssignmentRow({
             aria-label={t('customers.roles.remove', 'Remove role')}
           >
             <X className="size-4" />
-          </IconButton>
+          </IconButton>}
         </div>
 
         <div className="mt-4 flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start">
@@ -225,7 +236,7 @@ export function RoleAssignmentRow({
               <Phone className="size-4" />
             </IconButton>
           )}
-          <Button
+          {canManage && <Button
             type="button"
             variant="ghost"
             size="sm"
@@ -239,10 +250,10 @@ export function RoleAssignmentRow({
             }}
           >
             {t('customers.roles.changeUser', 'Change user')}
-          </Button>
+          </Button>}
         </div>
 
-        {changingUser && !onChangeUser ? (
+        {canManage && changingUser && !onChangeUser ? (
           <div className="mt-4 border-t pt-4">
             <LookupSelect
               defaultOpen

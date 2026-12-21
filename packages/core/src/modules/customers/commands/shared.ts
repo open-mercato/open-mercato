@@ -1,6 +1,7 @@
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerDeal, CustomerEntity, CustomerTag, CustomerTagAssignment, CustomerDictionaryEntry, type CustomerEntityKind } from '../data/entities'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope, ensureSameScope } from '@open-mercato/shared/lib/commands/scope'
@@ -101,7 +102,8 @@ export async function requireTimelineParentEntity(
   if (deal) {
     throw new CrudHttpError(422, { error: 'entityId must reference a person or company, not a deal' })
   }
-  throw notFound('Customer not found')
+  const { translate } = await resolveTranslations()
+  throw notFound(translate('customers.errors.customer_not_found', 'Customer not found'))
 }
 
 // Profile columns, custom fields, and tags all live outside CustomerEntity, so a

@@ -98,7 +98,7 @@ export const dealListQuerySchema = z
   })
   .passthrough()
 
-const ownerListQuerySchema = dealListQuerySchema.extend({
+export const ownerListQuerySchema = dealListQuerySchema.extend({
   exactOrganizationId: z.string().uuid().optional(),
   exactTenantId: z.string().uuid().optional(),
 })
@@ -639,6 +639,14 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
   return filters
 }
 
+export async function buildScopedDealListFilters(query: z.infer<typeof ownerListQuerySchema>, ctx: CrudCtx) {
+  return {
+    ...await buildDealListFilters(query, ctx),
+    ...(query.exactOrganizationId ? { organization_id: { $eq: query.exactOrganizationId } } : {}),
+    ...(query.exactTenantId ? { tenant_id: { $eq: query.exactTenantId } } : {}),
+  }
+}
+
 const DEAL_MONEY_FIELDS = ['valueAmount'] as const
 
 async function mapDealWriteInput(schema: typeof dealCreateSchema | typeof dealUpdateSchema, raw: unknown, ctx: CrudCtx) {
@@ -722,11 +730,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
       probability: 'probability',
       expectedCloseAt: 'expected_close_at',
     },
-    buildFilters: async (query, ctx) => ({
-      ...await buildDealListFilters(query, ctx),
-      ...(query.exactOrganizationId ? { organization_id: { $eq: query.exactOrganizationId } } : {}),
-      ...(query.exactTenantId ? { tenant_id: { $eq: query.exactTenantId } } : {}),
-    }),
+    buildFilters: buildScopedDealListFilters,
   },
   actions: {
     create: {

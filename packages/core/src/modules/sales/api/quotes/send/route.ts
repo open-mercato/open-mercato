@@ -1,3 +1,4 @@
+import { formatCurrency } from '@open-mercato/ui/utils/format'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -285,6 +286,7 @@ export async function POST(req: Request) {
     // the cache backend, and a failed delivery still leaves the list flush under way.
     const listCacheFlush = flushQuoteListCache(ctx.container, quote)
 
+    const totalAmount = quote.grandTotalGrossAmount ?? quote.grandTotalNetAmount ?? '0'
     const appUrl = process.env.APP_URL || ''
     const url = appUrl ? `${appUrl.replace(/\/$/, '')}/quote/${rawAcceptanceToken}` : `/quote/${rawAcceptanceToken}`
 
@@ -299,7 +301,7 @@ export async function POST(req: Request) {
       preview: translate('sales.quotes.email.preview', 'Quote {quoteNumber} is ready for review', { quoteNumber: quote.quoteNumber }),
       heading: translate('sales.quotes.email.heading', 'Quote {quoteNumber}', { quoteNumber: quote.quoteNumber }),
       total: translate('sales.quotes.email.total', 'Total: {amount} {currency}', {
-        amount: quote.grandTotalGrossAmount ?? quote.grandTotalNetAmount ?? '0',
+        amount: formatCurrency(totalAmount, undefined, locale, undefined, { showAllDigits: true }) ?? totalAmount,
         currency: quote.currencyCode,
       }),
       validUntil: translate('sales.quotes.email.validUntil', 'Valid until: {date}', { date: validUntilFormatted }),

@@ -328,6 +328,7 @@ export type CrudBuiltinField = CrudFieldBase & {
   displayFormat?: string
   closeOnSelect?: boolean
   locale?: Locale
+  parseValue?: (raw: string, locale?: string) => number | string | undefined
 }
 
 export type CrudCustomFieldRenderProps = {
@@ -4611,6 +4612,7 @@ function NumberInput({
   autoFocus,
   onSubmit,
   exact = false,
+  parseValue,
   disabled,
   readOnly,
 }: {
@@ -4621,6 +4623,7 @@ function NumberInput({
   autoFocus?: boolean
   onSubmit?: () => void
   exact?: boolean
+  parseValue?: (raw: string, locale?: string) => number | string | undefined
   disabled?: boolean
   readOnly?: boolean
 }) {
@@ -4637,9 +4640,10 @@ function NumberInput({
   const parse = React.useCallback(
     (raw: string): number | string | undefined => {
       if (raw === '') return undefined
-      return (exact ? parseLocaleDecimal(raw, locale) : parseLocaleNumber(raw, locale)) ?? undefined
+      if (parseValue) return parseValue(raw, locale)
+      return (exact ? parseLocaleDecimal(raw, locale) : parseLocaleNumber(raw, locale)) ?? raw
     },
-    [exact, locale],
+    [exact, locale, parseValue],
   )
   const commitIfChanged = React.useCallback(() => {
     if (local === serializedValue) return
@@ -4672,7 +4676,12 @@ function NumberInput({
       e.preventDefault()
       // Binary floating point puts 8.2 - 1 at 7.199999999999999; the native spinner
       // re-serialized against the step rather than committing that to form state.
-      const base = parse(local) ?? 0
+      const parsedBase = parse(local)
+      const base = exact
+        ? (parsedBase ?? 0)
+        : (typeof parsedBase === 'number' && Number.isFinite(parsedBase)
+            ? parsedBase
+            : (parseLocaleNumber(local, locale) ?? 0))
       const step = e.key === 'ArrowUp' ? 1 : -1
       const stepped = exact
         ? decimalToString(addDecimals(base, step))
@@ -5149,6 +5158,7 @@ const FieldControl = React.memo(function FieldControlImpl({
           autoFocus={autoFocusField}
           onSubmit={onSubmitRequest}
           exact={field.type === 'decimal'}
+          parseValue={builtin?.parseValue}
           disabled={disabled}
           readOnly={readOnly}
         />

@@ -16,6 +16,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { E } from '#generated/entities.ids.generated'
 import {
   Code,
+  CodeUsage,
   GeneratedCode,
   type PromotionCodeType,
   type PromotionCodeUsageMode,
@@ -210,6 +211,41 @@ function resolveReplayActiveFlag(code: Code, before: CodeSnapshot): boolean {
   return !redeemedSinceUpdate || hasRemainingGlobalUses(code)
 }
 
+function isActiveChangeFromExhaustion(code: Code, after: CodeSnapshot): boolean {
+  if (code.active === after.active) return true
+  return (
+    code.type === 'static' &&
+    after.active &&
+    !code.active &&
+    code.used > after.used &&
+    !hasRemainingGlobalUses(code)
+  )
+}
+
+function isCodeUpdateUndoStale(code: Code, after: CodeSnapshot): boolean {
+  if (
+    code.name !== after.name ||
+    code.type !== after.type ||
+    (code.code ?? null) !== after.code ||
+    (code.prefix ?? null) !== after.prefix ||
+    (code.suffix ?? null) !== after.suffix ||
+    (code.length ?? null) !== after.length ||
+    (code.amount ?? null) !== after.amount ||
+    code.usage !== after.usage ||
+    (code.usageAmount ?? null) !== after.usageAmount ||
+    (code.usagePerCustomer ?? null) !== after.usagePerCustomer
+  ) {
+    return true
+  }
+  return !isActiveChangeFromExhaustion(code, after)
+}
+
+async function throwCodeUndoError(key: 'undoHasUsage' | 'undoStale'): Promise<never> {
+  const { translate } = await resolveTranslations()
+  const code = `promotions.codes.errors.${key}`
+  throw new CrudHttpError(409, { error: translate(code), code })
+}
+
 // Mirrors `commands/promotions.ts`'s `resolveActorScope` — a new code's scope is always
 // the caller's own actor scope, never a client-supplied value.
 function resolveCodeActorScope(ctx: CommandRuntimeContext): PromotionsCodeScope {
@@ -300,14 +336,41 @@ const createCodeCommand: CommandHandler<PromotionCodeCreateInput, { codeId: stri
     const payload = extractUndoPayload<CodeUndoPayload>(logEntry)
     const after = payload?.after
     if (!after) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const code = await em.findOne(Code, { id: after.id })
-    if (!code) return
+    ensureTenantScope(ctx, after.tenantId)
+    ensureOrganizationScope(ctx, after.organizationId)
+    const em = resolveCommandEm(ctx)
+    let code = null as Code | null
 
-    // `promotion_generated_codes.code_id` carries `ON DELETE CASCADE` (§Data Models), so
-    // removing the Code row also removes every generated code minted for it.
-    em.remove(code)
-    await em.flush()
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          code = await em.findOne(
+            Code,
+            { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId },
+            { lockMode: LockMode.PESSIMISTIC_WRITE },
+          )
+          if (!code || code.deletedAt != null) return throwCodeUndoError('undoStale')
+          const existingUsage = await em.findOne(CodeUsage, {
+            codeId: code.id,
+            tenantId: code.tenantId,
+            organizationId: code.organizationId,
+          })
+          // `promotion_code_usages.code_id` carries `ON DELETE CASCADE`, so hard-removing a
+          // redeemed code would wipe its redemption trail (including reverted uses).
+          if (code.used > 0 || existingUsage) return throwCodeUndoError('undoHasUsage')
+          if (isCodeUpdateUndoStale(code, after)) return throwCodeUndoError('undoStale')
+        },
+        () => {
+          if (!code) return
+          // `promotion_generated_codes.code_id` carries `ON DELETE CASCADE` (§Data Models), so
+          // removing the Code row also removes every generated code minted for it.
+          em.remove(code)
+        },
+      ],
+      { transaction: true, label: 'promotions.code.create.undo' },
+    )
+    if (!code) return
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudUndoSideEffects({
@@ -422,7 +485,16 @@ const updateCodeCommand: CommandHandler<PromotionCodeUpdateInput, { codeId: stri
     const payload = extractUndoPayload<CodeUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const after = payload?.after
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
+    if (
+      after &&
+      (after.id !== before.id || after.tenantId !== before.tenantId || after.organizationId !== before.organizationId)
+    ) {
+      await throwCodeUndoError('undoStale')
+    }
+    const em = resolveCommandEm(ctx)
     let code = null as Code | null
 
     await withAtomicFlush(
@@ -434,6 +506,9 @@ const updateCodeCommand: CommandHandler<PromotionCodeUpdateInput, { codeId: stri
             { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId },
             { lockMode: LockMode.PESSIMISTIC_WRITE },
           )
+          if (!code || code.deletedAt != null || (after && isCodeUpdateUndoStale(code, after))) {
+            await throwCodeUndoError('undoStale')
+          }
         },
         () => {
           if (!code) return

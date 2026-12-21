@@ -32,6 +32,7 @@ import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversatio
 import { matchesDecryptedSearch, resolveEncryptedSearchMaxRows, resolveEncryptedSortPage } from './encryptedSortPage'
 import { applyDecryptedFields } from './decryptedFields'
 import { resolveEncryptedFieldsAcrossOrganizations } from './encryptedScopeFields'
+import { resolveInteractionCreateOrganization } from './createOrganization'
 import { resolveCanonicalActivityTargetId } from '../../lib/legacyActivityBridge'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -101,7 +102,11 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(interactionCreateSchema, raw ?? {}, ctx, translate)
+        const normalizedRaw =
+          raw && typeof raw === 'object'
+            ? await resolveInteractionCreateOrganization(raw as Record<string, unknown>, ctx)
+            : {}
+        return parseScopedCommandInput(interactionCreateSchema, normalizedRaw, ctx, translate)
       },
       response: ({ result }) => ({ id: result?.interactionId ?? result?.id ?? null }),
       status: 201,
@@ -472,7 +477,8 @@ export async function GET(req: Request) {
     }
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const { organizationIds, rbacOrganizationId: selectedOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+    const { organizationIds: scopedOrganizationIds, rbacOrganizationId: selectedOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+    const organizationIds = Array.isArray(scope?.filterIds) ? scope.filterIds : scopedOrganizationIds
 
     const requestedSortField = query.sortField ?? 'scheduledAt'
     const sortConfig = interactionSortConfig[requestedSortField]

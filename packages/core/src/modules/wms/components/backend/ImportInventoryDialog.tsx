@@ -1,12 +1,13 @@
 "use client"
 
+import { translateMappingConflicts } from '../../lib/mapping-errors'
 import * as React from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Check, FileText } from 'lucide-react'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { flashMutationError } from '../../lib/flashMutationError'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -35,7 +36,10 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import {
   countMappedColumns,
   detectColumnMappings,
+  findDuplicateInventoryHeaderLabels,
+  InventoryImportMappingError,
   mapCsvRowsWithMappings,
+  normalizeInventoryHeaderLabel,
   parseCsvText,
   type DetectedColumnMapping,
   type InventoryImportRawRow,
@@ -89,6 +93,26 @@ type ApplySummary = {
   skipped: number
   failed: number
 }
+
+type ApplyRow = { rowNumber: number; status: 'applied' | 'skipped' | 'failed'; error?: string }
+
+type ApplyResponse = {
+  ok?: boolean
+  progressJobId?: string
+  summary?: ApplySummary
+  rows?: ApplyRow[]
+}
+
+type ApplyJob = {
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
+  processedCount: number
+  totalCount?: number | null
+  result?: ApplyResponse | null
+  error?: string | null
+}
+
+const backgroundImportMinRows = 100
+const applyEndpoint = '/api/wms/inventory/import/apply'
 
 type ParsedFileMeta = {
   headers: string[]
@@ -186,12 +210,22 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
   const [validation, setValidation] = React.useState<ValidationResponse | null>(null)
   const [importBatchId, setImportBatchId] = React.useState<string>()
   const [partialSummary, setPartialSummary] = React.useState<ApplySummary | null>(null)
+  const [failedRows, setFailedRows] = React.useState<ApplyRow[]>([])
+  const [queuedJobId, setQueuedJobId] = React.useState<string | null>(null)
   const [validating, setValidating] = React.useState(false)
   const [applying, setApplying] = React.useState(false)
   const [showIssueDetails, setShowIssueDetails] = React.useState(false)
   const [skipDuplicates, setSkipDuplicates] = React.useState(true)
   const [reconcileMode, setReconcileMode] = React.useState(false)
   const [isDragging, setIsDragging] = React.useState(false)
+  const jobQuery = useQuery({
+    queryKey: ['wms-inventory-import-job', access.tenantId, access.organizationId, queuedJobId],
+    enabled: open && Boolean(queuedJobId),
+    queryFn: ({ signal }) => readApiResultOrThrow<ApplyJob>(`${applyEndpoint}?progressJobId=${encodeURIComponent(queuedJobId ?? '')}`, { signal }),
+    refetchInterval: ({ state }) => state.data?.status === 'pending' || state.data?.status === 'running' ? 1000 : false,
+    retry: 2,
+  })
+  const applyInProgress = applying || queuedJobId !== null
   const { runMutation, retryLastMutation } = useGuardedMutation({ contextId: 'wms-inventory-import' })
   const mutationContext = React.useMemo(
     () => ({ retryLastMutation }),
@@ -206,6 +240,8 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     setValidation(null)
     setImportBatchId(undefined)
     setPartialSummary(null)
+    setFailedRows([])
+    setQueuedJobId(null)
     setValidating(false)
     setApplying(false)
     setShowIssueDetails(false)
@@ -282,6 +318,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
   const handleAutoMap = React.useCallback(() => {
     if (!parsedFile) return
     setColumnMappings(detectColumnMappings(parsedFile.headers))
+    setValidation(null)
   }, [parsedFile])
 
   const handleReconcileModeChange = React.useCallback((checked: boolean) => {
@@ -290,10 +327,10 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
   }, [])
 
   const handleMappingChange = React.useCallback(
-    (csvColumn: string, value: string) => {
+    (columnIndex: number, value: string) => {
       setColumnMappings((current) =>
-        current.map((mapping) => {
-          if (mapping.csvColumn !== csvColumn) return mapping
+        current.map((mapping, index) => {
+          if ((mapping.columnIndex ?? index) !== columnIndex) return mapping
           if (value === 'skip') {
             return { ...mapping, targetField: null, status: 'skipped' }
           }
@@ -332,6 +369,29 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     [handleFileSelection],
   )
 
+  const duplicateHeaderLabels = React.useMemo(
+    () => findDuplicateInventoryHeaderLabels(
+      columnMappings.map((mapping, index) => normalizeInventoryHeaderLabel(mapping.csvColumn, mapping.columnIndex ?? index)),
+    ),
+    [columnMappings],
+  )
+
+  const duplicateTargetConflicts = React.useMemo(() => {
+    const positionsByTarget = new Map<keyof InventoryImportRawRow, number[]>()
+    columnMappings.forEach((mapping, index) => {
+      if (mapping.status === 'skipped' || !mapping.targetField) return
+      const position = (mapping.columnIndex ?? index) + 1
+      const existing = positionsByTarget.get(mapping.targetField)
+      if (existing) existing.push(position)
+      else positionsByTarget.set(mapping.targetField, [position])
+    })
+    return Array.from(positionsByTarget.entries())
+      .filter(([, positions]) => positions.length > 1)
+      .map(([targetField, positions]) => ({ targetField, positions }))
+  }, [columnMappings])
+
+  const hasDuplicateTargets = duplicateTargetConflicts.length > 0
+
   const handleValidate = React.useCallback(async () => {
     if (!access.scopeReady || !access.organizationId || !access.tenantId) {
       flash(t('wms.backend.inventory.import.errors.scope', 'Select organization scope before importing.'), 'error')
@@ -339,6 +399,20 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     }
     if (!selectedFile) {
       flash(t('wms.backend.inventory.import.errors.file', 'Choose a CSV file first.'), 'error')
+      return false
+    }
+    if (hasDuplicateTargets) {
+      const targets = duplicateTargetConflicts
+        .map(({ targetField, positions }) => `${targetFieldLabel(targetField)} (${positions.map((index) => t('wms.backend.inventory.import.mapping.columnPosition', 'Column {index}', { index })).join(', ')})`)
+        .join(', ')
+      flash(
+        t(
+          'wms.backend.inventory.import.mapping.duplicateTargets',
+          'Multiple columns are mapped to the same field. Skip or remap duplicates before continuing: {targets}',
+          { targets },
+        ),
+        'error',
+      )
       return false
     }
 
@@ -374,6 +448,10 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
       }
       return Boolean(call.result)
     } catch (error) {
+      if (error instanceof InventoryImportMappingError) {
+        flash(translateMappingConflicts(error.conflicts, t), 'error')
+        return false
+      }
       logger.error('validate failed', { component: 'ImportInventoryDialog', err: error })
       flash(t('wms.backend.inventory.import.errors.validate', 'Validation failed.'), 'error')
       return false
@@ -385,11 +463,14 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     access.scopeReady,
     access.tenantId,
     columnMappings,
+    duplicateTargetConflicts,
+    hasDuplicateTargets,
     importBatchId,
     reconcileMode,
     selectedFile,
     skipDuplicates,
     t,
+    targetFieldLabel,
   ])
 
   const applyRows = React.useMemo(() => {
@@ -435,6 +516,39 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
 
   const mappedColumnCount = countMappedColumns(columnMappings)
 
+  const finishApply = React.useCallback(async (result: ApplyResponse) => {
+    if (!result.summary) {
+      flash(t('wms.backend.inventory.import.errors.apply', 'Import failed.'), 'error')
+      return
+    }
+
+    const { applied, skipped, failed } = result.summary
+    setPartialSummary(failed > 0 ? { applied, skipped, failed } : null)
+    setFailedRows(result.rows?.filter((row) => row.status === 'failed') ?? [])
+    if (failed === 0) {
+      flash(t('wms.backend.inventory.import.flash.applied', 'Import finished ({applied} applied, {skipped} skipped).', {
+        applied,
+        skipped,
+      }), 'success')
+    }
+    await queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] })
+    await queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] })
+    if (failed === 0) closeDialog()
+  }, [closeDialog, queryClient, t])
+
+  React.useEffect(() => {
+    if (!queuedJobId) return
+    const job = jobQuery.data
+    if (!jobQuery.isError && (!job || job.status === 'pending' || job.status === 'running')) return
+    setQueuedJobId(null)
+    if (job?.result) {
+      setApplying(true)
+      void finishApply(job.result).finally(() => setApplying(false))
+    } else {
+      flash(job?.error || t('wms.backend.inventory.import.errors.apply', 'Import failed.'), 'error')
+    }
+  }, [finishApply, jobQuery.data, jobQuery.isError, queuedJobId, t])
+
   const handleApply = React.useCallback(async () => {
     if (!access.scopeReady || !access.organizationId || !access.tenantId) return
     if (!importBatchId) return
@@ -450,11 +564,8 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     try {
       const result = await runMutation({
         operation: async () => {
-          const call = await apiCall<{
-            ok?: boolean
-            summary?: Partial<ApplySummary>
-          }>(
-            '/api/wms/inventory/import/apply',
+          const call = await apiCall<ApplyResponse>(
+            applyRows.length >= backgroundImportMinRows ? `${applyEndpoint}?async=1` : applyEndpoint,
             {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
@@ -483,23 +594,11 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
         mutationPayload,
       })
 
-      const applied = result?.summary?.applied ?? 0
-      const skipped = result?.summary?.skipped ?? 0
-      const failed = result?.summary?.failed ?? 0
-      if (failed > 0) {
-        setPartialSummary({ applied, skipped, failed })
+      if (result?.progressJobId) {
+        setQueuedJobId(result.progressJobId)
       } else {
-        flash(
-          t('wms.backend.inventory.import.flash.applied', 'Import finished ({applied} applied, {skipped} skipped).', {
-            applied,
-            skipped,
-          }),
-          'success',
-        )
+        await finishApply(result ?? {})
       }
-      await queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] })
-      await queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] })
-      if (failed === 0) closeDialog()
     } catch (error) {
       flashMutationError(error, t('wms.backend.inventory.import.errors.apply', 'Import failed.'), t)
     } finally {
@@ -510,9 +609,8 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     access.scopeReady,
     access.tenantId,
     applyRows,
-    closeDialog,
+    finishApply,
     importBatchId,
-    queryClient,
     mutationContext,
     reconcileMode,
     runMutation,
@@ -545,12 +643,13 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
       }
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
         event.preventDefault()
-        if (validating || applying) return
+        if (validating || applyInProgress) return
+        if (step === 2 && hasDuplicateTargets) return
         if (step === 3 && !canApply) return
         void handlePrimaryAction()
       }
     },
-    [applying, canApply, closeDialog, handlePrimaryAction, step, validating],
+    [applyInProgress, canApply, closeDialog, handlePrimaryAction, hasDuplicateTargets, step, validating],
   )
 
   const stepSubtitle = React.useMemo(() => {
@@ -575,8 +674,9 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
 
   const primaryDisabled =
     validating ||
-    applying ||
+    applyInProgress ||
     (step === 1 && !selectedFile) ||
+    (step === 2 && hasDuplicateTargets) ||
     (step === 3 && !canApply)
 
   const primaryLabel = React.useMemo(() => {
@@ -585,12 +685,12 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
         ? t('wms.backend.inventory.import.actions.validating', 'Validating…')
         : t('wms.backend.inventory.import.actions.next', 'Next')
     }
-    return applying
+    return applyInProgress
       ? t('wms.backend.inventory.import.actions.applying', 'Importing…')
       : t('wms.backend.inventory.import.actions.importRows', 'Import {count} rows', {
           count: formatRowCount(importableRowCount),
         })
-  }, [applying, importableRowCount, step, t, validating])
+  }, [applyInProgress, importableRowCount, step, t, validating])
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : closeDialog())}>
@@ -761,43 +861,73 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
                 </div>
               </div>
 
+              {hasDuplicateTargets ? (
+                <Alert status="error" style="light">
+                  <AlertDescription>
+                    {t(
+                      'wms.backend.inventory.import.mapping.duplicateTargets',
+                      'Multiple columns are mapped to the same field. Skip or remap duplicates before continuing: {targets}',
+                      {
+                        targets: duplicateTargetConflicts
+                          .map(({ targetField, positions }) => `${targetFieldLabel(targetField)} (${positions.map((index) => t('wms.backend.inventory.import.mapping.columnPosition', 'Column {index}', { index })).join(', ')})`)
+                          .join(', '),
+                      },
+                    )}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
               <div className="space-y-2">
-                {columnMappings.map((mapping) => (
-                  <div
-                    key={mapping.csvColumn}
-                    className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-2 rounded-lg border px-3 py-2.5"
-                  >
-                    <p className="truncate text-sm font-semibold text-foreground">{mapping.csvColumn}</p>
-                    <span className="text-sm text-muted-foreground" aria-hidden="true">
-                      →
-                    </span>
-                    <Select
-                      value={mapping.targetField ?? 'skip'}
-                      onValueChange={(value) => handleMappingChange(mapping.csvColumn, value)}
+                {columnMappings.map((mapping, index) => {
+                  const columnIndex = mapping.columnIndex ?? index
+                  const displayLabel = normalizeInventoryHeaderLabel(mapping.csvColumn, columnIndex)
+                  const isDuplicate = duplicateHeaderLabels.has(displayLabel)
+                  const positionLabel = t('wms.backend.inventory.import.mapping.columnPosition', 'Column {index}', {
+                    index: columnIndex + 1,
+                  })
+                  const triggerLabel = isDuplicate ? `${displayLabel} (${positionLabel})` : displayLabel
+                  return (
+                    <div
+                      key={columnIndex}
+                      className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-2 rounded-lg border px-3 py-2.5"
                     >
-                      <SelectTrigger className="h-9">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {TARGET_FIELD_KEYS.map((field) => (
-                          <SelectItem key={field} value={field}>
-                            {targetFieldLabel(field)}
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-foreground">{displayLabel}</p>
+                        {isDuplicate ? (
+                          <p className="text-xs text-muted-foreground">{positionLabel}</p>
+                        ) : null}
+                      </div>
+                      <span className="text-sm text-muted-foreground" aria-hidden="true">
+                        →
+                      </span>
+                      <Select
+                        value={mapping.targetField ?? 'skip'}
+                        onValueChange={(value) => handleMappingChange(columnIndex, value)}
+                      >
+                        <SelectTrigger className="h-9" aria-label={triggerLabel}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {TARGET_FIELD_KEYS.map((field) => (
+                            <SelectItem key={field} value={field}>
+                              {targetFieldLabel(field)}
+                            </SelectItem>
+                          ))}
+                          <SelectItem value="skip">
+                            {t('wms.backend.inventory.import.mapping.skipColumn', '— skip column')}
                           </SelectItem>
-                        ))}
-                        <SelectItem value="skip">
-                          {t('wms.backend.inventory.import.mapping.skipColumn', '— skip column')}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <div className="flex justify-end">
-                      <StatusBadge variant={mapping.status === 'mapped' ? 'success' : 'neutral'}>
-                        {mapping.status === 'mapped'
-                          ? t('wms.backend.inventory.import.mapping.status.mapped', 'Mapped')
-                          : t('wms.backend.inventory.import.mapping.status.skipped', 'Skipped')}
-                      </StatusBadge>
+                        </SelectContent>
+                      </Select>
+                      <div className="flex justify-end">
+                        <StatusBadge variant={mapping.status === 'mapped' ? 'success' : 'neutral'}>
+                          {mapping.status === 'mapped'
+                            ? t('wms.backend.inventory.import.mapping.status.mapped', 'Mapped')
+                            : t('wms.backend.inventory.import.mapping.status.skipped', 'Skipped')}
+                        </StatusBadge>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
 
               <div className="flex items-start gap-3 rounded-lg border px-3 py-3">
@@ -819,6 +949,14 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
 
           {step === 3 && validation ? (
             <>
+              {queuedJobId ? (
+                <p className="text-sm text-muted-foreground" role="status">
+                  {t('wms.backend.inventory.import.review.applyingProgress', 'Processing {processed} of {total} rows', {
+                    processed: jobQuery.data?.processedCount ?? 0,
+                    total: jobQuery.data?.totalCount ?? applyRows.length,
+                  })}
+                </p>
+              ) : null}
               {partialSummary ? (
                 <Alert status="warning" style="light">
                   <AlertDescription>
@@ -829,6 +967,26 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
                     )}
                   </AlertDescription>
                 </Alert>
+              ) : null}
+              {failedRows.length > 0 ? (
+                <details className="text-sm">
+                  <summary className="cursor-pointer font-medium">
+                    {t('wms.backend.inventory.import.review.applyErrors', 'Rows that could not be imported')}
+                  </summary>
+                  <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto text-muted-foreground">
+                    {failedRows.map((row) => (
+                      <li key={row.rowNumber}>
+                        {t('wms.backend.inventory.import.review.banner.rowIssue', 'Row {row}: {issue}', {
+                          row: row.rowNumber,
+                          issue: t(
+                            `wms.backend.inventory.import.validation.${row.error ?? 'apply_failed'}`,
+                            t('wms.backend.inventory.import.errors.apply', 'Import failed.'),
+                          ),
+                        })}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
               ) : null}
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="rounded-lg border px-3.5 py-3">
@@ -990,7 +1148,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
           </p>
           <div className="flex w-full flex-col-reverse gap-2 sm:ml-auto sm:w-auto sm:flex-row">
             {step === 1 ? (
-              <Button type="button" variant="outline" onClick={closeDialog} disabled={validating || applying}>
+              <Button type="button" variant="outline" onClick={closeDialog} disabled={validating || applyInProgress}>
                 {t('wms.backend.inventory.import.actions.cancel', 'Cancel')}
               </Button>
             ) : (
@@ -998,7 +1156,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
                 type="button"
                 variant="outline"
                 onClick={() => setStep((current) => (current === 3 ? 2 : 1))}
-                disabled={validating || applying}
+                disabled={validating || applyInProgress}
               >
                 {t('wms.backend.inventory.import.actions.back', 'Back')}
               </Button>

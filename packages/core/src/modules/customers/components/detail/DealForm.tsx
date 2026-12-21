@@ -32,6 +32,7 @@ import { useCurrencyDictionary } from './hooks/useCurrencyDictionary'
 import { DictionaryEntrySelect } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import { normalizeCustomFieldSubmitValue } from './customFieldUtils'
 import { DealOwnerSelect, type DealOwnerOption } from './DealOwnerSelect'
+import { parseDealAmount } from './create/dealNumericInput'
 import { DealTypeField } from './DealTypeField'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
 
@@ -1129,6 +1130,7 @@ export function DealForm({
       label: t('customers.people.detail.deals.fields.valueAmount', 'Amount'),
       type: 'decimal',
       layout: 'half',
+      parseValue: parseDealAmount,
     },
     {
       id: 'valueCurrency',

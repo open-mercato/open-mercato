@@ -70,6 +70,8 @@
   "promotions.codes.detail.notFound.description": "Ten kod mógł zostać usunięty.",
   "promotions.codes.detail.notFound.title": "Nie znaleziono kodu promocyjnego",
   "promotions.codes.detail.title": "Szczegóły kodu promocyjnego",
+  "promotions.codes.errors.undoHasUsage": "Ten kod promocyjny został już użyty i nie można cofnąć jego utworzenia.",
+  "promotions.codes.errors.undoStale": "Ten kod promocyjny został zmieniony po operacji, którą próbujesz cofnąć. Cofnięcie zostało odrzucone.",
   "promotions.codes.form.errors.amountRequired": "Rozmiar puli jest wymagany dla kodu dynamicznego",
   "promotions.codes.form.errors.codeRequired": "Kod jest wymagany dla kodu statycznego",
   "promotions.codes.form.errors.nameRequired": "Nazwa jest wymagana",

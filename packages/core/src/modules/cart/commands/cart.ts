@@ -529,6 +529,10 @@ const getCartCommand: CommandHandler<CartGetInput, CartGetResult> = {
  * for trigger 3's currency half, locale for trigger 3's locale half); trigger 4 (staleness)
  * carries no field update at all, just the re-price itself.
  */
+function isContextDriftTrigger(reason: string): boolean {
+  return reason === 'buyer_context_changed' || reason === 'currency_changed' || reason === 'locale_changed'
+}
+
 function buildCartRepriceInputForTrigger(
   cart: Cart,
   freshContext: ResolvedCartRouteContext,
@@ -541,20 +545,24 @@ function buildCartRepriceInputForTrigger(
     trigger: reason,
     routeContext: freshContext,
   }
-  if (reason === 'buyer_context_changed') {
-    return {
-      ...base,
-      buyerDigest: freshContext.buyerDigest,
-      customerId: freshContext.customerId,
-      customerIds: freshContext.customerIds,
-      customerUserId: freshContext.customerUserId,
-      customerGroupIds: freshContext.customerGroupIds,
-      priceKindId: freshContext.priceKindId,
-    }
+  if (!isContextDriftTrigger(reason)) return base
+
+  const delta: CartRepriceInput = { ...base }
+  if (reason === 'buyer_context_changed' || cart.buyerDigest !== freshContext.buyerDigest) {
+    delta.buyerDigest = freshContext.buyerDigest
+    delta.customerId = freshContext.customerId
+    delta.customerIds = freshContext.customerIds
+    delta.customerUserId = freshContext.customerUserId
+    delta.customerGroupIds = freshContext.customerGroupIds
+    delta.priceKindId = freshContext.priceKindId
   }
-  if (reason === 'currency_changed') return { ...base, currencyCode: freshContext.currencyCode }
-  if (reason === 'locale_changed') return { ...base, locale: freshContext.locale }
-  return base
+  if (reason === 'currency_changed' || cart.currencyCode !== freshContext.currencyCode) {
+    delta.currencyCode = freshContext.currencyCode
+  }
+  if (reason === 'locale_changed' || cart.locale !== freshContext.locale) {
+    delta.locale = freshContext.locale
+  }
+  return delta
 }
 
 // ---------------------------------------------------------------------------
@@ -567,16 +575,16 @@ export type CartRepriceInput = {
   tenantId: string
   organizationId: string
   trigger: CartRepriceTriggerReason
-  /** Present only when `trigger === 'buyer_context_changed'`. */
+  /** Present on context-drift triggers (or `admin_reprice`) when buyer context changed. */
   buyerDigest?: string
   customerId?: string | null
   customerIds?: string[] | null
   customerUserId?: string | null
   customerGroupIds?: string[]
   priceKindId?: string | null
-  /** Present only when `trigger === 'currency_changed'`. */
+  /** Present on context-drift triggers when `currencyCode` changed. */
   currencyCode?: string
-  /** Present only when `trigger === 'locale_changed'`. */
+  /** Present on context-drift triggers when `locale` changed. */
   locale?: string
   /**
    * (Step 7.1) The route-edge-resolved context, when the caller has one on hand —
@@ -603,16 +611,19 @@ export type CartRepriceResult = {
 }
 
 function applyCartRepriceTriggerFields(cart: Cart, input: CartRepriceInput): void {
-  if (input.trigger === 'buyer_context_changed') {
+  if (!isContextDriftTrigger(input.trigger)) return
+  if (input.buyerDigest !== undefined || input.trigger === 'buyer_context_changed') {
     if (input.buyerDigest !== undefined) cart.buyerDigest = input.buyerDigest
     cart.customerId = input.customerId ?? null
     cart.customerIds = input.customerIds ?? null
     cart.customerUserId = input.customerUserId ?? null
     cart.customerGroupIds = input.customerGroupIds ?? []
     cart.priceKindId = input.priceKindId ?? null
-  } else if (input.trigger === 'currency_changed' && input.currencyCode) {
+  }
+  if (input.currencyCode) {
     cart.currencyCode = input.currencyCode
-  } else if (input.trigger === 'locale_changed' && input.locale) {
+  }
+  if (input.locale) {
     cart.locale = input.locale
   }
 }
@@ -735,7 +746,7 @@ const repriceCartCommand: CommandHandler<CartRepriceInput, CartRepriceResult> = 
     // checks `flagState` again at each line's own EXECUTION time (not only via its eager
     // `origin` filter), so this composes correctly regardless of whether the re-visibility
     // phase actually ran for this call.
-    const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
+    const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, isContextDriftTrigger(input.trigger) && input.currencyCode ? { ...cart, currencyCode: input.currencyCode } : cart)
     const linePhases = buildCartLineRepricePhases(
       em,
       ctx.container,

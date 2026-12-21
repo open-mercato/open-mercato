@@ -705,6 +705,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
             onClose={closeSchedule}
             entityId={selectedActivityEntity.id}
             dealId={data.deal.id}
+            organizationId={data.deal.organizationId ?? null}
             entityType={selectedActivityEntity.kind}
             entityName={selectedActivityEntity.label}
             companyName={selectedActivityEntity.kind === 'company' ? selectedActivityEntity.label : data.companies[0]?.label ?? null}

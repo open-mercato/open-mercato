@@ -303,7 +303,6 @@ export function buildCartLineRepricePhases(
   const scope: CartRepriceScope = { tenantId: cart.tenantId, organizationId: cart.organizationId }
   const buyerPricingService = container.resolve<CatalogBuyerPricingService>('catalogBuyerPricingService')
   const salesCalculationService = container.resolve<SalesCalculationService>('salesCalculationService')
-  const pricingContext = buildPricingContext(cart)
   const amountDecimalPlaces = resolveAmountDecimalPlaces(currencyDecimalPlaces)
 
   // Step 7.1 — §4.2/§6a.2: a flagged line is excluded from re-pricing (same reasoning as the
@@ -327,6 +326,10 @@ export function buildCartLineRepricePhases(
     // actually runs, which is after `buildCartLineRepricePhases` itself was already called
     // (phases are all constructed up front, before `withAtomicFlush` executes any of them).
     if (line.flagState != null) return
+    // Built at execution time (after `applyTriggerFieldsPhase` runs inside the
+    // transaction) so currency/customer/group/priceKind drift is reflected in
+    // the very first re-price rather than fetching rows for the stale context.
+    const pricingContext = buildPricingContext(cart)
     const rows = await fetchLinePriceRows(em, scope, pricingContext, line.productId, line.variantId ?? null)
     const quantity = Number(line.quantity)
     const resolved = await buyerPricingService.resolveLinePrice(

@@ -32,12 +32,14 @@ const cache = {
 }
 
 const entityManager = {
+  createQueryBuilder: jest.fn(),
   getConnection: () => ({ execute: executeMock }),
 }
 
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return entityManager
+    if (name === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures }
     if (name === 'cache') return cache
     if (name === 'exchangeRateService') return { getRates: getRatesMock }
     throw new Error(`Unexpected container resolve: ${name}`)
@@ -340,5 +342,178 @@ describe('GET /api/customers/deals/aggregate caching', () => {
     expect(sameScopeOtherUserKey).toBe(baselineKey)
     expect(new Set(variantKeys).size).toBe(variantKeys.length)
     expect(variantKeys).not.toContain(baselineKey)
+  })
+})
+
+const mockBefore = jest.fn()
+const mockGetGrantedFeatures = jest.fn()
+const mockListRegistry = jest.fn((): unknown[] => [])
+jest.mock('@open-mercato/shared/lib/crud/interceptor-registry', () => ({
+  getApiInterceptorsForRoute: () => mockListRegistry(),
+}))
+
+describe('intercepted board totals (#10531)', () => {
+  const request = () => new Request(`http://localhost/api/customers/deals/aggregate?pipelineId=${pipelineId}&status=open`)
+  beforeEach(() => {
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    mockGetGrantedFeatures.mockResolvedValue(['customers.*'])
+    mockListRegistry.mockReturnValue([{ moduleId: 'customers', interceptor: {
+      id: 'test-board', before: mockBefore, features: ['customers.deals.view'],
+    } }])
+    mockBefore.mockResolvedValue({ ok: true })
+  })
+  afterEach(() => { mockListRegistry.mockReturnValue([]) })
+
+  it('uses two statements and one feature lookup for 100,000 matching deals without loading list pages', async () => {
+    const stages = Array.from({ length: 100 }, (_, index) => ({
+      pipeline_stage_id: index === 0 ? null : `55555555-5555-4555-8555-${String(index).padStart(12, '0')}`,
+    }))
+    executeMock.mockResolvedValueOnce(stages).mockResolvedValueOnce([{ ...aggregateRows[0], count: '100000' }])
+    const { GET } = await loadRoute()
+    const response = await GET(request())
+    expect(response.status).toBe(200)
+    expect((await response.json()).perStage[0].count).toBe(100000)
+    expect(cache.get).not.toHaveBeenCalled()
+    expect(cache.set).not.toHaveBeenCalled()
+    expect(mockGetGrantedFeatures).toHaveBeenCalledTimes(1)
+    expect(mockBefore.mock.calls.map(([payload]) => payload.query.pipelineStageId))
+      .toEqual(stages.map(stage => stage.pipeline_stage_id ?? '__unassigned'))
+    expect(executeMock).toHaveBeenCalledTimes(2)
+    expect(executeMock.mock.calls[1][0]).not.toContain('LIMIT')
+    expect(entityManager.createQueryBuilder).not.toHaveBeenCalled()
+  })
+
+  it('combines stage-specific ID and owner restrictions inside one scoped SQL aggregate', async () => {
+    const { GET } = await loadRoute()
+    const { EntitySchema, MikroORM } = await import('@mikro-orm/core')
+    const { PostgreSqlDriver } = await import('@mikro-orm/postgresql')
+    const orm = await MikroORM.init({
+      driver: PostgreSqlDriver, dbName: 'test', connect: false,
+      entities: [new EntitySchema({
+        name: 'BoardDeal', tableName: 'customer_deals',
+        properties: {
+          id: { type: 'string', primary: true },
+          tenantId: { type: 'string' },
+          status: { type: 'string' },
+          pipelineId: { type: 'string' },
+          pipelineStageId: { type: 'string', nullable: true },
+          ownerUserId: { type: 'string' },
+          organizationId: { type: 'string' },
+          deletedAt: { type: 'Date', nullable: true },
+        },
+      })],
+    })
+    try {
+      entityManager.createQueryBuilder.mockImplementation((_entity, alias) => orm.em.createQueryBuilder('BoardDeal', alias))
+      executeMock.mockResolvedValueOnce([{ pipeline_stage_id: ownerUserId }, { pipeline_stage_id: null }])
+      mockBefore.mockImplementation(async ({ query }) => ({
+        ok: true,
+        query: query.pipelineStageId === '__unassigned'
+          ? { ...query, ids: companyId, status: 'win' }
+          : { ...query, ids: personId, ownerUserId },
+      }))
+      const response = await GET(request())
+      expect(response.status).toBe(200)
+      expect(mockBefore).toHaveBeenCalledTimes(2)
+      expect(executeMock).toHaveBeenCalledTimes(2)
+      const [sql, bindings] = executeMock.mock.calls[1]
+      expect(sql).toContain('id IN (select "visible"."id"')
+      expect(sql).toContain('"visible"."pipeline_stage_id" is null')
+      expect(sql).toContain('"visible"."owner_user_id"')
+      expect(bindings).toEqual(expect.arrayContaining([tenantId, organizationId, ownerUserId, personId, companyId, 'open', 'win']))
+      expect(sql).not.toContain(personId)
+    } finally {
+      await orm.close(true)
+    }
+  })
+
+  const testWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? it : it.skip
+  testWithPostgres('aggregates a 100,000-deal board in two statements with scoped stage rewrites', async () => {
+    const { GET } = await loadRoute()
+    const { GenericContainer, Wait } = await import('testcontainers')
+    const { randomUUID } = await import('node:crypto')
+    const { MikroORM } = await import('@mikro-orm/core')
+    const { PostgreSqlDriver } = await import('@mikro-orm/postgresql')
+    const entities = await import('../../../../data/entities')
+    const password = randomUUID()
+    const postgres = await new GenericContainer('postgres:16')
+      .withEnvironment({ POSTGRES_PASSWORD: password })
+      .withExposedPorts(5432)
+      .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
+      .start()
+    try {
+      const orm = await MikroORM.init({
+        driver: PostgreSqlDriver,
+        host: postgres.getHost(),
+        port: postgres.getMappedPort(5432),
+        dbName: 'postgres',
+        user: 'postgres',
+        password,
+        entities: Object.values(entities).filter(value => typeof value === 'function') as never[],
+      })
+      try {
+        const em = orm.em.fork()
+        const connection = em.getConnection()
+        await connection.execute(`CREATE TABLE customer_deals (
+          id uuid PRIMARY KEY, tenant_id uuid, organization_id uuid, deleted_at timestamp,
+          pipeline_id uuid, pipeline_stage_id uuid, owner_user_id uuid, status text,
+          value_amount numeric, value_currency text
+        )`)
+        await connection.execute(`INSERT INTO customer_deals
+          SELECT gen_random_uuid(), ?::uuid, ?::uuid, null, ?::uuid,
+            CASE WHEN n % 2 = 0 THEN ?::uuid END,
+            CASE WHEN n % 4 = 0 THEN ?::uuid END,
+            CASE WHEN n % 2 = 0 THEN 'open' ELSE 'win' END, 1, 'USD'
+          FROM generate_series(1, 100000) AS n`, [tenantId, organizationId, pipelineId, ownerUserId, ownerUserId])
+        await connection.execute(`INSERT INTO customer_deals
+          SELECT gen_random_uuid(), ?::uuid, ?::uuid, null, ?::uuid, null, null, 'win', 1, 'USD'`,
+          [otherTenantId, otherOrganizationId, pipelineId])
+        entityManager.createQueryBuilder.mockImplementation((entity, alias) => em.createQueryBuilder(entity, alias))
+        executeMock.mockImplementation((sql, bindings) => connection.execute(sql, bindings))
+        mockBefore.mockImplementation(async ({ query }) => ({
+          ok: true,
+          query: query.pipelineStageId === '__unassigned'
+            ? { ...query, status: 'win' }
+            : { ...query, ownerUserId },
+        }))
+        const response = await GET(request())
+        expect(response.status).toBe(200)
+        expect((await response.json()).perStage).toEqual(expect.arrayContaining([
+          expect.objectContaining({ stageId: ownerUserId, count: 25000 }),
+          expect.objectContaining({ stageId: '__unassigned', count: 50000 }),
+        ]))
+        expect(executeMock).toHaveBeenCalledTimes(2)
+        expect(mockBefore).toHaveBeenCalledTimes(2)
+      } finally {
+        await orm.close(true)
+      }
+    } finally {
+      await postgres.stop()
+    }
+  }, 180_000)
+
+  it('honors feature gates on the selected organization and refuses a stale selection', async () => {
+    const { GET } = await loadRoute()
+    resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ ...makeScope(), selectionRejected: true })
+    expect((await GET(request())).status).toBe(422)
+    expect(executeMock).not.toHaveBeenCalled()
+
+    resolveOrganizationScopeForRequestMock.mockResolvedValueOnce(makeScope(tenantId, otherOrganizationId))
+    resolveDealsOrganizationIdsMock.mockResolvedValueOnce([otherOrganizationId])
+    mockGetGrantedFeatures.mockResolvedValueOnce(['customers.people.view'])
+    executeMock.mockResolvedValueOnce([{ pipeline_stage_id: null }])
+    const response = await GET(request())
+    expect(response.status).toBe(200)
+    expect(mockGetGrantedFeatures).toHaveBeenCalledWith(userId, { tenantId, organizationId: otherOrganizationId })
+    expect(mockBefore).not.toHaveBeenCalled()
+  })
+
+  it('propagates a list refusal even on an empty pipeline', async () => {
+    executeMock.mockResolvedValueOnce([])
+    mockBefore.mockResolvedValueOnce({ ok: false, statusCode: 403, message: 'denied' })
+    const { GET } = await loadRoute()
+    const response = await GET(request())
+    expect(response.status).toBe(403)
+    expect(executeMock).toHaveBeenCalledTimes(1)
   })
 })
