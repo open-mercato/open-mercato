@@ -91,6 +91,7 @@ export async function GET(req: Request) {
             isUnrestricted,
             filters: OPEN_TODOS_FILTER,
             accessScope: interactionAccessScope,
+            recordAccess,
           },
         )).items
       : (await listMergedTodoRows(
@@ -100,7 +101,17 @@ export async function GET(req: Request) {
           auth,
           organizationIds?.[0] ?? null,
           organizationIds ?? null,
-          { pagination: { page: 1, pageSize: limit }, isUnrestricted, filters: OPEN_TODOS_FILTER },
+          {
+            pagination: { page: 1, pageSize: limit },
+            isUnrestricted,
+            filters: OPEN_TODOS_FILTER,
+            recordAccess,
+            filterReadable: (items) => recordAccess.filterRows(
+              E.customers.customer_entity,
+              items,
+              (row) => row.customer?.id ?? null,
+            ),
+          },
         )).items
 
     const interactionReadableRows = flags.unified

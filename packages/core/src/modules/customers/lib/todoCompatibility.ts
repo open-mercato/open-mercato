@@ -402,7 +402,7 @@ export function paginateTodoRows(
 }
 
 async function* scanTodoSearchMatches(
-  search: string,
+  search: string | null,
   fetchBatch: (after: TodoSearchCursor | null) => Promise<TodoSearchBatch>,
   filterReadable?: (rows: CustomerTodoRow[]) => Promise<CustomerTodoRow[]>,
 ): AsyncGenerator<CustomerTodoRow, void> {
@@ -944,8 +944,6 @@ export async function listCanonicalTodoRows(
   }
 }
 
-export const MERGED_TODO_FETCH_CAP = 2000
-
 export type MergedTodoListOptions = {
   entityId?: string
   filters?: TodoListFilters | null
@@ -953,7 +951,6 @@ export type MergedTodoListOptions = {
   search?: string | null
   pagination: ListTodosPagination | null
   isUnrestricted?: boolean
-  fetchCap?: number
   includeLegacy?: boolean
   recordAccess?: RecordReadGuard
   filterReadable?: (rows: CustomerTodoRow[]) => Promise<CustomerTodoRow[]>
@@ -984,8 +981,7 @@ function interactionSortKey(interaction: CustomerInteraction): TodoSortKey {
  * page window so a matching row is never lost to a recency window. Canonical
  * filters and sort run in SQL. Free-text search stays in memory because task
  * titles and bodies may be encrypted at rest: it scans every candidate in
- * batches and keeps only the matches, so the total is exact. Without search,
- * legacy links are read up to `fetchCap` (reported through `totalIsCapped`).
+ * batches and keeps only the matches, so the total is exact.
  */
 export async function listMergedTodoRows(
   em: EntityManager,
@@ -999,7 +995,6 @@ export async function listMergedTodoRows(
   if (isCollapsedRestrictedOrganizationScope(organizationIds, options.isUnrestricted)) {
     return { items: [], total: 0, totalIsCapped: false }
   }
-  const fetchCap = options.fetchCap ?? MERGED_TODO_FETCH_CAP
   const sort = options.sort ?? DEFAULT_TODO_SORT
   const search = options.search ?? null
   const pagination = options.pagination
@@ -1010,35 +1005,8 @@ export async function listMergedTodoRows(
     filters: options.filters,
   })
 
-  if (search) {
-    const legacySearchMatches: CustomerTodoRow[] = []
-    if (options.includeLegacy !== false) {
-      const legacySearch = scanTodoSearchMatches(
-        search,
-        (after) => listLegacyTodoSearchBatch(em, queryEngine, auth.tenantId ?? '', organizationIds, options.entityId, after),
-        options.filterReadable,
-      )
-      for await (const row of legacySearch) legacySearchMatches.push(row)
-    }
-    const canonicalSearchMatches: CustomerTodoRow[] = []
-    const canonicalSearch = scanTodoSearchMatches(
-      search,
-      (after) => listCanonicalTodoSearchBatch(em, container, auth, selectedOrganizationId, where, after),
-      options.filterReadable,
-    )
-    for await (const row of canonicalSearch) canonicalSearchMatches.push(row)
-    const ordered = sortTodoRows(
-      [...filterTodoRowsByCriteria(legacySearchMatches, options.filters), ...canonicalSearchMatches],
-      sort,
-    )
-    return {
-      items: pagination ? ordered.slice(offset, offset + pagination.pageSize) : ordered,
-      total: ordered.length,
-      totalIsCapped: false,
-    }
-  }
-
   if (
+    !search &&
     pagination &&
     options.includeLegacy !== false &&
     !hasActiveTodoListFilters(options.filters) &&
@@ -1063,18 +1031,37 @@ export async function listMergedTodoRows(
     return { ...page, totalIsCapped: false }
   }
 
-  const legacyRows = options.includeLegacy === false
-    ? []
-    : await listLegacyTodoRows(em, queryEngine, auth.tenantId ?? '', organizationIds, options.entityId, {
-        limit: fetchCap,
-        isUnrestricted: options.isUnrestricted,
-        excludeBridged: true,
-      })
-  const criteriaLegacyMatches = filterTodoRowsByCriteria(legacyRows, options.filters)
-  const legacyMatches = options.filterReadable && criteriaLegacyMatches.length > 0
-    ? await options.filterReadable(criteriaLegacyMatches)
-    : criteriaLegacyMatches
-  const legacyCapped = legacyRows.length >= fetchCap
+  const legacyMatches: CustomerTodoRow[] = []
+  if (options.includeLegacy !== false) {
+    const legacyRows = scanTodoSearchMatches(
+      search,
+      async (after) => {
+        const batch = await listLegacyTodoSearchBatch(em, queryEngine, auth.tenantId ?? '', organizationIds, options.entityId, after)
+        return { ...batch, items: filterTodoRowsByCriteria(batch.items, options.filters) }
+      },
+      options.filterReadable,
+    )
+    for await (const row of legacyRows) legacyMatches.push(row)
+  }
+  if (search) {
+    const canonicalSearchMatches: CustomerTodoRow[] = []
+    const canonicalSearch = scanTodoSearchMatches(
+      search,
+      (after) => listCanonicalTodoSearchBatch(em, container, auth, selectedOrganizationId, where, after),
+      options.filterReadable,
+    )
+    for await (const row of canonicalSearch) canonicalSearchMatches.push(row)
+    const ordered = sortTodoRows(
+      [...legacyMatches, ...canonicalSearchMatches],
+      sort,
+    )
+    return {
+      items: pagination ? ordered.slice(offset, offset + pagination.pageSize) : ordered,
+      total: ordered.length,
+      totalIsCapped: false,
+    }
+  }
+
   const orderBy = buildCanonicalTodoOrderBy(sort)
 
   const canonicalReadable = await applyCanonicalTodoRecordAccess(em, where, { recordAccess: options.recordAccess })
@@ -1116,7 +1103,7 @@ export async function listMergedTodoRows(
       .map((candidate) => (candidate.kind === 'legacy' ? candidate.row : rowById.get(candidate.interaction.id) ?? null))
       .filter((row): row is CustomerTodoRow => !!row),
     total: canonicalTotal + legacyMatches.length,
-    totalIsCapped: legacyCapped,
+    totalIsCapped: false,
   }
 }
 

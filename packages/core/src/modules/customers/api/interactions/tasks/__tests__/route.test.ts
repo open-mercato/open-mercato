@@ -10,6 +10,11 @@ import {
 } from '../../../../lib/interactionCompatibility'
 import { createRecordingKysely, isCountQuery } from '../../../../lib/__tests__/recordingKysely'
 import { GET } from '../route'
+import { GET as getWidget } from '../../../dashboard/widgets/customer-todos/route'
+
+jest.mock('../../../dashboard/widgets/utils', () => ({
+  resolveWidgetScope: jest.fn(),
+}))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -1068,7 +1073,9 @@ describe('GET /api/customers/interactions/tasks', () => {
         }),
       ],
     }
-    primeRequestContext(store)
+    const { em, container } = primeRequestContext(store)
+    const { resolveWidgetScope } = jest.requireMock('../../../dashboard/widgets/utils')
+    resolveWidgetScope.mockResolvedValue({ em, container, tenantId: TENANT, organizationIds: [ORG] })
     setUnified(false)
     mockReadGuard = {
       isActive: true,
@@ -1088,6 +1095,10 @@ describe('GET /api/customers/interactions/tasks', () => {
         return sql<SqlBool>`${sql.ref(`${alias}.id`)} != ${deniedId}`
       },
     }
+
+    const widget = await getWidget(new Request('http://localhost/api?limit=1'))
+    expect(widget.status).toBe(200)
+    expect(await widget.json()).toMatchObject({ items: [{ todoId: keptCanonicalId }] })
 
     const first = await callRoute('?page=1&pageSize=2&sortField=createdAt&sortDir=asc')
     expect(first.status).toBe(200)
@@ -1199,6 +1210,11 @@ describe('GET /api/customers/interactions/tasks', () => {
       )
       primeRequestContext({ interactions: [], links })
       setUnified(false)
+
+      const exported = await callRoute('?all=true')
+      expect(exported.body.items.map((item) => item.id)).toEqual(links.map((link) => link.id))
+      const filtered = await callRoute('?status=open&page=25&pageSize=100')
+      expect(filtered.body.items.map((item) => item.id)).toEqual(links.slice(2400).map((link) => link.id))
 
       const middle = await callRoute('?page=19&pageSize=100')
       expect(middle.status).toBe(200)
