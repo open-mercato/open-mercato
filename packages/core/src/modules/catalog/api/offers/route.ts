@@ -106,12 +106,26 @@ export async function decorateOffersWithDetails(
   if (!scopeTenantId) {
     throw new CrudHttpError(403, '[internal] Missing tenant scope for offer decoration')
   }
+  const isDenyAllOrgScope = Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0
+  const isAllOrgsUnrestrictedScope =
+    ctx.selectedOrganizationId === null && ctx.organizationIds === null
   const scopeOrgIds =
     Array.isArray(ctx.organizationIds) && ctx.organizationIds.length
       ? Array.from(new Set(ctx.organizationIds))
-      : (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null)
-        ? [(ctx.selectedOrganizationId ?? ctx.auth?.orgId) as string]
-        : []
+      : isAllOrgsUnrestrictedScope || isDenyAllOrgScope
+        ? []
+        : (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null)
+          ? [(ctx.selectedOrganizationId ?? ctx.auth?.orgId) as string]
+          : []
+  if (isDenyAllOrgScope || (!isAllOrgsUnrestrictedScope && scopeOrgIds.length === 0)) {
+    items.forEach((item) => {
+      item.product = null
+      item.prices = []
+      item.productChannelPrice = null
+      item.productDefaultPrices = []
+    })
+    return
+  }
   const scopeWhere: Record<string, unknown> = { tenantId: scopeTenantId }
   if (scopeOrgIds.length === 1) scopeWhere.organizationId = scopeOrgIds[0]
   else if (scopeOrgIds.length > 1) scopeWhere.organizationId = { $in: scopeOrgIds }

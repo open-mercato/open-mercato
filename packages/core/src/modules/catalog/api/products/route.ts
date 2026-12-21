@@ -310,14 +310,35 @@ async function loadProductDecorationReads(
         },
       );
 
-    const readVariants = async () =>
-      findWithDecryption(
+    const isDenyAllOrgScope =
+      Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0;
+    const isAllOrgsPriceScope =
+      ctx.selectedOrganizationId === null &&
+      (ctx.organizationIds === null ||
+        (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length > 0));
+    const readVariants = async () => {
+      if (isDenyAllOrgScope) return [];
+      const variantScope = isAllOrgsPriceScope
+        ? { ...scope, organizationId: null }
+        : scope;
+      const variantWhere = isAllOrgsPriceScope
+        ? {
+            product: { $in: productIds },
+            deletedAt: null,
+            tenantId: variantScope.tenantId,
+            ...(Array.isArray(ctx.organizationIds) && ctx.organizationIds.length > 0
+              ? { organizationId: { $in: ctx.organizationIds } }
+              : {}),
+          }
+        : { product: { $in: productIds }, deletedAt: null, ...scope };
+      return findWithDecryption(
         em,
         CatalogProductVariant,
-        { product: { $in: productIds }, deletedAt: null, ...scope },
+        variantWhere,
         { fields: ["id", "product"] },
-        scope,
+        variantScope,
       );
+    };
 
     let pricingAccessResult: CatalogPricingViewAccess | null = null;
     const resolvePricingAccessOnce = async () => {
@@ -325,21 +346,26 @@ async function loadProductDecorationReads(
       pricingAccessResult = await resolvePricingViewAccess(ctx, items);
       return pricingAccessResult;
     };
-    const isAllOrgsPriceScope =
-      ctx.selectedOrganizationId === null &&
-      Array.isArray(ctx.organizationIds) &&
-      ctx.organizationIds.length > 0;
     const readPrices = async (variantToProduct: Map<string, string>) => {
+      const restrictToAllowedOrgs = isAllOrgsPriceScope || scope.organizationId === null;
+      if (isDenyAllOrgScope) {
+        return {
+          rows: [] as CatalogProductPrice[],
+          pricedProductIds: [] as string[],
+          pricingAccess: null,
+          restrictToAllowedOrgs: true,
+        };
+      }
       const pricingAccess = await resolvePricingAccessOnce();
       const pricedProductIds = items
         .filter((item) => typeof item.id === "string" && item.is_quote_only !== true && canViewPricingForItem(item, pricingAccess))
         .map((item) => item.id as string);
-      if (!pricedProductIds.length) {
+      if (!pricedProductIds.length || (restrictToAllowedOrgs && pricingAccess.allowedOrganizationIds.size === 0)) {
         return {
           rows: [] as CatalogProductPrice[],
-          pricedProductIds,
+          pricedProductIds: [] as string[],
           pricingAccess,
-          restrictToAllowedOrgs: isAllOrgsPriceScope || scope.organizationId === null,
+          restrictToAllowedOrgs,
         };
       }
       const pricedProductSet = new Set(pricedProductIds);
@@ -356,16 +382,18 @@ async function loadProductDecorationReads(
               ],
             }
           : { product: { $in: pricedProductIds } };
-      const restrictToAllowedOrgs = isAllOrgsPriceScope || scope.organizationId === null;
       const priceScope = restrictToAllowedOrgs ? { ...scope, organizationId: null } : scope;
-      const orgFilter =
-        restrictToAllowedOrgs && pricingAccess.allowedOrganizationIds.size > 0
-          ? { organizationId: { $in: Array.from(pricingAccess.allowedOrganizationIds) } }
-          : {};
+      const priceQueryWhere = restrictToAllowedOrgs
+        ? {
+            ...priceWhere,
+            tenantId: priceScope.tenantId,
+            organizationId: { $in: Array.from(pricingAccess.allowedOrganizationIds) },
+          }
+        : { ...priceWhere, ...priceScope };
       const rows = await findWithDecryption<CatalogProductPrice>(
         em,
         CatalogProductPrice,
-        { ...priceWhere, ...priceScope, ...orgFilter },
+        priceQueryWhere,
         { populate: ["offer", "variant", "product", "priceKind"] },
         priceScope,
       );

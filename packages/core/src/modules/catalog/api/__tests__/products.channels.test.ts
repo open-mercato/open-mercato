@@ -67,7 +67,7 @@ function createRequest({
   featuresByOrg?: Record<string, string[]>
   isSuperAdmin?: boolean
   selectedOrganizationId?: string | null
-  organizationIds?: string[]
+  organizationIds?: string[] | null
   hasRbac?: boolean
   rbacError?: Error | null
   exportFormat?: 'csv' | 'json' | 'xml' | 'markdown'
@@ -487,6 +487,73 @@ describe('catalog product-list decoration', () => {
     expect(attachProductListOmnibusBlocks).toHaveBeenCalledWith(expect.objectContaining({
       entries: [expect.objectContaining({ productId: 'product-a' })],
     }))
+  })
+
+  it('loads prices only for pricing-allowed organizations in unrestricted all-organizations mode', async () => {
+    const { ctx, resolvePriceMany } = createRequest({
+      selectedOrganizationId: null,
+      organizationIds: null,
+      featuresByOrg: {
+        'auth-org': ['catalog.products.view'],
+        'org-visible': ['catalog.products.view', 'catalog.pricing.view'],
+      },
+    })
+    const visiblePrice = {
+      id: 'price-visible',
+      organizationId: 'org-visible',
+      product: { id: 'product-visible' },
+      priceKind: { id: 'kind-1', code: 'retail' },
+      currencyCode: 'EUR',
+      unitPriceNet: '123.45',
+      minQuantity: 1,
+    }
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CatalogProductVariant) {
+        return [{ id: 'var-visible', product: { id: 'product-visible' } }]
+      }
+      if (entity === CatalogProductPrice) return [visiblePrice]
+      return []
+    })
+    resolvePriceMany.mockResolvedValue([visiblePrice])
+    const hiddenItem: Product = { id: 'product-hidden', organization_id: 'auth-org', omnibus: { lowestPrice: '99.00' } }
+    const visibleItem: Product = { id: 'product-visible', organization_id: 'org-visible' }
+    await afterList({ items: [hiddenItem, visibleItem] }, ctx)
+
+    const variantCall = mockFindWithDecryption.mock.calls.find(([, entity]) => entity === CatalogProductVariant)
+    expect(variantCall?.[2]).toEqual({
+      product: { $in: ['product-hidden', 'product-visible'] },
+      deletedAt: null,
+      tenantId: 'tenant-1',
+    })
+    const priceCall = mockFindWithDecryption.mock.calls.find(([, entity]) => entity === CatalogProductPrice)
+    expect(priceCall?.[2]).toMatchObject({
+      tenantId: 'tenant-1',
+      organizationId: { $in: ['org-visible'] },
+      $or: [
+        { product: { $in: ['product-visible'] } },
+        { variant: { $in: ['var-visible'] } },
+      ],
+    })
+    expect(hiddenItem.pricing).toBeNull()
+    expect(hiddenItem.omnibus).toBeUndefined()
+    expect(visibleItem.pricing).toEqual(expect.objectContaining({ unit_price_net: '123.45' }))
+  })
+
+  it('fails closed without querying prices or variants on explicit deny-all organizationIds=[]', async () => {
+    const { ctx, resolvePriceMany } = createRequest({
+      selectedOrganizationId: null,
+      organizationIds: [],
+      featuresByOrg: { 'auth-org': ['catalog.pricing.view'] },
+    })
+    mockFindWithDecryption.mockResolvedValue([])
+    const item: Product = { id: 'product-1', organization_id: 'auth-org', omnibus: { lowestPrice: '10.00' } }
+    await afterList({ items: [item] }, ctx)
+
+    expect(mockFindWithDecryption.mock.calls.some(([, entity]) => entity === CatalogProductVariant)).toBe(false)
+    expect(mockFindWithDecryption.mock.calls.some(([, entity]) => entity === CatalogProductPrice)).toBe(false)
+    expect(resolvePriceMany).not.toHaveBeenCalled()
+    expect(item.pricing).toBeNull()
+    expect(item.omnibus).toBeUndefined()
   })
 
   it('honors the deprecated catalog.pricing.manage bridge for pricing decoration', async () => {

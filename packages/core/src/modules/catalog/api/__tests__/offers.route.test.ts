@@ -203,6 +203,90 @@ describe('catalog offers route helpers', () => {
     }
   })
 
+  it('scopes offer pricing to pricing-allowed organizations in unrestricted all-organizations mode', async () => {
+    const items: any[] = [
+      { id: 'offer-hidden', productId: 'prod-hidden', channelId: 'channel-1', organizationId: 'org-hidden' },
+      { id: 'offer-visible', productId: 'prod-visible', channelId: 'channel-1', organizationId: 'org-visible' },
+    ]
+    const visibleFallbackPrice = {
+      id: 'price-visible',
+      product: { id: 'prod-visible' },
+      offer: null,
+      channelId: null,
+      currencyCode: 'EUR',
+      unitPriceNet: '123.45',
+      unitPriceGross: '123.45',
+      priceKind: { id: 'kind-1', code: 'retail', displayMode: 'excluding-tax' },
+    }
+    const em = {
+      find: jest.fn(async (entity, where) => {
+        if (entity === CatalogProduct) {
+          return [
+            { id: 'prod-hidden', title: 'Hidden', sku: 'H-1' },
+            { id: 'prod-visible', title: 'Visible', sku: 'V-1' },
+          ]
+        }
+        if (entity === CatalogProductPrice && ((where as any)?.$or || (where as any)?.$and)) {
+          return [visibleFallbackPrice]
+        }
+        return []
+      }),
+    }
+    const loadOrganizationAcls = jest.fn(async () => new Map([
+      ['org-hidden', { features: ['sales.channels.manage'], isSuperAdmin: false }],
+      ['org-visible', { features: ['sales.channels.manage', 'catalog.pricing.view'], isSuperAdmin: false }],
+    ]))
+    const ctx = {
+      query: {},
+      auth: { sub: 'user-1', tenantId: 'tenant-9', orgId: 'org-hidden' },
+      selectedOrganizationId: null,
+      organizationIds: null,
+      container: { resolve: jest.fn((key: string) => (key === 'rbacService' ? { loadOrganizationAcls } : em)) },
+    } as any
+
+    await decorateOffersWithDetails(items, ctx)
+
+    expect(items[0].prices).toEqual([])
+    expect(items[0].productDefaultPrices).toEqual([])
+    expect(items[0].productChannelPrice).toBeNull()
+    expect(items[1].productDefaultPrices).toEqual([
+      expect.objectContaining({ unitPriceNet: '123.45', currencyCode: 'EUR' }),
+    ])
+    const productCall = em.find.mock.calls.find(([entity]) => entity === CatalogProduct)
+    expect(productCall?.[1]).toEqual({ id: { $in: ['prod-hidden', 'prod-visible'] }, tenantId: 'tenant-9' })
+    const priceCalls = em.find.mock.calls.filter(([entity]) => entity === CatalogProductPrice)
+    expect(priceCalls.length).toBeGreaterThan(0)
+    for (const [, whereArg] of priceCalls) {
+      expect((whereArg as Record<string, unknown>).organizationId).toEqual({ $in: ['org-visible'] })
+    }
+  })
+
+  it('fails closed without querying DB on explicit deny-all organizationIds=[]', async () => {
+    const items: any[] = [{ id: 'offer-1', productId: 'prod-1', organizationId: 'org-1' }]
+    const em = { find: jest.fn(async () => []) }
+    const loadOrganizationAcls = jest.fn(async () => new Map([
+      ['org-1', { features: ['catalog.pricing.view'], isSuperAdmin: false }],
+    ]))
+    const ctx = {
+      query: {},
+      auth: { sub: 'user-1', tenantId: 'tenant-9', orgId: 'org-1' },
+      selectedOrganizationId: null,
+      organizationIds: [],
+      container: { resolve: jest.fn((key: string) => (key === 'rbacService' ? { loadOrganizationAcls } : em)) },
+    } as any
+
+    await decorateOffersWithDetails(items, ctx)
+
+    expect(em.find).not.toHaveBeenCalled()
+    expect(loadOrganizationAcls).not.toHaveBeenCalled()
+    expect(items[0]).toMatchObject({
+      product: null,
+      prices: [],
+      productChannelPrice: null,
+      productDefaultPrices: [],
+    })
+  })
+
   it('omits offer prices when caller lacks catalog.pricing.view', async () => {
     const items: any[] = [{ id: 'offer-1', productId: 'prod-1', channelId: 'channel-1', organizationId: 'org-1' }]
     const em = {

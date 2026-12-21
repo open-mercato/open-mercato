@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import {
+  apiRequest,
+  getAuthToken,
+  retryApiKeyVerification,
+  withCredentialIsolatedRequest,
+} from '@open-mercato/core/helpers/integration/api'
 import {
   apiRequestWithSelectedOrg,
   createOrganizationFixture,
@@ -132,6 +137,7 @@ test('TC-CAT-11670: mixed-organization reads expose prices only from the organiz
   const records: Array<{ organizationId: string; path: string; id: string }> = []
   const productIds: string[] = []
   let userId: string | null = null
+  let apiKeyId: string | null = null
 
   try {
     for (const suffix of ['hidden', 'visible']) {
@@ -155,7 +161,7 @@ test('TC-CAT-11670: mixed-organization reads expose prices only from the organiz
     const baseRoleName = `pricing-base-${stamp}`
     const baseRoleId = await createRoleFixture(request, adminToken, { name: baseRoleName, tenantId: scope.tenantId })
     roleIds.push(baseRoleId)
-    await setRoleAclFeatures(request, adminToken, { roleId: baseRoleId, features: ['catalog.products.view', 'sales.channels.manage', 'ai_assistant.view'], organizations: organizationIds })
+    await setRoleAclFeatures(request, adminToken, { roleId: baseRoleId, features: ['catalog.products.view', 'sales.channels.manage', 'ai_assistant.view'], organizations: null })
     const priceRoleName = `pricing-visible-${stamp}`
     const priceRoleId = await createRoleFixture(request, adminToken, { name: priceRoleName, tenantId: scope.tenantId })
     roleIds.push(priceRoleId)
@@ -180,19 +186,40 @@ test('TC-CAT-11670: mixed-organization reads expose prices only from the organiz
     expect(hiddenOffer).toMatchObject({ prices: [], productChannelPrice: null, productDefaultPrices: [] })
     expect(JSON.stringify(visibleOffer?.productDefaultPrices)).toContain(AMOUNT)
 
-    for (const [index, productId] of productIds.entries()) {
-      const tool = await apiRequest(request, 'POST', '/api/ai_assistant/tools/execute', { token, headers, data: { toolName: 'catalog.get_product', args: { productId, includeRelated: true } } })
-      expect(tool.status()).toBe(200)
-      const text = await tool.text()
-      expect(text).toContain(productId)
-      if (index === 0) expect(text).not.toContain(AMOUNT)
-      else expect(text).toContain(AMOUNT)
-    }
+    const keyResponse = await apiRequest(request, 'POST', '/api/api_keys/keys', {
+      token: adminToken,
+      data: { name: `pricing-mixed-key-${stamp}`, roles: [baseRoleId, priceRoleId], organizationId: null },
+    })
+    expect(keyResponse.ok(), `create tenant-scoped API key failed: ${keyResponse.status()}`).toBeTruthy()
+    const createdKey = await readJsonSafe<{ id?: string; secret?: string }>(keyResponse)
+    apiKeyId = expectId(createdKey?.id, 'mixed-org api key id')
+    expect(typeof createdKey?.secret === 'string' && createdKey.secret.length > 0).toBe(true)
+
+    await withCredentialIsolatedRequest(async (isolatedRequest) => {
+      for (const [index, productId] of productIds.entries()) {
+        const tool = await retryApiKeyVerification(() =>
+          isolatedRequest.fetch('/api/ai_assistant/tools/execute', {
+            method: 'POST',
+            headers: { 'x-api-key': createdKey!.secret!, 'Content-Type': 'application/json' },
+            data: JSON.stringify({ toolName: 'catalog.get_product', args: { productId, includeRelated: true } }),
+          }),
+        )
+        expect(tool.status()).toBe(200)
+        const text = await tool.text()
+        expect(text).toContain('"found":true')
+        expect(text).toContain(productId)
+        if (index === 0) expect(text).not.toContain(AMOUNT)
+        else expect(text).toContain(AMOUNT)
+      }
+    })
 
     const selectedProduct = await apiRequestWithSelectedOrg(request, 'GET', `/api/catalog/products?id=${productIds[1]}`, { token, selectedOrgId: organizationIds[1] })
     expect(selectedProduct.status(), 'non-superadmin selects a pricing-enabled organization other than home').toBe(200)
     expect((await readJsonSafe<{ items?: Array<Record<string, unknown>> }>(selectedProduct))?.items?.find((item) => item.id === productIds[1])?.pricing).toBeTruthy()
   } finally {
+    if (apiKeyId) {
+      await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(apiKeyId)}`, { token: adminToken }).catch(() => undefined)
+    }
     if (userId) await deleteUserIfExists(request, adminToken, userId)
     for (const roleId of roleIds) await deleteRoleIfExists(request, adminToken, roleId)
     for (const record of [...records].reverse()) {
