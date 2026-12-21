@@ -109,7 +109,7 @@ describe('ServiceForm category permission handling', () => {
     expect(select).toBeDisabled()
     expect(select.value).toBe(CATEGORY_ID)
     expect(select.selectedOptions[0]?.textContent).toBe('Services')
-    expect(screen.queryByText(/Assigning or changing categories requires/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/requires the catalog\.categories\.view permission/)).not.toBeInTheDocument()
     expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
     expect(mockApiCall).not.toHaveBeenCalled()
   })
@@ -137,9 +137,9 @@ describe('ServiceForm category permission handling', () => {
     expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
   })
 
-  it('lets a manager without catalog.categories.view preserve, clear, and re-select the existing category', async () => {
+  it('lets a manager without catalog.categories.view preserve, clear, and re-select the existing category with accurate keep-or-clear hint', async () => {
     const onSubmit = jest.fn(async (values) => {
-      buildServicePayload(values, translate)
+      buildServicePayload(values, translate, { initialCategoryId: CATEGORY_ID })
     })
     render(
       <ServiceForm
@@ -159,22 +159,50 @@ describe('ServiceForm category permission handling', () => {
     const select = screen.getByRole('combobox') as HTMLSelectElement
     expect(select).toBeEnabled()
     expect(select.value).toBe(CATEGORY_ID)
-    expect(screen.getByText('Assigning or changing categories requires the catalog.categories.view permission.')).toBeInTheDocument()
+    expect(screen.getByText(
+      'You can keep or clear the current category. Choosing a different category requires the catalog.categories.view permission.',
+    )).toBeInTheDocument()
     expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
-    const preservedPayload = buildServicePayload(onSubmit.mock.calls[0][0], translate)
-    expect(preservedPayload.categoryId).toBe(CATEGORY_ID)
+    const preservedPayload = buildServicePayload(onSubmit.mock.calls[0][0], translate, { initialCategoryId: CATEGORY_ID })
+    expect(preservedPayload).not.toHaveProperty('categoryId')
     expect(preservedPayload).not.toHaveProperty('categoryName')
 
     fireEvent.change(select, { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2))
-    expect(buildServicePayload(onSubmit.mock.calls[1][0], translate).categoryId).toBeNull()
+    expect(buildServicePayload(onSubmit.mock.calls[1][0], translate, { initialCategoryId: CATEGORY_ID }).categoryId).toBeNull()
 
     fireEvent.change(select, { target: { value: CATEGORY_ID } })
     expect(select.value).toBe(CATEGORY_ID)
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(3))
+    expect(buildServicePayload(onSubmit.mock.calls[2][0], translate, { initialCategoryId: CATEGORY_ID })).not.toHaveProperty('categoryId')
+  })
+
+  it('omits unchanged categoryId on edit to preserve archived references, and includes explicit changes or null clears', () => {
+    const unchanged = buildServicePayload(
+      createServiceInitialValues({ id: '11111111-1111-4111-8111-111111111111', title: 'Updated', categoryId: CATEGORY_ID, categoryName: '' }),
+      translate,
+      { initialCategoryId: CATEGORY_ID },
+    )
+    expect(unchanged).not.toHaveProperty('categoryId')
+
+    const cleared = buildServicePayload(
+      createServiceInitialValues({ id: '11111111-1111-4111-8111-111111111111', title: 'Updated', categoryId: '' }),
+      translate,
+      { initialCategoryId: CATEGORY_ID },
+    )
+    expect(cleared).toHaveProperty('categoryId', null)
+
+    const reassigned = buildServicePayload(
+      createServiceInitialValues({ id: '11111111-1111-4111-8111-111111111111', title: 'Updated', categoryId: OTHER_CATEGORY_ID }),
+      translate,
+      { initialCategoryId: CATEGORY_ID },
+    )
+    expect(reassigned).toHaveProperty('categoryId', OTHER_CATEGORY_ID)
   })
 
   it('self-checks catalog.categories.view when prop is omitted and suppresses category fetch on create without permission', async () => {
@@ -200,7 +228,7 @@ describe('ServiceForm category permission handling', () => {
       }),
     ))
     await waitFor(() => {
-      expect(screen.getByText('Assigning or changing categories requires the catalog.categories.view permission.')).toBeInTheDocument()
+      expect(screen.getByText('Assigning a category requires the catalog.categories.view permission.')).toBeInTheDocument()
     })
     const select = screen.getByRole('combobox') as HTMLSelectElement
     expect(select).toBeDisabled()
@@ -222,7 +250,7 @@ describe('ServiceForm category permission handling', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByText('Assigning or changing categories requires the catalog.categories.view permission.')).toBeInTheDocument()
+      expect(screen.getByText('Assigning a category requires the catalog.categories.view permission.')).toBeInTheDocument()
     })
     expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
   })
@@ -244,7 +272,7 @@ describe('ServiceForm category permission handling', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByText('Assigning or changing categories requires the catalog.categories.view permission.')).toBeInTheDocument()
+      expect(screen.getByText('Assigning a category requires the catalog.categories.view permission.')).toBeInTheDocument()
     })
     expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
   })

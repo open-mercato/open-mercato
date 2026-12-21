@@ -142,7 +142,15 @@ export function normalizeServiceMediaItem(input: Record<string, unknown>): Catal
   }
 }
 
-export function buildServicePayload(values: ServiceFormValues, t: ReturnType<typeof useT>): Record<string, unknown> {
+export type BuildServicePayloadOptions = {
+  initialCategoryId?: string | null
+}
+
+export function buildServicePayload(
+  values: ServiceFormValues,
+  t: ReturnType<typeof useT>,
+  options?: BuildServicePayloadOptions,
+): Record<string, unknown> {
   const title = trimOptional(values.title)
   if (!title) {
     const message = t('catalog.services.form.errors.title', 'Provide the service title.')
@@ -185,12 +193,17 @@ export function buildServicePayload(values: ServiceFormValues, t: ReturnType<typ
     }
   }) : []
 
+  const categoryId = trimOptional(values.categoryId)
+  const shouldOmitCategoryId = options !== undefined
+    && 'initialCategoryId' in options
+    && categoryId === trimOptional(options.initialCategoryId)
+
   return {
     ...(trimOptional(values.id) ? { id: trimOptional(values.id) } : {}),
     title,
     description: trimOptional(values.description),
     scope: trimOptional(values.scope),
-    categoryId: trimOptional(values.categoryId),
+    ...(shouldOmitCategoryId ? {} : { categoryId }),
     defaultPriceAmount: price,
     defaultPriceCurrencyCode: price ? currency : null,
     defaultMediaId,
@@ -428,10 +441,11 @@ export function ServiceForm({
       component: ({ id, value, setValue, disabled }) => {
         const canFetchCategories = resolvedCanViewCategories === true
         const isCategoryRestricted = resolvedCanViewCategories === false
+        const hasFallbackCategory = fallbackCategoryNodes.length > 0
         const disableSelect = Boolean(disabled)
           || readOnly
           || resolvedCanViewCategories === null
-          || (isCategoryRestricted && fallbackCategoryNodes.length === 0)
+          || (isCategoryRestricted && !hasFallbackCategory)
         return (
           <div className="space-y-1">
             <CategorySelect
@@ -447,10 +461,15 @@ export function ServiceForm({
             />
             {isCategoryRestricted && !readOnly ? (
               <p className="text-xs text-muted-foreground">
-                {t(
-                  'catalog.services.form.field.categoryPermissionHint',
-                  'Assigning or changing categories requires the catalog.categories.view permission.',
-                )}
+                {hasFallbackCategory
+                  ? t(
+                    'catalog.services.form.field.categoryPermissionEditHint',
+                    'You can keep or clear the current category. Choosing a different category requires the catalog.categories.view permission.',
+                  )
+                  : t(
+                    'catalog.services.form.field.categoryPermissionHint',
+                    'Assigning a category requires the catalog.categories.view permission.',
+                  )}
               </p>
             ) : null}
           </div>

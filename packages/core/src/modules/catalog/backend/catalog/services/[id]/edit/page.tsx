@@ -229,7 +229,10 @@ export default function EditCatalogServicePage({ params }: { params?: { id?: str
           successRedirect={`/backend/catalog/services?flash=${encodeURIComponent(t('catalog.services.flash.updated', 'Service updated'))}&type=success`}
           deleteRedirect={`/backend/catalog/services?flash=${encodeURIComponent(t('catalog.services.flash.deleted', 'Service archived'))}&type=success`}
           onSubmit={async (formValues) => {
-            await updateCrud('catalog/services', buildServicePayload({ ...formValues, id: serviceId }, t))
+            await updateCrud(
+              'catalog/services',
+              buildServicePayload({ ...formValues, id: serviceId }, t, { initialCategoryId: values.categoryId }),
+            )
           }}
           onDelete={canManage ? async () => {
             await deleteCrud('catalog/services', serviceId, {

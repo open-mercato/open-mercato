@@ -84,10 +84,13 @@ test.describe('TC-CAT-11217: catalog service category permissions', () => {
     const stamp = `${Date.now()}${randomUUID().replace(/-/g, '').slice(0, 6)}`
     const categoryNameA = `QA Services A ${stamp}`
     const categoryNameB = `QA Services B ${stamp}`
+    const archivedCategoryName = `QA Services Archived ${stamp}`
 
     let categoryAId: string | null = null
     let categoryBId: string | null = null
+    let archivedCategoryId: string | null = null
     let serviceId: string | null = null
+    let archivedCatServiceId: string | null = null
     let createdWithoutCatId: string | null = null
     let viewerRoleId: string | null = null
     let viewerUserId: string | null = null
@@ -185,7 +188,7 @@ test.describe('TC-CAT-11217: catalog service category permissions', () => {
       const createSelect = page.locator('select#categoryId')
       await expect(createSelect).toBeDisabled()
       await expect(createSelect).toHaveValue('')
-      await expect(page.getByText('Assigning or changing categories requires the catalog.categories.view permission.')).toBeVisible()
+      await expect(page.getByText('Assigning a category requires the catalog.categories.view permission.')).toBeVisible()
       await expect(page.getByText(/failed to load categories/i)).toHaveCount(0)
       await expect(page.getByText(/access denied/i)).toHaveCount(0)
       expect(categoryRequests).toEqual([])
@@ -204,7 +207,7 @@ test.describe('TC-CAT-11217: catalog service category permissions', () => {
       createdWithoutCatId = expectId((await createResponse.json() as { id?: string }).id, 'created service')
       expect((await readService(request, adminToken, createdWithoutCatId)).category_id ?? null).toBeNull()
 
-      // 3. Manager without catalog.categories.view on edit: sees real category, preserves on title edit, clears to No category
+      // 3. Manager without catalog.categories.view on edit: sees real category + keep/clear hint, preserves on title edit, clears to No category
       categoryRequests.length = 0
       const editCheck = waitForCategoryPermissionCheck(page)
       await page.goto(`/backend/catalog/services/${serviceId}/edit`)
@@ -213,6 +216,9 @@ test.describe('TC-CAT-11217: catalog service category permissions', () => {
       await expect(editSelect).toBeEnabled()
       await expect(editSelect).toHaveValue(categoryAId)
       await expect(editSelect.locator('option:checked')).toHaveText(categoryNameA)
+      await expect(page.getByText(
+        'You can keep or clear the current category. Choosing a different category requires the catalog.categories.view permission.',
+      )).toBeVisible()
       await expect(page.getByText(/access denied/i)).toHaveCount(0)
       expect(categoryRequests).toEqual([])
 
@@ -221,7 +227,9 @@ test.describe('TC-CAT-11217: catalog service category permissions', () => {
         (res) => res.url().includes(SERVICES_PATH) && res.request().method() === 'PUT',
       )
       await page.getByRole('button', { name: 'Save', exact: true }).last().click()
-      expect((await preserveSave).status()).toBe(200)
+      const preserveSaveRes = await preserveSave
+      expect(preserveSaveRes.status()).toBe(200)
+      expect(JSON.parse(preserveSaveRes.request().postData() ?? '{}')).not.toHaveProperty('categoryId')
       expect((await readService(request, adminToken, serviceId)).category_id).toBe(categoryAId)
 
       const clearCheck = waitForCategoryPermissionCheck(page)
@@ -233,8 +241,57 @@ test.describe('TC-CAT-11217: catalog service category permissions', () => {
         (res) => res.url().includes(SERVICES_PATH) && res.request().method() === 'PUT',
       )
       await page.getByRole('button', { name: 'Save', exact: true }).last().click()
-      expect((await clearSave).status()).toBe(200)
+      const clearSaveRes = await clearSave
+      expect(clearSaveRes.status()).toBe(200)
+      expect(JSON.parse(clearSaveRes.request().postData() ?? '{}')).toHaveProperty('categoryId', null)
       expect((await readService(request, adminToken, serviceId)).category_id ?? null).toBeNull()
+
+      // 3b. Manager editing a service whose assigned category was archived preserves the reference on unrelated edits and can clear it
+      archivedCategoryId = await createCategoryFixture(request, adminToken, { name: archivedCategoryName })
+      const archivedServiceRes = await apiRequest(request, 'POST', SERVICES_PATH, {
+        token: adminToken,
+        data: {
+          title: `QA Archived Cat Service ${stamp}`,
+          categoryId: archivedCategoryId,
+          defaultPriceAmount: 150,
+          defaultPriceCurrencyCode: 'USD',
+        },
+      })
+      expect(archivedServiceRes.status()).toBe(201)
+      archivedCatServiceId = expectId((await readJsonSafe<{ id?: string }>(archivedServiceRes))?.id, 'archived-category service fixture')
+      await deleteCatalogCategoryIfExists(request, adminToken, archivedCategoryId)
+
+      categoryRequests.length = 0
+      const archivedEditCheck = waitForCategoryPermissionCheck(page)
+      await page.goto(`/backend/catalog/services/${archivedCatServiceId}/edit`)
+      await archivedEditCheck
+      const archivedSelect = page.locator('select#categoryId')
+      await expect(archivedSelect).toBeEnabled()
+      await expect(archivedSelect).toHaveValue(archivedCategoryId)
+      expect(categoryRequests).toEqual([])
+
+      await page.locator('[data-crud-field-id="title"] input').fill(`QA Archived Cat Service Renamed ${stamp}`)
+      const archivedPreserveSave = page.waitForResponse(
+        (res) => res.url().includes(SERVICES_PATH) && res.request().method() === 'PUT',
+      )
+      await page.getByRole('button', { name: 'Save', exact: true }).last().click()
+      const archivedPreserveRes = await archivedPreserveSave
+      expect(archivedPreserveRes.status()).toBe(200)
+      expect(JSON.parse(archivedPreserveRes.request().postData() ?? '{}')).not.toHaveProperty('categoryId')
+      expect((await readService(request, adminToken, archivedCatServiceId)).category_id).toBe(archivedCategoryId)
+
+      const archivedClearCheck = waitForCategoryPermissionCheck(page)
+      await page.goto(`/backend/catalog/services/${archivedCatServiceId}/edit`)
+      await archivedClearCheck
+      await page.locator('select#categoryId').selectOption('')
+      const archivedClearSave = page.waitForResponse(
+        (res) => res.url().includes(SERVICES_PATH) && res.request().method() === 'PUT',
+      )
+      await page.getByRole('button', { name: 'Save', exact: true }).last().click()
+      const archivedClearRes = await archivedClearSave
+      expect(archivedClearRes.status()).toBe(200)
+      expect(JSON.parse(archivedClearRes.request().postData() ?? '{}')).toHaveProperty('categoryId', null)
+      expect((await readService(request, adminToken, archivedCatServiceId)).category_id ?? null).toBeNull()
       page.off('request', trackCategoryRequest)
 
       // 4. Manager WITH catalog.categories.view loads category tree and assigns a new category
@@ -259,6 +316,7 @@ test.describe('TC-CAT-11217: catalog service category permissions', () => {
         await page.screenshot({ path: testInfo.outputPath('full-manager-assigned.png'), fullPage: true })
       }
     } finally {
+      await deleteGeneralEntityIfExists(request, adminToken, SERVICES_PATH, archivedCatServiceId)
       await deleteGeneralEntityIfExists(request, adminToken, SERVICES_PATH, createdWithoutCatId)
       await deleteGeneralEntityIfExists(request, adminToken, SERVICES_PATH, serviceId)
       await deleteUserIfExists(request, superadminToken, viewerUserId)
@@ -267,6 +325,7 @@ test.describe('TC-CAT-11217: catalog service category permissions', () => {
       await deleteRoleIfExists(request, superadminToken, viewerRoleId)
       await deleteRoleIfExists(request, superadminToken, restrictedMgrRoleId)
       await deleteRoleIfExists(request, superadminToken, fullMgrRoleId)
+      await deleteCatalogCategoryIfExists(request, adminToken, archivedCategoryId)
       await deleteCatalogCategoryIfExists(request, adminToken, categoryAId)
       await deleteCatalogCategoryIfExists(request, adminToken, categoryBId)
     }

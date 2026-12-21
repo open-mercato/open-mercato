@@ -5,6 +5,8 @@ import * as React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 
 const mockApiCall = jest.fn()
+const mockUpdateCrud = jest.fn()
+const mockDeleteCrud = jest.fn()
 const capturedFormProps: Array<Record<string, unknown>> = []
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -12,8 +14,8 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
-  updateCrud: jest.fn(),
-  deleteCrud: jest.fn(),
+  updateCrud: (...args: unknown[]) => mockUpdateCrud(...args),
+  deleteCrud: (...args: unknown[]) => mockDeleteCrud(...args),
 }))
 
 jest.mock('@open-mercato/ui/backend/Page', () => ({
@@ -162,5 +164,32 @@ describe('catalog service edit page access', () => {
     await waitFor(() => expect(lastFormProps()?.canViewCategories).toBe(false))
     expect(lastFormProps().readOnly).toBe(true)
     expect(lastFormProps().onDelete).toBeUndefined()
+  })
+
+  it('omits unchanged categoryId on edit so an archived category reference is preserved, while sending null on intentional clear', async () => {
+    mockResponses(['catalog.services.view', 'catalog.services.manage'], {
+      category_id: CATEGORY_ID,
+      category: null,
+    })
+
+    render(<EditCatalogServicePage params={{ id: SERVICE_ID }} />)
+
+    await waitFor(() => expect(lastFormProps()?.readOnly).toBe(false))
+    await waitFor(() => expect((lastFormProps()?.initialValues as Record<string, unknown>)?.categoryId).toBe(CATEGORY_ID))
+
+    const initialValues = lastFormProps().initialValues as Record<string, unknown>
+    const onSubmit = lastFormProps().onSubmit as (values: Record<string, unknown>) => Promise<void>
+
+    await onSubmit({ ...initialValues, title: 'Renamed Workshop' })
+    expect(mockUpdateCrud).toHaveBeenCalledTimes(1)
+    const preservedPayload = mockUpdateCrud.mock.calls[0][1] as Record<string, unknown>
+    expect(preservedPayload.title).toBe('Renamed Workshop')
+    expect(preservedPayload).not.toHaveProperty('categoryId')
+
+    await onSubmit({ ...initialValues, title: 'Cleared Workshop', categoryId: '' })
+    expect(mockUpdateCrud).toHaveBeenCalledTimes(2)
+    const clearedPayload = mockUpdateCrud.mock.calls[1][1] as Record<string, unknown>
+    expect(clearedPayload.title).toBe('Cleared Workshop')
+    expect(clearedPayload).toHaveProperty('categoryId', null)
   })
 })
