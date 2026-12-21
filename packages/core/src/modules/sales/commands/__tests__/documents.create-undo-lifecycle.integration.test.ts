@@ -306,6 +306,59 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
     for (const entry of [createdLog, updatedLog, deletedLog]) expect(entry.commandPayload).not.toHaveProperty('undo')
   }, 60_000)
 
+  it.each([
+    ['order', 'update'],
+    ['order', 'lines.upsert'],
+    ['order', 'lines.delete'],
+    ['quote', 'update'],
+    ['quote', 'lines.upsert'],
+    ['quote', 'lines.delete'],
+  ] as const)('refuses %s %s undo if another editor saved a later header change', async (kind, command) => {
+    const { scope } = await seed()
+    const bus = new CommandBus()
+    const documentKey = kind === 'order' ? 'orderId' : 'quoteId'
+    const prefix = 'sales.' + kind + 's'
+    const original = await bus.execute<Record<string, unknown>, CreateResult>(prefix + '.create', {
+      input: { ...scope, currencyCode: 'USD', lines: [...lineInputs(), { ...lineInputs()[0], name: 'Item B' }] },
+      ctx: buildCtx(scope),
+    })
+    const id = original.result[documentKey]!
+    const header = kind === 'order' ? SalesOrder : SalesQuote
+    const line = kind === 'order' ? SalesOrderLine : SalesQuoteLine
+    const parent = { ...scope, [kind]: id }
+    const editedLine = await orm.em.fork().findOneOrFail<SalesOrderLine | SalesQuoteLine>(line, { ...parent, name: 'Item B' })
+    const firstInput = command === 'update'
+      ? { ...scope, id, comment: 'First edit' }
+      : { body: {
+        ...scope, [documentKey]: id, id: editedLine.id,
+        ...(command === 'lines.upsert' ? { ...lineInputs()[0], name: 'Revised item B' } : {}),
+      } }
+    const earlier = await bus.execute(prefix + '.' + command, { input: firstInput, ctx: buildCtx(scope) })
+    const entry = await persistedEntry(earlier.logEntry!.id!, scope, true, true)
+
+    const laterContext = {
+      ...buildCtx(scope),
+      auth: { sub: randomUUID(), tenantId: scope.tenantId, orgId: scope.organizationId },
+    }
+    await bus.execute(prefix + '.update', {
+      input: { ...scope, id, comment: 'Saved by the next editor' },
+      ctx: laterContext,
+    })
+    const readLines = async () => {
+      const records = await orm.em.fork().find<SalesOrderLine | SalesQuoteLine>(line, parent, { orderBy: { id: 'asc' } })
+      return records.map(({ id: lineId, name, quantity }) => ({ id: lineId, name, quantity }))
+    }
+    const laterLines = await readLines()
+
+    await expect(bus.undo(entry.undoToken!, buildCtx(scope))).rejects.toMatchObject({ status: 409 })
+    const reader = orm.em.fork()
+    expect(await reader.findOneOrFail<SalesOrder | SalesQuote>(header, { ...scope, id }))
+      .toMatchObject({ comments: 'Saved by the next editor' })
+    expect(await readLines()).toEqual(laterLines)
+    expect(await reader.findOneOrFail(ActionLog, { id: entry.id, ...scope }))
+      .toMatchObject({ executionState: 'done' })
+  }, 60_000)
+
   function lifecycle(): LifecycleEvent[] {
     return emitSalesEventMock.mock.calls
       .map((call) => ({ id: call[0] as string, payload: call[1] as Record<string, unknown>, options: call[2] }))
