@@ -205,6 +205,18 @@ describe('admin /api/customer_accounts/admin/users — GET listing', () => {
     expect(customerUserRoleCalls).toHaveLength(0)
   })
 
+  it('exposes createdAt as updatedAt when a legacy user has updatedAt = null', async () => {
+    const createdAt = new Date('2026-01-01T00:00:00.000Z')
+    mockEmFindAndCount.mockResolvedValue([[makeUser('u-legacy', { createdAt, updatedAt: null })], 1])
+    mockEmFind.mockResolvedValue([])
+
+    const res = await GET(buildRequest())
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.items[0].updatedAt).toBe(createdAt.toISOString())
+  })
+
   it('returns an empty page and never queries the junction table when roleId is out of scope', async () => {
     // roleId filter must first validate the role against the scoped CustomerRole
     // set so the junction table cannot be used as a role-UUID existence oracle (#2693).
