@@ -849,7 +849,8 @@ function serializeTodo(todo: Todo, custom?: Record<string, unknown> | null, note
 }
 
 function ensureScope(ctx: CommandRuntimeContext): { tenantId: string; organizationId: string } {
-  const tenantId = ctx.auth?.tenantId ?? null
+  const systemTenantId = !ctx.auth && ctx.systemActor === true ? ctx.organizationScope?.tenantId ?? null : null
+  const tenantId = ctx.auth?.tenantId ?? systemTenantId
   if (!tenantId) throw new CrudHttpError(400, { error: 'Tenant context is required' })
   const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
   if (!organizationId) throw new CrudHttpError(400, { error: 'Organization context is required' })

@@ -8,7 +8,7 @@ const itemId = '55555555-5555-4555-8555-555555555555'
 const authMock = jest.fn<Promise<AuthContext>, []>()
 const findUser = jest.fn()
 const em = { fork: jest.fn(), findOne: jest.fn(), create: jest.fn(), persist: jest.fn(), flush: jest.fn() }
-const rbac = { getEffectiveFeatures: jest.fn(), userHasAllFeatures: jest.fn() }
+const rbac = { getEffectiveFeatures: jest.fn(), getGrantedFeatures: jest.fn(), userHasAllFeatures: jest.fn() }
 const guard = jest.fn()
 const afterSuccess = jest.fn()
 const allowedWidgets = jest.fn()
@@ -76,6 +76,8 @@ it('uses the bound user for data and the key for capabilities without pruning th
   expect(em.findOne).toHaveBeenCalledWith(expect.anything(), { userId, tenantId, organizationId, deletedAt: null })
   expect(rbac.getEffectiveFeatures).toHaveBeenCalledWith(actorId, { tenantId, organizationId })
   expect(allowedWidgets).toHaveBeenCalledWith(em, expect.objectContaining({ userId, features: ['dashboards.view'] }), expect.anything())
+  await allowedWidgets.mock.calls[0][1].loadLegacyGrants()
+  expect(rbac.getGrantedFeatures).toHaveBeenCalledWith(actorId, { tenantId, organizationId })
   expect(layout.layoutJson).toEqual(savedItems)
   expect(em.flush).not.toHaveBeenCalled()
   expect(em.persist).not.toHaveBeenCalled()

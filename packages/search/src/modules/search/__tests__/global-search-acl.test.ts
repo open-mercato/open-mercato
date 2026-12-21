@@ -74,6 +74,12 @@ describe('searchable entity ACL coverage', () => {
     const roots = [
       join(repoRoot, 'packages', 'core', 'src', 'modules'),
       join(repoRoot, 'packages', 'checkout', 'src', 'modules'),
+      join(repoRoot, 'packages', 'cart', 'src', 'modules'),
+      join(repoRoot, 'packages', 'promotions', 'src', 'modules'),
+      join(repoRoot, 'packages', 'ecommerce', 'src', 'modules'),
+      join(repoRoot, 'packages', 'customer-groups', 'src', 'modules'),
+      join(repoRoot, 'packages', 'availability', 'src', 'modules'),
+      join(repoRoot, 'packages', 'assisted-selling', 'src', 'modules'),
       join(repoRoot, 'apps', 'mercato', 'src', 'modules'),
       join(repoRoot, 'packages', 'create-app', 'template', 'src', 'modules'),
     ].filter((dir) => existsSync(dir))
@@ -90,6 +96,7 @@ describe('searchable entity ACL coverage', () => {
 
   it('finds the module search configs to check', () => {
     expect(files.length).toBeGreaterThan(5)
+    expect(files).toContain(join(repoRoot, 'packages', 'ecommerce', 'src', 'modules', 'ecommerce', 'search.ts'))
   })
 
   it.each(files)('%s declares aclFeatures for every searchable entity', (file) => {

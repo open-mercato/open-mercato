@@ -64,6 +64,10 @@ export type DatabaseRuntimeAdapter = Readonly<{
   run<Result>(context: DatabaseExecutionContext, callback: () => Result): Result
   runFresh?<Result>(context: DatabaseExecutionContext, callback: () => Result): Result
   currentContext?(): DatabaseExecutionContext | undefined
+  /** Runs `callback` outside any execution context (background infrastructure work such as pool health probes). */
+  runDetached?<Result>(callback: () => Result): Result
+  /** Equal keys guarantee equal row visibility on the same pooled executor. Undefined opts out. */
+  currentReadVisibilityKey?(): string | undefined
   connectionUrl?(purpose: 'runtime' | 'maintenance', defaultUrl: string): string
   beforeMigrate?(): Promise<void>
   afterMigrate?(): Promise<void>
@@ -81,6 +85,7 @@ type RegisteredPool = {
 type DatabaseRuntimeState = {
   adapter?: DatabaseRuntimeAdapter
   pools: WeakMap<object, RegisteredPool>
+  poolExecutors?: WeakMap<object, object>
   transports?: WeakMap<object, Readonly<{ descriptor: DatabaseTransportDescriptor; lifecycle: DatabasePoolLifecycle }>>
   activePools: number
   initializationStarted: boolean
@@ -158,6 +163,23 @@ export function isDatabaseRuntimeEnabled(): boolean {
   return Boolean(state().adapter)
 }
 
+export function registerDatabasePoolExecutor(pool: object, executor: object): void {
+  const current = state()
+  if (!current.pools.has(pool)) throw new Error('[internal] Database executor requires a configured pool')
+  const executors = current.poolExecutors ??= new WeakMap()
+  const existing = executors.get(executor)
+  if (existing && existing !== pool) throw new Error('[internal] Database executor was registered with conflicting pools')
+  executors.set(executor, pool)
+}
+
+export function currentDatabaseReadVisibilityKey(executor: object): string | undefined {
+  const current = state()
+  const pool = current.poolExecutors?.get(executor)
+  if (!pool || current.pools.get(pool)?.descriptor.purpose !== 'runtime') return undefined
+  const adapter = current.adapter
+  return adapter ? adapter.currentReadVisibilityKey?.() : ''
+}
+
 export function runWithDatabaseExecutionContext<Result>(
   context: DatabaseExecutionContext,
   callback: () => Result,
@@ -173,6 +195,16 @@ export function runWithFreshDatabaseExecutionContext<Result>(
   const adapter = state().adapter
   const captured = Object.freeze({ ...context })
   return adapter ? (adapter.runFresh ?? adapter.run)(captured, callback) : callback()
+}
+
+/**
+ * Runs infrastructure work (e.g. read-replica health probes) outside whatever
+ * database execution context the caller happens to be in, so it does not
+ * outlive or borrow a request's tenant scope.
+ */
+export function runDetachedFromDatabaseExecutionContext<Result>(callback: () => Result): Result {
+  const adapter = state().adapter
+  return adapter?.runDetached ? adapter.runDetached(callback) : callback()
 }
 
 export function resolveDatabaseConnectionUrl(

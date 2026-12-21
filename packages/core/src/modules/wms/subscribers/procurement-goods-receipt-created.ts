@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { FeatureTogglesService } from '@open-mercato/core/modules/feature_toggles/lib/feature-flag-check'
@@ -127,6 +128,7 @@ export default async function handle(payload: GoodsReceiptCreatedPayload, ctx: S
   const organizationId = asUuid(payload.organizationId)
   if (!tenantId || !organizationId) return
 
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('feature_toggles')) return
   const featureTogglesService = tryResolve<FeatureTogglesService>(ctx, 'featureTogglesService')
   const emRoot = tryResolve<EntityManager>(ctx, 'em')
   const commandBus = tryResolve<CommandBus>(ctx, 'commandBus')

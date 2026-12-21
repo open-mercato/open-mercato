@@ -33,6 +33,7 @@ import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
+import { TenantWideReadOnlyNotice, readCanWrite } from '../../../components/TenantWideReadOnlyNotice'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -43,6 +44,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AdapterRow, SECRET_PLACEHOLDER, type AdapterHealth, type InstalledAdapter } from './AdapterRow'
 import { WebSearchPreview } from './WebSearchPreview'
+import { buildSettingsPatch, reconcileSavedAdapterSecrets, sameValue } from './settingsPatch'
 
 const SETTINGS_URL = '/api/agent_orchestrator/web-search/settings'
 const HEALTH_URL = '/api/agent_orchestrator/web-search/health'
@@ -100,17 +102,12 @@ type AdapterOptions = Record<string, Record<string, unknown>>
 /**
  * A unit of dirty-tracking. `'all'` is the single Save the page now presents;
  * the narrower ids remain because dirtiness is still reported per card (an
- * adapter row shows whether IT differs), even though every commit writes the
- * whole document.
+ * adapter row shows whether IT differs).
  */
 type SectionId = 'all' | 'adapters' | 'tuning' | `adapter:${string}`
 
 /** Top-level keys of the stored document, as the PUT accepts them. */
 type Baseline = Record<string, unknown>
-
-function sameValue(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left ?? null) === JSON.stringify(right ?? null)
-}
 
 /**
  * The list card owns the roster — which adapters run, and in what order. Each
@@ -305,16 +302,18 @@ function ToggleRow({
   label,
   hint,
   checked,
+  disabled,
   onChange,
 }: {
   label: string
   hint?: string
   checked: boolean
+  disabled?: boolean
   onChange: (next: boolean) => void
 }) {
   return (
     <div className="flex items-start gap-3 rounded-lg border border-border p-3">
-      <Switch checked={checked} onCheckedChange={onChange} />
+      <Switch checked={checked} disabled={disabled} onCheckedChange={onChange} />
       <div className="min-w-0">
         <Label>{label}</Label>
         {hint ? <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p> : null}
@@ -333,6 +332,8 @@ export default function WebSearchSettingsPage() {
   const [secretsEncrypted, setSecretsEncrypted] = React.useState(true)
   const [secretsRefusedWithoutKey, setSecretsRefusedWithoutKey] = React.useState(false)
   const [updatedAt, setUpdatedAt] = React.useState<string | null>(null)
+  const [canWrite, setCanWrite] = React.useState<boolean | null>(null)
+  const readOnly = canWrite === false
 
   const writableGuardrails = React.useMemo(
     () => (guardrails ? toWritableGuardrails(guardrails) : null),
@@ -365,6 +366,7 @@ export default function WebSearchSettingsPage() {
       setAdapterOptions(Object.fromEntries(adapters.map((adapter) => [adapter.id, { ...adapter.options }])))
       setSource(next.source)
       setUpdatedAt(next.updatedAt ?? null)
+      setCanWrite(readCanWrite(next))
       setGuardrails(next.guardrails)
       setSecretsEncrypted(next.secretsEncrypted !== false)
       setSecretsRefusedWithoutKey(next.secretsWithoutKey === 'refused')
@@ -460,9 +462,24 @@ export default function WebSearchSettingsPage() {
           }
           setSource('tenant')
           setUpdatedAt(call.result?.updatedAt ?? null)
+          const refreshed = isSettings(call.result) && Array.isArray(call.result.installed) ? call.result.installed : []
+          const submittedOptions = (patch.adapterOptions ?? {}) as AdapterOptions
+          const savedOptions = Object.fromEntries(refreshed
+            .filter((adapter) => Object.hasOwn(submittedOptions, adapter.id))
+            .map((adapter) => [adapter.id, adapter.options]))
+          if (refreshed.length) {
+            setInstalled(refreshed)
+            setAdapterOptions((current) => reconcileSavedAdapterSecrets(current, submittedOptions, refreshed))
+          }
           // Moves only for what was actually written, so every other card keeps
           // showing its own unsaved changes.
-          setBaseline((current) => ({ ...current, ...nextBaseline }))
+          setBaseline((current) => ({
+            ...current,
+            ...nextBaseline,
+            ...(Object.keys(savedOptions).length ? {
+              adapterOptions: { ...((nextBaseline.adapterOptions ?? current.adapterOptions ?? {}) as AdapterOptions), ...savedOptions },
+            } : {}),
+          }))
           flash(t('agent_orchestrator.settings.webSearch.saved', 'Saved.'), 'success')
         },
       }).catch((error: unknown) => {
@@ -554,15 +571,6 @@ export default function WebSearchSettingsPage() {
     [sectionPatch, baseline, adapterOptions, policy],
   )
 
-  /**
-   * Everything the screen owns, in the shape the PUT accepts.
-   *
-   * With one Save there is no longer a reason to send a narrowed patch: the
-   * operator commits when the screen as a whole is how they want it, so the
-   * roster, each adapter's tuning and credentials, and the tuning block all go
-   * together. That also removes the per-section baseline bookkeeping that a
-   * partial write needed.
-   */
   const wholePatch = React.useCallback((): Record<string, unknown> => {
     if (!policy) return {}
     return {
@@ -597,9 +605,10 @@ export default function WebSearchSettingsPage() {
   }, [policy, isDirty])
 
   const saveAll = React.useCallback(() => {
-    const patch = wholePatch()
-    void saveSection('all', patch)
-  }, [wholePatch, saveSection])
+    const values = wholePatch()
+    const patch = buildSettingsPatch(values, baseline)
+    void saveSection('all', patch, values)
+  }, [wholePatch, baseline, saveSection])
 
 
   const update = (patch: Partial<Policy>) => {
@@ -697,6 +706,7 @@ export default function WebSearchSettingsPage() {
       />
 
       <PageBody>
+        {readOnly && canProbe ? <TenantWideReadOnlyNotice className="mb-4" /> : null}
         <Card>
           <CardHeader>
             <CardTitle>{t('agent_orchestrator.settings.webSearch.adapters', 'Adapters')}</CardTitle>
@@ -755,6 +765,7 @@ export default function WebSearchSettingsPage() {
                         onTimeout={(timeoutMs) => updateAdapter(entry.id, { timeoutMs })}
                         onMaxCalls={(maxCallsPerHour) => updateAdapter(entry.id, { maxCallsPerHour })}
                         onOption={(field, value) => updateOption(entry.id, field, value)}
+                        readOnly={readOnly}
                       />
                     ))}
                   </div>
@@ -776,12 +787,14 @@ export default function WebSearchSettingsPage() {
                   )}
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-6">
+          <CardContent>
+            <fieldset disabled={readOnly} className="m-0 min-w-0 space-y-6 border-0 p-0">
             <FieldGroup title={t('agent_orchestrator.settings.webSearch.groupResolution', 'Resolution')}>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <div className="space-y-1.5">
                   <Label>{t('agent_orchestrator.settings.webSearch.settleMode', 'Settle mode')}</Label>
                   <Select
+                    disabled={readOnly}
                     value={policy.settleMode}
                     onValueChange={(next) => update({ settleMode: next as Policy['settleMode'] })}
                   >
@@ -817,6 +830,7 @@ export default function WebSearchSettingsPage() {
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label>{t('agent_orchestrator.settings.webSearch.lastResort', 'Last-resort adapter')}</Label>
                   <Select
+                    disabled={readOnly}
                     value={policy.lastResort ?? '__none__'}
                     onValueChange={(next) => update({ lastResort: next === '__none__' ? null : next })}
                   >
@@ -886,6 +900,7 @@ export default function WebSearchSettingsPage() {
                     'Retry in a real browser when a source returns a challenge page.',
                   )}
                   checked={policy.escalateToBrowser}
+                  disabled={readOnly}
                   onChange={(checked) => update({ escalateToBrowser: checked })}
                 />
                 <ToggleRow
@@ -898,6 +913,7 @@ export default function WebSearchSettingsPage() {
                     'Return page text with results, sparing a fetch per link.',
                   )}
                   checked={policy.content.enabledByDefault}
+                  disabled={readOnly}
                   onChange={(checked) => update({ content: { ...policy.content, enabledByDefault: checked } })}
                 />
               </div>
@@ -938,11 +954,11 @@ export default function WebSearchSettingsPage() {
                 </p>
               </div>
             </FieldGroup>
-
+            </fieldset>
           </CardContent>
         </Card>
 
-        <PageSave dirty={anyDirty} saving={savingSection === 'all'} onSave={saveAll} />
+        {readOnly ? null : <PageSave dirty={anyDirty} saving={savingSection === 'all'} onSave={saveAll} />}
 
         <div className="mt-4">
           <WebSearchPreview />

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
-import { loadAuditLogDisplayMaps } from '@open-mercato/core/modules/audit_logs/api/audit-logs/display'
+import { loadAuditLogActorNames } from '@open-mercato/core/modules/audit_logs/api/audit-logs/display'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -19,6 +19,8 @@ import { buildHistoryEntries } from '../../lib/historyHelpers'
 import { SalesNote, SalesOrder, SalesQuote } from '../../data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('sales')
 
@@ -109,6 +111,15 @@ export async function GET(req: Request) {
     if (!document) {
       throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
     }
+    const recordAccess = resolveRouteRecordReadGuard(container, {
+      request: req,
+      auth,
+      requiredFeatures: [requiredFeature],
+    })
+    const documentEntityId = query.kind === 'order' ? E.sales.sales_order : E.sales.sales_quote
+    if (!(await recordAccess.canRead(documentEntityId, document.id))) {
+      throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
+    }
     const actionLogOrganizationId = visibleOrganizationIds ? document.organizationId : organizationId
 
     const [actionLogList, notes] = await Promise.all([
@@ -144,18 +155,26 @@ export async function GET(req: Request) {
       actionLogList.items,
     )
 
-    const allUserIds = [
-      ...logs.map((l) => l.actorUserId).filter((v): v is string => !!v),
-      ...notes.map((n) => n.authorUserId).filter((v): v is string => !!v),
-    ]
+    const noteActors = notes.map((note) => ({
+      id: `note:${note.id}`,
+      actorUserId: note.authorUserId ?? null,
+      tenantId: note.tenantId,
+      organizationId: note.organizationId,
+      contextJson: null,
+    }))
+    const actors = await loadAuditLogActorNames(em, [...logs, ...noteActors], { translate })
+    const noteAuthors = Object.fromEntries(noteActors.flatMap(({ id, actorUserId }) => {
+      const label = actors[id]
+      return actorUserId && label ? [[actorUserId, label]] : []
+    }))
 
-    const displayMaps = await loadAuditLogDisplayMaps(em, {
-      userIds: allUserIds,
-      tenantIds: [],
-      organizationIds: [],
-    }, { translate })
-
-    let items = buildHistoryEntries({ actionLogs: logs, notes, kind: query.kind, displayUsers: displayMaps.users })
+    let items = buildHistoryEntries({
+      actionLogs: logs,
+      notes,
+      kind: query.kind,
+      displayUsers: noteAuthors,
+      displayActionActors: actors,
+    })
     const typesFilter = parseDocumentHistoryTypes(query.types)
     if (typesFilter.size > 0) {
       items = items.filter((entry) => typesFilter.has(entry.kind as DocumentHistoryEntryKind))

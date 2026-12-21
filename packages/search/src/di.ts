@@ -1,3 +1,5 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { ActiveFulltextProvider } from './fulltext/provider'
 import { resolveConfiguredResultFilter } from './lib/result-visibility'
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { asValue, type AwilixContainer } from 'awilix'
@@ -19,6 +21,7 @@ import type {
   PresenterEnricherFn,
 } from './types'
 import type { VectorDriver } from './vector/types'
+import type { VectorStoreResolver } from './vector/provider'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { SearchStrategyId } from '@open-mercato/shared/modules/search'
@@ -30,12 +33,20 @@ import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encry
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { createPresenterEnricher } from './lib/presenter-enricher'
 import { createEncryptionMapResolver } from './lib/encryption-map-resolver'
+import { resolveFulltextEncryptionPolicy } from './lib/fulltext-encryption'
 import {
   createEncryptedCustomFieldKeysResolver,
   type CustomFieldDefinitionsDatabase,
   type EncryptedCustomFieldKeysResolver,
 } from './lib/encrypted-custom-field-resolver'
 import { reportSearchError } from './lib/debug'
+import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
+import {
+  ACCESS_SCOPE_FIELD_HOOK_DI_KEY,
+  ACCESS_SCOPE_QUERY_HOOK_DI_KEY,
+  type AccessScopeFieldHook,
+  type AccessScopeQueryHook,
+} from '@open-mercato/shared/lib/access/types'
 
 export { createEncryptionMapResolver } from './lib/encryption-map-resolver'
 export {
@@ -61,16 +72,6 @@ function getSearchModuleGlobals(): SearchModuleGlobals {
   return globalThis as unknown as SearchModuleGlobals
 }
 
-/**
- * Check if encrypted fields should be excluded from search indexing.
- * Controlled by SEARCH_EXCLUDE_ENCRYPTED_FIELDS environment variable.
- * Default: false (index all fields including decrypted data)
- */
-function shouldExcludeEncryptedFields(): boolean {
-  const raw = (process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS ?? '').toLowerCase()
-  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on'
-}
-
 function createUnavailableEncryptedCustomFieldKeysResolver(): EncryptedCustomFieldKeysResolver {
   return async () => {
     throw new Error('[internal] Custom-field definitions are unavailable; refusing to index potentially encrypted custom fields')
@@ -80,6 +81,22 @@ function createUnavailableEncryptedCustomFieldKeysResolver(): EncryptedCustomFie
 function createUnavailableEncryptionMapResolver(): (entityId: EntityId) => Promise<EncryptionMapEntry[]> {
   return async () => {
     throw new Error('[internal] Encryption map lookup is unavailable; refusing to index potentially encrypted fields')
+  }
+}
+
+/**
+ * Optional registration: an Awilix container answers through `hasRegistration`, so a registered
+ * service that fails to construct still throws; minimal containers without it resolve or yield null.
+ */
+function resolveOptional<T>(container: SearchContainer, name: string): T | null {
+  const registry = container as SearchContainer & { hasRegistration?: (registrationName: string) => boolean }
+  if (typeof registry.hasRegistration === 'function') {
+    return registry.hasRegistration(name) ? container.resolve<T>(name) ?? null : null
+  }
+  try {
+    return container.resolve<T>(name) ?? null
+  } catch {
+    return null
   }
 }
 
@@ -105,6 +122,7 @@ export type SearchModuleOptions = {
   skipVector?: boolean
   /** Skip fulltext strategy registration */
   skipFulltext?: boolean
+  fulltextProvider?: ActiveFulltextProvider | null
   /** Module configurations (from generated/search.generated.ts) */
   moduleConfigs?: SearchModuleConfig[]
 }
@@ -206,8 +224,10 @@ function createSearchServices(
   if (!options?.skipVector) {
     try {
       const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
-      const drivers = container.resolve<VectorDriver[]>('vectorDrivers')
-      const primaryDriver = drivers?.[0]
+      const resolver = resolveOptional<VectorStoreResolver>(container, 'vectorStoreResolver')
+      const primaryDriver = resolver
+        ? resolver.getDefaultBinding().driver
+        : container.resolve<VectorDriver[]>('vectorDrivers')?.[0]
 
       if (embeddingService && primaryDriver) {
         strategies.push(new VectorSearchStrategy(embeddingService, primaryDriver, { encryptionService }))
@@ -228,8 +248,24 @@ function createSearchServices(
   }
 
   // Fulltext strategy (requires driver configuration, e.g., MEILISEARCH_HOST)
-  if (!options?.skipFulltext) {
-    const excludeEncrypted = shouldExcludeEncryptedFields()
+  if (!options?.skipFulltext && options?.fulltextProvider) {
+    const { driver, definition } = options.fulltextProvider
+    let encryptionMapResolver: ((entityId: EntityId) => Promise<EncryptionMapEntry[]>) | undefined
+    if (resolveFulltextEncryptionPolicy().value) {
+      try {
+        const em = container.resolve<EntityManager>('em')
+        encryptionMapResolver = createEncryptionMapResolver(em.getKysely())
+      } catch (error) {
+        reportSearchError('SearchModule', error, 'search.encryption_map_resolver_unavailable')
+        encryptionMapResolver = createUnavailableEncryptionMapResolver()
+      }
+    }
+    strategies.push(new FullTextSearchStrategy(driver, {
+      fieldPolicyResolver: (entityId) => entityConfigMap.get(entityId)?.fieldPolicy,
+      encryptionMapResolver,
+    }, definition.capabilities, options.fulltextProvider.probe))
+  } else if (!options?.skipFulltext && options?.fulltextProvider === undefined) {
+    const excludeEncrypted = resolveFulltextEncryptionPolicy().value
     const singletonCacheEnabled = (cacheFulltextDriver || !!generationFulltextDriverCache)
       && process.env.SEARCH_DISABLE_SINGLETON_CACHE !== '1'
     const g = generationFulltextDriverCache ?? getSearchModuleGlobals()
@@ -311,6 +347,15 @@ function createSearchServices(
       },
     },
     presenterEnricher,
+    resolveAccessHooks: () => ({
+      queryHook: resolveOptional<AccessScopeQueryHook>(container, ACCESS_SCOPE_QUERY_HOOK_DI_KEY),
+      fieldHook: resolveOptional<AccessScopeFieldHook>(container, ACCESS_SCOPE_FIELD_HOOK_DI_KEY),
+    }),
+    resolveEntityTable: (entityId) => {
+      const em = resolveOptional<Parameters<typeof resolveRegisteredEntityTableName>[0]>(container, 'em')
+      return em ? resolveRegisteredEntityTableName(em, entityId) : null
+    },
+    resolveSearchableEntityTypes: () => Array.from(entityConfigMap.keys()),
   })
 
   // Try to resolve fulltextIndexQueue for queue-based reindexing
@@ -345,6 +390,11 @@ function createSearchServices(
     fulltextQueue,
     vectorQueue,
     encryptedCustomFieldKeysResolver,
+    resolveExcludedIndexFields: async (entityId, tenantId) => {
+      const queryHook = resolveOptional<AccessScopeQueryHook>(container, ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      if (!queryHook?.excludedIndexFields) return []
+      return queryHook.excludedIndexFields(entityId, tenantId)
+    },
   })
 
   return { searchService, searchStrategies: strategies, searchIndexer }

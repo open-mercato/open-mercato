@@ -12,11 +12,11 @@ jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
   isCrudCacheEnabled: jest.fn().mockReturnValue(false),
   resolveCrudCache: jest.fn(),
 }))
-jest.mock('@open-mercato/core/modules/ecommerce/lib/seedDraftStore', () => ({
+jest.mock('@open-mercato/ecommerce/modules/ecommerce/lib/seedDraftStore', () => ({
   seedDraftStore: jest.fn(async () => ({ status: 'created', storeId: 'store-1' })),
 }))
 
-import { seedDraftStore } from '@open-mercato/core/modules/ecommerce/lib/seedDraftStore'
+import { seedDraftStore } from '@open-mercato/ecommerce/modules/ecommerce/lib/seedDraftStore'
 import { actionsUpToVersion, findUpgradeAction, getUpgradeActionOwner, upgradeActions } from '../upgrade-actions'
 import { registerShippedUpgradeActionModules } from './helpers/shippedUpgradeActions'
 

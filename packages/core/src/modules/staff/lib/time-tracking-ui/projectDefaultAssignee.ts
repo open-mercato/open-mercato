@@ -1,4 +1,5 @@
 import { resolveAssignmentState } from './projectTeamAssignment'
+import { collectPaginatedPages } from '@open-mercato/shared/lib/crud/pagination'
 
 export const DEFAULT_ASSIGNEE_PAGE_SIZE = 100
 export const DEFAULT_ASSIGNEE_MAX_PAGES = 20
@@ -16,7 +17,9 @@ export type ProjectMemberRow = {
 
 export type ProjectMembershipPage = {
   items: ProjectMemberRow[]
+  pageSize?: number | null
   totalPages: number | null
+  totalIsCapped?: boolean
 }
 
 export type ProjectMembershipCollection = {
@@ -51,7 +54,7 @@ export function isUsableDefaultAssigneeMembership(row: ProjectMemberRow, graceDa
 
 export type ProjectMembershipPageResponse = {
   ok: boolean
-  result?: { items?: unknown; totalPages?: unknown } | null
+  result?: { items?: unknown; pageSize?: unknown; totalPages?: unknown; totalIsCapped?: unknown } | null
 }
 
 /**
@@ -63,9 +66,16 @@ export function readProjectMembershipPage(response: ProjectMembershipPageRespons
   if (!response.ok) throw new Error('[internal] project membership page request failed')
   const items = response.result?.items
   if (!Array.isArray(items)) throw new Error('[internal] project membership page has no rows')
+  const pageSize = typeof response.result?.pageSize === 'number' ? response.result.pageSize : null
   const totalPages = typeof response.result?.totalPages === 'number' ? response.result.totalPages : null
+  const totalIsCapped = response.result?.totalIsCapped === true
   const rows = items.filter((item): item is ProjectMemberRow => typeof item === 'object' && item !== null)
-  return { items: rows, totalPages }
+  return {
+    items: rows,
+    totalPages,
+    ...(pageSize !== null ? { pageSize } : {}),
+    ...(totalIsCapped ? { totalIsCapped: true } : {}),
+  }
 }
 
 export async function collectProjectMemberships(
@@ -74,14 +84,8 @@ export async function collectProjectMemberships(
 ): Promise<ProjectMembershipCollection> {
   const pageSize = options.pageSize ?? DEFAULT_ASSIGNEE_PAGE_SIZE
   const maxPages = options.maxPages ?? DEFAULT_ASSIGNEE_MAX_PAGES
-  const rows: ProjectMemberRow[] = []
-  for (let page = 1; page <= maxPages; page += 1) {
-    const result = await fetchPage(page)
-    rows.push(...result.items)
-    const lastPage = result.totalPages !== null ? page >= result.totalPages : result.items.length < pageSize
-    if (lastPage || result.items.length === 0) return { rows, truncated: false }
-  }
-  return { rows, truncated: true }
+  const collected = await collectPaginatedPages(fetchPage, { pageSize, maxPages })
+  return { rows: collected.items, truncated: collected.truncated }
 }
 
 export function classifyDefaultAssigneeCandidates(

@@ -34,6 +34,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { isInAiToolScope, resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
+import { buildAiToolAccessSubject, resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { type QueryEngine, type QueryResult, SortDir } from '@open-mercato/shared/lib/query/types'
 import {
@@ -58,6 +59,7 @@ import {
 } from './_shared'
 import { emitCatalogCitations, toCategoryCitation, toProductCitation } from './_citations'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('catalog')
 
@@ -67,6 +69,7 @@ type SearchServiceLike = {
     organizationIds?: string[]
     limit?: number
     entityTypes?: string[]
+    accessSubject?: AccessSubject
   }) => Promise<Array<{
     entityId: string
     recordId: string
@@ -78,6 +81,12 @@ type SearchServiceLike = {
 }
 
 const CATALOG_PRODUCT_ENTITY = 'catalog:catalog_product'
+
+const PRODUCT_READ_FEATURES = ['catalog.products.view'] as const
+
+function buildToolAccessSubject(ctx: CatalogToolContext): AccessSubject | undefined {
+  return buildAiToolAccessSubject(ctx, PRODUCT_READ_FEATURES) ?? undefined
+}
 
 function resolveSearchService(ctx: CatalogToolContext): SearchServiceLike | null {
   try {
@@ -233,6 +242,7 @@ async function queryProductsWithFilters(
     page: { page: Math.floor(offset / limit) + 1, pageSize: limit },
     tenantId: scope.tenantId,
     organizationIds: scope.organizationIds,
+    accessSubject: buildToolAccessSubject(ctx),
   })
 
   const productIds = result.items
@@ -252,7 +262,11 @@ async function queryProductsWithFilters(
     .map((id) => productById.get(id))
     .filter((p): p is CatalogProduct => !!p)
 
-  return { items: ordered.map(toProductSummary), total: result.total }
+  const items = await resolveAiToolRecordReadGuard(ctx, PRODUCT_READ_FEATURES).readRows(
+    CATALOG_PRODUCT_ENTITY,
+    ordered.map(toProductSummary),
+  )
+  return { items, total: result.total }
 }
 
 const searchProductsTool: CatalogAiToolDefinition = {
@@ -330,6 +344,7 @@ const searchProductsTool: CatalogAiToolDefinition = {
           organizationIds: scope.organizationIds,
           limit,
           entityTypes: [CATALOG_PRODUCT_ENTITY],
+          accessSubject: buildToolAccessSubject(ctx),
         })
         const hitIds = hits
           .filter((hit) => hit.entityId === CATALOG_PRODUCT_ENTITY)

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { defineAgent, getAgentEntry } from '../lib/sdk/defineAgent'
+import { applyFileAgentGovernance } from '../lib/sdk/fileAgentGovernance'
 import {
   INTEGRITY_RULE_CHECK_KIND,
   guardrailCheckSchema,
@@ -24,6 +25,8 @@ const resultSchema = z.object({
             start: z.number().int().optional(),
             end: z.number().int().optional(),
             field: z.string().optional(),
+            sectionId: z.string().optional(),
+            sourceRef: z.string().optional(),
           }),
         ),
       }),
@@ -185,6 +188,131 @@ describe('defineAgent integrity', () => {
   it('accepts an item-relative source path', () => {
     const id = register([{ ...quoteRule, source: { fromItem: 'field' } }])
     expect(getAgentEntry(id)?.integrity).toHaveLength(1)
+  })
+
+  it('accepts fromToolResult and fromCitableSources declarations and validates match.itemPath against item schema', () => {
+    const toolId = register([
+      {
+        ...quoteRule,
+        source: {
+          fromToolResult: {
+            tools: ['attachments.get_document_sections'],
+            items: 'items[*]',
+            text: 'content',
+            match: { itemPath: 'sectionId', resultPath: 'id' },
+          },
+        },
+      },
+    ])
+    expect(getAgentEntry(toolId)?.integrity?.[0]).toMatchObject({
+      kind: 'evidence_quote',
+      source: { fromToolResult: { includeSubRuns: false } },
+    })
+
+    const citableId = register([
+      {
+        ...quoteRule,
+        source: {
+          fromCitableSources: {
+            sourceKinds: ['document'],
+            match: { itemPath: 'sourceRef' },
+          },
+        },
+      },
+    ])
+    expect(getAgentEntry(citableId)?.integrity?.[0]).toMatchObject({
+      kind: 'evidence_quote',
+      source: { fromCitableSources: { match: { itemPath: 'sourceRef', field: 'sourceRef' } } },
+    })
+
+    expect(() =>
+      register([
+        {
+          ...quoteRule,
+          source: {
+            fromToolResult: {
+              tools: ['attachments.get_document_sections'],
+              items: 'items[*]',
+              text: 'content',
+              match: { itemPath: 'missingKey', resultPath: 'id' },
+            },
+          },
+        },
+      ]),
+    ).toThrow(/source\.fromToolResult\.match\.itemPath path "missingKey" cannot exist on the item schema/)
+
+    expect(() =>
+      register([
+        {
+          ...quoteRule,
+          source: {
+            fromCitableSources: {
+              match: { itemPath: 'missingRef', field: 'locator' },
+            },
+          },
+        },
+      ]),
+    ).toThrow(/source\.fromCitableSources\.match\.itemPath path "missingRef" cannot exist on the item schema/)
+  })
+
+  it('rejects malformed fromToolResult and fromCitableSources schemas and accepts them via GOVERNANCE.json', () => {
+    expect(
+      integrityRuleSchema.safeParse({
+        ...quoteRule,
+        source: { fromToolResult: { tools: [], text: 'content' } },
+      }).success,
+    ).toBe(false)
+    expect(
+      integrityRuleSchema.safeParse({
+        ...quoteRule,
+        source: {
+          fromToolResult: {
+            tools: ['attachments.get_document_sections'],
+            items: 'items[*]',
+            match: { itemPath: 'sectionId', resultPath: 'id' },
+          },
+        },
+      }).success,
+    ).toBe(false)
+    expect(
+      integrityRuleSchema.safeParse({
+        ...quoteRule,
+        source: { fromCitableSources: { sourceKinds: [] } },
+      }).success,
+    ).toBe(false)
+    expect(
+      integrityRuleSchema.safeParse({
+        ...quoteRule,
+        source: { input: 'content', fromCitableSources: {} },
+      }).success,
+    ).toBe(false)
+
+    const fileEntry = {
+      id: 'file.quote_agent',
+      schema: resultSchema,
+      tools: ['attachments.get_document_sections'],
+      subAgents: [],
+    }
+    applyFileAgentGovernance(
+      fileEntry,
+      {
+        integrity: [
+          {
+            ...quoteRule,
+            source: {
+              fromToolResult: {
+                tools: ['attachments.get_document_sections'],
+                items: 'items[*]',
+                text: 'content',
+                match: { itemPath: 'sectionId', resultPath: 'id' },
+              },
+            },
+          },
+        ],
+      },
+      { hasSkills: false },
+    )
+    expect((fileEntry as { integrity?: unknown[] }).integrity).toHaveLength(1)
   })
 
   it.each<[string, IntegrityRuleInput, RegExp]>([

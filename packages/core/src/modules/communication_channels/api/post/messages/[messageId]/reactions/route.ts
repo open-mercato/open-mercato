@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -25,15 +27,7 @@ export const metadata = {
 
 type RouteContext = {
   params: Promise<{ messageId: string }> | { messageId: string }
-  auth?: {
-    sub?: string
-    tenantId?: string
-    /**
-     * AuthContext (`packages/shared/src/lib/auth/server.ts`) exposes the
-     * selected organization as `orgId`, not `organizationId`. Round-2 F3 fix.
-     */
-    orgId?: string | null
-  } | null
+  auth?: AuthContext
 }
 
 export async function POST(req: Request, context: RouteContext): Promise<Response> {
@@ -59,10 +53,14 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
 
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+    container, auth, request: req, allowAllOrganizations: true,
+  })
+  const scopedAuth = { ...auth, orgId: organizationId }
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: scopedAuth,
     input: {
       resourceKind: 'communication_channels.message',
       resourceId: messageId,
@@ -81,7 +79,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     reactedByUserId: auth.sub,
     scope: {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId ?? null,
+      organizationId,
     },
   }
   const { result } = await commandBus.execute<
@@ -91,25 +89,25 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     input,
     ctx: {
       container,
-      auth: auth as never,
+      auth: scopedAuth,
       organizationScope: null,
-      selectedOrganizationId: auth.orgId ?? null,
-      organizationIds: auth.orgId ? [auth.orgId] : null,
+      selectedOrganizationId: organizationId,
+      organizationIds: organizationId ? [organizationId] : null,
     },
   })
 
+  const { translate } = await resolveTranslations()
   if (result.status === 'not_found' || result.status === 'not_owner') {
-    const { translate } = await resolveTranslations()
     return NextResponse.json(
       { error: translate('communication_channels.errors.messageNotFound', 'Message not found') },
       { status: 404 },
     )
   }
   if (result.status === 'no_channel_link') {
-    return NextResponse.json({ error: result.reason }, { status: 409 })
+    return NextResponse.json({ error: translate('communication_channels.errors.reactionUnavailable') }, { status: 409 })
   }
   if (result.status === 'noop') {
-    return NextResponse.json({ error: result.reason }, { status: 409 })
+    return NextResponse.json({ error: translate('communication_channels.errors.reactionFailed') }, { status: 409 })
   }
   if (result.status === 'added') {
     if (!result.alreadyPresent) await guard.afterSuccess()
@@ -138,9 +136,10 @@ export const openApi = {
         { status: 201, description: 'Reaction added' },
         { status: 400, description: 'Invalid messageId' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Organization access is denied' },
         { status: 404, description: 'Message not found or not accessible' },
         { status: 409, description: 'Message not channel-linked or conflicting reaction unavailable' },
-        { status: 422, description: 'Invalid request body' },
+        { status: 422, description: 'Invalid request body or unavailable selected organization' },
       ],
     },
   },

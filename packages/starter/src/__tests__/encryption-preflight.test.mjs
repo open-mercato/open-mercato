@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { EventEmitter } from 'node:events'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { assertEncryptionCompatible, inspectEncryptionCompatibility, resolvePreflightTimeoutMs, runEncryptionGuardedSetupCommand } from '../encryption-preflight.mjs'
+import { assertEncryptionCompatible, inspectEncryptionCompatibility, resolveDatabaseSslConfig, resolvePreflightTimeoutMs, runEncryptionGuardedSetupCommand } from '../encryption-preflight.mjs'
 import { encryptWithAesGcm, decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 
 const correct = Buffer.alloc(32, 1).toString('base64')
@@ -52,6 +52,15 @@ test('a new database still requires a ready explicit driver and the probe waits 
   const marker = path.join(dir, 'closed')
   try {
     writeModule('@open-mercato/cli/index.js', '')
+    writeModule('@open-mercato/shared/lib/encryption/keyPolicy.js', `
+      exports.assertEncryptionKeyPolicy = () => {
+        if (process.env.FIXTURE_PUBLISHED_KEY) {
+          throw Object.assign(new Error('TENANT_DATA_ENCRYPTION_FALLBACK_KEY is published; see #replace-a-published-key'), {
+            [Symbol.for('@open-mercato/shared/encryption/PublishedEncryptionKeyError')]: true,
+          })
+        }
+      }
+    `)
     writeModule('pg/index.js', `
       exports.Client = class {
         on() {}
@@ -74,6 +83,14 @@ test('a new database still requires a ready explicit driver and the probe waits 
       projectDir: dir,
       env: { ...process.env, DATABASE_URL: 'postgres://localhost/fixture', OM_KMS_DRIVER: driver, FIXTURE_CLOSE_MARKER: marker },
     })
+    await assert.rejects(assertEncryptionCompatible({
+      projectDir: dir,
+      env: { FIXTURE_PUBLISHED_KEY: '1' },
+    }), {
+      message: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY is published; see #replace-a-published-key',
+      reason: 'published-key',
+    })
+    assert.equal(fs.existsSync(marker), false)
     assert.equal((await run('fixture/ready')).status, 'empty')
     assert.equal(fs.readFileSync(marker, 'utf8'), 'closed')
     await assert.rejects(run('fixture/offline'), /writes are blocked/)
@@ -211,6 +228,7 @@ test('the isolated probe derives its client and process limits from the configur
   }
   try {
     writeModule('@open-mercato/cli/index.js', '')
+    writeModule('@open-mercato/shared/lib/encryption/keyPolicy.js', 'exports.assertEncryptionKeyPolicy = () => {}')
     writeModule('pg/index.js', `
       exports.Client = class {
         constructor(options) { require('node:fs').writeFileSync(process.env.FIXTURE_OPTIONS_MARKER, JSON.stringify(options)) }
@@ -238,6 +256,46 @@ test('the isolated probe derives its client and process limits from the configur
     await assert.rejects(assertEncryptionCompatible({
       projectDir: dir, env: { ...env, OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS: '1000', FIXTURE_HANG: '1' },
     }), /timed out or its database query was canceled/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the database SSL settings follow the same DB_SSL rules as the application', () => {
+  const url = 'postgres://localhost/fixture'
+  assert.equal(resolveDatabaseSslConfig({ DATABASE_URL: url }), undefined)
+  assert.equal(resolveDatabaseSslConfig({ DATABASE_URL: url, DB_SSL: 'false' }), undefined)
+  assert.deepEqual(resolveDatabaseSslConfig({ DATABASE_URL: url, DB_SSL: 'true' }), { rejectUnauthorized: true })
+  assert.deepEqual(resolveDatabaseSslConfig({ DATABASE_URL: url, DB_SSL: 'true', DB_SSL_REJECT_UNAUTHORIZED: 'false' }), { rejectUnauthorized: false })
+  assert.deepEqual(resolveDatabaseSslConfig({ DATABASE_URL: `${url}?sslmode=require` }), { rejectUnauthorized: true })
+  assert.deepEqual(resolveDatabaseSslConfig({ DATABASE_URL: `${url}?ssl=true`, DB_SSL_REJECT_UNAUTHORIZED: 'false' }), { rejectUnauthorized: false })
+})
+
+test('the isolated probe connects with the DB_SSL settings', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-preflight-ssl-'))
+  const marker = path.join(dir, 'client-options.json')
+  function writeModule(name, source) {
+    const file = path.join(dir, 'node_modules', name)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, source)
+  }
+  try {
+    writeModule('@open-mercato/cli/index.js', '')
+    writeModule('@open-mercato/shared/lib/encryption/keyPolicy.js', 'exports.assertEncryptionKeyPolicy = () => {}')
+    writeModule('pg/index.js', `
+      exports.Client = class {
+        constructor(options) { require('node:fs').writeFileSync(process.env.FIXTURE_OPTIONS_MARKER, JSON.stringify(options)) }
+        on() {}
+        async connect() { throw Object.assign(new Error('fixture database missing'), { code: '3D000' }) }
+        async end() {}
+      }
+    `)
+    const env = { DATABASE_URL: 'postgres://localhost/fixture', FIXTURE_OPTIONS_MARKER: marker }
+    const ssl = () => JSON.parse(fs.readFileSync(marker, 'utf8')).ssl
+    assert.equal((await assertEncryptionCompatible({ projectDir: dir, env })).status, 'empty')
+    assert.equal(ssl(), undefined)
+    assert.equal((await assertEncryptionCompatible({ projectDir: dir, env: { ...env, DB_SSL: 'true', DB_SSL_REJECT_UNAUTHORIZED: 'false' } })).status, 'empty')
+    assert.deepEqual(ssl(), { rejectUnauthorized: false })
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -411,6 +469,7 @@ test('supplied root, ambient and company key/KMS settings survive missing app en
     { root: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=user-original\n', env: {}, extraDefaults: { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'company-default' }, expected: ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'user-original'] },
     { env: { TENANT_DATA_ENCRYPTION_KEY: 'ambient-fixture-key' }, extraDefaults: {}, expected: ['TENANT_DATA_ENCRYPTION_KEY', 'ambient-fixture-key'] },
     { env: { VAULT_ADDR: 'https://ambient-vault.fixture', VAULT_TOKEN: 'ambient-fixture-token' }, extraDefaults: {}, expected: ['VAULT_ADDR', 'https://ambient-vault.fixture'] },
+    { root: 'VAULT_ADDR=https://vault.fixture\nVAULT_TOKEN_FILE=/run/secrets/fixture-vault-token\n', env: {}, extraDefaults: {}, expected: ['VAULT_TOKEN_FILE', '/run/secrets/fixture-vault-token'] },
     { env: { VAULT_ADDR: '' }, extraDefaults: { VAULT_ADDR: 'https://vault.fixture', VAULT_TOKEN: 'fixture-token', POSTGRES_PASSWORD: 'private-fixture-password' }, expected: ['VAULT_ADDR', 'https://vault.fixture'] },
   ]
   for (const configuration of cases) {

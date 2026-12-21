@@ -94,7 +94,8 @@ describe('progress service', () => {
         jobType: 'import',
         name: 'Import contacts',
         tenantId: baseCtx.tenantId,
-      })
+      }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -207,7 +208,8 @@ describe('progress service', () => {
     )
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_STARTED,
-      expect.objectContaining({ jobId: 'job-1', jobType: 'import', tenantId: baseCtx.tenantId })
+      expect.objectContaining({ jobId: 'job-1', jobType: 'import', tenantId: baseCtx.tenantId }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -246,7 +248,7 @@ describe('progress service', () => {
     expect(
       Object.getOwnPropertySymbols(filter).some((sym) => String(sym).includes(PROGRESS_JOB_NON_RESTARTABLE_META_KEY)),
     ).toBe(true)
-    expect(eventBus.emit).toHaveBeenCalledWith(PROGRESS_EVENTS.JOB_STARTED, expect.objectContaining({ jobId: 'job-1' }))
+    expect(eventBus.emit).toHaveBeenCalledWith(PROGRESS_EVENTS.JOB_STARTED, expect.objectContaining({ jobId: 'job-1' }), { tenantId: null, organizationId: null })
   })
 
   it('startJob — refuses to restart a failed job marked non-restartable (e.g. uncertain enqueue timeout)', async () => {
@@ -467,7 +469,8 @@ describe('progress service', () => {
     expect(eventBus.emit).toHaveBeenCalledTimes(1)
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_STARTED,
-      expect.objectContaining({ jobId: 'job-1' })
+      expect.objectContaining({ jobId: 'job-1' }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -501,7 +504,8 @@ describe('progress service', () => {
     )
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_UPDATED,
-      expect.objectContaining({ jobId: 'job-1', processedCount: 50, progressPercent: 50 })
+      expect.objectContaining({ jobId: 'job-1', processedCount: 50, progressPercent: 50 }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -632,7 +636,8 @@ describe('progress service', () => {
     expect(typeof data.processedCount).not.toBe('number')
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_UPDATED,
-      expect.objectContaining({ jobId: 'job-1', processedCount: 50, progressPercent: 50 })
+      expect.objectContaining({ jobId: 'job-1', processedCount: 50, progressPercent: 50 }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -667,7 +672,8 @@ describe('progress service', () => {
     expect(typeof data.progressPercent).not.toBe('number')
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_UPDATED,
-      expect.objectContaining({ jobId: 'job-1', processedCount: 100, progressPercent: 100 })
+      expect.objectContaining({ jobId: 'job-1', processedCount: 100, progressPercent: 100 }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -705,7 +711,8 @@ describe('progress service', () => {
     )
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_COMPLETED,
-      expect.objectContaining({ jobId: 'job-1', jobType: 'import', tenantId: baseCtx.tenantId })
+      expect.objectContaining({ jobId: 'job-1', jobType: 'import', tenantId: baseCtx.tenantId }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -720,7 +727,7 @@ describe('progress service', () => {
     const result = await service.completeJob('job-1', undefined, baseCtx)
 
     expect(result.status).toBe('completed')
-    expect(eventBus.emit).toHaveBeenCalledWith(PROGRESS_EVENTS.JOB_COMPLETED, expect.objectContaining({ jobId: 'job-1' }))
+    expect(eventBus.emit).toHaveBeenCalledWith(PROGRESS_EVENTS.JOB_COMPLETED, expect.objectContaining({ jobId: 'job-1' }), { tenantId: null, organizationId: null })
   })
 
   it('completeJob — never overwrites a cancelled job and stays idempotent when already completed', async () => {
@@ -793,8 +800,48 @@ describe('progress service', () => {
     )
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_FAILED,
-      expect.objectContaining({ jobId: 'job-1', errorMessage: 'Network error', tenantId: baseCtx.tenantId })
+      expect.objectContaining({ jobId: 'job-1', errorMessage: 'Network error', tenantId: baseCtx.tenantId }),
+      { tenantId: null, organizationId: null }
     )
+  })
+
+  it('failJobGuarded — runs the transaction guard first and writes the failure in the same transaction', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const job = { id: 'job-1', jobType: 'import', status: 'running', tenantId: baseCtx.tenantId } as unknown as ProgressJob
+    em.findOne.mockResolvedValue(job)
+    const transaction = { nativeUpdate: jest.fn().mockResolvedValue(1) }
+    const forked = { transactional: jest.fn(async (work: (trx: unknown) => Promise<unknown>) => work(transaction)) }
+    em.fork.mockReturnValue(forked)
+    const guard = jest.fn(async () => undefined)
+
+    const service = createProgressService(em as never, eventBus)
+    const result = await service.failJobGuarded!('job-1', { errorMessage: 'provider error' }, baseCtx, guard)
+
+    expect(result.status).toBe('failed')
+    expect(em.fork).toHaveBeenCalledWith({ clear: true })
+    expect(guard).toHaveBeenCalledWith(transaction)
+    expect(guard.mock.invocationCallOrder[0]).toBeLessThan(transaction.nativeUpdate.mock.invocationCallOrder[0])
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('failJobGuarded — writes nothing and rethrows when the transaction guard throws', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    em.findOne.mockResolvedValue({ id: 'job-1', jobType: 'import', status: 'running', tenantId: baseCtx.tenantId } as unknown as ProgressJob)
+    const transaction = { nativeUpdate: jest.fn().mockResolvedValue(1) }
+    em.fork.mockReturnValue({ transactional: jest.fn(async (work: (trx: unknown) => Promise<unknown>) => work(transaction)) })
+    const refused = new Error('[internal] precondition failed')
+
+    const service = createProgressService(em as never, eventBus)
+    await expect(
+      service.failJobGuarded!('job-1', { errorMessage: 'provider error' }, baseCtx, async () => {
+        throw refused
+      }),
+    ).rejects.toBe(refused)
+    expect(transaction.nativeUpdate).not.toHaveBeenCalled()
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(eventBus.emit).not.toHaveBeenCalled()
   })
 
   it('failJob — no-ops on terminal jobs (no overwrite of completed/cancelled outcomes)', async () => {
@@ -838,7 +885,8 @@ describe('progress service', () => {
     )
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_CANCELLED,
-      expect.objectContaining({ jobId: 'job-1', tenantId: baseCtx.tenantId })
+      expect.objectContaining({ jobId: 'job-1', tenantId: baseCtx.tenantId }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -869,7 +917,8 @@ describe('progress service', () => {
     )
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_CANCELLED,
-      expect.objectContaining({ jobId: 'job-1' })
+      expect.objectContaining({ jobId: 'job-1' }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -943,7 +992,8 @@ describe('progress service', () => {
     )
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_CANCELLED,
-      expect.objectContaining({ jobId: 'job-1', tenantId: baseCtx.tenantId })
+      expect.objectContaining({ jobId: 'job-1', tenantId: baseCtx.tenantId }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -1025,11 +1075,13 @@ describe('progress service', () => {
     expect(eventBus.emit).toHaveBeenCalledTimes(2)
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_FAILED,
-      expect.objectContaining({ jobId: 'stale-1', stale: true })
+      expect.objectContaining({ jobId: 'stale-1', stale: true }),
+      { tenantId: null, organizationId: null }
     )
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_FAILED,
-      expect.objectContaining({ jobId: 'stale-2', stale: true })
+      expect.objectContaining({ jobId: 'stale-2', stale: true }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -1050,7 +1102,8 @@ describe('progress service', () => {
     expect(eventBus.emit).toHaveBeenCalledTimes(1)
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_FAILED,
-      expect.objectContaining({ jobId: 'stale-2' })
+      expect.objectContaining({ jobId: 'stale-2' }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -1083,7 +1136,8 @@ describe('progress service', () => {
     )
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_FAILED,
-      expect.objectContaining({ jobId: 'orphan-1', stale: true })
+      expect.objectContaining({ jobId: 'orphan-1', stale: true }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -1270,6 +1324,40 @@ describe('progress service — organization scoping (#2930)', () => {
         organizationId: { $in: ['org-allowed', 'org-child'] },
       }),
     )
+  })
+
+  it('filters both lists by ownership or a managed organization before applying row limits', async () => {
+    const em = buildEm()
+    em.find.mockResolvedValue([])
+    const userId = '00000000-0000-4000-8000-000000000001'
+    const ctx = {
+      ...orgCtx,
+      organizationIds: ['org-allowed', 'org-child'],
+      listViewer: { userId, managedOrganizationIds: ['org-child'], canManageWithoutOrganization: false },
+    }
+    const service = createProgressService(em as never, { emit: jest.fn() })
+
+    await service.getActiveJobs(ctx)
+    await service.getRecentlyCompletedJobs(ctx)
+
+    const filter = expect.objectContaining({
+      tenantId: ctx.tenantId,
+      organizationId: { $in: ctx.organizationIds },
+      $or: [{ startedByUserId: userId }, { organizationId: { $in: ['org-child'] } }],
+    })
+    expect(em.find).toHaveBeenNthCalledWith(1, expect.anything(), filter, expect.objectContaining({ limit: 50 }))
+    expect(em.find).toHaveBeenNthCalledWith(2, expect.anything(), filter, expect.objectContaining({ limit: 10 }))
+  })
+
+  it('does not use an API-key subject as a UUID in the ownership filter', async () => {
+    const em = buildEm()
+    em.find.mockResolvedValue([])
+    const service = createProgressService(em as never, { emit: jest.fn() })
+    const listViewer = { userId: 'api_key:key', managedOrganizationIds: [], canManageWithoutOrganization: false }
+
+    await service.getActiveJobs({ ...orgCtx, listViewer })
+
+    expect(em.find.mock.calls[0][1]).toMatchObject({ id: { $in: [] } })
   })
 
   it('explicit empty organization scope remains a deny-all predicate on every list/detail read', async () => {
@@ -1727,7 +1815,8 @@ describe('progress service — broadcast coalescing (#2972)', () => {
     expect(eventBus.emit).toHaveBeenCalledTimes(2)
     expect(eventBus.emit).toHaveBeenLastCalledWith(
       PROGRESS_EVENTS.JOB_UPDATED,
-      expect.objectContaining({ jobId: 'job-1', processedCount: 1, progressPercent: 1 })
+      expect.objectContaining({ jobId: 'job-1', processedCount: 1, progressPercent: 1 }),
+      { tenantId: null, organizationId: null }
     )
   })
 
@@ -1795,7 +1884,8 @@ describe('progress service — broadcast coalescing (#2972)', () => {
     )
     expect(eventBus.emit).toHaveBeenLastCalledWith(
       PROGRESS_EVENTS.JOB_COMPLETED,
-      expect.objectContaining({ jobId: 'job-1', processedCount: 7, progressPercent: 100 })
+      expect.objectContaining({ jobId: 'job-1', processedCount: 7, progressPercent: 100 }),
+      { tenantId: null, organizationId: null }
     )
   })
 })
@@ -1897,6 +1987,7 @@ describe('progress service — stale-sweep recovery (GSM-314)', () => {
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_STARTED,
       expect.objectContaining({ jobId: 'job-1', status: 'running', tenantId: baseCtx.tenantId }),
+      { tenantId: null, organizationId: null },
     )
   })
 
@@ -1959,10 +2050,12 @@ describe('progress service — stale-sweep recovery (GSM-314)', () => {
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_STARTED,
       expect.objectContaining({ jobId: 'job-1', status: 'running' }),
+      { tenantId: null, organizationId: null },
     )
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_UPDATED,
       expect.objectContaining({ jobId: 'job-1', processedCount: 300 }),
+      { tenantId: null, organizationId: null },
     )
   })
 
@@ -2099,6 +2192,7 @@ describe('progress service — stale-sweep recovery (GSM-314)', () => {
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_STARTED,
       expect.objectContaining({ jobId: 'job-1' }),
+      { tenantId: null, organizationId: null },
     )
   })
 
@@ -2144,10 +2238,11 @@ describe('progress service — stale-sweep recovery (GSM-314)', () => {
     expect(persistFilter).toEqual(expect.objectContaining({ status: { $in: ['pending', 'running'] } }))
     expect(typeof persistData.processedCount).not.toBe('number')
     // The heartbeat that won the race already emitted JOB_STARTED; this call must not double it.
-    expect(eventBus.emit).not.toHaveBeenCalledWith(PROGRESS_EVENTS.JOB_STARTED, expect.anything())
+    expect(jest.mocked(eventBus.emit).mock.calls.map(([event]) => event)).not.toContain(PROGRESS_EVENTS.JOB_STARTED)
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_UPDATED,
       expect.objectContaining({ jobId: 'job-1', processedCount: 60 }),
+      { tenantId: null, organizationId: null },
     )
   })
 
@@ -2256,10 +2351,12 @@ describe('progress service — stale-sweep recovery (GSM-314)', () => {
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_STARTED,
       expect.objectContaining({ jobId: 'job-1' }),
+      { tenantId: null, organizationId: null },
     )
     expect(eventBus.emit).toHaveBeenCalledWith(
       PROGRESS_EVENTS.JOB_UPDATED,
       expect.objectContaining({ jobId: 'job-1', processedCount: 50 }),
+      { tenantId: null, organizationId: null },
     )
   })
   it('markCancelled — flushes the throttled meta so a producer\'s partial summary survives the cancel', async () => {
@@ -2348,6 +2445,162 @@ describe('progress service — stale-sweep recovery (GSM-314)', () => {
         status: 'cancelled',
         meta: expect.objectContaining({ resultSummary: { createdCount: 40 } }),
       }),
+      { tenantId: null, organizationId: null },
     )
+  })
+})
+
+describe('progress service — browser audience of organization-less jobs (#12019)', () => {
+  const originalInterval = process.env.OM_PROGRESS_BROADCAST_MIN_INTERVAL_MS
+  const starterId = baseCtx.userId
+  const unmatchableRecipientUserId = '00000000-0000-0000-0000-000000000000'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    process.env.OM_PROGRESS_BROADCAST_MIN_INTERVAL_MS = '0'
+  })
+
+  afterEach(() => {
+    if (originalInterval === undefined) {
+      delete process.env.OM_PROGRESS_BROADCAST_MIN_INTERVAL_MS
+    } else {
+      process.env.OM_PROGRESS_BROADCAST_MIN_INTERVAL_MS = originalInterval
+    }
+  })
+
+  const buildJob = (overrides: Partial<ProgressJob> = {}) =>
+    ({
+      id: 'job-1',
+      jobType: 'data_exit.run',
+      name: 'Data exit',
+      status: 'running',
+      tenantId: baseCtx.tenantId,
+      organizationId: null,
+      startedByUserId: starterId,
+      processedCount: 0,
+      totalCount: 10,
+      progressPercent: 0,
+      cancellable: true,
+      startedAt: new Date(Date.now() - 10_000),
+      meta: null,
+      ...overrides,
+    }) as unknown as ProgressJob
+
+  const lastEmittedPayload = (emit: jest.Mock, eventId: string): Record<string, unknown> => {
+    const calls = emit.mock.calls.filter(([emittedEventId]) => emittedEventId === eventId)
+    expect(calls.length).toBeGreaterThan(0)
+    return calls[calls.length - 1][1] as Record<string, unknown>
+  }
+
+  type LifecycleCase = {
+    eventId: string
+    status: ProgressJob['status']
+    run: (service: ReturnType<typeof createProgressService>) => Promise<unknown>
+  }
+
+  const lifecycleCases: Array<[string, LifecycleCase]> = [
+    ['startJob', { eventId: PROGRESS_EVENTS.JOB_STARTED, status: 'pending', run: (service) => service.startJob('job-1', baseCtx) }],
+    ['updateProgress', { eventId: PROGRESS_EVENTS.JOB_UPDATED, status: 'running', run: (service) => service.updateProgress('job-1', { processedCount: 4 }, baseCtx) }],
+    ['incrementProgress', { eventId: PROGRESS_EVENTS.JOB_UPDATED, status: 'running', run: (service) => service.incrementProgress('job-1', 1, baseCtx) }],
+    ['completeJob', { eventId: PROGRESS_EVENTS.JOB_COMPLETED, status: 'running', run: (service) => service.completeJob('job-1', { resultSummary: { exported: 10 } }, baseCtx) }],
+    ['failJob', { eventId: PROGRESS_EVENTS.JOB_FAILED, status: 'running', run: (service) => service.failJob('job-1', { errorMessage: 'export failed' }, baseCtx) }],
+    ['cancelJob', { eventId: PROGRESS_EVENTS.JOB_CANCELLED, status: 'pending', run: (service) => service.cancelJob('job-1', baseCtx) }],
+    ['markCancelled', { eventId: PROGRESS_EVENTS.JOB_CANCELLED, status: 'running', run: (service) => service.markCancelled('job-1', baseCtx) }],
+  ]
+
+  const runLifecycle = async (lifecycle: LifecycleCase, overrides: Partial<ProgressJob>) => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const job = buildJob({ status: lifecycle.status, ...overrides })
+    em.findOne.mockResolvedValue(job)
+    em.findOneOrFail.mockResolvedValue(job)
+    await lifecycle.run(createProgressService(em as never, eventBus))
+    return lastEmittedPayload(eventBus.emit, lifecycle.eventId)
+  }
+
+  it.each(lifecycleCases)('%s — addresses an organization-less job only to its starter', async (_method, lifecycle) => {
+    const payload = await runLifecycle(lifecycle, {})
+
+    expect(payload).toEqual(expect.objectContaining({
+      jobId: 'job-1',
+      tenantId: baseCtx.tenantId,
+      organizationId: null,
+      recipientUserId: starterId,
+    }))
+  })
+
+  it.each(lifecycleCases)('%s — an organization-less job nobody started reaches no browser', async (_method, lifecycle) => {
+    const payload = await runLifecycle(lifecycle, { startedByUserId: null })
+
+    expect(payload.recipientUserId).toBe(unmatchableRecipientUserId)
+  })
+
+  it.each(lifecycleCases)('%s — keeps the organization audience of an organization-scoped job', async (_method, lifecycle) => {
+    const payload = await runLifecycle(lifecycle, { organizationId: 'org-1' })
+
+    expect(payload.organizationId).toBe('org-1')
+    expect(payload).not.toHaveProperty('recipientUserId')
+  })
+
+  it('createJob — addresses a new organization-less job to its creator', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    em.create.mockImplementation((_entity, data) => ({ id: 'job-1', ...data }))
+
+    await createProgressService(em as never, eventBus).createJob({ jobType: 'data_exit.run', name: 'Data exit', cancellable: false }, baseCtx)
+
+    expect(lastEmittedPayload(eventBus.emit, PROGRESS_EVENTS.JOB_CREATED)).toEqual(expect.objectContaining({
+      organizationId: null,
+      recipientUserId: starterId,
+    }))
+  })
+
+  it('createJob — a new organization-less system job reaches no browser', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    em.create.mockImplementation((_entity, data) => ({ id: 'job-1', ...data }))
+
+    await createProgressService(em as never, eventBus).createJob(
+      { jobType: 'query_index.reindex', name: 'Reindex', cancellable: false },
+      { tenantId: baseCtx.tenantId, organizationId: null, userId: null },
+    )
+
+    expect(lastEmittedPayload(eventBus.emit, PROGRESS_EVENTS.JOB_CREATED).recipientUserId).toBe(unmatchableRecipientUserId)
+  })
+
+  it('createJob — keeps the organization audience of a new organization-scoped job', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    em.create.mockImplementation((_entity, data) => ({ id: 'job-1', ...data }))
+
+    await createProgressService(em as never, eventBus).createJob(
+      { jobType: 'import', name: 'Import contacts', cancellable: false },
+      { ...baseCtx, organizationId: 'org-1' },
+    )
+
+    const payload = lastEmittedPayload(eventBus.emit, PROGRESS_EVENTS.JOB_CREATED)
+    expect(payload.organizationId).toBe('org-1')
+    expect(payload).not.toHaveProperty('recipientUserId')
+  })
+
+  it('markStaleJobsFailed — scopes each stale failure broadcast to the swept job', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const startedTenantJob = buildJob({ id: 'job-started' })
+    const systemTenantJob = buildJob({ id: 'job-system', startedByUserId: null })
+    const organizationJob = buildJob({ id: 'job-org', organizationId: 'org-1' })
+    em.find.mockResolvedValueOnce([startedTenantJob, systemTenantJob, organizationJob]).mockResolvedValueOnce([])
+
+    await createProgressService(em as never, eventBus).markStaleJobsFailed(baseCtx.tenantId)
+
+    const staleFailures = new Map(
+      eventBus.emit.mock.calls
+        .filter(([eventId]) => eventId === PROGRESS_EVENTS.JOB_FAILED)
+        .map(([, payload]) => [(payload as { jobId: string }).jobId, payload as Record<string, unknown>]),
+    )
+    expect(staleFailures.get('job-started')?.recipientUserId).toBe(starterId)
+    expect(staleFailures.get('job-system')?.recipientUserId).toBe(unmatchableRecipientUserId)
+    expect(staleFailures.get('job-org')).not.toHaveProperty('recipientUserId')
+    expect(staleFailures.get('job-org')?.organizationId).toBe('org-1')
   })
 })

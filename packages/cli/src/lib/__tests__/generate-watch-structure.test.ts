@@ -90,6 +90,22 @@ describe('calculateGenerateWatchStructureChecksum', () => {
     expect(currentChecksum()).not.toBe(before)
   })
 
+  it('changes when a page starts or stops exporting generateMetadata, but not when its body changes', () => {
+    const page = path.join(pkgModule, 'frontend', 'customers', 'page.tsx')
+    write(page, 'export default function Page() { return null }\n')
+    const withoutGenerateMetadata = currentChecksum()
+
+    write(page, 'export async function generateMetadata() { return { title: "A" } }\nexport default function Page() { return null }\n')
+    const withGenerateMetadata = currentChecksum()
+    expect(withGenerateMetadata).not.toBe(withoutGenerateMetadata)
+
+    write(page, 'export async function generateMetadata() { return { title: "B" } }\nexport default function Page() { return null }\n')
+    expect(currentChecksum()).toBe(withGenerateMetadata)
+
+    write(page, 'export default function Page() { return null }\n')
+    expect(currentChecksum()).toBe(withoutGenerateMetadata)
+  })
+
   it('changes when inline page metadata changes', () => {
     write(path.join(pkgModule, 'backend', 'customers', 'people', 'page.tsx'), 'export const metadata = { nav: { label: "People" } }\nexport default function Page() { return null }\n')
     const before = currentChecksum()
@@ -887,6 +903,21 @@ describe('structured generator inputs', () => {
 
     fs.unlinkSync(manifest)
     expect(planGenerateWatchChanges(changesSince(added).changes).groups).toEqual(['kms-drivers'])
+  })
+
+  it('plans search-token provider generation only when the manifest appears or disappears', () => {
+    const manifest = path.join(root, 'app/src/providers/search-token.ts')
+    options.searchTokenProviderInputs = [manifest]
+    const before = capture()
+    write(manifest, 'export const searchTokenProviders = []')
+    const added = capture()
+    expect(planGenerateWatchChanges(diffGenerateWatchStructureSnapshots(before, added)).groups).toEqual(['search-token-providers'])
+
+    write(manifest, 'export const searchTokenProviders = [fixture]')
+    expect(changesSince(added).changes).toEqual([])
+
+    fs.unlinkSync(manifest)
+    expect(planGenerateWatchChanges(changesSince(added).changes).groups).toEqual(['search-token-providers'])
   })
 
   it('plans OpenAPI helpers and adapter manifests without a full fallback', () => {

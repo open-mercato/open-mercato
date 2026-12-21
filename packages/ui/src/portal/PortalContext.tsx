@@ -43,6 +43,10 @@ export function usePortalContext(): PortalContextValue {
   return ctx
 }
 
+export function useOptionalPortalContext(): PortalContextValue | null {
+  return useContext(PortalCtx)
+}
+
 /* ------------------------------------------------------------------ */
 /*  Provider                                                           */
 /* ------------------------------------------------------------------ */
@@ -167,7 +171,7 @@ export function PortalProvider({ orgSlug, children, initialAuth, initialTenant }
         organizationId: initialTenant.organizationId,
         organizationName: initialTenant.organizationName,
         loading: false,
-        error: null,
+        error: initialTenant.tenantId && initialTenant.organizationId ? null : 'portal.org.invalid',
       }
     }
     return { tenantId: undefined, organizationId: undefined, organizationName: undefined, loading: true, error: null }

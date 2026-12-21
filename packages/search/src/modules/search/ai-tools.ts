@@ -3,21 +3,25 @@ import { z } from 'zod'
 import type {
   SearchEntityConfig,
   SearchResult,
+  SearchOptions,
   SearchStrategyId,
   SearchViewer,
 } from '@open-mercato/shared/modules/search'
 import {
   canReadSearchEntity,
-  filterSearchResultsByEntityAccess,
-  resolveReadableEntityTypes,
   type SearchEntityConfigLookup,
   type SearchEntityDenyReason,
 } from './lib/entity-access'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import {
+  planScopedSearch,
+  resolveSearchEntityOrganizationIds,
+  resolveSearchReadScope,
+} from '@open-mercato/core/modules/directory/utils/searchReadScope'
 import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { buildAiToolAccessSubject } from '@open-mercato/shared/lib/access/aiTool'
+import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
+import { normalizeCustomFieldKey } from '@open-mercato/shared/lib/custom-fields/keys'
 
 const searchToolsLogger = createLogger('search.ai-tools')
 const API_KEY_SUBJECT_PREFIX = 'api_key:'
@@ -137,43 +141,6 @@ function authorizeEntityAccess(entityType: string, ctx: ToolContext): SearchEnti
 }
 
 /**
- * Resolve the actor's allowed-organization scope the same way the HTTP search
- * route does, so AI search tools can never return results outside a
- * restricted user's organization allowlist — even when their current
- * organization is null. Mirrors packages/search/.../api/search/route.ts.
- *
- * `organizationId` is the re-validated selection (`scope.selectedId`), not the
- * raw `ctx.organizationId` — `SearchOptions.organizationId` takes precedence
- * over `organizationIds` in `normalizeOrganizationFilter`, so passing the
- * unvalidated context value through would let a stale/out-of-allowlist
- * selection bypass the allowlist below.
- */
-async function resolveActorOrganizationScope(ctx: ToolContext): Promise<{
-  organizationId: string | undefined
-  organizationIds: string[] | undefined
-  denyAll: boolean
-}> {
-  if (!ctx.userId) return { organizationId: undefined, organizationIds: undefined, denyAll: true }
-  const auth: AuthContext = {
-    sub: ctx.userId,
-    tenantId: ctx.tenantId,
-    orgId: ctx.organizationId,
-    isSuperAdmin: ctx.isSuperAdmin,
-  }
-  const scope = await resolveOrganizationScopeForRequest({
-    container: ctx.container as unknown as AwilixContainer,
-    auth,
-    selectedId: ctx.organizationId,
-  })
-  const scopeFilter = resolveOrganizationScopeFilter(scope, auth)
-  const denyAll = Array.isArray(scope.filterIds) && scope.filterIds.length === 0
-  const organizationId = typeof scope.selectedId === 'string' && scope.selectedId.trim().length > 0
-    ? scope.selectedId.trim()
-    : undefined
-  return { organizationId, organizationIds: scopeFilter.organizationIds, denyAll }
-}
-
-/**
  * The caller the search runs for, so entities with a per-record `filterResults`
  * hook (e.g. document sections) apply their own open rule instead of dropping
  * every hit. An API-key caller is the key itself (`api_key:<id>`, no user), so
@@ -214,9 +181,15 @@ async function filterRecordsByVisibility<TRecord extends Record<string, unknown>
   records: TRecord[],
   config: SearchEntityConfig,
   ctx: ToolContext,
-  organizationId: string | undefined,
-  organizationIds: string[] | null | undefined,
+  organizationIds: string[] | undefined,
 ): Promise<TRecord[]> {
+  const allowedIds = organizationIds ? new Set(organizationIds) : null
+  records = records.filter((record) => {
+    const tenantId = record.tenantId === undefined ? record.tenant_id : record.tenantId
+    const organizationId = record.organizationId === undefined ? record.organization_id : record.organizationId
+    return (tenantId === undefined || tenantId === ctx.tenantId)
+      && (!allowedIds || organizationId === undefined || allowedIds.has(organizationId === null ? '' : String(organizationId)))
+  })
   const filterResults = config.filterResults
   if (!filterResults || records.length === 0) return records
   const viewer = buildSearchViewer(ctx)
@@ -225,7 +198,9 @@ async function filterRecordsByVisibility<TRecord extends Record<string, unknown>
   for (const record of records) {
     const recordId = typeof record.id === 'string' ? record.id : null
     if (!recordId) continue
-    candidates.push({ record, result: { entityId: entityType, recordId, score: 1, source: 'tokens' } })
+    const recordOrganizationId = record.organizationId === undefined ? record.organization_id : record.organizationId
+    const organizationId = typeof recordOrganizationId === 'string' ? recordOrganizationId : null
+    candidates.push({ record, result: { entityId: entityType, recordId, organizationId, score: 1, source: 'tokens' } })
   }
   if (!candidates.length) return []
   try {
@@ -234,8 +209,7 @@ async function filterRecordsByVisibility<TRecord extends Record<string, unknown>
         entityId: entityType,
         results: candidates.map((candidate) => candidate.result),
         tenantId: ctx.tenantId,
-        organizationId: organizationId ?? null,
-        organizationIds: organizationIds ?? null,
+        organizationIds,
         viewer,
       }),
     )
@@ -264,10 +238,11 @@ function stripSensitiveFields(
     ...(config.fieldPolicy?.excluded ?? []),
   ])
   if (sensitive.size === 0) return record
+  const sensitiveKeys = new Set(Array.from(sensitive, normalizeCustomFieldKey))
   const safe: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(record)) {
     const fieldName = key.replace(/^cf[:_]/, '')
-    if (sensitive.has(key) || sensitive.has(fieldName)) continue
+    if (sensitive.has(fieldName) || sensitiveKeys.has(normalizeCustomFieldKey(key))) continue
     safe[key] = value
   }
   return safe
@@ -291,6 +266,20 @@ function isGroupByAllowed(field: string, config: SearchEntityConfig): boolean {
 // =============================================================================
 // Tool Definitions
 // =============================================================================
+
+const SEARCH_VIEW_FEATURES = ['search.view']
+
+function resolveToolAccessSubject(ctx: ToolContext) {
+  return buildAiToolAccessSubject({
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId,
+    userId: ctx.userId,
+    container: ctx.container as unknown as AwilixContainer,
+    apiKeyId: ctx.apiKeyId ?? null,
+    principalApiKeyId: ctx.principalApiKeyId ?? undefined,
+    apiKeyUserId: ctx.apiKeyUserId ?? undefined,
+  }, SEARCH_VIEW_FEATURES)
+}
 
 const searchQueryTool: AiToolDefinition = {
   name: 'search_query',
@@ -326,36 +315,24 @@ Searches customers, products, orders, deals, and more in one call.`,
     }
 
     const searchService = ctx.container.resolve<{
-      search: (query: string, options: any) => Promise<SearchResult[]>
+      search: (query: string, options: SearchOptions) => Promise<SearchResult[]>
     }>('searchService')
-
-    // Same rule the HTTP palette applies: `search.global` authorizes using search,
-    // not reading every indexed entity type. The query is narrowed to the readable
-    // types so `limit` is not spent on records that would be filtered out, and the
-    // results are filtered afterwards as defense in depth.
     const searchIndexer = ctx.container.resolve<SearchIndexerLike>('searchIndexer')
     const subject = { grantedFeatures: ctx.userFeatures, isSuperAdmin: ctx.isSuperAdmin }
-    const readableEntityTypes = resolveReadableEntityTypes(searchIndexer, subject, input.entityTypes)
-    if (readableEntityTypes && readableEntityTypes.length === 0) {
-      return { query: input.query, totalResults: 0, results: [] }
-    }
-
-    const orgScope = await resolveActorOrganizationScope(ctx)
-    if (orgScope.denyAll) {
-      return { query: input.query, totalResults: 0, results: [] }
-    }
+    const viewer = buildSearchViewer(ctx)
+    const scope = viewer ? await resolveSearchReadScope(viewer, { selectedId: ctx.organizationId }) : null
+    const plan = planScopedSearch(scope, searchIndexer, input.entityTypes, subject)
+    if (!plan) return { query: input.query, totalResults: 0, results: [] }
 
     const rawResults = await searchService.search(input.query, {
       tenantId: ctx.tenantId,
-      organizationId: orgScope.organizationId,
-      organizationIds: orgScope.organizationIds,
-      entityTypes: readableEntityTypes,
+      organizationIds: plan.organizationIds,
+      entityTypes: plan.entityTypes,
       strategies: input.strategies as SearchStrategyId[],
       limit: input.limit,
-      viewer: buildSearchViewer(ctx),
+      viewer,
     })
-
-    const results = filterSearchResultsByEntityAccess(rawResults, searchIndexer, subject)
+    const results = plan.filterResults(rawResults)
 
     return {
       query: input.query,
@@ -432,8 +409,12 @@ const searchGetTool: AiToolDefinition = {
 
     const entityConfig = authorizeEntityAccess(input.entityType, ctx)
 
-    const orgScope = await resolveActorOrganizationScope(ctx)
-    if (orgScope.denyAll) {
+    const viewer = buildSearchViewer(ctx)
+    const scope = viewer ? await resolveSearchReadScope(viewer, { selectedId: ctx.organizationId }) : null
+    const searchIndexer = ctx.container.resolve<SearchIndexerLike>('searchIndexer')
+    const organizationIds = resolveSearchEntityOrganizationIds(scope, searchIndexer, input.entityType)
+    const accessSubject = scope ? resolveToolAccessSubject({ ...ctx, organizationId: scope.selectedId }) : null
+    if (organizationIds?.length === 0 || !accessSubject) {
       return {
         found: false,
         entityType: input.entityType,
@@ -443,13 +424,13 @@ const searchGetTool: AiToolDefinition = {
     }
 
     const queryEngine = ctx.container.resolve<{
-      query: (entityId: string, options: any) => Promise<{ items: unknown[]; total: number }>
+      query: (entityId: string, options: QueryOptions) => Promise<{ items: Record<string, unknown>[]; total: number }>
     }>('queryEngine')
 
     const result = await queryEngine.query(input.entityType, {
       tenantId: ctx.tenantId,
-      organizationId: orgScope.organizationId,
-      organizationIds: orgScope.organizationIds,
+      organizationIds,
+      accessSubject,
       filters: { id: input.recordId },
       includeCustomFields: true,
       page: { page: 1, pageSize: 1 },
@@ -457,11 +438,10 @@ const searchGetTool: AiToolDefinition = {
 
     const [rawRecord] = await filterRecordsByVisibility(
       input.entityType,
-      result.items.slice(0, 1) as Record<string, unknown>[],
+      result.items.filter((record) => record.id === input.recordId).slice(0, 1),
       entityConfig,
       ctx,
-      orgScope.organizationId,
-      orgScope.organizationIds,
+      organizationIds,
     )
     if (!rawRecord) {
       return {
@@ -622,8 +602,12 @@ const searchAggregateTool: AiToolDefinition = {
       )
     }
 
-    const orgScope = await resolveActorOrganizationScope(ctx)
-    if (orgScope.denyAll) {
+    const viewer = buildSearchViewer(ctx)
+    const scope = viewer ? await resolveSearchReadScope(viewer, { selectedId: ctx.organizationId }) : null
+    const searchIndexer = ctx.container.resolve<SearchIndexerLike>('searchIndexer')
+    const organizationIds = resolveSearchEntityOrganizationIds(scope, searchIndexer, input.entityType)
+    const accessSubject = scope ? resolveToolAccessSubject({ ...ctx, organizationId: scope.selectedId }) : null
+    if (organizationIds?.length === 0 || !accessSubject) {
       return {
         entityType: input.entityType,
         groupBy: input.groupBy,
@@ -633,25 +617,24 @@ const searchAggregateTool: AiToolDefinition = {
     }
 
     const queryEngine = ctx.container.resolve<{
-      query: (entityId: string, options: any) => Promise<{ items: unknown[]; total: number }>
+      query: (entityId: string, options: QueryOptions) => Promise<{ items: Record<string, unknown>[]; total: number }>
     }>('queryEngine')
 
     // Fetch records and aggregate in memory
     // Note: For large datasets, this should use database GROUP BY
     const result = await queryEngine.query(input.entityType, {
       tenantId: ctx.tenantId,
-      organizationId: orgScope.organizationId,
-      organizationIds: orgScope.organizationIds,
+      organizationIds,
+      accessSubject,
       page: { page: 1, pageSize: 100 },
     })
 
     const items = await filterRecordsByVisibility(
       input.entityType,
-      result.items as Record<string, unknown>[],
+      result.items,
       entityConfig,
       ctx,
-      orgScope.organizationId,
-      orgScope.organizationIds,
+      organizationIds,
     )
     const counts = new Map<string | null, number>()
     for (const item of items) {

@@ -37,6 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     if: github.ref == 'refs/heads/main'
+    environment: release-automation
 
     steps:
       # A green-tag cut reads the tag and every PR it contains from history; a tip cut needs neither.
@@ -60,7 +61,7 @@ jobs:
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.RELEASE_ENV_APP_PRIVATE_KEY }}
 
       - name: Cut the release line
         id: cut

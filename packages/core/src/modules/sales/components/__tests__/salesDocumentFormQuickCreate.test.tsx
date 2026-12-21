@@ -3,6 +3,7 @@
  */
 import * as React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { registerEnabledModuleIds } from '@open-mercato/shared/modules/widgets/injection-loader'
 
 jest.setTimeout(20000)
 
@@ -174,6 +175,7 @@ const { SalesDocumentForm } = require('../documents/SalesDocumentForm')
 describe('SalesDocumentForm person quick create', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    registerEnabledModuleIds(['customers', 'sales'])
     mockApiCall.mockResolvedValue({ ok: true, result: { items: [], number: 'ORD-001' } })
     mockCreateCrud.mockImplementation((resource: string) => {
       if (resource === 'customers/people') {

@@ -34,8 +34,9 @@ const ROOT = path.resolve(__dirname, '..', '..', '..')
 // jest.config.cjs defines it, is safer than guessing which subset a given
 // command's dependency graph happens to need.
 const ALIASES = [
-  { test: /^#generated\/(.*)$/, to: (m) => path.join(ROOT, 'packages/core/generated', m[1]) },
   { test: /^@open-mercato\/core\/generated\/(.*)$/, to: (m) => path.join(ROOT, 'packages/core/generated', m[1]) },
+  { test: /^@open-mercato\/ledger\/generated\/(.*)$/, to: (m) => path.join(ROOT, 'packages/ledger/generated', m[1]) },
+  { test: /^@open-mercato\/ledger\/(.*)$/, to: (m) => path.join(ROOT, 'packages/ledger/src', m[1]) },
   { test: /^@open-mercato\/core\/(.*)$/, to: (m) => path.join(ROOT, 'packages/core/src', m[1]) },
   { test: /^@open-mercato\/content\/(.*)$/, to: (m) => path.join(ROOT, 'packages/content/src', m[1]) },
   { test: /^@open-mercato\/cli\/(.*)$/, to: (m) => path.join(ROOT, 'packages/cli/src', m[1]) },
@@ -53,14 +54,32 @@ const ALIASES = [
   { test: /^@open-mercato\/ui\/(.*)$/, to: (m) => path.join(ROOT, 'packages/ui/src', m[1]) },
 ]
 
+const PACKAGES_DIR = path.join(ROOT, 'packages') + path.sep
+
+function resolvePackageGenerated(subpath, parent) {
+  const parentFile = parent && typeof parent.filename === 'string' ? parent.filename : null
+  if (parentFile && parentFile.startsWith(PACKAGES_DIR)) {
+    const pkgName = parentFile.slice(PACKAGES_DIR.length).split(path.sep)[0]
+    if (pkgName) {
+      return path.join(ROOT, 'packages', pkgName, 'generated', subpath)
+    }
+  }
+  return path.join(ROOT, 'packages/core/generated', subpath)
+}
+
 const originalResolveFilename = Module._resolveFilename
-Module._resolveFilename = function patchedResolveFilename(request, ...rest) {
+Module._resolveFilename = function patchedResolveFilename(request, parent, ...rest) {
+  const generatedMatch = request.match(/^#generated\/(.*)$/)
+  if (generatedMatch) {
+    const target = resolvePackageGenerated(generatedMatch[1], parent)
+    return originalResolveFilename.call(this, target, parent, ...rest)
+  }
   for (const alias of ALIASES) {
     const match = request.match(alias.test)
     if (match) {
       const target = alias.to(match)
-      return originalResolveFilename.call(this, target, ...rest)
+      return originalResolveFilename.call(this, target, parent, ...rest)
     }
   }
-  return originalResolveFilename.call(this, request, ...rest)
+  return originalResolveFilename.call(this, request, parent, ...rest)
 }

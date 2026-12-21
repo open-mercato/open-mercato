@@ -1,8 +1,25 @@
+import { asValue } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { EXTERNAL_EMAIL_BUDGET_SERVICE, type ExternalEmailBudgetService } from '@open-mercato/core/helpers/email/externalEmailBudget'
 import { createMessageAuditRedactionProvider } from './lib/auditRedaction'
+import {
+  clearChannelInboxStatesForMessages,
+  clearChannelInboxStatesForThread,
+  clearChannelInboxStatesForThreads,
+  pruneIneligibleChannelInboxStatesForTenant,
+  type MessagesClearChannelInboxStatesService,
+} from './lib/channelInboxRecipient'
 import { checkExternalEmailBudget } from './lib/externalEmailBudget'
+import { createMessagesPrivacyHandler, createMessagesPrivacyService } from './lib/privacy'
+
+const messagesClearChannelInboxStates: MessagesClearChannelInboxStatesService = {
+  clearForThread: clearChannelInboxStatesForThread,
+  clearForThreads: clearChannelInboxStatesForThreads,
+  clearForMessages: clearChannelInboxStatesForMessages,
+  pruneForTenant: pruneIneligibleChannelInboxStatesForTenant,
+}
 
 export function register(container: AppContainer) {
   container.register({
@@ -10,6 +27,13 @@ export function register(container: AppContainer) {
       reserve: (recipientScope, recipients) => checkExternalEmailBudget(scope, recipientScope, recipients),
     })),
     'actionLogRedactionProvider.messages': asScopedService(createMessageAuditRedactionProvider),
+    messagesClearChannelInboxStates: asValue(messagesClearChannelInboxStates),
+    messagesPrivacyHandler: asScopedService((scope) =>
+      createMessagesPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    messagesPrivacyService: asScopedService((scope) =>
+      createMessagesPrivacyService(scope.resolve<EntityManager>('em')),
+    ),
   })
 }
 

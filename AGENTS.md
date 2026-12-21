@@ -15,6 +15,7 @@
 - Preserve behavior unless the user or a spec explicitly asks for a behavior change.
 - Keep changes minimal, focused, and integrated through real call sites.
 - Use the closest package/module `AGENTS.md` for local architecture, imports, and validation commands.
+- Create module-root `privacy.ts` and `data-exit.ts` for every new module, including tableless modules. Update both when extending modules, and classify every new table per [module development](.ai/docs/module-development.md#privacy-authoring-privacyts--di-drivers).
 - Follow `BACKWARD_COMPATIBILITY.md` before touching any contract surface.
 - Run `yarn generate` after adding or modifying module files that rely on auto-discovery.
 - Support optimistic locking (**default ON**) on every NEW user-editable entity and edit/delete form: `updated_at` column, `updatedAt` in list/detail responses, edit-mode `CrudForm` `initialValues.updatedAt`; non-`CrudForm` writes wrap with `withScopedApiRequestHeaders(buildOptimisticLockHeader(record.updatedAt), …)` and surface conflicts via `surfaceRecordConflict(err, t)`; when `onSubmit` also mutates OTHER entities, send each child's own `updatedAt` (no false 409s). Details: `core` → Database Entities, `ui` → CrudForm Guidelines, the Task Router row.
@@ -33,7 +34,7 @@
 
 - Never expose cross-tenant data or skip tenant/organization scoping.
 - Never edit generated files by hand.
-- Never add one-off upgrade commands to the CLI. Use upgrade actions or `UPGRADE_NOTES.md` with a script or AI skill.
+- Never add one-off upgrade commands to the CLI. Use upgrade actions or `upgrade-notes/unreleased/` fragments (see `UPGRADE_NOTES.md`) with a script or AI skill.
 - Never put app source outside its [allowed locations](#where-to-put-code).
 - Never create direct ORM relationships between modules.
 - Never bypass mutation guards, command side effects, encryption helpers, RBAC wildcard matching, or shared UI data-call helpers.
@@ -95,7 +96,7 @@ Guide shorthand: `<pkg>` = `packages/<pkg>/AGENTS.md` (so `core` = `packages/cor
 | AI agents/tools (`ai-agents.ts`, `ai-tools.ts`, tool packs, mutation approval via `prepareMutation`, attachments, provider/model selection) | `.ai/skills/om-create-ai-agent/SKILL.md` + `ai-assistant` + `apps/docs/docs/framework/ai-assistant/*.mdx` |
 | AI agent loop controls + overrides (`loop.stopWhen/prepareStep/budget`, per-tenant settings, replacing/disabling agents/tools, `entry.overrides`) | `ai-assistant` → Loop controls + How to Override; in `.ai/specs/implemented/`: `2026-04-28-ai-agents-agentic-loop-controls`, `2026-04-30-ai-overrides-and-module-disable`, `2026-05-04-modules-ts-unified-overrides` |
 | **Specific Modules** | |
-| Module-specific work (customers as CRUD reference, plus sales, catalog, auth, customer_accounts, currencies, workflows, integrations, data_sync, progress, warranty_claims / RMA, cart, promotions) | `packages/core/src/modules/<module>/AGENTS.md` |
+| Module-specific work (customers as CRUD reference, plus sales, catalog, auth, customer_accounts, currencies, workflows, integrations, data_sync, progress, warranty_claims / RMA, cart, promotions) | `packages/core/src/modules/<module>/AGENTS.md`; cart and promotions: `packages/<module>/src/modules/<module>/AGENTS.md` |
 | Agent orchestration: propose-only agents, runs/proposals, traces, evals, guardrails, cockpit, OpenCode file agents, `INVOKE_AGENT` | `packages/enterprise/src/modules/agent_orchestrator/AGENTS.md` + `.ai/skills/om-create-opencode-agent/SKILL.md` |
 | Webhooks (outbound/inbound, Standard Webhooks signing, delivery queues, admin UI) | `webhooks` (cross-refs `queue`, `events`, `core:integrations`, `ui`) |
 | New integration provider (adapter, health check, credentials, bundle wiring) | `.ai/skills/om-integration-builder/SKILL.md` + `core:integrations` + `core:data_sync` + `channel-*` |
@@ -106,13 +107,15 @@ Guide shorthand: `<pkg>` = `packages/<pkg>/AGENTS.md` (so `core` = `packages/cor
 | Forms (`CrudForm`), data tables (`DataTable`), loading/error states, flash messages, `FormHeader`/`FormFooter`, dialog UX | `ui` + `om-backend-ui-design` skill (+ `om-ds-guardian` for DS-token compliance) |
 | Reusing backend component families (charts/KPIs, filters, detail sections, schedule, messages, notifications, page scaffolding, banners) — check BEFORE building any from scratch | [`.ai/ui-backend-components.md`](.ai/ui-backend-components.md) + `ui` |
 | Backend page components, `apiCall` usage, `RowActions` ids, `LoadingMessage`/`ErrorMessage` | `ui:backend` + `om-backend-ui-design` skill |
+| Storefront DS (`packages/storefront-ui`) + Storybook | `packages/storefront-ui/AGENTS.md` |
 | Fulltext/vector/token search, `search.ts`, reindexing entities, debugging search, search CLI | `search` |
 | MCP tools (`registerMcpTool`), OpenCode config, AI chat debugging, session tokens, command palette, two-tier auth | `ai-assistant` |
 | Generators (`yarn generate`), migrations (`yarn db:generate`), module scaffolding, build order | `cli` |
 | Event bus architecture, ephemeral vs persistent subscriptions, queue integration, event workers | `events` |
 | Scoped caching and invalidation | `cache` |
 | Workers, concurrency, idempotent jobs | `queue` |
-| App infrastructure providers (cache, queue, KMS) | `apps/mercato/src/providers/` + matching package guide |
+| App infrastructure providers (cache, queue, KMS, storage) | `apps/mercato/src/providers/` + matching package guide |
+| Pluggable storage providers (`storageProviderService`, `/api/storage-providers/*`, `src/providers/storage.ts`, `defineStorageDriver`, `openMercato.storageDriver`, Enterprise R2/GCS/Azure) | `.ai/specs/capabilities/storage-providers.md` + `apps/mercato/src/providers/storage.ts` |
 | Operation progress in the top bar, `ProgressJob`s, client-local progress events | `core:progress` + `events` → DOM Event Bridge |
 | Onboarding wizard steps, tenant setup hooks (`onTenantCreated`/`seedDefaults`), welcome/invitation emails | `onboarding` |
 | Static content pages (privacy policies, terms, legal pages) | `content` |
@@ -181,6 +184,7 @@ All packages use the `@open-mercato/<package>` naming convention: **shared** (cr
 
 - Put core platform features in `packages/<package>/src/modules/<module>/`
 - Put every external integration provider in a dedicated npm workspace package under `packages/<provider-package>/` (for example `packages/gateway-stripe`, `packages/carrier-inpost`) — do not add provider modules inside `packages/core/src/modules/`
+- Name every separate commercial Enterprise workspace package `packages/enterprise-*` (`@open-mercato/enterprise-*`, e.g. `packages/enterprise-ocr-provider-*`, `packages/enterprise-queue-*`, `packages/enterprise-backup-storage-*`), with `"private": true`, `"license": "SEE LICENSE IN LICENSE.md"`, `"publishConfig": { "access": "restricted" }`, a package `LICENSE.md`, and runtime gating on `OM_ENABLE_ENTERPRISE_MODULES=true` (see `packages/enterprise/AGENTS.md`)
 - Put shared utilities and types in `packages/shared/src/lib/` or `packages/shared/src/modules/`
 - Put UI components in `packages/ui/src/`
 - Put user/app-specific modules in `apps/mercato/src/modules/<module>/`
@@ -213,7 +217,7 @@ Each package's AGENTS.md is the cheat sheet for its own imports (`ui`/`ui:backen
 
 Third-party module developers depend on stable platform APIs. Any change to a **contract surface** is a breaking change that blocks merge unless the deprecation protocol is followed.
 
-**Deprecation protocol** (summary): (1) never remove in one release, (2) add `@deprecated` JSDoc with `earliest-removal=X.Y.Z`, (3) provide a bridge (re-export/alias/dual-emit) for ≥1 minor version, (4) document in UPGRADE_NOTES.md, (5) reference a spec with "Migration & Backward Compatibility" section.
+**Deprecation protocol** (summary): (1) never remove in one release, (2) add `@deprecated` JSDoc with `earliest-removal=X.Y.Z`, (3) provide a bridge (re-export/alias/dual-emit) for ≥1 minor version, (4) document in `upgrade-notes/unreleased/` (see `UPGRADE_NOTES.md`), (5) reference a spec with "Migration & Backward Compatibility" section.
 
 ## Boundary Labels for Agent Rules
 

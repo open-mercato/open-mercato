@@ -54,3 +54,53 @@ it('supports configured environment credentials without copying them', () => {
     bucket: 'example', credentialsEnvPrefix: 'OM_TEST_STORAGE',
   } })).toBe(true)
 })
+
+it('preserves operator-managed scoped configurations with ambient auth, omitted keys, and credentialsEnvPrefix', () => {
+  process.env.OM_TEST_STORAGE_ACCESS_KEY_ID = 'test-key'
+  process.env.OM_TEST_STORAGE_SECRET_ACCESS_KEY = 'test-secret'
+  const scope = { tenantId: 'tenant', organizationId: 'organization' }
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'example', authMode: 'ambient', ...scope },
+  })).toBe(true)
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'example', ...scope, credentialSource: 'operator' },
+  })).toBe(true)
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'example', credentialsEnvPrefix: 'OM_TEST_STORAGE', ...scope },
+  })).toBe(true)
+})
+
+it.each([
+  { bucket: 'example', credentialSource: 'tenant_integration' },
+  { bucket: 'example', credentialSource: 'tenant_integration', authMode: 'ambient' },
+  { bucket: 'example', credentialSource: 'tenant_integration', credentialsEnvPrefix: 'OM_TEST_STORAGE' },
+  { bucket: 'example', credentialSource: 'tenant_integration', accessKeyId: '   ', secretAccessKey: 'test-secret' },
+  { bucket: 'example', credentialSource: 'tenant_integration', accessKeyId: 'test-key', secretAccessKey: '   ' },
+])('rejects invalid tenant_integration configurations: %j', (config) => {
+  process.env.OM_TEST_STORAGE_ACCESS_KEY_ID = 'test-key'
+  process.env.OM_TEST_STORAGE_SECRET_ACCESS_KEY = 'test-secret'
+  expect(validateS3StorageConfiguration({ driverKey: 's3', stage: 'resolved', config })).toBe(false)
+})
+
+it('accepts valid tenant_integration configurations with explicit nonblank keys', () => {
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    config: {
+      bucket: 'example',
+      credentialSource: 'tenant_integration',
+      authMode: 'access_keys',
+      accessKeyId: 'tenant-key',
+      secretAccessKey: 'tenant-secret',
+    },
+  })).toBe(true)
+})

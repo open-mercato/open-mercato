@@ -5,6 +5,7 @@ import {
 } from '@open-mercato/shared/lib/search/config'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
+import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 
 export type IndexDocumentScope = {
   organizationId?: string | null
@@ -49,7 +50,19 @@ export function omitCustomerLookupHashes(
   omitCustomerPhoneLookupField(filtered, entityType)
   delete filtered.primary_email_hash
   delete filtered.domain_hash
+  delete filtered.relationship_health_hash
   return filtered
+}
+
+export function filterIndexDocumentForStorage(
+  doc: Record<string, unknown>,
+  config: SearchConfig = resolveSearchConfig(),
+): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(doc).filter(([field]) => (
+    field.startsWith('cf:')
+    || field.startsWith('l10n:')
+    || !isSearchFieldBlocklisted(field, null, config)
+  )))
 }
 
 /**
@@ -144,6 +157,10 @@ export function attachAggregateSearchField(
   const seen = new Set<string>()
 
   for (const [field, value] of Object.entries(doc)) {
+    if (isAddressValuesIndexField(entityType, field)) {
+      delete doc[field]
+      continue
+    }
     const values = collectAggregateSearchValues(field, value, entityType, config, guardCiphertext)
     for (const entry of values) {
       const key = entry.toLowerCase()
@@ -207,7 +224,8 @@ export function buildIndexDocument(
   const scopeTenant = normalizeScopeValue(scope.tenantId ?? null)
 
   const grouped = new Map<string, unknown[]>()
-  for (const field of customFieldValues) {
+  const indexableCustomFields = options.entityType && isAddressCustomFieldHost(options.entityType) ? [] : customFieldValues
+  for (const field of indexableCustomFields) {
     const org = normalizeScopeValue(field.organizationId ?? null)
     const tenant = normalizeScopeValue(field.tenantId ?? null)
 

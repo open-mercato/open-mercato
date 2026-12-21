@@ -7,6 +7,7 @@ import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useProviderChallengeComponent } from './mfa-ui-registry'
+import { buildMfaApiPath, useMfaApiBase } from './mfa-api-context'
 
 export type MfaChallengeMethod = {
   type: string
@@ -21,10 +22,19 @@ export type MfaChallengeMethod = {
 
 const RECOVERY_CODE_METHOD_TYPE = 'recovery_code'
 
+export type MfaChallengeVerifiedResult = {
+  ok: boolean
+  redirect?: string
+  [key: string]: unknown
+}
+
 type MfaChallengePanelProps = {
   challengeId: string
   availableMethods: MfaChallengeMethod[]
   onBack: () => void
+  allowRecoveryCode?: boolean
+  onVerified?: (result: MfaChallengeVerifiedResult) => void
+  onVerifyError?: (error: unknown) => string | null | undefined
 }
 
 type PrepareResponse = {
@@ -32,10 +42,7 @@ type PrepareResponse = {
   clientData?: Record<string, unknown>
 }
 
-type VerifyResponse = {
-  ok: boolean
-  redirect?: string
-}
+type VerifyResponse = MfaChallengeVerifiedResult
 
 function readErrorMessage(error: unknown): string {
   if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') {
@@ -48,9 +55,16 @@ export default function MfaChallengePanel({
   challengeId,
   availableMethods,
   onBack,
+  allowRecoveryCode = true,
+  onVerified,
+  onVerifyError,
 }: MfaChallengePanelProps) {
   const t = useT()
+  const apiBase = useMfaApiBase()
   const methods = React.useMemo<MfaChallengeMethod[]>(() => {
+    if (!allowRecoveryCode) {
+      return availableMethods.filter((method) => method.type !== RECOVERY_CODE_METHOD_TYPE)
+    }
     const includesRecovery = availableMethods.some((method) => method.type === RECOVERY_CODE_METHOD_TYPE)
     if (includesRecovery) return availableMethods
     return [
@@ -61,7 +75,7 @@ export default function MfaChallengePanel({
         icon: 'KeyRound',
       },
     ]
-  }, [availableMethods, t])
+  }, [allowRecoveryCode, availableMethods, t])
 
   const [selectedMethod, setSelectedMethod] = React.useState<string>(methods[0]?.type ?? '')
   const [loading, setLoading] = React.useState(false)
@@ -74,8 +88,19 @@ export default function MfaChallengePanel({
     setSelectedMethod(methods[0]?.type ?? '')
   }, [methods, selectedMethod])
 
+  const completeVerification = React.useCallback((result: VerifyResponse) => {
+    if (onVerified) {
+      onVerified(result)
+      return
+    }
+    const redirect = typeof result.redirect === 'string' && result.redirect.length > 0
+      ? result.redirect
+      : '/backend'
+    window.location.href = redirect
+  }, [onVerified])
+
   const verify = React.useCallback(async (methodType: string, payload: Record<string, unknown>) => {
-    const result = await readApiResultOrThrow<VerifyResponse>('/api/security/mfa/verify', {
+    const result = await readApiResultOrThrow<VerifyResponse>(buildMfaApiPath(apiBase, 'verify'), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -84,16 +109,11 @@ export default function MfaChallengePanel({
         payload,
       }),
     })
-
-    const redirect = typeof result.redirect === 'string' && result.redirect.length > 0
-      ? result.redirect
-      : '/backend'
-
-    window.location.href = redirect
-  }, [challengeId])
+    completeVerification(result)
+  }, [apiBase, challengeId, completeVerification])
 
   const prepare = React.useCallback(async (methodType: string) => {
-    return readApiResultOrThrow<PrepareResponse>('/api/security/mfa/prepare', {
+    return readApiResultOrThrow<PrepareResponse>(buildMfaApiPath(apiBase, 'prepare'), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -101,21 +121,17 @@ export default function MfaChallengePanel({
         methodType,
       }),
     })
-  }, [challengeId])
+  }, [apiBase, challengeId])
 
   const verifyRecoveryCode = React.useCallback(async (payload: Record<string, unknown>) => {
     const code = typeof payload.code === 'string' ? payload.code.trim() : ''
-    const result = await readApiResultOrThrow<VerifyResponse>('/api/security/mfa/recovery', {
+    const result = await readApiResultOrThrow<VerifyResponse>(buildMfaApiPath(apiBase, 'recovery'), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ code }),
     })
-
-    const redirect = typeof result.redirect === 'string' && result.redirect.length > 0
-      ? result.redirect
-      : '/backend'
-    window.location.href = redirect
-  }, [])
+    completeVerification(result)
+  }, [apiBase, completeVerification])
 
   const handleVerify = React.useCallback(async (payload: Record<string, unknown>) => {
     if (!selectedMethod) return
@@ -129,11 +145,11 @@ export default function MfaChallengePanel({
         await verify(selectedMethod, payload)
       }
     } catch (err) {
-      setError(readErrorMessage(err))
+      setError(onVerifyError?.(err) ?? readErrorMessage(err))
     } finally {
       setLoading(false)
     }
-  }, [selectedMethod, verify, verifyRecoveryCode])
+  }, [onVerifyError, selectedMethod, verify, verifyRecoveryCode])
 
   const handlePrepare = React.useCallback(async () => {
     if (!selectedMethod) return

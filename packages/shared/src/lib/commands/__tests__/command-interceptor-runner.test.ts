@@ -4,6 +4,7 @@ import {
   runCommandInterceptorsAfter,
   runCommandInterceptorsBeforeUndo,
   runCommandInterceptorsAfterUndo,
+  applyCommandInterceptorInput,
 } from '../command-interceptor-runner'
 import type { CommandInterceptor, CommandInterceptorContext, CommandInterceptorUndoContext } from '../command-interceptor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -181,6 +182,35 @@ describe('runCommandInterceptorsBefore', () => {
     expect(result.modifiedInput).toEqual({ name: 'Test', extra: 'from-i1' })
   })
 
+  it('collects removeInputKeys across interceptors without changing the input they see', async () => {
+    const i1 = makeInterceptor({
+      id: 'i1',
+      priority: 10,
+      beforeExecute: jest.fn().mockResolvedValue({ ok: true, removeInputKeys: ['salary'] }),
+    })
+    const i2 = makeInterceptor({
+      id: 'i2',
+      priority: 20,
+      beforeExecute: jest.fn(async (input) => {
+        expect((input as Record<string, unknown>).salary).toBe(100)
+        return { ok: true, modifiedInput: { salary: 200, extra: 'x' }, removeInputKeys: ['ssn', 'salary', ''] }
+      }),
+    })
+    const result = await runCommandInterceptorsBefore(
+      [i1, i2], 'customers.create-person', { name: 'Test', salary: 100, ssn: '1' }, baseContext, [],
+    )
+    expect(result.ok).toBe(true)
+    expect(result.removeInputKeys).toEqual(['salary', 'ssn'])
+    expect(applyCommandInterceptorInput({ name: 'Test', salary: 100, ssn: '1' }, result)).toEqual({ name: 'Test', extra: 'x' })
+  })
+
+  it('omits removeInputKeys when no interceptor removes anything', async () => {
+    const interceptor = makeInterceptor({ id: 'i1', beforeExecute: jest.fn().mockResolvedValue({ ok: true }) })
+    const result = await runCommandInterceptorsBefore([interceptor], 'customers.create-person', { a: 1 }, baseContext, [])
+    expect(result).not.toHaveProperty('removeInputKeys')
+    expect(result.modifiedInput).toBeUndefined()
+  })
+
   it('collects metadata by interceptor ID', async () => {
     const interceptor = makeInterceptor({
       id: 'i1',
@@ -327,5 +357,24 @@ describe('runCommandInterceptorsAfterUndo', () => {
     const metadata = new Map<string, Record<string, unknown>>()
     await runCommandInterceptorsAfterUndo([interceptor], 'customers.create-person', undoContext, baseContext, [], metadata)
     expect(loggerError).toHaveBeenCalled()
+  })
+})
+
+describe('applyCommandInterceptorInput', () => {
+  it('returns the original input reference when nothing changed', () => {
+    const input = { a: 1 }
+    expect(applyCommandInterceptorInput(input, {})).toBe(input)
+    expect(applyCommandInterceptorInput(input, { removeInputKeys: [] })).toBe(input)
+  })
+
+  it('shallow-merges modifiedInput exactly as before when no keys are removed', () => {
+    expect(applyCommandInterceptorInput({ a: 1, b: 2 }, { modifiedInput: { b: 3, c: 4 } })).toEqual({ a: 1, b: 3, c: 4 })
+  })
+
+  it('removes keys after merging modifications, without mutating the original input', () => {
+    const input = { a: 1, b: 2 }
+    const next = applyCommandInterceptorInput(input, { modifiedInput: { b: 3, c: 4 }, removeInputKeys: ['b', 'missing'] })
+    expect(next).toEqual({ a: 1, c: 4 })
+    expect(input).toEqual({ a: 1, b: 2 })
   })
 })

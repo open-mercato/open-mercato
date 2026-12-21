@@ -29,6 +29,8 @@ import { createCustomersCrudOpenApi, createPagedListResponseSchema, defaultOkRes
 import {
   mapInteractionRecordToActivitySummary,
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
+  LEGACY_ACTIVITY_WRITE,
+  CUSTOMER_INTERACTION_ENTITY_ID,
 } from '../../lib/interactionCompatibility'
 import { withOperationMetadata } from '../../lib/operationMetadata'
 import { resolveCustomerInteractionFeatureFlags } from '../../lib/interactionFeatureFlags'
@@ -39,6 +41,8 @@ import { buildEmailVisibilityMikroFilter } from '../../lib/visibilityFilter'
 import { buildInteractionOccurredAtOrderBy } from '../../lib/interactionOrderBy'
 import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversationShares'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard, type RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
+import { applyRecordReadOrmScope, filterRowsByCustomerParents, filterRowsForRecordReadOrmScope } from '../../lib/recordAccess'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 const logger = createLogger('customers')
@@ -136,6 +140,7 @@ type ActivityItem = {
   bodyFormat?: InteractionBodyFormat | null
   occurredAt?: string | null
   createdAt: string
+  updatedAt?: string | null
   appearanceIcon?: string | null
   appearanceColor?: string | null
   entityId?: string | null
@@ -315,6 +320,7 @@ function mapLegacyActivity(activity: CustomerActivity): ActivityItem {
     body: activity.body ?? null,
     occurredAt: activity.occurredAt ? activity.occurredAt.toISOString() : null,
     createdAt: activity.createdAt.toISOString(),
+    updatedAt: activity.updatedAt ? activity.updatedAt.toISOString() : activity.createdAt.toISOString(),
     appearanceIcon: activity.appearanceIcon ?? null,
     appearanceColor: activity.appearanceColor ?? null,
     entityId: typeof activity.entity === 'string' ? activity.entity : activity.entity.id,
@@ -332,7 +338,7 @@ async function listCanonicalActivities(
   tenantId: string,
   organizationIds: string[] | null,
   query: z.infer<typeof listSchema>,
-  options?: { includeDeleted?: boolean; source?: string | string[] | null; paginate?: boolean },
+  options?: { includeDeleted?: boolean; source?: string | string[] | null; paginate?: boolean; accessScope?: RecordReadOrmScope },
   isUnrestricted?: boolean,
 ): Promise<CanonicalActivityListResult> {
   if (organizationIds && organizationIds.length === 0 && !isUnrestricted) {
@@ -364,6 +370,13 @@ async function listCanonicalActivities(
   if (query.activityType) where.interactionType = query.activityType
   if (options?.source) {
     where.source = Array.isArray(options.source) ? { $in: options.source } : options.source
+  }
+  if (options?.accessScope && !applyRecordReadOrmScope(where, options.accessScope)) {
+    return {
+      items: [],
+      total: 0,
+      bridgeIds: new Set(),
+    }
   }
 
   // Per-user email privacy: exclude other users' private email interactions from
@@ -517,9 +530,12 @@ export async function GET(request: Request): Promise<Response> {
     }
 
     const sortDir = query.sortDir ?? 'desc'
+    const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+    const interactionAccessScope = await recordAccess.ormScope(CUSTOMER_INTERACTION_ENTITY_ID, em, CustomerInteraction)
 
     const result = flags.unified
-      ? await listCanonicalActivities(
+      ? await (async () => {
+        const canonical = await listCanonicalActivities(
           em,
           container,
           auth,
@@ -527,9 +543,18 @@ export async function GET(request: Request): Promise<Response> {
           auth.tenantId,
           organizationIds,
           query,
-          undefined,
+          { accessScope: interactionAccessScope },
           isUnrestricted,
         )
+        const items = await filterRowsForRecordReadOrmScope(
+          recordAccess,
+          interactionAccessScope,
+          CUSTOMER_INTERACTION_ENTITY_ID,
+          canonical.items,
+          (item) => item.id,
+        )
+        return { items, total: canonical.total - (canonical.items.length - items.length) }
+      })()
       : await (async () => {
         const windowSize = Math.min(
           MERGED_ACTIVITY_FETCH_CAP,
@@ -562,10 +587,15 @@ export async function GET(request: Request): Promise<Response> {
             isUnrestricted,
           ),
         ])
+        const readableCanonicalItems = await recordAccess.filterRows(
+          CUSTOMER_INTERACTION_ENTITY_ID,
+          canonical.items,
+          (item) => item.id,
+        )
         const merged = sortActivityItems(
           [
             ...legacy.items.filter((item) => !canonical.bridgeIds.has(item.id)),
-            ...canonical.items,
+            ...readableCanonicalItems,
           ],
           query.sortField,
           sortDir,
@@ -577,13 +607,20 @@ export async function GET(request: Request): Promise<Response> {
         }
       })()
 
+    const readableItems = await filterRowsByCustomerParents(
+      recordAccess,
+      result.items,
+      (item) => ({ entityId: item.entityId ?? null, dealId: item.dealId ?? null }),
+    )
+    const total = result.total - (result.items.length - readableItems.length)
+
     return withAdapterHeaders(
       NextResponse.json({
-        items: result.items,
-        total: result.total,
+        items: readableItems,
+        total,
         page: query.page,
         pageSize: query.pageSize,
-        totalPages: Math.max(1, Math.ceil(result.total / query.pageSize)),
+        totalPages: Math.max(1, Math.ceil(total / query.pageSize)),
       }),
     )
   } catch (err) {
@@ -638,6 +675,7 @@ export async function POST(request: Request): Promise<Response> {
       assertActivitySchedule({ id: parsed.entityId, date: parsed.date, time: parsed.time }, translate)
     }
     const commandBus = container.resolve('commandBus') as CommandBus
+    const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { result, logEntry } = await commandBus.execute('customers.interactions.create', {
       input: {
         tenantId: auth.tenantId,
@@ -659,7 +697,7 @@ export async function POST(request: Request): Promise<Response> {
         customFields: (parsed as Record<string, unknown>).customFields,
         customValues: (parsed as Record<string, unknown>).customValues,
       },
-      ctx: commandContext,
+      ctx: adapterContext,
     })
     await guardResult.runAfterSuccess()
 
@@ -751,6 +789,7 @@ export async function PUT(request: Request): Promise<Response> {
       ? parsed.id
       : await resolveCanonicalActivityTargetId(em, commandBus, commandContext, parsed.id, auth.tenantId)
 
+    const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { logEntry } = await commandBus.execute('customers.interactions.update', {
       input: {
         id: interactionId,
@@ -772,7 +811,7 @@ export async function PUT(request: Request): Promise<Response> {
         customFields: (parsed as Record<string, unknown>).customFields,
         customValues: (parsed as Record<string, unknown>).customValues,
       },
-      ctx: commandContext,
+      ctx: adapterContext,
     })
     await guardResult.runAfterSuccess()
 
@@ -835,9 +874,10 @@ export async function DELETE(request: Request): Promise<Response> {
     const interactionId = flags.unified
       ? parsed.id
       : await resolveCanonicalActivityTargetId(em, commandBus, commandContext, parsed.id, auth.tenantId)
+    const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { logEntry } = await commandBus.execute('customers.interactions.delete', {
       input: { id: interactionId },
-      ctx: commandContext,
+      ctx: adapterContext,
     })
     await guardResult.runAfterSuccess()
     return withAdapterHeaders(
@@ -876,6 +916,7 @@ const activityListItemSchema = z
     bodyFormat: interactionBodyFormatSchema.nullish(),
     occurredAt: z.string().nullable().optional(),
     createdAt: z.string(),
+    updatedAt: z.string().nullable().optional(),
     appearanceIcon: z.string().nullable().optional(),
     appearanceColor: z.string().nullable().optional(),
     entityId: z.string().uuid().nullable().optional(),

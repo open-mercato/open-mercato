@@ -61,6 +61,19 @@ function generatedFiles(dir: string): Array<{ name: string; content: string }> {
 }
 
 const ABANDON_HOOK_FACTORY = 'createLazyModuleWorkerAbandonHook'
+const CONCURRENCY_RESOLVER_FACTORY = 'createLazyModuleWorkerConcurrencyResolver'
+
+const WORKER_WITH_DYNAMIC_CONCURRENCY = `
+import { runActivity } from '../lib/activity-worker-handler'
+const DEFAULT_CONCURRENCY = 5
+const envConcurrency = process.env.WORKERS_DEMO_CONCURRENCY
+export const metadata = {
+  queue: 'demo-dynamic-queue',
+  id: 'demo:dynamic-worker',
+  concurrency: envConcurrency ? parseInt(envConcurrency, 10) : DEFAULT_CONCURRENCY,
+}
+export default async function handle() { return runActivity() }
+`
 
 const WORKER_WITH_HOOK = `
 import { failAbandonedRun } from '../lib/abandoned-run'
@@ -123,6 +136,24 @@ describe('generated registries — emitted identifiers are imported', () => {
 
     for (const { name, content } of generatedFiles(tmpDir)) {
       expect(`${name}: ${content.includes(ABANDON_HOOK_FACTORY)}`).toBe(`${name}: false`)
+      expect(`${name}: ${content.includes(CONCURRENCY_RESOLVER_FACTORY)}`).toBe(`${name}: false`)
+    }
+  })
+
+  it('imports the runtime concurrency resolver in every file that calls it', async () => {
+    scaffoldWorkerModule(tmpDir, 'demo', WORKER_WITH_DYNAMIC_CONCURRENCY)
+    const resolver = createMockResolver(tmpDir, [{ id: 'demo', from: 'pkg' } as ModuleEntry])
+
+    await generateAll(resolver)
+
+    const files = generatedFiles(tmpDir)
+    const callers = files.filter(({ content }) => content.includes(`${CONCURRENCY_RESOLVER_FACTORY}(`))
+    expect(callers.length).toBeGreaterThan(0)
+
+    for (const { name, content } of callers) {
+      expect(`${name}: ${content.includes('concurrency: 1')}`).toBe(`${name}: true`)
+      expect(`${name}: ${content.includes(`import { `) && new RegExp(`import \\{[^}]*\\b${CONCURRENCY_RESOLVER_FACTORY}\\b[^}]*\\} from`, 's').test(content)}`)
+        .toBe(`${name}: true`)
     }
   })
 })

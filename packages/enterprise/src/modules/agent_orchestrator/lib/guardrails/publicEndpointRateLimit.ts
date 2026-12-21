@@ -49,14 +49,15 @@ export function resolveRateLimiter(container: AwilixContainer): RateLimiterServi
  * including when no limiter is registered at all (fail open).
  *
  * `keyDiscriminator` prefixes the client key for callers that must partition one
- * ceiling further (e.g. per provider); the per-endpoint `keyPrefix` in
+ * ceiling further (e.g. per provider). A fallback resolver may instead supply
+ * a signature-verified principal key when the client IP is unavailable. The per-endpoint `keyPrefix` in
  * `RateLimitConfig` already keeps separate endpoints on separate counters.
  */
 export async function enforcePublicEndpointRateLimit(
   container: AwilixContainer,
   req: Request,
   config: RateLimitConfig,
-  keyDiscriminator?: string,
+  keyDiscriminator?: string | { resolveFallbackKey: () => string | null },
 ): Promise<NextResponse | null> {
   const limiter = resolveRateLimiter(container)
   if (limiter === 'absent') return null
@@ -64,10 +65,12 @@ export async function enforcePublicEndpointRateLimit(
     return NextResponse.json({ error: RATE_LIMIT_UNAVAILABLE_FALLBACK }, { status: 503 })
   }
 
-  const clientKey = getClientIp(req, limiter.trustProxyDepth) ?? RATE_LIMIT_FALLBACK_KEY
-  const key = keyDiscriminator ? `${keyDiscriminator}:${clientKey}` : clientKey
+  const fallbackKey = typeof keyDiscriminator === 'object' ? keyDiscriminator.resolveFallbackKey : undefined
+  const clientKey = getClientIp(req, limiter.trustProxyDepth) ?? fallbackKey?.() ?? RATE_LIMIT_FALLBACK_KEY
+  const key = typeof keyDiscriminator === 'string' && keyDiscriminator ? `${keyDiscriminator}:${clientKey}` : clientKey
 
-  return checkRateLimit(limiter, config, key, RATE_LIMIT_ERROR_FALLBACK, {
+  const effectiveConfig = limiter.sharedEnabled ? { ...config, requireShared: true } : config
+  return checkRateLimit(limiter, effectiveConfig, key, RATE_LIMIT_ERROR_FALLBACK, {
     failClosed: true,
     unavailableMessage: RATE_LIMIT_UNAVAILABLE_FALLBACK,
   })

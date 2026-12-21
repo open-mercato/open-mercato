@@ -14,6 +14,7 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { WmsReservationService } from '../wmsReservationService'
 import {
   InventoryBalance,
+  InventoryMovement,
   InventoryReservation,
   ProductInventoryProfile,
   Warehouse,
@@ -62,6 +63,8 @@ function createEm(opts: { transactional?: boolean } = {}) {
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     fork: jest.fn(),
     execute: jest.fn(async () => [{ acquired: true }]),
+    getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
+    getTransactionContext: jest.fn(() => undefined),
   } as Record<string, unknown>
   em.fork = jest.fn(() => em)
   if (opts.transactional !== false) {
@@ -158,6 +161,67 @@ describe('WmsReservationService.reserveInTransaction', () => {
     findWithDecryption.mockReset()
   })
 
+  it('refuses new reservations for an inactive warehouse before allocating stock', async () => {
+    const em = createEm()
+    const balance = makeBalance()
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG, isActive: false }
+      if (entity === InventoryBalance) return balance
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => entity === InventoryBalance ? [balance] : [])
+
+    await expect(new WmsReservationService().reserveInTransaction(em, createCtx(em), makeReserveInput()))
+      .rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
+
+    expect(balance.quantityReserved).toBe('0')
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('caps demand using only reservations from the authorized tenant and organization', async () => {
+    const em = createEm()
+    const balance = makeBalance()
+    const reservations = [
+      makeReservation({ quantity: '3' }),
+      makeReservation({ tenantId: 'other-tenant' }),
+      makeReservation({ organizationId: 'other-organization' }),
+    ]
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryBalance) return balance
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryBalance) return [balance]
+      if (entity !== InventoryReservation) return []
+      return reservations.filter((row) =>
+        (where.tenantId === undefined || row.tenantId === where.tenantId) &&
+        (where.organizationId === undefined || row.organizationId === where.organizationId),
+      )
+    })
+
+    const result = await new WmsReservationService().reserveInTransaction(
+      em, createCtx(em), makeReserveInput({ requiredQuantity: 8 }),
+    )
+
+    expect(result.quantity).toBe(5)
+    expect(Number(balance.quantityReserved)).toBe(5)
+  })
+
+  it('returns no reservation to internal callers when demand is already covered', async () => {
+    const em = createEm()
+    findOneWithDecryption.mockResolvedValueOnce({ id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG })
+    findWithDecryption.mockResolvedValueOnce([makeReservation()])
+
+    const result = await new WmsReservationService().reserveIfNeededInTransaction(
+      em, createCtx(em), makeReserveInput({ requiredQuantity: 8 }),
+    )
+
+    expect(result).toBeNull()
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
   it('locks candidate balances with PESSIMISTIC_WRITE ordered by createdAt/id, splits allocation across two warehouse buckets, and persists the reservation', async () => {
     const service = new WmsReservationService()
     const em = createEm()
@@ -191,7 +255,7 @@ describe('WmsReservationService.reserveInTransaction', () => {
     expect(em.flush).toHaveBeenCalled()
 
     const warehouseLockCall = findOneWithDecryption.mock.calls.find(([, entity]) => entity === Warehouse)
-    expect(warehouseLockCall?.[3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
+    expect(warehouseLockCall?.[3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
 
     const balanceLockCall = findWithDecryption.mock.calls.find(([, entity]) => entity === InventoryBalance)
     expect(balanceLockCall?.[3]).toMatchObject({
@@ -218,6 +282,69 @@ describe('WmsReservationService.reserveInTransaction', () => {
     expect(result.reservationId).toBe(RESERVATION_ID)
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('writes in a clear savepoint and replays the winning row when the insert loses the active idempotency key', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const savepointEm = createEm({ transactional: false })
+    savepointEm.flush = jest.fn(async () => {
+      throw Object.assign(new Error('duplicate key value violates unique constraint'), { code: '23505' })
+    })
+    em.transactional = jest.fn(async (cb: (trx: unknown) => Promise<unknown>, options?: { clear?: boolean }) =>
+      cb(options?.clear ? savepointEm : em),
+    )
+    const outerBalance = makeBalance({ quantityOnHand: '10' })
+    const savepointBalance = makeBalance({ quantityOnHand: '10' })
+    const winner = makeReservation({ quantity: '8' })
+    let keyLookups = 0
+
+    findOneWithDecryption.mockImplementation((lookupEm: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryReservation && where?.idempotencyKey) {
+        keyLookups += 1
+        return keyLookups === 1 ? null : winner
+      }
+      if (entity === InventoryBalance) return lookupEm === savepointEm ? savepointBalance : outerBalance
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => (entity === InventoryBalance ? [outerBalance] : []))
+
+    const result = await service.reserveInTransaction(em, createCtx(em), makeReserveInput({ quantity: 8 }))
+
+    expect(result).toMatchObject({
+      idempotentReplay: true,
+      reservationId: RESERVATION_ID,
+      warehouseId: WAREHOUSE_ID,
+      touchedBalances: [],
+    })
+    expect(em.transactional).toHaveBeenCalledWith(expect.any(Function), { clear: true })
+    expect(savepointEm.persist).toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(Number(outerBalance.quantityReserved)).toBe(0)
+    expect(keyLookups).toBe(2)
+  })
+
+  it('rethrows a non-unique write failure from the savepoint without a replay read', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    em.flush = jest.fn(async () => {
+      throw new Error('connection reset')
+    })
+    let keyLookups = 0
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryReservation && where?.idempotencyKey) {
+        keyLookups += 1
+        return null
+      }
+      if (entity === InventoryBalance) return makeBalance()
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => (entity === InventoryBalance ? [makeBalance()] : []))
+
+    await expect(service.reserveInTransaction(em, createCtx(em), makeReserveInput({ quantity: 2 }))).rejects.toThrow('connection reset')
+    expect(keyLookups).toBe(1)
   })
 
   it('runs the operation directly on the caller em when it exposes no .transactional', async () => {
@@ -262,6 +389,53 @@ describe('WmsReservationService.reserveInTransaction', () => {
       service.reserveInTransaction(em, createCtx(em), makeReserveInput({ quantity: 3 })),
     ).rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
   })
+
+  it('does not allocate stock sitting in a soft-deleted lot', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const balance = makeBalance({
+      quantityOnHand: '5',
+      lot: { id: 'lot-deleted', status: 'available', expiresAt: null, deletedAt: new Date('2026-01-01') },
+    })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryBalance) return [balance]
+      return []
+    })
+
+    await expect(
+      service.reserveInTransaction(em, createCtx(em), makeReserveInput({ quantity: 3 })),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
+    expect(balance.quantityReserved).toBe('0')
+  })
+
+  it('does not allocate stock sitting in an archived location', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const balance = makeBalance({
+      quantityOnHand: '5',
+      location: { id: LOCATION_A, type: 'bin', deletedAt: new Date('2026-01-01') },
+    })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryBalance) return balance
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryBalance) return [balance]
+      return []
+    })
+
+    await expect(
+      service.reserveInTransaction(em, createCtx(em), makeReserveInput({ quantity: 3 })),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
+    expect(balance.quantityReserved).toBe('0')
+  })
 })
 
 describe('WmsReservationService.releaseInTransaction', () => {
@@ -289,6 +463,7 @@ describe('WmsReservationService.releaseInTransaction', () => {
     const result = await service.releaseInTransaction(em, createCtx(em), makeReleaseInput())
 
     expect(result.reservationId).toBe(RESERVATION_ID)
+    expect(result.alreadyReleased).toBe(false)
     expect(Number(balanceA.quantityReserved)).toBe(0)
     expect(Number(balanceB.quantityReserved)).toBe(0)
     expect(reservation.status).toBe('released')
@@ -312,6 +487,95 @@ describe('WmsReservationService.releaseInTransaction', () => {
     await expect(
       service.releaseInTransaction(em, createCtx(em), makeReleaseInput()),
     ).rejects.toMatchObject({ status: 409, body: { error: 'balance_integrity_violation' } })
+  })
+
+  it('releaseInTransaction on a released row returns alreadyReleased and writes nothing', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const releasedMetadata = {
+      ...makeReservation().metadata,
+      releasedReason: 'first_release',
+      releasedAt: '2026-12-01T00:00:00.000Z',
+    }
+    const reservation = makeReservation({ status: 'released', metadata: releasedMetadata })
+    const balanceA = makeBalance({ id: BALANCE_ID_A, location: { id: LOCATION_A }, quantityReserved: '5' })
+    const balanceB = makeBalance({ id: BALANCE_ID_B, location: { id: LOCATION_B }, quantityReserved: '3' })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID_A) return balanceA
+        if (where?.id === BALANCE_ID_B) return balanceB
+      }
+      return null
+    })
+
+    const result = await service.releaseInTransaction(em, createCtx(em), makeReleaseInput())
+
+    expect(result).toMatchObject({
+      reservationId: RESERVATION_ID,
+      warehouseId: WAREHOUSE_ID,
+      quantity: '8',
+      alreadyReleased: true,
+      touchedBalances: [],
+    })
+    const reservationLock = findOneWithDecryption.mock.calls.find(([, entity]) => entity === InventoryReservation)
+    expect(reservationLock?.[3]).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE })
+    expect(findOneWithDecryption.mock.calls.some(([, entity]) => entity === InventoryBalance)).toBe(false)
+    expect(balanceA.quantityReserved).toBe('5')
+    expect(balanceB.quantityReserved).toBe('3')
+    expect(reservation.status).toBe('released')
+    expect(reservation.metadata).toEqual(releasedMetadata)
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  function mockCheckoutRow() {
+    const reservation = makeReservation({ sourceType: 'checkout', sourceId: 'checkout-session-1' })
+    const originalMetadata = JSON.parse(JSON.stringify(reservation.metadata))
+    const balanceA = makeBalance({ id: BALANCE_ID_A, location: { id: LOCATION_A }, quantityReserved: '5' })
+    const balanceB = makeBalance({ id: BALANCE_ID_B, location: { id: LOCATION_B }, quantityReserved: '3' })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID_A) return balanceA
+        if (where?.id === BALANCE_ID_B) return balanceB
+      }
+      return null
+    })
+    return { reservation, originalMetadata, balanceA, balanceB }
+  }
+
+  it('refuses an active checkout row with 400 under the row lock when rejectSourceTypes names it, and writes nothing', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const { reservation, originalMetadata, balanceA, balanceB } = mockCheckoutRow()
+
+    await expect(
+      service.releaseInTransaction(em, createCtx(em), makeReleaseInput(), { rejectSourceTypes: ['checkout'] }),
+    ).rejects.toMatchObject({ status: 400, body: { error: 'checkout_reservation_is_system_only' } })
+
+    const reservationLock = findOneWithDecryption.mock.calls.find(([, entity]) => entity === InventoryReservation)
+    expect(reservationLock?.[3]).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE })
+    expect(findOneWithDecryption.mock.calls.some(([, entity]) => entity === InventoryBalance)).toBe(false)
+    expect(reservation.status).toBe('active')
+    expect(reservation.metadata).toEqual(originalMetadata)
+    expect(balanceA.quantityReserved).toBe('5')
+    expect(balanceB.quantityReserved).toBe('3')
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('releases the same checkout row when no options are passed, which is availability\'s own path', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const { reservation, balanceA, balanceB } = mockCheckoutRow()
+
+    const result = await service.releaseInTransaction(em, createCtx(em), makeReleaseInput())
+
+    expect(result).toMatchObject({ reservationId: RESERVATION_ID, alreadyReleased: false })
+    expect(reservation.status).toBe('released')
+    expect(Number(balanceA.quantityReserved)).toBe(0)
+    expect(Number(balanceB.quantityReserved)).toBe(0)
+    expect(em.flush).toHaveBeenCalled()
   })
 })
 
@@ -365,6 +629,12 @@ describe('WmsReservationService scope enforcement', () => {
     await service.reserveInTransaction(em, createCtx(em), makeReserveInput({ quantity: 4 }))
 
     const scopedEntities = [Warehouse, InventoryBalance, InventoryReservation]
+    const movementLookups = findWithDecryption.mock.calls.filter((call) => call[1] === InventoryMovement)
+    expect(movementLookups.length).toBeGreaterThan(0)
+    for (const call of movementLookups) {
+      expect(call[2]).toMatchObject({ tenantId: TENANT })
+      expect(call[2]).not.toHaveProperty('organizationId')
+    }
     const scopedCalls = [...findOneWithDecryption.mock.calls, ...findWithDecryption.mock.calls].filter(
       (call) => scopedEntities.includes(call[1]),
     )
@@ -482,5 +752,56 @@ describe('WmsReservationService descendant-org release (M1)', () => {
     ).rejects.toMatchObject({ status: 403 })
     expect(Number(balanceA.quantityReserved)).toBe(5)
     expect(reservation.status).toBe('active')
+  })
+})
+
+describe('WmsReservationService.listActiveReservationsBySourceType', () => {
+  beforeEach(() => {
+    findWithDecryption.mockReset()
+  })
+
+  it('reads one tenant-wide page of active rows of the source type created before the cutoff, by id', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const createdBefore = new Date('2026-12-19T10:00:00.000Z')
+    const rows = [makeReservation({ id: RESERVATION_ID, sourceType: 'checkout' })]
+    findWithDecryption.mockResolvedValueOnce(rows)
+
+    const result = await service.listActiveReservationsBySourceType(em as never, {
+      tenantId: TENANT,
+      sourceType: 'checkout',
+      createdBefore,
+      limit: 50,
+    })
+
+    expect(result).toBe(rows)
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      em,
+      InventoryReservation,
+      { tenantId: TENANT, sourceType: 'checkout', status: 'active', createdAt: { $lt: createdBefore }, deletedAt: null },
+      { orderBy: { id: 'asc' }, limit: 50 },
+      { tenantId: TENANT },
+    )
+    const where = findWithDecryption.mock.calls[0][2] as Record<string, unknown>
+    expect(where).not.toHaveProperty('organizationId')
+    expect(where).not.toHaveProperty('id')
+  })
+
+  it('continues after the cursor id', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    findWithDecryption.mockResolvedValueOnce([])
+
+    await service.listActiveReservationsBySourceType(em as never, {
+      tenantId: TENANT,
+      sourceType: 'checkout',
+      createdBefore: new Date(),
+      cursor: RESERVATION_ID,
+      limit: 200,
+    })
+
+    const [, , where, options] = findWithDecryption.mock.calls[0] as [unknown, unknown, Record<string, unknown>, Record<string, unknown>]
+    expect(where.id).toEqual({ $gt: RESERVATION_ID })
+    expect(options).toEqual({ orderBy: { id: 'asc' }, limit: 200 })
   })
 })

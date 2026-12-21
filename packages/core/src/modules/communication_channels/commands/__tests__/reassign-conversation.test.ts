@@ -117,7 +117,16 @@ function ctxFor(
       return { isSuperAdmin: false, features: actor.features ?? [] }
     }),
   }
-  const services: Record<string, unknown> = { em: { fork: () => em }, rbacService }
+  const clearChannelInboxStates = {
+    clearForThread: jest.fn(async () => undefined),
+    clearForMessages: jest.fn(async () => undefined),
+    pruneForTenant: jest.fn(async () => undefined),
+  }
+  const services: Record<string, unknown> = {
+    em: { fork: () => em },
+    rbacService,
+    messagesClearChannelInboxStates: clearChannelInboxStates,
+  }
   const ctx = {
     container: { resolve: (name: string) => services[name] ?? null } as any,
     auth: actor.userId ? ({ sub: actor.userId, tenantId, orgId: null } as any) : null,
@@ -125,7 +134,7 @@ function ctxFor(
     selectedOrganizationId: null,
     organizationIds: null,
   }
-  return { ctx, em, rbacService }
+  return { ctx, em, rbacService, clearChannelInboxStates }
 }
 
 describe('reassignConversationCommand execute (assignee tenant validation)', () => {
@@ -193,6 +202,40 @@ describe('reassignConversationCommand execute (assignee tenant validation)', () 
       },
     })
     expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears saved channel-only inbox states when assigning a conversation to an operator and keeps them untouched on unassign', async () => {
+    const mapping = { id: 'mapping-1', assignedUserId: null as string | null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT }
+    mockFindOne
+      .mockResolvedValueOnce(mapping as never)
+      .mockResolvedValueOnce(sharedChannel as never)
+      .mockResolvedValueOnce({ id: ASSIGNEE } as never)
+    mockLockedAssignment(mapping, { id: 'conv-1', assignedUserId: null })
+    const { ctx, em, clearChannelInboxStates } = ctxWithEm()
+
+    const assigned = await reassignConversationCommand.execute(
+      { threadId: THREAD, assignedUserId: ASSIGNEE, scope: { tenantId: TENANT, organizationId: null } } as never,
+      ctx,
+    )
+    expect(assigned.status).toBe('reassigned')
+    expect(clearChannelInboxStates.clearForThread).toHaveBeenCalledWith(
+      em,
+      { tenantId: TENANT, organizationId: null },
+      THREAD,
+    )
+
+    clearChannelInboxStates.clearForThread.mockClear()
+    mockFindOne
+      .mockResolvedValueOnce(mapping as never)
+      .mockResolvedValueOnce(sharedChannel as never)
+    mockLockedAssignment(mapping, { id: 'conv-1', assignedUserId: ASSIGNEE })
+
+    const unassigned = await reassignConversationCommand.execute(
+      { threadId: THREAD, assignedUserId: null, scope: { tenantId: TENANT, organizationId: null } } as never,
+      ctx,
+    )
+    expect(unassigned.status).toBe('reassigned')
+    expect(clearChannelInboxStates.clearForThread).not.toHaveBeenCalled()
   })
 
   it('takes the previous owner from the row locked inside the transaction', async () => {
@@ -317,7 +360,7 @@ describe('reassignConversationCommand execute (personal-mailbox privacy, #3832)'
       2,
       expect.anything(),
       expect.anything(),
-      { id: 'channel-1', tenantId: TENANT },
+      { id: 'channel-1', tenantId: TENANT, organizationId: null },
       undefined,
       expect.anything(),
     )
@@ -435,16 +478,27 @@ describe('reassignConversationCommand execute (personal-mailbox privacy, #3832)'
 describe('reassignConversationCommand redo (personal-mailbox privacy, #3832)', () => {
   const TENANT = '22222222-2222-4222-8222-222222222222'
   const THREAD = '11111111-1111-4111-8111-111111111111'
-  const ASSIGNEE = '33333333-3333-4333-8333-333333333333'
+  const ASSIGNEE = 'aaaaaaaa-3333-4333-8333-333333333333'
   const OWNER = '55555555-5555-4555-8555-555555555555'
   const OTHER = '66666666-6666-4666-8666-666666666666'
+
+  const MAPPING_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const CONVERSATION_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
   function redo(actor: { userId?: string | null; features?: string[] }) {
     const { ctx, em } = ctxFor(TENANT, actor)
     const promise = reassignConversationCommand.redo!({
       input: { threadId: THREAD, assignedUserId: ASSIGNEE, scope: { tenantId: TENANT, organizationId: null } } as never,
       ctx,
-      logEntry: { id: 'log-1' } as never,
+      logEntry: {
+        id: 'log-1',
+        snapshotBefore: {
+          threadMappingId: MAPPING_ID,
+          conversationId: CONVERSATION_ID,
+          previousAssignedUserId: null,
+          newAssignedUserId: ASSIGNEE.toUpperCase(),
+        },
+      } as never,
     })
     return { promise, em }
   }
@@ -455,7 +509,7 @@ describe('reassignConversationCommand redo (personal-mailbox privacy, #3832)', (
 
   it('throws a masked, translated 404 domain error when a non-owner redoes a personal-mailbox reassignment', async () => {
     mockFindOne
-      .mockResolvedValueOnce({ id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT } as never)
+      .mockResolvedValueOnce({ id: MAPPING_ID, assignedUserId: null, externalConversationId: CONVERSATION_ID, channelId: 'channel-1', tenantId: TENANT } as never)
       .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER } as never)
     const { promise, em } = redo({ userId: OTHER, features: ['*'] })
     const error = await promise.then(() => null, (err: unknown) => err)
@@ -465,15 +519,32 @@ describe('reassignConversationCommand redo (personal-mailbox privacy, #3832)', (
   })
 
   it('replays the reassignment when the mailbox owner redoes it', async () => {
-    const mapping = { id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT }
+    const mapping = { id: MAPPING_ID, assignedUserId: null, externalConversationId: CONVERSATION_ID, channelId: 'channel-1', tenantId: TENANT }
     mockFindOne
       .mockResolvedValueOnce(mapping as never)
       .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER } as never)
       .mockResolvedValueOnce({ id: ASSIGNEE } as never)
-    mockLockedAssignment(mapping, { id: 'conv-1', assignedUserId: null })
+    mockLockedAssignment(mapping, { id: CONVERSATION_ID, assignedUserId: null })
     const { promise, em } = redo({ userId: OWNER })
     expect(await promise).toMatchObject({ status: 'reassigned', nextAssignedUserId: ASSIGNEE })
     expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a replay invoked without a source log', async () => {
+    const mapping = { id: MAPPING_ID, assignedUserId: null, externalConversationId: CONVERSATION_ID, channelId: 'channel-1' }
+    mockFindOne
+      .mockResolvedValueOnce(mapping as never)
+      .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER } as never)
+      .mockResolvedValueOnce({ id: ASSIGNEE } as never)
+    mockLockedAssignment(mapping, { id: CONVERSATION_ID, assignedUserId: null })
+    const { ctx, em } = ctxFor(TENANT, { userId: OWNER })
+
+    await expect(reassignConversationCommand.redo!({
+      input: { threadId: THREAD, assignedUserId: ASSIGNEE, scope: { tenantId: TENANT, organizationId: null } },
+      ctx,
+      logEntry: undefined as never,
+    })).rejects.toMatchObject({ status: 409, body: { code: 'communication_channels.errors.reassignRedoConflict' } })
+    expect(em.flush).not.toHaveBeenCalled()
   })
 })
 

@@ -16,9 +16,11 @@ type InitiateResponse = { authorizeUrl?: string; error?: string; code?: string }
 export function useConnectChannel(options: {
   providerKey: string
   returnUrl?: string
+  reconnectChannelId?: string | null
+  loginHint?: string | null
   onNotConfigured?: () => void
 }): { connect: () => Promise<void>; pending: boolean } {
-  const { providerKey, onNotConfigured } = options
+  const { providerKey, reconnectChannelId, loginHint, onNotConfigured } = options
   const returnUrl = options.returnUrl ?? '/backend/profile/communication-channels'
   const t = useT()
   const [pending, setPending] = React.useState(false)
@@ -35,14 +37,22 @@ export function useConnectChannel(options: {
     if (pending) return
     setPending(true)
     try {
+      const payload: Record<string, string> = { returnUrl }
+      if (reconnectChannelId) payload.reconnectChannelId = reconnectChannelId
+      if (typeof loginHint === 'string') {
+        const trimmedHint = loginHint.trim()
+        if (trimmedHint.length > 0 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedHint)) {
+          payload.loginHint = trimmedHint
+        }
+      }
       const response = await runMutation({
         context: mutationContext,
-        mutationPayload: { providerKey },
+        mutationPayload: { providerKey, ...(reconnectChannelId ? { reconnectChannelId } : {}) },
         operation: () =>
           apiCall<InitiateResponse>(`/api/communication_channels/oauth/${providerKey}/initiate`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ returnUrl }),
+            body: JSON.stringify(payload),
           }),
       })
       const body = response.result as InitiateResponse | undefined
@@ -71,18 +81,23 @@ export function useConnectChannel(options: {
           )
           return
         }
-        flash(
-          body?.error ??
-            t('communication_channels.profile.connect.oauthFailed', 'Could not start OAuth connection.'),
-          'error',
-        )
+        const message = {
+          organization_mismatch: t('communication_channels.profile.connect.organizationMismatch'),
+          missing_required_feature: t('communication_channels.profile.connect.permissionDenied'),
+          provider_disabled: t('communication_channels.profile.connect.providerDisabled'),
+          provider_status_unavailable: t('communication_channels.profile.connect.providerUnavailable'),
+          reconnect_target_invalid: t('communication_channels.profile.connect.reconnectInvalid'),
+        }
+        flash(body?.code && Object.hasOwn(message, body.code)
+          ? message[body.code as keyof typeof message]
+          : t('communication_channels.profile.connect.oauthFailed'), 'error')
         return
       }
       window.location.assign(body.authorizeUrl)
     } finally {
       setPending(false)
     }
-  }, [mutationContext, onNotConfigured, pending, providerKey, returnUrl, runMutation, t])
+  }, [loginHint, mutationContext, onNotConfigured, pending, providerKey, reconnectChannelId, returnUrl, runMutation, t])
 
   return { connect, pending }
 }

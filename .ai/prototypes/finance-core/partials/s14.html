@@ -1,0 +1,85 @@
+<!--meta
+{
+  "id": "s14", "order": 14, "label": "14 Raport podatkowy VAT",
+  "title": "Raport podatkowy VAT",
+  "task": "Specjalistka ds. podatków sprawdza roboczy VAT do zapłaty za miesiąc, porównuje należny z naliczonym i przygotowuje JPK_V7.",
+  "nav": "taxes", "crumb": "Raport podatkowy VAT", "url": "/backend/finance/taxes/vat",
+  "refs": ["SPEC-024 §Tax Reporting", "Figma 14:34395"],
+  "notes": [
+    "Deklaracja ma status \"Robocze\" do czasu zamknięcia okresu; każdy nowy zapis z kodem podatkowym przelicza pozycje rozliczenia. \"Generuj raport\" i \"Przygotuj JPK_V7\" otwierają formularz generowania (ekran 11a).",
+    "Pozycje rozliczenia prowadzą do kodów podatkowych (ekran 13); kafelki faktur prowadzą do faktur sprzedaży (08) i zakupowych (03)."
+  ],
+  "height": 964
+}
+meta-->
+<div class="fin-head">
+  <div class="fin-head-text"><div><h1>Raport podatkowy VAT</h1><p>Wrzesień 2026, deklaracja robocza</p></div></div>
+  <div class="fin-head-actions">
+    <button class="btn btn-outline" type="button"><span>Wrzesień 2026</span><svg><use href="#ic-chevron-down"/></svg></button>
+    <a class="btn btn-primary" href="#s11-generuj" data-goto="s11-generuj">Generuj raport</a>
+  </div>
+</div>
+
+<section class="fin-hero">
+  <div class="fin-hero-wave" aria-hidden="true">
+    <svg viewBox="0 0 1168 112" preserveAspectRatio="none">
+      <path class="fill" d="M0 112 L0 96 C120 92 240 84 360 78 C480 72 600 68 720 60 C840 52 960 40 1080 28 L1168 20 L1168 112 Z"/>
+      <path class="line" d="M0 96 C120 92 240 84 360 78 C480 72 600 68 720 60 C840 52 960 40 1080 28 L1168 20"/>
+    </svg>
+  </div>
+  <div class="fin-hero-main">
+    <div class="fin-hero-label">VAT do zapłaty <small>wrzesień 2026</small></div>
+    <div class="fin-hero-value num">142 248 zł</div>
+    <div class="fin-hero-delta"><b>Robocze</b> rozliczenie okresu</div>
+    <div class="fin-hero-stats">
+      <div class="fin-stat"><span class="l">VAT należny</span><span class="v num">423 798 zł</span></div>
+      <div class="fin-stat"><span class="l">VAT naliczony</span><span class="v num">281 550 zł</span></div>
+      <div class="fin-stat"><span class="l">Sprzedaż netto</span><span class="v num">1 842 600 zł</span></div>
+    </div>
+  </div>
+  <aside class="fin-hero-aside">
+    <h2>Rozliczenie VAT</h2>
+    <a class="fin-todo" href="#s11-generuj" data-goto="s11-generuj"><svg class="t-icon"><use href="#ic-file-text"/></svg><span class="tx">Przygotuj JPK_V7</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+    <a class="fin-todo" href="#s08" data-goto="s08"><svg class="t-icon"><use href="#ic-wallet-cards"/></svg><span class="tx">Faktury sprzedaży</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+    <a class="fin-todo" href="#s03" data-goto="s03"><svg class="t-icon"><use href="#ic-landmark"/></svg><span class="tx">Faktury zakupowe</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+  </aside>
+</section>
+
+<div class="fin-grid-main-aside">
+  <div>
+    <div class="fin-chart-head">
+      <h2>VAT według miesiąca</h2>
+      <button class="fin-select" type="button" style="width:auto;min-width:11.5rem"><span>2026 do września</span><svg><use href="#ic-chevron-down"/></svg></button>
+    </div>
+    <div class="fin-stats" style="margin-top:1rem">
+      <div class="fin-stat"><span class="l">VAT należny we wrześniu</span><span class="v num">423 798 zł</span></div>
+      <div class="fin-stat"><span class="l">VAT naliczony we wrześniu</span><span class="v num">281 550 zł</span></div>
+      <div class="fin-stat"><span class="l">Do zapłaty</span><span class="v num accent">142 248 zł</span></div>
+    </div>
+    <div class="fin-bars" style="margin-top:1.5rem" role="img" aria-label="VAT należny i naliczony po miesiącach, kwoty w tys. zł">
+      <div class="y"><span>500</span><span>375</span><span>250</span><span>125</span><span>0</span></div>
+      <div class="plot">
+        <div class="g"><i class="a" style="height:70%"></i><i class="b" style="height:47%"></i></div>
+        <div class="g"><i class="a" style="height:76%"></i><i class="b" style="height:48%"></i></div>
+        <div class="g"><i class="a" style="height:77%"></i><i class="b" style="height:52%"></i></div>
+        <div class="g"><i class="a" style="height:73%"></i><i class="b" style="height:47%"></i></div>
+        <div class="g"><i class="a" style="height:76%"></i><i class="b" style="height:50%"></i></div>
+        <div class="g"><i class="a" style="height:80%"></i><i class="b" style="height:52%"></i></div>
+        <div class="g"><i class="a" style="height:78%"></i><i class="b" style="height:53%"></i></div>
+        <div class="g"><i class="a" style="height:82%"></i><i class="b" style="height:55%"></i></div>
+        <div class="g"><i class="a" style="height:85%"></i><i class="b" style="height:56%"></i></div>
+      </div>
+      <div class="x"><span>sty</span><span>lut</span><span>mar</span><span>kwi</span><span>maj</span><span>cze</span><span>lip</span><span>sie</span><span>wrz</span></div>
+    </div>
+    <div class="fin-legend"><span><i class="a"></i> VAT należny</span><span><i class="b"></i> VAT naliczony</span><span>Kwoty w tys. zł</span></div>
+  </div>
+  <aside class="fin-rail">
+    <h2>Pozycje rozliczenia</h2>
+    <div class="fin-list">
+      <div><div><a class="t link" href="#s13" data-goto="s13">Sprzedaż krajowa</a><div class="s">VAT należny</div></div><div class="r"><b class="num">423 798 zł</b><small>wrzesień</small></div></div>
+      <div><div><a class="t link" href="#s13" data-goto="s13">Zakupy</a><div class="s">VAT naliczony</div></div><div class="r"><b class="num">281 550 zł</b><small>wrzesień</small></div></div>
+      <div><div><a class="t link" href="#s13" data-goto="s13">Korekty</a><div class="s">Uwzględnione w okresie</div></div><div class="r"><b class="num">1 200 zł</b><small>wrzesień</small></div></div>
+      <div><div><a class="t link" href="#s13" data-goto="s13">Transakcje unijne</a><div class="s">VAT należny</div></div><div class="r"><b class="num">0 zł</b><small>wrzesień</small></div></div>
+    </div>
+  </aside>
+</div>

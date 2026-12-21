@@ -46,6 +46,7 @@ import type { CatalogPricingService } from '../services/catalogPricingService'
 import type { PriceRow, PricingContext } from '../lib/pricing'
 import type { CatalogToolContext } from './types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 
 const logger = createLogger('catalog')
 
@@ -91,6 +92,9 @@ export async function listProductMediaForAiTool(
   offset: number,
 ): Promise<{ items: Attachment[]; total: number }> {
   if (scope.denyAll) return { items: [], total: 0 }
+  if (!(await resolveAiToolRecordReadGuard(ctx).canRead(E.catalog.catalog_product, productId))) {
+    return { items: [], total: 0 }
+  }
   const em = resolveEm(ctx)
   const where = { ...scope.where, entityId: E.catalog.catalog_product, recordId: productId }
   const batchSize = 100
@@ -335,6 +339,10 @@ export async function buildProductBundle(
   if (!product || !isInAiToolScope(product, scope)) {
     return { found: false as const, productId }
   }
+  const recordAccess = resolveAiToolRecordReadGuard(ctx)
+  if (!(await recordAccess.canRead(E.catalog.catalog_product, product.id))) {
+    return { found: false as const, productId }
+  }
   const productScope = { tenantId: scope.tenantId, organizationId: product.organizationId }
   const [
     categoryAssignments,
@@ -479,7 +487,7 @@ export async function buildProductBundle(
   return {
     found: true,
     id: product.id,
-    product: toProductSummary(product),
+    product: await recordAccess.projectRecord(E.catalog.catalog_product, toProductSummary(product)),
     categories,
     tags,
     variants: variants.map((variant) => ({

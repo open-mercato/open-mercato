@@ -1,4 +1,4 @@
-import { type Kysely, type Transaction, sql, type RawBuilder } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import type {
   SearchStrategy,
   SearchStrategyId,
@@ -10,6 +10,7 @@ import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import type { WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import type { SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
+import { getActiveSearchTokenProvider } from '@open-mercato/shared/lib/search/tokenProvider'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import {
   buildCustomFieldDefinitionIndexFromRows,
@@ -20,6 +21,7 @@ import {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildIndexDocFilterExists } from '../lib/index-doc-filter'
+import { buildSearchAccessPredicate } from '../lib/access-restrictions'
 
 const logger = createLogger('search').child({ component: 'token-strategy' })
 
@@ -32,16 +34,7 @@ type SearchTokenEncryptionLookupService = WriteKeyService & {
   ) => Promise<string[]>
 }
 
-type SearchTokensPurgeTable = {
-  entity_type: string | number
-  entity_id: string
-  tenant_id: string | null
-  organization_id: string | null
-}
-
-type SearchTokensPurgeDatabase = {
-  search_tokens: SearchTokensPurgeTable
-  search_tokens_v2: SearchTokensPurgeTable
+type CustomFieldDefsDatabase = {
   custom_field_defs: {
     key: string
     entity_id: string
@@ -83,19 +76,6 @@ function assertSafeSqlIdentifier(value: string, label: string): string {
   return value
 }
 
-function buildWordSlotExpr(
-  columnRef: RawBuilder<unknown>,
-  hashesByWord: readonly (readonly string[])[],
-): RawBuilder<number> {
-  if (hashesByWord.length <= 1) return sql<number>`0::integer`
-  const whenClauses = hashesByWord.map((wordHashes, idx) =>
-    wordHashes.length === 1
-      ? sql`when ${columnRef} = ${sql.val(wordHashes[0])}::bigint then ${idx}::integer`
-      : sql`when ${columnRef} = any(${sql.val(Array.from(wordHashes))}::bigint[]) then ${idx}::integer`,
-  )
-  return sql<number>`(case ${sql.join(whenClauses, sql` `)} end)`
-}
-
 function normalizeOrganizationIds(options: SearchOptions): string[] | null {
   const single = typeof options.organizationId === 'string' ? options.organizationId.trim() : ''
   if (single) return [single]
@@ -111,30 +91,6 @@ const CF_ALIAS_PREFIX = 'cf_'
 const CF_CANONICAL_PREFIX = 'cf:'
 const TOKEN_STRATEGY_CF_DEFS_SAVEPOINT = 'om_token_strategy_cf_defs'
 
-/**
- * Rewrites the query engine's aliased custom-field keys back to the spelling `search_tokens` is
- * meant to carry.
- *
- * The engine cannot label a column `cf:<key>` — `:` is not a valid SQL identifier — so it sanitizes
- * the alias down to `cf_<key>`. Core's token writer builds from `entity_indexes.doc`, which keeps
- * `cf:<key>`, and both writers replace a record's tokens by deleting only the `(entity_id, field)`
- * pairs their own document carries. Under two spellings neither deletes the other's custom-field
- * rows: every custom field is tokenized twice under names that carry the same hashes, while the
- * base-field rows the two documents share are alternately deleted and re-inserted on every write.
- *
- * `cf:` is the side to converge on because it is the side that is read — the query engine's search
- * predicate and every caller of `findEntityIdsBySearchTokens` ask for `cf:<key>`.
- *
- * Deliberately scoped to the rows this strategy writes rather than applied to
- * `IndexableRecord.fields` upstream: the same object is handed to the fulltext driver, and
- * Meilisearch rejects an attribute name containing `:`.
- *
- * The reversal assumes word-character keys. The engine's alias sanitizer is
- * `[^a-zA-Z0-9_] -> _` and a custom-field key is an unconstrained `z.string()`, so a key named
- * `order-ref` arrives as `cf_order_ref` and is rewritten to `cf:order_ref` — a name nothing reads,
- * which leaves that one field's double-write unfixed. Inverting the sanitizer would need the
- * field-definition key list, which this strategy has not got.
- */
 function normalizeCustomFieldKeys(
   fields: Record<string, unknown> | null | undefined,
 ): Record<string, unknown> | null | undefined {
@@ -146,8 +102,6 @@ function normalizeCustomFieldKeys(
       continue
     }
     const canonical = `${CF_CANONICAL_PREFIX}${key.slice(CF_ALIAS_PREFIX.length)}`
-    // A document carrying both spellings meant the explicit one; the alias is the sanitizer's
-    // output for the same field.
     if (canonical in fields) continue
     normalized[canonical] = value
   }
@@ -155,17 +109,15 @@ function normalizeCustomFieldKeys(
 }
 
 /**
- * TokenSearchStrategy provides hash-based search using the existing search_tokens table.
+ * TokenSearchStrategy provides hash-based search backed by the active `SearchTokenProvider`.
  * This strategy is always available and serves as a fallback when other strategies fail.
- *
- * It tokenizes queries into hashes and matches against pre-indexed token hashes,
- * enabling search on encrypted fields without exposing plaintext to external services.
  */
 export class TokenSearchStrategy implements SearchStrategy {
   readonly id: SearchStrategyId = 'tokens'
   readonly name = 'Token Search'
   readonly priority = 10 // Lowest priority, always available as fallback
   readonly supportsIndexDocFilter = true
+  readonly supportsAccessTerms = true
 
   private readonly minMatchRatio: number
   private readonly defaultLimit: number
@@ -238,8 +190,6 @@ export class TokenSearchStrategy implements SearchStrategy {
       excludedEntityTypeSet.add(entityId)
     }
 
-    // The rows themselves stay in `search_tokens` — list routes and the query engines' encrypted
-    // like/ilike rewrite depend on them — so the exclusion is enforced here, at read time.
     const excludedEntityTypes = Array.from(excludedEntityTypeSet)
     const requestedEntityTypes = options.entityTypes?.length
       ? options.entityTypes.filter((entityType) => !excludedEntityTypes.includes(entityType))
@@ -252,28 +202,13 @@ export class TokenSearchStrategy implements SearchStrategy {
     const minMatches = Math.min(tokens.length, Math.max(1, Math.ceil(tokens.length * this.minMatchRatio)))
     const limit = options.limit ?? this.defaultLimit
 
-    // Entity types declared as platform-wide catalogues are indexed once, under the
-    // null tenant, so an exact tenant match alone would never return them. This is
-    // the same widening `fetchDocsBatch()` in ../lib/presenter-enricher.ts performs
-    // for the projection row, and the two must agree: a hit this predicate returns
-    // and the enricher's does not is a result with no title and no URL.
-    //
-    // Narrowed to the entity types the rest of this query can return, so the widening
-    // never reaches a row the caller was not going to be offered anyway — and gated on
-    // the declaration rather than on `tenant_id IS NULL`, which is also the stored
-    // scope of private tables with neither scope column (`directory:tenant`,
-    // `auth:user_role`).
     const globalEntityTypes = requestedEntityTypes
       ? requestedEntityTypes.filter((entityType) => globalTypes.has(entityType))
       : scope.tenantGlobalEntityTypes.filter((entityType) => !excludedEntityTypes.includes(entityType))
 
-    const { withSearchTokenStorageModeRetry } = await import('@open-mercato/shared/lib/search/storageMode')
-
     const blockedSet = new Set<string>(scope.blockedEntityTypes)
     const excludedSet = new Set<string>(excludedEntityTypes)
 
-    // Collect active declarative tokenParentSource entries (e.g. customer_person_profile -> customer_entity)
-    // so both `legacy_v1_with_shadow` and `compact_v2` search parent tokens cleanly during zero-downtime cutover.
     const parentSourceArms: Array<{
       profileEntityId: string
       parentEntityId: string
@@ -304,438 +239,64 @@ export class TokenSearchStrategy implements SearchStrategy {
       }
     }
 
-    const rows = await withSearchTokenStorageModeRetry(this.db, async (mode) => {
-      if (mode !== 'compact_v2') {
-        if (parentSourceArms.length > 0) {
-          const legacyArms: RawBuilder<unknown>[] = []
-          const directPredicates: RawBuilder<boolean>[] = [
-            sql<boolean>`st.token_hash = any(${sql.val(hashes)}::text[])`,
-          ]
-          if (globalEntityTypes.length === 0) {
-            directPredicates.push(sql<boolean>`st.tenant_id = ${options.tenantId}`)
-          } else {
-            directPredicates.push(sql<boolean>`(
-              st.tenant_id = ${options.tenantId}
-              or (st.tenant_id is null and st.entity_type = any(${sql.val(globalEntityTypes)}::text[]))
-            )`)
-          }
-          if (organizationIds) {
-            if (globalEntityTypes.length === 0) {
-              directPredicates.push(sql<boolean>`st.organization_id = any(${sql.val(organizationIds)}::uuid[])`)
-            } else {
-              directPredicates.push(sql<boolean>`(
-                st.organization_id = any(${sql.val(organizationIds)}::uuid[])
-                or (st.organization_id is null and st.tenant_id is null and st.entity_type = any(${sql.val(globalEntityTypes)}::text[]))
-              )`)
-            }
-          }
-          if (requestedEntityTypes?.length) {
-            directPredicates.push(sql<boolean>`st.entity_type = any(${sql.val(requestedEntityTypes)}::text[])`)
-          } else if (excludedEntityTypes.length) {
-            directPredicates.push(sql<boolean>`not (st.entity_type = any(${sql.val(excludedEntityTypes)}::text[]))`)
-          }
-          if (scope.blockedEntityTypes.length) {
-            directPredicates.push(sql<boolean>`not (st.entity_type = any(${sql.val(Array.from(scope.blockedEntityTypes))}::text[]))`)
-          }
-          legacyArms.push(sql`
-            select
-              st.entity_type as entity_type,
-              st.entity_id as entity_id,
-              st.organization_id as organization_id,
-              st.tenant_id as tenant_id,
-              st.token_hash as token_hash
-            from search_tokens as st
-            where ${sql.join(directPredicates, sql` and `)}
-          `)
-
-          for (const arm of parentSourceArms) {
-            const parentPredicates: RawBuilder<boolean>[] = [
-              sql<boolean>`st.tenant_id = ${options.tenantId}`,
-              sql<boolean>`st.entity_type = ${arm.parentEntityId}`,
-              sql<boolean>`st.token_hash = any(${sql.val(hashes)}::text[])`,
-              sql<boolean>`p.tenant_id = ${options.tenantId}`,
-              sql<boolean>`st.organization_id is not distinct from p.organization_id`,
-            ]
-            if (organizationIds) {
-              parentPredicates.push(sql<boolean>`st.organization_id = any(${sql.val(organizationIds)}::uuid[])`)
-              parentPredicates.push(sql<boolean>`p.organization_id = any(${sql.val(organizationIds)}::uuid[])`)
-            }
-            legacyArms.push(sql`
-              select
-                ${arm.profileEntityId}::text as entity_type,
-                ${sql.ref(`p.${arm.profileIdColumn}`)}::text as entity_id,
-                p.organization_id as organization_id,
-                p.tenant_id as tenant_id,
-                st.token_hash as token_hash
-              from search_tokens as st
-              inner join ${sql.table(arm.joinTable)} as p
-                on ${sql.ref(`p.${arm.parentIdColumn}`)}::text = st.entity_id
-              where ${sql.join(parentPredicates, sql` and `)}
-            `)
-          }
-
-          const legacyOuterPredicates: RawBuilder<boolean>[] = [
-            buildQueryIndexSearchScopePredicate(
-              scope,
-              {
-                entityTypeRef: 'combined.entity_type',
-                recordIdRef: 'combined.entity_id',
-                organizationIdRef: 'combined.organization_id',
-              },
-              options.tenantId,
-            ),
-          ]
-          if (scope.blockedEntityTypes.length > 0) {
-            legacyOuterPredicates.push(
-              sql<boolean>`not (combined.entity_type = any(${sql.val(Array.from(scope.blockedEntityTypes))}::text[]))`,
-            )
-          }
-          if (options.indexDocFilter) {
-            legacyOuterPredicates.push(
-              buildIndexDocFilterExists(options.indexDocFilter, {
-                entityTypeRef: 'combined.entity_type',
-                recordIdRef: 'combined.entity_id',
-                tenantIdRef: 'combined.tenant_id',
-                tenantGlobalEntityTypes: globalEntityTypes,
-              }),
-            )
-          }
-          const legacyOffsetClause = options.offset !== undefined ? sql` offset ${options.offset}` : sql``
-          const legacyUnionResult = await sql<{
-            entity_type: string
-            entity_id: string
-            organization_id: string | null
-            match_count: string | number
-          }>`
-            select
-              combined.entity_type as entity_type,
-              combined.entity_id as entity_id,
-              combined.organization_id as organization_id,
-              count(distinct combined.token_hash) as match_count
-            from (${sql.join(legacyArms, sql` union all `)}) as combined
-            where ${sql.join(legacyOuterPredicates, sql` and `)}
-            group by combined.entity_type, combined.entity_id, combined.organization_id, combined.tenant_id
-            order by count(distinct combined.token_hash) desc, combined.entity_type, combined.entity_id, combined.organization_id
-            limit ${limit}${legacyOffsetClause}
-          `.execute(this.db)
-          return legacyUnionResult.rows
-        }
-
-        let queryBuilder = this.db
-          .selectFrom('search_tokens' as any)
-          .select([
-            'entity_type' as any,
-            'entity_id' as any,
-            'organization_id' as any,
-            sql<string>`count(distinct token_hash)`.as('match_count'),
-          ])
-          .where('token_hash' as any, 'in', hashes)
-          .where(buildQueryIndexSearchScopePredicate(scope, { entityTypeRef: 'search_tokens.entity_type', recordIdRef: 'search_tokens.entity_id', organizationIdRef: 'search_tokens.organization_id' }, options.tenantId))
-          .where((eb) => (globalEntityTypes.length === 0
-            ? eb('tenant_id' as any, '=', options.tenantId)
-            : eb.or([
-              eb('tenant_id' as any, '=', options.tenantId),
-              eb.and([
-                eb('tenant_id' as any, 'is', null),
-                eb('entity_type' as any, 'in', globalEntityTypes),
-              ]),
-            ])))
-          .groupBy(['entity_type' as any, 'entity_id' as any, 'organization_id' as any])
-          .orderBy(sql`count(distinct token_hash) desc`)
-          .orderBy('entity_type')
-          .orderBy('entity_id')
-          .orderBy('organization_id')
-          .limit(limit)
-
-        if (options.offset !== undefined) {
-          queryBuilder = queryBuilder.offset(options.offset)
-        }
-
-        if (scope.blockedEntityTypes.length) {
-          queryBuilder = queryBuilder.where((expression) => expression('entity_type', 'not in', [...scope.blockedEntityTypes]))
-        }
-
-        // A declared catalogue's canonical tokens carry no organization either, so the
-        // organization filter takes the same declaration-gated branch, narrowed to the fully
-        // unscoped row: `SearchService` passes the selected organization even for a superadmin,
-        // and an organization-only predicate would drop every catalogue hit.
-        if (organizationIds) {
-          queryBuilder = queryBuilder.where((eb) => (globalEntityTypes.length === 0
-            ? eb('organization_id' as any, 'in', organizationIds)
-            : eb.or([
-              eb('organization_id' as any, 'in', organizationIds),
-              eb.and([
-                eb('organization_id' as any, 'is', null),
-                eb('tenant_id' as any, 'is', null),
-                eb('entity_type' as any, 'in', globalEntityTypes),
-              ]),
-            ])))
-        }
-
-        if (requestedEntityTypes?.length) {
-          queryBuilder = queryBuilder.where('entity_type' as any, 'in', requestedEntityTypes)
-        } else if (excludedEntityTypes.length) {
-          queryBuilder = queryBuilder.where('entity_type' as any, 'not in', excludedEntityTypes)
-        }
-
-        if (options.indexDocFilter) {
-          queryBuilder = queryBuilder.where(
-            buildIndexDocFilterExists(options.indexDocFilter, {
-              entityTypeRef: 'search_tokens.entity_type',
-              recordIdRef: 'search_tokens.entity_id',
-              tenantIdRef: 'search_tokens.tenant_id',
-              tenantGlobalEntityTypes: globalEntityTypes,
-            }),
-          )
-        }
-
-        return await queryBuilder.execute() as Array<{
-          entity_type: string
-          entity_id: string
-          organization_id: string | null
-          match_count: string | number
-        }>
-      }
-
-      const { lookupSearchTokenEntityTypeIds } = await import('@open-mercato/shared/lib/search/dictionary')
-      const { hashSearchTokenCandidates, resolveSearchTokenReadKeys } = await import('@open-mercato/shared/lib/search/tokenKey')
-
-      const namesToLookup = new Set<string>([
-        ...excludedEntityTypes,
-        ...scope.blockedEntityTypes,
-        ...globalEntityTypes,
-        ...(requestedEntityTypes ?? []),
-        ...parentSourceArms.map((entry) => entry.parentEntityId),
-      ])
-      const entityTypeIds = namesToLookup.size > 0
-        ? await lookupSearchTokenEntityTypeIds(this.db, namesToLookup)
-        : new Map<string, number>()
-
-      const arms: RawBuilder<unknown>[] = []
-
-      // Determine whether Arm 1 (tenant direct) or Arm 2 (tokenParentSource) can produce rows.
-      const requestedTenantTypes = requestedEntityTypes?.filter(
-        (entityType) => !blockedSet.has(entityType) && !globalTypes.has(entityType),
-      )
-      const requestedTenantTypeIds = requestedTenantTypes
-        ? requestedTenantTypes
-            .map((entityType) => entityTypeIds.get(entityType))
-            .filter((id): id is number => id !== undefined)
-        : null
-      const activeParentArms = parentSourceArms
-        .map((entry) => ({
-          ...entry,
-          parentTypeId: entityTypeIds.get(entry.parentEntityId),
-        }))
-        .filter((entry): entry is typeof entry & { parentTypeId: number } => entry.parentTypeId !== undefined)
-
-      const needsTenantDirectArm = requestedTenantTypeIds === null || requestedTenantTypeIds.length > 0
-      const needsTenantKeys = needsTenantDirectArm || activeParentArms.length > 0
-
-      if (needsTenantKeys) {
-        const tenantReadKeys = await resolveSearchTokenReadKeys({ tenantId: options.tenantId }, this.keyDeps)
-        const { allHashes: tenantAllHashes, hashesByWord: tenantHashesByWord } = hashSearchTokenCandidates(
-          tokens,
-          tenantReadKeys,
-        )
-        if (tenantAllHashes.length > 0) {
-          const tenantWordSlot = buildWordSlotExpr(sql.ref('st.token_hash'), tenantHashesByWord)
-
-          // Arm 1: Tenant direct tokens
-          if (needsTenantDirectArm) {
-            const directPredicates: RawBuilder<boolean>[] = [
-              sql<boolean>`st.tenant_id = ${options.tenantId}`,
-              sql<boolean>`st.token_hash = any(${sql.val(tenantAllHashes)}::bigint[])`,
-            ]
-            if (organizationIds) {
-              directPredicates.push(sql<boolean>`st.organization_id = any(${sql.val(organizationIds)}::uuid[])`)
-            }
-            if (requestedTenantTypeIds !== null) {
-              directPredicates.push(sql<boolean>`st.entity_type = any(${sql.val(requestedTenantTypeIds)}::smallint[])`)
-            } else {
-              const disallowedIds = Array.from(new Set([
-                ...excludedEntityTypes,
-                ...scope.blockedEntityTypes,
-              ]))
-                .map((entityType) => entityTypeIds.get(entityType))
-                .filter((id): id is number => id !== undefined)
-              if (disallowedIds.length > 0) {
-                directPredicates.push(sql<boolean>`not (st.entity_type = any(${sql.val(disallowedIds)}::smallint[]))`)
-              }
-            }
-            arms.push(sql`
-              select
-                et.name as entity_type,
-                st.entity_id as entity_id,
-                st.organization_id as organization_id,
-                st.tenant_id as tenant_id,
-                ${tenantWordSlot} as word_slot
-              from search_tokens as st
-              inner join search_token_entity_types as et on et.id = st.entity_type
-              where ${sql.join(directPredicates, sql` and `)}
-            `)
-          }
-
-          // Arm 2: Tenant declarative tokenParentSource arms (e.g. customer_entity -> profile rows)
-          for (const arm of activeParentArms) {
-            const parentPredicates: RawBuilder<boolean>[] = [
-              sql<boolean>`st.tenant_id = ${options.tenantId}`,
-              sql<boolean>`st.entity_type = ${arm.parentTypeId}::smallint`,
-              sql<boolean>`st.token_hash = any(${sql.val(tenantAllHashes)}::bigint[])`,
-              sql<boolean>`p.tenant_id = ${options.tenantId}`,
-              sql<boolean>`st.organization_id is not distinct from p.organization_id`,
-            ]
-            if (organizationIds) {
-              parentPredicates.push(sql<boolean>`st.organization_id = any(${sql.val(organizationIds)}::uuid[])`)
-              parentPredicates.push(sql<boolean>`p.organization_id = any(${sql.val(organizationIds)}::uuid[])`)
-            }
-            arms.push(sql`
-              select
-                ${arm.profileEntityId}::text as entity_type,
-                ${sql.ref(`p.${arm.profileIdColumn}`)} as entity_id,
-                p.organization_id as organization_id,
-                p.tenant_id as tenant_id,
-                ${tenantWordSlot} as word_slot
-              from search_tokens as st
-              inner join ${sql.table(arm.joinTable)} as p
-                on ${sql.ref(`p.${arm.parentIdColumn}`)} = st.entity_id
-              where ${sql.join(parentPredicates, sql` and `)}
-            `)
-          }
-        }
-      }
-
-      // Arm 3: Platform-wide global catalogue tokens (`tenant_id IS NULL`, instance HKDF key)
-      const globalTypeIds = globalEntityTypes
-        .filter((entityType) => !blockedSet.has(entityType))
-        .map((entityType) => entityTypeIds.get(entityType))
-        .filter((id): id is number => id !== undefined)
-      if (globalTypeIds.length > 0) {
-        const instanceReadKeys = await resolveSearchTokenReadKeys({ tenantId: null }, this.keyDeps)
-        const { allHashes: instanceAllHashes, hashesByWord: instanceHashesByWord } = hashSearchTokenCandidates(
-          tokens,
-          instanceReadKeys,
-        )
-        if (instanceAllHashes.length > 0) {
-          const instanceWordSlot = buildWordSlotExpr(sql.ref('st.token_hash'), instanceHashesByWord)
-          const globalPredicates: RawBuilder<boolean>[] = [
-            sql<boolean>`st.tenant_id is null`,
-            sql<boolean>`st.token_hash = any(${sql.val(instanceAllHashes)}::bigint[])`,
-            sql<boolean>`st.entity_type = any(${sql.val(globalTypeIds)}::smallint[])`,
-          ]
-          if (organizationIds) {
-            globalPredicates.push(sql<boolean>`st.organization_id is null`)
-          }
-          arms.push(sql`
-            select
-              et.name as entity_type,
-              st.entity_id as entity_id,
-              st.organization_id as organization_id,
-              st.tenant_id as tenant_id,
-              ${instanceWordSlot} as word_slot
-            from search_tokens as st
-            inner join search_token_entity_types as et on et.id = st.entity_type
-            where ${sql.join(globalPredicates, sql` and `)}
-          `)
-        }
-      }
-
-      if (arms.length === 0) return []
-
-      const unionSql = sql.join(arms, sql` union all `)
-      const outerPredicates: RawBuilder<boolean>[] = [
+    const candidates = await getActiveSearchTokenProvider().searchRankedCandidates(this.db, {
+      tenantId: options.tenantId,
+      organizationIds,
+      tokens,
+      legacyHashes: hashes,
+      requestedEntityTypes,
+      excludedEntityTypes,
+      blockedEntityTypes: scope.blockedEntityTypes,
+      globalEntityTypes,
+      parentSourceArms,
+      limit,
+      offset: options.offset,
+      keyDeps: this.keyDeps,
+      buildEligibilityPredicate: (projection) =>
         buildQueryIndexSearchScopePredicate(
           scope,
           {
-            entityTypeRef: 'combined.entity_type',
-            recordIdRef: 'combined.entity_id',
-            organizationIdRef: 'combined.organization_id',
+            entityTypeRef: projection.entityTypeRef,
+            recordIdRef: projection.recordIdRef,
+            organizationIdRef: projection.organizationIdRef,
           },
           options.tenantId,
         ),
-      ]
-      if (scope.blockedEntityTypes.length > 0) {
-        outerPredicates.push(
-          sql<boolean>`not (combined.entity_type = any(${sql.val(Array.from(scope.blockedEntityTypes))}::text[]))`,
-        )
-      }
-      if (!requestedEntityTypes?.length && excludedEntityTypes.length > 0) {
-        outerPredicates.push(
-          sql<boolean>`not (combined.entity_type = any(${sql.val(excludedEntityTypes)}::text[]))`,
-        )
-      }
-      if (options.indexDocFilter) {
-        outerPredicates.push(
-          buildIndexDocFilterExists(options.indexDocFilter, {
-            entityTypeRef: 'combined.entity_type',
-            recordIdRef: 'combined.entity_id',
-            tenantIdRef: 'combined.tenant_id',
-            tenantGlobalEntityTypes: globalEntityTypes,
-          }),
-        )
-      }
-
-      const offsetClause = options.offset !== undefined ? sql` offset ${options.offset}` : sql``
-      const result = await sql<{
-        entity_type: string
-        entity_id: string
-        organization_id: string | null
-        match_count: string | number
-      }>`
-        select
-          combined.entity_type as entity_type,
-          combined.entity_id::text as entity_id,
-          combined.organization_id as organization_id,
-          count(distinct combined.word_slot) as match_count
-        from (${unionSql}) as combined
-        where ${sql.join(outerPredicates, sql` and `)}
-        group by combined.entity_type, combined.entity_id, combined.organization_id, combined.tenant_id
-        order by count(distinct combined.word_slot) desc, combined.entity_type, combined.entity_id, combined.organization_id
-        limit ${limit}${offsetClause}
-      `.execute(this.db)
-
-      return result.rows
+      ...(options.indexDocFilter
+        ? {
+            buildIndexDocPredicate: (projection) =>
+              buildIndexDocFilterExists(options.indexDocFilter!, {
+                entityTypeRef: projection.entityTypeRef,
+                recordIdRef: projection.recordIdRef,
+                tenantIdRef: projection.tenantIdRef,
+                tenantGlobalEntityTypes: globalEntityTypes,
+              }),
+          }
+        : {}),
+      ...(options.accessRestrictions?.length
+        ? {
+            buildAccessPredicate: (projection) =>
+              buildSearchAccessPredicate(options.accessRestrictions, {
+                entityTypeRef: projection.entityTypeRef,
+                recordIdRef: projection.recordIdRef,
+                recordIdIsUuid: projection.recordIdIsUuid,
+              }) ?? sql<boolean>`true`,
+          }
+        : {}),
     })
 
-    // Rows arrive best-first, so the full matches are a prefix of the page. The partial ones are
-    // flagged, not dropped: whether any full match is left can only be decided after the per-record
-    // visibility filters that run downstream (`preferFullMatches`).
-    return rows.map((row) => {
-      const matchCount = typeof row.match_count === 'string' ? parseInt(row.match_count, 10) : row.match_count
-      return {
-        entityId: row.entity_type as EntityId,
-        recordId: row.entity_id,
-        score: matchCount / tokens.length,
-        source: this.id,
-        organizationId: row.organization_id ?? null,
-        ...(matchCount < minMatches ? { partialMatch: true } : {}),
-      }
-    })
+    return candidates.map((candidate) => ({
+      entityId: candidate.entityType as EntityId,
+      recordId: candidate.recordId,
+      score: candidate.matchCount / tokens.length,
+      source: this.id,
+      organizationId: candidate.organizationId,
+      ...(candidate.matchCount < minMatches ? { partialMatch: true } : {}),
+    }))
   }
 
   private isInTransaction(): boolean {
     return (this.db as { isTransaction?: boolean }).isTransaction === true
-  }
-
-  private asTransactionalBatchExecutor(): Kysely<any> {
-    if (!this.isInTransaction()) return this.db
-    const existingTrx = this.db
-    const passthroughTransactionBuilder = {
-      setIsolationLevel: () => passthroughTransactionBuilder,
-      setAccessMode: () => passthroughTransactionBuilder,
-      execute: async <T>(callback: (trx: Transaction<any>) => Promise<T>): Promise<T> =>
-        callback(existingTrx as unknown as Transaction<any>),
-    }
-    return new Proxy(existingTrx, {
-      get(target, prop) {
-        if (prop === 'transaction') {
-          return () => passthroughTransactionBuilder
-        }
-        // Pass `target` (not Proxy receiver) so Kysely/Transaction `#props` getters work.
-        const value = Reflect.get(target, prop, target)
-        return typeof value === 'function' ? value.bind(target) : value
-      },
-    })
   }
 
   private async resolvePolicyMetadataForDocs(
@@ -780,7 +341,7 @@ export class TokenSearchStrategy implements SearchStrategy {
     }
 
     const defIndexByEntity = new Map<string, ReturnType<typeof buildCustomFieldDefinitionIndexFromRows> | null>()
-    const typedDb = this.db as unknown as Kysely<SearchTokensPurgeDatabase>
+    const typedDb = this.db as unknown as Kysely<CustomFieldDefsDatabase>
     const inTransaction = this.isInTransaction()
     const canUseSavepoint = inTransaction && typeof (typedDb as { getExecutor?: unknown })?.getExecutor === 'function'
     for (const [entityType, bucket] of cfKeysByEntity.entries()) {
@@ -958,7 +519,6 @@ export class TokenSearchStrategy implements SearchStrategy {
   }
 
   async index(record: IndexableRecord): Promise<void> {
-    // Dynamically import to avoid circular dependencies
     const { replaceSearchTokensForRecord } = await import(
       '@open-mercato/core/modules/query_index/lib/search-tokens'
     )
@@ -992,7 +552,6 @@ export class TokenSearchStrategy implements SearchStrategy {
   }
 
   async delete(entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
-    // Dynamically import to avoid circular dependencies
     const { deleteSearchTokensForRecord } = await import(
       '@open-mercato/core/modules/query_index/lib/search-tokens'
     )
@@ -1036,7 +595,8 @@ export class TokenSearchStrategy implements SearchStrategy {
     }))
 
     if (payloads.length) {
-      await replaceSearchTokensForBatch(this.asTransactionalBatchExecutor(), payloads, {
+      await replaceSearchTokensForBatch(this.db, payloads, {
+        ...(this.isInTransaction() ? { trx: this.db } : {}),
         scopeDeleteToDocFields: true,
       })
     }
@@ -1045,106 +605,11 @@ export class TokenSearchStrategy implements SearchStrategy {
   async purge(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void> {
     const normalizedOrganizationId =
       typeof organizationId === 'string' && organizationId.trim().length > 0 ? organizationId.trim() : null
-    const { lookupSearchTokenEntityTypeId } = await import('@open-mercato/shared/lib/search/dictionary')
-    const { withSearchTokenStorageModeRetry } = await import('@open-mercato/shared/lib/search/storageMode')
-    const typedDb = this.db as unknown as Kysely<SearchTokensPurgeDatabase>
-
-    const deleteFromTable = async (
-      executor: Kysely<SearchTokensPurgeDatabase> | Transaction<SearchTokensPurgeDatabase>,
-      tableName: 'search_tokens' | 'search_tokens_v2',
-      entityTypeValue: string | number,
-      entityIds?: readonly string[],
-    ): Promise<void> => {
-      let query = executor.deleteFrom(tableName)
-      query = typeof entityTypeValue === 'number'
-        ? query.where(sql<boolean>`entity_type = ${entityTypeValue}::smallint`)
-        : query.where('entity_type', '=', entityTypeValue)
-      query = query.where('tenant_id', '=', tenantId)
-      if (normalizedOrganizationId !== null) {
-        query = query.where('organization_id', '=', normalizedOrganizationId)
-      }
-      if (entityIds?.length) {
-        query = query.where('entity_id', 'in', Array.from(entityIds))
-      }
-      await query.execute()
-    }
-
-    const purgeCompactTableLocked = async (
-      tableName: 'search_tokens' | 'search_tokens_v2',
-      entityTypeId: number,
-    ): Promise<void> => {
-      const {
-        acquireSearchTokenShadowLocks,
-        isSearchTokenUuid,
-        normalizeSearchTokenUuid,
-        runReadCommittedTransaction,
-      } = await import('@open-mercato/core/modules/query_index/lib/search-tokens')
-      const COMPACT_PURGE_LOCK_BATCH_SIZE = 500
-      let cursorId: string | null = null
-      while (true) {
-        let idQuery = typedDb
-          .selectFrom(tableName)
-          .select('entity_id')
-          .distinct()
-          .where(sql<boolean>`entity_type = ${entityTypeId}::smallint`)
-          .where('tenant_id', '=', tenantId)
-        if (normalizedOrganizationId !== null) {
-          idQuery = idQuery.where('organization_id', '=', normalizedOrganizationId)
-        }
-        if (cursorId !== null) {
-          idQuery = idQuery.where('entity_id', '>', cursorId)
-        }
-        const idRows = await idQuery
-          .orderBy('entity_id', 'asc')
-          .limit(COMPACT_PURGE_LOCK_BATCH_SIZE)
-          .execute()
-        if (!idRows.length) break
-
-        cursorId = normalizeSearchTokenUuid(String(idRows[idRows.length - 1]!.entity_id))
-        const candidateIds = idRows
-          .map((row) => String(row.entity_id))
-          .filter((id) => isSearchTokenUuid(id))
-          .map((id) => normalizeSearchTokenUuid(id))
-
-        if (candidateIds.length > 0) {
-          const deleteLockedBatch = async (
-            trx: Kysely<SearchTokensPurgeDatabase> | Transaction<SearchTokensPurgeDatabase>,
-          ): Promise<void> => {
-            await acquireSearchTokenShadowLocks(trx as unknown as Kysely<any>, entityId, candidateIds)
-            await deleteFromTable(trx, tableName, entityTypeId, candidateIds)
-          }
-          if (this.isInTransaction()) {
-            await deleteLockedBatch(typedDb)
-          } else {
-            await runReadCommittedTransaction(typedDb as unknown as Kysely<any>, async (trx) => {
-              await deleteLockedBatch(trx as unknown as Transaction<SearchTokensPurgeDatabase>)
-            })
-          }
-        }
-
-        if (idRows.length < COMPACT_PURGE_LOCK_BATCH_SIZE) break
-      }
-    }
-
-    await withSearchTokenStorageModeRetry(typedDb, async (mode) => {
-      if (mode === 'compact_v2') {
-        const entityTypeId = await lookupSearchTokenEntityTypeId(typedDb, entityId, {
-          bypassNegativeCache: true,
-        })
-        if (entityTypeId === null) return
-        await purgeCompactTableLocked('search_tokens', entityTypeId)
-        return
-      }
-
-      await deleteFromTable(typedDb, 'search_tokens', entityId)
-      if (mode === 'legacy_v1_with_shadow') {
-        const entityTypeId = await lookupSearchTokenEntityTypeId(typedDb, entityId, {
-          bypassNegativeCache: true,
-        })
-        if (entityTypeId !== null) {
-          await purgeCompactTableLocked('search_tokens_v2', entityTypeId)
-        }
-      }
+    await getActiveSearchTokenProvider().purgeEntity(this.db, {
+      entityType: entityId,
+      tenantId,
+      organizationId: normalizedOrganizationId,
+      ...(this.isInTransaction() ? { trx: this.db } : {}),
     })
   }
 }

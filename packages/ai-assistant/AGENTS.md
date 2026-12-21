@@ -356,6 +356,7 @@ The unified AI runtime picks the first configured provider from `llmProviderRegi
 | `OLLAMA_API_KEY` | Ollama (local) | `llama3.3` | `OLLAMA_BASE_URL` |
 | `OPENROUTER_API_KEY` | OpenRouter | `meta-llama/llama-3.3-70b-instruct` | `OPENROUTER_BASE_URL` |
 | `LM_STUDIO_API_KEY` | LM Studio (local) | *(empty — auto-detects loaded model)* | `LM_STUDIO_BASE_URL` |
+| `CHEAPER_INFERENCE_API_KEY` | Cheaper Inference | `gpt-5.4-mini` | `CHEAPER_INFERENCE_BASE_URL` |
 
 At least one MUST be set, else the runtime throws `AiModelFactoryError` (`code: 'no_provider_configured'`) on first invocation. Full matrix: `/framework/ai-assistant/overview`.
 
@@ -371,7 +372,7 @@ Process-wide defaults (Phase 0 of spec
 
 | Variable | Purpose |
 |----------|---------|
-| `OM_AI_PROVIDER` | Optional. Names the registered provider id to prefer when multiple are configured. Provider-only preferences can fall through when unconfigured; when paired with `OM_AI_MODEL`, the named provider must be configured. Built-in ids: `anthropic`, `google`, `openai`, `deepinfra`, `atlas-cloud`, `groq`, `together`, `fireworks`, `azure`, `litellm`, `ollama`, `openrouter`, `lm-studio`. The legacy `OPENCODE_PROVIDER` env is read as a backward-compatibility fallback. |
+| `OM_AI_PROVIDER` | Optional. Names the registered provider id to prefer when multiple are configured. Provider-only preferences can fall through when unconfigured; when paired with `OM_AI_MODEL`, the named provider must be configured. Built-in ids: `anthropic`, `google`, `openai`, `deepinfra`, `atlas-cloud`, `groq`, `together`, `fireworks`, `azure`, `litellm`, `ollama`, `openrouter`, `lm-studio`, `cheaperinference`. The legacy `OPENCODE_PROVIDER` env is read as a backward-compatibility fallback. |
 | `OM_AI_MODEL` | Optional. Process-wide model id used when neither caller override, `OM_AI_<MODULE>_MODEL`, nor `agentDefaultModel` applies. Slash-qualified ids (e.g. `openai/gpt-5-mini`) consume the provider axis at the same step — DeepInfra ids that already contain slashes (`meta-llama/Llama-3.3-70B-Instruct-Turbo`) stay intact via the registry-membership guard. The legacy `OPENCODE_MODEL` env is read as a backward-compatibility fallback. |
 
 `OM_AI_*` are the canonical names; the legacy `OPENCODE_PROVIDER` / `OPENCODE_MODEL` envs stay bound to the OpenCode Code Mode stack and are also honored here as backward-compatibility fallbacks — see "Coexistence with OpenCode Code Mode" below.
@@ -1191,21 +1192,7 @@ When modifying token storage, follow these column constraints:
 
 ### Inject Tokens Into Messages
 
-When a new chat session starts, the backend injects a system instruction. Follow this pattern:
-
-```typescript
-// packages/ai-assistant/src/modules/ai_assistant/api/chat/route.ts
-let messageToSend = ''
-if (!sessionId) {
-  messageToSend = `${CHAT_SYSTEM_INSTRUCTIONS}\n\n`
-}
-if (sessionToken) {
-  messageToSend += `[Session Authorization: ${sessionToken}. Include "_sessionToken": "${sessionToken}" in EVERY tool call.]\n\n`
-}
-messageToSend += lastUserMessage
-```
-
-MUST NOT remove or modify the system instruction format — the AI agent depends on this exact phrasing.
+When a new chat session starts, the backend injects the token instruction once, alongside the system prompt. MUST NOT remove the `_sessionToken` tool-call instruction. MUST keep it paired with its non-disclosure/anti-exfiltration directive — the token is a replayable bearer credential in model-visible text, so prompt injection could otherwise steer the model into echoing it (#3807; defense-in-depth only).
 
 ### Inject Tokens Into Tool Schemas
 
@@ -1382,36 +1369,17 @@ MUST use `.passthrough()` — without it, `_sessionToken` gets stripped by Zod v
 
 ### Apply Per-Tool ACL Checks
 
-Each tool call MUST validate permissions using the session's ACL:
-
-```typescript
-// http-server.ts
-if (tool.requiredFeatures?.length) {
-  const hasAccess = hasRequiredFeatures(
-    tool.requiredFeatures,
-    effectiveContext.userFeatures,
-    effectiveContext.isSuperAdmin
-  )
-  if (!hasAccess) {
-    return {
-      content: [{ type: 'text', text: JSON.stringify({
-        error: `Insufficient permissions for tool "${tool.name}". Required: ${tool.requiredFeatures.join(', ')}`,
-        code: 'UNAUTHORIZED'
-      })}],
-      isError: true
-    }
-  }
-}
-```
+Each tool call MUST check `hasRequiredFeatures(tool.requiredFeatures, effectiveContext.userFeatures, effectiveContext.isSuperAdmin)` and return `isError: true` with `code: 'UNAUTHORIZED'` on denial.
 
 ### Exposure, List Filtering, Audit and Approval Mode
 
 Full reference: [`mcp.mdx`](../../apps/docs/docs/framework/ai-assistant/mcp.mdx) → "Exposure, audit and mutation modes".
 
-- MUST resolve exposure through `resolveMcpExposureConfig` (CLI flag > `OM_MCP_*` env > default) and filter with `isToolExposed` / `filterToolsForCaller` (`lib/mcp-exposure.ts`) in all three servers — never re-implement allow/deny or feature filtering inline.
-- `mcp:serve-http` registers per request only tools passing exposure + the list principal's ACL (session user from `x-om-session-token`, else the API key's ACL), so `tools/list` == callable set; per-call ACL still runs.
-- MUST audit every `tools/call` and `/tools/execute` via `recordMcpToolCall` (`lib/mcp-audit.ts`, `access_logs` kind `ai_assistant.mcp_tool_call`): best-effort, bounded, argument names only (never values), correlation id from `x-correlation-id` echoed as `_meta.correlationId`.
-- MUST pass `channel` + `mutationMode` to `executeTool` from MCP/tools-api callers. `deny` hides and refuses mutations (`MUTATION_REQUIRES_APPROVAL`); `approval` queues an `ai_pending_actions` row (`channel` `mcp`/`tools-api`) and never runs the handler. Raw-tool rows are re-checked at confirm (`tool_not_exposed`, `approver_features_denied`, `requester_revoked`, `requester_features_denied`) and executed as the approver. Chat rows stay owner-only; MCP rows are owner-or-approver (`ai_assistant.pending_actions.approve`).
+- MUST resolve exposure via `resolveMcpExposureConfig` (CLI > `OM_MCP_*` > default) and filter with `isToolExposed` / `filterToolsForCaller` (`lib/mcp-exposure.ts`) in all three servers.
+- `mcp:serve-http` registers per request only tools passing exposure + list-principal ACL (`x-om-session-token`, else API key ACL), so `tools/list` == callable set; per-call ACL still runs.
+- MUST audit every `tools/call` and `/tools/execute` via `recordMcpToolCall` (`lib/mcp-audit.ts`, kind `ai_assistant.mcp_tool_call`): best-effort, bounded, arg names only, `x-correlation-id` echoed as `_meta.correlationId`.
+- MUST record MCP HTTP transport auth rejections (`lib/mcp-audit.ts`): bad `x-om-session-token` on a valid API key writes a bounded tenant-scoped `access_logs` row via `recordMcpTransportAuthFailure` (kind `ai_assistant.mcp_transport_auth`, never logging the token); missing/bad/throttled API keys emit a rate-limited `warn` + metric via `logTransportAuthRejection` (`keyPrefix` only when matching `^omk_[0-9a-f]{8}$`, no pre-auth DB writes).
+- MUST pass `channel` + `mutationMode` to `executeTool` from MCP/tools-api callers. `deny` hides and refuses mutations (`MUTATION_REQUIRES_APPROVAL`); `approval` queues `ai_pending_actions` (`channel` `mcp`/`tools-api`) without running the handler; confirm re-checks exposure, approver and requester (`tool_not_exposed`, `approver_features_denied`, `requester_revoked`, `requester_features_denied`) and runs as approver. Chat rows stay owner-only; MCP rows are owner-or-approver (`ai_assistant.pending_actions.approve`).
 
 ### Agent Tools
 

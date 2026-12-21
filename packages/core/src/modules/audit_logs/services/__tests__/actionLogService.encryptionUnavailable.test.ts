@@ -75,6 +75,24 @@ describe('ActionLogService during a key outage (D37)', () => {
     else process.env.TENANT_DATA_ENCRYPTION = previousToggle
   })
 
+  it('decrypts an undo lookup without changing the managed snapshot', async () => {
+    const managedEntry = { tenantId, organizationId, snapshotBefore: CIPHERTEXT }
+    const plaintext = { label: 'previous value' }
+    const encryption = {
+      isEnabled: () => true,
+      getReadDeks: async () => [],
+      decryptEntityPayload: jest.fn().mockResolvedValue({ snapshotBefore: JSON.stringify(plaintext) }),
+    }
+    const em = { findOne: jest.fn().mockResolvedValue(managedEntry) }
+    const service = new ActionLogService(em as unknown as EntityManager, encryption as unknown as TenantDataEncryptionService)
+
+    await expect(service.findByUndoToken('undo-token')).resolves.toMatchObject({
+      snapshotBefore: plaintext,
+      snapshot_before: plaintext,
+    })
+    expect(managedEntry).toEqual({ tenantId, organizationId, snapshotBefore: CIPHERTEXT })
+  })
+
   it('a list read rethrows EncryptionUnavailableError instead of returning the stored ciphertext', async () => {
     const unavailable = new EncryptionUnavailableError()
     const service = listService(jest.fn().mockRejectedValue(unavailable))

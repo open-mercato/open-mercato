@@ -47,6 +47,10 @@ export function currentTenantBoundaryScope(): TenantBoundaryScope | undefined {
   return scope
 }
 
+export function runOutsideTenantBoundary<Result>(callback: () => Result): Result {
+  return storage().exit(callback)
+}
+
 export function peekTenantBoundaryScope(): TenantBoundaryScope | undefined {
   return storage().getStore()
 }

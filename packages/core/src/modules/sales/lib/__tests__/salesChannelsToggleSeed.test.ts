@@ -11,8 +11,9 @@ import { SALES_CHANNELS_TOGGLE_DEFINITION, seedSalesChannelsToggle } from '../sa
 
 const findOneWithDecryptionMock = jest.mocked(findOneWithDecryption)
 
-function createEm() {
+function createEm(hasFeatureToggle = true) {
   return {
+    getMetadata: () => ({ has: () => hasFeatureToggle }),
     persist: jest.fn(),
     create: jest.fn((_entity: unknown, data: unknown) => data),
     flush: jest.fn().mockResolvedValue(undefined),
@@ -22,6 +23,16 @@ function createEm() {
 describe('seedSalesChannelsToggle', () => {
   beforeEach(() => {
     findOneWithDecryptionMock.mockReset()
+  })
+
+  it('skips the toggle when Feature Toggles is absent', async () => {
+    const em = createEm(false)
+
+    await seedSalesChannelsToggle(em as never)
+
+    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+    expect(em.create).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
   it('registers the sales channels toggle when the definition row is missing', async () => {

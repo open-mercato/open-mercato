@@ -28,6 +28,7 @@ export type DealDetailPayload = {
     title: string
     description: string | null
     status: string | null
+    dealType?: string | null
     pipelineStage: string | null
     pipelineId: string | null
     pipelineStageId: string | null
@@ -35,8 +36,10 @@ export type DealDetailPayload = {
     valueCurrency: string | null
     probability: number | null
     expectedCloseAt: string | null
+    lastContactedAt?: string | null
     ownerUserId: string | null
     createdByUserId?: string | null
+    createdByName?: string | null
     source: string | null
     closureOutcome: 'won' | 'lost' | null
     lossReasonId: string | null

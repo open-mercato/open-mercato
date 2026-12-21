@@ -3,6 +3,7 @@
 // the post-run trace capture on success AND failure, a capture failure never
 // fails the run, and the model call runs under the provider budget.
 
+import { toolRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-registry'
 import { captureLogs } from './support/captureLogs'
 
 // Pulling in the agent runtime drags the ai_assistant tool registry with it,
@@ -26,15 +27,21 @@ jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory', (
 const createRunMock = jest.fn<Promise<string>, unknown[]>()
 const completeRunMock = jest.fn<Promise<void>, unknown[]>()
 const failRunMock = jest.fn<Promise<void>, unknown[]>()
+const cancelRunMock = jest.fn<Promise<void>, unknown[]>()
 const createProposalMock = jest.fn<Promise<void>, unknown[]>()
+const resolveCallerAclMock = jest.fn<Promise<{ features: string[]; isSuperAdmin: boolean }>, unknown[]>(
+  async () => ({ features: [], isSuperAdmin: false }),
+)
 jest.mock('../lib/runtime/persistence', () => ({
+  buildRunInvocationStamp: jest.requireActual('../lib/runtime/persistence').buildRunInvocationStamp,
   buildCommandContext: () => ({}),
   buildRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').buildRunAuditCorrelation,
   withRunAuditCorrelation: jest.requireActual('../lib/runtime/persistence').withRunAuditCorrelation,
-  resolveCallerAcl: async () => ({ features: [], isSuperAdmin: false }),
+  resolveCallerAcl: (...args: unknown[]) => resolveCallerAclMock(...args),
   createRun: (...args: unknown[]) => createRunMock(...args),
   completeRun: (...args: unknown[]) => completeRunMock(...args),
   failRun: (...args: unknown[]) => failRunMock(...args),
+  cancelRun: (...args: unknown[]) => cancelRunMock(...args),
   createProposal: (...args: unknown[]) => createProposalMock(...args),
   shapeResult: (kind: 'research' | 'proposal', data: unknown) => {
     const record = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
@@ -88,7 +95,15 @@ import { z } from 'zod'
 import { ARTIFACT_REFS } from '../lib/trace/artifactStore'
 import { agentProposalSchema, integrityRuleSchema, untrustedInputDeclSchema } from '../data/validators'
 import { resolveIntegritySet } from '../lib/guardrails/integrity/integritySets'
-import { AgentGuardrailBlockedError, AgentOutputInvalidError } from '../lib/runtime/errors'
+import {
+  AgentGuardrailBlockedError,
+  AgentOutputInvalidError,
+  AgentRunCancelledError,
+  AgentRunTimeoutError,
+} from '../lib/runtime/errors'
+import { OM_LLM_ATTRIBUTES, readLlmSpanMetadata } from '../lib/trace/genAiAttributes'
+import { STRUCTURED_OUTPUT_REPAIR_STEP_KIND } from '../lib/runtime/structuredOutputFailure'
+import { runStatusLabelKey, runStatusVariant } from '../components/cockpitStatus'
 import { AgentRuntimeService } from '../lib/runtime/agentRuntime'
 import { registerFileAgent, getAgentEntry, type AgentRegistryEntry } from '../lib/sdk/defineAgent'
 import { resetAgentAdmissionForTests } from '../lib/runtime/admission'
@@ -150,7 +165,9 @@ beforeEach(() => {
   createRunMock.mockReset().mockImplementation(async () => `run-${++runSeq}`)
   completeRunMock.mockReset().mockResolvedValue(undefined)
   failRunMock.mockReset().mockResolvedValue(undefined)
+  cancelRunMock.mockReset().mockResolvedValue(undefined)
   createProposalMock.mockReset().mockResolvedValue(undefined)
+  resolveCallerAclMock.mockReset().mockResolvedValue({ features: [], isSuperAdmin: false })
   captureNativeRunTraceMock.mockReset().mockResolvedValue(undefined)
   checkOutputMock.mockReset().mockResolvedValue({ result: 'pass', checks: [] })
   checkInputMock.mockReset().mockResolvedValue({ result: 'pass', checks: [] })
@@ -180,6 +197,58 @@ describe('native run stamping', () => {
     const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
     expect(createInput.runtime).toBe('native')
     expect(createInput.stampExternalRunIdFromId).toBe(true)
+  })
+
+  it('stamps invoker, principal, entry point and definition columns at creation even with trace capture off', async () => {
+    process.env.OM_AGENT_TRACE_CAPTURE = 'off'
+    registerNativeAgent('native.invocation_agent')
+    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
+
+    const service = makeService()
+    await service.run('native.invocation_agent', {}, {
+      ...runCtx,
+      invoker: {
+        kind: 'api_key',
+        apiKeyId: '11111111-1111-4111-8111-111111111111',
+        ownerUserId: '22222222-2222-4222-8222-222222222222',
+      },
+      runAs: {
+        agentPrincipalId: '33333333-3333-4333-8333-333333333333',
+        agentUserId: '44444444-4444-4444-8444-444444444444',
+        onBehalfOfUserId: '22222222-2222-4222-8222-222222222222',
+      },
+      entryPoint: 'ai_assistant',
+      channel: 'chat',
+      correlationId: 'corr-1',
+    })
+
+    expect(captureNativeRunTraceMock).not.toHaveBeenCalled()
+    const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
+    expect(createInput.definitionHash).toMatch(/^sha256:[0-9a-f]{64}$/)
+    expect(createInput.captureLevel).toBeNull()
+    expect(createInput.invocation).toEqual({
+      invokerKind: 'api_key',
+      invokerUserId: null,
+      invokerApiKeyId: '11111111-1111-4111-8111-111111111111',
+      invokerOwnerUserId: '22222222-2222-4222-8222-222222222222',
+      principalId: '33333333-3333-4333-8333-333333333333',
+      principalUserId: '44444444-4444-4444-8444-444444444444',
+      onBehalfOfUserId: '22222222-2222-4222-8222-222222222222',
+      entryPoint: 'ai_assistant',
+      channel: 'chat',
+      correlationId: 'corr-1',
+    })
+  })
+
+  it('stamps the resolved capture level when trace capture is on', async () => {
+    registerNativeAgent('native.capture_level_agent')
+    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
+
+    await makeService().run('native.capture_level_agent', {}, runCtx)
+
+    const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
+    expect(createInput.captureLevel).toEqual(expect.stringMatching(/^(off|metadata|full)$/))
+    expect(createInput.invocation).toMatchObject({ invokerKind: 'user', entryPoint: null, channel: null })
   })
 
   it('invokes ctx.onRunPersisted with the created run id, and a throwing hook never fails the run', async () => {
@@ -279,30 +348,6 @@ describe('native run stamping', () => {
       agentId: 'native.correlation_bare_agent',
       agentVersion: expect.stringMatching(/^sha256:[0-9a-f]{16}$/),
     })
-  })
-
-  it('dispatches a legacy in-process entry to the same native runner', async () => {
-    const entry: AgentRegistryEntry = {
-      id: 'native.legacy_alias_agent',
-      moduleId: 'agent_orchestrator',
-      resultKind: 'research',
-      schema: z.object({ kind: z.literal('research'), data: z.unknown() }),
-      tools: [],
-      skills: [],
-      subAgents: [],
-      label: 'Legacy alias agent',
-      description: 'Registered with the legacy in-process runtime value.',
-      instructions: 'inform',
-      runtime: 'in-process',
-    }
-    if (!getAgentEntry(entry.id)) registerFileAgent(entry)
-    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
-
-    const service = makeService()
-    const result = await service.run('native.legacy_alias_agent', {}, runCtx)
-    expect(result.kind).toBe('research')
-    const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
-    expect(createInput.runtime).toBe('native')
   })
 })
 
@@ -484,7 +529,6 @@ describe('post-run trace capture', () => {
       runtime: 'native',
       agentId: 'native.manifest_agent',
       agentSource: 'code',
-      ctx: { userId: 'user-1' },
       promptOverride: { id: 'override-7', version: 2 },
       systemPromptSha256: computeManifestSha256('system prompt body'),
       modelResolved: 'test-model',
@@ -497,9 +541,10 @@ describe('post-run trace capture', () => {
     expect((manifestSpans[0].attributes as Record<string, unknown>)['om.knowledge']).toEqual({
       'rules.rule_set': '2026-10-20.3',
     })
+    expect(traceInput.manifest).not.toHaveProperty('ctx')
   })
 
-  it('records the invoker, entry point and correlation id from the run context in the manifest', async () => {
+  it('stamps the invoker, entry point and correlation id from the run context on the run, not the manifest', async () => {
     registerNativeAgent('native.manifest_identity_agent')
     runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
 
@@ -510,13 +555,19 @@ describe('post-run trace capture', () => {
       correlationId: 'corr-1',
     })
 
+    const createInput = createRunMock.mock.calls[0][2] as Record<string, unknown>
+    expect(createInput.invocation).toMatchObject({
+      invokerKind: 'workflow',
+      entryPoint: 'workflow',
+      correlationId: 'corr-1',
+    })
     const traceInput = captureNativeRunTraceMock.mock.calls[0][2] as NativeTraceInput
     const payload = buildNativeTracePayload(traceInput)
     const manifest = (payload.spans ?? []).find((span) => span.name === RUN_MANIFEST_SPAN_NAME)
     const attributes = manifest?.attributes as Record<string, unknown>
-    expect(attributes['om.invoker']).toEqual({ kind: 'workflow', userId: 'user-1', apiKeyId: null, ownerUserId: null })
-    expect(attributes['om.entry_point']).toBe('workflow')
-    expect(attributes['om.correlation_id']).toBe('corr-1')
+    expect(attributes).not.toHaveProperty(['om.invoker'])
+    expect(attributes).not.toHaveProperty(['om.entry_point'])
+    expect(attributes).not.toHaveProperty(['om.correlation_id'])
   })
 
   type ModelCallObserverArg = {
@@ -611,8 +662,8 @@ describe('post-run trace capture', () => {
     expect(traceInput.captureLevel).toBe('metadata')
     const payload = buildNativeTracePayload(traceInput)
     const manifest = (payload.spans ?? []).find((span) => span.name === RUN_MANIFEST_SPAN_NAME)
+    expect((createRunMock.mock.calls[0][2] as Record<string, unknown>).captureLevel).toBe('metadata')
     expect((manifest?.attributes as Record<string, unknown>)['om.capture']).toEqual({
-      level: 'metadata',
       source: 'deployment',
       retentionDays: 30,
       redactPii: false,
@@ -704,6 +755,77 @@ describe('post-run trace capture', () => {
       }).run(agentId, {}, runCtx)
       expect(assembleSpy).toHaveBeenCalledTimes(1)
       expect(assembleSpy.mock.calls[0][1].contentCapture).toEqual({ level: 'full', redactPii: false })
+      expect(assembleSpy.mock.calls[0][1].viewerContext).toMatchObject({
+        userId: runCtx.userId,
+        effectiveAcl: {
+          mode: 'intersect',
+          effectiveMode: 'caller',
+          fallbackReason: 'no_principal',
+          isSuperAdmin: false,
+        },
+      })
+    } finally {
+      assembleSpy.mockRestore()
+    }
+  })
+
+  it('passes intersected effectiveAcl and runAs into ContextResolver.assemble under toolAcl intersect', async () => {
+    const agentId = 'native.intersect_context_viewer_agent'
+    registerFileAgent({
+      id: agentId,
+      moduleId: 'agent_orchestrator',
+      resultKind: 'research',
+      schema: z.object({ kind: z.literal('research'), data: z.unknown() }),
+      tools: [],
+      skills: [],
+      subAgents: [],
+      label: 'Intersect viewer test agent',
+      description: 'Researcher agent for intersect viewer wiring tests.',
+      instructions: 'inform',
+      runtime: 'native',
+      principal: { roleFeatures: ['attachments.view', 'customers.deals.view'], toolAcl: 'intersect' },
+    })
+    registerContextModule({
+      capability: agentId,
+      sources: [
+        {
+          kind: 'entity',
+          tier: 'mandatory',
+          entityType: 'test:intersect_subject',
+          priority: 0,
+          fields: ['id'],
+          provenance: entityProvenance('test:intersect_subject'),
+        },
+      ],
+    })
+    const assembleSpy = jest
+      .spyOn(ContextResolverImpl.prototype, 'assemble')
+      .mockResolvedValue({ bundle: {} as never, payloadRef: null, untrustedSpans: [], citableSources: [] })
+    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
+    const agentUserId = '99999999-9999-4999-8999-999999999999'
+    resolveCallerAclMock.mockResolvedValueOnce({ isSuperAdmin: true, features: ['*'] })
+    const rbacService = {
+      loadAcl: jest.fn(async (userId: string) =>
+        userId === agentUserId
+          ? { isSuperAdmin: false, features: ['attachments.view'] }
+          : { isSuperAdmin: true, features: ['*'] },
+      ),
+    }
+    try {
+      await makeService({ registrations: { rbacService } }).run(agentId, {}, {
+        ...runCtx,
+        runAs: { agentUserId, onBehalfOfUserId: runCtx.userId },
+      })
+      expect(assembleSpy).toHaveBeenCalledTimes(1)
+      expect(assembleSpy.mock.calls[0][1].viewerContext).toMatchObject({
+        userId: runCtx.userId,
+        runAs: { agentUserId, onBehalfOfUserId: runCtx.userId },
+        effectiveAcl: {
+          mode: 'intersect',
+          isSuperAdmin: false,
+          features: ['attachments.view'],
+        },
+      })
     } finally {
       assembleSpy.mockRestore()
     }
@@ -728,7 +850,11 @@ describe('post-run trace capture', () => {
     expect(traceInput.captureLevel).toBe('off')
     expect(traceInput.steps[0].call).toBeUndefined()
     const llmSpan = (buildNativeTracePayload(traceInput).spans ?? []).find((span) => span.kind === 'llm')
-    expect(Object.keys(llmSpan?.attributes ?? {}).sort()).toEqual(['finishReason', 'inputTokens', 'outputTokens'])
+    expect(Object.keys(llmSpan?.attributes ?? {}).sort()).toEqual([
+      'gen_ai.response.finish_reasons',
+      'gen_ai.usage.input_tokens',
+      'gen_ai.usage.output_tokens',
+    ])
   })
 
   it('a malformed tenant policy falls back to metadata capture without failing the run', async () => {
@@ -850,7 +976,10 @@ describe('confidence + usage/cost stamping (data-honesty §3.2)', () => {
       })
       return {
         mode: 'generate',
-        object: { kind: 'proposal', proposal: { confidence: 0.83 } },
+        object: {
+          kind: 'proposal',
+          proposal: { options: [{ actions: [{ type: 'test_action', payload: {} }], confidence: 0.83 }] },
+        },
         usage: { inputTokens: 1, outputTokens: 1 },
       }
     })
@@ -909,6 +1038,23 @@ describe('confidence + usage/cost stamping (data-honesty §3.2)', () => {
 })
 
 describe('output pipeline wiring', () => {
+  const dealTool = 'customers.get_deal'
+  const existingTool = toolRegistry.getTool(dealTool)
+
+  beforeAll(() => {
+    if (existingTool) return
+    toolRegistry.registerTool({
+      name: dealTool,
+      description: 'Read a deal',
+      inputSchema: z.object({ id: z.string() }),
+      handler: async () => ({ title: 'Big deal' }),
+    })
+  })
+
+  afterAll(() => {
+    if (!existingTool) toolRegistry.unregisterTool(dealTool)
+  })
+
   const CONTENT = 'The supplier shall deliver within 30 days. Late delivery incurs a penalty of 2% per week.'
   const integritySchema = z.object({
     kind: z.literal('proposal'),
@@ -975,6 +1121,8 @@ describe('output pipeline wiring', () => {
     expect(result).toEqual({ kind: 'proposal', proposal: finalProposal })
     const completeInput = completeRunMock.mock.calls[0][2] as Record<string, unknown>
     expect(completeInput.output).toEqual({ kind: 'proposal', proposal: finalProposal })
+    expect(completeInput.integrityOutcome).toBe('repaired')
+    expect(completeInput).toHaveProperty('rawOutputKey')
     const proposalInput = createProposalMock.mock.calls[0][2] as Record<string, unknown>
     expect(proposalInput.payload).toEqual(finalProposal)
     const persisted = persistVerdictMock.mock.calls[0][2] as { verdict: { result: string; checks: Array<{ kind: string }> } }
@@ -1040,6 +1188,7 @@ describe('output pipeline wiring', () => {
     await expect(failure).rejects.toBeInstanceOf(AgentGuardrailBlockedError)
     await expect(failure).rejects.toMatchObject({ kind: 'evidence_quote', phase: 'output' })
     expect(failRunMock).toHaveBeenCalledTimes(1)
+    expect((failRunMock.mock.calls[0][2] as Record<string, unknown>).integrityOutcome).toBe('flagged')
     expect(completeRunMock).not.toHaveBeenCalled()
     expect(createProposalMock).not.toHaveBeenCalled()
     const persisted = persistVerdictMock.mock.calls[0][2] as { verdict: { result: string } }
@@ -1232,7 +1381,7 @@ describe('output pipeline wiring', () => {
     return traceInput.manifest
   }
 
-  it('stores the raw output before completing the run and points the changed check and manifest at it', async () => {
+  it('stores the raw output before completing the run and points the changed check and run at it', async () => {
     registerIntegrityAgent('native.integrity_raw_store_agent', 'drop')
     mockModelWithToolCall()
     putArtifactMock.mockResolvedValue('agent-trace-artifacts/raw-1.json')
@@ -1251,7 +1400,26 @@ describe('output pipeline wiring', () => {
       key: 'agent-trace-artifacts/raw-1.json',
       status: 'stored',
     })
-    expect(capturedManifest().integrityRawOutputKey).toBe('agent-trace-artifacts/raw-1.json')
+    expect((completeRunMock.mock.calls[0][2] as Record<string, unknown>).rawOutputKey).toBe(
+      'agent-trace-artifacts/raw-1.json',
+    )
+    expect(capturedManifest()).not.toHaveProperty('integrityRawOutputKey')
+  })
+
+  it('keeps the raw output key and integrity outcome on the run when completing fails after a repair', async () => {
+    registerIntegrityAgent('native.integrity_raw_store_complete_fails', 'drop')
+    mockModelWithToolCall()
+    putArtifactMock.mockResolvedValue('agent-trace-artifacts/raw-2.json')
+    completeRunMock.mockRejectedValueOnce(new Error('complete failed'))
+
+    await expect(
+      makeService().run('native.integrity_raw_store_complete_fails', { content: CONTENT }, runCtx),
+    ).rejects.toThrow('complete failed')
+
+    expect(failRunMock).toHaveBeenCalledTimes(1)
+    const failInput = failRunMock.mock.calls[0][2] as Record<string, unknown>
+    expect(failInput.rawOutputKey).toBe('agent-trace-artifacts/raw-2.json')
+    expect(failInput.integrityOutcome).toBe('repaired')
   })
 
   it('stores nothing when the integrity rules leave the output unchanged', async () => {
@@ -1266,7 +1434,7 @@ describe('output pipeline wiring', () => {
 
     expect(putArtifactMock).not.toHaveBeenCalled()
     expect(persistedQuoteCheck()?.evidence).not.toHaveProperty('rawOutput')
-    expect(capturedManifest()).not.toHaveProperty('integrityRawOutputKey')
+    expect((completeRunMock.mock.calls[0][2] as Record<string, unknown>).rawOutputKey ?? null).toBeNull()
   })
 
   it('records storage_unavailable and still completes the run when the store returns no key', async () => {
@@ -1278,7 +1446,7 @@ describe('output pipeline wiring', () => {
     expect(result.kind).toBe('proposal')
     expect(completeRunMock).toHaveBeenCalledTimes(1)
     expect(persistedQuoteCheck()?.evidence?.rawOutput).toEqual({ status: 'storage_unavailable' })
-    expect(capturedManifest()).not.toHaveProperty('integrityRawOutputKey')
+    expect((completeRunMock.mock.calls[0][2] as Record<string, unknown>).rawOutputKey ?? null).toBeNull()
   })
 
   it('records storage_unavailable and still completes the run when the store throws', async () => {
@@ -1453,6 +1621,80 @@ describe('tool_consulted wiring', () => {
       .flatMap((persisted) => persisted.verdict.checks)
       .find((check) => check.kind === 'tool_consulted')
     expect(withoutSubRuns?.result).toBe('warn')
+  })
+
+  it('collects sub-run tool calls for evidence_quote fromToolResult when includeSubRuns is enabled', async () => {
+    const service = makeService()
+    const quoteSchema = z.object({
+      kind: z.literal('research'),
+      data: z.object({
+        evidence: z.array(z.object({ quote: z.string(), sectionId: z.string() })),
+      }),
+    })
+    const parentId = 'native.quote_subrun_parent_agent'
+    const childId = 'native.quote_subrun_child_agent'
+    if (!getAgentEntry(parentId)) {
+      registerFileAgent({
+        id: parentId,
+        moduleId: 'agent_orchestrator',
+        resultKind: 'research',
+        schema: quoteSchema,
+        tools: [],
+        skills: [],
+        subAgents: [childId],
+        label: 'Quote sub-run parent',
+        description: 'Verifies quotes from sub-run tool results.',
+        instructions: 'Quote sub-run tool results.',
+        runtime: 'native',
+        integrity: [
+          integrityRuleSchema.parse({
+            id: 'doc-quotes',
+            kind: 'evidence_quote',
+            items: 'data.evidence[*]',
+            quote: 'quote',
+            source: {
+              fromToolResult: {
+                tools: ['attachments.get_document_sections'],
+                items: 'items[*]',
+                text: 'content',
+                match: { itemPath: 'sectionId', resultPath: 'id' },
+                includeSubRuns: true,
+              },
+            },
+            onViolation: 'flag',
+          }),
+        ],
+      })
+    }
+    registerNativeAgent(childId)
+    const parentOutput = {
+      kind: 'research' as const,
+      data: { evidence: [{ quote: 'deliver within 30 days', sectionId: 'sec-1' }] },
+    }
+    runAiAgentObjectMock.mockImplementation(async (args) => {
+      if (args.agentId === childId) {
+        await (args.loop as LoopArg).onStepFinish?.({
+          toolCalls: [{ toolCallId: 'tc-sec', toolName: 'attachments__get_document_sections', input: { attachmentId: 'att-1' } }],
+          toolResults: [
+            {
+              toolCallId: 'tc-sec',
+              toolName: 'attachments__get_document_sections',
+              output: { items: [{ id: 'sec-1', content: 'The supplier shall deliver within 30 days.' }] },
+            },
+          ],
+        })
+        return VALID_MODEL_OUTPUT
+      }
+      await service.run(childId, {}, runCtx)
+      return { mode: 'generate', object: parentOutput, usage: { inputTokens: 1, outputTokens: 1 } }
+    })
+
+    await service.run(parentId, {}, runCtx)
+    const quoteCheck = persistVerdictMock.mock.calls
+      .map((call) => call[2] as { verdict: { checks: Array<{ kind: string; result: string }> } })
+      .flatMap((persisted) => persisted.verdict.checks)
+      .find((check) => check.kind === 'evidence_quote')
+    expect(quoteCheck?.result).toBe('pass')
   })
 })
 
@@ -1745,13 +1987,28 @@ describe('native file agents (A-1)', () => {
     expect(failRunMock).toHaveBeenCalledTimes(1)
   })
 
-  it('leaves a code agent structured-output failure as it was: rethrown unchanged', async () => {
+  it('recovers a valid code-agent answer on AI_NoObjectGeneratedError by default, and rethrows unchanged when outputRepair is false', async () => {
     registerNativeAgent('native.code_agent_no_object')
     const error = sdkError('AI_NoObjectGeneratedError', { text: '{"kind":"research","data":{"ok":true}}' })
     runAiAgentObjectMock.mockRejectedValue(error)
 
-    await expect(makeService().run('native.code_agent_no_object', {}, runCtx)).rejects.toBe(error)
+    const recovered = await makeService().run('native.code_agent_no_object', {}, runCtx)
+    expect(recovered).toEqual({ kind: 'research', data: { ok: true } })
+    expect(runAiAgentObjectMock).toHaveBeenCalledTimes(1)
+
+    runAiAgentObjectMock.mockClear()
+    checkOutputMock.mockClear()
+    const optOutId = 'native.code_agent_no_object_opt_out'
+    if (!getAgentEntry(optOutId)) {
+      registerFileAgent({
+        ...registerNativeAgentShape(optOutId),
+        outputRepair: false,
+      })
+    }
+    runAiAgentObjectMock.mockRejectedValue(error)
+    await expect(makeService().run(optOutId, {}, runCtx)).rejects.toBe(error)
     expect(checkOutputMock).not.toHaveBeenCalled()
+    expect(runAiAgentObjectMock).toHaveBeenCalledTimes(1)
   })
 
   it('drops the OpenCode-only __files envelope before the input is persisted or prompted', async () => {
@@ -1775,5 +2032,314 @@ describe('native file agents (A-1)', () => {
     const prompted = JSON.stringify(runAiAgentObjectMock.mock.calls[0][0].input)
     expect(prompted).toContain('question')
     expect(prompted).not.toContain('__files')
+  })
+})
+
+describe('cooperative AbortSignal cancellation and ctx.runTimeoutMs', () => {
+  it('propagates ctx.abortSignal to runAiAgentObject, settles AgentRun as cancelled, captures partial trace, and releases provider budget', async () => {
+    process.env.OM_AGENT_PROVIDER_MAX_CONCURRENT = '1'
+    try {
+      registerNativeAgent('native.abort_mid_run_agent')
+      const controller = new AbortController()
+      let observedSignal: AbortSignal | undefined
+
+      runAiAgentObjectMock.mockImplementationOnce(async (args) => {
+        observedSignal = args.abortSignal as AbortSignal | undefined
+        const loop = args.loop as { onStepFinish?: (event: unknown) => Promise<void> } | undefined
+        await loop?.onStepFinish?.({
+          toolCalls: [],
+          finishReason: 'tool-calls',
+          usage: { inputTokens: 120, outputTokens: 30 },
+          response: { modelId: 'test-model' },
+        })
+        return await new Promise((_resolve, reject) => {
+          observedSignal?.addEventListener(
+            'abort',
+            () => reject(new Error('aborted by signal')),
+            { once: true },
+          )
+        })
+      })
+
+      const service = makeService()
+      const pending = service.run('native.abort_mid_run_agent', { q: 'slow' }, {
+        ...runCtx,
+        abortSignal: controller.signal,
+      })
+
+      for (let i = 0; i < 50 && !observedSignal; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1))
+      }
+      expect(observedSignal).toBeDefined()
+      expect(observedSignal?.aborted).toBe(false)
+
+      controller.abort(new Error('MCP timeout 120s'))
+      await expect(pending).rejects.toBeInstanceOf(AgentRunCancelledError)
+      expect(observedSignal?.aborted).toBe(true)
+      expect(cancelRunMock).toHaveBeenCalledTimes(1)
+      expect(cancelRunMock.mock.calls[0][2]).toMatchObject({
+        reason: 'MCP timeout 120s',
+        inputTokens: 120,
+        outputTokens: 30,
+      })
+      expect(failRunMock).not.toHaveBeenCalled()
+      expect(completeRunMock).not.toHaveBeenCalled()
+      expect(createProposalMock).not.toHaveBeenCalled()
+      expect(captureNativeRunTraceMock).toHaveBeenCalledTimes(1)
+
+      // Provider budget slot must have been released so a follow-up run succeeds immediately.
+      runAiAgentObjectMock.mockResolvedValueOnce(VALID_MODEL_OUTPUT)
+      const next = await service.run('native.abort_mid_run_agent', { q: 'next' }, runCtx)
+      expect(next.kind).toBe('research')
+    } finally {
+      delete process.env.OM_AGENT_PROVIDER_MAX_CONCURRENT
+    }
+  })
+
+  it('rejects immediately before creating an AgentRun row when ctx.abortSignal is already aborted', async () => {
+    registerNativeAgent('native.pre_aborted_agent')
+    const controller = new AbortController()
+    controller.abort(new Error('client gone'))
+
+    await expect(
+      makeService().run('native.pre_aborted_agent', {}, { ...runCtx, abortSignal: controller.signal }),
+    ).rejects.toBeInstanceOf(AgentRunCancelledError)
+
+    expect(createRunMock).not.toHaveBeenCalled()
+    expect(runAiAgentObjectMock).not.toHaveBeenCalled()
+    expect(cancelRunMock).not.toHaveBeenCalled()
+  })
+
+  it('honors ctx.runTimeoutMs and aborts the underlying AI SDK call on deadline expiry', async () => {
+    registerNativeAgent('native.custom_timeout_agent')
+    let observedSignal: AbortSignal | undefined
+    runAiAgentObjectMock.mockImplementationOnce(async (args) => {
+      observedSignal = args.abortSignal as AbortSignal | undefined
+      return await new Promise((_resolve, reject) => {
+        observedSignal?.addEventListener('abort', () => reject(new Error('deadline aborted')), { once: true })
+      })
+    })
+
+    await expect(
+      makeService().run('native.custom_timeout_agent', {}, { ...runCtx, runTimeoutMs: 25 }),
+    ).rejects.toBeInstanceOf(AgentRunTimeoutError)
+
+    expect(observedSignal?.aborted).toBe(true)
+    expect(failRunMock).toHaveBeenCalledTimes(1)
+    expect(cancelRunMock).not.toHaveBeenCalled()
+    expect(captureNativeRunTraceMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('maps cancelled run status cleanly in cockpitStatus helpers', () => {
+    expect(runStatusVariant('cancelled')).toBe('neutral')
+    expect(runStatusLabelKey('cancelled')).toBe('agent_orchestrator.runStatus.cancelled')
+  })
+})
+
+describe('bounded 1-turn structured-output repair retry', () => {
+  const strictSchema = z.object({
+    kind: z.literal('research'),
+    data: z.object({ summary: z.string().min(1), count: z.number().int() }),
+  })
+
+  function registerRepairAgent(id: string, overrides: Partial<AgentRegistryEntry> = {}): AgentRegistryEntry {
+    const existing = getAgentEntry(id)
+    if (existing) return existing
+    const entry: AgentRegistryEntry = {
+      id,
+      moduleId: 'agent_orchestrator',
+      resultKind: 'research',
+      schema: strictSchema,
+      tools: ['customers.get_deal'],
+      skills: [],
+      subAgents: [],
+      label: 'Repair test agent',
+      description: 'Agent for structured-output repair tests.',
+      instructions: 'analyze',
+      runtime: 'native',
+      defaultModel: 'gpt-5-mini',
+      ...overrides,
+    }
+    registerFileAgent(entry)
+    return entry
+  }
+
+  function sdkErr(name: string, fields: Record<string, unknown> = {}): Error {
+    const error = new Error(name)
+    error.name = name
+    return Object.assign(error, fields)
+  }
+
+  it.each([true, false])('repairs no output after tools and sums both turns with tracing enabled=%s', async (tracing) => {
+    if (!tracing) process.env.OM_AGENT_TRACE_CAPTURE = 'off'
+    registerRepairAgent('native.repair_no_output_agent')
+    const callSettings = { temperature: 0.1, seed: 42 }
+
+    runAiAgentObjectMock
+      .mockImplementationOnce(async (args) => {
+        const loop = args.loop as { onStepFinish?: (event: unknown) => Promise<void> } | undefined
+        await loop?.onStepFinish?.({
+          toolCalls: [{ toolCallId: 'c1', toolName: 'customers__get_deal', input: { id: 'd1' } }],
+          toolResults: [{ toolCallId: 'c1', toolName: 'customers__get_deal', output: { title: 'Acme', count: 3 } }],
+          finishReason: 'tool-calls',
+          usage: { inputTokens: 100, outputTokens: 20 },
+          response: { modelId: 'gpt-5-mini' },
+        })
+        throw sdkErr('AI_NoOutputGeneratedError')
+      })
+      .mockImplementationOnce(async (args) => {
+        const observe = args.observe as {
+          onModelCallStart?: (event: Record<string, unknown>) => void
+          onModelCallEnd?: (event: Record<string, unknown>) => void
+        }
+        observe?.onModelCallStart?.({
+          callId: 'repair-call-1',
+          stepNumber: 0,
+          provider: 'test-provider',
+          modelId: 'gpt-5-mini',
+          system: 'analyze',
+          messages: [{ role: 'user', content: String(args.input) }],
+          tools: undefined,
+          responseFormat: { type: 'json', name: 'research' },
+          callSettings,
+          startedAtMs: 500,
+        })
+        observe?.onModelCallEnd?.({
+          callId: 'repair-call-1',
+          finishReason: 'stop',
+          responseId: 'resp-repair-1',
+          responseModelId: 'gpt-5-mini',
+          usage: { inputTokens: 50, outputTokens: 15 },
+          content: [{ type: 'text', text: '{"kind":"research","data":{"summary":"Acme","count":3}}' }],
+          responseTimeMs: 10,
+          endedAtMs: 510,
+        })
+        return {
+          mode: 'generate',
+          object: { kind: 'research', data: { summary: 'Acme', count: 3 } },
+          finishReason: 'stop',
+          usage: { inputTokens: 50, outputTokens: 15 },
+        }
+      })
+
+    const result = await makeService().run('native.repair_no_output_agent', { dealId: 'd1' }, {
+      ...runCtx,
+      callSettings,
+    })
+
+    expect(result).toEqual({ kind: 'research', data: { summary: 'Acme', count: 3 } })
+    expect(runAiAgentObjectMock).toHaveBeenCalledTimes(2)
+
+    const repairCallArgs = runAiAgentObjectMock.mock.calls[1][0]
+    expect(repairCallArgs.enableTools).toBe(false)
+    expect(repairCallArgs.loop).toBeUndefined()
+    expect(repairCallArgs.callSettings).toEqual(callSettings)
+    expect(String(repairCallArgs.input)).toContain('[PRIOR_TOOL_OBSERVATIONS]')
+    expect(String(repairCallArgs.input)).toContain('customers__get_deal')
+    expect(String(repairCallArgs.input)).toContain('[STRUCTURED_OUTPUT_REPAIR]')
+
+    // Usage stamped on completeRun sums primary (100/20) + repair (50/15).
+    expect(completeRunMock).toHaveBeenCalledTimes(1)
+    expect(completeRunMock.mock.calls[0][2]).toMatchObject({
+      inputTokens: 150,
+      outputTokens: 35,
+    })
+
+    if (!tracing) {
+      expect(captureNativeRunTraceMock).not.toHaveBeenCalled()
+      return
+    }
+
+    // Trace carries 2 distinct LLM spans, with the repair span marked via om.step.kind.
+    const traceInput = captureNativeRunTraceMock.mock.calls[0][2] as NativeTraceInput
+    expect(traceInput.steps).toHaveLength(2)
+    expect(traceInput.steps[1].stepKind).toBe(STRUCTURED_OUTPUT_REPAIR_STEP_KIND)
+    const payload = buildNativeTracePayload(traceInput)
+    const llmSpans = (payload.spans ?? []).filter((span) => span.kind === 'llm')
+    expect(llmSpans).toHaveLength(2)
+    expect((llmSpans[1].attributes as Record<string, unknown>)[OM_LLM_ATTRIBUTES.stepKind]).toBe(
+      STRUCTURED_OUTPUT_REPAIR_STEP_KIND,
+    )
+    expect(readLlmSpanMetadata(llmSpans[1].attributes).stepKind).toBe(STRUCTURED_OUTPUT_REPAIR_STEP_KIND)
+  })
+
+  it('caps repair at 1 turn when schema validation fails both primary and repair calls', async () => {
+    registerRepairAgent('native.repair_capped_agent')
+    runAiAgentObjectMock
+      .mockResolvedValueOnce({
+        mode: 'generate',
+        object: { kind: 'research', data: { summary: '' } },
+        usage: { inputTokens: 10, outputTokens: 5 },
+      })
+      .mockResolvedValueOnce({
+        mode: 'generate',
+        object: { kind: 'research', data: { summary: '' } },
+        usage: { inputTokens: 12, outputTokens: 6 },
+      })
+
+    await expect(makeService().run('native.repair_capped_agent', {}, runCtx)).rejects.toBeInstanceOf(
+      AgentOutputInvalidError,
+    )
+    expect(runAiAgentObjectMock).toHaveBeenCalledTimes(2)
+    expect(runAiAgentObjectMock.mock.calls[1][0].enableTools).toBe(false)
+    expect(failRunMock).toHaveBeenCalledTimes(1)
+    expect(failRunMock.mock.calls[0][2]).toMatchObject({ inputTokens: 22, outputTokens: 11 })
+  })
+
+  it('skips repair when outputRepair is explicitly set to false', async () => {
+    registerRepairAgent('native.repair_disabled_agent', { outputRepair: false })
+    runAiAgentObjectMock.mockResolvedValueOnce({
+      mode: 'generate',
+      object: { kind: 'research', data: { summary: '' } },
+      usage: { inputTokens: 10, outputTokens: 5 },
+    })
+
+    await expect(makeService().run('native.repair_disabled_agent', {}, runCtx)).rejects.toBeInstanceOf(
+      AgentOutputInvalidError,
+    )
+    expect(runAiAgentObjectMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('never runs repair if abortSignal fires before repair starts', async () => {
+    registerRepairAgent('native.repair_aborted_agent')
+    const controller = new AbortController()
+    runAiAgentObjectMock.mockImplementationOnce(async () => {
+      controller.abort(new Error('aborted right after primary'))
+      return { mode: 'generate', object: { kind: 'research', data: { summary: '' } }, usage: { inputTokens: 8, outputTokens: 4 } }
+    })
+
+    await expect(
+      makeService().run('native.repair_aborted_agent', {}, { ...runCtx, abortSignal: controller.signal }),
+    ).rejects.toBeInstanceOf(AgentRunCancelledError)
+
+    expect(runAiAgentObjectMock).toHaveBeenCalledTimes(1)
+    expect(cancelRunMock).toHaveBeenCalledTimes(1)
+    expect(failRunMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps repair span attributes limited to gen_ai usage keys when captureLevel is off', async () => {
+    registerRepairAgent('native.repair_capture_off_agent')
+    runAiAgentObjectMock
+      .mockResolvedValueOnce({
+        mode: 'generate',
+        object: { kind: 'research', data: { summary: '' } },
+        usage: { inputTokens: 10, outputTokens: 5 },
+      })
+      .mockResolvedValueOnce({
+        mode: 'generate',
+        object: { kind: 'research', data: { summary: 'ok', count: 1 } },
+        usage: { inputTokens: 12, outputTokens: 6 },
+      })
+
+    await makeService({ capturePolicy: { level: 'off' } }).run('native.repair_capture_off_agent', {}, runCtx)
+
+    const traceInput = captureNativeRunTraceMock.mock.calls[0][2] as NativeTraceInput
+    const llmSpans = (buildNativeTracePayload(traceInput).spans ?? []).filter((span) => span.kind === 'llm')
+    expect(llmSpans).toHaveLength(2)
+    expect(Object.keys(llmSpans[1].attributes ?? {}).sort()).toEqual([
+      'gen_ai.response.finish_reasons',
+      'gen_ai.usage.input_tokens',
+      'gen_ai.usage.output_tokens',
+    ])
   })
 })

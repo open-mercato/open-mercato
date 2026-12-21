@@ -35,6 +35,7 @@ import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/tran
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
 import { PersonEmailThreadsTab } from '../../../../components/detail/PersonEmailThreadsTab'
 import { usePlannedActivities } from '../../../../components/detail/hooks/usePlannedActivities'
+import { useInteractionUndoRefresh } from '../../../../components/detail/hooks/useInteractionUndoRefresh'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { TasksSection } from '../../../../components/detail/TasksSection'
 import type { TagSummary } from '../../../../components/detail/types'
@@ -59,11 +60,15 @@ import {
 import { coerceDisplayName, coerceDisplayNameOrNull } from '../../../../lib/displayName'
 import { isDetailNotFoundStatus } from '@open-mercato/core/modules/customers/lib/detailHelpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { useRecordAccess, withRecordAccessMeta } from '@open-mercato/ui/backend/access/useRecordAccess'
 
 const logger = createLogger('customers')
 
 type PersonDetailOverview = PersonOverview & {
-  person: PersonOverview['person'] & { createdByUserId?: string | null }
+  person: PersonOverview['person'] & {
+    createdByUserId?: string | null
+    createdByName?: string | null
+  }
 }
 
 export default function PersonDetailV2Page({ params }: { params?: { id?: string } }) {
@@ -107,6 +112,8 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
   }), [t, canManagePerson, canManageSettings, canViewCompanies, canManageCompanies])
 
   const [data, setData] = React.useState<PersonDetailOverview | null>(null)
+  const recordAccess = useRecordAccess(data?.person)
+  const canEditPerson = canManagePerson && recordAccess.canEdit
   const useCanonicalInteractions = data?.interactionMode === 'canonical'
   const canViewLegacyTasks = !useCanonicalInteractions && hasFeature(grantedFeatures, 'customers.view')
   const canViewTasks = canViewInteractions || canViewLegacyTasks
@@ -244,10 +251,15 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     [currentPersonId, data, isDirty, isSaving, id, mutationContextId, retryLastMutation],
   )
   const runMutationWithContext = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
       return runMutation({
         operation,
         mutationPayload,
+        onSuccess,
         context: injectionContext,
       })
     },
@@ -369,6 +381,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     if (!isActivityTabActive) return
     void loadPlannedActivities({ cache: true })
   }, [isActivityTabActive, loadPlannedActivities])
+  useInteractionUndoRefresh(isActivityTabActive ? undefined : reloadAfterActivityChange, 'customers.people-v2')
 
   const handleTabChange = React.useCallback(
     (tab: PersonTabId) => {
@@ -404,14 +417,14 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
   )
 
   const initialValues = React.useMemo(
-    () => (data ? mapPersonOverviewToFormValues(data) : undefined),
+    () => (data ? withRecordAccessMeta(mapPersonOverviewToFormValues(data), data.person) : undefined),
     [data],
   )
 
   // Form submit/delete
   const handleFormSubmit = React.useCallback(
     async (values: PersonEditFormValues) => {
-      if (!canManagePerson) return
+      if (!canEditPerson) return
       setIsSaving(true)
       try {
         await tagsSectionControllerRef.current?.flush()
@@ -453,13 +466,13 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
         setIsSaving(false)
       }
     },
-    [canManagePerson, canViewCompanies, loadData, organizationId, t],
+    [canEditPerson, canViewCompanies, loadData, organizationId, t],
   )
 
   const handleFormDelete = React.useCallback(
     async () => {
       const personId = data?.person?.id ?? ''
-      if (!canManagePerson || !personId) return
+      if (!canEditPerson || !personId) return
       const approved = await confirm({
         title: t('customers.people.detail.deleteConfirmTitle', 'Delete person?'),
         description: t('customers.people.detail.deleteConfirmDescription', 'This action cannot be undone.'),
@@ -493,7 +506,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
       flash(t('customers.people.list.deleteSuccess', 'Person deleted.'), 'success')
       router.push('/backend/customers/people')
     },
-    [canManagePerson, confirm, data?.person?.id, router, runMutationWithContext, t],
+    [canEditPerson, confirm, data?.person?.id, router, runMutationWithContext, t],
   )
 
   const handleHeaderSave = React.useCallback(() => {
@@ -564,14 +577,15 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
             actions={<InjectionSpot spotId={extensionPoints.hosts.personHeaderActions.spotId} context={injectionContext} data={data} disabled={isSaving} />}
             data={data}
             createdByUserId={data.person.createdByUserId}
+            createdByName={data.person.createdByName}
             onTagsChange={handleTagsChange}
             tagsSectionControllerRef={tagsSectionControllerRef}
             onSave={handleHeaderSave}
             onDelete={handleFormDelete}
             isDirty={isDirty}
             isSaving={isSaving}
-            canManagePerson={canManagePerson}
-            canManageTags={canManagePerson && canViewActivities && canManageActivities}
+            canManagePerson={canEditPerson}
+            canManageTags={canEditPerson && canViewActivities && canManageActivities}
             canManageSettings={canManageSettings}
             canViewCompanies={canViewCompanies}
             canSendMessage={canSendMessage}
@@ -613,7 +627,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                   optimisticLockUpdatedAt={data.person.updatedAt ?? data.person.updated_at ?? null}
                   onSubmit={handleFormSubmit}
                   onDelete={handleFormDelete}
-                  readOnly={!canManagePerson}
+                  readOnly={!canEditPerson}
                   readOnlyDisplay="fields"
                   customFieldsManageMode={canManageCustomFields ? undefined : 'hidden'}
                   hideFooterActions
@@ -704,7 +718,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                       <PersonCompaniesSection
                         personId={personId}
                         personName={personName}
-                        canManage={canManagePerson}
+                        canManage={canEditPerson}
                         personOrganizationId={data.person.organizationId ?? null}
                         initialLinkedCompanies={data?.companies ?? []}
                         onChanged={loadData}
@@ -805,6 +819,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
             open={scheduleDialogOpen}
             onClose={() => { setScheduleDialogOpen(false); setScheduleEditData(null) }}
             entityId={personId}
+            organizationId={data.person.organizationId ?? null}
             entityName={personName}
             companyName={scheduleDialogCompanyName}
             entityType="person"

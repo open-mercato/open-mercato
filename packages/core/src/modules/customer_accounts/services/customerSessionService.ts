@@ -47,6 +47,9 @@ function readableIdentityValue(value: string | null | undefined): string {
 export class CustomerSessionService {
   constructor(private em: EntityManager) {}
 
+  /**
+   * @internal — use issueCustomerSessionResponse
+   */
   async createSession(
     user: CustomerUser,
     resolvedFeatures: string[],
@@ -216,6 +219,18 @@ export class CustomerSessionService {
     )
   }
 
+  async revokeOtherUserSessions(userId: string, keepSessionId: string | null): Promise<void> {
+    await this.em.nativeUpdate(
+      CustomerUserSession,
+      {
+        user: { id: userId },
+        deletedAt: null,
+        ...(keepSessionId ? { id: { $ne: keepSessionId } } : {}),
+      },
+      { deletedAt: new Date() },
+    )
+  }
+
   async revokeAllUserSessions(userId: string, em?: EntityManager): Promise<void> {
     const now = new Date()
     const target = em ?? this.em
@@ -229,5 +244,26 @@ export class CustomerSessionService {
       { id: userId },
       { sessionsRevokedAt: now },
     )
+  }
+
+  /** @internal Operator maintenance command. The caller owns the transaction. */
+  async revokeSessionsInScope(tenantId: string | null, em: EntityManager): Promise<number> {
+    const now = new Date()
+    const scope = tenantId === null ? {} : { tenantId }
+    const revoked = await em.nativeUpdate(
+      CustomerUserSession,
+      { deletedAt: null, ...(tenantId === null ? {} : { user: scope }) },
+      { deletedAt: now },
+    )
+    await em.nativeUpdate(
+      CustomerUser,
+      {
+        ...scope,
+        deletedAt: null,
+        $or: [{ sessionsRevokedAt: null }, { sessionsRevokedAt: { $lt: now } }],
+      },
+      { sessionsRevokedAt: now },
+    )
+    return revoked
   }
 }

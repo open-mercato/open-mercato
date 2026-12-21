@@ -139,8 +139,8 @@ describePostgres('persisted workflow task transitions', () => {
     expect(emitWorkflowsEvent).toHaveBeenCalledTimes(1)
     expect(emitWorkflowsEvent).toHaveBeenCalledWith(
       'workflows.task.deadline_breached',
-      expect.objectContaining({ taskId: task.id, assignedUserId: nextAssignee, dueDate: options.deadlineAt }),
-      { persistent: true },
+      expect.objectContaining({ taskId: task.id, assignedUserId: nextAssignee, dueDate: options.deadlineAt, ...scope }),
+      { persistent: true, ...scope },
     )
     expect(await orm.em.fork().count(WorkflowEvent, {
       workflowInstanceId: instance.id,

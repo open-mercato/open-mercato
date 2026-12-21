@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { sql } from 'kysely'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runWithCacheTenant } from '@open-mercato/cache'
@@ -23,9 +24,9 @@ export async function GET(req: Request) {
   try {
     const ctx = await resolveRequestContext(req)
     const cache = resolveCache(ctx.container)
+    const cacheKey = `${createCountsCacheKey(ctx.tenantId)}:${ctx.organizationId}`
 
     if (cache) {
-      const cacheKey = createCountsCacheKey(ctx.tenantId)
       const cached = await runWithCacheTenant(ctx.tenantId, () => cache.get(cacheKey))
       if (cached) {
         return NextResponse.json(cached)
@@ -74,7 +75,6 @@ export async function GET(req: Request) {
     const responseBody = { pending, partial, accepted, rejected, byCategory }
 
     if (cache) {
-      const cacheKey = createCountsCacheKey(ctx.tenantId)
       const tag = createCountsCacheTag(ctx.tenantId)
       try {
         await runWithCacheTenant(ctx.tenantId, () =>
@@ -89,6 +89,9 @@ export async function GET(req: Request) {
   } catch (err) {
     if (err instanceof UnauthorizedError) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     }
     logger.error('Failed to get counts', { err })
     return NextResponse.json({ error: 'Failed to get counts' }, { status: 500 })

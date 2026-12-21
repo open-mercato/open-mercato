@@ -174,3 +174,37 @@ test('first rollout and legacy baseline upgrades consult released short-word tra
     assert.match(check.stderr, /New short translations in pl\/auth: auth.action/)
   }
 })
+
+test('a module moved out of core into a package keeps the base revision budget recorded under its bare id', () => {
+  const root = ratchetFixture()
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+  }
+  for (const locale of ['en', 'pl', 'es', 'de', 'ko']) {
+    writeFile(root, `packages/core/src/modules/cart/i18n/${locale}.json`, JSON.stringify({
+      'cart.title': locale === 'pl' ? 'Cart' : locale === 'en' ? 'Cart' : 'Panier',
+    }))
+  }
+  const before = baselineCli(root, '--print-baseline')
+  assert.equal(before.status, 0, before.stderr)
+  assert.ok(JSON.parse(before.stdout).locales.pl.cart)
+  writeFile(root, 'scripts/i18n-baseline.json', before.stdout)
+  git('init', '-q')
+  git('add', '.')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'cart in core')
+  fs.mkdirSync(path.join(root, 'packages/cart/src/modules'), { recursive: true })
+  fs.renameSync(path.join(root, 'packages/core/src/modules/cart'), path.join(root, 'packages/cart/src/modules/cart'))
+  const after = baselineCli(root, '--print-baseline')
+  assert.equal(after.status, 0, after.stderr)
+  assert.ok(JSON.parse(after.stdout).locales.pl['cart/cart'])
+  writeFile(root, 'scripts/i18n-baseline.json', after.stdout)
+  const check = baselineCli(root, '--baseline', '--base-ref', 'HEAD')
+  assert.equal(check.status, 0, check.stderr)
+  writeFile(root, 'packages/cart/src/modules/cart/i18n/pl.json', JSON.stringify({ 'cart.title': 'Cart', 'cart.extra': 'Extra' }))
+  writeFile(root, 'packages/cart/src/modules/cart/i18n/en.json', JSON.stringify({ 'cart.title': 'Cart', 'cart.extra': 'Extra' }))
+  for (const locale of ['es', 'de', 'ko']) {
+    writeFile(root, `packages/cart/src/modules/cart/i18n/${locale}.json`, JSON.stringify({ 'cart.title': 'Panier', 'cart.extra': 'Autre' }))
+  }
+  assert.match(baselineCli(root, '--update-baseline').stderr, /New identical translations in pl\/cart\/cart: cart.extra/)
+})

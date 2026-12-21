@@ -7,7 +7,7 @@ jest.mock('../events', () => ({
   emitAgentOrchestratorEvent: jest.fn(async () => {}),
 }))
 
-import { completeAgentRunCommand, failAgentRunCommand } from '../commands/runs'
+import { cancelAgentRunCommand, completeAgentRunCommand, failAgentRunCommand } from '../commands/runs'
 
 const RUN_ID = '55555555-5555-4555-8555-555555555555'
 
@@ -59,7 +59,11 @@ function makeCtx(em: EntityManager): CommandRuntimeContext {
       throw new Error(`[internal] unexpected resolve(${name})`)
     },
   }
-  return { container } as unknown as CommandRuntimeContext
+  return {
+    container,
+    auth: { tenantId: '11111111-1111-4111-8111-111111111111' },
+    selectedOrganizationId: '22222222-2222-4222-8222-222222222222',
+  } as unknown as CommandRuntimeContext
 }
 
 function seedRunningRun(
@@ -167,5 +171,29 @@ describe('runs.complete / runs.fail — additive confidence + usage/cost stamps'
     await failAgentRunCommand.execute({ runId: RUN_ID, errorMessage: 'boom' }, makeCtx(em))
     expect(row.inputTokens).toBe(11)
     expect(row.costMinor).toBe(22)
+  })
+
+  it.each(['tenantId', 'organizationId'])('runs.cancel rejects a different %s', async (field) => {
+    const { em, storeFor } = createFakeEm()
+    const row = seedRunningRun(storeFor, { [field]: '33333333-3333-4333-8333-333333333333' })
+    await expect(cancelAgentRunCommand.execute({ runId: RUN_ID }, makeCtx(em))).rejects.toThrow('run not found')
+    expect(row.status).toBe('running')
+    expect(row.completedAt).toBeNull()
+  })
+
+  it('runs.cancel sets status=cancelled, records reason, completedAt, and tokens/cost', async () => {
+    const { em, storeFor } = createFakeEm()
+    const row = seedRunningRun(storeFor)
+    await cancelAgentRunCommand.execute(
+      { runId: RUN_ID, reason: 'MCP timeout 120s', inputTokens: 320, outputTokens: 45, costMinor: 1, currency: 'USD' },
+      makeCtx(em),
+    )
+    expect(row.status).toBe('cancelled')
+    expect(row.errorMessage).toBe('MCP timeout 120s')
+    expect(row.completedAt).toBeInstanceOf(Date)
+    expect(row.inputTokens).toBe(320)
+    expect(row.outputTokens).toBe(45)
+    expect(row.costMinor).toBe(1)
+    expect(row.currency).toBe('USD')
   })
 })
