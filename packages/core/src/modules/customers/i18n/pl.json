@@ -1,5 +1,4 @@
 {
-  "customers.errors.address_owner_changed": "Adres należy teraz do innego klienta.",
   "audit_logs.resource_kind.customers.activity": "Aktywność",
   "audit_logs.resource_kind.customers.address": "Adres",
   "audit_logs.resource_kind.customers.comment": "Komentarz",
@@ -2176,6 +2175,7 @@
   "customers.errors.access_denied": "Dostęp zabroniony",
   "customers.errors.activity_required": "Wymagany identyfikator aktywności",
   "customers.errors.address_not_found": "Nie znaleziono adresu",
+  "customers.errors.address_owner_changed": "Adres należy teraz do innego klienta.",
   "customers.errors.address_required": "Wymagany identyfikator adresu",
   "customers.errors.assign_failed": "Nie udało się przypisać tagu",
   "customers.errors.assignable_staff_load_failed": "Nie udało się załadować dostępnych pracowników",
