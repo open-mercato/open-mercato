@@ -6,19 +6,17 @@ import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import polishForms from '../i18n/pl.json'
 import { FormRunner } from '../ui/public/FormRunner'
 import type { RuntimeClient } from '../ui/public/state/runtime-client'
+import type { UseFormRunnerResult } from '../ui/public/state/useFormRunner'
 
 const translatePl = createTranslator(polishForms)
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (key: string, params?: Record<string, unknown>) => {
-    const fallback = typeof params?.fallback === 'string' ? params.fallback : key
-    return translatePl(key, fallback)
-  },
+  useT: () => translatePl,
 }))
 
-const mockUseFormRunner = jest.fn()
+const mockUseFormRunner = jest.fn<UseFormRunnerResult, [unknown]>()
 jest.mock('../ui/public/state/useFormRunner', () => ({
-  useFormRunner: (...args: unknown[]) => mockUseFormRunner(...args),
+  useFormRunner: (args: unknown) => mockUseFormRunner(args),
 }))
 
 jest.mock('@open-mercato/ui/primitives/button', () => ({
@@ -68,45 +66,66 @@ function buildClient(downloadPdf: jest.Mock): RuntimeClient {
   }
 }
 
-describe('FormRunner PDF download error translation (#7564)', () => {
-  beforeEach(() => {
-    mockUseFormRunner.mockReturnValue({
-      stage: 'completed',
-      schemaResponse: {
-        form: { id: 'form-1', key: 'intake', name: 'Intake', defaultLocale: 'pl', supportedLocales: ['pl'] },
-        formVersion: { id: 'ver-1', versionNumber: 1, schemaHash: 'h', registryVersion: '1', roles: [] },
-        schema: {},
-        uiSchema: {},
-        fieldIndex: {},
-        callerRoles: [],
-      },
-      submission: { id: 'sub-1', status: 'submitted' },
-      answers: {},
-      visibleFieldKeys: new Set<string>(),
-      sections: [],
-      currentSectionIndex: 0,
-      setCurrentSectionIndex: jest.fn(),
-      setAnswer: jest.fn(),
-      saveState: 'idle',
-      lastSavedAt: null,
-      validationErrors: {},
-      loadError: null,
-      resumeCandidates: [],
-      resumeExistingSubmission: jest.fn(),
-      startNewSubmission: jest.fn(),
-      handleNext: jest.fn(),
-      handleBack: jest.fn(),
-      handleSubmit: jest.fn(),
-      submitError: null,
-      isSubmitting: false,
-      activeLocale: 'pl',
-      setActiveLocale: jest.fn(),
-      logicState: { visibleFields: new Set(), hiddenFields: new Set(), requiredFields: new Set() },
-      reviewMode: false,
-      setReviewMode: jest.fn(),
-    })
-  })
+function buildRunnerResult(client: RuntimeClient): UseFormRunnerResult {
+  return {
+    stage: 'completed',
+    loadError: null,
+    saveState: 'idle',
+    schemaResponse: {
+      form: { id: 'form-1', key: 'intake', name: 'Intake', defaultLocale: 'pl', supportedLocales: ['pl'] },
+      formVersion: { id: 'ver-1', versionNumber: 1, schemaHash: 'h', registryVersion: '1', roles: [] },
+      schema: {},
+      uiSchema: {},
+      fieldIndex: {},
+      callerRoles: [],
+    },
+    schema: {},
+    sections: [],
+    fieldOrder: [],
+    visibleFieldIndex: {},
+    logicState: null,
+    submission: {
+      id: 'sub-1',
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+      formVersionId: 'ver-1',
+      subjectType: 'customer',
+      subjectId: 'cust-1',
+      status: 'submitted',
+      currentRevisionId: null,
+      startedBy: 'cust-1',
+      submittedBy: 'cust-1',
+      firstSavedAt: null,
+      submittedAt: '2026-12-21T00:00:00.000Z',
+      submitMetadata: null,
+      pdfSnapshotAttachmentId: null,
+      anonymizedAt: null,
+      createdAt: null,
+      updatedAt: null,
+    },
+    submissionRevision: null,
+    submissionActors: [],
+    decodedData: {},
+    values: {},
+    conflictKeys: [],
+    resumeCandidates: [],
+    currentSectionIndex: 0,
+    setCurrentSectionIndex: jest.fn(),
+    setFieldValue: jest.fn(),
+    locale: 'pl',
+    setLocale: jest.fn(),
+    startNewSubmission: jest.fn(),
+    resumeExistingSubmission: jest.fn(),
+    enterReview: jest.fn(),
+    exitReview: jest.fn(),
+    submit: jest.fn(),
+    validateSection: jest.fn(() => []),
+    flushAutosave: jest.fn(),
+    client,
+  }
+}
 
+describe('FormRunner PDF download error translation (#7564)', () => {
   it.each([
     [
       { code: 'UNAUTHORIZED', message: 'Your session for this form has expired.' },
@@ -122,12 +141,15 @@ describe('FormRunner PDF download error translation (#7564)', () => {
     ],
   ])('translates %j without showing raw English message', async (error, expected) => {
     const downloadPdf = jest.fn().mockRejectedValueOnce(error)
+    const client = buildClient(downloadPdf)
+    mockUseFormRunner.mockReturnValue(buildRunnerResult(client))
+
     render(
       <FormRunner
         formKey="intake"
         subjectType="customer"
         subjectId="cust-1"
-        client={buildClient(downloadPdf)}
+        client={client}
       />,
     )
 
@@ -136,5 +158,6 @@ describe('FormRunner PDF download error translation (#7564)', () => {
       expect(screen.getByRole('alert').textContent).toBe(expected)
     })
     expect(screen.getByRole('alert').textContent).not.toBe(error.message)
+    expect(downloadPdf).toHaveBeenCalledWith('sub-1')
   })
 })

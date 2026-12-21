@@ -141,16 +141,10 @@ export function FormRunner(props: FormRunnerProps) {
             : null
         const message =
           code === 'UNAUTHORIZED'
-            ? t('forms.runner.completion.download_pdf_unauthorized', {
-                fallback: 'Your session for this form has expired.',
-              })
+            ? t('forms.runner.completion.download_pdf_unauthorized', 'Your session for this form has expired.')
             : code === 'NOT_FOUND'
-              ? t('forms.runner.completion.download_pdf_not_ready', {
-                  fallback: 'The PDF copy is not ready yet.',
-                })
-              : t('forms.runner.completion.download_pdf_failed', {
-                  fallback: 'We could not download the PDF copy. Please try again.',
-                })
+              ? t('forms.runner.completion.download_pdf_not_ready', 'The PDF copy is not ready yet.')
+              : t('forms.runner.completion.download_pdf_failed', 'We could not download the PDF copy. Please try again.')
         setPdfError(message)
       })
     },
