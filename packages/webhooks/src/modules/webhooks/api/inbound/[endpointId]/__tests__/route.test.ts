@@ -571,3 +571,44 @@ describe('resolveInboundReceiptMessageId', () => {
     expect(first).not.toBe(second)
   })
 })
+
+describe('POST rate limit fail-open', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockEmitWebhooksEvent.mockReset()
+    mockEmitWebhooksEvent.mockResolvedValue(undefined)
+    mockPersistedEntities.length = 0
+    mockResolveTranslations.mockResolvedValue({
+      translate: (_key: string, fallback?: string) => fallback ?? '',
+    })
+    mockIsWebhookIntegrationEnabled.mockResolvedValue(true)
+    mockGetWebhookEndpointAdapter.mockReturnValue(createAdapter({
+      eventType: 'mock.inbound.received',
+      payload: { ok: true },
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    }))
+  })
+
+  it('allows the webhook through when the rate limiter throws', async () => {
+    const throwingLimiter = {
+      trustProxyDepth: 1,
+      consume: jest.fn().mockRejectedValue(new Error('redis down')),
+    }
+    mockCreateRequestContainer.mockResolvedValueOnce({
+      hasRegistration: (name: string) => name === 'em' || name === 'rateLimiterService',
+      resolve: (name: string) => {
+        if (name === 'em') return mockRootEm
+        if (name === 'rateLimiterService') return throwingLimiter
+        throw new Error(`Unexpected dependency: ${name}`)
+      },
+    })
+
+    const res = await POST(createRequest('{"ok":true}', { 'x-forwarded-for': '203.0.113.10' }), routeContext)
+    expect(res.status).toBe(200)
+    expect(throwingLimiter.consume).toHaveBeenCalledWith(
+      'mock_inbound:ip:203.0.113.10',
+      { points: 60, duration: 60, keyPrefix: 'webhooks:inbound:mock_inbound' },
+    )
+  })
+})

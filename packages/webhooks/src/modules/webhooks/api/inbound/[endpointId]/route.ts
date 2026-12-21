@@ -5,8 +5,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
-import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
-import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { enforceIpRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   isWebhookTimestampWithinTolerance,
@@ -79,18 +78,16 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
-  const rateLimiterService = tryResolve<RateLimiterService>(container, 'rateLimiterService')
-
-  if (rateLimiterService) {
-    const rateLimitResponse = await checkRateLimit(
-      rateLimiterService,
-      { points: 60, duration: 60, keyPrefix: `webhooks:inbound:${params.endpointId}` },
-      buildInboundRateLimitKey(params.endpointId, request, rateLimiterService.trustProxyDepth),
-      translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
-    )
-
-    if (rateLimitResponse) return rateLimitResponse
-  }
+  const rateLimitResponse = await enforceIpRateLimit(
+    request,
+    { points: 60, duration: 60, keyPrefix: `webhooks:inbound:${params.endpointId}` },
+    {
+      container,
+      errorMessage: translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+      key: (clientIp) => (clientIp ? `${params.endpointId}:ip:${clientIp}` : `${params.endpointId}:global`),
+    },
+  )
+  if (rateLimitResponse) return rateLimitResponse
 
   let body: string
   try {

@@ -4,10 +4,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
-import { checkRateLimit, getClientIp, rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { enforceIpRateLimit, rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 
 export const metadata = {
   path: '/directory/tenants/lookup',
@@ -36,30 +34,10 @@ const tenantLookupIpRateLimitConfig = readEndpointRateLimitConfig('DIRECTORY_TEN
   keyPrefix: 'directory-tenant-lookup',
 })
 
-// Fail-open, like auth's checkAuthRateLimit: this resolver sits on the unauthenticated
-// login bootstrap path, so a limiter outage must degrade to unlimited lookups rather
-// than 500 the login screen.
-async function enforceTenantLookupRateLimit(req: Request): Promise<NextResponse | null> {
-  try {
-    const rateLimiterService = getCachedRateLimiterService()
-    if (!rateLimiterService) return null
-    const clientIp = getClientIp(req, rateLimiterService.trustProxyDepth)
-    if (!clientIp) return null
-    const { translate } = await resolveTranslations()
-    return await checkRateLimit(
-      rateLimiterService,
-      tenantLookupIpRateLimitConfig,
-      clientIp,
-      translate('api.errors.rateLimit', 'Too many requests. Please try again later.'),
-    )
-  } catch {
-    return null
-  }
-}
-
 export async function GET(req: Request) {
   // Consume the limit before validation or DB work, so junk input cannot bypass it.
-  const rateLimitResponse = await enforceTenantLookupRateLimit(req)
+  // Fails open by default so a limiter outage cannot break the login bootstrap.
+  const rateLimitResponse = await enforceIpRateLimit(req, tenantLookupIpRateLimitConfig)
   if (rateLimitResponse) return rateLimitResponse
 
   const url = new URL(req.url)

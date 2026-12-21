@@ -3,8 +3,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
-import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { enforceIpRateLimit, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   isCredentialsEncryptionUnavailableError,
@@ -178,23 +177,11 @@ async function checkProviderWebhookRateLimit(
   req: Request,
   providerKey: string,
 ): Promise<NextResponse | null> {
-  const rateLimiterService = tryResolve<RateLimiterService>(container, 'rateLimiterService')
-  if (!rateLimiterService) return null
-
-  return checkRateLimit(
-    rateLimiterService,
-    shippingCarrierWebhookRateLimitConfig,
-    `${providerKey}:${getClientIp(req, rateLimiterService.trustProxyDepth) ?? 'unknown'}`,
-    RATE_LIMIT_ERROR_FALLBACK,
-  )
-}
-
-function tryResolve<T>(container: { resolve: (name: string) => unknown }, name: string): T | null {
-  try {
-    return container.resolve(name) as T
-  } catch {
-    return null
-  }
+  return enforceIpRateLimit(req, shippingCarrierWebhookRateLimitConfig, {
+    container,
+    key: (clientIp) => `${providerKey}:${clientIp ?? 'unknown'}`,
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+  })
 }
 
 export const openApi = {

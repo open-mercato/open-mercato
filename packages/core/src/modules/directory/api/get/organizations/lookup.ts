@@ -3,10 +3,8 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolvePortalOrganization } from '@open-mercato/core/modules/directory/lib/resolvePortalOrganization'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
-import { checkRateLimit, getClientIp, rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { enforceIpRateLimit, rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 
 export const metadata = {
   path: '/directory/organizations/lookup',
@@ -36,30 +34,10 @@ const orgLookupIpRateLimitConfig = readEndpointRateLimitConfig('DIRECTORY_ORG_LO
   keyPrefix: 'directory-org-lookup',
 })
 
-// Fail-open, like auth's checkAuthRateLimit: this resolver sits on the unauthenticated
-// portal bootstrap path, so a limiter outage must degrade to unlimited lookups rather
-// than 500 the portal.
-async function enforceOrgLookupRateLimit(req: Request): Promise<NextResponse | null> {
-  try {
-    const rateLimiterService = getCachedRateLimiterService()
-    if (!rateLimiterService) return null
-    const clientIp = getClientIp(req, rateLimiterService.trustProxyDepth)
-    if (!clientIp) return null
-    const { translate } = await resolveTranslations()
-    return await checkRateLimit(
-      rateLimiterService,
-      orgLookupIpRateLimitConfig,
-      clientIp,
-      translate('api.errors.rateLimit', 'Too many requests. Please try again later.'),
-    )
-  } catch {
-    return null
-  }
-}
-
 export async function GET(req: Request) {
   // Consume the limit before validation or DB work, so junk input cannot bypass it.
-  const rateLimitResponse = await enforceOrgLookupRateLimit(req)
+  // Fails open by default so a limiter outage cannot break the portal bootstrap.
+  const rateLimitResponse = await enforceIpRateLimit(req, orgLookupIpRateLimitConfig)
   if (rateLimitResponse) return rateLimitResponse
 
   const url = new URL(req.url)

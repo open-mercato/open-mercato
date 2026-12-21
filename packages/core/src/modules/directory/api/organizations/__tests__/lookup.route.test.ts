@@ -33,12 +33,9 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
+const RL_GLOBAL_KEY = '__openMercatoRateLimiterService__'
 const consume = jest.fn(async () => ({ allowed: true, msBeforeNext: 0, remainingPoints: 59 }))
 let rateLimiterService: unknown = { trustProxyDepth: 1, consume }
-
-jest.mock('@open-mercato/core/bootstrap', () => ({
-  getCachedRateLimiterService: () => rateLimiterService,
-}))
 
 import { GET } from '../../get/organizations/lookup'
 
@@ -57,6 +54,7 @@ describe('GET /api/directory/organizations/lookup', () => {
     jest.clearAllMocks()
     domainMappingServiceRegistered = true
     rateLimiterService = { trustProxyDepth: 1, consume }
+    ;(globalThis as Record<string, unknown>)[RL_GLOBAL_KEY] = rateLimiterService
     consume.mockResolvedValue({ allowed: true, msBeforeNext: 0, remainingPoints: 59 })
     find.mockResolvedValue([makeOrganization()])
     resolveByHostname.mockResolvedValue(null)

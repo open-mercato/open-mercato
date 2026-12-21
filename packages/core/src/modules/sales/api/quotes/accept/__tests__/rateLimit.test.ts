@@ -1,13 +1,12 @@
-import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { POST } from '../route'
 
+const RL_GLOBAL_KEY = '__openMercatoRateLimiterService__'
 const mockExecute = jest.fn()
 const mockFlush = jest.fn()
 
-jest.mock('@open-mercato/core/bootstrap', () => ({ getCachedRateLimiterService: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: async () => null }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
@@ -40,7 +39,7 @@ it('keeps unresolved requests and verified quote resources in separate budgets',
     consumedPoints: 1,
     msBeforeNext: 60_000,
   }))
-  jest.mocked(getCachedRateLimiterService).mockReturnValue(limiter)
+  ;(globalThis as Record<string, unknown>)[RL_GLOBAL_KEY] = limiter
   jest.mocked(findOneWithDecryption).mockResolvedValueOnce(null).mockResolvedValueOnce({
     id: 'quote-id',
     tenantId: 'tenant-id',
@@ -59,6 +58,7 @@ it('keeps unresolved requests and verified quote resources in separate budgets',
       'quote:tenant-id:organization-id:quote-id',
     ])
   } finally {
+    delete (globalThis as Record<string, unknown>)[RL_GLOBAL_KEY]
     await limiter.destroy()
   }
 })

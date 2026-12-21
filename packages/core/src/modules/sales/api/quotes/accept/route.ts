@@ -9,9 +9,13 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
-import { checkRateLimit, getClientIp, RATE_LIMIT_FALLBACK_KEY, rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import {
+  enforceIpRateLimit,
+  RATE_LIMIT_FALLBACK_KEY,
+  rateLimitErrorSchema,
+  resolveRateLimiterService,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
 import { recurringQuoteConversionErrorSchema } from '../../openapi'
 import { validateSameOriginMutationRequest } from './originGuard'
 import { hashAuthToken } from '../../../../auth/lib/tokenHash'
@@ -57,21 +61,23 @@ export async function POST(req: Request) {
       )
     }
 
-    const rateLimiterService = getCachedRateLimiterService()
+    const rateLimiterService = resolveRateLimiterService()
     const limitConfig = rateLimiterService?.sharedEnabled
       ? { ...quoteAcceptRateLimitConfig, requireShared: true }
       : quoteAcceptRateLimitConfig
-    const clientIp = rateLimiterService ? getClientIp(req, rateLimiterService.trustProxyDepth) : null
-    if (rateLimiterService && clientIp) {
-      const rateLimitResponse = await checkRateLimit(
-        rateLimiterService,
-        limitConfig,
-        clientIp,
-        translate('api.errors.rateLimit', 'Too many requests. Please try again later.'),
-        { failClosed: true },
-      )
-      if (rateLimitResponse) return rateLimitResponse
-    }
+    let checkedClientIp = false
+    const rateLimitErrorMessage = translate('api.errors.rateLimit', 'Too many requests. Please try again later.')
+    const rateLimitResponse = await enforceIpRateLimit(req, limitConfig, {
+      rateLimiterService,
+      failClosed: true,
+      errorMessage: rateLimitErrorMessage,
+      key: (ip) => {
+        if (!ip) return null
+        checkedClientIp = true
+        return ip
+      },
+    })
+    if (rateLimitResponse) return rateLimitResponse
 
     const { token } = quoteAcceptSchema.parse(await req.json().catch(() => ({})))
     const auth = await getAuthFromRequest(req)
@@ -109,17 +115,16 @@ export async function POST(req: Request) {
           tenantScope,
         )
       const quote = await findQuoteByToken(hashedToken)
-      if (rateLimiterService && !clientIp) {
+      if (rateLimiterService && !checkedClientIp) {
         const key = quote
           ? `quote:${quote.tenantId}:${quote.organizationId}:${quote.id}`
           : RATE_LIMIT_FALLBACK_KEY
-        const rateLimitResponse = await checkRateLimit(
+        const rateLimitResponse = await enforceIpRateLimit(req, limitConfig, {
           rateLimiterService,
-          limitConfig,
+          failClosed: true,
           key,
-          translate('api.errors.rateLimit', 'Too many requests. Please try again later.'),
-          { failClosed: true },
-        )
+          errorMessage: rateLimitErrorMessage,
+        })
         if (rateLimitResponse) return { response: rateLimitResponse }
       }
       if (!quote) {
