@@ -24,10 +24,6 @@ import { Plus, Save, Trash2 } from 'lucide-react'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE } from '@open-mercato/shared/lib/auth/organizationScope'
-import { getEntityFields } from '#generated/entity-fields-registry'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-
-const logger = createLogger('entities').child({ component: 'EncryptionManager' })
 
 type EntityOption = { entityId: string; label?: string; source?: string }
 type FieldOption = { value: string; label: string }
@@ -48,6 +44,11 @@ type EncryptionMapResponse = {
 type CanonicalOption = { value: string; label?: string }
 
 const EMPTY_FIELD_DEFS: CustomFieldDefDto[] = []
+const EMPTY_ENTITY_FIELDS_BY_ID: Record<string, string[]> = {}
+
+export type EncryptionManagerProps = {
+  entityFieldsById?: Record<string, string[]>
+}
 
 function normalizeToken(value: string): string {
   return value
@@ -100,7 +101,7 @@ function buildRowId(): string {
   return `row-${Math.random().toString(36).slice(2)}`
 }
 
-export function EncryptionManager() {
+export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID }: EncryptionManagerProps = {}) {
   const t = useT()
   const scopeVersion = useOrganizationScopeVersion()
   const [selectedEntityId, setSelectedEntityId] = React.useState('')
@@ -168,23 +169,17 @@ export function EncryptionManager() {
       setBaseFieldOptions((prev) => (prev.length ? [] : prev))
       return
     }
-    const parts = selectedEntityId.split(':')
-    const entitySlug = parts[1]
-    if (!entitySlug) {
-      setBaseFieldOptions((prev) => (prev.length ? [] : prev))
-      return
-    }
 
-    // Use static registry instead of dynamic import for Turbopack compatibility
-    const mod = getEntityFields(entitySlug)
-    if (!mod) {
-      logger.warn('No fields found for entity', { entitySlug })
+    const rawFields = Object.prototype.hasOwnProperty.call(entityFieldsById, selectedEntityId)
+      ? entityFieldsById[selectedEntityId]
+      : undefined
+    if (!rawFields?.length) {
       setBaseFieldOptions((prev) => (prev.length ? [] : prev))
       return
     }
 
     const options: FieldOption[] = []
-    for (const raw of Object.values(mod)) {
+    for (const raw of rawFields) {
       if (typeof raw !== 'string' || !raw.trim()) continue
       const value = raw.trim()
       if (options.some((opt) => opt.value === value)) continue
@@ -196,7 +191,7 @@ export function EncryptionManager() {
       options.push({ value, label })
     }
     setBaseFieldOptions((prev) => (areFieldOptionsEqual(prev, options) ? prev : options))
-  }, [selectedEntityId])
+  }, [entityFieldsById, selectedEntityId])
 
   const {
     data: map,
