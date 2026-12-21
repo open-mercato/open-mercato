@@ -23,12 +23,12 @@ concurrency:
 jobs:
   snapshot:
     name: Publish Snapshot
-    # Forks have no NPM_TOKEN nor rights on the @open-mercato scope, so this
+    # Forks are not trusted publishers for the @open-mercato scope, so this
     # job could only fail there; standalone-integration needs it and skips too.
     if: ${{ !github.event.repository.fork }}
     permissions:
       contents: read
-      id-token: write  # required for npm provenance attestation
+      id-token: write  # npm Trusted Publishing and provenance
     outputs:
       snapshot_version: ${{ steps.release.outputs.version }}
       publish_tag: ${{ steps.channel.outputs.publish_tag }}
@@ -41,8 +41,7 @@ jobs:
     # Blacksmith runners register as `self-hosted`, so this job published nothing
     # between #5244 and #5292. Guarded by scripts/__tests__/npm-provenance-runners.test.mjs.
     runs-on: ubuntu-latest
-    env:
-      YARN_NPM_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    environment: npm-snapshot
 
     steps:
       - name: Checkout code
@@ -54,16 +53,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '24.19.0'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
 
       - name: Enable Corepack
         run: corepack enable
-
-      - name: Configure npm authentication
-        run: |
-          echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > .npmrc
-          echo "access=public" >> .npmrc
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Install dependencies
         run: yarn install --immutable
@@ -174,10 +168,10 @@ jobs:
     steps:
       # --- Monorepo setup (for test infrastructure) ---
       - name: Checkout monorepo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.19.0'
 
@@ -212,6 +206,11 @@ jobs:
       - name: Install Playwright
         run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" yarn playwright install --with-deps chromium
 
+      - name: Generate test encryption key
+        run: |
+          encryption_key=$(openssl rand -hex 32)
+          printf 'OM_STANDALONE_TEST_ENCRYPTION_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
+
       - name: Run published standalone integration suite
         id: standalone
         env:
@@ -233,7 +232,7 @@ jobs:
 
       - name: Upload test artifacts
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: standalone-integration-results
           path: |
@@ -245,7 +244,7 @@ jobs:
 
       - name: Upload standalone app log
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: standalone-app-log
           path: /tmp/standalone-app.log

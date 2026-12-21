@@ -137,8 +137,11 @@ test('logs a past meeting and plans future work from the same deal composer (#51
       await page.screenshot({ path: testInfo.outputPath('activity-history-and-planned.png'), fullPage: true })
     }
 
+    const dealTitle = page.getByRole('textbox', { name: /^Title\b/ })
+    const formWasCollapsed = !(await dealTitle.isVisible())
     await page.setViewportSize({ width: 390, height: 844 })
     await expect.poll(() => page.evaluate(() => window.innerWidth), { timeout: 5_000 }).toBe(390)
+    if (formWasCollapsed) await expect(dealTitle).toBeFocused({ timeout: 5_000 })
     const picker = await openDateTimePicker(page, dateTime, true)
     await expect(picker).toBeVisible()
     await page.keyboard.press('Escape')

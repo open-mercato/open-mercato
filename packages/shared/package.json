@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/shared",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -21,13 +21,41 @@
       "types": "./src/lib/backups/storage-driver.ts",
       "default": "./dist/lib/backups/storage-driver.js"
     },
+    "./lib/storage/storage-driver": {
+      "types": "./src/lib/storage/storage-driver.ts",
+      "default": "./dist/lib/storage/storage-driver.js"
+    },
+    "./lib/storage/storage-host": {
+      "types": "./src/lib/storage/storage-host.ts",
+      "default": "./dist/lib/storage/storage-host.js"
+    },
+    "./lib/storage/storage-service": {
+      "types": "./src/lib/storage/storage-service.ts",
+      "default": "./dist/lib/storage/storage-service.js"
+    },
+    "./lib/storage/testing": {
+      "types": "./src/lib/storage/testing/index.ts",
+      "default": "./dist/lib/storage/testing/index.js"
+    },
+    "./lib/search/fulltext-provider": {
+      "types": "./src/lib/search/fulltext-provider.ts",
+      "default": "./dist/lib/search/fulltext-provider.js"
+    },
     "./lib/openapi": {
       "types": "./src/lib/openapi/index.ts",
       "default": "./dist/lib/openapi/index.js"
     },
+    "./lib/date-locale": {
+      "types": "./src/lib/date-locale/index.ts",
+      "default": "./dist/lib/date-locale/index.js"
+    },
     "./lib/commands": {
       "types": "./src/lib/commands/index.ts",
       "default": "./dist/lib/commands/index.js"
+    },
+    "./lib/access": {
+      "types": "./src/lib/access/index.ts",
+      "default": "./dist/lib/access/index.js"
     },
     "./lib/money": {
       "types": "./src/lib/money/index.ts",
@@ -77,6 +105,14 @@
       "types": "./src/lib/auth/readScopeUnsafe.ts",
       "default": "./dist/lib/auth/readScopeUnsafe.js"
     },
+    "./lib/auth/userDeletedEvent": {
+      "types": "./src/lib/auth/userDeletedEvent.ts",
+      "default": "./dist/lib/auth/userDeletedEvent.js"
+    },
+    "./lib/scope/cookies": {
+      "types": "./src/lib/scope/cookies.ts",
+      "default": "./dist/lib/scope/cookies.js"
+    },
     "./lib/testing/readScope": {
       "types": "./src/lib/testing/readScope.ts",
       "default": "./dist/lib/testing/readScope.js"
@@ -84,6 +120,10 @@
     "./lib/webhooks": {
       "types": "./src/lib/webhooks/index.ts",
       "default": "./dist/lib/webhooks/index.js"
+    },
+    "./lib/url/meetingEntryPoint": {
+      "types": "./src/lib/url/meetingEntryPoint.ts",
+      "default": "./dist/lib/url/meetingEntryPoint.js"
     },
     "./lib/events/patterns": {
       "types": "./src/lib/events/patterns.ts",
@@ -109,6 +149,10 @@
       "types": "./src/lib/host-pinning.ts",
       "default": "./dist/lib/host-pinning.js"
     },
+    "./lib/hostname": {
+      "types": "./src/lib/hostname.ts",
+      "default": "./dist/lib/hostname.js"
+    },
     "./lib/logger": {
       "types": "./src/lib/logger/index.ts",
       "default": "./dist/lib/logger/index.js"
@@ -120,6 +164,18 @@
     "./lib/ocr/conformance": {
       "types": "./src/lib/ocr/conformance.ts",
       "default": "./dist/lib/ocr/conformance.js"
+    },
+    "./lib/ratelimit/admission": {
+      "types": "./src/lib/ratelimit/admission.ts",
+      "default": "./dist/lib/ratelimit/admission.js"
+    },
+    "./lib/ratelimit/provider": {
+      "types": "./src/lib/ratelimit/provider.ts",
+      "default": "./dist/lib/ratelimit/provider.js"
+    },
+    "./lib/ratelimit/conformance": {
+      "types": "./src/lib/ratelimit/conformance.ts",
+      "default": "./dist/lib/ratelimit/conformance.js"
     },
     "./lib/search/dictionary": {
       "types": "./src/lib/search/dictionary.ts",
@@ -197,12 +253,15 @@
     "@node-rs/argon2": "^2.2.2",
     "@open-mercato/cache": "workspace:*",
     "@open-mercato/kms-driver-vault": "workspace:*",
+    "@open-mercato/rate-limit-provider-memory": "workspace:*",
+    "@open-mercato/rate-limit-provider-redis": "workspace:*",
     "@open-mercato/search-token-provider-postgres": "workspace:*",
     "@types/big.js": "^7.0.0",
     "@types/html-to-text": "^9.0.4",
     "@types/sanitize-html": "^2.16.1",
     "bcryptjs": "^3.0.3",
     "big.js": "^7.0.1",
+    "clsx": "^2.1.1",
     "dotenv": "^17.4.2",
     "gpt-tokenizer": "^3.4.0",
     "html-to-text": "^10.0.0",
@@ -211,6 +270,7 @@
     "re2js": "2.8.7",
     "reflect-metadata": "^0.2.2",
     "sanitize-html": "2.18.1",
+    "tailwind-merge": "^3.6.0",
     "undici": "^8.12.2",
     "zod": "^4.6.6"
   },

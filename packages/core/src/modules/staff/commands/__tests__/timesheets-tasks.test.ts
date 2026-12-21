@@ -249,10 +249,11 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   return { em, tasks, entries, created, whereLog }
 }
 
-function ctxFor(em: unknown, overrides: { tenantId?: string } = {}) {
+function ctxFor(em: unknown, overrides: { tenantId?: string; sub?: string; canManageProjects?: boolean } = {}) {
+  const canManageProjects = overrides.canManageProjects ?? true
   return {
     auth: {
-      sub: USER_ID,
+      sub: overrides.sub ?? USER_ID,
       tenantId: overrides.tenantId ?? TENANT_ID,
       orgId: ORG_ID,
       roles: [],
@@ -263,6 +264,16 @@ function ctxFor(em: unknown, overrides: { tenantId?: string } = {}) {
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'dataEngine') return { markOrmEntityChange: jest.fn() }
+        if (name === 'rbacService') {
+          return {
+            userHasAllFeatures: jest.fn().mockResolvedValue(canManageProjects),
+            loadAcl: jest.fn().mockResolvedValue({
+              isSuperAdmin: false,
+              features: canManageProjects ? ['staff.timesheets.projects.manage'] : ['staff.timesheets.tasks.manage'],
+              organizations: [ORG_ID],
+            }),
+          }
+        }
         throw new Error(`[internal] unexpected resolve ${name}`)
       },
     } as unknown as AwilixContainer,
@@ -312,6 +323,19 @@ describe('staff.timesheets.tasks.create', () => {
       position: 1000,
       closedAt: null,
     })
+  })
+
+  it.each([USER_ID, undefined])('records the API key audit user when present without assigning their staff profile (%s)', async (userId) => {
+    const command = await loadCommand('staff.timesheets.tasks.create')
+    const { em, created } = makeHarness()
+    const context = ctxFor(em)
+
+    await command.execute(baseCreateInput, {
+      ...context,
+      auth: { ...context.auth, sub: 'api_key:organization-key', isApiKey: true, userId },
+    })
+
+    expect(created[0]).toMatchObject({ createdByUserId: userId ?? null, assigneeStaffMemberId: null })
   })
 
   it('numbers the next task from the highest the project ever handed out', async () => {
@@ -685,6 +709,41 @@ describe('staff.timesheets.tasks.delete', () => {
     const { status } = await captureError(command.execute({ id: PARENT_TASK_ID }, ctxFor(em)))
 
     expect(status).toBe(404)
+    expect(tasks[0].deletedAt).toBeNull()
+  })
+
+  it('denies a scoped API key without staff.timesheets.projects.manage on create, update, delete, and status_change', async () => {
+    const createCmd = await loadCommand('staff.timesheets.tasks.create')
+    const updateCmd = await loadCommand('staff.timesheets.tasks.update')
+    const deleteCmd = await loadCommand('staff.timesheets.tasks.delete')
+    const statusChangeCmd = await loadCommand('staff.timesheets.tasks.status_change')
+    const { em, tasks } = makeHarness({
+      tasks: [taskRow({ id: PARENT_TASK_ID })],
+    })
+    const apiKeyCtx = ctxFor(em, { sub: 'api_key:narrow-key-1', canManageProjects: false })
+
+    const createErr = await captureError(
+      createCmd.execute(
+        { tenantId: TENANT_ID, organizationId: ORG_ID, timeProjectId: PROJECT_ID, title: 'Unauthorized' },
+        apiKeyCtx,
+      ),
+    )
+    expect(createErr.status).toBe(422)
+
+    const updateErr = await captureError(
+      updateCmd.execute({ id: PARENT_TASK_ID, title: 'Mutated' }, apiKeyCtx),
+    )
+    expect(updateErr.status).toBe(404)
+
+    const statusChangeErr = await captureError(
+      statusChangeCmd.execute({ id: PARENT_TASK_ID, taskStatusId: DONE_ID }, apiKeyCtx),
+    )
+    expect(statusChangeErr.status).toBe(404)
+    expect(tasks[0].taskStatusId).toBe(BACKLOG_ID)
+    expect(tasks[0].closedAt).toBeNull()
+
+    const deleteErr = await captureError(deleteCmd.execute({ id: PARENT_TASK_ID }, apiKeyCtx))
+    expect(deleteErr.status).toBe(404)
     expect(tasks[0].deletedAt).toBeNull()
   })
 })

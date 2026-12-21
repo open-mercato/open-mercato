@@ -4,6 +4,10 @@ import Redis from 'ioredis'
 import { createCacheService } from '../service'
 import { createRedisStrategy } from '../strategies/redis'
 import { runWithCacheTenant } from '../tenantContext'
+import { generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/tenant-record-sealer'
 
 const redisUrl = process.env.CACHE_REDIS_URL
 const describeWithRedis = redisUrl ? describe : describe.skip
@@ -110,4 +114,138 @@ describeWithRedis('redis invalidation batching contracts against a live Redis', 
     },
     30_000,
   )
+})
+
+const describeSealingBenchmark = redisUrl && process.env.OM_CACHE_SEALING_BENCHMARK === '1' ? describe : describe.skip
+
+function percentile(samples: number[], fraction: number): number {
+  const sorted = [...samples].sort((left, right) => left - right)
+  return sorted[Math.min(sorted.length - 1, Math.floor(fraction * sorted.length))]
+}
+
+function summarize(samples: number[]) {
+  return { p50: Number(percentile(samples, 0.5).toFixed(3)), p95: Number(percentile(samples, 0.95).toFixed(3)) }
+}
+
+async function timeEach(iterations: number, action: () => Promise<unknown>): Promise<number[]> {
+  for (let warmup = 0; warmup < 20; warmup += 1) await action()
+  const samples: number[] = []
+  for (let iteration = 0; iteration < iterations; iteration += 1) {
+    const startedAt = performance.now()
+    await action()
+    samples.push(performance.now() - startedAt)
+  }
+  return samples
+}
+
+function peopleListPage(rows: number) {
+  return {
+    items: Array.from({ length: rows }, (_, index) => ({
+      id: randomUUID(),
+      display_name: `Sample Person ${index}`,
+      first_name: 'Sample',
+      last_name: `Person ${index}`,
+      primary_email: `sample.person.${index}@example.invalid`,
+      primary_phone: `+48 600 000 ${String(index).padStart(3, '0')}`,
+      job_title: 'Procurement specialist',
+      status: index % 3 === 0 ? 'customer' : 'lead',
+      lifecycle_stage: 'qualified',
+      source: 'web',
+      description: 'Prefers e-mail contact; follow up after the quarterly review.',
+      organization_id: randomUUID(),
+      tenant_id: randomUUID(),
+      created_at: '2026-12-16T10:00:00.000Z',
+      updated_at: '2026-12-16T12:00:00.000Z',
+      cf_segment: 'enterprise',
+      cf_priority: index % 5,
+    })),
+    total: rows * 20,
+    page: 1,
+    pageSize: rows,
+    totalPages: 20,
+  }
+}
+
+describeSealingBenchmark('persistent cache sealing benchmark against a live Redis', () => {
+  const priorMode = process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE
+  const tenantId = randomUUID()
+  const sizes = [['detail', peopleListPage(1)], ['list-50', peopleListPage(50)], ['list-100', peopleListPage(100)]] as const
+
+  afterAll(() => {
+    if (priorMode === undefined) delete process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE
+    else process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = priorMode
+  })
+
+  function steadyStateSealer() {
+    const dek = { tenantId, key: generateDek(), fetchedAt: Date.now() }
+    return createTenantCacheRecordSealer(async () => ({
+      requireWriteDek: async () => dek,
+      getCurrentReadDek: async () => dek,
+      getReadDeks: async () => [dek],
+    }))
+  }
+
+  it('measures seal/open cost, hit latency and stored size with sealing off and on', async () => {
+    const admin = new Redis(redisUrl!, { protocol: 2 })
+    const report: Record<string, unknown>[] = []
+    const sealer = steadyStateSealer()
+    try {
+      for (const [label, payload] of sizes) {
+        const plaintext = JSON.stringify({ physicalKey: 'tenant:x:key:sealed:v1:k:x', value: payload })
+        const ciphertext = (await sealer.seal(tenantId, plaintext))!
+        const seal = summarize(await timeEach(300, () => sealer.seal(tenantId, plaintext)))
+        const open = summarize(await timeEach(300, () => sealer.open(tenantId, ciphertext)))
+        for (const compression of ['off', 'zstd'] as const) {
+          for (const mode of ['off', 'write'] as const) {
+            process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = mode
+            const cache = createCacheService({ strategy: 'redis', redisUrl, compression, recordSealer: sealer })
+            const key = `sealing-benchmark:${label}:${randomUUID()}`
+            try {
+              await runWithCacheTenant(tenantId, async () => {
+                await cache.set(key, payload, { ttl: 60_000, tags: ['sealing-benchmark'] })
+                expect(await cache.get(key)).toEqual(payload)
+                const hit = summarize(await timeEach(300, () => cache.get(key)))
+                const fill = summarize(await timeEach(100, () => cache.set(key, payload, { ttl: 60_000, tags: ['sealing-benchmark'] })))
+                const physical = (await admin.keys(`cache:tenant:${tenantId}:key:*`))
+                let storedBytes = 0
+                for (const physicalKey of physical) storedBytes += await admin.strlen(physicalKey)
+                report.push({ label, jsonBytes: Buffer.byteLength(JSON.stringify(payload)), compression, mode, storedBytes, hit, fill, seal, open })
+                await cache.deleteByTags(['sealing-benchmark'])
+              })
+            } finally {
+              await cache.close?.()
+            }
+          }
+        }
+      }
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)
+    } finally {
+      await admin.quit()
+    }
+  }, 300_000)
+
+  it('measures cold key resolution through the tenant encryption service with the env-derived key', async () => {
+    const priorEnv = { ...process.env }
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'sealing-benchmark-fallback-secret'
+    delete process.env.VAULT_ADDR
+    delete process.env.VAULT_TOKEN
+    try {
+      const samples: number[] = []
+      for (let iteration = 0; iteration < 20; iteration += 1) {
+        resetKmsServiceForTests()
+        const coldTenant = randomUUID()
+        const sealer = createTenantCacheRecordSealer(async () => new TenantDataEncryptionService(
+          {} as ConstructorParameters<typeof TenantDataEncryptionService>[0],
+          { kms: createKmsService(), defaultEncryptionMaps: [] },
+        ))
+        const startedAt = performance.now()
+        expect(await sealer.seal(coldTenant, '{"value":1}')).toEqual(expect.any(String))
+        samples.push(performance.now() - startedAt)
+      }
+      process.stdout.write(`${JSON.stringify({ coldKeyResolution: summarize(samples) })}\n`)
+    } finally {
+      process.env = priorEnv
+    }
+  }, 120_000)
 })

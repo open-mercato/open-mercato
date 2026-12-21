@@ -1,5 +1,7 @@
 # Agent Orchestrator — Full-Fidelity Run Observability
 
+> **Migration policy note (2026-12-11):** The AO squash-only / zero-DDL policy cited in this spec is superseded — `agent_orchestrator` is Pre-GA and now uses standard stacked MikroORM migrations (`packages/enterprise/src/modules/agent_orchestrator/AGENTS.md`).
+
 > **Status:** Draft · **Date:** 2026-10-21 · **Package:** `packages/enterprise/src/modules/agent_orchestrator` (+ an additive observer hook in `packages/ai-assistant`, + a tiny run-observation collector in `packages/shared`)
 > **Driven by:** the requirement to fully observe every agent run (versions, identity, parameters, cost, prompts as sent). The design is generic.
 > **Builds on:** `next/2026-06-19-agent-trace-eval-capture.md` (trace tables, artifact offload, PII posture), `2026-07-07-lightweight-agent-runtime.md` (native per-step capture), `2026-10-12-process-flow-trace-replay-and-embeddable-decision-card.md` (Process Flow Trace, re-run lineage), `next/2026-06-19-agent-identity-and-on-behalf-of.md` (principals, `runAs`), `next/2026-06-19-agent-context-knowledge-plane.md` (TDCR bundles).

@@ -8,7 +8,10 @@ import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
 import { tokenizeQuery } from '@open-mercato/shared/lib/search/tokenize'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import type { SearchStrategy } from '@open-mercato/shared/modules/search'
+import type { SearchAccessRestriction, SearchStrategy } from '@open-mercato/shared/modules/search'
+import { getRecordAccess } from '@open-mercato/shared/lib/access/facade'
+import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
+import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import { CATALOG_PRODUCT_ENTITY_ID } from './constants'
 import { CatalogProductVariant } from '@open-mercato/core/modules/catalog/data/entities'
 import { scoreProductSearchRelevance } from '@open-mercato/core/modules/catalog/lib/productFilters'
@@ -196,6 +199,20 @@ function compareOrdered(left: OrderedProduct, right: OrderedProduct): number {
   )
 }
 
+async function resolveStorefrontAccessRestrictions(
+  runtime: Runtime,
+  strategy: SearchStrategy,
+): Promise<SearchAccessRestriction[] | null> {
+  const entityId = CATALOG_PRODUCT_ENTITY_ID
+  const subject = systemAccessSubject(runtime.ctx.tenantId, 'storefront')
+  const decision = await getRecordAccess(runtime.container).decide(entityId, subject)
+  if (decision.kind === 'unrestricted') return []
+  if (decision.kind === 'deny' || strategy.supportsAccessTerms !== true) return null
+  const table = resolveRegisteredEntityTableName(runtime.em, entityId)
+  if (!table) return null
+  return [{ kind: 'terms', entityId, table, terms: decision.terms, fingerprint: decision.fingerprint }]
+}
+
 async function rankWithStrategy(
   runtime: Runtime,
   strategy: SearchStrategy,
@@ -203,12 +220,16 @@ async function rankWithStrategy(
   limit: number,
 ): Promise<RankedProduct[]> {
   const { ctx } = runtime
+  const accessRestrictions = await resolveStorefrontAccessRestrictions(runtime, strategy)
+  if (!accessRestrictions) return []
   const results = await strategy.search(term, {
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
     entityTypes: [CATALOG_PRODUCT_ENTITY_ID],
     limit,
     indexDocFilter: buildStorefrontSearchIndexDocFilter(ctx),
+    accessSubject: systemAccessSubject(ctx.tenantId, 'storefront'),
+    ...(accessRestrictions.length ? { accessRestrictions } : {}),
   })
   const seen = new Set<string>()
   const ranked: RankedProduct[] = []

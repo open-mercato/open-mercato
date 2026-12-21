@@ -95,7 +95,7 @@ describe('startLazySchedulerSupervisor', () => {
 
     expect(spawnFn).toHaveBeenCalledTimes(1)
     const [command, args] = spawnFn.mock.calls[0]
-    expect(command).toBe('node')
+    expect(command).toBe(process.execPath)
     expect(args).toEqual(['/tmp/mercato', 'scheduler', 'start'])
     expect(handle.started).toBe(true)
 

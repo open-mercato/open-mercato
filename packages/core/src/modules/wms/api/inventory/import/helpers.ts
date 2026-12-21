@@ -1,3 +1,4 @@
+import { translateMappingConflicts } from '../../../lib/mapping-errors'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -11,14 +12,31 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { parseInventoryImportCsv } from '../../../lib/inventoryImportCsv'
+import { InventoryImportMappingError, parseInventoryImportCsv } from '../../../lib/inventoryImportCsv'
 import { applyInventoryImport, validateInventoryImport } from '../../../lib/inventoryImportService'
+import { enqueueInventoryImport, getInventoryImportJob } from '../../../lib/inventoryImportJobs'
 import {
   inventoryImportApplySchema,
   inventoryImportValidateSchema,
 } from '../../../data/validators'
 
 const logger = createLogger('wms')
+
+const inventoryImportApplyRequestSchema = inventoryImportApplySchema.extend({
+  rows: inventoryImportApplySchema.shape.rows.superRefine((rows, context) => {
+    const seenRowNumbers = new Set<number>()
+    for (const [index, row] of rows.entries()) {
+      if (seenRowNumbers.has(row.rowNumber)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [index, 'rowNumber'],
+          message: 'duplicate_row_number',
+        })
+      }
+      seenRowNumbers.add(row.rowNumber)
+    }
+  }),
+})
 
 type ImportRouteOptions = {
   request: Request
@@ -81,6 +99,27 @@ async function buildImportContext(request: Request): Promise<CommandRuntimeConte
   }
 }
 
+export async function readWmsInventoryImportJob(request: Request) {
+  const { translate } = await resolveTranslations()
+  try {
+    const progressJobId = z.string().uuid().safeParse(new URL(request.url).searchParams.get('progressJobId'))
+    const ctx = await buildImportContext(request)
+    const job = progressJobId.success ? await getInventoryImportJob(ctx, progressJobId.data) : null
+    if (!job) return NextResponse.json({ error: translate('wms.backend.inventory.import.errors.jobNotFound', 'Import job not found.') }, { status: 404 })
+    return NextResponse.json({
+      progressJobId: job.id,
+      status: job.status,
+      processedCount: job.processedCount,
+      totalCount: job.totalCount,
+      result: job.resultSummary,
+      error: job.errorMessage,
+    }, { headers: { 'Cache-Control': 'private, no-store' } })
+  } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    throw error
+  }
+}
+
 async function parseValidatePayload(request: Request): Promise<z.infer<typeof inventoryImportValidateSchema>> {
   const { translate } = await resolveTranslations()
   const contentType = request.headers.get('content-type') ?? ''
@@ -136,7 +175,7 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
       return NextResponse.json(result)
     }
 
-    const parsed = inventoryImportApplySchema.parse(
+    const parsed = inventoryImportApplyRequestSchema.parse(
       (await readJsonSafe<Record<string, unknown>>(options.request, {})) ?? {},
     )
     assertImportScope(ctx, parsed, translate)
@@ -154,17 +193,25 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
     })
     if (!guard.ok) return guard.response
     const input = guard.modifiedPayload
-      ? inventoryImportApplySchema.parse({
+      ? inventoryImportApplyRequestSchema.parse({
         ...guard.modifiedPayload,
         organizationId: parsed.organizationId,
         tenantId: parsed.tenantId,
         importBatchId: parsed.importBatchId,
       })
       : parsed
-    const result = await applyInventoryImport(ctx, {
-      ...input,
-      performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub,
-    })
+    const background = new URL(options.request.url).searchParams.get('async') === '1'
+    if (background && (
+      auth.isApiKey || auth.tenantId !== input.tenantId || ctx.selectedOrganizationId !== input.organizationId
+    )) {
+      throw new CrudHttpError(403, { error: translate('wms.errors.forbidden', 'Forbidden') })
+    }
+
+    const serverInput = { ...input, performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub }
+    const progressJobId = background ? await enqueueInventoryImport(ctx, serverInput) : null
+    const result = progressJobId
+      ? { ok: true, importBatchId: input.importBatchId, progressJobId }
+      : await applyInventoryImport(ctx, serverInput)
     await guard.runAfterSuccess()
 
     const intercepted = await runCustomRouteAfterInterceptors({
@@ -177,7 +224,7 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
         headers: Object.fromEntries(options.request.headers.entries()),
       },
       response: {
-        statusCode: 200,
+        statusCode: progressJobId ? 202 : 200,
         body: result as Record<string, unknown>,
         headers: {},
       },
@@ -189,13 +236,19 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
         tenantId: auth.tenantId,
       },
     })
-    if (!intercepted.ok) {
-      return NextResponse.json(intercepted.body, { status: intercepted.statusCode })
-    }
-    return NextResponse.json(intercepted.body, { status: intercepted.statusCode })
+    return NextResponse.json(intercepted.body, { status: intercepted.statusCode, headers: intercepted.headers })
   } catch (error) {
     if (isCrudHttpError(error)) {
       return NextResponse.json(error.body, { status: error.status })
+    }
+    if (error instanceof InventoryImportMappingError) {
+      return NextResponse.json(
+        {
+          error: translateMappingConflicts(error.conflicts, translate),
+          conflicts: error.conflicts,
+        },
+        { status: 400 },
+      )
     }
     if (error instanceof z.ZodError) {
       return NextResponse.json(

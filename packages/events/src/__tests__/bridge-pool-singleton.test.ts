@@ -97,6 +97,8 @@ describe('cross-process event bridge globalThis singleton pool and listener', ()
   })
 
   afterEach(async () => {
+    const { resetEventTransportRuntimeForTests } = await import('../transport/runtime')
+    await resetEventTransportRuntimeForTests()
     clearPoolInstrumentationGlobal()
     delete globalStore[BRIDGE_STATE_KEY]
     const {

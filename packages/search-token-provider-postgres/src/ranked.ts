@@ -120,6 +120,7 @@ export function createPostgresRankedService(
       keyDeps,
       buildEligibilityPredicate,
       buildIndexDocPredicate,
+      buildAccessPredicate,
     } = input
 
     if (organizationIds && organizationIds.length === 0) return []
@@ -227,6 +228,9 @@ export function createPostgresRankedService(
           if (buildIndexDocPredicate) {
             legacyOuterPredicates.push(buildIndexDocPredicate(combinedProjection))
           }
+          if (buildAccessPredicate) {
+            legacyOuterPredicates.push(buildAccessPredicate(combinedProjection))
+          }
           if (singleToken) {
             return await selectSingleTokenMatches(db, {
               arms: legacyArms,
@@ -305,6 +309,10 @@ export function createPostgresRankedService(
 
         if (buildIndexDocPredicate) {
           scopedPostings = scopedPostings.where(buildIndexDocPredicate(directProjection))
+        }
+
+        if (buildAccessPredicate) {
+          scopedPostings = scopedPostings.where(buildAccessPredicate(directProjection))
         }
 
         const groupKeys = ['entity_type', 'entity_id', 'organization_id']
@@ -492,6 +500,9 @@ export function createPostgresRankedService(
       }
       if (buildIndexDocPredicate) {
         outerPredicates.push(buildIndexDocPredicate(compactProjection))
+      }
+      if (buildAccessPredicate) {
+        outerPredicates.push(buildAccessPredicate(compactProjection))
       }
 
       if (singleToken) {

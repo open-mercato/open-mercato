@@ -1,4 +1,5 @@
-import { enrichCustomerDetailResponse } from '../../../lib/detailResponseEnrichment'
+import { composeCustomerDetailResponse } from '../../../lib/interactionRecencyHttp'
+import { lastContactedAtSchema, lastContactedDetailUnavailableError } from '../../openapi'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -23,9 +24,12 @@ import { normalizeCustomFieldResponse } from '@open-mercato/shared/lib/custom-fi
 import { E } from '#generated/entities.ids.generated'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { dealReopenFeatures, isDealClosedForReopen } from '../../../lib/dealReopen'
+import { resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
 import { resolveEffectivePipelineStage } from '../../../lib/effectiveDealPipelineStage'
+import { normalizeCreatorDisplayName } from '../../../lib/creatorName'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import {
@@ -409,6 +413,11 @@ export async function GET(request: Request, context: { params?: Record<string, u
   )
   if (organizationReadDenied) return organizationReadDenied
 
+  const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+  if (!(await recordAccess.canRead(E.customers.customer_deal, deal.id))) {
+    return notFound('Deal not found')
+  }
+
   const decryptionScope = {
     tenantId: deal.tenantId ?? auth.tenantId ?? null,
     organizationId: deal.organizationId ?? auth.orgId ?? null,
@@ -440,12 +449,15 @@ export async function GET(request: Request, context: { params?: Record<string, u
         {},
         { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
       ),
-      isDealClosedForReopen(deal) ? Promise.resolve().then(() => (
-        container.resolve<RbacService>('rbacService').userHasAllFeatures(viewerUserId, dealReopenFeatures, decryptionScope)
-      )).catch((error: unknown) => {
-        reportTelemetryError(error, { module: 'customers', code: 'customers.deal.reopen.viewer_access_failed' })
-        return false
-      }) : undefined,
+      resolveDealStatusVocabulary(container, decryptionScope.tenantId).then(({ vocabulary }) => {
+        if (!isDealClosedForReopen(deal, vocabulary)) return undefined
+        return Promise.resolve().then(() => (
+          container.resolve<RbacService>('rbacService').userHasAllFeatures(viewerUserId, dealReopenFeatures, decryptionScope)
+        )).catch((error: unknown) => {
+          reportTelemetryError(error, { module: 'customers', code: 'customers.deal.reopen.viewer_access_failed' })
+          return false
+        })
+      }),
     ])
     return {
       userId: viewerUserId,
@@ -457,7 +469,12 @@ export async function GET(request: Request, context: { params?: Record<string, u
 
   const cacheTenantId = deal.tenantId ?? auth.tenantId ?? null
   const cacheOrganizationId = deal.organizationId ?? null
-  const detailCache = isCrudCacheEnabled() ? resolveCrudCache(container) : null
+  const respond = (payload: Record<string, unknown>) => composeCustomerDetailResponse(payload, 'deal', {
+    request, auth, container, em,
+    record: { id: deal.id, organizationId: deal.organizationId, tenantId: cacheTenantId },
+    enrichment: { auth, container, em, tenantId: cacheTenantId, organizationId: cacheOrganizationId },
+  })
+  const detailCache = isCrudCacheEnabled() && !recordAccess.isActive ? resolveCrudCache(container) : null
   const includeKey = includeFlags.size ? Array.from(includeFlags).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)).join(',') : 'none'
   const detailCacheKey = detailCache
     ? buildDealDetailCacheKey({
@@ -487,10 +504,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
   }
   if (cachedBody) {
     const viewer = await resolveViewer()
-    return NextResponse.json(await enrichCustomerDetailResponse({
-      ...cachedBody,
-      viewer,
-    }, 'deal', { auth, container, em, tenantId: cacheTenantId, organizationId: cacheOrganizationId }))
+    return respond({ ...cachedBody, viewer })
   }
 
   // Issue #3175: the reads below only depend on the already-resolved deal +
@@ -616,16 +630,30 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
+  const creatorTenantId = deal.tenantId ?? auth.tenantId ?? null
   const resolveOwner = async () =>
     deal.ownerUserId
       ? await findOneWithDecryption(
         em,
         User,
-        { id: deal.ownerUserId, tenantId: deal.tenantId ?? auth.tenantId ?? null },
+        { id: deal.ownerUserId, tenantId: creatorTenantId },
         {},
         decryptionScope,
       )
       : null
+
+  const resolveCreator = async () => {
+    if (!deal.createdByUserId || deal.createdByUserId === deal.ownerUserId || !creatorTenantId) {
+      return null
+    }
+    return await findOneWithDecryption(
+      em,
+      User,
+      { id: deal.createdByUserId, tenantId: creatorTenantId, deletedAt: null },
+      {},
+      decryptionScope,
+    )
+  }
 
   const resolveStageTransitions = async (): Promise<CustomerDealStageTransition[]> => {
     if (!includeStages) return []
@@ -646,7 +674,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
-  const [associations, customFieldValues, viewer, owner, effectiveStage, stageTransitions] = await Promise.all([
+  const [associations, customFieldValues, viewer, owner, creator, effectiveStage, stageTransitions] = await Promise.all([
     resolveAssociations(),
     loadCustomFieldValues({
       em,
@@ -658,11 +686,19 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }),
     resolveViewer(),
     resolveOwner(),
+    resolveCreator(),
     includeStages ? resolveEffectivePipelineStage(em, deal, decryptionScope) : Promise.resolve(null),
     resolveStageTransitions(),
   ])
 
-  const { people, companies, linkedPersonIds, linkedCompanyIds } = associations
+  const readableEntityIds = new Set(await recordAccess.filterIds(
+    E.customers.customer_entity,
+    [...associations.linkedPersonIds, ...associations.linkedCompanyIds],
+  ))
+  const people = associations.people.filter((entry) => readableEntityIds.has(entry.id))
+  const companies = associations.companies.filter((entry) => readableEntityIds.has(entry.id))
+  const linkedPersonIds = associations.linkedPersonIds.filter((id) => readableEntityIds.has(id))
+  const linkedCompanyIds = associations.linkedCompanyIds.filter((id) => readableEntityIds.has(id))
   const customFields = normalizeCustomFieldResponse(customFieldValues[deal.id]) ?? {}
   const ownerPayload = owner
     ? {
@@ -671,6 +707,10 @@ export async function GET(request: Request, context: { params?: Record<string, u
       email: owner.email ?? '',
     }
     : null
+  const creatorUser = deal.createdByUserId && creatorTenantId
+    ? (deal.createdByUserId === deal.ownerUserId ? owner : creator)
+    : null
+  const createdByName = normalizeCreatorDisplayName(creatorUser)
 
   const effectivePipelineId = deal.pipelineId ?? effectiveStage?.pipelineId ?? null
   const effectivePipelineStageId = deal.pipelineStageId ?? effectiveStage?.id ?? null
@@ -758,6 +798,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
       expectedCloseAt: deal.expectedCloseAt ? deal.expectedCloseAt.toISOString() : null,
       ownerUserId: deal.ownerUserId ?? null,
       createdByUserId: deal.createdByUserId ?? null,
+      createdByName,
       source: deal.source ?? null,
       dealType: deal.dealType ?? null,
       closureOutcome: deal.closureOutcome ?? null,
@@ -794,6 +835,8 @@ export async function GET(request: Request, context: { params?: Record<string, u
     owner: ownerPayload,
   }
 
+  cacheableBody.deal = await recordAccess.projectRecord(E.customers.customer_deal, cacheableBody.deal)
+
   if (detailCache && detailCacheKey) {
     try {
       await runWithCacheTenant(cacheTenantId, () =>
@@ -813,7 +856,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
-  return NextResponse.json(await enrichCustomerDetailResponse({ ...cacheableBody, viewer }, 'deal', { auth, container, em, tenantId: cacheTenantId, organizationId: cacheOrganizationId }))
+  return respond({ ...cacheableBody, viewer })
 }
 
 const dealDetailQuerySchema = z.object({
@@ -839,6 +882,7 @@ const stageTransitionInfoSchema = z.object({
 const dealDetailResponseSchema = z.object({
   deal: z.object({
     id: z.string().uuid(),
+    lastContactedAt: lastContactedAtSchema,
     title: z.string().nullable().optional(),
     description: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
@@ -855,6 +899,11 @@ const dealDetailResponseSchema = z.object({
       .uuid()
       .nullable()
       .describe('Read-only server-assigned creator attribution.'),
+    createdByName: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Read-only server-resolved display name of the creator.'),
     source: z.string().nullable().optional(),
     dealType: z.string().nullable().optional(),
     closureOutcome: z.enum(['won', 'lost']).nullable().optional(),
@@ -918,6 +967,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: dealDetailErrorSchema },
         { status: 403, description: 'Forbidden — caller lacks the required feature', schema: dealDetailErrorSchema },
         { status: 404, description: 'Deal not found, or its organization is not in the caller’s scope', schema: dealDetailErrorSchema },
+        lastContactedDetailUnavailableError,
       ],
     },
   },

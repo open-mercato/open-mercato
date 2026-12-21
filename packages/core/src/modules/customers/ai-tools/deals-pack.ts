@@ -16,6 +16,7 @@
  */
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { createHash } from 'node:crypto'
 import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
 import {
   createAiApiOperationRunner,
@@ -25,12 +26,14 @@ import {
 import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerPipelineStage } from '../data/entities'
-import { loadDealForScope, resolveEm } from './_shared'
+import { loadDealForScope, projectDealStageSnapshot, resolveEm } from './_shared'
+import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import {
   dealClosureOutcomeFromStatus,
   loadClosurePipelineStageSnapshot,
 } from '../lib/closureStage'
 import { canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
+import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
 import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
 import { buildDealCitationLabel } from '../lib/recordLinks'
 import {
@@ -498,11 +501,18 @@ const updateDealStageTool: CustomersAiToolDefinition = {
     const { tenantId } = scope
     const input: UpdateDealStageInput = updateDealStageInput.parse(rawInput)
     const em = resolveEm(ctx)
-    const deal = await loadDealForScope(em, scope, input.dealId)
+    const access = resolveAiToolRecordReadGuard(ctx)
+    const deal = await loadDealForScope(em, scope, input.dealId, access)
     if (!deal) return null
-    let afterStatus = deal.status ?? null
-    let afterPipelineStageId = deal.pipelineStageId ?? null
-    let afterPipelineStageLabel = deal.pipelineStage ?? null
+    const resolvedVocabulary = await resolveDealStatusVocabulary(ctx.container, tenantId)
+    const { vocabulary } = resolvedVocabulary
+    const vocabularyVersion = resolvedVocabulary.source === 'default'
+      ? null
+      : createHash('sha256').update(JSON.stringify(vocabulary)).digest('hex')
+    const visible = await projectDealStageSnapshot(access, deal)
+    let afterStatus = visible.status
+    let afterPipelineStageId = visible.pipelineStageId
+    let afterPipelineStageLabel = visible.pipelineStage
     if (input.toPipelineStageId) {
       const organizationId = deal.organizationId
       const stage = organizationId
@@ -511,16 +521,17 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       afterPipelineStageId = input.toPipelineStageId
       afterPipelineStageLabel = stage?.label ?? input.toPipelineStageId
     } else if (input.toStage) {
-      afterStatus = input.toStage
+      afterStatus = canonicalDealStatus(input.toStage, vocabulary)
       // The update command derives a closure outcome from terminal status spellings and
       // relocates the deal to the pipeline's terminal stage (#5107) — preview that same
       // projection so the approval card states the full blast radius.
       const organizationId = deal.organizationId
-      const outcome = dealClosureOutcomeFromStatus(input.toStage)
+      const outcome = dealClosureOutcomeFromStatus(input.toStage, vocabulary)
       if (outcome && organizationId) {
         const terminalStage = await loadClosurePipelineStageSnapshot(em, {
           pipelineId: deal.pipelineId ?? null,
           closureOutcome: outcome,
+          vocabulary,
           tenantId,
           organizationId,
         })
@@ -530,24 +541,24 @@ const updateDealStageTool: CustomersAiToolDefinition = {
         }
       }
     }
-    const beforeStatus = deal.status ?? null
-    const beforePipelineStageId = deal.pipelineStageId ?? null
-    const beforePipelineStageLabel = deal.pipelineStage ?? beforePipelineStageId
-    const beforeClosureOutcome = deal.closureOutcome ?? null
-    const beforeLossReasonId = deal.lossReasonId ?? null
-    const beforeLossNotes = deal.lossNotes ?? null
+    const beforeStatus = visible.status
+    const beforePipelineStageId = visible.pipelineStageId
+    const beforePipelineStageLabel = visible.pipelineStage ?? beforePipelineStageId
+    const beforeClosureOutcome = visible.closureOutcome
+    const beforeLossReasonId = visible.lossReasonId
+    const beforeLossNotes = visible.lossNotes
     // Mirror the update command exactly (#5107): a status-only write derives the closure
     // outcome for terminal spellings, clears outcome plus loss columns for non-closed
     // non-terminal ones (reopen), and leaves `closed` and stage-only writes untouched.
     // `toStage` is free-form model text, so canonicalize before the `closed` check — the
     // command does the same, and the two must stay in lockstep or the approval card would
     // preview a different write than the one that lands.
-    const requestedOutcome = dealClosureOutcomeFromStatus(input.toStage)
+    const requestedOutcome = dealClosureOutcomeFromStatus(input.toStage, vocabulary)
     const clearsClosure =
       input.toPipelineStageId === undefined &&
       input.toStage !== undefined &&
       !requestedOutcome &&
-      !isClosedDealStatus(canonicalDealStatus(input.toStage))
+      !isClosedDealStatus(canonicalDealStatus(input.toStage, vocabulary), vocabulary)
     const afterClosureOutcome = clearsClosure
       ? null
       : requestedOutcome ?? beforeClosureOutcome
@@ -557,7 +568,9 @@ const updateDealStageTool: CustomersAiToolDefinition = {
     return {
       recordId: deal.id,
       entityType: 'customers.deal',
-      recordVersion: recordVersionFromUpdatedAt(deal.updatedAt),
+      recordVersion: vocabularyVersion
+        ? `${recordVersionFromUpdatedAt(deal.updatedAt) ?? 'unversioned'}:${vocabularyVersion}`
+        : recordVersionFromUpdatedAt(deal.updatedAt),
       before: {
         status: beforeStatus,
         pipelineStageId: beforePipelineStageId,
@@ -606,7 +619,8 @@ const updateDealStageTool: CustomersAiToolDefinition = {
     const { tenantId } = scope
     const input: UpdateDealStageInput = updateDealStageInput.parse(rawInput)
     const em = resolveEm(ctx)
-    const deal = await loadDealForScope(em, scope, input.dealId)
+    const access = resolveAiToolRecordReadGuard(ctx)
+    const deal = await loadDealForScope(em, scope, input.dealId, access)
     if (!deal) {
       throw new Error(`Deal "${input.dealId}" is not accessible to the caller.`)
     }
@@ -615,10 +629,11 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       throw new Error(`Deal "${input.dealId}" has no organization scope.`)
     }
 
+    const visibleBefore = await projectDealStageSnapshot(access, deal)
     const before = {
-      status: deal.status ?? null,
-      pipelineStage: deal.pipelineStage ?? null,
-      pipelineStageId: deal.pipelineStageId ?? null,
+      status: visibleBefore.status,
+      pipelineStage: visibleBefore.pipelineStage,
+      pipelineStageId: visibleBefore.pipelineStageId,
     }
 
     const body: Record<string, unknown> = {
@@ -633,7 +648,8 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       }
       body.pipelineStageId = input.toPipelineStageId
     } else if (input.toStage) {
-      body.status = input.toStage
+      const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, tenantId)
+      body.status = canonicalDealStatus(input.toStage, vocabulary)
     }
 
     const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
@@ -646,16 +662,17 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       throw new Error(response.error ?? `Failed to update deal "${deal.id}"`)
     }
 
-    const after = await loadDealForScope(em, scope, deal.id)
+    const after = await loadDealForScope(em, scope, deal.id, access)
+    const visibleAfter = after ? await projectDealStageSnapshot(access, after) : null
     return {
       recordId: deal.id,
       commandName: 'customers.deals.update',
       before,
-      after: after
+      after: visibleAfter
         ? {
-            status: after.status ?? null,
-            pipelineStage: after.pipelineStage ?? null,
-            pipelineStageId: after.pipelineStageId ?? null,
+            status: visibleAfter.status,
+            pipelineStage: visibleAfter.pipelineStage,
+            pipelineStageId: visibleAfter.pipelineStageId,
           }
         : null,
     }

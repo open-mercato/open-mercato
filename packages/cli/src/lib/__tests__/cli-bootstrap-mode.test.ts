@@ -24,7 +24,10 @@ describe('resolveCliBootstrapMode', () => {
     expect(resolveCliBootstrapMode(['node', 'mercato', 'db', 'migrate', '--help'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'db', 'migrate', '-h'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'help'])).toBe('none')
+    expect(resolveCliBootstrapMode(['node', 'mercato', 'ui', 'add', 'kanban', '--module', 'crm'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'theme', 'init'])).toBe('none')
+    expect(resolveCliBootstrapMode(['node', 'mercato', 'test:ephemeral', '--detach'])).toBe('none')
+    expect(resolveCliBootstrapMode(['node', 'mercato', 'test:ephemeral:stop'])).toBe('none')
     expect(resolveCliBootstrapMode(['node', 'mercato'])).toBe('none')
   })
 
@@ -49,12 +52,27 @@ describe('CLI binary bootstrap', () => {
   beforeAll(async () => {
     directory = await mkdtemp(path.join(tmpdir(), 'om-cli-bootstrap-'))
     binary = path.join(directory, 'bin.mjs')
+    const keyRequirementSource = path.resolve(__dirname, '../../../../shared/src/lib/encryption/keyRequirement.ts')
     const fixtures: Record<string, string> = {
       '@open-mercato/telemetry': 'export const initTelemetry = async () => {}',
-      '@open-mercato/shared/lib/encryption/kms-driver': 'export const closeKmsDriver = async () => { await new Promise(resolve => setTimeout(resolve, 10)); console.log("closed KMS driver") }',
-      '@open-mercato/queue/driver-runtime': 'export const closeQueueProviders = async () => { console.log("closed queue providers") }',
+      '@open-mercato/shared/lib/encryption/kms-driver': `
+        export const closeKmsDriver = async () => { await new Promise(resolve => setTimeout(resolve, 10)); console.log("closed KMS driver") }
+        export const readSelectedKmsDriverId = (env) => env.OM_KMS_DRIVER ?? null`,
+      '../logger': 'export const createLogger = () => ({ child: () => ({ warn: () => {} }) })',
+      '@open-mercato/queue/driver-runtime': `
+        export const closeQueueProviders = async () => { console.log("closed queue providers") }
+        export const isExternalQueueSelected = () => false
+      `,
       './lib/queue-provider-manifest.js': 'export const bootstrapQueueProviders = async () => { console.log("registered queue providers") }',
-      '@open-mercato/shared/lib/telemetry/runtime': 'export const isTelemetryBackendEnabled = () => false',
+      '@open-mercato/shared/lib/telemetry/runtime': `
+        export const isTelemetryBackendEnabled = () => false
+        export const getTelemetryRuntime = () => undefined
+        export const hasTelemetryJobObserver = () => false
+        export const hasTelemetryMetricConsumer = () => false
+        export const recordTelemetryJobExecution = () => false
+        export const recordTelemetryMetric = () => false
+        export const reportTelemetryError = () => {}
+      `,
       '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook': 'export const installNextSubpathResolveHook = () => {}',
       '@open-mercato/shared/lib/bootstrap/dynamicLoader': `
         export const bootstrapFromAppRoot = async () => {
@@ -89,8 +107,14 @@ describe('CLI binary bootstrap', () => {
       plugins: [{
         name: 'fixture-bootstrap',
         setup(builder) {
-          builder.onResolve({ filter: /.*/ }, ({ path: specifier }) => {
+          builder.onResolve({ filter: /.*/ }, ({ path: specifier, importer }) => {
             if (specifier in fixtures) return { path: specifier, namespace: 'fixture' }
+            if (specifier === '@open-mercato/shared/lib/encryption/keyRequirement') {
+              return { path: keyRequirementSource }
+            }
+            if (importer === keyRequirementSource && specifier === './kms-driver') {
+              return { path: '@open-mercato/shared/lib/encryption/kms-driver', namespace: 'fixture' }
+            }
             if (specifier === '@open-mercato/shared/lib/boolean') {
               return { path: path.resolve(__dirname, '../../../../shared/src/lib/boolean.ts') }
             }
@@ -134,6 +158,23 @@ describe('CLI binary bootstrap', () => {
       env: { ...process.env, TEST_APP_RLS: 'off', ...env }, encoding: 'utf8', timeout: 5000,
     })
   }
+
+  it.each([
+    { args: ['server', 'start'], nodeEnv: 'development' },
+    { args: ['queue', 'worker', 'events'], nodeEnv: 'production' },
+  ])('refuses $args before discovery or provider bootstrap without a tenant key', ({ args, nodeEnv }) => {
+    const result = spawnSync(process.execPath, [binary, ...args], {
+      cwd: directory,
+      env: { NODE_ENV: nodeEnv, TEST_APP_RLS: 'off' },
+      encoding: 'utf8',
+      timeout: 5000,
+    })
+
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('TENANT_DATA_ENCRYPTION_KEY')
+    expect(result.stdout.trim()).toBe('loaded env')
+  })
 
   it('waits for full discovery and child cleanup, then dispatches with just the service descriptors', () => {
     const result = start()

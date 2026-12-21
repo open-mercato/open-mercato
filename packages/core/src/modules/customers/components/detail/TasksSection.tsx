@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { resolveTaskTitle } from './taskTitle'
 import Link from 'next/link'
 import { Loader2, Pencil, Trash2 } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -19,11 +20,11 @@ import {
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { ErrorMessage, LoadingMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { InteractionSummary, SectionAction, TabEmptyStateConfig, TodoLinkSummary, Translator } from './types'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { buildCustomerTasksHref, formatDate, resolveTodoHref } from './utils'
-import { formatDateTime } from '@open-mercato/shared/lib/time'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { TimelineItemHeader } from './TimelineItemHeader'
 import { TaskDialog } from './TaskDialog'
 import { usePersonTasks, type TaskFormPayload } from './hooks/usePersonTasks'
@@ -38,7 +39,7 @@ type GuardedMutationRunner = <T>(
 
 type TasksSectionProps = {
   entityId: string | null
-  initialTasks: TodoLinkSummary[]
+  initialTasks?: TodoLinkSummary[]
   emptyLabel: string
   addActionLabel: string
   emptyState: TabEmptyStateConfig
@@ -112,16 +113,19 @@ function coerceStatusBadgeVariant(tone: ReturnType<typeof mapDictionaryColorToTo
   return tone && STATUS_BADGE_VARIANTS.has(tone as StatusBadgeVariant) ? (tone as StatusBadgeVariant) : 'neutral'
 }
 
-function buildInitialFormValues(task: TodoLinkSummary | null): Record<string, unknown> | undefined {
+function buildInitialFormValues(
+  task: TodoLinkSummary | null,
+  useCanonicalStatus: boolean,
+): Record<string, unknown> | undefined {
   if (!task) return undefined
   const values: Record<string, unknown> = {
-    title: task.title ?? '',
+    title: resolveTaskTitle(task.title, task.description),
     is_done: task.isDone ?? false,
-    status: task.status ?? 'planned',
     description: task.description ?? '',
     priority: task.priority ?? '',
     scheduledAt: task.dueAt ?? '',
   }
+  if (useCanonicalStatus) values.status = task.status ?? 'planned'
   if (task.customValues) {
     for (const [key, value] of Object.entries(task.customValues)) {
       if (RESERVED_TASK_CUSTOM_KEYS.has(key)) continue
@@ -151,6 +155,7 @@ export function TasksSection({
   readOnly = false,
 }: TasksSectionProps) {
   const tHook = useT()
+  const locale = useLocale()
   const fallbackTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
   const t: Translator = React.useMemo(() => translator ?? fallbackTranslator, [translator, fallbackTranslator])
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -191,6 +196,7 @@ export function TasksSection({
     async (payload: TaskFormPayload) => {
       if (!entityId) throw new Error('Task creation requires an entity id')
       const interactionPayload: InteractionCreatePayload = {
+        injectedFields: payload.extra,
         entityId,
         interactionType: 'task',
         title: payload.base.title,
@@ -208,6 +214,7 @@ export function TasksSection({
   const canonicalUpdateTask = React.useCallback(
     async (task: TodoLinkSummary, payload: TaskFormPayload) => {
       await canonicalResult.updateInteraction(task.todoId, {
+        injectedFields: payload.extra,
         title: payload.base.title,
         status: payload.base.status ?? (payload.base.is_done ? 'done' : 'planned'),
         priority: payload.base.priority ?? null,
@@ -245,7 +252,6 @@ export function TasksSection({
   const isMutating = useCanonicalInteractions ? canonicalResult.isMutating : legacyResult.isMutating
   const hasMore = useCanonicalInteractions ? canonicalResult.hasMore : legacyResult.hasMore
   const loadMore = useCanonicalInteractions ? canonicalResult.loadMore : legacyResult.loadMore
-  const refresh = useCanonicalInteractions ? canonicalResult.refresh : legacyResult.refresh
   const createTask = useCanonicalInteractions ? canonicalCreateTask : legacyResult.createTask
   const updateTask = useCanonicalInteractions ? canonicalUpdateTask : legacyResult.updateTask
   const toggleTask = useCanonicalInteractions ? canonicalToggleTask : legacyResult.toggleTask
@@ -258,6 +264,12 @@ export function TasksSection({
   const [dialogMode, setDialogMode] = React.useState<'create' | 'edit'>('create')
   const [editingTask, setEditingTask] = React.useState<TodoLinkSummary | null>(null)
   const sentinelRef = React.useRef<HTMLDivElement | null>(null)
+  const dialogUsesCanonicalStatus = useCanonicalInteractions || Boolean(
+    editingTask?.todoSource === CUSTOMER_INTERACTION_TASK_SOURCE
+    && editingTask.status
+    && editingTask.status !== 'planned'
+    && editingTask.status !== 'done'
+  )
 
   const dialogContextMessage = React.useMemo(() => {
     if (!dialogContextKey || !entityName) return undefined
@@ -424,12 +436,13 @@ export function TasksSection({
         dismissRecordConflict()
         flash(t('customers.people.detail.tasks.deleteSuccess', 'Task removed'), 'success')
         await Promise.resolve(onDataRefresh?.())
-        await refresh()
+        // deleteInteraction already refreshes its first page, including conflict recovery.
+        if (!useCanonicalInteractions) await legacyResult.refresh()
       } catch (err) {
         reportTaskMutationError(err, t('customers.people.detail.tasks.deleteError', 'Failed to remove task'), t)
       }
     },
-    [confirm, onDataRefresh, refresh, runWriteMutation, t, unlinkTask],
+    [confirm, legacyResult, onDataRefresh, runWriteMutation, t, unlinkTask, useCanonicalInteractions],
   )
 
   const handleCancel = React.useCallback(
@@ -469,14 +482,14 @@ export function TasksSection({
       }
       if (task.dueAt) {
         const dueLabel =
-          formatDate(task.dueAt) ??
-          formatDateTime(task.dueAt) ??
+          formatDate(task.dueAt, locale) ??
+          formatDisplayDateTime(task.dueAt, locale) ??
           t('customers.people.detail.tasks.dueLabel', 'Due {{date}}', { date: task.dueAt })
         meta.push(t('customers.people.detail.tasks.dueLabel', 'Due {{date}}', { date: dueLabel }))
       }
       return meta
     },
-    [t],
+    [locale, t],
   )
 
   const handleDialogSubmit = React.useCallback(
@@ -520,7 +533,7 @@ export function TasksSection({
           <div className="space-y-4">
             {sortedTasks.map((task) => {
               const todoHref = task.externalHref ?? resolveTodoHref(task.todoSource, task.todoId)
-              const createdLabel = formatDateTime(task.createdAt) ?? emptyLabel
+              const createdLabel = formatDisplayDateTime(task.createdAt, locale) ?? emptyLabel
               const meta = renderTaskMeta(task)
               const title = task.title ?? t('customers.people.detail.tasks.untitled', 'Untitled task')
               const isDone = task.isDone === true
@@ -669,16 +682,11 @@ export function TasksSection({
               if (!next) closeDialog()
               else setDialogOpen(true)
             }}
-            initialValues={buildInitialFormValues(editingTask)}
+            initialValues={buildInitialFormValues(editingTask, dialogUsesCanonicalStatus)}
             onSubmit={handleDialogSubmit}
             isSubmitting={isMutating}
             contextMessage={dialogContextMessage}
-            useCanonicalInteractions={useCanonicalInteractions || Boolean(
-              editingTask?.todoSource === CUSTOMER_INTERACTION_TASK_SOURCE
-              && editingTask.status
-              && editingTask.status !== 'planned'
-              && editingTask.status !== 'done'
-            )}
+            useCanonicalInteractions={dialogUsesCanonicalStatus}
           />
           {ConfirmDialogElement}
         </>

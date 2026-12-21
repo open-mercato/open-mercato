@@ -29,12 +29,14 @@ test.describe('TC-RLS-007: local scheduled jobs with legacy IDs under RLS', () =
         userId: first.userId, tenantId: first.tenantId,
         features: ['scheduler.jobs.view'], organizations: [first.orgId],
       })
+      // Backdate next_run_at well behind any schedules seeded by earlier tests in
+      // shared ephemeral CI shards so ORDER BY next_run_at ASC claims this fixture first.
       await withClient((database) => database.query(
         `insert into scheduled_jobs
            (id, tenant_id, scope_type, name, schedule_type, schedule_value, timezone, target_type,
             target_queue, source_type, source_module, is_enabled, next_run_at)
          values ($1, $2, 'tenant', $3, 'interval', '1h', 'UTC', 'queue',
-                 'scheduler-test', 'module', 'scheduler', true, now() - interval '1 minute')`,
+                 'scheduler-test', 'module', 'scheduler', true, now() - interval '1 day')`,
         [scheduleId, first.tenantId, scheduleName],
       ))
       await expect.poll(async () => withClient(async (database) => {

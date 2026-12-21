@@ -265,27 +265,27 @@ test('resolves an off-page assignee on cold loads and changes only the assignmen
 
   const requests = directoryRequests(page)
   const lookupPath = selectedUserPath(offPageUser.id)
-  const expectedPaths = new Set([firstPagePath, lookupPath])
   await page.goto(detailPath(thread))
   await expect(picker(page)).toHaveText(offPageUser.name)
-  expect(new Set(requests)).toEqual(expectedPaths)
+  expect(requests).toEqual([lookupPath])
 
   for (let attempt = 1; attempt <= 10; attempt++) {
     await test.step(`Cold reload ${attempt}`, async () => {
       const start = requests.length
       await page.reload()
       await expect(picker(page)).toHaveText(offPageUser.name)
-      expect(new Set(requests.slice(start))).toEqual(expectedPaths)
+      expect(requests.slice(start)).toEqual([lookupPath])
     })
   }
 
   const beforeOpening = requests.length
   await picker(page).press('Enter')
+  await expect(page.getByRole('option', { name: firstPageUser.name, exact: true })).toBeVisible()
   await expect(page.getByRole('option', { name: offPageUser.name, exact: true })).toBeVisible()
   await page.getByRole('option', { name: offPageUser.name, exact: true }).press('Escape')
   await expect(picker(page)).toHaveAttribute('aria-expanded', 'false')
   await expect(picker(page)).toHaveText(offPageUser.name)
-  expect(requests).toHaveLength(beforeOpening)
+  expect(requests.slice(beforeOpening)).toEqual([firstPagePath])
 
   const before = await snapshot(scope, thread)
   await selectAssignee(page, thread, 'Unassigned', null)
@@ -297,6 +297,7 @@ test('resolves an off-page assignee on cold loads and changes only the assignmen
   expect(await snapshot(scope, thread)).toEqual(unassigned)
 
   await selectAssignee(page, thread, firstPageUser.name, firstPageUser.id)
+  expect(requests.slice(beforeOpening)).toEqual([firstPagePath])
   expectAssignmentOnly(unassigned, await snapshot(scope, thread), firstPageUser.id)
   await page.reload()
   await expect(picker(page)).toHaveText(firstPageUser.name)
@@ -305,7 +306,7 @@ test('resolves an off-page assignee on cold loads and changes only the assignmen
 test('recovers from a failed selected lookup and preserves localized narrow and threadless states', async ({ page, request, fixtures, baseURL }) => {
   test.slow()
   const scope = await fixtures.createScope()
-  const operator = await fixtures.createActor(scope, 'operator', directoryAssigner)
+  const operator = await fixtures.createActor(scope, 'operator', [...directoryAssigner, 'messages.compose'])
   await loginAs(page, operator)
   const { offPageUser } = await fixtures.createDirectory(operator, page)
   const thread = await fixtures.seedMessage(operator)
@@ -398,11 +399,16 @@ test('keeps read-only, directory-denied and foreign actors within their permissi
   const directoryDeniedPage = await browser.newPage({ baseURL })
   try {
     await loginAs(directoryDeniedPage, withoutDirectory)
-    const deniedResponses = [firstPagePath, selectedUserPath(reader.id)].map((path) =>
-      directoryDeniedPage.waitForResponse((response) => pathWithQuery(response.url()) === path))
+    const deniedRequests = directoryRequests(directoryDeniedPage)
+    const lookupPath = selectedUserPath(reader.id)
+    const deniedLabel = directoryDeniedPage.waitForResponse((response) => pathWithQuery(response.url()) === lookupPath)
     await directoryDeniedPage.goto(detailPath(noDirectoryThread))
-    expect((await Promise.all(deniedResponses)).map((response) => response.status())).toEqual([403, 403])
+    expect((await deniedLabel).status()).toBe(403)
+    expect(deniedRequests).toEqual([lookupPath])
+    const deniedDirectory = directoryDeniedPage.waitForResponse((response) => pathWithQuery(response.url()) === firstPagePath)
     await picker(directoryDeniedPage).press('Enter')
+    expect((await deniedDirectory).status()).toBe(403)
+    expect(deniedRequests).toEqual([lookupPath, firstPagePath])
     await directoryDeniedPage.getByRole('option', { name: reader.id, exact: true }).press('Escape')
     await expect(picker(directoryDeniedPage)).toHaveText(reader.id)
     await expect(directoryDeniedPage).toHaveURL((url) => url.pathname === detailPath(noDirectoryThread))

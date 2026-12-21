@@ -7,6 +7,7 @@ import { CommunicationChannel } from '../../../../data/entities'
 import { isAutomaticSyncEnabledForOrganization } from '../../../../lib/automatic-sync'
 import { isHubPolledChannel } from '../../../../lib/polling-eligibility'
 import type { ChannelAdapterRegistry } from '../../../../lib/registry'
+import { inboundSourcesVersion, readStoredInboundSources } from '../../../../lib/inbound-sources'
 
 export const metadata = {
   path: '/communication_channels/me/channels',
@@ -104,6 +105,8 @@ function serialize(channel: CommunicationChannel, adapterRegistry: ChannelAdapte
   const supportsRealtimePush = !isHubPolledChannel(channel.capabilities)
   const adapter = adapterRegistry?.get(channel.providerKey)
   const supportsPushRegistration = typeof adapter?.registerPush === 'function'
+  const supportsInboundSources =
+    adapter?.capabilities?.inboundSources === true && typeof adapter?.listInboundSources === 'function'
   return {
     id: channel.id,
     providerKey: channel.providerKey,
@@ -126,6 +129,9 @@ function serialize(channel: CommunicationChannel, adapterRegistry: ChannelAdapte
     lastPushError,
     supportsRealtimePush,
     supportsPushRegistration,
+    inboundSources: readStoredInboundSources(channel.inboundSources),
+    inboundSourcesVersion: inboundSourcesVersion(channel),
+    supportsInboundSources,
     createdAt: channel.createdAt?.toISOString?.() ?? null,
   }
 }

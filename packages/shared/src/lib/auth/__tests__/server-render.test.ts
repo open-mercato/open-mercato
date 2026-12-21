@@ -15,7 +15,7 @@ jest.mock('react', () => ({
 }))
 
 jest.mock('../server', () => ({
-  resolveAuthFromCookiesDetailed: () => resolveAuth(),
+  resolveAuthFromCookiesDetailed: (...args: unknown[]) => resolveAuth(...args),
 }))
 
 const auth = { sub: 'staff-1', tenantId: 'tenant-1', orgId: 'org-1', roles: ['staff'] }
@@ -100,5 +100,13 @@ describe('Staff server-render auth', () => {
     resolveAuth.mockResolvedValueOnce({ auth: null, status: 'missing' })
     await expect(getStaffAuthForServerRender()).resolves.toBeNull()
     expect(resolveAuth).toHaveBeenCalledTimes(2)
+  })
+
+  it('forwards an injected request container to resolveAuthFromCookiesDetailed', async () => {
+    const fakeContainer = { resolve: jest.fn() } as any
+    await renderCache.run(new Map(), async () => {
+      await expect(getStaffAuthForServerRender(fakeContainer)).resolves.toEqual(auth)
+    })
+    expect(resolveAuth).toHaveBeenCalledWith(fakeContainer)
   })
 })

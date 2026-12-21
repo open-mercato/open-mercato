@@ -41,6 +41,14 @@ const AVAILABILITY_INPUT_FIELDS = [
 
 export class VisitAvailabilityDataError extends Error {}
 
+export function visitWriteTenantId(context: {
+  auth?: { tenantId?: string | null } | null
+  organizationScope?: { tenantId?: string | null } | null
+}): string | null {
+  if (context.auth) return context.auth.tenantId ?? null
+  return context.organizationScope?.tenantId ?? null
+}
+
 export function visitTypeKey(value: unknown): string | null {
   return typeof value === 'string' ? value.trim().toLowerCase() : null
 }

@@ -33,6 +33,7 @@ import {
   type DealsMapContactKind,
 } from '../../../lib/dealsMapLocatedDeals'
 import { E } from '#generated/entities.ids.generated'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.deals.view', 'customers.activities.view'] },
@@ -131,11 +132,15 @@ function readEntityId(ref: unknown): string | null {
   return null
 }
 
-function readLinkRow(link: { deal: unknown; createdAt?: Date | string | null }, linkedRef: unknown): DealMapLink | null {
+function readLinkRow(
+  link: { deal: unknown; createdAt?: Date | string | null },
+  linkedRef: unknown,
+  kind: DealsMapContactKind,
+): (DealMapLink & { kind: DealsMapContactKind }) | null {
   const dealId = readEntityId(link.deal)
   const entityId = readEntityId(linkedRef)
   if (!dealId || !entityId) return null
-  return { dealId, entityId, createdAt: link.createdAt ?? null }
+  return { dealId, entityId, kind, createdAt: link.createdAt ?? null }
 }
 
 function groupAssociations(rows: DealMapLink[], labels: Map<string, string>): Map<string, DealMapAssociation[]> {
@@ -388,6 +393,7 @@ export async function GET(req: Request) {
   delete (filters as Record<string, unknown>).id
   applyEntityIdRestriction(filters, restrictedDealIds)
 
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
   const sortColumn = query.sortField ? sortFieldMap[query.sortField] : 'id'
   const sortDir = query.sortDir === 'desc' ? SortDir.Desc : SortDir.Asc
   // Always append `id` as a stable tiebreaker — non-unique sort columns (title, value,
@@ -423,11 +429,12 @@ export async function GET(req: Request) {
     tenantId: effectiveTenantId,
     organizationId: fallbackOrgId,
     organizationIds: orgScopeIds ?? undefined,
+    ...(recordAccess.subject ? { accessSubject: recordAccess.subject } : {}),
   })
 
-  const rows = (Array.isArray(res.items) ? res.items : []).filter(
+  const rows = await recordAccess.projectRows(E.customers.customer_deal, (Array.isArray(res.items) ? res.items : []).filter(
     (row): row is Record<string, unknown> => !!row && typeof row === 'object',
-  )
+  ))
   const dealIds = rows
     .map((row) => (typeof row.id === 'string' && row.id.trim().length ? row.id : null))
     .filter((value): value is string => value !== null)
@@ -452,47 +459,49 @@ export async function GET(req: Request) {
       ])
     : [[], []]
 
-  const companyRows = companyLinks
-    .map((link) => readLinkRow(link, link.company))
-    .filter((row): row is DealMapLink => row !== null)
-  const personRows = personLinks
-    .map((link) => readLinkRow(link, link.person))
-    .filter((row): row is DealMapLink => row !== null)
-
-  const linkedEntityIds = Array.from(
-    new Set([...companyRows, ...personRows].map((row) => row.entityId)),
+  const associations = await recordAccess.filterRows(
+    E.customers.customer_entity,
+    [
+      ...companyLinks.map((link) => readLinkRow(link, link.company, 'company')),
+      ...personLinks.map((link) => readLinkRow(link, link.person, 'person')),
+    ].filter((row) => row !== null),
+    (row) => row.entityId,
   )
-  const labelRows = linkedEntityIds.length && visibleContactFilters.length
-    ? await findWithDecryption<CustomerEntity>(
-        em,
-        CustomerEntity,
-        { id: { $in: linkedEntityIds }, $or: visibleContactFilters },
-        { fields: ['id', 'kind', 'displayName', 'tenantId', 'organizationId'] },
-        decryptionScope,
-      )
-    : []
+  const companyRows = associations.filter((row) => row.kind === 'company')
+  const personRows = associations.filter((row) => row.kind === 'person')
+  const linkedEntityIds = Array.from(new Set(associations.map((row) => row.entityId)))
+  const [labelRows, addresses] = await Promise.all([
+    linkedEntityIds.length && visibleContactFilters.length
+      ? findWithDecryption<CustomerEntity>(
+          em,
+          CustomerEntity,
+          { id: { $in: linkedEntityIds }, $or: visibleContactFilters },
+          { fields: ['id', 'kind', 'displayName', 'tenantId', 'organizationId'] },
+          decryptionScope,
+        )
+      : [],
+    linkedEntityIds.length
+      ? findWithDecryption(
+          em,
+          CustomerAddress,
+          {
+            entity: { $in: linkedEntityIds },
+            latitude: { $ne: null },
+            longitude: { $ne: null },
+            tenantId: effectiveTenantId,
+            ...orgScopeFilter,
+          },
+          {},
+          decryptionScope,
+        )
+      : [],
+  ])
   const labels = { company: new Map<string, string>(), person: new Map<string, string>() }
   for (const row of labelRows) {
     if (row.kind === 'company' || row.kind === 'person') labels[row.kind].set(row.id, row.displayName)
   }
   const companiesByDeal = groupAssociations(companyRows, labels.company)
   const peopleByDeal = groupAssociations(personRows, labels.person)
-
-  const addresses = linkedEntityIds.length
-    ? await findWithDecryption(
-        em,
-        CustomerAddress,
-        {
-          entity: { $in: linkedEntityIds },
-          latitude: { $ne: null },
-          longitude: { $ne: null },
-          tenantId: effectiveTenantId,
-          ...orgScopeFilter,
-        },
-        {},
-        decryptionScope,
-      )
-    : []
 
   const addressRows: DealMapAddress[] = []
   for (const address of addresses) {

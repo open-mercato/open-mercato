@@ -365,3 +365,98 @@ describe('Advanced filter — math vs old buggy algorithm', () => {
     expect(b).toEqual(['Daniel Harris', 'Naomi Harris'])
   })
 })
+
+describe('Advanced filter — Boolean absorption & exhaustive truth table (CRUD-03 / #12276)', () => {
+  type ProductFixture = { id: string; product_type: string; sku: string }
+  const catalogFixtures: ProductFixture[] = [
+    { id: '1', product_type: 'simple', sku: 'D01' },
+    { id: '2', product_type: 'simple', sku: 'D02' },
+    { id: '3', product_type: 'bundle', sku: 'D01' },
+    { id: '4', product_type: 'bundle', sku: 'D02' },
+  ]
+
+  function evalNormalized(
+    rows: Array<Record<string, unknown>>,
+    normalized: ReturnType<typeof normalizeFilters>,
+  ) {
+    const groups = [...new Set(normalized.map((t) => t.orGroup).filter(Boolean))]
+    return rows.filter((row) => {
+      const passes = (groupId: string | undefined) =>
+        normalized
+          .filter((t) => t.orGroup === groupId)
+          .every((t) => t.op === 'eq' && row[String(t.field)] === t.value)
+      return passes(undefined) && (groups.length === 0 || groups.some(passes))
+    })
+  }
+
+  test('A OR (A AND B) returns all A matches in both branch orders', () => {
+    const typeRule = rule('product_type', 'is', 'simple')
+    const skuRule = rule('sku', 'is', 'D01')
+    for (const children of [
+      [typeRule, group('and', [typeRule, skuRule])],
+      [group('and', [typeRule, skuRule]), typeRule],
+    ]) {
+      const merged = mergeAdvancedFilterTree({}, { root: group('or', children) })
+      const matched = evalNormalized(catalogFixtures, normalizeFilters(merged))
+      expect(matched.map((r) => r.id)).toEqual(['1', '2'])
+    }
+  })
+
+  test('route filter A combined with advanced OR (A OR B) returns all A matches in both branch orders', () => {
+    const typeRule = rule('product_type', 'is', 'simple')
+    const skuRule = rule('sku', 'is', 'D01')
+    for (const children of [
+      [typeRule, skuRule],
+      [skuRule, typeRule],
+    ]) {
+      const merged = mergeAdvancedFilterTree(
+        { product_type: { $eq: 'simple' } },
+        { root: group('or', children) },
+      )
+      const matched = evalNormalized(catalogFixtures, normalizeFilters(merged))
+      expect(matched.map((r) => r.id)).toEqual(['1', '2'])
+    }
+  })
+
+  test('exhaustive 108 3-variable formulas x 8 rows agree 100% with direct evaluation', () => {
+    const atoms: FilterRule[] = ['A', 'B', 'C'].map((field) => ({
+      id: field,
+      type: 'rule',
+      field,
+      operator: 'is_true',
+    }))
+    const rows = Array.from({ length: 8 }, (_, idx) =>
+      Object.fromEntries(atoms.map(({ field }, bit) => [field, Boolean(idx & (1 << bit))])),
+    )
+    const evalDirect = (node: FilterRule | FilterGroup, row: Record<string, boolean>): boolean =>
+      node.type === 'rule'
+        ? row[node.field]
+        : node.combinator === 'or'
+          ? node.children.some((child) => evalDirect(child, row))
+          : node.children.every((child) => evalDirect(child, row))
+
+    let formulas = 0
+    let mismatches = 0
+    for (const first of atoms) {
+      for (const second of atoms) {
+        for (const third of atoms) {
+          for (const outer of ['and', 'or'] as const) {
+            for (const inner of ['and', 'or'] as const) {
+              const root = group(outer, [first, group(inner, [second, third])])
+              const terms = normalizeFilters(compileTreeToWhere({ root }))
+              const matched = new Set(evalNormalized(rows, terms))
+              for (const row of rows) {
+                if (evalDirect(root, row) !== matched.has(row)) {
+                  mismatches += 1
+                }
+              }
+              formulas += 1
+            }
+          }
+        }
+      }
+    }
+    expect(formulas).toBe(108)
+    expect(mismatches).toBe(0)
+  })
+})

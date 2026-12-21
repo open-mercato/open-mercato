@@ -6,6 +6,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { CalendarEventTypeBehavior } from './calendarEventTypeContract'
+import { visitAvailabilityAccessSubject } from './visitBookings'
 import { evaluateVisitAvailability, resolveVisitService, type VisitAvailabilitySubject } from './visitAvailability'
 import {
   VISIT_INTERACTION_FIELDS,
@@ -16,6 +17,7 @@ import {
   rowValue,
   visitEnabledModules,
   visitTypeKey,
+  visitWriteTenantId,
   type VisitRow,
 } from './visitAvailabilityDecision'
 
@@ -40,7 +42,7 @@ async function beforeVisitWrite(rawInput: unknown, context: CommandInterceptorCo
   const updating = context.commandId === 'customers.interactions.update'
   if (!updating && suppliedType !== 'visit') return { ok: true }
   if (updating && !hasAvailabilityChange(input)) return { ok: true }
-  const tenantId = context.auth?.tenantId
+  const tenantId = visitWriteTenantId(context)
   const organizationScope = context.organizationScope
   const interactionFields = [...VISIT_INTERACTION_FIELDS]
   let preflightExisting: VisitRow | null = null
@@ -57,6 +59,7 @@ async function beforeVisitWrite(rawInput: unknown, context: CommandInterceptorCo
         filters: { id: recordId, deleted_at: null },
         fields: interactionFields,
         page: { page: 1, pageSize: 1 },
+        accessSubject: visitAvailabilityAccessSubject(tenantId),
       })
       preflightExisting = result.items[0] ?? null
       if (visitTypeKey(rowValue(preflightExisting ?? {}, 'interactionType', 'interaction_type')) !== 'visit') return { ok: true }
@@ -101,6 +104,7 @@ async function beforeVisitWrite(rawInput: unknown, context: CommandInterceptorCo
         filters: { id: recordId, deleted_at: null },
         fields: updating ? interactionFields : ['id', 'organization_id'],
         page: { page: 1, pageSize: 1 },
+        accessSubject: visitAvailabilityAccessSubject(tenantId),
       })
       record = result.items[0] ?? null
     }

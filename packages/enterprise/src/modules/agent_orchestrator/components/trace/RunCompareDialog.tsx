@@ -21,6 +21,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@open-mercato/ui/primi
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDurationMs, formatTokens, mapRun, type RunView, type SpanView } from '../types'
 import {
   buildCompareCandidatesUrl,
@@ -719,9 +720,25 @@ function withCandidate(candidates: CompareCandidate[], candidateId: string | nul
 
 export function RunCompareDialog({ open, onOpenChange, run, spans }: RunCompareDialogProps) {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const [candidates, setCandidates] = React.useState<CompareCandidate[] | null>(null)
   const [candidatesError, setCandidatesError] = React.useState(false)
-  const [targetId, setTargetId] = React.useState<string | null>(null)
+  const [targetSelection, setTargetSelection] = React.useState<{ id: string | null; scopeVersion: number }>({
+    id: null,
+    scopeVersion,
+  })
+  const targetId = targetSelection.scopeVersion === scopeVersion ? targetSelection.id : null
+  const setTargetId = React.useCallback(
+    (next: string | null | ((current: string | null) => string | null)) => {
+      setTargetSelection((prev) => {
+        const current = prev.scopeVersion === scopeVersion ? prev.id : null
+        const resolved = typeof next === 'function' ? next(current) : next
+        return { id: resolved, scopeVersion }
+      })
+    },
+    [scopeVersion],
+  )
   const [manualRunId, setManualRunId] = React.useState('')
   const [manualError, setManualError] = React.useState<string | null>(null)
   const [step, setStep] = React.useState(0)
@@ -735,6 +752,14 @@ export function RunCompareDialog({ open, onOpenChange, run, spans }: RunCompareD
   const rerunOfRunId = run.rerunOfRunId ?? null
 
   React.useEffect(() => {
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    if (scopeChanged) {
+      lastScopeVersionRef.current = scopeVersion
+      requestRef.current += 1
+      setCandidates(null)
+      setTargetId(null)
+      setState({ status: 'idle' })
+    }
     if (!open) return
     let cancelled = false
     const subject: CompareSubject = { id: runId, agentId, createdAt, rerunOfRunId }
@@ -749,19 +774,19 @@ export function RunCompareDialog({ open, onOpenChange, run, spans }: RunCompareD
         const recent = recentRunCandidates(subject, runs)
         const nextList = withCandidate(recent, rerunOfRunId)
         setCandidates(nextList)
-        setTargetId((current) => current ?? pickDefaultCompareTarget(subject, recent))
+        setTargetId((current) => (scopeChanged ? pickDefaultCompareTarget(subject, recent) : current ?? pickDefaultCompareTarget(subject, recent)))
       },
       () => {
         if (cancelled) return
         setCandidatesError(true)
         setCandidates(withCandidate([], rerunOfRunId))
-        setTargetId((current) => current ?? pickDefaultCompareTarget(subject, []))
+        setTargetId((current) => (scopeChanged ? pickDefaultCompareTarget(subject, []) : current ?? pickDefaultCompareTarget(subject, [])))
       },
     )
     return () => {
       cancelled = true
     }
-  }, [open, runId, agentId, createdAt, rerunOfRunId])
+  }, [open, runId, agentId, createdAt, rerunOfRunId, scopeVersion])
 
   const recompute = React.useCallback(
     (target: string | null, stepIndex: number) => {
@@ -784,7 +809,11 @@ export function RunCompareDialog({ open, onOpenChange, run, spans }: RunCompareD
   )
 
   React.useEffect(() => {
-    if (open && targetId) recompute(targetId, step)
+    if (!open || !targetId) return
+    recompute(targetId, step)
+    return () => {
+      requestRef.current += 1
+    }
   }, [open, targetId, step, recompute])
 
   const applyManualRunId = React.useCallback(() => {

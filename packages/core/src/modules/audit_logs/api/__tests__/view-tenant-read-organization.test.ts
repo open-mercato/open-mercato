@@ -78,7 +78,7 @@ const container = {
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn(async () => container) }))
 jest.mock('@open-mercato/core/modules/audit_logs/api/audit-logs/display', () => ({
-  loadAuditLogDisplayMaps: jest.fn(async () => ({ users: {}, tenants: {}, organizations: {} })),
+  loadAuditLogDisplayMaps: jest.fn(async () => ({ actors: {}, tenants: {}, organizations: {} })),
 }))
 
 import { GET as actionsGET } from '@open-mercato/core/modules/audit_logs/api/audit-logs/actions/route'

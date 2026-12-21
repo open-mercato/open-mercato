@@ -157,6 +157,7 @@ export async function POST(req: NextRequest) {
       userFeatures: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
       ...(await resolveToolPrincipalIds(container, auth)),
+      abortSignal: req.signal,
     }
 
     // Execute the tool

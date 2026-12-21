@@ -24,7 +24,9 @@ import {
 } from '../../../data/entities'
 import { buildDealListFilters, dealListQuerySchema } from '../route'
 import { loadDealAssociationLinks } from '../../../lib/dealAssociationLinks'
-import { CLOSED_DEAL_STATUS_LIST, expandDealStatusAliases } from '../../../lib/dealStatus'
+import { getDealStatusAliases } from '../../../lib/dealStatus'
+import { resolveDealStatusFilterVocabulary } from '../../../lib/dealStatusFilters'
+import { resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
 import { resolveKyselyClient } from '../../../lib/kysely'
 import { fetchOpenActivityCounts } from '../../../lib/dealsTimelineActivities'
 import {
@@ -61,6 +63,8 @@ import type {
   DealTimelineStageMeta,
 } from '../../../lib/dealsTimelineTypes'
 import { E } from '#generated/entities.ids.generated'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.deals.view'] },
@@ -267,6 +271,7 @@ type QueryScope = {
   tenantId: string
   organizationId: string | undefined
   organizationIds: string[] | undefined
+  accessSubject?: AccessSubject
 }
 
 function toStringOrNull(value: unknown): string | null {
@@ -324,10 +329,6 @@ export function mergeFieldCondition(filters: Filters, field: string, condition: 
   return { ...filters, $and: [...existingAnd, { [field]: condition }] }
 }
 
-function closedStatusSet(): string[] {
-  return expandDealStatusAliases([...CLOSED_DEAL_STATUS_LIST])
-}
-
 function laneKeyFor(groupBy: DealTimelineGroupBy, row: Record<string, unknown>): string {
   if (groupBy === 'owner') return toStringOrNull(row.owner_user_id) ?? DEAL_TIMELINE_UNASSIGNED_LANE
   return toStringOrNull(row.pipeline_stage_id) ?? noStageLaneKey(toStringOrNull(row.pipeline_id))
@@ -383,6 +384,7 @@ async function runQuery(
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     organizationIds: scope.organizationIds,
+    ...(scope.accessSubject ? { accessSubject: scope.accessSubject } : {}),
   })
   const rows = (Array.isArray(res.items) ? res.items : []).filter(
     (row): row is Record<string, unknown> => !!row && typeof row === 'object',
@@ -745,10 +747,12 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
     return NextResponse.json(emptyGrid(query, columns))
   }
   const fallbackOrgId = orgScopeIds && orgScopeIds.length > 0 ? orgScopeIds[0] : undefined
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
   const queryScope: QueryScope = {
     tenantId: effectiveTenantId,
     organizationId: fallbackOrgId,
     organizationIds: orgScopeIds ?? undefined,
+    ...(recordAccess.subject ? { accessSubject: recordAccess.subject } : {}),
   }
   const decryptionScope = { tenantId: effectiveTenantId, organizationId: fallbackOrgId }
 
@@ -762,10 +766,12 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
   }
 
   const builderQuery = dealListQuerySchema.parse(pickTimelineFilterQuery(query))
-  const builderFilters = await buildDealListFilters(builderQuery, ctx)
+  const { vocabulary } = await resolveDealStatusVocabulary(container, effectiveTenantId)
+  const filterVocabulary = await resolveDealStatusFilterVocabulary(ctx, vocabulary)
+  const builderFilters = await buildDealListFilters(builderQuery, ctx, filterVocabulary)
   const statusGiven = Array.isArray(query.status) ? query.status.length > 0 : typeof query.status === 'string' && query.status.trim().length > 0
   const excludeClosed = statusGiven ? false : query.excludeClosed ?? true
-  const closedStatuses = closedStatusSet()
+  const closedStatuses = [...getDealStatusAliases(filterVocabulary).terminal]
   const baseFilters = excludeClosed
     ? mergeFieldCondition(builderFilters, 'status', { $nin: closedStatuses })
     : builderFilters
@@ -861,9 +867,9 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
     const columnAccumulator = createTimelineAmountAccumulator()
     const amountRows = amountScans.get(pass.column.index)?.rows ?? pass.rows
     for (const row of amountRows) {
-      addTimelineAmount(columnAccumulator, row.amount)
+      addTimelineAmount(columnAccumulator, row.amount, vocabulary)
       const laneAccumulator = laneAmounts.get(row.laneKey) ?? createTimelineAmountAccumulator()
-      addTimelineAmount(laneAccumulator, row.amount)
+      addTimelineAmount(laneAccumulator, row.amount, vocabulary)
       laneAmounts.set(row.laneKey, laneAccumulator)
     }
     columnAmounts.set(pass.column.index, columnAccumulator)

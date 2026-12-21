@@ -4,6 +4,7 @@ export const analyticsConfig: AnalyticsModuleConfig = {
   entities: [
     {
       entityId: 'catalog:products',
+      recordEntityId: 'catalog:catalog_product',
       requiredFeatures: ['catalog.products.view'],
       legacyRequiredFeatures: [['catalog.view']],
       entityConfig: {

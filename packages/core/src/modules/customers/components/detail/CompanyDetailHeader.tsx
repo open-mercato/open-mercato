@@ -18,7 +18,11 @@ import type { TagsSectionController } from '@open-mercato/ui/backend/detail'
 import type { CompanyOverview } from '../formConfig'
 import type { CustomerDictionaryMap } from '@open-mercato/core/modules/customers/lib/dictionaries'
 import { formatFallbackLabel } from './utils'
+import { RELATIONSHIP_HEALTH_ROUTE_KIND } from '../../lib/relationshipHealthConstants'
+import { RelationshipHealthBadge } from './RelationshipHealthLegacyAlert'
+import { readLegacyRelationshipHealth } from './relationshipHealthDisplay'
 import { CreatedByFact } from './CreatedByFact'
+import { LastContactedFact } from './LastContactedFact'
 
 const HEADER_ICON_BUTTON_CLASS = 'size-8 rounded-md'
 
@@ -28,10 +32,14 @@ type CompanyDetailHeaderProps = {
   tagsSectionControllerRef: React.RefObject<TagsSectionController | null>
   onSave: () => void
   onDelete: () => Promise<void>
+  canManageCompany?: boolean
+  canManageTags?: boolean
   isDirty: boolean
   isSaving: boolean
+  canEdit?: boolean
   actions?: React.ReactNode
   createdByUserId?: string | null
+  createdByName?: string | null
   onFocusField?: (fieldName: string) => void
   onDataReload?: () => void
 }
@@ -60,8 +68,12 @@ export function CompanyDetailHeader({
   onDelete,
   isDirty,
   isSaving,
+  canEdit = true,
+  canManageCompany = true,
+  canManageTags = canManageCompany && canEdit,
   actions,
   createdByUserId,
+  createdByName,
   onFocusField,
   onDataReload,
 }: CompanyDetailHeaderProps) {
@@ -70,6 +82,18 @@ export function CompanyDetailHeader({
   const [manageTagsOpen, setManageTagsOpen] = React.useState(false)
   const company = data.company
   const profile = data.profile
+  const tagDialogData = React.useMemo(() => ({
+    status: company.status,
+    lifecycleStage: company.lifecycleStage,
+    source: company.source,
+    temperature: company.temperature,
+    renewalQuarter: company.renewalQuarter,
+    relationshipHealth: company.relationshipHealth,
+    updatedAt: company.updatedAt,
+    industry: profile?.industry ?? null,
+    customFields: data.customFields,
+    tags: data.tags,
+  }), [company, profile?.industry, data.customFields, data.tags])
   const displayName = company.displayName || t('customers.companies.detail.untitled', 'Untitled')
   const visibleCustomTags = React.useMemo(
     () => (data.tags?.filter((tag) => !['status', 'lifecycle_stage', 'source'].includes(tag.id)).slice(0, 6) ?? []),
@@ -146,7 +170,8 @@ export function CompanyDetailHeader({
           </div>
 
           <dl className="mt-2 flex flex-wrap gap-x-10 gap-y-3">
-            <CreatedByFact createdByUserId={createdByUserId} />
+            <CreatedByFact createdByUserId={createdByUserId} createdByName={createdByName} />
+            <LastContactedFact variant="header" value={company.lastContactedAt} />
           </dl>
 
           {/* Status badges + temperature + renewal quarter + inline tags */}
@@ -166,6 +191,11 @@ export function CompanyDetailHeader({
             {company.renewalQuarter && (
               <CompanyDictionaryBadge value={company.renewalQuarter} map={renewalQuarterDict?.map} />
             )}
+            <RelationshipHealthBadge
+              native={company.relationshipHealth}
+              legacy={readLegacyRelationshipHealth(data.customFields)}
+              organizationId={companyOrgId}
+            />
             {visibleCustomTags.map((tag) => {
               const colorStyle: React.CSSProperties | undefined = tag.color
                 ? { color: tag.color, borderColor: tag.color, backgroundColor: `${tag.color}1A` }
@@ -186,16 +216,18 @@ export function CompanyDetailHeader({
                 +{hiddenCustomTagsCount} {t('customers.companies.detail.header.more', 'more')}
               </Badge>
             ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-auto rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
-              onClick={() => setManageTagsOpen(true)}
-            >
-              <Pencil className="mr-1 size-3" />
-              {t('customers.companies.detail.actions.manageTags', 'Edit tags')}
-            </Button>
+            {canManageTags ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-auto rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                onClick={() => setManageTagsOpen(true)}
+              >
+                <Pencil className="mr-1 size-3" />
+                {t('customers.companies.detail.actions.manageTags', 'Edit tags')}
+              </Button>
+            ) : null}
           </div>
         </div>
 
@@ -224,50 +256,47 @@ export function CompanyDetailHeader({
               resourceId={company.id}
               organizationId={company.organizationId ?? undefined}
             />
-            <IconButton
-              variant="outline"
-              size="sm"
-              type="button"
-              aria-label={t('customers.companies.detail.actions.delete', 'Delete company')}
-              onClick={() => {
-                void onDelete()
-              }}
-            >
-              <Trash2 className="size-4" />
-            </IconButton>
-            <Button
-              type="button"
-              size="sm"
-              onClick={onSave}
-              disabled={!isDirty || isSaving}
-            >
-              {t('customers.companies.detail.actions.save', 'Save')}
-            </Button>
+            {canManageCompany ? (
+              <>
+                <IconButton
+                  variant="outline"
+                  size="sm"
+                  type="button"
+                  aria-label={t('customers.companies.detail.actions.delete', 'Delete company')}
+                  disabled={!canEdit}
+                  onClick={() => {
+                    void onDelete()
+                  }}
+                >
+                  <Trash2 className="size-4" />
+                </IconButton>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={onSave}
+                  disabled={!canEdit || !isDirty || isSaving}
+                >
+                  {t('customers.companies.detail.actions.save', 'Save')}
+                </Button>
+              </>
+            ) : null}
           </div>
         </div>
       </div>
 
       <CompanyTagsDialog
-        open={manageTagsOpen}
+        open={canManageTags && manageTagsOpen}
         onClose={() => setManageTagsOpen(false)}
         entityId={company.id}
         companyOrganizationId={company.organizationId ?? null}
-        companyData={{
-          status: company.status,
-          lifecycleStage: company.lifecycleStage,
-          source: company.source,
-          temperature: company.temperature,
-          renewalQuarter: company.renewalQuarter,
-          industry: profile?.industry ?? null,
-          customFields: data.customFields,
-          tags: data.tags,
-        }}
+        companyData={tagDialogData}
         onSaved={() => {
           void invalidateCustomerDictionary(queryClient, 'statuses')
           void invalidateCustomerDictionary(queryClient, 'lifecycle-stages')
           void invalidateCustomerDictionary(queryClient, 'sources')
           void invalidateCustomerDictionary(queryClient, 'temperature')
           void invalidateCustomerDictionary(queryClient, 'renewal-quarters')
+          void invalidateCustomerDictionary(queryClient, RELATIONSHIP_HEALTH_ROUTE_KIND)
           onDataReload?.()
         }}
       />

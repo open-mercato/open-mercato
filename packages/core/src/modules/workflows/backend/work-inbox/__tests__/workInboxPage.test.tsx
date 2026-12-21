@@ -19,11 +19,13 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { RowActions } from '@open-mercato/ui/backend/RowActions'
 
 const mockTranslate = (key: string, fallbackOrVars?: unknown) =>
   typeof fallbackOrVars === 'string' ? fallbackOrVars : key
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => 'en',
   useT: () => mockTranslate,
 }))
 
@@ -42,6 +44,7 @@ type TableProps = {
   columns: Array<{ id?: string; cell?: (ctx: { row: { original: Record<string, unknown> } }) => React.ReactNode }>
   data: Array<Record<string, unknown>>
   actions?: React.ReactNode
+  rowActions?: (row: Record<string, unknown>) => React.ReactNode
   perspective?: { tableId?: string }
   pagination?: { pageSize?: number }
   filters?: Array<{ id: string }>
@@ -75,6 +78,9 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
                 {column.cell ? column.cell({ row: { original: row } }) : null}
               </span>
             ))}
+            {props.rowActions ? (
+              <span data-testid={`row-actions-${row.id}`}>{props.rowActions(row)}</span>
+            ) : null}
             <span data-testid={`row-index-${rowIndex}`}>{String(row.id)}</span>
           </div>
         ))}
@@ -495,5 +501,24 @@ describe('the frozen enterprise row-action spot still resolves', () => {
   test('the enterprise action reads a field the work-inbox row still carries', () => {
     expect(Object.keys(DISPOSITION_ROW)).toContain('proposalId')
     expect(DISPOSITION_ROW.proposalId).toBe('proposal-9')
+  })
+
+  test('passes rowActions directly to DataTable without a duplicate manual actions column', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue(listResult([TASK_ROW]))
+    render(<WorkInboxPage />)
+
+    await waitFor(() => expect(screen.getByTestId('row-task-1')).toBeTruthy())
+    const columnIds = (capturedTableProps?.columns ?? []).map((column) => column.id)
+    expect(columnIds).not.toContain('actions')
+
+    expect(typeof capturedTableProps?.rowActions).toBe('function')
+    const rendered = capturedTableProps?.rowActions?.(TASK_ROW)
+    expect(React.isValidElement(rendered)).toBe(true)
+    if (React.isValidElement(rendered)) {
+      expect(rendered.type).toBe(RowActions)
+      const props = rendered.props as { items?: Array<{ id?: string }> }
+      expect(Array.isArray(props.items)).toBe(true)
+      expect(props.items?.map((item) => item.id)).toEqual(['view', 'claim', 'complete'])
+    }
   })
 })

@@ -76,6 +76,22 @@ const sidebars: SidebarsConfig = {
         "deployment/railway",
         "deployment/github-ci",
         "deployment/agent-orchestration-scaling",
+        {
+          type: "category",
+          label: "GDPR",
+          link: { type: "doc", id: "deployment/gdpr/index" },
+          items: [
+            "deployment/gdpr/sub-processors",
+            "deployment/gdpr/hardening",
+            "deployment/gdpr/data-subject-requests",
+            "deployment/gdpr/retention",
+            "deployment/gdpr/backups-and-restore",
+            "deployment/gdpr/breach-response",
+            "deployment/gdpr/records-of-processing",
+            "deployment/gdpr/impact-assessment-notes",
+            "deployment/gdpr/tenant-offboarding",
+          ],
+        },
       ],
     },
     {
@@ -85,6 +101,7 @@ const sidebars: SidebarsConfig = {
         "user-guide/overview",
         "user-guide/login",
         "user-guide/self-service-onboarding",
+        "user-guide/legal-documents-and-consent",
         "user-guide/users-and-roles",
         "user-guide/api-keys",
         "user-guide/feature-toggles",
@@ -146,6 +163,7 @@ const sidebars: SidebarsConfig = {
                 "user-guide/communication-channels-imap",
                 "user-guide/communication-channels-discord",
                 "user-guide/customers-email",
+                "user-guide/calendar-sync-google",
               ],
             },
             "user-guide/akeneo-pim",
@@ -165,6 +183,7 @@ const sidebars: SidebarsConfig = {
             "user-guide/customers/people",
             "user-guide/customers/companies",
             "user-guide/customers/deals",
+            "user-guide/customers/purchase-approvals",
           ],
         },
         {
@@ -213,6 +232,7 @@ const sidebars: SidebarsConfig = {
         "architecture/infrastructure-providers",
         "architecture/cache-providers",
         "architecture/document-ocr-providers",
+        "architecture/storage-providers",
         "architecture/data-encryption",
       ],
     },
@@ -221,11 +241,13 @@ const sidebars: SidebarsConfig = {
       label: "Enterprise Edition",
       items: [
         "enterprise/overview",
+        "enterprise/per-tenant-branding",
         "enterprise/record-locks",
         "enterprise/maintenance-mode",
         "enterprise/database-usage",
         "enterprise/data-exit",
         "enterprise/gdpr-subject-export",
+        "enterprise/privacy-request-inbox",
         {
           type: "category",
           label: "Security",
@@ -393,6 +415,7 @@ const sidebars: SidebarsConfig = {
           label: "Modules",
           items: [
             "framework/modules/overview",
+            "framework/modules/privacy-and-data-exit",
             "framework/modules/reference-example-module",
             "framework/modules/publishing-custom-modules",
             {
@@ -438,6 +461,7 @@ const sidebars: SidebarsConfig = {
             "framework/modules/building-gateway-provider",
             "framework/modules/communication-channels",
             "framework/modules/building-communication-channel-provider",
+            "framework/modules/building-calendar-sync-provider",
           ],
         },
         {
@@ -585,6 +609,15 @@ const sidebars: SidebarsConfig = {
             "framework/workflows/services",
             "framework/workflows/extending",
             "framework/workflows/testing",
+          ],
+        },
+        {
+          type: "category",
+          label: "Guided Tours",
+          items: [
+            "framework/guided-tours/index",
+            "framework/guided-tours/embedded",
+            "framework/guided-tours/standalone",
           ],
         },
         {

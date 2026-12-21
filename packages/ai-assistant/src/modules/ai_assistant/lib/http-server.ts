@@ -37,9 +37,12 @@ import { runWithMcpToolExecutionObserver } from './mcp-tool-execution-observer'
 import {
   CORRELATION_ID_HEADER,
   attachCorrelationMeta,
+  extractSafeApiKeyPrefix,
   isMutationTool,
+  logTransportAuthRejection,
   mapToolResultToAuditOutcome,
   recordMcpToolCall,
+  recordMcpTransportAuthFailure,
   resolveAuditActorUserId,
   resolveCorrelationId,
   type McpAuditOutcome,
@@ -63,6 +66,7 @@ import { resolveVerifiedSessionKeyUserId } from '@open-mercato/core/modules/api_
 import { isLoopbackHost, resolveMcpHost } from './mcp-host-resolution'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveForcedLocale, resolveLocaleFromAcceptLanguage } from '@open-mercato/shared/lib/i18n/locale'
 
 const logger = createLogger('ai_assistant').child({ component: 'mcp-http' })
 
@@ -480,6 +484,12 @@ function createRefusalAudit({
   })
 }
 
+function readHandlerAbortSignal(extra: unknown): AbortSignal | undefined {
+  if (!extra || typeof extra !== 'object') return undefined
+  const signal = (extra as { signal?: unknown }).signal
+  return signal instanceof AbortSignal ? signal : undefined
+}
+
 /**
  * Create a stateless MCP server instance for a single request.
  * Only tools passing the exposure config and the list principal's ACL are registered, so
@@ -494,7 +504,8 @@ async function createMcpServerForRequest(
   exposureConfig: McpExposureConfig,
   sessionHeaderToken: string | undefined,
   canDelegate: boolean,
-  correlationId: string
+  correlationId: string,
+  acceptLanguage?: string,
 ): Promise<McpServer | null> {
   const listPrincipal = await resolveListPrincipal(config, toolContext, apiKeyRecord, sessionHeaderToken, canDelegate)
   if (!listPrincipal) return null
@@ -707,7 +718,10 @@ async function createMcpServerForRequest(
           }
 
           try {
-            const executionContext = effectiveContext
+            const handlerSignal = readHandlerAbortSignal(extra)
+            const executionContext = handlerSignal
+              ? { ...effectiveContext, abortSignal: handlerSignal }
+              : effectiveContext
             const result = await runWithMcpToolExecutionObserver(
               toolContext.container,
               {
@@ -721,6 +735,7 @@ async function createMcpServerForRequest(
                 executeTool(tool.name, toolArgs, executionContext, {
                   channel: 'mcp',
                   mutationMode: exposureConfig.mutationMode,
+                  validationLocale: resolveForcedLocale(process.env) ?? resolveLocaleFromAcceptLanguage(acceptLanguage) ?? undefined,
                   requester: {
                     userId: resolveAuditActorUserId({
                       sessionUserId: principal === 'session' ? executionContext.userId : null,
@@ -855,16 +870,42 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       headers[key] = Array.isArray(value) ? value[0] : value
     }
 
+    const correlationId = resolveCorrelationId(headers[CORRELATION_ID_HEADER])
+    const remoteAddress = req.socket?.remoteAddress ?? null
+
     // Server-level authentication via database lookup
     const providedApiKey = extractApiKeyFromHeaders(headers)
     if (!providedApiKey) {
+      logTransportAuthRejection({
+        reason: 'api_key_missing',
+        keyPrefix: null,
+        remoteAddress,
+        correlationId,
+        mcpServer: 'http',
+      })
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'API key required (x-api-key header)' }))
       return
     }
 
     // Validate API key against database (prefix lookup + bcrypt verify + expiry + active-tenant check)
-    const apiKeyRecord = await authenticateHttpApiKey(() => container.resolve<EntityManager>('em'), providedApiKey, res, req.headers['accept-language'])
+    const apiKeyRecord = await authenticateHttpApiKey(
+      () => container.resolve<EntityManager>('em'),
+      providedApiKey,
+      res,
+      req.headers['accept-language'],
+      {
+        onReject: (reason) => {
+          logTransportAuthRejection({
+            reason,
+            keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
+            remoteAddress,
+            correlationId,
+            mcpServer: 'http',
+          })
+        },
+      },
+    )
     if (!apiKeyRecord) return
 
     try {
@@ -883,9 +924,20 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
         exposureConfig,
         headers[SESSION_TOKEN_HEADER],
         await isConfiguredDelegationKey(providedApiKey),
-        resolveCorrelationId(headers[CORRELATION_ID_HEADER])
+        correlationId,
+        headers['accept-language'],
       )
       if (!mcpServer) {
+        await recordMcpTransportAuthFailure(container, {
+          tenantId: apiKeyRecord.tenantId ?? null,
+          organizationId: apiKeyRecord.organizationId ?? null,
+          apiKeyId: apiKeyRecord.id,
+          apiKeySessionUserId: apiKeyRecord.sessionUserId ?? null,
+          apiKeyCreatedBy: apiKeyRecord.createdBy ?? null,
+          reason: 'session_token_invalid',
+          correlationId,
+          mcpServer: 'http',
+        })
         res.writeHead(401, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ error: 'Invalid or expired session token' }))
         return
@@ -907,6 +959,16 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       // Connect server to transport
       await mcpServer.connect(transport)
 
+      // Cleanup once the response is done or the client disconnects; closing
+      // the transport aborts in-flight tool handlers through their signal.
+      res.on('close', () => {
+        transport.close()
+        mcpServer.close()
+        if (config.debug) {
+          logger.debug('Request completed, cleaned up')
+        }
+      })
+
       // Handle the request
       if (req.method === 'POST') {
         const body = await parseJsonBody(req)
@@ -914,15 +976,6 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       } else {
         await transport.handleRequest(req, res)
       }
-
-      // Cleanup after response finishes
-      res.on('finish', () => {
-        transport.close()
-        mcpServer.close()
-        if (config.debug) {
-          logger.debug('Request completed, cleaned up')
-        }
-      })
     } catch (error) {
       logger.error('Error handling request', { err: error })
       if (!res.headersSent) {

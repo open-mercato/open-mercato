@@ -4,6 +4,7 @@ import {
   DEFAULT_VAULT_REQUEST_TIMEOUT_MS,
   VaultKmsClient,
   normalizeVaultSetting,
+  parseVaultDekCacheTtlMs,
   trimTrailingSlashes,
   type VaultKmsLogger,
   type VaultTenantDek,
@@ -29,6 +30,7 @@ export type VaultKmsDriverSettings = {
   mountPath: string
   requestTimeoutMs: number
   recoveryCooldownMs: number
+  dekCacheTtlMs?: number
 }
 
 type SettingsIssue = { path: string[]; code: string }
@@ -36,7 +38,7 @@ type SettingsParseResult =
   | { success: true; data: VaultKmsDriverSettings }
   | { success: false; error: { issues: SettingsIssue[] } }
 
-const KNOWN_KEYS = new Set(['vaultAddr', 'vaultToken', 'vaultTokenFile', 'mountPath', 'requestTimeoutMs', 'recoveryCooldownMs'])
+const KNOWN_KEYS = new Set(['vaultAddr', 'vaultToken', 'vaultTokenFile', 'mountPath', 'requestTimeoutMs', 'recoveryCooldownMs', 'dekCacheTtlMs'])
 
 function readDuration(input: Record<string, unknown>, key: string, fallback: number, issues: SettingsIssue[]): number {
   const raw = input[key]
@@ -97,8 +99,10 @@ export const vaultKmsDriverSettingsSchema = {
     const mountPath = (typeof rawMount === 'string' ? normalizeVaultSetting(rawMount) : '') || DEFAULT_VAULT_MOUNT_PATH
     const requestTimeoutMs = readDuration(record, 'requestTimeoutMs', DEFAULT_VAULT_REQUEST_TIMEOUT_MS, issues)
     const recoveryCooldownMs = readDuration(record, 'recoveryCooldownMs', DEFAULT_VAULT_RECOVERY_COOLDOWN_MS, issues)
-    if (issues.length > 0) return { success: false, error: { issues } }
-    return { success: true, data: { vaultAddr, vaultToken, ...(vaultTokenFile ? { vaultTokenFile } : {}), mountPath, requestTimeoutMs, recoveryCooldownMs } }
+    const dekCacheTtlMs = parseVaultDekCacheTtlMs(record.dekCacheTtlMs)
+    if (dekCacheTtlMs === null) issues.push({ path: ['dekCacheTtlMs'], code: 'invalid_duration' })
+    if (dekCacheTtlMs === null || issues.length > 0) return { success: false, error: { issues } }
+    return { success: true, data: { vaultAddr, vaultToken, ...(vaultTokenFile ? { vaultTokenFile } : {}), mountPath, requestTimeoutMs, recoveryCooldownMs, ...(dekCacheTtlMs === undefined ? {} : { dekCacheTtlMs }) } }
   },
 }
 

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -12,7 +13,8 @@ import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar
 import { Button } from '@open-mercato/ui/primitives/button'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -83,6 +85,7 @@ function StatusBadge({ status }: { status: string }) {
 
 export default function InboxOpsProposalsPage() {
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -90,74 +93,47 @@ export default function InboxOpsProposalsPage() {
     contextId: 'inbox-ops-proposals',
   })
 
-  const [items, setItems] = React.useState<ProposalRow[]>([])
-  const [total, setTotal] = React.useState(0)
-  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
+  const queryClient = useQueryClient()
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(25)
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [search, setSearch] = useUrlSearchState()
-  const [isLoading, setIsLoading] = React.useState(true)
-  const [error, setError] = React.useState<string | null>(null)
-  const [initialLoadComplete, setInitialLoadComplete] = React.useState(false)
-  const [counts, setCounts] = React.useState<StatusCounts>({ pending: 0, partial: 0, accepted: 0, rejected: 0 })
-  const [settings, setSettings] = React.useState<{ inboxAddress?: string } | null>(null)
   const [copied, setCopied] = React.useState(false)
 
   const statusFilter = typeof filterValues.status === 'string' ? filterValues.status : undefined
   const categoryFilter = typeof filterValues.category === 'string' ? filterValues.category : undefined
 
-  const loadProposals = React.useCallback(async () => {
-    setIsLoading(true)
-    setError(null)
-    const params = new URLSearchParams()
-    params.set('page', String(page))
-    params.set('pageSize', String(pageSize))
-    if (statusFilter) params.set('status', statusFilter)
-    if (categoryFilter) params.set('category', categoryFilter)
-    if (search.trim()) params.set('search', search.trim())
-
-    try {
-      const result = await apiCall<ProposalListResponse>(`/api/inbox_ops/proposals?${params}`)
-      if (result?.ok && result.result?.items) {
-        setItems(result.result.items)
-        setTotal(result.result.total || 0)
-        setTotalIsCapped(result.result.totalIsCapped === true)
-      } else {
-        setError(t('inbox_ops.flash.load_failed', 'Failed to load proposals'))
-      }
-    } catch {
-      setError(t('inbox_ops.flash.load_failed', 'Failed to load proposals'))
-    }
-    setIsLoading(false)
-  }, [page, pageSize, statusFilter, categoryFilter, search, scopeVersion, t])
-
-  const loadCounts = React.useCallback(async () => {
-    const result = await apiCall<StatusCounts>('/api/inbox_ops/proposals/counts')
-    if (result?.ok && result.result) setCounts(result.result)
-  }, [scopeVersion])
-
-  const loadSettings = React.useCallback(async () => {
-    const result = await apiCall<{ settings: { inboxAddress?: string } | null }>('/api/inbox_ops/settings')
-    if (result?.ok && result.result?.settings) setSettings(result.result.settings)
-  }, [scopeVersion])
-
-  React.useEffect(() => {
-    Promise.all([loadProposals(), loadCounts(), loadSettings()]).then(() => {
-      setInitialLoadComplete(true)
-    })
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
-  React.useEffect(() => {
-    if (initialLoadComplete) loadProposals()
-  }, [page, statusFilter, categoryFilter, search, scopeVersion]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  React.useEffect(() => {
-    if (initialLoadComplete) {
-      loadCounts()
-      loadSettings()
-    }
-  }, [scopeVersion]) // eslint-disable-line react-hooks/exhaustive-deps
+  const term = search.trim()
+  const proposals = useQuery({
+    queryKey: ['inbox_ops', scopeVersion, 'proposals', page, pageSize, statusFilter, categoryFilter, term],
+    queryFn: async ({ signal }) => {
+      const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+      if (statusFilter) params.set('status', statusFilter)
+      if (categoryFilter) params.set('category', categoryFilter)
+      if (term) params.set('search', term)
+      const result = await apiCall<ProposalListResponse>(`/api/inbox_ops/proposals?${params}`, { signal })
+      if (!result.ok || !result.result?.items) throw new Error('Failed to load inbox proposals')
+      return result.result
+    },
+    retry: false,
+  })
+  const { data: counts } = useQuery({
+    queryKey: ['inbox_ops', scopeVersion, 'counts'],
+    queryFn: async ({ signal }) => {
+      const result = await apiCall<StatusCounts>('/api/inbox_ops/proposals/counts', { signal })
+      return result.ok ? result.result : null
+    },
+    retry: false,
+  })
+  const { data: settings } = useQuery({
+    queryKey: ['inbox_ops', scopeVersion, 'settings'],
+    queryFn: async ({ signal }) => {
+      const result = await apiCall<{ settings: { inboxAddress?: string } | null }>('/api/inbox_ops/settings', { signal })
+      return result.ok ? result.result?.settings ?? null : null
+    },
+    retry: false,
+  })
+  const { items = [], total = 0, totalIsCapped = false } = proposals.data ?? {}
 
   const handleCopyAddress = React.useCallback(() => {
     if (settings?.inboxAddress) {
@@ -168,9 +144,9 @@ export default function InboxOpsProposalsPage() {
   }, [settings])
 
   const handleRefresh = React.useCallback(() => {
-    loadProposals()
-    loadCounts()
-  }, [loadProposals, loadCounts])
+    void queryClient.invalidateQueries({ queryKey: ['inbox_ops', scopeVersion, 'proposals'] })
+    void queryClient.invalidateQueries({ queryKey: ['inbox_ops', scopeVersion, 'counts'] })
+  }, [queryClient, scopeVersion])
 
   const handleFiltersApply = React.useCallback((values: FilterValues) => {
     setFilterValues(values)
@@ -198,15 +174,14 @@ export default function InboxOpsProposalsPage() {
     })
     if (result?.ok && result.result?.ok) {
       flash(t('inbox_ops.action.proposal_rejected', 'Proposal rejected'), 'success')
-      loadProposals()
-      loadCounts()
+      handleRefresh()
     } else {
       flash(t('inbox_ops.flash.action_reject_failed', 'Failed to reject'), 'error')
     }
-  }, [confirm, t, loadProposals, loadCounts, runMutation])
+  }, [confirm, t, handleRefresh, runMutation])
 
   const categoryLabels = useCategoryLabels()
-  const byCategory = counts.byCategory || {}
+  const byCategory = counts?.byCategory || {}
 
   const filters = React.useMemo<FilterDef[]>(() => [
     {
@@ -214,10 +189,10 @@ export default function InboxOpsProposalsPage() {
       label: t('inbox_ops.list.filters.status', 'Status'),
       type: 'select',
       options: [
-        { value: 'pending', label: `${t('inbox_ops.status.pending', 'Pending')} (${counts.pending})` },
-        { value: 'partial', label: `${t('inbox_ops.status.partial', 'Partial')} (${counts.partial})` },
-        { value: 'accepted', label: `${t('inbox_ops.status.accepted', 'Accepted')} (${counts.accepted})` },
-        { value: 'rejected', label: `${t('inbox_ops.status.rejected', 'Rejected')} (${counts.rejected})` },
+        { value: 'pending', label: `${t('inbox_ops.status.pending', 'Pending')} (${counts?.pending ?? 0})` },
+        { value: 'partial', label: `${t('inbox_ops.status.partial', 'Partial')} (${counts?.partial ?? 0})` },
+        { value: 'accepted', label: `${t('inbox_ops.status.accepted', 'Accepted')} (${counts?.accepted ?? 0})` },
+        { value: 'rejected', label: `${t('inbox_ops.status.rejected', 'Rejected')} (${counts?.rejected ?? 0})` },
       ],
     },
     {
@@ -291,15 +266,14 @@ export default function InboxOpsProposalsPage() {
       header: t('inbox_ops.received_at', 'Received'),
       cell: ({ row }) => {
         const dateStr = row.original.receivedAt || row.original.createdAt
-        const d = new Date(dateStr)
-        return <span className="text-sm text-muted-foreground">{d.toLocaleDateString()} {d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+        return <span className="text-sm text-muted-foreground">{formatDisplayDateTime(dateStr, locale) ?? ''}</span>
       },
     },
-  ], [t])
+  ], [locale, t])
 
-  const totalCount = counts.pending + counts.partial + counts.accepted + counts.rejected
+  const totalCount = counts ? counts.pending + counts.partial + counts.accepted + counts.rejected : null
 
-  const emptyStateContent = initialLoadComplete && totalCount === 0 ? (
+  const emptyStateContent = proposals.isSuccess && items.length === 0 && totalCount === 0 ? (
     <div className="flex w-full min-w-0 max-w-full flex-col items-center justify-center px-4 py-16 text-center">
       <Inbox className="h-12 w-12 text-muted-foreground mb-4" />
       <h2 className="text-lg font-semibold mb-2">{t('inbox_ops.empty.title', 'Forward emails to start')}</h2>
@@ -320,22 +294,15 @@ export default function InboxOpsProposalsPage() {
     </div>
   ) : undefined
 
-  if (error && !initialLoadComplete) {
-    return (
-      <Page>
-        <PageBody>
-          <ErrorMessage label={error} />
-        </PageBody>
-      </Page>
-    )
-  }
-
   return (
     <Page>
       <PageBody>
+        {proposals.isError ? (
+          <ErrorMessage label={t('inbox_ops.flash.load_failed', 'Failed to load proposals')} />
+        ) : null}
         <DataTable<ProposalRow>
           stickyActionsColumn
-        title={t('inbox_ops.title', 'AI Inbox Actions')}
+          title={t('inbox_ops.title', 'AI Inbox Actions')}
         titleHeadingLevel={1}
           refreshButton={{
             label: t('inbox_ops.list.actions.refresh', 'Refresh'),
@@ -392,7 +359,7 @@ export default function InboxOpsProposalsPage() {
             totalIsCapped,
             onPageChange: setPage,
           }}
-          isLoading={isLoading}
+          isLoading={proposals.isFetching}
           emptyState={emptyStateContent}
         />
       </PageBody>

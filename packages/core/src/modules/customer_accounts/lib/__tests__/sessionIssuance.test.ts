@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import type { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import {
   issueCustomerSessionResponse,
@@ -6,9 +7,14 @@ import {
 } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
 
 const mockEmitCustomerAccountsEvent = jest.fn()
+const mockResolveTranslations = jest.fn()
 
 jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
   emitCustomerAccountsEvent: jest.fn((...args: unknown[]) => mockEmitCustomerAccountsEvent(...args)),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => mockResolveTranslations()),
 }))
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -46,6 +52,9 @@ describe('issueCustomerSessionResponse', () => {
     mockGetEffectiveFeatures.mockResolvedValue(['portal.dashboard.view'])
     mockCreateSession.mockResolvedValue({ rawToken: 'session-token', jwt: 'jwt-token', session: { id: 'session-1' } })
     mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
+    mockResolveTranslations.mockReturnValue({
+      translate: (_key: string, fallback: string) => fallback,
+    })
   })
 
   it('resolves features, creates the session, emits login.success and sets both cookies', async () => {
@@ -64,7 +73,7 @@ describe('issueCustomerSessionResponse', () => {
       email: user.email,
       tenantId,
       organizationId,
-    })
+    }, { tenantId, organizationId })
     expect(res.cookies.get('customer_auth_token')).toMatchObject({
       value: 'jwt-token', httpOnly: true, path: '/', sameSite: 'lax', maxAge: 60 * 60 * 8,
     })
@@ -156,5 +165,93 @@ describe('issueCustomerSessionResponse', () => {
     const res = await issueCustomerSessionResponse({ request: makeRequest(), user, tenantId, services: services() })
 
     expect(res.status).toBe(200)
+  })
+
+  it.each(['deadline', 'transient_db'] as const)(
+    'returns 503 with Retry-After for %s when sessionUnavailableRetry is same-request',
+    async (reason) => {
+      mockCreateSession.mockRejectedValueOnce(new AdvisoryLockUnavailableError(reason, 'synthetic-lock-key'))
+      const onSessionCreated = jest.fn(async () => undefined)
+      const onSessionUnavailable = jest.fn(async () => undefined)
+      const translate = jest.fn((key: string) => `translated:${key}`)
+      mockResolveTranslations.mockReturnValue({ translate })
+
+      const res = await issueCustomerSessionResponse({
+        request: makeRequest(),
+        user,
+        tenantId,
+        services: services(),
+        sessionUnavailableRetry: 'same-request',
+        onSessionCreated,
+        onSessionUnavailable,
+      })
+
+      expect(res.status).toBe(503)
+      expect(res.headers.get('retry-after')).toBe('1')
+      expect(res.headers.get('cache-control')).toBe('no-store')
+      expect(res.headers.get('set-cookie')).toBeNull()
+      await expect(res.json()).resolves.toEqual({ ok: false, error: 'translated:customer_accounts.errors.secondFactorUnavailable' })
+      expect(onSessionCreated).not.toHaveBeenCalled()
+      expect(onSessionUnavailable).toHaveBeenCalledTimes(1)
+      expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['deadline', 'transient_db'] as const)(
+    'returns 503 without Retry-After for %s when sessionUnavailableRetry is fresh-sign-in',
+    async (reason) => {
+      mockCreateSession.mockRejectedValueOnce(new AdvisoryLockUnavailableError(reason, 'synthetic-lock-key'))
+      const onSessionUnavailable = jest.fn(async () => undefined)
+      const translate = jest.fn((key: string) => `translated:${key}`)
+      mockResolveTranslations.mockReturnValue({ translate })
+
+      const res = await issueCustomerSessionResponse({
+        request: makeRequest(),
+        user,
+        tenantId,
+        services: services(),
+        sessionUnavailableRetry: 'fresh-sign-in',
+        onSessionUnavailable,
+      })
+
+      expect(res.status).toBe(503)
+      expect(res.headers.get('retry-after')).toBeNull()
+      expect(res.headers.get('cache-control')).toBe('no-store')
+      expect(res.headers.get('set-cookie')).toBeNull()
+      await expect(res.json()).resolves.toEqual({ ok: false, error: 'translated:customer_accounts.errors.busy' })
+      expect(onSessionUnavailable).toHaveBeenCalledTimes(1)
+      expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    new AdvisoryLockUnavailableError('commit_unknown', 'synthetic-lock-key'),
+    new Error('Unrelated session failure'),
+  ])('propagates %s without calling onSessionUnavailable', async (error) => {
+    mockCreateSession.mockRejectedValueOnce(error)
+    const onSessionUnavailable = jest.fn(async () => undefined)
+
+    await expect(issueCustomerSessionResponse({
+      request: makeRequest(),
+      user,
+      tenantId,
+      services: services(),
+      sessionUnavailableRetry: 'same-request',
+      onSessionUnavailable,
+    })).rejects.toBe(error)
+    expect(onSessionUnavailable).not.toHaveBeenCalled()
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+  })
+
+  it('propagates AdvisoryLockUnavailableError when sessionUnavailableRetry is omitted', async () => {
+    const error = new AdvisoryLockUnavailableError('deadline', 'synthetic-lock-key')
+    mockCreateSession.mockRejectedValueOnce(error)
+
+    await expect(issueCustomerSessionResponse({
+      request: makeRequest(),
+      user,
+      tenantId,
+      services: services(),
+    })).rejects.toBe(error)
   })
 })

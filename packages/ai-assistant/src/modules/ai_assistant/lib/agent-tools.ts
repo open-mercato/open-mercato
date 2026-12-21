@@ -31,7 +31,7 @@ import {
   resolveToolReplayDecision,
   withToolReplayContext,
 } from './llm-adapters/tool-replay-context'
-import { resolveStagedToolInput } from './tool-input'
+import { resolveLocalizedStagedToolInput } from './tool-input'
 import { hasRequiredFeatures } from './auth'
 import { createCitationLedger, type CitationLedger } from './citation-ledger'
 import { CITE_SOURCES_TOOL_NAME, isCiteSourcesToolName, isCitingTool } from './citation-prompt'
@@ -275,11 +275,14 @@ function formatPendingActionToolResult(
       agentId: agent.id,
       toolName: tool.name,
       pendingActionId,
+      alreadyApplied: resultStatus === 'already-executed',
+      approvalCardShown: false,
+      awaitingConfirmation: false,
       executionResult: executionResult ?? null,
       message:
         resultStatus === 'executing'
-          ? `Mutation "${tool.name}" is already executing from a prior confirmed call. Do NOT submit it again; wait for the result.`
-          : `Mutation "${tool.name}" already ran for this input (idempotency key reused). Do NOT submit it again — see executionResult for the prior outcome.`,
+          ? `Mutation "${tool.name}" is ALREADY executing from a prior confirmed call. No approval card was shown and nothing awaits confirmation. Tell the user the change is already running — do NOT submit it again or say it awaits approval.`
+          : `Mutation "${tool.name}" was ALREADY applied by a prior confirmed call (idempotency key reused). No approval card was shown and nothing awaits confirmation. Tell the user this change was already applied — do NOT say it was sent for approval or is waiting for confirmation. See executionResult for the prior outcome.`,
     })
   }
   return formatToolResult({
@@ -369,7 +372,7 @@ function adaptToolToAiSdk(
           args && typeof args === 'object' && !Array.isArray(args)
             ? { ...(args as Record<string, unknown>) }
             : {}
-        const stagedInput = resolveStagedToolInput(tool.inputSchema, toolCallArgs)
+        const stagedInput = await resolveLocalizedStagedToolInput(tool.inputSchema, toolCallArgs)
         if (!stagedInput.success) {
           throw new Error(stagedInput.error)
         }
@@ -395,7 +398,12 @@ function adaptToolToAiSdk(
             container: mutation.container,
           },
         )
-        mutation.uiPartQueue.enqueue(uiPart)
+        const isAlreadyHandled =
+          reused &&
+          (pendingAction.status === 'confirmed' || pendingAction.status === 'executing')
+        if (!isAlreadyHandled) {
+          mutation.uiPartQueue.enqueue(uiPart)
+        }
         mutation.pendingActionIds.push(pendingAction.id)
         return formatPendingActionToolResult(
           mutation.agent,

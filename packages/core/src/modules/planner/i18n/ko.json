@@ -95,6 +95,7 @@
   "planner.audit.teams.create": "팀 생성",
   "planner.audit.teams.delete": "팀 삭제",
   "planner.audit.teams.update": "팀 업데이트",
+  "planner.availability.errors.dateSpecificReplacementLimit": "가용성을 한 번에 날짜 {{dates}}개, 하루 시간대 {{windows}}개, 규칙 {{rules}}개 이하로 나누어 변경하세요.",
   "planner.availability.errors.invalidWindow": "시간은 00:00에서 23:59 사이여야 하며 종료 시간은 시작 시간 이후여야 합니다.",
   "planner.availability.errors.organizationRequired": "조직 컨텍스트가 필요합니다.",
   "planner.availability.errors.unauthorized": "권한이 없습니다",

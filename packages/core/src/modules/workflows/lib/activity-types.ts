@@ -38,7 +38,7 @@ import {
   type WaitConfig,
 } from '../data/activity-config-schemas'
 
-const BUILTIN_ACTIVITY_TYPE_IDS = [
+export const BUILTIN_ACTIVITY_TYPE_IDS = [
   'SEND_EMAIL',
   'EMIT_EVENT',
   'UPDATE_ENTITY',

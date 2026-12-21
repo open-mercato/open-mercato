@@ -20,7 +20,7 @@ const subjectExportIcon = React.createElement(
 
 export const metadata = {
   requireAuth: true,
-  requireFeatures: ['data_exit.subject_export'],
+  requireFeatures: ['data_exit.view'],
   pageTitle: 'GDPR subject export',
   pageTitleKey: 'data_exit.subject.title',
   pageGroup: 'Data & compliance',

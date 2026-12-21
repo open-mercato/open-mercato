@@ -7,6 +7,12 @@ import {
   registerDeferredShutdownHook,
   resetDeferredShutdownForTests,
 } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
+import {
+  registerTelemetryRuntime,
+  registerWorkerTelemetryStarter,
+  resetTelemetryObserversForTests,
+  resetTelemetryRuntime,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 
 jest.mock('../../factory', () => ({
   createQueue: jest.fn(),
@@ -37,6 +43,8 @@ describe('runWorker', () => {
   afterEach(() => {
     jest.clearAllMocks()
     resetDeferredShutdownForTests()
+    resetTelemetryObserversForTests()
+    resetTelemetryRuntime()
   })
 
   it('registers SIGINT/SIGTERM shutdown handlers only once and closes all queues', async () => {
@@ -237,5 +245,104 @@ describe('runWorker', () => {
     } finally {
       exitSpy.mockRestore()
     }
+  })
+
+  it('bounds worker shutdown when a deferred hook with deadlineMs never settles', async () => {
+    const order: string[] = []
+    const queue = buildFakeQueue('queue-bounded-shutdown')
+    createQueueMock.mockReturnValueOnce(queue)
+
+    const reportError = jest.fn(() => { order.push('telemetry:timeout') })
+    const telemetryShutdown = jest.fn(async () => { order.push('telemetry:shutdown') })
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      reportError,
+      shutdown: telemetryShutdown,
+    })
+
+    const exited = Promise.withResolvers<number>()
+    const exitSpy = jest.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      const resolvedCode = code ?? 0
+      order.push(`exit:${resolvedCode}`)
+      exited.resolve(resolvedCode)
+      return undefined as never
+    }) as never)
+
+    try {
+      const initialSigterm = process.listenerCount('SIGTERM')
+      await runWorker({
+        queueName: 'queue-bounded-shutdown',
+        handler: async () => {},
+        background: true,
+        gracefulShutdown: true,
+      })
+
+      const siblingHook = jest.fn(async () => { order.push('deferred:sibling') })
+      registerDeferredShutdownHook('test:hung', () => new Promise<void>(() => {}), { deadlineMs: 30 })
+      registerDeferredShutdownHook('test:sibling', siblingHook)
+
+      const workerSigterm = process.listeners('SIGTERM')[initialSigterm] as (() => void) | undefined
+      workerSigterm?.()
+
+      const exitCode = await exited.promise
+
+      expect(exitCode).toBe(0)
+      expect(siblingHook).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          module: 'runtime',
+          code: 'runtime.deferred_shutdown_timeout',
+          attributes: { hookId: 'test:hung', deadlineMs: 30 },
+        }),
+      )
+      expect(telemetryShutdown).toHaveBeenCalledTimes(1)
+      expect(order).toEqual([
+        'deferred:sibling',
+        'telemetry:timeout',
+        'telemetry:shutdown',
+        'exit:0',
+      ])
+    } finally {
+      exitSpy.mockRestore()
+    }
+  })
+
+  it('starts registered worker telemetry observers even when TELEMETRY_BACKEND is unset (APM-only mode) and single-flights concurrent workers', async () => {
+    const savedBackend = process.env.TELEMETRY_BACKEND
+    delete process.env.TELEMETRY_BACKEND
+    const starter = jest.fn(async () => {})
+    registerWorkerTelemetryStarter('apm', starter)
+    createQueueMock
+      .mockReturnValueOnce(buildFakeQueue('queue-apm-1'))
+      .mockReturnValueOnce(buildFakeQueue('queue-apm-2'))
+
+    try {
+      await Promise.all([
+        runWorker({ queueName: 'queue-apm-1', handler: async () => {}, background: true, gracefulShutdown: false }),
+        runWorker({ queueName: 'queue-apm-2', handler: async () => {}, background: true, gracefulShutdown: false }),
+      ])
+      expect(starter).toHaveBeenCalledTimes(1)
+      expect(starter).toHaveBeenCalledWith({ role: 'worker' })
+    } finally {
+      if (savedBackend === undefined) delete process.env.TELEMETRY_BACKEND
+      else process.env.TELEMETRY_BACKEND = savedBackend
+    }
+  })
+
+  it('propagates fatal worker telemetry starter errors and aborts worker startup', async () => {
+    const fatal = new Error('apm starter fatal policy error')
+    registerWorkerTelemetryStarter('apm', async () => {
+      throw fatal
+    })
+
+    await expect(
+      runWorker({ queueName: 'queue-apm-fatal', handler: async () => {}, background: true, gracefulShutdown: false }),
+    ).rejects.toBe(fatal)
+    expect(createQueueMock).not.toHaveBeenCalled()
   })
 })

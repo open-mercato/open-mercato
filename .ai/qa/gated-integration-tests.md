@@ -24,10 +24,24 @@ never print or commit its values.
 Check the Playwright report for `skipped`. Each spec states its skip reason, for example
 `requires the app server to run with OM_MCP_MUTATION_MODE=deny`.
 
+## Exclusive key rotation
+
+Run `TC-ENC-KEY-003` against a disposable single-web-process app. The CLI opens an
+instance-wide maintenance window and checks that the registered writer drains.
+
+```bash
+maintenance_state=$(mktemp -d)
+OM_INTEGRATION_MAINTENANCE_EXCLUSIVE=1 OM_MAINTENANCE_STORE=file \
+  OM_MAINTENANCE_STATE_DIR="$maintenance_state" OM_MAINTENANCE_EXPECTED_PROCESSES=web=1 \
+  OM_ENABLE_ENTERPRISE_MODULES=true OM_INTEGRATION_SPECS=TC-ENC-KEY-003 \
+  yarn test:integration:ephemeral --screenshots --no-reuse-env
+```
+
 ## Groups
 
 | Group | Needs | Specs | Run when you change |
 |-------|-------|-------|---------------------|
+| Password verification serving process and first browser login | Owned ephemeral runner with explicit `OM_INTEGRATION_TEST=true` / `DATABASE_URL`; `auth`, `customer_accounts`, `dashboards` enabled; parent `OM_PASSWORD_VERIFY_SCHEDULE` unset for the bare case. The spec creates its synthetic profiles and opts in its isolated process; unsupported non-ephemeral runs skip through the supported helper. | `auth` TC-AUTH-11489-serving-schedule (includes TC-AUTH-11462 scheduled/bare browser cases). Run `env -u OM_PASSWORD_VERIFY_SCHEDULE yarn test:integration:ephemeral TC-AUTH-11489-serving-schedule` only under an eligible allocation. | Shared password hashing/schedule/admission, app/template instrumentation and DI overrides, staff/portal login or first-login migration, browser sign-in. Historical exact receipts are in the password-hashing spec; later sources need independent execution. |
 | MCP deny mode | `OM_MCP_MUTATION_MODE=deny`. No key | `ai_assistant` TC-AI-MCP-MUTATION-013 | `ai_assistant/lib/{tool-executor,mcp-exposure,http-server}.ts`, `ai_assistant/api/tools/execute/**` |
 | MCP direct mode (opt-in) | `OM_MCP_MUTATION_MODE=direct` when testing direct-mode behaviour against the production ephemeral app server (no spec currently gates on `direct`; `TC-AI-ATTACHMENT-OWNER-TRANSFER-001` passes `--mutation-mode direct` to its own `mcp:serve-http` process) | — (run `TC-AI-MCP` under `OM_MCP_MUTATION_MODE=direct` when changing direct-mode code paths) | `ai_assistant/lib/{tool-executor,mcp-exposure,http-server}.ts` |
 | Real agent runs | A working provider key (e.g. `OPENAI_API_KEY`, optionally `OM_AI_PROVIDER`/`OM_AI_MODEL`) | `agent_orchestrator` specs that call `hasConfiguredLlmProvider` (`__integration__/helpers/llmProvider.ts`): TRACE-004/005/006, ACC-005/013/014, INT-004/005/006, NAV-001/006, HONESTY-002, NATIVE-OUTPUT-001, RUN-CALLSETTINGS-001, EVAL-SET-002, TC-AO-MCP-DISPATCH-001 | `agent_orchestrator/lib/{runtime,trace}/**`, run/trace API routes, `ai_assistant/lib/{agent-runtime,model-factory}.ts`, MCP agent tools |
@@ -39,8 +53,15 @@ Check the Playwright report for `skipped`. Each spec states its skip reason, for
 | OTel export | `OM_AGENT_OTEL_EXPORT=on`, `OM_AGENT_OTEL_EXPORT_ENDPOINT=http://127.0.0.1:4319/v1/traces`, `OM_AGENT_OTEL_EXPORT_DELAY_MS=0`, and for OTEL-002 also `OM_AGENT_OTEL_TRACE_URL_TEMPLATE='http://127.0.0.1:16686/trace/{traceId}'`. Port 4319 free; the spec starts its own receiver. The Playwright process needs the app's `JWT_SECRET` and `DATABASE_URL` (the ephemeral runner provides both) | `agent_orchestrator` TC-AGENT-OTEL-001/002 | `agent_orchestrator/lib/trace/otel/**`, `agent_orchestrator/api/otel-export/**` |
 | OTel content export | OTel export + `OM_AGENT_OTEL_EXPORT_CONTENT=allow`. No key: runs are seeded through signed ingest | TC-AGENT-OTEL-003 | The OTel export paths, plus content redaction |
 | OTel tenant endpoints | OTel export + `OM_AGENT_OTEL_EXPORT_TENANT_ENDPOINTS=allow`, `OM_AGENT_OTEL_EXPORT_PRIVATE_HOSTS=127.0.0.1` | TC-AGENT-OTEL-004 | The OTel export paths, plus endpoint validation |
+| Web-search provider preview | App started with `OM_ENABLE_ENTERPRISE_MODULES=true`, `OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true`, and `OM_WEB_SEARCH_ALLOW_PRIVATE_HOSTS=127.0.0.1`; app and Playwright share the loopback network. No vendor key: disposable receivers bind random loopback ports, and an isolated tenant disables other adapters and fallback. Run `OM_ENABLE_ENTERPRISE_MODULES=true OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true OM_WEB_SEARCH_ALLOW_PRIVATE_HOSTS=127.0.0.1 yarn mercato test:integration TC-AGENT-WEBSEARCH-003`. The test checks the app's returned private-host allowance before creating fixtures. | TC-AGENT-WEBSEARCH-003 | `agent_orchestrator/api/web-search/preview`, settings UI, provider JSON byte limits and custom Firecrawl v1 fallback |
 | Decision-model fixture | `OM_DECISION_PROVIDER=fixture`, `OM_DECISION_MODEL=fixture`, `OM_DECISION_FIXTURE_ENABLED=1` (discovery skips the folder otherwise). The fixture adapter is refused in production | `catalog/__integration__/ai-categorization/` TC-CAT-043, -048, -049, -050 | `ai_assistant/lib/decision-model-*.ts`, catalog AI categorization |
+| Record access fixture provider | `OM_ENABLE_TEST_RECORD_ACCESS_FIXTURE=1` for the app and the Playwright process (folder `meta.ts` excludes the spec otherwise). No key. Registers the test-only `accessScopeQueryHook`/`accessScopeFieldHook` and `_access` enricher from `customers/lib/testing/recordAccessFixture.ts`; it governs deal rows only for users holding a `RAF-GOVERNED-*` role, and interaction rows only for users holding a `RAF-INTERACTIONS-*` role (readable when unauthored or self-authored) | `customers/__integration__/record-access/` TC-CRM-RAF-001, TC-CRM-12644-deal-stats-record-access, TC-CRM-7700-interaction-recency-record-access | `shared/lib/access/**`, the CRUD factory list/export/field paths, query engines, search access terms, customers deal detail/widget routes, customers interaction recency (`lib/interactionRecency*.ts`), `ui/backend/access/**` |
+| Test mailbox seeding | `OM_ENABLE_TEST_CHANNEL_SEEDING=1` on the app (the spec probes `POST /api/communication_channels/test-seed`, which answers 404 when the flag is off, and skips). No key. Seeds personal mailboxes and their sharing state through `communication_channels/lib/test-seed.ts`. Unset by default; never set it in production | `customers` TC-CRM-7700-interaction-recency-shared-mailbox, TC-CRM-EMAIL-004, TC-CRM-EMAIL-005, TC-CRM-EMAIL-VISIBILITY-002, TC-CRM-EMAIL-VISIBILITY-003 | customers interaction recency (`lib/interactionRecency*.ts`, `lib/conversationShares.ts`, `lib/visibilityFilter.ts`), `communication_channels` sharing and `lib/test-seed.ts` |
+| Enterprise staff sign-in activity | Generate and start the app with `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_SECURITY=true`. Set `OM_AUTH_SIGN_IN_DURABLE_EVENTS=true` on the app and keep `OM_SECURITY_SIGN_IN_ACTIVITY=true` (default). Run the `events` queue worker with the security subscribers loaded. Use tenant encryption and the same `LOOKUP_HASH_PEPPER` on the app and worker. | `TC-SEC-016-sign-in-activity.spec.ts`, `TC-SEC-017-sign-in-scope.spec.ts` | `auth/api/login.ts`, `security/subscribers/sign-in-activity-*.ts`, `security/lib/record-sign-in-event.ts`, `security/api/{sign-ins,profile/sign-ins}/**` |
 | OSS portal sign-in | App generated and started **without** `OM_ENABLE_ENTERPRISE_MODULES_SECURITY` (CI enables it, so CI skips). No key | `customer_accounts` TC-PORTAL-MFA-OSS-001 | `customer_accounts/api/{login,magic-link/verify,invitations/accept}.ts`, `customer_accounts/lib/{sessionIssuance,secondFactorGate,secondFactorGateConsult}.ts` |
+| Existing-tenant purchase approval expiry | Register the `upgrade_actions` module in the app and run `UPGRADE_ACTIONS_ENABLED=true yarn test:integration:ephemeral TC-CGRP-039`. The spec checks the module inventory before using the upgrade API. | `customer_groups` TC-CGRP-039 | `customer_groups/upgrades/**`, `customer_groups/lib/scheduling.ts` |
+| Existing-tenant checkout stock hold sweeps | Register the `upgrade_actions` module in the app and run `UPGRADE_ACTIONS_ENABLED=true yarn test:integration:ephemeral TC-AVAIL-008`. The spec checks the module inventory before using the upgrade API. | `availability` TC-AVAIL-008 | `availability/upgrades/**`, `availability/lib/scheduling.ts` |
+| Existing-organization selling-conversation sweepers | Register the `upgrade_actions` module in the app and run `UPGRADE_ACTIONS_ENABLED=true yarn test:integration:ephemeral TC-ASSIST-005`. The spec checks the module inventory before using the upgrade API. | `assisted_selling` TC-ASSIST-005 | `assisted_selling/upgrades/**`, `assisted_selling/lib/scheduling.ts` |
 | Real OIDC, MFA and SCIM sign-in | Run `bash packages/enterprise/src/modules/sso/__integration__/helpers/run-keycloak-tests.sh` from the repository root. In a fresh checkout, run `yarn install`, `yarn build:packages`, `yarn generate`, then `yarn build:packages` before the launcher. Requires Docker, OpenSSL, curl, Chromium and NSS `certutil`. The launcher starts a loopback HTTPS Keycloak with temporary CA trust and a fresh ephemeral app. | `sso` TC-SSO-UI-002 | OIDC callback and assurance, staff MFA verification, SCIM deactivation, configured staff autologin |
 
 The exact variables for each spec are in its header comment. Read it when this table and the spec
@@ -65,3 +86,70 @@ disagree, then fix the table.
 Follow `.ai/qa/AGENTS.md` → integration metadata: gate on the app's real state (an HTTP probe like
 `hasConfiguredLlmProvider`), skip with a reason that names the missing setting, and add a row here
 in the same PR.
+
+## GDPR deployment and edition lanes
+
+Run these lanes on disposable environments. Use the spec's fixture keys and loopback storage, and capture screenshots only with synthetic data.
+
+| Coverage | Run when you change | Required lane |
+| --- | --- | --- |
+| `TC-PRIVACY-013` tandem export and erasure | Subject coverage, exports, erasure, Forms, or optional owners | Enable Enterprise, SSO, security, agents, backups, supported official modules, and S3. Set `OM_PRIVACY_CLOSURE_REQUIRE_ALL_MODULES=true` and `OM_STORAGE_S3_ALLOW_INTERNAL_ENDPOINTS=true` for the opt-in loopback fixture. |
+| `TC-PRIVACY-011` purge and storage acknowledgement | Tenant purge, restore interlock, S3, or search | Enable Enterprise and S3, set `OM_PRIVACY_PURGE_REQUIRE_S3=true` and `OM_STORAGE_S3_ALLOW_INTERNAL_ENDPOINTS=true`, and use disposable Meilisearch for full-text controls. |
+| `TC-PRIVACY-AGENT-RETURN-001` scoped artifact streaming | Tenant return, agent artifact storage, or S3 | Enable Enterprise, Enterprise agents and S3 with `OM_STORAGE_S3_ALLOW_INTERNAL_ENDPOINTS=true`. |
+| `TC-PRIVACY-016` schema residue | Erasure, encryption, or retained data | Run once with `TENANT_DATA_ENCRYPTION=yes` and once with `TENANT_DATA_ENCRYPTION=no`. Seed a disposable `OM_SEARCH_TOKEN_INSTANCE_KEY` for the encryption-off lane when search is enabled. |
+| `TC-BACKUPS-ERASURE-REPLAY-001` isolated restore and replay | Backups, restore, or erasure evidence | Enable Enterprise and Enterprise backups and set `OM_BACKUPS_ERASURE_REPLAY_FIXTURE=1`. The spec provisions a disposable Docker database. |
+| Public-only scaffold and Enterprise-disabled application | Scaffolding, app startup, or Enterprise GDPR activation | Verify a public scaffold without Enterprise packages and separately boot the application with `OM_ENABLE_ENTERPRISE_MODULES=false`. |
+
+## GDPR WP4–6 closure
+
+Use a disposable Enterprise integration deployment. In a release checkout, activate each supported
+official module with `yarn official-modules add <suffix> --local`.
+Use a revision whose schema and privacy declaration match the tandem fixture. Follow the
+[official module setup](../docs/official-modules.md) for installing and regenerating the app.
+Keep the app-owned `example` module enabled. TC-PRIVACY-013 exercises its customer-priority and
+bulk-operation records through the same export and erasure flow as platform modules.
+
+Run the three closure specs with tenant encryption enabled:
+
+```bash
+suite=packages/enterprise/src/modules/data_exit/__integration__
+OM_INTEGRATION_SPECS="$suite/TC-PRIVACY-013.spec.ts,$suite/TC-PRIVACY-014.spec.ts,$suite/TC-PRIVACY-016.spec.ts" \
+  OM_ENABLE_ENTERPRISE_MODULES=true OM_ENABLE_ENTERPRISE_MODULES_SSO=true \
+  OM_ENABLE_ENTERPRISE_MODULES_SECURITY=true OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true \
+  OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=true OM_ENABLE_STORAGE_S3=true \
+  OM_STORAGE_S3_ALLOW_INTERNAL_ENDPOINTS=true OM_PRIVACY_CLOSURE_REQUIRE_ALL_MODULES=true \
+  TENANT_DATA_ENCRYPTION=yes yarn test:integration:ephemeral --no-reuse-env
+```
+
+Confirm seven passes across the three spec files and zero skips. Repeat the residue lane on
+a fresh disposable deployment with tenant encryption disabled:
+
+```bash
+OM_ENABLE_ENTERPRISE_MODULES=true TENANT_DATA_ENCRYPTION=no \
+  OM_SEARCH_TOKEN_INSTANCE_KEY="$(openssl rand -hex 32)" \
+  yarn test:integration:ephemeral TC-PRIVACY-016 --no-reuse-env
+```
+
+Confirm both residue cases pass. Run the existing platform and standalone coverage checks
+from the repository root with workspace packages built:
+
+```bash
+(cd packages/core && yarn jest --runInBand --runTestsByPath src/__tests__/privacy-table-coverage.test.ts)
+(cd apps/mercato && yarn jest --runInBand --runTestsByPath src/__tests__/privacy-coverage.test.ts)
+yarn workspace create-mercato-app build
+node --import tsx --test --test-timeout=120000 \
+  --test-name-pattern='generated public scaffold ships|scaffolded src' \
+  packages/create-app/src/lib/privacy-scaffold-acceptance.test.ts
+```
+
+The standalone acceptance test scaffolds a fresh app, checks generator discovery for the
+app-owned declaration and an installed package’s runtime declaration, and exercises the shipped
+zero-baseline coverage test. The live tandem run uses the repository reference app. Record any separate
+live standalone deployment run in the release evidence.
+
+Strict tandem mode requires the official checkout, at least one activated official module,
+live registration, and a nonempty export and erasure fixture for every activated official
+module. A missing checkout, missing package, missing live registration, or an activated
+module without a fixture leaves closure open. A platform-only run with the strict flag
+unset can still provide platform evidence. Record unavailable packages and untested
+deployments separately from passing cases.

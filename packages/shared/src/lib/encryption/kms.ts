@@ -1,3 +1,4 @@
+import { assertEncryptionKeyPolicy } from './keyPolicy'
 import crypto from 'node:crypto'
 import { writeKmsWarning } from './kms-warning-presentation'
 import { hashForLookup } from './aes'
@@ -15,6 +16,7 @@ import { VaultKmsClient, type VaultPreflightResult } from '@open-mercato/kms-dri
 import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
 import { notifyDekInvalidated, registerDekInvalidationListener } from './dekInvalidation'
 import { recordDekCacheMetric } from './metrics'
+import { refuseNoopKmsInProduction } from './keyRequirement'
 
 export { notifyDekInvalidated, registerDekInvalidationListener, type DekInvalidationListener } from './dekInvalidation'
 
@@ -523,8 +525,10 @@ class DerivedKmsService implements KmsService {
  */
 export class HashicorpVaultKmsService extends VaultKmsClient implements KmsService {
   constructor(opts: VaultClientOpts = {}) {
+    const vaultAddr = opts.vaultAddr || process.env.VAULT_ADDR || ''
     super({
-      vaultAddr: opts.vaultAddr || process.env.VAULT_ADDR || '',
+      vaultAddr,
+      dekCacheTtlMs: vaultAddr.trim() ? process.env.VAULT_DEK_CACHE_TTL_MS : undefined,
       vaultToken: opts.vaultToken || process.env.VAULT_TOKEN || '',
       vaultTokenFile: opts.vaultTokenFile ?? process.env.VAULT_TOKEN_FILE,
       mountPath: opts.mountPath || process.env.VAULT_KV_PATH || undefined,
@@ -859,6 +863,7 @@ function fingerprintImplicitKmsConfiguration(memo: KmsServiceMemo): string {
     process.env.VAULT_KV_PATH ?? '',
     resolveVaultRequestTimeoutMs(),
     resolveVaultRecoveryCooldownMs(),
+    process.env.VAULT_DEK_CACHE_TTL_MS ?? '',
     derived ? [derived.source, derived.envName, fingerprintSecret(memo, derived.secret)] : null,
   ])
 }
@@ -874,12 +879,17 @@ function fingerprintImplicitKmsConfiguration(memo: KmsServiceMemo): string {
  * unchanged settings call {@link resetKmsServiceForTests}.
  */
 export function createKmsService(): KmsService {
+  const encryptionEnabled = isTenantDataEncryptionEnabled()
+  if (encryptionEnabled) assertEncryptionKeyPolicy()
   const selected = getSelectedKmsDriverService()
   if (selected) return selected
   const memo = readKmsServiceMemo()
   const fingerprint = fingerprintImplicitKmsConfiguration(memo)
   const entry = memo.entry
-  if (entry?.fingerprint === fingerprint && entry.vault?.isConfigured() !== false) return entry.service
+  if (entry?.fingerprint === fingerprint && entry.vault?.isConfigured() !== false) {
+    if (encryptionEnabled && entry.service instanceof NoopKmsService) refuseNoopKmsInProduction()
+    return entry.service
+  }
   const built = buildImplicitKmsService()
   memo.entry = { fingerprint, ...built }
   return built.service
@@ -910,6 +920,7 @@ function buildImplicitKmsService(): ImplicitKmsService {
       }
     }
     if (primary.isConfigured()) return { service: primary, vault: primary }
+    refuseNoopKmsInProduction()
     warnMissingVaultTokenOnce('VAULT_ADDR is set but VAULT_TOKEN is empty and no fallback secret is provided; falling back to noop KMS')
     return { service: new NoopKmsService(), vault: null }
   }
@@ -918,6 +929,7 @@ function buildImplicitKmsService(): ImplicitKmsService {
     logDerivedKeyFallbackBanner(derived, 'env-key')
     return { service: fallback, vault: null }
   }
+  refuseNoopKmsInProduction()
   logger.warn('Vault not configured (missing VAULT_ADDR) and no fallback secret provided; falling back to noop KMS')
   return { service: new NoopKmsService(), vault: null }
 }

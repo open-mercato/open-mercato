@@ -16,6 +16,7 @@ import {
   type PlannerAvailabilityRuleSetUpdateInput,
 } from '../data/validators'
 import { plannerAvailabilityRuleSetCrudEvents } from '../lib/crud'
+import { warnOnUnresolvableTimeZone } from '../lib/availabilityTimezone'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import {
   applyScopeToWhere,
@@ -86,6 +87,7 @@ const createAvailabilityRuleSetCommand: CommandHandler<PlannerAvailabilityRuleSe
     const { parsed, custom } = parseWithCustomFields(plannerAvailabilityRuleSetCreateSchema, input)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    warnOnUnresolvableTimeZone(parsed.timezone, 'planner.availability-rule-sets.create')
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const now = new Date()
@@ -229,7 +231,10 @@ const updateAvailabilityRuleSetCommand: CommandHandler<PlannerAvailabilityRuleSe
 
     if (parsed.name !== undefined) record.name = parsed.name
     if (parsed.description !== undefined) record.description = parsed.description ?? null
-    if (parsed.timezone !== undefined) record.timezone = parsed.timezone
+    if (parsed.timezone !== undefined) {
+      warnOnUnresolvableTimeZone(parsed.timezone, 'planner.availability-rule-sets.update')
+      record.timezone = parsed.timezone
+    }
     record.updatedAt = new Date()
     await em.flush()
     const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)

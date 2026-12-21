@@ -72,10 +72,12 @@ const commandBus = {
 }
 const container = {
   resolve: (token: string) => {
+    if (token === 'moduleConfigService') return undefined
     if (token === 'em') return em
     if (token === 'rbacService') return rbac
     if (token === 'queryEngine') return queryEngine
     if (token === 'commandBus') return commandBus
+    if (token === 'accessScopeQueryHook' || token === 'accessScopeFieldHook') return undefined
     throw new Error(`unregistered ${token}`)
   },
 }

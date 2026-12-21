@@ -15,6 +15,7 @@ export type RecordLocksApiContext = {
   container: Awaited<ReturnType<typeof createRequestContainer>>
   auth: RecordLocksAuth
   organizationId: string | null
+  hasReadScope: boolean
   organizationScope?: OrganizationScope
   recordLockService: RecordLockService
 }
@@ -41,6 +42,7 @@ export async function resolveRecordLocksApiContext(req: Request): Promise<Record
     container,
     auth: auth as RecordLocksAuth,
     organizationId,
+    hasReadScope: !scope.selectionRejected,
     organizationScope: scope,
     recordLockService,
   }

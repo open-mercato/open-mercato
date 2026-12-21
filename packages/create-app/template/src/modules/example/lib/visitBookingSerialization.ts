@@ -5,9 +5,12 @@ import type {
   CommandExecuteResult,
 } from '@open-mercato/shared/lib/commands'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
+import { getRecordAccess } from '@open-mercato/shared/lib/access/facade'
 import type { CalendarEventTypeBehavior } from './calendarEventTypeContract'
-import { evaluateVisitAvailability, type VisitAvailabilitySubject } from './visitAvailability'
+import { evaluateVisitAvailability, resolveVisitService, type VisitAvailabilitySubject } from './visitAvailability'
+import { visitAvailabilityAccessSubject } from './visitBookings'
 import {
   VISIT_INTERACTION_FIELDS,
   VISIT_TYPE_PROBE_FIELDS,
@@ -21,6 +24,7 @@ import {
   staffUserIds,
   visitEnabledModules,
   visitTypeKey,
+  visitWriteTenantId,
   type VisitRow,
 } from './visitAvailabilityDecision'
 
@@ -88,6 +92,17 @@ function scopedOrganizationIds(options: CommandExecutionOptions<unknown>): strin
   return Array.isArray(allowedIds) ? allowedIds : null
 }
 
+function createLockedQueryEngine(em: EntityManager, options: CommandExecutionOptions<unknown>): BasicQueryEngine {
+  const access = getRecordAccess(options.ctx.container)
+  return new BasicQueryEngine(
+    em,
+    undefined,
+    () => resolveVisitService<TenantDataEncryptionService>(options.ctx.container, 'tenantEncryptionService'),
+    () => access.queryHook,
+    () => access.fieldHook,
+  )
+}
+
 async function loadInteraction(
   em: EntityManager,
   tenantId: string,
@@ -95,7 +110,7 @@ async function loadInteraction(
   options: CommandExecutionOptions<unknown>,
   fields: readonly string[],
 ): Promise<VisitRow | null> {
-  const queryEngine = new BasicQueryEngine(em)
+  const queryEngine = createLockedQueryEngine(em, options)
   const organizationIds = scopedOrganizationIds(options)
   try {
     const result = await queryEngine.query<VisitRow>('customers:customer_interaction', {
@@ -104,6 +119,7 @@ async function loadInteraction(
       filters: { id, deleted_at: null },
       fields: [...fields],
       page: { page: 1, pageSize: 1 },
+      accessSubject: visitAvailabilityAccessSubject(tenantId),
     })
     return result.items[0] ?? null
   } catch (cause) {
@@ -148,7 +164,7 @@ async function assertVisitAvailable(
       actorUserId,
       scope: { tenantId, organizationId },
       input: decision.input,
-      queryEngine: new BasicQueryEngine(em),
+      queryEngine: createLockedQueryEngine(em, options),
     })
   } catch (cause) {
     throw retryError(cause)
@@ -196,7 +212,7 @@ export function createVisitBookingSerializingCommandBus(args: {
       const input = effectiveInput && typeof effectiveInput === 'object'
         ? effectiveInput as VisitRow
         : originalInput
-      const tenantId = options.ctx.auth?.tenantId ?? rowValue(input, 'tenantId', 'tenant_id')
+      const tenantId = visitWriteTenantId(options.ctx) ?? rowValue(input, 'tenantId', 'tenant_id')
       if (typeof tenantId !== 'string') return
       // Non-Visit writes must not pay for an advisory lock or a record read: every
       // interaction of every type in every tenant goes through this wrapper.

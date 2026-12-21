@@ -30,11 +30,7 @@ const sharedAuthorizationRunners = [
 
 const realmService = { reason: 'Persistence-aware realm authorization entrypoint.' }
 const grantComputation = { reason: 'Computes grantable or missing features from a proposed or resolved grant array.' }
-const workflowFollowUp = {
-  reason: 'Follow-up: evaluate authorizeFeatures for live decisions over resolved snapshots while preserving wildcard grants.',
-  issue: '#12238',
-}
-const LOW_LEVEL_MATCHER_CEILING = 14
+const LOW_LEVEL_MATCHER_CEILING = 11
 const lowLevelMatcherAllowlist: Record<string, { reason: string; issue?: string }> = {
   'packages/core/src/modules/auth/services/rbacService.ts': realmService,
   'packages/core/src/modules/customer_accounts/services/customerRbacService.ts': realmService,
@@ -43,6 +39,7 @@ const lowLevelMatcherAllowlist: Record<string, { reason: string; issue?: string 
     reason: 'Static tool-route contract validation.',
   },
   'packages/core/src/modules/customer_accounts/lib/customerRoleAclSync.ts': grantComputation,
+  'packages/core/src/modules/auth/lib/moduleRoleFeatureLedger.ts': grantComputation,
   'packages/core/src/modules/workflows/lib/definition-grant.ts': grantComputation,
   'packages/core/src/modules/workflows/api/grantable-features/route.ts': grantComputation,
   'packages/core/src/modules/workflows/ai-tools/types.ts': grantComputation,
@@ -52,10 +49,6 @@ const lowLevelMatcherAllowlist: Record<string, { reason: string; issue?: string 
   'packages/enterprise/src/modules/agent_orchestrator/lib/identity/toolAclGrantIntersection.ts': {
     reason: 'Intersects resolved grants. Tool decisions stay in resolveEffectiveToolAcl.ts and authorizeFeatures.',
   },
-  'packages/core/src/modules/workflows/lib/task-visibility.ts': workflowFollowUp,
-  'packages/core/src/modules/workflows/lib/task-visibility-request.ts': workflowFollowUp,
-  'packages/core/src/modules/workflows/lib/work-inbox/provider.ts': workflowFollowUp,
-  'packages/core/src/modules/workflows/lib/activity-executor.ts': workflowFollowUp,
 }
 
 function isTestFile(path: string): boolean {

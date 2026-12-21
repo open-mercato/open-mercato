@@ -21,6 +21,14 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       { field: 'email' },
     ],
   },
+  {
+    entityId: 'phone_calls:phone_call_transcript_version',
+    fields: [
+      { field: 'segments' },
+      { field: 'text' },
+      { field: 'metadata' },
+    ],
+  },
 ]
 
 export default defaultEncryptionMaps

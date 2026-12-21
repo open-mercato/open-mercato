@@ -311,6 +311,8 @@ When enabled (`true`, default), `CrudForm` emits:
 - `transformDisplayData` when initial form values are applied
 - `transformValidation` before setting form field errors
 
+For a working example of `onFieldChange` side effects, see [Map a module’s product kinds to catalog behavior](../api/catalog.mdx#map-a-modules-product-kinds-to-catalog-behavior). The injected preset updates the native type and the variant setting together.
+
 ### Example Injection Widgets Toggle
 
 The `example` module ships demo injection widgets (CRUD validation panel, sales todos tab, catalog SEO report, sample menu items).
@@ -487,6 +489,8 @@ Component replacement uses stable handle IDs:
   - `section:ui.detail.CustomDataSection`
   - `section:ui.detail.DetailFieldsSection`
   - `section:ui.detail.AttachmentsSection`
+- The backend header exposes `section:backend.organization-switcher` for the organization switcher. The default component is the app's `src/components/OrganizationSwitcher.tsx`; a replacement receives `{ initialOrganizationId?, initialTenantId? }`.
+- Record-access renderers: `section:record-access.masked-value` renders a `hidden` or `masked` `DataTable` cell and receives `{ entityId?, recordId?, field?, level?, value? }` (`value` is the server's mask token); `section:record-access.field-lock` renders the `CrudForm` lock icon beside a `read_only` or `masked` field and receives `{ entityId?, recordId?, field?, level }`. Wrap or replace them to add, for example, a reveal action.
 - **Admin layout wrapper**: `admin.page:<path-handle>:before|after` from `PageInjectionBoundary` (wraps every backend page).
 - **Global backend mutations**: `GLOBAL_MUTATION_INJECTION_SPOT_ID` resolves to `backend:record:current` for non-`CrudForm` save hooks. `backend-mutation:global` is still mounted in `AppShell` as a legacy compatibility slot.
 

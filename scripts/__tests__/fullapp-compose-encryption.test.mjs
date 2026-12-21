@@ -14,7 +14,7 @@ const productionFiles = [
   'packages/create-app/template/docker-compose.fullapp.yml',
 ]
 const consumers = ['app', 'mcp', 'documents-collab']
-const cleanEnv = { PATH: process.env.PATH, OPENCODE_PASSWORD: randomBytes(32).toString('hex'), JWT_SECRET: randomBytes(32).toString('hex'), APP_URL: 'https://app.example.test' }
+const cleanEnv = { PATH: process.env.PATH, POSTGRES_PASSWORD: randomBytes(32).toString('hex'), MEILISEARCH_MASTER_KEY: randomBytes(32).toString('hex'), OPENCODE_PASSWORD: randomBytes(32).toString('hex'), JWT_SECRET: randomBytes(32).toString('hex'), APP_URL: 'https://app.example.test' }
 const dockerAvailable = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8', timeout: 10_000 }).status === 0
 const publishedDevelopmentKey = fs.readFileSync(path.join(root, 'starters/docker/compose.fullapp.dev.yml'), 'utf8')
   .match(/TENANT_DATA_ENCRYPTION_FALLBACK_KEY:\s*\$\{TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-([^}]+)\}/)?.[1]
@@ -159,7 +159,7 @@ for (const filename of productionFiles) {
 
   test(`${filename}: configured Vault works without injecting credentials into a derived key`, { skip: !dockerAvailable }, () => {
     const settings = { VAULT_ADDR: 'https://vault.example.test', VAULT_TOKEN: randomBytes(32).toString('hex'),
-      VAULT_KV_PATH: 'tenant-keys/data', VAULT_REQUEST_TIMEOUT_MS: '2500', VAULT_RECOVERY_COOLDOWN_MS: '5000',
+      VAULT_KV_PATH: 'tenant-keys/data', VAULT_REQUEST_TIMEOUT_MS: '2500', VAULT_RECOVERY_COOLDOWN_MS: '5000', VAULT_DEK_CACHE_TTL_MS: '10000',
       LOOKUP_HASH_PEPPER: randomBytes(32).toString('hex') }
     const config = rendered(filename, settings)
     assert.equal(preflight(config).status, 0)
@@ -338,3 +338,17 @@ test('every fullapp compose file passes OM_ENCRYPTION_UNAVAILABLE_POLICY to the 
     assert.equal(source.match(mapping)?.length, keyLists, `${file} passes the policy wherever it passes the tenant key`)
   }
 })
+
+for (const filename of productionFiles) {
+  test(`${filename}: requires production database and search credentials and opts out of demo mode`, { skip: !dockerAvailable }, () => {
+    for (const variable of ['POSTGRES_PASSWORD', 'MEILISEARCH_MASTER_KEY']) {
+      const result = render(filename, { [variable]: '' })
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, new RegExp(variable))
+    }
+    const { services } = rendered(filename)
+    assert.equal(services.app.environment.DEMO_MODE, 'false')
+    assert.equal(services.meilisearch.environment.MEILI_ENV, 'production')
+    assert.equal(services.app.environment.MEILISEARCH_API_KEY, cleanEnv.MEILISEARCH_MASTER_KEY)
+  })
+}

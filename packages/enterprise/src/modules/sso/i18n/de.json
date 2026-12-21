@@ -201,6 +201,7 @@
   "sso.errors.oidc_url.private_ip_literal": "Der OIDC-Endpunkt muss eine öffentliche IP-Adresse verwenden",
   "sso.errors.oidc_url.private_ip_resolved": "Der OIDC-Endpunkt darf nur auf öffentliche IP-Adressen aufgelöst werden",
   "sso.errors.organizationRequired": "Wählen Sie eine Organisation aus, um SSO zu verwalten.",
+  "sso.errors.profileEmailDomainManaged": "E-Mail-Adressen in dieser Domain werden über das Single Sign-On Ihrer Organisation verwaltet. Bitten Sie einen Administrator, Ihre E-Mail-Adresse zu ändern.",
   "sso.errors.providerUnavailable": "Für das Protokoll {protocol} ist kein SSO-Anbieter verfügbar.",
   "sso.errors.roleMappingUnresolved": "Die Rollenzuordnung verweist auf „{role}“, das nicht genau einer Rolle in diesem Mandanten entspricht. Prüfen Sie die Schreibweise oder benennen Sie doppelte Rollen um und speichern Sie dann erneut.",
   "sso.errors.scimBlockedByJit": "SCIM-Token können nicht erstellt werden, solange die JIT-Bereitstellung aktiviert ist. Deaktivieren Sie zuerst JIT.",
