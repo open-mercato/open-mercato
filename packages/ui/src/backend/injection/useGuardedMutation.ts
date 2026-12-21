@@ -10,6 +10,7 @@ import { hasGrantedWidgetFeatures } from './widgetFeatureAccess'
 import { apiCall, withScopedApiRequestHeaders } from '../utils/apiCall'
 import { surfaceRecordConflict } from '../conflicts'
 import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('ui').child({ component: 'useGuardedMutation' })
@@ -233,11 +234,13 @@ export async function runGuardedMutationDirect<
   context,
   mutationPayload,
   headerMode,
-  blockedMessage = 'Save blocked by validation',
+  blockedMessage,
   spotId = GLOBAL_MUTATION_INJECTION_SPOT_ID,
   translator = fallbackDirectTranslator,
   onSuccess,
 }: DirectGuardedMutationInput<TResult, TContext>): Promise<TResult> {
+  const translate = toTranslateFn(translator)
+  const getBlockedMessage = () => blockedMessage ?? translate('ui.forms.flash.saveBlocked', 'Save blocked by validation')
   const payload = mutationPayload ?? {}
   const retryMutation: NonNullable<BackendMutationErrorEventDetail['retryMutation']> = async (formId?: string) => {
     try {
@@ -265,9 +268,9 @@ export async function runGuardedMutationDirect<
       retryMutation,
     })
     try {
-      surfaceRecordConflict(error, toTranslateFn(translator))
-    } catch {
-      // ignore conflict-bar dispatch failures
+      surfaceRecordConflict(error, translate)
+    } catch (dispatchError) {
+      reportTelemetryError(dispatchError, { module: 'ui', code: 'ui.mutation_conflict_dispatch_failed' })
     }
   }
 
@@ -287,7 +290,7 @@ export async function runGuardedMutationDirect<
       })
       const granted = response.result?.granted
       if (!response.ok || !Array.isArray(granted) || !granted.every((feature) => typeof feature === 'string')) {
-        throw new Error(blockedMessage)
+        throw new Error(getBlockedMessage())
       }
       loadedWidgets = enabled.filter(({ metadata }) => hasGrantedWidgetFeatures(metadata, granted, true))
     }
@@ -318,7 +321,7 @@ export async function runGuardedMutationDirect<
     }
     if (!normalized.ok) {
       emitMutationSaveError(normalized.details ?? normalized)
-      throw new Error(normalized.message || blockedMessage)
+      throw new Error(normalized.message || getBlockedMessage())
     }
   }
 
@@ -344,6 +347,7 @@ export async function runGuardedMutationDirect<
       try {
         await onAfterSave(payload, withDirectSharedState(context, widget.moduleId))
       } catch (error) {
+        reportTelemetryError(error, { module: 'ui', code: 'ui.mutation_after_save_failed' })
         logger.error('Error in onAfterSave injection event', { widgetId: widget.metadata.id, err: error })
       }
     }

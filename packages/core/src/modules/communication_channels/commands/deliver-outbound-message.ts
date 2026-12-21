@@ -104,8 +104,6 @@ async function sendAdapterMessageWithTimeout(
       // Reject the race first so synchronous abort listeners in the adapter cannot
       // turn a timeout into a non-transient "Request aborted" failure.
       reject(err)
-      // Suppress an unhandled rejection if the hung adapter rejects after timeout.
-      sendPromise.catch(() => {})
       controller.abort(err)
     }, timeoutMs)
   })

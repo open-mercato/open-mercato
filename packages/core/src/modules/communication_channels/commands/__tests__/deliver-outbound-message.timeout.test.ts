@@ -202,9 +202,10 @@ describe('deliverOutboundMessageCommand send timeout (#11198)', () => {
     process.env.OM_CHANNEL_SEND_TIMEOUT_MS = '5000'
 
     let capturedSignal: AbortSignal | undefined
+    let rejectLateSend!: (error: Error) => void
     const hangingSend = jest.fn((input: { signal?: AbortSignal }) => {
       capturedSignal = input.signal
-      return new Promise(() => {})
+      return new Promise((_resolve, reject) => { rejectLateSend = reject })
     })
     const { ctx, link } = buildFixture(hangingSend)
 
@@ -216,6 +217,9 @@ describe('deliverOutboundMessageCommand send timeout (#11198)', () => {
     await jest.advanceTimersByTimeAsync(5_000)
     const result = await execution
 
+    rejectLateSend(new Error('late provider rejection'))
+    await jest.advanceTimersByTimeAsync(0)
+    expect(hangingSend).toHaveBeenCalledTimes(1)
     expect(capturedSignal).toBeDefined()
     expect(capturedSignal?.aborted).toBe(true)
     expect(result).toEqual(expect.objectContaining({

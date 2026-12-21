@@ -1,7 +1,15 @@
 /** @jest-environment jsdom */
 
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { surfaceRecordConflict } from '../../conflicts'
 import { runGuardedMutationDirect } from '../useGuardedMutation'
 import { BACKEND_MUTATION_ERROR_EVENT, type BackendMutationErrorEventDetail } from '../mutationEvents'
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: jest.fn(),
+}))
+jest.mock('../../conflicts', () => ({ surfaceRecordConflict: jest.fn() }))
 
 const mockLoad = jest.fn()
 const mockApiCall = jest.fn()
@@ -75,4 +83,38 @@ it.each([{ ok: false }, { ok: true, result: { granted: [null] } }])('blocks writ
   expect(operation).not.toHaveBeenCalled()
   expect(gated.onBeforeSave).not.toHaveBeenCalled()
   expect(gated.onAfterSave).not.toHaveBeenCalled()
+})
+
+it('uses the caller locale when grants cannot be loaded', async () => {
+  mockLoad.mockResolvedValueOnce([{ metadata: { features: ['customers.write'] } }])
+  mockApiCall.mockResolvedValueOnce({ ok: false })
+  const translator = jest.fn((key: string) => key === 'ui.forms.flash.saveBlocked' ? 'Popraw błędy przed zapisaniem.' : key)
+
+  await expect(runGuardedMutationDirect({ contextId: 'notes', context: {}, operation, translator }))
+    .rejects.toThrow('Popraw błędy przed zapisaniem.')
+  expect(operation).not.toHaveBeenCalled()
+})
+
+it('reports a conflict display failure without replacing the original save error', async () => {
+  const saveError = new Error('save failed')
+  const displayError = new Error('display failed')
+  mockLoad.mockRejectedValueOnce(saveError)
+  jest.mocked(surfaceRecordConflict).mockImplementationOnce(() => { throw displayError })
+
+  await expect(save()).rejects.toBe(saveError)
+  expect(reportTelemetryError).toHaveBeenCalledWith(displayError, { module: 'ui', code: 'ui.mutation_conflict_dispatch_failed' })
+  expect(operation).not.toHaveBeenCalled()
+})
+
+it('reports an after-save failure while keeping the committed write successful', async () => {
+  const error = new Error('after save failed')
+  mockLoad.mockResolvedValueOnce([{
+    metadata: { id: 'notes' },
+    moduleId: 'customers',
+    eventHandlers: { onAfterSave: jest.fn().mockRejectedValueOnce(error) },
+  }])
+
+  await expect(save()).resolves.toBe('saved')
+  expect(operation).toHaveBeenCalledTimes(1)
+  expect(reportTelemetryError).toHaveBeenCalledWith(error, { module: 'ui', code: 'ui.mutation_after_save_failed' })
 })
