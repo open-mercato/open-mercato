@@ -251,3 +251,27 @@ for (const fence of ['```', '~~~']) {
     }
   })
 }
+
+test('canonical triage recognizes supported HTML comment ends and rejects malformed or missing boundaries', () => {
+  const comment = { id: 1, user: { login: MAINTENANCE_BOT, type: 'Bot' } }
+  const accepts = (content) => canonicalTriage([{ ...comment, body: canonicalBody.replace('Decision', content) }], HEAD, new Set(), new Set([MAINTENANCE_BOT]))
+  for (const ending of ['-->', '--!>']) {
+    assert.equal(accepts(`<!-- note ${ending}`), true, ending)
+    assert.equal(accepts(`<!-- first ${ending}\n<!-- second ${ending}`), true, ending)
+    assert.equal(accepts(`<!-- closed ${ending}\n<!-- unclosed`), false, ending)
+  }
+  for (const ending of ['', '--! >', '--!!>', '-- >', '--']) {
+    assert.equal(accepts(`<!-- note ${ending}`), false, ending)
+  }
+  assert.equal(accepts(`<!-- example\nCI-Triage-Head: ${HEAD}\n-->\nAdditional decision`), true)
+})
+
+for (const fence of ['```', '~~~']) {
+  test(`HTML comment end --!> preserves following ${fence} fenced-marker safety`, () => {
+    const comment = { id: 1, user: { login: MAINTENANCE_BOT, type: 'Bot' } }
+    const accepts = (content) => canonicalTriage([{ ...comment, body: canonicalBody.replace('Decision', content) }], HEAD, new Set(), new Set([MAINTENANCE_BOT]))
+    assert.equal(accepts(`<!-- note --!>\n${fence}text\n-->`), false)
+    assert.equal(accepts(`<!-- note --!>\n${fence}text\n-->\n${fence}`), true)
+    assert.equal(accepts(`${fence}text\n<!-- note --!>\n${fence}`), true)
+  })
+}
