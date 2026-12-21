@@ -96,8 +96,13 @@ export function DocumentsTable(props: DocumentsTableProps) {
     { accessorKey: 'ownerLabel', header: t('documents.columns.owner'), meta: { maxWidth: '220px', truncate: true } },
     { accessorKey: 'sharedWithCount', header: t('documents.columns.sharedWith') },
     {
+<<<<<<< HEAD
       accessorKey: 'updatedAt', header: t('documents.columns.updatedAt'), meta: { maxWidth: '180px' },
       cell: ({ row }) => <span className="text-sm">{formatDateTime(row.original.updatedAt, t('documents.list.noValue'))}</span>,
+=======
+      id: 'updatedAt', accessorKey: 'lastActivityAt', header: t('documents.columns.updatedAt'), meta: { maxWidth: '180px' },
+      cell: ({ row }) => <span className="text-sm">{formatDateTime(row.original.lastActivityAt ?? row.original.updatedAt, t('documents.list.noValue'), locale)}</span>,
+>>>>>>> 889b288d4b (fix(documents): preserve edits across restores and correct sharing selections (#13536) (#13539))
     },
   ], [t, props.onToggleFavorite])
   // A fragment, not a nested flex box: the DataTable header owns the wrapping
