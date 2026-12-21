@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { createCurrencyFixture } from '@open-mercato/core/helpers/integration/currenciesFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { deleteGeneralEntityIfExists, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
@@ -238,6 +239,7 @@ test.describe('TC-CHKT-057: checkout delivery options', () => {
     try {
       await setStoreShipping(request, adminToken, store!.storeId, { flatRate: { amount: '9.90', currencyCode: 'EUR' } })
       tenantB = await createSecondTenantCartActor(request, superadminToken, uniqueStamp())
+      await createCurrencyFixture(request, tenantB.token, { code: 'EUR', name: 'Euro', symbol: '€' })
       storeB = await createCartStorefrontFixture(request, tenantB.token, {})
       await setStoreShipping(request, tenantB.token, storeB.storeId, { flatRate: { amount: '7.77', currencyCode: 'EUR' } })
       const ownSession = await guestSession(store!.hostname)
