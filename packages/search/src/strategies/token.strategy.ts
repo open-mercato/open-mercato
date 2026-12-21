@@ -49,6 +49,53 @@ type CustomFieldDefsDatabase = {
   }
 }
 
+type SearchTokensTablesDatabase = {
+  search_tokens: {
+    entity_type: string
+    entity_id: string
+    tenant_id: string | null
+    organization_id: string | null
+    field: string
+    token_hash: string
+    token: string | null
+  }
+  search_tokens_v2: {
+    entity_type_id: number
+    entity_id: string
+    tenant_id: string | null
+    organization_id: string | null
+    field_id: number
+    token_hash: string
+  }
+  search_token_entity_types: {
+    id: number
+    name: string
+  }
+  search_token_fields: {
+    id: number
+    name: string
+  }
+  custom_entities_storage: {
+    entity_type: string
+    entity_id: string
+    tenant_id: string | null
+    organization_id: string | null
+  }
+}
+
+export type TokenStrategyReadDatabase = SearchTokensTablesDatabase & {
+  entity_indexes: {
+    entity_type: string
+    entity_id: string
+    doc: Record<string, unknown>
+    tenant_id: string | null
+    organization_id: string | null
+    deleted_at: Date | null
+  }
+}
+
+export type TokenStrategyWriteDatabase = SearchTokensTablesDatabase & CustomFieldDefsDatabase
+
 /**
  * Configuration for TokenSearchStrategy.
  */
@@ -67,7 +114,7 @@ export type TokenStrategyConfig = {
   /** Optional KMS service for instance/system search-token HKDF key resolution */
   kmsService?: KmsService | null
   /** Optional read-replica-aware Kysely resolver used for search reads only */
-  readDb?: () => Kysely<any>
+  readDb?: () => Kysely<TokenStrategyReadDatabase>
 }
 
 const SQL_IDENTIFIER_RE = /^[a-z_][a-z0-9_]*$/i
@@ -126,11 +173,11 @@ export class TokenSearchStrategy implements SearchStrategy {
   private readonly defaultLimit: number
   private readonly keyDeps?: SearchTokenKeyDeps
   private readonly encryptionService?: SearchTokenEncryptionLookupService | null
-  private readonly dbSource: Kysely<any> | (() => Kysely<any>)
-  private readonly readDbResolver?: () => Kysely<any>
+  private readonly dbSource: Kysely<TokenStrategyWriteDatabase> | (() => Kysely<TokenStrategyWriteDatabase>)
+  private readonly readDbResolver?: () => Kysely<TokenStrategyReadDatabase>
 
   constructor(
-    db: Kysely<any> | (() => Kysely<any>),
+    db: Kysely<TokenStrategyWriteDatabase> | (() => Kysely<TokenStrategyWriteDatabase>),
     config?: TokenStrategyConfig,
   ) {
     this.dbSource = db
@@ -146,11 +193,11 @@ export class TokenSearchStrategy implements SearchStrategy {
     }
   }
 
-  private getWriteDb(): Kysely<any> {
+  private getWriteDb(): Kysely<TokenStrategyWriteDatabase> {
     return typeof this.dbSource === 'function' ? this.dbSource() : this.dbSource
   }
 
-  private getReadDb(): Kysely<any> {
+  private getReadDb(): Kysely<TokenStrategyReadDatabase> | Kysely<TokenStrategyWriteDatabase> {
     return this.readDbResolver ? this.readDbResolver() : this.getWriteDb()
   }
 
@@ -310,7 +357,7 @@ export class TokenSearchStrategy implements SearchStrategy {
     }))
   }
 
-  private isInTransaction(db: Kysely<any>): boolean {
+  private isInTransaction(db: Kysely<TokenStrategyWriteDatabase>): boolean {
     return (db as { isTransaction?: boolean }).isTransaction === true
   }
 
@@ -357,7 +404,7 @@ export class TokenSearchStrategy implements SearchStrategy {
 
     const defIndexByEntity = new Map<string, ReturnType<typeof buildCustomFieldDefinitionIndexFromRows> | null>()
     const writeDb = this.getWriteDb()
-    const typedDb = writeDb as unknown as Kysely<CustomFieldDefsDatabase>
+    const typedDb: Kysely<CustomFieldDefsDatabase> = writeDb
     const inTransaction = this.isInTransaction(writeDb)
     const canUseSavepoint = inTransaction && typeof (typedDb as { getExecutor?: unknown })?.getExecutor === 'function'
     for (const [entityType, bucket] of cfKeysByEntity.entries()) {

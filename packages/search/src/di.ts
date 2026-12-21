@@ -7,7 +7,11 @@ import { asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import type { Kysely } from 'kysely'
 import type { FullTextSearchDriver } from './fulltext/types'
 import { SearchService } from './service'
-import { TokenSearchStrategy } from './strategies/token.strategy'
+import {
+  TokenSearchStrategy,
+  type TokenStrategyReadDatabase,
+  type TokenStrategyWriteDatabase,
+} from './strategies/token.strategy'
 import { VectorSearchStrategy, type EmbeddingService } from './strategies/vector.strategy'
 import { FullTextSearchStrategy } from './strategies/fulltext.strategy'
 import { createFulltextDriver } from './fulltext/drivers'
@@ -31,8 +35,8 @@ import type { VectorIndexJobPayload } from './queue/vector-indexing'
 import type { EncryptionMapEntry } from './lib/field-policy'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
-import { createPresenterEnricher } from './lib/presenter-enricher'
-import { createEncryptionMapResolver } from './lib/encryption-map-resolver'
+import { createPresenterEnricher, type PresenterEnricherDatabase } from './lib/presenter-enricher'
+import { createEncryptionMapResolver, type EncryptionMapsDatabase } from './lib/encryption-map-resolver'
 import { resolveFulltextEncryptionPolicy } from './lib/fulltext-encryption'
 import {
   createEncryptedCustomFieldKeysResolver,
@@ -66,15 +70,15 @@ function assertKyselyEntityManager(em: unknown): KyselyEntityManager {
   return em as KyselyEntityManager
 }
 
-function resolveReadKysely(em: KyselyEntityManager): Kysely<any> {
-  return isReadReplicaEligible() ? em.getKysely<any>({ type: 'read' }) : em.getKysely<any>()
+function resolveReadKysely<Database>(em: KyselyEntityManager): Kysely<Database> {
+  return isReadReplicaEligible() ? em.getKysely<Database>({ type: 'read' }) : em.getKysely<Database>()
 }
 
 function createLazyEncryptionMapResolver(em: KyselyEntityManager): (entityId: EntityId) => Promise<EncryptionMapEntry[]> {
   let resolver: ((entityId: EntityId) => Promise<EncryptionMapEntry[]>) | undefined
   return (entityId) => {
     // Encryption maps always read from the primary without pinning a read-replica scope.
-    resolver ??= createEncryptionMapResolver(runOutsideReadRouting(() => em.getKysely()))
+    resolver ??= createEncryptionMapResolver(runOutsideReadRouting(() => em.getKysely<EncryptionMapsDatabase>()))
     return resolver(entityId)
   }
 }
@@ -239,11 +243,11 @@ function createSearchServices(
   // Token strategy (always available unless explicitly skipped)
   if (!options?.skipTokens) {
     try {
-      const em = assertKyselyEntityManager(container.resolve<any>('em'))
-      strategies.push(new TokenSearchStrategy(() => em.getKysely<any>(), {
+      const em = assertKyselyEntityManager(container.resolve<unknown>('em'))
+      strategies.push(new TokenSearchStrategy(() => em.getKysely<TokenStrategyWriteDatabase>(), {
         encryptionService,
         kmsService,
-        readDb: () => resolveReadKysely(em),
+        readDb: () => resolveReadKysely<TokenStrategyReadDatabase>(em),
       }))
     } catch {
       // Kysely not available via em, skipping TokenSearchStrategy
@@ -316,7 +320,7 @@ function createSearchServices(
       let encryptionMapResolver: ((entityId: EntityId) => Promise<EncryptionMapEntry[]>) | undefined
       if (excludeEncrypted) {
         try {
-          const em = assertKyselyEntityManager(container.resolve<any>('em'))
+          const em = assertKyselyEntityManager(container.resolve<unknown>('em'))
           encryptionMapResolver = createLazyEncryptionMapResolver(em)
         } catch {
           encryptionMapResolver = createUnavailableEncryptionMapResolver()
@@ -355,8 +359,13 @@ function createSearchServices(
   // Create presenter enricher for database-based presenter resolution
   let presenterEnricher: PresenterEnricherFn | undefined
   try {
-    const em = assertKyselyEntityManager(container.resolve<any>('em'))
-    presenterEnricher = createPresenterEnricher(() => resolveReadKysely(em), entityConfigMap, queryEngine, encryptionService)
+    const em = assertKyselyEntityManager(container.resolve<unknown>('em'))
+    presenterEnricher = createPresenterEnricher(
+      () => resolveReadKysely<PresenterEnricherDatabase>(em),
+      entityConfigMap,
+      queryEngine,
+      encryptionService,
+    )
   } catch {
     // Kysely not available, presenter enrichment disabled
   }

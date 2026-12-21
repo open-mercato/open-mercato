@@ -45,6 +45,33 @@ function chunk<T>(array: T[], size: number): T[][] {
   return chunks
 }
 
+export type PresenterEnricherDatabase = {
+  entity_indexes: {
+    entity_type: string
+    entity_id: string
+    doc: Record<string, unknown>
+    tenant_id: string | null
+    organization_id: string | null
+    deleted_at: Date | null
+  }
+  custom_field_defs: {
+    entity_id: string
+    key: string
+    kind: string | null
+    organization_id: string | null
+    tenant_id: string | null
+    config_json: unknown
+    updated_at: Date | null
+    is_active: boolean
+  }
+  custom_entities_storage: {
+    entity_type: string
+    entity_id: string
+    tenant_id: string | null
+    organization_id: string | null
+  }
+}
+
 /**
  * Load the `kind` of every active custom field on the entity types in this batch, as a
  * per-entity-type resolver. Without it `decryptIndexDocForSearch` runs `JSON.parse` over
@@ -54,50 +81,66 @@ function chunk<T>(array: T[], size: number): T[][] {
  * definition that applies to *its* organization: global search spans organizations, and one
  * of them may override a key with a different `kind` than another.
  *
- * Fails open: a lookup error yields an empty map, which keeps the previous behavior rather
- * than breaking search.
+ * Errors propagate so callers can retry a failed read replica on the primary before
+ * applying fail-soft degradation.
  */
 async function fetchCustomFieldKindResolversByEntityType(
-  db: Kysely<any>,
+  db: Kysely<PresenterEnricherDatabase>,
   entityTypes: string[],
   tenantId: string,
 ): Promise<Map<string, CustomFieldKindMapResolver>> {
   const byEntityType = new Map<string, CustomFieldKindMapResolver>()
   if (!entityTypes.length) return byEntityType
-  try {
-    const rows = await db
-      .selectFrom('custom_field_defs')
-      .select(['entity_id', 'key', 'kind', 'organization_id', 'tenant_id', 'config_json', 'updated_at'])
-      .where('entity_id', 'in', entityTypes)
-      .where('is_active', '=', true)
-      .where((eb: any) => eb.or([
-        eb('tenant_id', '=', tenantId),
-        eb('tenant_id', 'is', null),
-      ]))
-      .execute() as Array<Record<string, unknown>>
-    const grouped = new Map<string, Array<Record<string, unknown>>>()
-    for (const row of rows) {
-      const entityType = typeof row.entity_id === 'string' ? row.entity_id : String(row.entity_id ?? '')
-      if (!entityType) continue
-      const group = grouped.get(entityType) ?? []
-      group.push(row)
-      grouped.set(entityType, group)
-    }
-    for (const [entityType, group] of grouped) {
-      const index = buildCustomFieldKindIndex(group.map((row) => ({
-        key: row.key,
-        kind: row.kind,
-        organizationId: row.organization_id,
-        tenantId: row.tenant_id,
-        configJson: row.config_json,
-        updatedAt: row.updated_at,
-      })))
-      byEntityType.set(entityType, createCustomFieldKindMapResolver(index))
-    }
-  } catch (err) {
-    logWarning('Failed to resolve custom field kinds', { err })
+  const rows = await db
+    .selectFrom('custom_field_defs')
+    .select(['entity_id', 'key', 'kind', 'organization_id', 'tenant_id', 'config_json', 'updated_at'])
+    .where('entity_id', 'in', entityTypes)
+    .where('is_active', '=', true)
+    .where((eb) => eb.or([
+      eb('tenant_id', '=', tenantId),
+      eb('tenant_id', 'is', null),
+    ]))
+    .execute()
+  const grouped = new Map<string, typeof rows>()
+  for (const row of rows) {
+    const entityType = typeof row.entity_id === 'string' ? row.entity_id : String(row.entity_id ?? '')
+    if (!entityType) continue
+    const group = grouped.get(entityType) ?? []
+    group.push(row)
+    grouped.set(entityType, group)
+  }
+  for (const [entityType, group] of grouped) {
+    const index = buildCustomFieldKindIndex(group.map((row) => ({
+      key: row.key,
+      kind: row.kind,
+      organizationId: row.organization_id,
+      tenantId: row.tenant_id,
+      configJson: row.config_json,
+      updatedAt: row.updated_at,
+    })))
+    byEntityType.set(entityType, createCustomFieldKindMapResolver(index))
   }
   return byEntityType
+}
+
+/**
+ * Fails open after replica->primary retry has completed so a persistent lookup error
+ * keeps the previous behavior rather than breaking search, while transient replica errors
+ * still recover on the primary with full kind-aware decryption.
+ */
+async function resolveCustomFieldKindResolversByEntityType(
+  resolveDb: () => Kysely<PresenterEnricherDatabase>,
+  entityTypes: string[],
+  tenantId: string,
+): Promise<Map<string, CustomFieldKindMapResolver>> {
+  try {
+    return await runReadWithFallback(() =>
+      fetchCustomFieldKindResolversByEntityType(resolveDb(), entityTypes, tenantId),
+    )
+  } catch (err) {
+    logWarning('Failed to resolve custom field kinds', { err })
+    return new Map<string, CustomFieldKindMapResolver>()
+  }
 }
 
 /**
@@ -122,7 +165,7 @@ async function fetchCustomFieldKindResolversByEntityType(
  * through `registerTenantGlobalEntityTypes()` are widened.
  */
 async function fetchDocsBatch(
-  db: Kysely<any>,
+  db: Kysely<PresenterEnricherDatabase>,
   byEntityType: Map<string, SearchResult[]>,
   tenantId: string,
   organizationId?: string | null,
@@ -163,35 +206,35 @@ async function fetchDocsBatch(
 
     // Build query with OR conditions per entity type
     let query = db
-      .selectFrom('entity_indexes' as any)
-      .select(['entity_type' as any, 'entity_id' as any, 'doc' as any])
+      .selectFrom('entity_indexes')
+      .select(['entity_type', 'entity_id', 'doc'])
       .where(buildQueryIndexSearchScopePredicate(scope, { entityTypeRef: 'entity_indexes.entity_type', recordIdRef: 'entity_indexes.entity_id', organizationIdRef: 'entity_indexes.organization_id' }, tenantId))
       .where((eb) => (globalEntityTypes.length === 0
-        ? eb('tenant_id' as any, '=', tenantId)
+        ? eb('tenant_id', '=', tenantId)
         : eb.or([
-          eb('tenant_id' as any, '=', tenantId),
+          eb('tenant_id', '=', tenantId),
           eb.and([
-            eb('tenant_id' as any, 'is', null),
-            eb('entity_type' as any, 'in', globalEntityTypes),
+            eb('tenant_id', 'is', null),
+            eb('entity_type', 'in', globalEntityTypes),
           ]),
         ])))
-      .where('deleted_at' as any, 'is', null)
-      .where((eb: any) => eb.or(
+      .where('deleted_at', 'is', null)
+      .where((eb) => eb.or(
         Array.from(chunkByType.entries()).map(([entityType, recordIds]) => eb.and([
-          eb('entity_type' as any, '=', entityType),
-          eb('entity_id' as any, 'in', recordIds),
+          eb('entity_type', '=', entityType),
+          eb('entity_id', 'in', recordIds),
         ])),
       ))
 
     // Add organization filter if provided
     if (organizationId) {
-      query = query.where((eb: any) => eb.or([
-        eb('organization_id' as any, '=', organizationId),
-        eb('organization_id' as any, 'is', null),
+      query = query.where((eb) => eb.or([
+        eb('organization_id', '=', organizationId),
+        eb('organization_id', 'is', null),
       ]))
     }
 
-    const rows = await query.execute() as Array<{ entity_type: string; entity_id: string; doc: Record<string, unknown> }>
+    const rows = await query.execute()
     allDocs.push(...rows)
   }
 
@@ -405,19 +448,19 @@ async function computePresenterAndLinks(
  * - Automatic decryption of encrypted fields when encryption service is provided
  */
 export function createPresenterEnricher(
-  dbOrGetter: Kysely<any> | (() => Kysely<any>),
+  dbOrGetter: Kysely<PresenterEnricherDatabase> | (() => Kysely<PresenterEnricherDatabase>),
   entityConfigMap: Map<EntityId, SearchEntityConfig>,
   queryEngine?: QueryEngine,
   encryptionService?: TenantDataEncryptionService | null,
 ): PresenterEnricherFn {
-  const resolveDb = (): Kysely<any> => (typeof dbOrGetter === 'function' ? dbOrGetter() : dbOrGetter)
+  const resolveDb = (): Kysely<PresenterEnricherDatabase> => (typeof dbOrGetter === 'function' ? dbOrGetter() : dbOrGetter)
   return async (results, tenantId, organizationId, context) => {
     const { resolveQueryIndexSearchScope, filterQueryIndexSearchRecords } = await import('@open-mercato/core/modules/query_index/lib/search-scope')
     const scope = await resolveQueryIndexSearchScope()
     const persistedSources = new Set(['tokens', 'vector', 'fulltext'])
     const candidates = results.filter((result) => persistedSources.has(result.source))
       .map((result) => ({ entityId: result.entityId, recordId: result.recordId, tenantId, organizationId: result.organizationId ?? null, result }))
-    const allowed = await runReadWithFallback(() => filterQueryIndexSearchRecords(resolveDb(), scope, candidates))
+    const allowed = await filterQueryIndexSearchRecords(resolveDb, scope, candidates)
     const allowedResults = new Set(allowed.map((candidate) => candidate.result))
     results = results.filter((result) => !scope.blockedEntityTypes.includes(result.entityId) && (!persistedSources.has(result.source) || allowedResults.has(result)))
     const projecting = Boolean(context?.projectDocs)
@@ -443,7 +486,7 @@ export function createPresenterEnricher(
     const [rawDocs, kindResolversByEntityType] = await Promise.all([
       runReadWithFallback(() => fetchDocsBatch(resolveDb(), byEntityType, tenantId, organizationId)),
       decryptionActive
-        ? runReadWithFallback(() => fetchCustomFieldKindResolversByEntityType(resolveDb(), Array.from(byEntityType.keys()), tenantId))
+        ? resolveCustomFieldKindResolversByEntityType(resolveDb, Array.from(byEntityType.keys()), tenantId)
         : Promise.resolve(new Map<string, CustomFieldKindMapResolver>()),
     ])
 

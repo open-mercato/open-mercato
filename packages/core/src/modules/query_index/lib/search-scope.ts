@@ -108,7 +108,7 @@ async function verifySearchScope(
 }
 
 type SearchRecordIdentity = { entityId: string; recordId: string; tenantId: string; organizationId?: string | null }
-type CustomStorageDatabase = {
+export type CustomStorageDatabase = {
   custom_entities_storage: { entity_type: string; entity_id: string; tenant_id: string | null; organization_id: string | null }
 }
 
@@ -130,27 +130,37 @@ export function buildQueryIndexSearchScopePredicate(
 }
 
 export async function filterQueryIndexSearchRecords<RecordType extends SearchRecordIdentity>(
-  db: Kysely<CustomStorageDatabase> | undefined,
+  db: Kysely<CustomStorageDatabase> | (() => Kysely<CustomStorageDatabase>) | undefined,
   scope: QueryIndexSearchScope,
   records: readonly RecordType[],
 ): Promise<RecordType[]> {
   const known = new Set(scope.searchableEntityTypes)
   const unknown = records.filter((record) => !known.has(record.entityId) && !scope.registeredSourceTypes?.includes(record.entityId))
   if (!scope.customEntityStorage || !unknown.length) return records.filter((record) => known.has(record.entityId))
-  const rows = await runReadWithFallback(async () => {
-    const resolvedSource = db ?? await (async () => {
-      const em = (await (await import('@open-mercato/shared/lib/db/mikro')).getOrm()).em
-      return isReadReplicaEligible()
-        ? em.getKysely<CustomStorageDatabase>({ type: 'read' })
-        : em.getKysely<CustomStorageDatabase>()
-    })()
-    const sourceDb = scope.customEntityStorageSchema ? resolvedSource.withSchema(scope.customEntityStorageSchema) : resolvedSource
+  const entityTypes = [...new Set(unknown.map((record) => record.entityId))]
+  const recordIds = [...new Set(unknown.map((record) => record.recordId))]
+  const tenantIds = [...new Set(unknown.map((record) => record.tenantId))]
+  const queryRows = (source: Kysely<CustomStorageDatabase>) => {
+    const sourceDb = scope.customEntityStorageSchema ? source.withSchema(scope.customEntityStorageSchema) : source
     return sourceDb.selectFrom('custom_entities_storage').select(['entity_type', 'entity_id', 'tenant_id', 'organization_id'])
-      .where('entity_type', 'in', [...new Set(unknown.map((record) => record.entityId))])
-      .where('entity_id', 'in', [...new Set(unknown.map((record) => record.recordId))])
-      .where('tenant_id', 'in', [...new Set(unknown.map((record) => record.tenantId))])
+      .where('entity_type', 'in', entityTypes)
+      .where('entity_id', 'in', recordIds)
+      .where('tenant_id', 'in', tenantIds)
       .execute()
-  })
+  }
+  // When a caller supplies an explicit handle, let the caller own any replica->primary
+  // retry so we never retry the same fixed replica handle before outer fallback runs.
+  const rows = typeof db === 'function'
+    ? await runReadWithFallback(() => queryRows(db()))
+    : db
+      ? await queryRows(db)
+      : await runReadWithFallback(async () => {
+          const em = (await (await import('@open-mercato/shared/lib/db/mikro')).getOrm()).em
+          const source = isReadReplicaEligible()
+            ? em.getKysely<CustomStorageDatabase>({ type: 'read' })
+            : em.getKysely<CustomStorageDatabase>()
+          return queryRows(source)
+        })
   const identities = new Set(rows.map((row) => JSON.stringify([row.entity_type, row.entity_id, row.tenant_id, row.organization_id])))
   return records.filter((record) => known.has(record.entityId) || identities.has(JSON.stringify([record.entityId, record.recordId, record.tenantId, record.organizationId ?? null])))
 }
