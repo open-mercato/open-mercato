@@ -144,7 +144,7 @@ describe('messages.actions.record_terminal replay and undo safety (#7347)', () =
   })
 
   beforeEach(() => {
-    jest.mocked(getTelemetryRuntime).mockReturnValue(null)
+    jest.mocked(getTelemetryRuntime).mockReturnValue(undefined)
     jest.mocked(resolveTranslations).mockResolvedValue({
       locale: 'en',
       dict: enTranslations,

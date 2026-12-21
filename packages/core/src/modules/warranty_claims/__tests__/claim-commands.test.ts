@@ -497,12 +497,12 @@ describe('warranty claim commands', () => {
 
   test('create stamps entitlement source when resolver resolves a source', async () => {
     const entitlementResolver: EntitlementResolverMock = {
-      resolveEntitlement: jest.fn(async () => ({
+      resolveEntitlement: jest.fn(async (..._args: Parameters<EntitlementResolverMock["resolveEntitlement"]>) => ({
         warrantyStatus: 'in_warranty',
         coverageType: 'standard',
         expiresAt: '2027-07-01T00:00:00.000Z',
         source: 'registration',
-      })),
+      } as const)),
     }
     const { ctx } = makeContext({ entitlementResolver })
 

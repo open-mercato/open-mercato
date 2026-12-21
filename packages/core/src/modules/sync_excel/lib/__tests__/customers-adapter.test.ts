@@ -1,4 +1,4 @@
-import type { DataMapping } from '../../../data_sync/lib/adapter'
+import type { SyncExcelDataMapping } from '../source-mapping'
 import { Readable } from 'stream'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -18,7 +18,7 @@ function setUploadCsv(lines: string[]): void {
   mockCreateSyncExcelUploadReadStream.mockImplementation(async () => Readable.from([buffer]))
 }
 
-async function runImport(mapping: DataMapping, batchSize = 50) {
+async function runImport(mapping: SyncExcelDataMapping, batchSize = 50) {
   const batches = []
   for await (const batch of syncExcelCustomersAdapter.streamImport!({
     entityType: 'customers.person',
@@ -30,7 +30,6 @@ async function runImport(mapping: DataMapping, batchSize = 50) {
       tenantId: 'tenant-1',
     },
     runId: 'run-1',
-    requestedBy: 'user-1',
   })) {
     batches.push(batch)
   }
@@ -891,7 +890,6 @@ describe('sync_excel customers adapter', () => {
         mapping,
         scope: { organizationId: 'org-1', tenantId: 'tenant-1' },
         runId: 'run-1',
-        requestedBy: 'user-1',
       })) {
         resumedBatches.push(batch)
       }

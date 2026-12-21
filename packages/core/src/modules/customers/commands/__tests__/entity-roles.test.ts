@@ -93,6 +93,7 @@ function makeHarness(overrides?: {
 
   const ctx: CommandRuntimeContext = {
     auth: { sub: userId, tenantId, orgId },
+    organizationScope: null,
     selectedOrganizationId: orgId,
     organizationIds: [orgId],
     container: {
