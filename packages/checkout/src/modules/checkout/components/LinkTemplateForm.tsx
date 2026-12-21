@@ -1419,6 +1419,28 @@ function SettingsSection({ values, setValue, errors }: CrudFormGroupComponentPro
   )
 }
 
+export type RoundedAmountNotice = {
+  from: string
+  to: string
+  currencyCode: string | null
+}
+
+/** Formats rounded configured amounts with the active locale decimal separator. */
+export function formatRoundedAmountsNotice(
+  roundedAmounts: readonly RoundedAmountNotice[] | null | undefined,
+  locale: string,
+): string | null {
+  if (!Array.isArray(roundedAmounts) || roundedAmounts.length === 0) return null
+  return roundedAmounts
+    .map((entry) => {
+      const fromText = formatLocaleDecimalInput(entry.from, locale)
+      const toText = formatLocaleDecimalInput(entry.to, locale)
+      const suffix = entry.currencyCode ? ` ${entry.currencyCode}` : ''
+      return `${fromText} → ${toText}${suffix}`
+    })
+    .join(', ')
+}
+
 export function LinkTemplateForm({ mode, recordId }: Props) {
   const t = useT()
   const locale = useLocale()
@@ -1823,11 +1845,6 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
                 customFields: collectCustomFieldValues(values),
               }
               const endpoint = `/api/checkout/${mode === 'link' ? 'links' : 'templates'}${recordId ? `/${encodeURIComponent(recordId)}` : ''}`
-              type RoundedAmountNotice = {
-                from: string
-                to: string
-                currencyCode: string | null
-              }
               let response: { id?: string; slug?: string; ok?: boolean; roundedAmounts?: RoundedAmountNotice[] }
               try {
                 response = await withScopedApiRequestHeaders(
@@ -1846,16 +1863,7 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
                 }
                 throw error
               }
-              const roundedChanges = Array.isArray(response?.roundedAmounts) && response.roundedAmounts.length > 0
-                ? response.roundedAmounts
-                    .map((entry) => {
-                      const fromText = formatLocaleDecimalInput(entry.from, locale)
-                      const toText = formatLocaleDecimalInput(entry.to, locale)
-                      const suffix = entry.currencyCode ? ` ${entry.currencyCode}` : ''
-                      return `${fromText} → ${toText}${suffix}`
-                    })
-                    .join(', ')
-                : null
+              const roundedChanges = formatRoundedAmountsNotice(response?.roundedAmounts, locale)
               const savedFlash = roundedChanges
                 ? t('checkout.common.flash.savedWithRounding', { changes: roundedChanges })
                 : null

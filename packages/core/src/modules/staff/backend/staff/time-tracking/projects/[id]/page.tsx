@@ -796,10 +796,11 @@ export default function TimesheetProjectDetailPage({ params }: { params?: { id?:
   const costCenter = readString('costCenter', 'cost_center')
   const currencyCode = readString('currencyCode', 'currency_code')
   const hourlyRateExact =
-    readString('hourlyRateExact', 'hourlyRate', 'hourly_rate')
+    readString('hourlyRateExact', 'hourly_rate_exact')
     ?? (typeof enrichment.hourlyRateExact === 'string' && enrichment.hourlyRateExact.trim().length > 0
       ? enrichment.hourlyRateExact.trim()
       : null)
+    ?? readString('hourlyRate', 'hourly_rate')
   const billableByDefault = readBool('billableByDefault', 'billable_by_default')
   const createdAt = readString('createdAt', 'created_at')
   const updatedAt = readString('updatedAt', 'updated_at')
