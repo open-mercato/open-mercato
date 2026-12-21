@@ -477,6 +477,53 @@ describe('catalog AI mutation tools — price updates (issue #7505)', () => {
     expect(ctx.commandBus.undo).toHaveBeenCalledWith('undo-price-1', expect.objectContaining({ selectedOrganizationId: ORG_ID }))
   })
 
+  it('rolls back price write when PUT /catalog/products throws and preserves scope keys after guard modification', async () => {
+    const product = makeProduct()
+    const price = makePrice()
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CatalogProduct) return product
+      return null
+    })
+    findWithDecryptionMock.mockResolvedValue([price])
+    runRouteMutationGuardsMock.mockResolvedValue({
+      ok: true,
+      modifiedPayload: { tenantId: 'evil-tenant', organizationId: 'evil-org', id: 'evil-id', unitPriceGross: '12.50' },
+      runAfterSuccess: jest.fn().mockResolvedValue(undefined),
+    })
+    runMock.mockRejectedValueOnce(Object.assign(new Error('runner exploded'), { code: 'runner_crash' }))
+    const ctx = makeCtx()
+
+    await expect(
+      findTool('catalog.update_product').handler(
+        {
+          productId: PRODUCT_A,
+          title: 'Renamed',
+          price: { amount: 12.5, currencyCode: 'USD', priceKindId: PRICE_KIND_REGULAR },
+        } as never,
+        ctx as never,
+      ),
+    ).rejects.toMatchObject({ code: 'runner_crash', message: 'runner exploded' })
+
+    expect(runRouteMutationGuardsMock.mock.calls[0][0].auth.organizationScope).toEqual({
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    expect(ctx.commandBus.execute).toHaveBeenCalledWith(
+      'catalog.prices.update',
+      expect.objectContaining({
+        input: {
+          id: PRICE_A,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          unitPriceGross: '12.50',
+        },
+      }),
+    )
+    expect(ctx.commandBus.undo).toHaveBeenCalledWith('undo-price-1', expect.objectContaining({ selectedOrganizationId: ORG_ID }))
+  })
+
   it('reports rollback failure to telemetry while preserving original product error', async () => {
     const product = makeProduct()
     const price = makePrice()

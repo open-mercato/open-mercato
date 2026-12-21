@@ -752,6 +752,12 @@ async function applyProductAndPricePatch(params: {
         ...(ctx.principalApiKeyId && ctx.apiKeyUserId ? { featurePrincipalId: ctx.apiKeyUserId } : {}),
         tenantId,
         organizationId,
+        organizationScope: {
+          selectedId: organizationId,
+          filterIds: [organizationId],
+          allowedIds: scope.organizationIds ?? [organizationId],
+          tenantId,
+        },
         ...(ctx.isSuperAdmin ? {} : { userFeatures: ctx.userFeatures }),
       },
       input: {
@@ -773,7 +779,13 @@ async function applyProductAndPricePatch(params: {
       throw createCodedError(errorCode, errorMessage)
     }
     const effectivePricePayload = guardResult.modifiedPayload
-      ? { ...pricePayload, ...guardResult.modifiedPayload }
+      ? {
+          ...pricePayload,
+          ...guardResult.modifiedPayload,
+          tenantId,
+          organizationId,
+          ...(pricePlan.priceId ? { id: pricePlan.priceId } : { productId: row.id }),
+        }
       : pricePayload
 
     commandBus = ctx.container.resolve<CommandBus>('commandBus')
@@ -804,30 +816,39 @@ async function applyProductAndPricePatch(params: {
       organizationId,
       ...patchFields,
     }
-    const response = await runner.run({
-      method: 'PUT',
-      path: '/catalog/products',
-      body,
-      expectedUpdatedAt: expectedProductVersion,
-    })
-    if (!response.success) {
-      let rollbackNote = ''
-      if (priceUndoToken && commandBus && commandCtx) {
-        try {
-          await commandBus.undo(priceUndoToken, commandCtx)
-        } catch (undoError) {
-          logger.error('Failed to roll back catalog price change after product update failure', {
-            productId: row.id,
-            priceId: appliedPriceId,
-            err: undoError,
-          })
-          reportTelemetryError(undoError, {
-            module: 'catalog',
-            code: 'catalog.ai_price_rollback_failed',
-          })
-          rollbackNote = ' (price rollback failed — manual verification required)'
-        }
+    const rollbackPriceIfNeeded = async (): Promise<string> => {
+      if (!priceUndoToken || !commandBus || !commandCtx) return ''
+      try {
+        await commandBus.undo(priceUndoToken, commandCtx)
+        return ''
+      } catch (undoError) {
+        logger.error('Failed to roll back catalog price change after product update failure', {
+          productId: row.id,
+          priceId: appliedPriceId,
+          err: undoError,
+        })
+        reportTelemetryError(undoError, {
+          module: 'catalog',
+          code: 'catalog.ai_price_rollback_failed',
+        })
+        return ' (price rollback failed — manual verification required)'
       }
+    }
+    let response: Awaited<ReturnType<typeof runner.run>>
+    try {
+      response = await runner.run({
+        method: 'PUT',
+        path: '/catalog/products',
+        body,
+        expectedUpdatedAt: expectedProductVersion,
+      })
+    } catch (error) {
+      const rollbackNote = await rollbackPriceIfNeeded()
+      const { code, message } = extractErrorInfo(error)
+      throw createCodedError(code, `${message}${rollbackNote}`)
+    }
+    if (!response.success) {
+      const rollbackNote = await rollbackPriceIfNeeded()
       const rawCode = (response.details as { code?: unknown } | undefined)?.code
       const code = typeof rawCode === 'string' && rawCode.length > 0 ? rawCode : 'command_failed'
       throw createCodedError(code, `${response.error ?? `Failed to update product "${row.id}"`}${rollbackNote}`)
