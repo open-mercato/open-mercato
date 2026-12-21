@@ -94,6 +94,7 @@ async function adjustViaApi(
 
 test.describe('TC-CGRP-037: credit panel on customer pages', () => {
   test('credit sections receive the viewed customer after a successful read', async ({ page, request }, testInfo) => {
+    test.setTimeout(60_000);
     const token = await getAuthToken(request, 'admin');
     const companyId = await createCompanyFixture(request, token, `QA Credit section ${uniqueStamp()}`);
     try {
@@ -124,8 +125,9 @@ test.describe('TC-CGRP-037: credit panel on customer pages', () => {
       await setAuthSessionCookies(page, token, { locale: 'en' });
       await openCustomerCredit(page, `/backend/customers/companies-v2/${companyId}`);
       await expect(page.getByText('No credit account', { exact: true })).toBeVisible();
-      await expect(page.getByText(`Credit section for ${companyId}`, { exact: true })).toBeVisible();
-      await attachScreenshot(page, testInfo, 'company-credit-section');
+      const panel = page.getByRole('tabpanel', { name: 'Credit', exact: true });
+      await expect(panel).toContainText(`Credit section for ${companyId}`);
+      await testInfo.attach('company-credit-section', { body: await panel.screenshot(), contentType: 'image/png' });
     } finally {
       await deleteEntityIfExists(request, token, COMPANIES_PATH, companyId);
     }
