@@ -187,7 +187,12 @@ export function normalizeS3PathPrefix(pathPrefix?: string): string {
   if (pathPrefix.includes('\\') || CONTROL_CHAR_PATTERN.test(pathPrefix)) {
     throw new Error('[internal] Invalid S3 pathPrefix')
   }
-  const trimmed = pathPrefix.trim().replace(/^\/+|\/+$/g, '')
+  const input = pathPrefix.trim()
+  let start = 0
+  let end = input.length
+  while (start < end && input[start] === '/') start += 1
+  while (end > start && input[end - 1] === '/') end -= 1
+  const trimmed = input.slice(start, end)
   if (!trimmed) return ''
   if (trimmed.split('/').some((segment) => segment === '..' || segment === '.' || segment === '')) {
     throw new Error('[internal] Invalid S3 pathPrefix')
