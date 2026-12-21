@@ -257,6 +257,17 @@ test.describe('TC-DOCUMENTS-017: realtime rollover, pages, PDF, and record snaps
       await page.getByRole('button', { name: 'Save', exact: true }).click()
       expect((await rejectedSave).status()).toBe(409)
       await expect(page.getByTestId('record-conflict-banner')).toBeVisible()
+      await expect(editor).toHaveAttribute('contenteditable', 'false')
+      await expect(editor).toContainText(rejectedMarker.trim())
+      await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
+      const [draft] = await Promise.all([
+        page.waitForEvent('download'),
+        page.getByRole('button', { name: 'Download draft text', exact: true }).click(),
+      ])
+      const stream = await draft.createReadStream()
+      const chunks: Buffer[] = []
+      for await (const chunk of stream) chunks.push(Buffer.from(chunk))
+      expect(Buffer.concat(chunks).toString('utf8')).toContain(rejectedMarker.trim())
 
       const afterConflictResponse = await apiRequest(
         request,
@@ -440,6 +451,21 @@ test.describe('TC-DOCUMENTS-017: realtime rollover, pages, PDF, and record snaps
       await expect(secondPage.getByRole('button', { name: 'Bold' })).toHaveCount(0)
       await expect(editor).not.toContainText(forbiddenQueuedEdit)
       expect((await firstDowngradeRenewal).status()).toBe(200)
+
+      // The detail page still has its original editor capabilities. A newly
+      // read-only session must never send a local pagination snapshot.
+      for (const [format, name] of [['docx', 'Word (.docx)'], ['pdf', 'PDF']] as const) {
+        await secondPage.getByRole('button', { name: 'Export', exact: true }).click()
+        const [viewerExport] = await Promise.all([
+          secondPage.waitForResponse((response) => {
+            const url = new URL(response.url())
+            return url.pathname === `/api/documents/${document!.id}/export` && url.searchParams.get('format') === format
+          }),
+          secondPage.getByRole('menuitem', { name, exact: true }).click(),
+        ])
+        expect(viewerExport.request().method()).toBe('GET')
+        expect(viewerExport.status()).toBe(200)
+      }
 
       const pdfResponse = await apiRequest(
         request,

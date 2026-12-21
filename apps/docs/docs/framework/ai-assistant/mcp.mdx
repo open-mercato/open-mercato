@@ -52,6 +52,7 @@ Every server lists only the tools the caller may call. The dev server filters by
 
 - A key with **no** roles or features sees **only** the `context_whoami` tool — the one tool with no required features.
 - Bind the key to a role like `admin` (which aggregates every module's `<module>.*` grants) so all tools appear.
+- The key also needs an **owning user**: the server resolves the key's ACL through `sessionUserId ?? createdBy` and bounds it by that user's ACL. A key without an owner sees only `context_whoami`, whatever its roles. Keys created in the app UI are owned by the user who created them; pass `--ownerEmail` when you create one with the CLI.
 - Wildcard grants (`module.*`, `*`) satisfy concrete required features.
 
 ### Setup steps
@@ -62,7 +63,8 @@ Every server lists only the tools the caller may call. The dev server filters by
    yarn mercato api_keys add --name claude-code \
      --tenantId <tenant-uuid> \
      --organizationId <org-uuid> \
-     --roles admin
+     --roles admin \
+     --ownerEmail <your-admin-email>
    ```
 
    This prints a secret like `omk_<prefix>.<secret>` **once** — store it immediately. You can also create or edit keys in the app UI under **Settings → Auth → API Keys**.
