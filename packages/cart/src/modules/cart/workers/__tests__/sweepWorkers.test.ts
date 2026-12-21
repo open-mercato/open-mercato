@@ -1,6 +1,7 @@
 jest.mock('../../lib/sweepers', () => ({
   sweepAbandonedCarts: jest.fn(async () => ({ transitioned: 0 })),
   sweepExpiredCarts: jest.fn(async () => ({ transitioned: 0 })),
+  sweepExpiredProposals: jest.fn(async () => ({ transitioned: 0 })),
 }))
 
 import type { JobContext, QueuedJob } from '@open-mercato/queue'

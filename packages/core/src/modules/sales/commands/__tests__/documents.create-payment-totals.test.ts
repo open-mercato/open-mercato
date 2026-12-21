@@ -244,53 +244,79 @@ describe('sales.orders.create — deprecated payment ledger input (#4695)', () =
   })
 })
 
-const DISCOUNTED_LINE_CASES: Array<{ label: string; line: Record<string, unknown>; unitPriceNet: number }> = [
+const DISCOUNTED_LINE_CASES = [
   {
     label: 'a gross-only line with a percentage discount',
     line: { quantity: 1, unitPriceGross: 123, taxRate: 23, discountPercent: 10 },
     unitPriceNet: 100,
+    unitPriceGross: 123,
   },
   {
     label: 'a gross-only line with a line-basis amount discount',
     line: { quantity: 1, unitPriceGross: 123, taxRate: 23, discountAmount: 10, discountAmountBasis: 'line' },
     unitPriceNet: 100,
+    unitPriceGross: 123,
   },
   {
     label: 'a gross-only multi-unit line with a percentage discount',
     line: { quantity: 2, unitPriceGross: 61.5, taxRate: 23, discountPercent: 10 },
     unitPriceNet: 50,
+    unitPriceGross: 61.5,
   },
   {
     label: 'a gross-only multi-unit line with a per-unit amount discount',
     line: { quantity: 2, unitPriceGross: 61.5, taxRate: 23, discountAmount: 5 },
     unitPriceNet: 50,
+    unitPriceGross: 61.5,
   },
   {
     label: 'a gross-only fractional-quantity line with a percentage discount',
     line: { quantity: 0.5, unitPriceGross: 246, taxRate: 23, discountPercent: 10 },
     unitPriceNet: 200,
+    unitPriceGross: 246,
   },
   {
     label: 'a line with both unit prices',
-    line: { quantity: 1, unitPriceNet: 100, unitPriceGross: 123, taxRate: 23, discountPercent: 10 },
+    line: { quantity: 1, unitPriceNet: 100, unitPriceGross: 125, taxRate: 23, discountPercent: 10 },
     unitPriceNet: 100,
+    unitPriceGross: 125,
   },
   {
-    label: 'a net-only line',
+    label: 'a net-only line with a percentage discount',
     line: { quantity: 1, unitPriceNet: 100, taxRate: 23, discountPercent: 10 },
     unitPriceNet: 100,
+    unitPriceGross: 123,
+  },
+  {
+    label: 'an untaxed net-only line with a line-basis amount discount',
+    line: { quantity: 1, unitPriceNet: 100, discountAmount: 10, discountAmountBasis: 'line' },
+    unitPriceNet: 100,
+    unitPriceGross: 100,
+    taxAmount: 0,
+  },
+  {
+    label: 'a net-only multi-unit line with a per-unit amount discount',
+    line: { quantity: 2, unitPriceNet: 50, taxRate: 23, discountAmount: 5 },
+    unitPriceNet: 50,
+    unitPriceGross: 61.5,
+  },
+  {
+    label: 'a net-only fractional-quantity line with a percentage discount',
+    line: { quantity: 0.5, unitPriceNet: 200, taxRate: 23, discountPercent: 10 },
+    unitPriceNet: 200,
+    unitPriceGross: 246,
   },
 ]
 
 describe.each([
   ['sales.orders.create'],
   ['sales.quotes.create'],
-])('%s — unit net before the line discount (#8232)', (commandId) => {
+])('%s — unit prices before the line discount (#8232, #7400)', (commandId) => {
   beforeAll(async () => {
     await import('../documents')
   })
 
-  it.each(DISCOUNTED_LINE_CASES)('stores the unit net before the discount for $label', async ({ line, unitPriceNet }) => {
+  it.each(DISCOUNTED_LINE_CASES)('stores both unit prices before the discount for $label', async ({ line, unitPriceNet, unitPriceGross, taxAmount = 20.7 }) => {
     const { createdLines, ctx } = buildHarness()
     const handler = commandRegistry.get<unknown, unknown>(commandId)
     expect(handler).toBeTruthy()
@@ -308,9 +334,88 @@ describe.each([
     expect(createdLines).toHaveLength(1)
     const stored = createdLines[0]
     expect(num(stored.unitPriceNet)).toBeCloseTo(unitPriceNet, 4)
+    expect(num(stored.unitPriceGross)).toBeCloseTo(unitPriceGross, 4)
     expect(num(stored.discountAmount)).toBeCloseTo(10, 4)
     expect(num(stored.totalNetAmount)).toBeCloseTo(90, 4)
-    expect(num(stored.taxAmount)).toBeCloseTo(20.7, 4)
-    expect(num(stored.totalGrossAmount)).toBeCloseTo(110.7, 4)
+    expect(num(stored.taxAmount)).toBeCloseTo(taxAmount, 4)
+    expect(num(stored.totalGrossAmount)).toBeCloseTo(90 + taxAmount, 4)
+  })
+
+  it('preserves the entered net precision when deriving the unit gross', async () => {
+    const { createdLines, ctx } = buildHarness()
+    const handler = commandRegistry.get<unknown, unknown>(commandId)
+    await handler!.execute(buildInput({
+      lines: [{
+        kind: 'product',
+        name: 'Precisely priced item',
+        currencyCode: 'USD',
+        quantity: 1,
+        unitPriceNet: '1.012345678901234567',
+        taxRate: 23,
+        discountPercent: 10,
+      }],
+    }), ctx)
+
+    expect(createdLines).toHaveLength(1)
+    expect(createdLines[0]).toMatchObject({
+      unitPriceNet: '1.012345678901234567',
+      unitPriceGross: '1.245185185048518517',
+    })
+  })
+
+  it('uses the unrounded discounted net when checking calculated tax', async () => {
+    const { createdLines, ctx } = buildHarness()
+    const handler = commandRegistry.get<unknown, unknown>(commandId)
+    await handler!.execute(buildInput({
+      lines: [{
+        kind: 'product',
+        name: 'Fractional taxable subtotal',
+        currencyCode: 'USD',
+        quantity: 1,
+        unitPriceNet: '0.014451',
+        taxRate: 50,
+        discountAmount: '0.01',
+      }],
+    }), ctx)
+
+    expect(createdLines).toHaveLength(1)
+    expect(createdLines[0]).toMatchObject({
+      unitPriceGross: '0.021677',
+      totalNetAmount: '0.0045',
+      taxAmount: '0.0022',
+      totalGrossAmount: '0.0067',
+    })
+  })
+
+  it.each([
+    ['explicit tax', { taxAmount: 23 }, '123', '23'],
+    ['tax implied by the supplied gross total', { totalGrossAmount: 123 }, '123', '23'],
+    ['tax implied by gross with a zero rate', { taxRate: 0, totalGrossAmount: 123 }, '123', '23'],
+    ['a rate overridden by explicit tax', { taxRate: 23, taxAmount: 7 }, '107', '7'],
+    ['a discounted line with tax overriding its rate', { taxRate: 23, taxAmount: 7, discountAmount: 10 }, '97', '7'],
+    ['a discounted line with an overriding gross total', { taxRate: 23, totalGrossAmount: 100, discountAmount: 10 }, '100', '20.7'],
+    ['a low-value discounted line with explicit zero tax', { unitPriceNet: '0.02', taxRate: 23, taxAmount: 0, discountAmount: '0.01' }, '0.01', '0'],
+    ['a low-value discounted line with a small tax override', { unitPriceNet: '0.02', taxRate: 23, taxAmount: '0.0022', discountAmount: '0.01' }, '0.0122', '0.0022'],
+    ['a low-value discounted line with a small gross override', { unitPriceNet: '0.02', taxRate: 23, totalGrossAmount: '0.0122', discountAmount: '0.01' }, '0.0122', '0.0023'],
+  ])('retains the existing unit gross for %s', async (_label, pricing, grossAmount, taxAmount) => {
+    const { createdLines, ctx } = buildHarness()
+    const handler = commandRegistry.get<unknown, unknown>(commandId)
+    await handler!.execute(buildInput({
+      lines: [{
+        kind: 'product',
+        name: 'Line with supplied amounts',
+        currencyCode: 'USD',
+        quantity: 1,
+        unitPriceNet: 100,
+        ...pricing,
+      }],
+    }), ctx)
+
+    expect(createdLines).toHaveLength(1)
+    expect(createdLines[0]).toMatchObject({
+      unitPriceGross: grossAmount,
+      totalGrossAmount: grossAmount,
+      taxAmount,
+    })
   })
 })
