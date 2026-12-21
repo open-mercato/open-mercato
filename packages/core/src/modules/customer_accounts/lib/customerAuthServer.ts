@@ -15,6 +15,7 @@ import { tryNormalizeHostname } from '@open-mercato/core/modules/customer_accoun
 import { platformDomains } from '@open-mercato/core/modules/customer_accounts/lib/platformDomains'
 import { CustomerAuthUnavailableError, validateUserState, type CustomerAuthResolution } from './customerAuth'
 import type { CustomerAuthContext } from './customerAuth'
+import { isCustomerPortalAccessError } from './portalAccess'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customer_accounts').child({ component: 'customer-auth-server' })
@@ -106,6 +107,7 @@ async function readCustomerAuthFromCookies(
             isPortalAdmin: userState.isPortalAdmin,
           }
         } catch (error) {
+          if (isCustomerPortalAccessError(error) && error.status === 403) return null
           throw new CustomerAuthUnavailableError(error)
         }
       },

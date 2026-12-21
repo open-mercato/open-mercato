@@ -23,6 +23,8 @@ function collectModuleRoots(): string[] {
 describe('privacy table coverage', () => {
   it('ensures every snapshot table is claimed in privacy.ts, exempt with a reason, or baselined within ceiling', async () => {
     const report = await checkPrivacyCoverage({
+      requirePrivacyFile: true,
+      requireRetentionPolicy: true,
       moduleRoots: collectModuleRoots(),
       baselinePath: BASELINE_PATH,
       maxBaseline: MAX_BASELINE_TABLES,

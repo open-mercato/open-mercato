@@ -174,8 +174,13 @@ export class AuthService {
   }
 
   async deleteSessionByToken(token: string) {
+    await this.deleteSessionByTokenWithResult(token)
+  }
+
+  async deleteSessionByTokenWithResult(token: string): Promise<boolean> {
     const hashedToken = hashAuthToken(token)
-    await this.em.nativeDelete(Session, { token: hashedToken })
+    const deleted = await this.em.nativeDelete(Session, { token: hashedToken })
+    return deleted > 0
   }
 
   async deleteSessionById(sessionId: string) {
@@ -191,6 +196,11 @@ export class AuthService {
 
   async deleteAllUserSessions(userId: string) {
     await this.em.nativeDelete(Session, { user: userId })
+  }
+
+  /** @internal Operator maintenance command. The caller owns the transaction. */
+  async deleteSessionsInScope(tenantId: string | null, em: EntityManager): Promise<number> {
+    return em.nativeDelete(Session, tenantId === null ? {} : { user: { tenantId } })
   }
 
   async isSessionEligible(session: Session, _user: User): Promise<boolean> {

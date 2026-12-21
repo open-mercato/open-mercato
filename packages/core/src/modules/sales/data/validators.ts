@@ -1,6 +1,7 @@
 import { DEFAULT_QUOTE_VALID_FOR_DAYS, MAX_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { z } from 'zod'
 import { amountComparisonTolerance, withDecimalCaps, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
+import { moneySnapshotSchema } from '@open-mercato/shared/lib/money'
 import {
   createDictionaryEntrySchema,
   updateDictionaryEntrySchema,
@@ -13,7 +14,7 @@ export {
   recurrenceInputSchema,
   type RecurrenceInput,
 } from '../lib/recurrenceInput'
-import { REFERENCE_UNIT_CODES } from '@open-mercato/shared/lib/units/unitCodes'
+import { canonicalizeUnitCode, isValidReferenceUnitCode } from '@open-mercato/shared/lib/units/unitCodes'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
 import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/lib/addressCustomValuesSchema'
 
@@ -104,6 +105,21 @@ export const quoteValiditySettingsResponseSchema = quoteValiditySettingsSchema.e
 export type QuoteValiditySettings = z.infer<typeof quoteValiditySettingsResponseSchema>
 export const quoteValiditySettingsSaveSchema = scoped.extend(quoteValiditySettingsSchema.shape)
 export type QuoteValiditySettingsSaveInput = z.infer<typeof quoteValiditySettingsSaveSchema>
+
+export const buyerPriceQuerySchema = z.object({
+  kind: z.enum(['order', 'quote']),
+  customerId: uuid(),
+  channelId: uuid().optional(),
+  currencyCode,
+  productId: uuid(),
+  variantId: uuid().optional(),
+  quantity: z.coerce.number().positive().max(1_000_000_000),
+})
+export type BuyerPriceQuery = z.infer<typeof buyerPriceQuerySchema>
+export const buyerPriceResponseSchema = z.object({
+  price: z.object({ priceId: z.string().uuid(), priceMode: z.enum(['net', 'gross']) }).nullable(),
+})
+export type BuyerPriceResponse = z.infer<typeof buyerPriceResponseSchema>
 
 export const salesSettingsUpsertSchema = scoped.extend({
   orderNumberFormat: numberFormatSchema,
@@ -404,7 +420,14 @@ const uomSnapshotSchema = z.object({
   }),
   unitPriceReference: z.object({
     enabled: z.boolean(),
-    referenceUnitCode: z.enum(REFERENCE_UNIT_CODES).nullable(),
+    referenceUnitCode: z
+      .string()
+      .trim()
+      .min(1)
+      .max(50)
+      .transform((value) => canonicalizeUnitCode(value) ?? value.toLowerCase())
+      .refine((value) => isValidReferenceUnitCode(value))
+      .nullable(),
     baseQuantity: z.string().nullable(),
     grossPerReference: z.string().nullable().optional(),
     netPerReference: z.string().nullable().optional(),
@@ -815,9 +838,20 @@ export const primaryAddressCustomFields = {
   copyShippingAddressCustomValues: z.boolean().optional(),
 }
 
+const documentCreationKey = z.string().trim().min(1).max(191)
+
+const documentCreationKeyInput = documentCreationKey
+  .nullish()
+  .describe('Opt-in idempotency key, unique per tenant and organization and reserved for life. A replay answers the existing document id with duplicate: true; a key whose document was removed or retired answers 409 document_creation_key_retired; a key used for the other document kind answers 409 document_creation_key_conflict. Omitted or null: no key.')
+
 export const orderCreateSchema = scoped.extend({
   recurrence: recurrenceInputSchema.nullable().optional(),
   orderNumber: z.string().trim().min(1).max(191).optional(),
+  creationKey: documentCreationKeyInput,
+  suppressStaffNotification: z
+    .boolean()
+    .optional()
+    .describe('When true and the order is not created as confirmed, the sales.order.created staff notification is sent at the first confirmation instead of at create.'),
   externalReference: z.string().trim().max(191).optional(),
   customerReference: z.string().trim().max(191).optional(),
   customerEntityId: uuid().optional(),
@@ -866,19 +900,20 @@ export const orderCreateSchema = scoped.extend({
   ...orderPaymentLedgerShape,
 })
 
+// A document's creation key and the staff-notification deferral are set once, at create.
 export const orderUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(orderCreateSchema.partial())
+  .merge(orderCreateSchema.omit({ creationKey: true, suppressStaffNotification: true }).partial())
 
 export const quoteCreateSchema = scoped.extend({
   recurrence: recurrenceInputSchema.nullable().optional(),
   quoteNumber: z.string().trim().min(1).max(191).optional(),
+  creationKey: documentCreationKeyInput,
   // Mirrors orderCreateSchema's pair; the SalesQuote entity already carries both
-  // columns. Checkout's idempotent quote creation (request_quote) sets
-  // externalReference to 'checkout:' + sessionId + ':' + attempt and
-  // customerReference to the buyer's PO number.
+  // columns. Both are plain references (checkout writes its documentRef and the
+  // buyer's PO number); idempotency is the creationKey, never externalReference.
   externalReference: z.string().trim().max(191).optional(),
   customerReference: z.string().trim().max(191).optional(),
   statusEntryId: uuid().optional(),
@@ -918,11 +953,34 @@ export const quoteCreateSchema = scoped.extend({
   ...quoteTotalsSchema.shape,
 })
 
+export const quoteApprovalClaimSchema = z.object({
+  required: z.boolean(),
+  approvalId: z.string().uuid().nullable(),
+})
+
+export const quoteApprovalRequirementSchema = z.object({
+  required: z.boolean(),
+  approvalId: z.string().uuid().nullable(),
+  approvalSubjectType: z.string().nullable(),
+  approvalSubjectId: z.string().uuid().nullable(),
+  approvalCustomerId: z.string().uuid().nullable(),
+  buyerCustomerEntityId: z.string().uuid().nullable(),
+  quotedShippingGross: moneySnapshotSchema.nullable().optional(),
+  recordedAt: z.string(),
+})
+
 export const quoteUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(quoteCreateSchema.partial())
+  .merge(quoteCreateSchema.omit({ creationKey: true }).partial())
+
+export const documentCreationKeyRetireSchema = z.object({
+  tenantId: uuid(),
+  organizationId: uuid(),
+  creationKey: documentCreationKey,
+  documentKind: z.enum(['order', 'quote']),
+})
 
 const documentKind = z.enum(['order', 'quote'])
 
@@ -1347,6 +1405,14 @@ export type OrderAdjustmentCreateInput = z.infer<typeof orderAdjustmentCreateSch
 export type OrderAdjustmentUpdateInput = z.infer<typeof orderAdjustmentUpdateSchema>
 export type QuoteCreateInput = z.infer<typeof quoteCreateSchema>
 export type QuoteUpdateInput = z.infer<typeof quoteUpdateSchema>
+export type QuoteApprovalClaim = z.infer<typeof quoteApprovalClaimSchema>
+/**
+ * `approvalClaim` is a command-only input, never part of the HTTP schema: `sales.quotes.create`
+ * honours it only from a trusted system caller and ignores it from anyone else.
+ */
+export type QuoteCreateCommandInput = QuoteCreateInput & { approvalClaim?: QuoteApprovalClaim | null }
+export type QuoteApprovalRequirement = z.infer<typeof quoteApprovalRequirementSchema>
+export type DocumentCreationKeyRetireInput = z.infer<typeof documentCreationKeyRetireSchema>
 export type QuoteLineCreateInput = z.infer<typeof quoteLineCreateSchema>
 export type QuoteLineUpdateInput = z.infer<typeof quoteLineUpdateSchema>
 export type QuoteAdjustmentCreateInput = z.infer<typeof quoteAdjustmentCreateSchema>

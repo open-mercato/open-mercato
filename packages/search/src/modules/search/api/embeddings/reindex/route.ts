@@ -10,7 +10,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { Kysely } from 'kysely'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { resolveEmbeddingConfig } from '../../../lib/embedding-config'
+import { resolveEmbeddingRuntimeConfig } from '../../../lib/embedding-config'
+import { UnsafeOllamaBaseUrlError } from '../../../../../vector/lib/ollama-url-safety'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { searchDebug, searchDebugWarn, searchError } from '../../../../../lib/debug'
 import { acquireReindexLock, clearReindexLock, getReindexLockStatus } from '../../../lib/reindex-lock'
@@ -79,6 +80,7 @@ export async function POST(req: Request) {
   // Check if another vector reindex operation is already in progress
   const existingLock = await getReindexLockStatus(db, auth.tenantId, { type: 'vector' })
   if (existingLock) {
+    await disposeContainer()
     const startedAt = new Date(existingLock.startedAt)
     return NextResponse.json(
       {
@@ -96,6 +98,49 @@ export async function POST(req: Request) {
     )
   }
 
+  // Validate and configure the provider before taking the reindex lock.
+  try {
+    const { config: embeddingConfig, source } = await resolveEmbeddingRuntimeConfig(container, {
+      defaultValue: null,
+      scope: { tenantId: auth.tenantId },
+    })
+    if (embeddingConfig) {
+      const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
+      embeddingService.updateConfig(embeddingConfig, { enforceTenantDestinationPolicy: source === 'tenant' })
+      searchDebug('search.embeddings.reindex', 'using embedding config', {
+        providerId: embeddingConfig.providerId,
+        model: embeddingConfig.model,
+        dimension: embeddingConfig.dimension,
+      })
+    }
+  } catch (err) {
+    if (err instanceof UnsafeOllamaBaseUrlError) {
+      await disposeContainer()
+      return NextResponse.json(
+        {
+          error: t(
+            'search.api.errors.invalidOllamaBaseUrl',
+            'Ollama base URL is not allowed. Set OLLAMA_BASE_URL in the environment, or add the host to OM_SEARCH_OLLAMA_BASE_URL_ALLOWLIST.',
+          ),
+          reason: err.reason,
+        },
+        { status: 400 },
+      )
+    }
+    searchDebugWarn('search.embeddings.reindex', 'failed to load embedding config, using defaults', {
+      error: err instanceof Error ? err.message : err,
+    })
+  }
+
+  const searchIndexer = tryResolve<SearchIndexer>(container, 'searchIndexer')
+  if (!searchIndexer) {
+    await disposeContainer()
+    return NextResponse.json(
+      { error: t('search.api.errors.indexUnavailable', 'Search indexer unavailable') },
+      { status: 503 },
+    )
+  }
+
   // Acquire lock before starting the operation
   const { acquired: lockAcquired } = await acquireReindexLock(db, {
     type: 'vector',
@@ -105,6 +150,7 @@ export async function POST(req: Request) {
   })
 
   if (!lockAcquired) {
+    await disposeContainer()
     return NextResponse.json(
       { error: t('search.api.errors.lockFailed', 'Failed to acquire reindex lock') },
       { status: 409 }
@@ -112,42 +158,6 @@ export async function POST(req: Request) {
   }
 
   try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let em: any = null
-    try {
-      em = container.resolve('em')
-    } catch {
-      // em not available
-    }
-
-    let searchIndexer: SearchIndexer
-    try {
-      searchIndexer = container.resolve('searchIndexer') as SearchIndexer
-    } catch {
-      return NextResponse.json(
-        { error: t('search.api.errors.indexUnavailable', 'Search indexer unavailable') },
-        { status: 503 }
-      )
-    }
-
-    // Load saved embedding config and update the embedding service
-    try {
-      const embeddingConfig = await resolveEmbeddingConfig(container, { defaultValue: null })
-      if (embeddingConfig) {
-        const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
-        embeddingService.updateConfig(embeddingConfig)
-        searchDebug('search.embeddings.reindex', 'using embedding config', {
-          providerId: embeddingConfig.providerId,
-          model: embeddingConfig.model,
-          dimension: embeddingConfig.dimension,
-        })
-      }
-    } catch (err) {
-      searchDebugWarn('search.embeddings.reindex', 'failed to load embedding config, using defaults', {
-        error: err instanceof Error ? err.message : err,
-      })
-    }
-
     await recordIndexerLog(
       { em: em ?? undefined },
       {
@@ -274,13 +284,8 @@ export async function POST(req: Request) {
       { status: status >= 400 ? status : 500 }
     )
   } finally {
-    // Do NOT clear lock here - vector reindex always uses queue mode
-    // Workers update heartbeat and stale detection handles cleanup when done
-
-    const disposable = container as unknown as { dispose?: () => Promise<void> }
-    if (typeof disposable.dispose === 'function') {
-      await disposable.dispose()
-    }
+    // Queued workers own the lock until completion.
+    await disposeContainer()
   }
 }
 

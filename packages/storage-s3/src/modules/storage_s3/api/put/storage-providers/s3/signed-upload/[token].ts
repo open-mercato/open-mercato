@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ENCRYPTION_UNAVAILABLE_CODE } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   detectAttachmentMimeType,
@@ -14,6 +15,7 @@ import {
 import type { AttachmentQuotaService } from '@open-mercato/core/modules/attachments/lib/quota-service'
 import { credentialsErrorResponse } from '../../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../../lib/s3-driver'
+import { buildTenantS3DriverConfig } from '../../../../../lib/tenant-credentials'
 
 export const metadata = {
   path: '/storage-providers/s3/signed-upload/[token]',
@@ -67,34 +69,42 @@ export async function PUT(req: Request, ctx: RouteContext) {
     return NextResponse.json({ error: t('storage_s3.errors.uploadTokenInvalid', 'Upload token is invalid or expired.') }, { status: 410 })
   }
 
+  const releaseReservation = () => quotaService.release(reservation.id, reservation.leaseToken).catch((error: unknown) => {
+    reportTelemetryError(error, {
+      module: 'storage_s3',
+      code: 'storage_s3.signed_upload_quota_release_failed',
+      attributes: { tenantId: reservation.tenantId, reservationId: reservation.id },
+    })
+  })
+
   const declaredLengthHeader = req.headers.get('content-length')
   const declaredLength = declaredLengthHeader == null ? null : Number(declaredLengthHeader)
   if (declaredLength !== null && Number.isFinite(declaredLength) && declaredLength > reservation.reservedBytes) {
-    await quotaService.release(reservation.id, reservation.leaseToken).catch(() => {})
+    await releaseReservation()
     return NextResponse.json({ error: t('storage_s3.errors.reservedSizeExceeded', 'Attachment exceeds the reserved upload size.') }, { status: 413 })
   }
   let buffer: Buffer
   try {
     buffer = await readBoundedBody(req, reservation.reservedBytes)
   } catch (error) {
-    await quotaService.release(reservation.id, reservation.leaseToken).catch(() => {})
+    await releaseReservation()
     if (error instanceof UploadBodyTooLargeError) {
       return NextResponse.json({ error: t('storage_s3.errors.reservedSizeExceeded', 'Attachment exceeds the reserved upload size.') }, { status: 413 })
     }
     return NextResponse.json({ error: t('storage_s3.errors.readFailed', 'Failed to read attachment.') }, { status: 400 })
   }
   if (buffer.length > reservation.reservedBytes) {
-    await quotaService.release(reservation.id, reservation.leaseToken).catch(() => {})
+    await releaseReservation()
     return NextResponse.json({ error: t('storage_s3.errors.reservedSizeExceeded', 'Attachment exceeds the reserved upload size.') }, { status: 413 })
   }
   const fileName = path.posix.basename(reservation.storagePath)
   if (hasDangerousExecutableExtension(fileName)) {
-    await quotaService.release(reservation.id, reservation.leaseToken).catch(() => {})
+    await releaseReservation()
     return NextResponse.json({ error: t('storage_s3.errors.dangerousExecutable', 'Executable file types are not allowed as attachments.') }, { status: 400 })
   }
   const contentType = detectAttachmentMimeType(buffer, fileName, req.headers.get('content-type'))
   if (isActiveContentAttachment(buffer, fileName, contentType)) {
-    await quotaService.release(reservation.id, reservation.leaseToken).catch(() => {})
+    await releaseReservation()
     return NextResponse.json({ error: t('storage_s3.errors.activeContentBlocked', 'Active content uploads are not allowed.') }, { status: 400 })
   }
 
@@ -108,7 +118,7 @@ export async function PUT(req: Request, ctx: RouteContext) {
       organizationId: reservation.organizationId,
     })
   } catch (error) {
-    await quotaService.release(reservation.id, reservation.leaseToken).catch(() => {})
+    await releaseReservation()
     const response = credentialsErrorResponse(error, t, reservation.tenantId, {
       telemetryCode: 'storage_s3.signed_upload_credentials_unavailable',
       unavailableCode: ENCRYPTION_UNAVAILABLE_CODE,
@@ -116,16 +126,27 @@ export async function PUT(req: Request, ctx: RouteContext) {
     response.headers.delete('Retry-After')
     return response
   }
-  if (!credentials) {
-    await quotaService.release(reservation.id, reservation.leaseToken).catch(() => {})
+  const config = credentials ? buildTenantS3DriverConfig(credentials, {
+    organizationId: reservation.organizationId,
+    tenantId: reservation.tenantId,
+  }) : null
+  if (!config) {
+    await releaseReservation()
     return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
   }
 
-  const driver = new S3StorageDriver({
-    ...credentials,
-    organizationId: reservation.organizationId,
-    tenantId: reservation.tenantId,
-  })
+  let driver: S3StorageDriver
+  try {
+    driver = new S3StorageDriver(config)
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'storage_s3',
+      code: 'storage_s3.signed_upload_driver_init_failed',
+      attributes: { tenantId: reservation.tenantId },
+    })
+    await releaseReservation()
+    return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
+  }
   let objectStored = false
   try {
     await driver.putObject(reservation.storagePath, buffer, contentType)

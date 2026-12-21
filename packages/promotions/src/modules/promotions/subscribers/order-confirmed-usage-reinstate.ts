@@ -20,10 +20,11 @@ const logger = createLogger('promotions').child({ component: 'order-usage-reinst
 
 /**
  * SPEC-055 §Order Lifecycle Usage Subscribers (Release 5 PR1c). Reinstates an order's reverted
- * promotion and code usage once the order is live again. `sales.order.confirmed` also covers the
- * undo of a delete that restores a `confirmed` order (the restore emits no `sales.order.revived`);
- * `order-revived-usage-reinstate.ts` covers every exit from a cancelled status. Both run `handleOrderUsageReinstate`, which acts on the
- * order's current row, so a revival to `confirmed` that delivers both events is handled once.
+ * promotion and code usage once the order is live again. `sales.order.revived` fires for every exit
+ * from a cancelled status and for the undo of a delete that restores a live order;
+ * `sales.order.confirmed` fires too when that status is `confirmed`. Both run
+ * `handleOrderUsageReinstate`, which acts on the order's current row, so an order that delivers
+ * both events is handled once.
  */
 export const metadata = {
   event: 'sales.order.confirmed',
@@ -47,7 +48,7 @@ const LIFECYCLE_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))
 const ORDER_STATUS_SQL = 'select status from sales_orders where id = ? and tenant_id = ? and organization_id = ? limit 1'
 const REFUSAL_SUPERSEDED_CODE = 'promotions.order_usage_refusal_superseded'
 
-type RefusalSupersededReason = 'order_lifecycle_changed' | 'usage_backed'
+type RefusalSupersededReason = 'order_not_live' | 'usage_backed'
 
 class RefusalSupersededError extends Error {
   readonly code = REFUSAL_SUPERSEDED_CODE
@@ -62,7 +63,7 @@ function isRefusalSupersededError(error: unknown): error is { reason?: RefusalSu
   return Boolean(error) && typeof error === 'object' && (error as { code?: unknown }).code === REFUSAL_SUPERSEDED_CODE
 }
 
-type ReinstateOutcome = { kind: 'done' } | { kind: 'blocked'; observedStatus: string }
+type ReinstateOutcome = { kind: 'done' } | { kind: 'blocked' }
 
 function toRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
@@ -81,7 +82,13 @@ function lifecycleLockKey(orderId: string): string {
   return `promotions_usage_lifecycle:${orderId}`
 }
 
-async function readOrderStatus(em: EntityManager, orderId: string, scope: PromotionsCodeScope): Promise<{ exists: boolean; status: string | null }> {
+type OrderStatusRow = { exists: boolean; status: string | null }
+
+function isLiveOrderRow(order: OrderStatusRow): boolean {
+  return order.exists && order.status !== null && !isCancelledOrderStatus(order.status)
+}
+
+async function readOrderStatus(em: EntityManager, orderId: string, scope: PromotionsCodeScope): Promise<OrderStatusRow> {
   const rows = await em.execute(ORDER_STATUS_SQL, [orderId, scope.tenantId, scope.organizationId])
   if (!Array.isArray(rows) || rows.length === 0) return { exists: false, status: null }
   const status = toRecord(rows[0]).status
@@ -131,20 +138,16 @@ async function resolveCancelledStatusEntryId(em: EntityManager, scope: Promotion
 }
 
 /**
- * The fence `sales.orders.update` runs inside its own transaction, after it locked the order row:
- * it takes the lifecycle lock there and requires that the order still has the status the reinstate
- * pass observed and that some usage of the order is still reverted. Anything else means the refusal
- * was superseded (a concurrent reinstate backed the usage, or the order moved on).
+ * The fence `sales.orders.update` runs inside its own transaction, after it locked the order row and
+ * before its cancel guards: it takes the lifecycle lock there and requires that the order is still
+ * live and that some usage of the order is still reverted. Otherwise the refusal was superseded (the
+ * order is gone or cancelled, or a concurrent reinstate backed the usage). A move between two live
+ * statuses does not supersede it: the order still carries a discount no usage backs.
  */
-async function assertRefusalStillWarranted(
-  salesTx: EntityManager,
-  orderId: string,
-  scope: PromotionsCodeScope,
-  observedStatus: string,
-): Promise<void> {
+async function assertRefusalStillWarranted(salesTx: EntityManager, orderId: string, scope: PromotionsCodeScope): Promise<void> {
   await salesTx.execute(LIFECYCLE_LOCK_SQL, [lifecycleLockKey(orderId)])
   const order = await readOrderStatus(salesTx, orderId, scope)
-  if (order.status !== observedStatus) throw new RefusalSupersededError('order_lifecycle_changed')
+  if (!isLiveOrderRow(order)) throw new RefusalSupersededError('order_not_live')
   if (!(await hasRevertedUsage(salesTx, orderId, scope))) throw new RefusalSupersededError('usage_backed')
 }
 
@@ -159,7 +162,7 @@ async function reinstateUnderLock(
   const outcome = await em.transactional(async (tx): Promise<ReinstateOutcome> => {
     await tx.execute(LIFECYCLE_LOCK_SQL, [lifecycleLockKey(orderId)])
     const order = await readOrderStatus(tx, orderId, scope)
-    if (!order.exists || order.status === null || isCancelledOrderStatus(order.status)) {
+    if (!isLiveOrderRow(order)) {
       logger.debug('[internal] promotions order usage reinstate skipped an order that is not live', {
         eventId,
         orderId,
@@ -174,7 +177,7 @@ async function reinstateUnderLock(
     const usage = await usageService.reinstateUsage(tx, { orderId }, scope, { postCommit: postCommit.effects })
     const codeService = container.resolve<PromotionCodeService>('promotionCodeService')
     const codes = await codeService.reinstateCodeUse(tx, { orderId }, scope, { postCommit: postCommit.effects })
-    return usage.blockedCount > 0 || codes.blockedCount > 0 ? { kind: 'blocked', observedStatus: order.status } : { kind: 'done' }
+    return usage.blockedCount > 0 || codes.blockedCount > 0 ? { kind: 'blocked' } : { kind: 'done' }
   })
   await postCommit.flush()
   return outcome
@@ -199,12 +202,12 @@ async function notifyRefusal(
 /**
  * SPEC-055 "Refusal policy" (D-R5-PR1, plan RL-16): a revived order whose usage cannot be reinstated
  * is cancelled again by a system actor through `sales.orders.update`, fenced by
- * `assertRefusalStillWarranted`. A superseded refusal notifies nobody, and neither does a `404`
- * (the order was deleted before the cancel could lock it). Any `409` from the cancel
- * (`assertOrderCanBeCancelled`, the recurring-order guard) means `sales` refuses: the order stays
- * live, staff get the "not cancelled" body, and the event is acknowledged because a retry cannot
- * succeed. Any other error, a missing "canceled" status entry included, notifies the same way and
- * throws. A notification that fails after the cancel committed is reported, never rethrown: a
+ * `assertRefusalStillWarranted`. A superseded refusal (the order is gone or no longer live, or its
+ * usage is backed) notifies nobody, and neither does a `404` (the order was deleted before the
+ * cancel could lock it). Any `409` from the cancel (`assertOrderCanBeCancelled`, the
+ * recurring-order guard) means `sales` refuses: the order stays live, staff get the "not cancelled"
+ * body, and the event is acknowledged because a retry cannot succeed. Any other error, a missing
+ * "canceled" status entry included, notifies the same way and throws. A notification that fails after the cancel committed is reported, never rethrown: a
  * redelivery would find the order cancelled and skip, so it could not notify again.
  */
 async function refuseRevival(
@@ -212,7 +215,6 @@ async function refuseRevival(
   em: EntityManager,
   orderId: string,
   scope: PromotionsCodeScope,
-  observedStatus: string,
 ): Promise<void> {
   const attributes = { orderId, ...scope }
   try {
@@ -231,7 +233,7 @@ async function refuseRevival(
       ctx: {
         ...trustedCtx,
         container: container as unknown as CommandRuntimeContext['container'],
-        beforeTransactionalWrite: (salesTx: EntityManager) => assertRefusalStillWarranted(salesTx, orderId, scope, observedStatus),
+        beforeTransactionalWrite: (salesTx: EntityManager) => assertRefusalStillWarranted(salesTx, orderId, scope),
       },
       metadata: auditMetadata,
     })
@@ -299,7 +301,7 @@ export async function handleOrderUsageReinstate(
     throw error
   }
 
-  if (outcome.kind === 'blocked') await refuseRevival(container, em, orderId, scope, outcome.observedStatus)
+  if (outcome.kind === 'blocked') await refuseRevival(container, em, orderId, scope)
 }
 
 export default async function handle(payload: unknown, ctx: OrderUsageReinstateContext): Promise<void> {

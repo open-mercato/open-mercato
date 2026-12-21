@@ -3,6 +3,7 @@ import {
   assertExactCustomAmountRange,
   checkoutSessionCancelSchema,
   checkoutSessionCreateSchema,
+  checkoutSessionStepSchema,
   checkoutSessionUpdateSchema,
   createLinkSchema,
   createTemplateSchema,
@@ -15,6 +16,26 @@ import {
 const TEMPLATE_ID = '020b29c5-db01-4ee3-8080-1d9b185c5e29'
 
 describe('checkout validators', () => {
+  test.each(['not-an-address', 'buyer@example.com\r\nAnother line', ['buyer@example.com'], 123])('rejects invalid submitted email %p even without a field schema', (email) => {
+    expect(publicSubmitSchema.safeParse({ customerData: { email } }).success).toBe(false)
+  })
+
+  test.each(['firstName', 'lastName'])('bounds submitted %s at 100 characters and localizes non-string types', (key) => {
+    expect(publicSubmitSchema.safeParse({ customerData: { [key]: 'a'.repeat(101) } }).success).toBe(false)
+    expect(publicSubmitSchema.safeParse({ customerData: { [key]: 'a'.repeat(100) } }).success).toBe(true)
+    const nonStringResult = publicSubmitSchema.safeParse({ customerData: { [key]: 123 } })
+    expect(nonStringResult.success).toBe(false)
+    if (!nonStringResult.success) {
+      expect(nonStringResult.error.issues[0]?.message).toBe('checkout.payPage.validation.invalidName')
+    }
+  })
+
+  test('normalizes payer details while retaining custom fields for the link-specific allowlist', () => {
+    expect(publicSubmitSchema.parse({ customerData: {
+      email: ' buyer@example.com ', firstName: ' Buyer ', custom: true,
+    } }).customerData).toEqual({ email: 'buyer@example.com', firstName: 'Buyer', custom: true })
+    expect(publicSubmitSchema.parse({ customerData: { email: ' ' } }).customerData.email).toBeNull()
+  })
   test('createTemplateSchema accepts payloads that omit optional normalized fields', () => {
     const result = createTemplateSchema.parse({
       name: 'QA template',
@@ -275,5 +296,37 @@ describe('checkout session schemas', () => {
     expect(checkoutSessionUpdateSchema.safeParse({ shippingAddress: { ...address, city: ' ' } }).success).toBe(false)
     expect(checkoutSessionUpdateSchema.safeParse({ consentFlags: { marketing: 'yes' } }).success).toBe(false)
     expect(checkoutSessionUpdateSchema.safeParse({ locale: null }).success).toBe(false)
+  })
+})
+
+describe('checkout session request limits', () => {
+  const address = { addressLine1: 'Main 1', city: 'Warsaw', postalCode: '00-001', country: 'pl' }
+
+  it('trims and validates the e-mail, and clears it with null or a blank value', () => {
+    expect(checkoutSessionUpdateSchema.parse({ email: '  buyer@example.com ' }).email).toBe('buyer@example.com')
+    expect(checkoutSessionUpdateSchema.parse({ email: null }).email).toBeNull()
+    expect(checkoutSessionUpdateSchema.parse({ email: '   ' }).email).toBeNull()
+    const invalid = checkoutSessionUpdateSchema.safeParse({ email: 'not-an-email' })
+    expect(invalid.success).toBe(false)
+    expect(invalid.error?.issues[0]?.message).toBe('checkout.validation.common.invalidEmail')
+    const tooLong = checkoutSessionUpdateSchema.safeParse({ email: `${'a'.repeat(250)}@example.com` })
+    expect(tooLong.error?.issues[0]?.message).toBe('checkout.validation.common.tooLong')
+  })
+
+  it('caps the phone, the address texts, the postal code and the locale', () => {
+    expect(checkoutSessionUpdateSchema.safeParse({ phone: '1'.repeat(32) }).success).toBe(true)
+    expect(checkoutSessionUpdateSchema.safeParse({ phone: '1'.repeat(33) }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.parse({ shippingAddress: address }).shippingAddress?.country).toBe('PL')
+    expect(checkoutSessionUpdateSchema.safeParse({ shippingAddress: { ...address, city: 'c'.repeat(256) } }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ shippingAddress: { ...address, region: 'r'.repeat(256) } }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ billingAddress: { ...address, postalCode: '1'.repeat(33) } }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ locale: 'x'.repeat(36) }).success).toBe(false)
+    expect(checkoutSessionUpdateSchema.safeParse({ locale: 'en-GB' }).success).toBe(true)
+  })
+
+  it('accepts only a known step in a strict step body', () => {
+    expect(checkoutSessionStepSchema.parse({ to: 'addresses' })).toEqual({ to: 'addresses' })
+    expect(checkoutSessionStepSchema.safeParse({ to: 'submit' }).success).toBe(false)
+    expect(checkoutSessionStepSchema.safeParse({ to: 'contact', force: true }).success).toBe(false)
   })
 })

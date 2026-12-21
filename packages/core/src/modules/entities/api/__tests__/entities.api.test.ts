@@ -296,4 +296,106 @@ describe('POST /api/entities/entities — optimistic locking', () => {
     expect(json.ok).toBe(true)
     expect(mockEm.flush).toHaveBeenCalled()
   })
+
+  it('preserves existing privacyPolicyJson on partial metadata update without privacyPolicy', async () => {
+    const existingPolicy = {
+      classification: 'no_personal_data',
+      reason: 'Reference records',
+    }
+    const entity = {
+      id: 'ent-1',
+      entityId,
+      updatedAt: currentUpdatedAt,
+      accessRestricted: false,
+      privacyPolicyJson: existingPolicy,
+    }
+    mockEm.findOne.mockResolvedValue(entity)
+
+    const response = await POST(buildRequest('2026-06-16T08:00:00.000Z'))
+    expect(response.status).toBe(200)
+    expect(entity.privacyPolicyJson).toEqual(existingPolicy)
+  })
+
+  it('validates subject_owned privacyPolicy against scoped CustomFieldDef before persisting', async () => {
+    const entity = {
+      id: 'ent-1',
+      entityId,
+      updatedAt: currentUpdatedAt,
+      accessRestricted: false,
+      privacyPolicyJson: null,
+    }
+    mockEm.findOne.mockResolvedValue(entity)
+    // Multi-value relation must be rejected as an ownerFieldKey
+    mockEm.find.mockResolvedValueOnce([
+      {
+        key: 'person_id',
+        kind: 'relation',
+        isActive: true,
+        deletedAt: null,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        configJson: { relatedEntityId: 'customers:customer_entity', multi: true },
+        updatedAt: currentUpdatedAt,
+      },
+    ])
+
+    const rejected = await POST(
+      buildRequest('2026-06-16T08:00:00.000Z', {
+        privacyPolicy: {
+          classification: 'subject_owned',
+          ownerSubjectKind: 'customers:person',
+          ownerFieldKey: 'person_id',
+          eraseMode: 'hard_delete',
+          exportFieldKeys: ['person_id'],
+        },
+      }),
+    )
+    expect(rejected.status).toBe(400)
+    expect(mockEm.flush).not.toHaveBeenCalled()
+
+    // Valid single-value relation succeeds and persists privacyPolicyJson
+    mockEm.find.mockResolvedValueOnce([
+      {
+        key: 'person_id',
+        kind: 'relation',
+        isActive: true,
+        deletedAt: null,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        configJson: { relatedEntityId: 'customers:customer_entity', multi: false },
+        updatedAt: currentUpdatedAt,
+      },
+      {
+        key: 'notes',
+        kind: 'text',
+        isActive: true,
+        deletedAt: null,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        configJson: {},
+        updatedAt: currentUpdatedAt,
+      },
+    ])
+
+    const accepted = await POST(
+      buildRequest('2026-06-16T08:00:00.000Z', {
+        privacyPolicy: {
+          classification: 'subject_owned',
+          ownerSubjectKind: 'customers:person',
+          ownerFieldKey: 'person_id',
+          eraseMode: 'hard_delete',
+          exportFieldKeys: ['notes'],
+        },
+      }),
+    )
+    expect(accepted.status).toBe(200)
+    expect(entity.privacyPolicyJson).toEqual({
+      classification: 'subject_owned',
+      ownerSubjectKind: 'customers:person',
+      ownerFieldKey: 'person_id',
+      eraseMode: 'hard_delete',
+      exportFieldKeys: ['notes'],
+    })
+    expect(mockEm.flush).toHaveBeenCalledTimes(1)
+  })
 })

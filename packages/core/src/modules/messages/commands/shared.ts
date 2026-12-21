@@ -219,6 +219,8 @@ export async function restoreMessageAggregateSnapshot(
     const attachmentsToRelink = AttachmentEntity && snapshot.attachmentIds.length > 0
       ? await em.find(AttachmentEntity, {
           id: { $in: snapshot.attachmentIds },
+          entityId: MESSAGE_ATTACHMENT_ENTITY_ID,
+          recordId: snapshot.message.id,
           tenantId: snapshot.message.tenantId,
           organizationId: snapshot.message.organizationId,
         })

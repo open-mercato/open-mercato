@@ -1,7 +1,17 @@
 import { enrichers } from '../enrichers'
-import { CommunicationChannel, ExternalConversation, MessageChannelLink } from '../entities'
+import { ChannelThreadMapping, CommunicationChannel, ExternalConversation, MessageChannelLink, MessageReaction } from '../entities'
+import { Message } from '../../../messages/data/entities'
 import type { ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
-import { applyMessageParticipantScope } from '../../../messages/lib/participantScope'
+import {
+  DummyDriver,
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  type CompiledQuery,
+} from 'kysely'
+import { applyMessageParticipantScope, type MessagesParticipantScopeDatabase } from '../../../messages/lib/participantScope'
+import { buildChannelInboxPredicate } from '../../lib/channel-inbox-predicate'
 
 const findEnricher = (id: string): ResponseEnricher => {
   const e = enrichers.find((x) => x.id === id)
@@ -158,7 +168,7 @@ describe('communication_channels enrichers — no duplicate MessageChannelLink l
   // findWithDecryption is a thin wrapper over em.find(entity, where, options),
   // so each entity passed to findWithDecryption surfaces here as call[0].
   function makeFind() {
-    return jest.fn(async (entity: unknown) => {
+    return jest.fn(async (entity: unknown, _where: unknown) => {
       if (entity === MessageChannelLink) {
         return [
           {
@@ -366,6 +376,72 @@ describe('message-channel enricher — participant scope agrees with the list ro
   })
 })
 
+describe('message-channel enricher — channel-inbox widening follows the list route (#6106)', () => {
+  function run(options: { granted: boolean; hub?: boolean }) {
+    const recorded: CompiledQuery[] = []
+    const db = new Kysely<MessagesParticipantScopeDatabase>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+      },
+      log: (event) => {
+        if (event.level === 'query') recorded.push(event.query)
+      },
+    })
+    const rbac = { userHasAllFeatures: jest.fn(async () => options.granted) }
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'rbacService') return rbac
+        if (name === 'communicationChannelsBuildChannelInboxPredicate') {
+          return options.hub === false ? undefined : buildChannelInboxPredicate
+        }
+        return null
+      },
+    }
+    const enricher = findEnricher('communication_channels.message-channel')
+    return enricher
+      .enrichMany!([{ id: 'm1' }], {
+        organizationId: 'org',
+        tenantId: 'tenant',
+        userId: 'user-1',
+        em: { find: jest.fn(async () => []), getKysely: () => db },
+        container,
+      })
+      .then(() => ({ recorded, rbac }))
+  }
+
+  it('gates channel data on the same channel-inbox predicate the list applies', async () => {
+    const { recorded, rbac } = await run({ granted: true })
+
+    const text = recorded[0]!.sql.replace(/\s+/g, ' ')
+    expect(rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', ['messages.view'], {
+      tenantId: 'tenant',
+      organizationId: 'org',
+    })
+    expect(text).toContain('"mcl"."direction" = $')
+    expect(text).toContain('"ctm"."assigned_user_id" is null')
+    expect(text).toMatch(/not exists \(select 1 as "one" from "message_recipients" as "rx"/)
+    expect(recorded[0]!.parameters).toEqual(
+      expect.arrayContaining(['public', 'communication_channels.external_conversation', 'inbound']),
+    )
+  })
+
+  it('stays participant-only for a caller without messages.view', async () => {
+    const { recorded } = await run({ granted: false })
+
+    expect(recorded[0]!.sql).not.toContain('message_channel_links')
+    expect(recorded[0]!.sql).not.toContain('channel_thread_mappings')
+  })
+
+  it('stays participant-only when the predicate is not registered', async () => {
+    const { recorded } = await run({ granted: true, hub: false })
+
+    expect(recorded[0]!.sql).not.toContain('channel_thread_mappings')
+  })
+})
+
 describe('messageReactionsEnricher — participant scope (#3834)', () => {
   const enricher = findEnricher('communication_channels.message-reactions')
   const reactionRows = [
@@ -431,5 +507,179 @@ describe('messageReactionsEnricher — participant scope (#3834)', () => {
     expect(out[0]._reactions).toEqual([])
     expect(getKysely).not.toHaveBeenCalled()
     expect(find).not.toHaveBeenCalled()
+  })
+})
+
+describe('messageReactionsEnricher — public shared-channel reader fallback (#10388)', () => {
+  const enricher = findEnricher('communication_channels.message-reactions')
+
+  function setupChannelReadCtx(options: {
+    userFeatures?: string[]
+    messages?: Array<{ id: string; threadId?: string | null }>
+    mappings?: Array<{ messageThreadId: string; channelId: string; assignedUserId?: string | null }>
+    channels?: Array<{ id: string; userId: string | null }>
+    reactions?: Array<{
+      id: string
+      messageId: string
+      emoji: string
+      reactedByUserId: string | null
+      reactedByExternalId: string | null
+      providerKey: string
+      reactedByDisplayName: string | null
+    }>
+  } = {}) {
+    const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Message) {
+        return options.messages ?? [{ id: 'm1', threadId: 't1' }]
+      }
+      if (entity === ChannelThreadMapping) {
+        return options.mappings ?? [{ messageThreadId: 't1', channelId: 'ch-shared' }]
+      }
+      if (entity === CommunicationChannel) {
+        return options.channels ?? [{ id: 'ch-shared', userId: null }]
+      }
+      if (entity === MessageReaction) {
+        const ids = (where.messageId as { $in?: string[] } | undefined)?.$in ?? []
+        const all = options.reactions ?? [
+          {
+            id: 'r-own',
+            messageId: 'm1',
+            emoji: '🔥',
+            reactedByUserId: 'employee-1',
+            reactedByExternalId: null,
+            providerKey: 'slack',
+            reactedByDisplayName: null,
+          },
+        ]
+        return all.filter((row) => ids.includes(row.messageId))
+      }
+      return []
+    })
+    const ctx = {
+      organizationId: 'org',
+      tenantId: 'tenant',
+      userId: 'employee-1',
+      userFeatures: options.userFeatures ?? ['messages.view', 'communication_channels.view'],
+      em: {
+        find,
+        getKysely: () => makeParticipantQuery([]).query,
+      },
+      container: { resolve: () => null },
+    } as any
+    return { ctx, find }
+  }
+
+  it('enriches _reactions including reactedByMe and myReactionId for an authorized non-participant public channel reader', async () => {
+    const { ctx, find } = setupChannelReadCtx()
+
+    const out = (await enricher.enrichMany!([{ id: 'm1' }] as any, ctx)) as any[]
+
+    expect(out[0]._reactions).toEqual([
+      expect.objectContaining({ emoji: '🔥', count: 1, reactedByMe: true, myReactionId: 'r-own' }),
+    ])
+    const messageQuery = find.mock.calls.find(([entity]) => entity === Message)
+    expect(messageQuery?.[1]).toMatchObject({
+      id: { $in: ['m1'] },
+      tenantId: 'tenant',
+      organizationId: 'org',
+      deletedAt: null,
+      visibility: 'public',
+      sourceEntityType: 'communication_channels.external_conversation',
+    })
+  })
+
+  it('does not enrich _reactions when caller lacks messages.view', async () => {
+    const { ctx, find } = setupChannelReadCtx({ userFeatures: ['communication_channels.view'] })
+
+    const out = (await enricher.enrichMany!([{ id: 'm1' }] as any, ctx)) as any[]
+
+    expect(out[0]._reactions).toEqual([])
+    expect(find).not.toHaveBeenCalled()
+  })
+
+  it('does not enrich _reactions when channel is another user personal mailbox or missing/deleted', async () => {
+    const foreign = setupChannelReadCtx({ channels: [{ id: 'ch-shared', userId: 'other-user' }] })
+    expect(((await enricher.enrichMany!([{ id: 'm1' }] as any, foreign.ctx)) as any[])[0]._reactions).toEqual([])
+    expect(foreign.find.mock.calls.some(([entity]) => entity === MessageReaction)).toBe(false)
+
+    const deleted = setupChannelReadCtx({ channels: [] })
+    expect(((await enricher.enrichMany!([{ id: 'm1' }] as any, deleted.ctx)) as any[])[0]._reactions).toEqual([])
+    expect(deleted.find.mock.calls.some(([entity]) => entity === MessageReaction)).toBe(false)
+
+    const unmapped = setupChannelReadCtx({ mappings: [] })
+    expect(((await enricher.enrichMany!([{ id: 'm1' }] as any, unmapped.ctx)) as any[])[0]._reactions).toEqual([])
+    expect(unmapped.find.mock.calls.some(([entity]) => entity === MessageReaction)).toBe(false)
+  })
+
+  it('requires access to every mapped channel on a multi-channel thread (#10612)', async () => {
+    const { ctx, find } = setupChannelReadCtx({
+      mappings: [
+        { messageThreadId: 't1', channelId: 'ch-shared' },
+        { messageThreadId: 't1', channelId: 'ch-private' },
+      ],
+      channels: [
+        { id: 'ch-shared', userId: null },
+        { id: 'ch-private', userId: 'other-user' },
+      ],
+    })
+
+    const out = (await enricher.enrichMany!([{ id: 'm1' }] as any, ctx)) as any[]
+
+    expect(out[0]._reactions).toEqual([])
+    expect(find.mock.calls.some(([entity]) => entity === MessageReaction)).toBe(false)
+  })
+
+  it('batches channel-readable lookups across multiple messages without N+1 queries', async () => {
+    const records = [{ id: 'm1' }, { id: 'm2' }]
+    const { ctx, find } = setupChannelReadCtx({
+      messages: [
+        { id: 'm1', threadId: 't1' },
+        { id: 'm2', threadId: 't2' },
+      ],
+      mappings: [
+        { messageThreadId: 't1', channelId: 'ch-shared' },
+        { messageThreadId: 't2', channelId: 'ch-shared' },
+      ],
+      reactions: [
+        { id: 'r1', messageId: 'm1', emoji: '👍', reactedByUserId: 'employee-1', reactedByExternalId: null, providerKey: 'slack', reactedByDisplayName: null },
+        { id: 'r2', messageId: 'm2', emoji: '🎉', reactedByUserId: 'other-user', reactedByExternalId: null, providerKey: 'slack', reactedByDisplayName: null },
+      ],
+    })
+
+    const out = (await enricher.enrichMany!(records as any, ctx)) as any[]
+
+    expect(out[0]._reactions).toEqual([expect.objectContaining({ emoji: '👍', reactedByMe: true, myReactionId: 'r1' })])
+    expect(out[1]._reactions).toEqual([expect.objectContaining({ emoji: '🎉', reactedByMe: false, myReactionId: null })])
+    expect(find.mock.calls.filter(([entity]) => entity === Message)).toHaveLength(1)
+    expect(find.mock.calls.filter(([entity]) => entity === ChannelThreadMapping)).toHaveLength(1)
+    expect(find.mock.calls.filter(([entity]) => entity === CommunicationChannel)).toHaveLength(1)
+    expect(find.mock.calls.filter(([entity]) => entity === MessageReaction)).toHaveLength(1)
+  })
+
+  it('denies _reactions when the channel thread is assigned to another operator and allows the assignee', async () => {
+    const reassigned = setupChannelReadCtx({
+      mappings: [{ messageThreadId: 't1', channelId: 'ch-shared', assignedUserId: 'colleague-1' }],
+    })
+    const deniedOut = (await enricher.enrichMany!([{ id: 'm1' }] as any, reassigned.ctx)) as any[]
+    expect(deniedOut[0]._reactions).toEqual([])
+    expect(reassigned.find.mock.calls.some(([entity]) => entity === MessageReaction)).toBe(false)
+
+    const assignedToSelf = setupChannelReadCtx({
+      mappings: [{ messageThreadId: 't1', channelId: 'ch-shared', assignedUserId: 'EMPLOYEE-1' }],
+    })
+    const allowedOut = (await enricher.enrichMany!([{ id: 'm1' }] as any, assignedToSelf.ctx)) as any[]
+    expect(allowedOut[0]._reactions).toEqual([
+      expect.objectContaining({ emoji: '🔥', count: 1, reactedByMe: true, myReactionId: 'r-own' }),
+    ])
+
+    const mixed = setupChannelReadCtx({
+      mappings: [
+        { messageThreadId: 't1', channelId: 'ch-shared', assignedUserId: null },
+        { messageThreadId: 't1', channelId: 'ch-shared', assignedUserId: 'colleague-1' },
+      ],
+    })
+    const mixedOut = (await enricher.enrichMany!([{ id: 'm1' }] as any, mixed.ctx)) as any[]
+    expect(mixedOut[0]._reactions).toEqual([])
+    expect(mixed.find.mock.calls.some(([entity]) => entity === MessageReaction)).toBe(false)
   })
 })

@@ -274,6 +274,38 @@ describeWithPostgres('wms availability read path on a seeded multi-location ware
     })
   }, CASE_TIMEOUT_MS)
 
+  it('does not count stock on an archived location but keeps counting an inactive one', async () => {
+    const em = fork()
+    const main = em.getReference(Warehouse, layout.mainWarehouseId)
+    const archived = em.create(WarehouseLocation, {
+      ...scopeOf(layout),
+      warehouse: main,
+      code: `ARCHIVED-${randomUUID()}`,
+      type: 'bin',
+      deletedAt: new Date(),
+    })
+    const inactive = em.create(WarehouseLocation, {
+      ...scopeOf(layout),
+      warehouse: main,
+      code: `INACTIVE-${randomUUID()}`,
+      type: 'bin',
+      isActive: false,
+    })
+    await em.flush()
+    const item = await seedVariant(layout, [
+      { location: layout.binA, onHand: '2' },
+      { location: { id: archived.id, warehouseId: layout.mainWarehouseId }, onHand: '9' },
+      { location: { id: inactive.id, warehouseId: layout.mainWarehouseId }, onHand: '3' },
+    ])
+
+    const byItem = await check(layout, [{ ...item, quantity: 6 }])
+    expect(byItem[`${item.catalogProductId}:${item.catalogVariantId}`]).toMatchObject({
+      state: 'out_of_stock',
+      availableQuantity: 5,
+      canFulfil: false,
+    })
+  }, CASE_TIMEOUT_MS)
+
   it('excludes quarantined, held, expired and soft-deleted lots and counts an available lot', async () => {
     const item = await seedVariant(layout, [{ location: layout.binC, onHand: '1' }])
     const past = new Date(Date.now() - 86_400_000)

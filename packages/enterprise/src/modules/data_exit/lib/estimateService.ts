@@ -1,11 +1,12 @@
 import type { AwilixContainer } from 'awilix'
-import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
+import type { DataExitProfile, DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import type { DataExitEstimateSnapshot } from '../data/entities'
 import { estimatePlan, type DataExitEstimateResult } from './estimator'
 import { createRowDecryptor, createStrategyContextFactory, loadDataExitPlan } from './runtime'
 
 export type EstimateInput = {
   scope: DataExitScope
+  profile?: DataExitProfile
   moduleIds: readonly string[] | null
   includeFiles: boolean
   partSizeBytes: number
@@ -15,7 +16,13 @@ export async function computeDataExitEstimate(
   container: AwilixContainer,
   input: EstimateInput,
 ): Promise<DataExitEstimateResult & { skippedTables: number }> {
-  const runtime = await loadDataExitPlan(container, { scope: input.scope, moduleIds: input.moduleIds })
+  const profile: DataExitProfile = input.profile ?? 'standard'
+  const runtime = await loadDataExitPlan(container, {
+    scope: input.scope,
+    profile,
+    includeFiles: input.includeFiles,
+    moduleIds: input.moduleIds,
+  })
   const decrypt = createRowDecryptor(container, runtime.em)
   const contextFactory = createStrategyContextFactory({
     container,
@@ -23,7 +30,7 @@ export async function computeDataExitEstimate(
     exec: runtime.exec,
     plan: runtime.plan,
     scope: input.scope,
-    mode: 'encrypted',
+    mode: profile === 'gdpr_return' ? 'plain' : 'encrypted',
     decrypt,
   })
   const result = await estimatePlan({

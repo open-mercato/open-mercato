@@ -6,7 +6,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { moneyFromColumns } from '@open-mercato/shared/lib/db/moneyColumns'
-import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { moneyInputSchema, serializeMoney } from '@open-mercato/shared/lib/money'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -32,7 +32,53 @@ type RouteContext = { params: Promise<{ id: string }> | { id: string } }
 
 const paramsSchema = z.object({ id: z.string().uuid() })
 
-export function serializeLedgerEntry(entry: CustomerCreditLedgerEntry) {
+export function resolveLedgerEntryOrderId(
+  entry: CustomerCreditLedgerEntry,
+  relatedReserveOrderIds?: ReadonlyMap<string, string | null>,
+): string | null {
+  if (entry.linkedOrderId) return entry.linkedOrderId
+  if (entry.sourceType === 'order' && entry.sourceId) return entry.sourceId
+  if (entry.relatedEntryId) return relatedReserveOrderIds?.get(entry.relatedEntryId) ?? null
+  return null
+}
+
+export async function loadRelatedReserveOrderIds(
+  em: EntityManager,
+  entries: CustomerCreditLedgerEntry[],
+  account: { id: string; tenantId: string; organizationId: string },
+): Promise<Map<string, string | null>> {
+  const relatedIds = Array.from(
+    new Set(
+      entries
+        .filter((entry) => !entry.linkedOrderId && !(entry.sourceType === 'order' && entry.sourceId) && entry.relatedEntryId)
+        .map((entry) => entry.relatedEntryId as string),
+    ),
+  )
+  const orderIds = new Map<string, string | null>()
+  if (!relatedIds.length) return orderIds
+  const related = await findWithDecryption(
+    em,
+    CustomerCreditLedgerEntry,
+    {
+      id: { $in: relatedIds },
+      entryType: 'reserve',
+      creditAccountId: account.id,
+      tenantId: account.tenantId,
+      organizationId: account.organizationId,
+    },
+    undefined,
+    { tenantId: account.tenantId, organizationId: account.organizationId },
+  )
+  for (const reserve of related) {
+    orderIds.set(reserve.id, resolveLedgerEntryOrderId(reserve))
+  }
+  return orderIds
+}
+
+export function serializeLedgerEntry(
+  entry: CustomerCreditLedgerEntry,
+  relatedReserveOrderIds?: ReadonlyMap<string, string | null>,
+) {
   return {
     id: entry.id,
     creditAccountId: entry.creditAccountId,
@@ -48,6 +94,7 @@ export function serializeLedgerEntry(entry: CustomerCreditLedgerEntry) {
     createdByUserId: entry.createdByUserId ?? null,
     note: entry.note ?? null,
     createdAt: entry.createdAt instanceof Date ? entry.createdAt.toISOString() : null,
+    orderId: resolveLedgerEntryOrderId(entry, relatedReserveOrderIds),
   }
 }
 
@@ -83,8 +130,9 @@ export async function GET(req: Request, context: RouteContext) {
       { orderBy: { createdAt: 'desc', id: 'desc' }, limit: pageSize, offset: (page - 1) * pageSize },
       { tenantId: account.tenantId, organizationId: account.organizationId },
     )
+    const relatedReserveOrderIds = await loadRelatedReserveOrderIds(em, entries, account)
     return NextResponse.json({
-      items: entries.map(serializeLedgerEntry),
+      items: entries.map((entry) => serializeLedgerEntry(entry, relatedReserveOrderIds)),
       total,
       page,
       pageSize,
@@ -116,6 +164,7 @@ const ledgerEntrySchema = z.object({
   createdByUserId: z.string().uuid().nullable(),
   note: z.string().nullable(),
   createdAt: z.string().nullable(),
+  orderId: z.string().uuid().nullable(),
 })
 
 const ledgerListResponseSchema = z.object({
@@ -135,7 +184,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List the ledger entries of a credit account',
       description:
-        'Read-only, newest first, pageSize at most 100. amount and balanceAfter are MoneyInput values in the account currency. An account outside the caller\'s organization scope answers 404 with the same body as an unknown id.',
+        'Read-only, newest first, pageSize at most 100. amount and balanceAfter are MoneyInput values in the account currency. orderId is the order an entry belongs to: its linkedOrderId, else sourceId when sourceType is order, else the linkedOrderId of the reservation relatedEntryId names, else null. An account outside the caller\'s organization scope answers 404 with the same body as an unknown id.',
       query: customerCreditLedgerListQuerySchema,
       responses: [{ status: 200, description: 'Ledger page', schema: ledgerListResponseSchema }],
       errors: [

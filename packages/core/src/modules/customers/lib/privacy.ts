@@ -46,6 +46,7 @@ import {
   CustomerTodoLink,
 } from '../data/entities'
 import { normalizePhoneLookupDigits, personPhoneHashCandidates } from './personPhoneLookup'
+import { applyRelationshipHealth } from './relationshipHealth'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SCAN_BATCH_SIZE = 500
@@ -506,6 +507,7 @@ export function createCustomersPrivacyHandler(
               status: person.status ?? null,
               lifecycleStage: person.lifecycleStage ?? null,
               source: person.source ?? null,
+              relationshipHealth: person.relationshipHealth ?? null,
               isActive: person.isActive,
               createdAt: toIso(person.createdAt),
               updatedAt: toIso(person.updatedAt),
@@ -529,6 +531,8 @@ export function createCustomersPrivacyHandler(
             timezone: p.timezone ?? null,
             linkedInUrl: p.linkedInUrl ?? null,
             twitterUrl: p.twitterUrl ?? null,
+            doNotContact: p.doNotContact === true,
+            doNotEmail: p.doNotEmail === true,
             createdAt: toIso(p.createdAt),
             updatedAt: toIso(p.updatedAt),
           })),
@@ -1041,6 +1045,7 @@ export function createCustomersPrivacyHandler(
               managedEntity.description = null
               managedEntity.primaryEmail = null
               managedEntity.primaryEmailHash = null
+              applyRelationshipHealth(managedEntity, null)
               managedEntity.primaryPhone = null
               managedEntity.primaryPhoneDigitsHash = null
               managedEntity.nextInteractionName = null
@@ -1074,10 +1079,18 @@ export function createCustomersPrivacyHandler(
       if (cache && rootRef && !result.blockers?.length) {
         await invalidateCrudCache(
           { resolve: () => cache } as never,
-          'customers.people',
+          'customers.person',
           { id: rootRef.recordId, organizationId: rootRef.organizationId, tenantId: request.scope.tenantId },
           request.scope.tenantId,
           'privacy_erase',
+          [
+            'customers.people',
+            'customers.address',
+            'customers.comment',
+            'customers.activity',
+            'customers.interaction',
+            'customers.deal',
+          ],
         ).catch((error: unknown) => {
           getTelemetryRuntime()?.reportError(error, {
             module: 'customers',

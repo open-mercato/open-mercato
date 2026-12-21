@@ -3,6 +3,7 @@ import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
+import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 import {
   COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID,
   type IngestInboundMessageInput,
@@ -458,7 +459,7 @@ async function markRequiresReauth(
 ): Promise<void> {
   const committed = await writePollFailure(em, channel, scope, startingProgress, (current) => {
     current.lastError = reason
-    current.status = 'requires_reauth'
+    bumpChannelLifecycleGeneration(current, { status: 'requires_reauth' })
   })
   if (!committed) return
   await emitCommunicationChannelsEvent(
@@ -509,7 +510,7 @@ async function commitPollProgress(
     if (!sameInboundSourcesVersion(startingProgress, locked)) return false
     locked.lastPolledAt = new Date()
     if (locked.status === 'connected' || locked.status === 'error') {
-      locked.status = 'connected'
+      bumpChannelLifecycleGeneration(locked, { status: 'connected' })
       if (locked.lastError) locked.lastError = null
       if (sourceIssues.length > 0) locked.lastError = formatInboundSourceIssuesError(sourceIssues)
     }
@@ -570,7 +571,7 @@ async function handlePollError(
   // Permanent or attempts exhausted — mark channel as error and stop the loop.
   await writePollFailure(em, channel, scope, startingProgress, (current) => {
     current.lastError = classification.message
-    current.status = 'error'
+    bumpChannelLifecycleGeneration(current, { status: 'error' })
   })
 }
 

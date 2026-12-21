@@ -18,6 +18,7 @@ jest.mock('../editor/useEventTypeCatalog', () => ({
   useEventTypeCatalog: () => ({ status: 'ready', items: catalog, retry: jest.fn() }),
 }))
 jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
+  InjectionSpot: () => null,
   useInjectionWidgets: () => ({ widgets: [], loading: false, error: null }),
 }))
 jest.mock('../editor/useCalendarCustomFields', () => ({

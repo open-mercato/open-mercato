@@ -264,6 +264,51 @@ export type QueueJobScope = {
   jobTypes?: readonly string[]
 }
 
+/**
+ * Options for pruning expired failed queue artifacts (`Queue.pruneFailed`).
+ */
+export type PruneFailedOptions = {
+  /** When true, inspects and reports eligible entries without deleting anything. */
+  dryRun?: boolean
+  /**
+   * Override the retention window in hours (`0` or `null` disables age-based pruning).
+   * Omit to read `QUEUE_FAILED_JOB_RETENTION_HOURS` (default 168 hours).
+   */
+  retentionHours?: number | null
+  /** Reference wall-clock time for cutoff calculation (defaults to `new Date()`). */
+  now?: Date
+  /** Maximum candidate entries to scan in one bounded sweep (defaults to 5000). */
+  maxScan?: number
+  /** Maximum wall-clock duration in milliseconds for one bounded sweep (defaults to 30000). */
+  timeBudgetMs?: number
+}
+
+/**
+ * Summary returned by `Queue.pruneFailed`.
+ */
+export type PruneFailedResult = {
+  /** Queue name that was swept. */
+  queue: string
+  /** Strategy that performed the sweep. */
+  strategy: QueueStrategyType
+  /** Effective retention window in hours, or `null` when age-based pruning is disabled (`0`). */
+  retentionHours: number | null
+  /** ISO cutoff timestamp used for eligibility, or `null` when disabled. */
+  cutoff: string | null
+  /** Whether the sweep ran in dry-run mode (no removals performed). */
+  dryRun: boolean
+  /** Number of candidate entries (failed jobs or owned quarantine files) inspected. */
+  scanned: number
+  /** Number of inspected entries older than the cutoff and eligible for removal. */
+  eligible: number
+  /** Number of entries actually removed (`0` on dry-run or when disabled). */
+  removed: number
+  /** Number of old entries preserved because they are unacknowledged abandoned jobs. */
+  skippedUnacknowledgedAbandoned: number
+  /** True when the sweep stopped early due to `maxScan`, `timeBudgetMs`, or shutdown. */
+  truncated: boolean
+}
+
 // ============================================================================
 // Introspection Types (Queue Status Dashboard — payload-free unless noted)
 // ============================================================================
@@ -395,6 +440,18 @@ export interface Queue<T = unknown> {
    * cancellation/heartbeat contracts for in-flight work.
    */
   removeQueuedJobsByScope?(scope: QueueJobScope): Promise<{ removed: number }>
+
+  /**
+   * Prune expired failed artifacts according to `QUEUE_FAILED_JOB_RETENTION_HOURS`.
+   *
+   * - Async (BullMQ): removes failed jobs whose `finishedOn` is older than the retention cutoff,
+   *   skipping unacknowledged abandoned jobs (`metadata.abandonReportedAt` absent) and preserving
+   *   pending, active, delayed/retryable, and completed jobs.
+   * - Local: deletes owned `queue.corrupted.*.json` quarantine files in this queue's directory
+   *   whose modification time is older than the retention cutoff.
+   * - Returns a no-op result (`removed: 0`) when retention is set to `0` (count-only mode).
+   */
+  pruneFailed?(options?: PruneFailedOptions): Promise<PruneFailedResult>
 
   /**
    * Close the queue and release resources.

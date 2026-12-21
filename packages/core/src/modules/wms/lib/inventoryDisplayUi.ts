@@ -16,6 +16,16 @@ const MOVEMENT_TYPE_FALLBACKS: Record<string, string> = {
   ship: 'Ship',
 }
 
+const LOCATION_TYPE_FALLBACKS: Record<string, string> = {
+  zone: 'Zone',
+  aisle: 'Aisle',
+  rack: 'Rack',
+  bin: 'Bin',
+  slot: 'Slot',
+  dock: 'Dock',
+  staging: 'Staging',
+}
+
 const RESERVATION_SOURCE_TYPE_FALLBACKS: Record<string, string> = {
   order: 'Sales order',
   transfer: 'Transfer',
@@ -34,6 +44,7 @@ const REFERENCE_TYPE_FALLBACKS: Record<string, string> = {
 
 const RESERVATION_STATUS_FALLBACKS: Record<string, string> = {
   active: 'Active',
+  allocated: 'Allocated',
   released: 'Released',
   fulfilled: 'Fulfilled',
 }
@@ -113,6 +124,18 @@ export function inventoryMovementTypeLabel(type: string, t: InventoryDisplayTran
   )
 }
 
+export function inventoryLocationTypeLabel(
+  type: string | null | undefined,
+  t: InventoryDisplayTranslator,
+): string {
+  const normalized = type?.trim() ?? ''
+  if (!normalized) return '—'
+  return t(
+    `wms.backend.location.types.${normalized}`,
+    LOCATION_TYPE_FALLBACKS[normalized] ?? normalized,
+  )
+}
+
 export function inventoryReservationSourceTypeLabel(
   sourceType: string,
   t: InventoryDisplayTranslator,
@@ -144,6 +167,15 @@ export function inventoryReservationStatusLabel(status: string, t: InventoryDisp
     `wms.backend.inventory.reservationStatuses.${normalized}`,
     RESERVATION_STATUS_FALLBACKS[normalized] ?? normalized,
   )
+}
+
+export function resolveInventoryReservationDisplayStatus(row: {
+  status?: string | null
+  allocation_state?: string | null
+}): string {
+  const status = (row.status ?? '').trim().toLowerCase()
+  if (status === 'active' && row.allocation_state === 'allocated') return 'allocated'
+  return status
 }
 
 export function inventoryRotationStrategyLabel(strategy: string, t: InventoryDisplayTranslator): string {

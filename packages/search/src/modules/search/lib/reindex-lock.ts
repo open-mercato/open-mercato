@@ -90,6 +90,24 @@ function buildScope(
   }
 }
 
+export async function getActiveVectorReindexGeneration(
+  db: QueryExecutorProvider,
+  tenantId: string,
+  organizationId: string | null,
+  queuedAt: string,
+): Promise<string | null> {
+  const { rows: [lock] } = await sql<{ generation: string }>`
+    select started_at::text as generation
+    from entity_index_jobs
+    where entity_type = ${LOCK_ENTITY_TYPES.vector}
+      and tenant_id is not distinct from ${tenantId}
+      and organization_id is not distinct from ${organizationId}
+      and partition_index is null and partition_count is null
+      and finished_at is null and started_at <= ${queuedAt}::timestamptz
+  `.execute(db)
+  return lock?.generation ?? null
+}
+
 export async function getActiveFulltextReindexLock(
   db: QueryExecutorProvider,
   tenantId: string,

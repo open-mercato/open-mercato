@@ -1,8 +1,12 @@
 /** @jest-environment node */
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import '@open-mercato/core/modules/customer_accounts/commands'
 
+import { LockMode } from '@mikro-orm/core'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import polish from '../../../../i18n/pl.json'
 import { GET, PUT, DELETE } from '../[id]'
 
@@ -23,6 +27,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 const mockEm = {
+  transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
   findOne: jest.fn(),
   count: jest.fn(async () => 0),
   nativeUpdate: jest.fn(async () => undefined),
@@ -33,6 +38,7 @@ const mockRbacService = { userHasAllFeatures: jest.fn(async () => true) }
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
+    if (token === 'commandBus') return new CommandBus()
     if (token === 'rbacService') return mockRbacService
     return null
   }),
@@ -91,9 +97,20 @@ describe('customer_accounts admin role optimistic locking', () => {
 
     expect((await handler(request(method, CURRENT_VERSION, body), params)).status).toBe(200)
     expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledWith('user-1', [feature], scope)
-    expect(mockEm.findOne).toHaveBeenCalledWith(CustomerRole, { id: ROLE_ID, ...scope, deletedAt: null })
-    if (method !== 'GET') {
+    const roleFilter = { id: ROLE_ID, ...scope, deletedAt: null }
+    if (method === 'GET') {
+      expect(mockEm.findOne).toHaveBeenCalledWith(CustomerRole, roleFilter)
+    } else {
+      expect(mockEm.findOne).toHaveBeenCalledWith(CustomerRole, roleFilter, {
+        lockMode: LockMode.PESSIMISTIC_WRITE,
+        refresh: true,
+      })
       expect(mockEm.nativeUpdate).toHaveBeenCalledWith(CustomerRole, { id: ROLE_ID, ...scope }, expect.anything())
+      expect(emitCustomerAccountsEvent).toHaveBeenCalledWith(
+        method === 'PUT' ? 'customer_accounts.role.updated' : 'customer_accounts.role.deleted',
+        expect.objectContaining({ id: ROLE_ID, ...scope }),
+        scope,
+      )
     }
   })
 
@@ -174,6 +191,19 @@ describe('customer_accounts admin role optimistic locking', () => {
     expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
   })
 
+  it('PUT accepts a matching legacy-role creation version and returns its next version', async () => {
+    const createdAt = new Date(CURRENT_VERSION)
+    mockEm.findOne.mockResolvedValue({ id: ROLE_ID, createdAt, updatedAt: null })
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(createdAt.getTime())
+    try {
+      const response = await PUT(request('PUT', CURRENT_VERSION, { name: 'Fresh' }), params)
+      expect(response.status).toBe(200)
+      expect((await response.json()).updatedAt).toBe(new Date(createdAt.getTime() + 1).toISOString())
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('DELETE localizes the default-role refusal without mutating the role', async () => {
     mockEm.findOne.mockResolvedValueOnce({ id: ROLE_ID, isDefault: true })
 
@@ -216,15 +246,12 @@ describe('customer_accounts admin role optimistic locking', () => {
     const res = await invoke()
 
     expect(res.status).toBe(404)
-    expect(mockEm.findOne).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
+    expect(mockEm.findOne.mock.calls[0][1]).toEqual(expect.objectContaining({
         id: ROLE_ID,
         tenantId: TENANT_ID,
         organizationId: ORGANIZATION_ID,
         deletedAt: null,
-      }),
-    )
+      }))
     expect(mockEm.count).not.toHaveBeenCalled()
     expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
   })

@@ -14,6 +14,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { logDataExport } from '@open-mercato/shared/lib/crud/export-audit'
 import { buildJsonExportDisposition } from '../../../../lib/export-filename'
 import { ExportService, ExportServiceError, isExportServiceError } from '../../../../services/export-service'
 import {
@@ -71,7 +72,19 @@ export async function GET(
       })
     }
     const filename = `forms-submission-${submissionId}.json`
-    return new NextResponse(JSON.stringify(document, null, 2), {
+    const body = JSON.stringify(document, null, 2)
+    await logDataExport({
+      container,
+      auth,
+      tenantId: auth.tenantId,
+      organizationId: auth.orgId,
+      resourceKind: 'forms:form_submission',
+      format: 'json',
+      scope: 'full',
+      rowCount: submissionIds.length,
+      filtered: true,
+    })
+    return new NextResponse(body, {
       status: 200,
       headers: {
         'content-type': 'application/json; charset=utf-8',

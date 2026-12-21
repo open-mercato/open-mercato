@@ -10,11 +10,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import {
+  generateModuleRegistries,
   resetConventionWarnings,
+  warnIfAppModuleMissingPrivacyDeclaration,
   warnIfConventionFileImportsCommands,
   warnIfPageMetaMissingMetadataExport,
   warnIfRegisterCommandNotAtImportTime,
 } from '../module-registry'
+import type { PackageResolver } from '../../resolver'
 import { warnIfDiMissingRegisterExport } from '../module-di'
 
 let tmpDir: string
@@ -188,5 +191,143 @@ describe('warning volume', () => {
     ].join('\n'))
     warn(file)
     expect(warnSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('app module missing privacy.ts warning', () => {
+  function writeModuleFile(relPath: string, contents: string): string {
+    const filePath = path.join(tmpDir, relPath)
+    fs.mkdirSync(path.dirname(filePath), { recursive: true })
+    fs.writeFileSync(filePath, contents, 'utf8')
+    return filePath
+  }
+
+  it('warns once when an app module snapshot defines tables and has no privacy.ts', () => {
+    const moduleDir = path.join(tmpDir, 'bookings')
+    writeModuleFile(
+      'bookings/migrations/.snapshot-open-mercato.json',
+      JSON.stringify({ tables: [{ name: 'bookings' }, { name: 'booking_resources' }] }),
+    )
+
+    warnIfAppModuleMissingPrivacyDeclaration('bookings', moduleDir)
+    warnIfAppModuleMissingPrivacyDeclaration('bookings', moduleDir)
+
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+    expect(warnings()).toContain('App module "bookings"')
+    expect(warnings()).toContain('booking_resources, bookings')
+    expect(warnings()).toContain('privacy.ts')
+  })
+
+  it('warns when an app module declares @Entity ORM models before a snapshot exists', () => {
+    const moduleDir = path.join(tmpDir, 'rentals')
+    writeModuleFile(
+      'rentals/data/entities.ts',
+      "import { Entity } from '@mikro-orm/core'\n@Entity({ tableName: 'rentals' })\nexport class Rental {}\n",
+    )
+
+    warnIfAppModuleMissingPrivacyDeclaration('rentals', moduleDir)
+
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+    expect(warnings()).toContain('App module "rentals"')
+    expect(warnings()).toContain('ORM entities')
+    expect(warnings()).toContain('privacy.ts')
+  })
+
+  it('warns for tableless app modules and respects existing declarations and quiet mode', () => {
+    const declaredDir = path.join(tmpDir, 'declared')
+    writeModuleFile('declared/migrations/.snapshot-open-mercato.json', JSON.stringify({ tables: [{ name: 'items' }] }))
+    writeModuleFile('declared/privacy.ts', 'export default { dataClasses: [], exemptTables: { items: { reason: "x" } } }\n')
+    warnIfAppModuleMissingPrivacyDeclaration('declared', declaredDir)
+
+    const emptySnapshotDir = path.join(tmpDir, 'empty_mod')
+    writeModuleFile('empty_mod/migrations/.snapshot-open-mercato.json', JSON.stringify({ tables: [] }))
+    warnIfAppModuleMissingPrivacyDeclaration('empty_mod', emptySnapshotDir)
+
+    const malformedSnapshotDir = path.join(tmpDir, 'broken_mod')
+    writeModuleFile('broken_mod/migrations/.snapshot-open-mercato.json', '{not-json')
+    warnIfAppModuleMissingPrivacyDeclaration('broken_mod', malformedSnapshotDir)
+
+    const quietDir = path.join(tmpDir, 'quiet_mod')
+    writeModuleFile('quiet_mod/migrations/.snapshot-open-mercato.json', JSON.stringify({ tables: [{ name: 'q' }] }))
+    warnIfAppModuleMissingPrivacyDeclaration('quiet_mod', quietDir, true)
+
+    expect(warnSpy).toHaveBeenCalledTimes(2)
+    expect(warnings()).toContain('App module "empty_mod"')
+    expect(warnings()).toContain('App module "broken_mod"')
+  })
+
+  it('emits one non-fatal warning per offending app module during generateModuleRegistries and ignores package modules', async () => {
+    const appRoot = path.join(tmpDir, 'app')
+    const outDir = path.join(appRoot, '.mercato', 'generated')
+    const bookingsAppDir = path.join(appRoot, 'src', 'modules', 'bookings')
+    const declaredAppDir = path.join(appRoot, 'src', 'modules', 'declared_app')
+    const pkgDir = path.join(tmpDir, 'pkg', 'src', 'modules', 'core_pkg')
+
+    writeModuleFile('app/src/modules/bookings/index.ts', "export const metadata = { name: 'bookings' }\n")
+    writeModuleFile(
+      'app/src/modules/bookings/migrations/.snapshot-open-mercato.json',
+      JSON.stringify({ tables: [{ name: 'bookings' }] }),
+    )
+
+    writeModuleFile('app/src/modules/declared_app/data-exit.ts', 'export default {}\n')
+    writeModuleFile('app/src/modules/declared_app/index.ts', "export const metadata = { name: 'declared_app' }\n")
+    writeModuleFile(
+      'app/src/modules/declared_app/migrations/.snapshot-open-mercato.json',
+      JSON.stringify({ tables: [{ name: 'declared_items' }] }),
+    )
+    writeModuleFile(
+      'app/src/modules/declared_app/privacy.ts',
+      'export default { dataClasses: [], exemptTables: { declared_items: { reason: "No PII" } } }\n',
+    )
+
+    writeModuleFile('pkg/src/modules/core_pkg/index.ts', "export const metadata = { name: 'core_pkg' }\n")
+    writeModuleFile(
+      'pkg/src/modules/core_pkg/migrations/.snapshot-open-mercato.json',
+      JSON.stringify({ tables: [{ name: 'core_items' }] }),
+    )
+
+    const enabled = [
+      { id: 'bookings', from: '@app' },
+      { id: 'declared_app', from: '@app' },
+      { id: 'core_pkg', from: '@open-mercato/core' },
+    ]
+    const resolver = {
+      isMonorepo: () => false,
+      getRootDir: () => appRoot,
+      getAppDir: () => appRoot,
+      getOutputDir: () => outDir,
+      getModulesConfigPath: () => path.join(appRoot, 'src', 'modules.ts'),
+      loadEnabledModules: () => enabled,
+      getModulePaths: (entry: { id: string; from?: string }) => {
+        if (entry.id === 'bookings') return { appBase: bookingsAppDir, pkgBase: bookingsAppDir }
+        if (entry.id === 'declared_app') return { appBase: declaredAppDir, pkgBase: declaredAppDir }
+        return { appBase: path.join(appRoot, 'src', 'modules', 'core_pkg'), pkgBase: pkgDir }
+      },
+      getModuleImportBase: (entry: { id: string; from?: string }) => ({
+        appBase: `../../src/modules/${entry.id}`,
+        pkgBase: entry.from === '@app' ? `../../src/modules/${entry.id}` : `@open-mercato/core/modules/${entry.id}`,
+      }),
+      getPackageOutputDir: () => outDir,
+      getPackageRoot: () => path.join(tmpDir, 'pkg'),
+      discoverPackages: () => [],
+    } as unknown as PackageResolver
+
+    const results = await generateModuleRegistries({ resolver, quiet: false })
+
+    expect(results.every((result) => result.errors.length === 0)).toBe(true)
+    const dataExitWarnings = warnSpy.mock.calls
+      .map(([message]) => String(message))
+      .filter((message) => message.includes('data-exit.ts'))
+    expect(dataExitWarnings).toHaveLength(1)
+    expect(dataExitWarnings[0]).toContain('App module "bookings"')
+
+    const privacyWarnings = warnSpy.mock.calls
+      .map((call) => String(call[0]))
+      .filter((message) => message.includes('privacy.ts'))
+    expect(privacyWarnings).toHaveLength(1)
+    expect(privacyWarnings[0]).toContain('App module "bookings"')
+    expect(privacyWarnings[0]).toContain('bookings')
+    expect(privacyWarnings[0]).not.toContain('declared_app')
+    expect(privacyWarnings[0]).not.toContain('core_pkg')
   })
 })

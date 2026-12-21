@@ -60,6 +60,8 @@ export type ActivitiesSectionProps = {
   excludeInteractionType?: string | null
   /** Sends the search term and a sort choice to the interactions API, shows the sort control and surfaces failed interaction loads as an error with retry. Callers that omit it keep the local filter over loaded rows. */
   serverHistoryControls?: boolean
+  /** When true on a person timeline, also includes interactions referencing this person in linked_entities. */
+  includeLinked?: boolean
 }
 
 type HistorySortMode = 'recent' | 'title-asc' | 'title-desc'
@@ -99,7 +101,7 @@ function normalizeLegacyActivity(activity: ActivitySummary): InteractionSummary 
     dealTitle: activity.dealTitle ?? null,
     customValues: activity.customValues ?? null,
     createdAt: activity.createdAt,
-    updatedAt: activity.createdAt,
+    updatedAt: activity.updatedAt ?? activity.createdAt,
   }
 }
 
@@ -183,6 +185,7 @@ export function ActivitiesSection({
   excludeInteractionType = 'task',
   canViewLegacyActivities = true,
   serverHistoryControls = false,
+  includeLinked = false,
 }: ActivitiesSectionProps) {
   const t = useT()
   const { payload: chrome, isReady: isChromeReady } = useBackendChrome()
@@ -194,6 +197,7 @@ export function ActivitiesSection({
   const [serverSearchTerm, setServerSearchTerm] = React.useState('')
   const [sortMode, setSortMode] = React.useState<HistorySortMode>('recent')
   const [loadFailed, setLoadFailed] = React.useState(false)
+  const [loadedRefreshKey, setLoadedRefreshKey] = React.useState(refreshKey)
   const [activities, setActivities] = React.useState<InteractionSummary[]>([])
   const [loading, setLoading] = React.useState(false)
   const [hasMore, setHasMore] = React.useState(false)
@@ -268,6 +272,7 @@ export function ActivitiesSection({
       if (excludeInteractionType && !filterTypes.includes(excludeInteractionType)) {
         canonicalParams.set('excludeInteractionType', excludeInteractionType)
       }
+      if (includeLinked) canonicalParams.set('includeLinked', 'true')
       if (dealId) canonicalParams.set('dealId', dealId)
       if (filterTypes.length > 0) canonicalParams.set('type', filterTypes.join(','))
       if (filterDateFrom) canonicalParams.set('from', filterDateFrom)
@@ -314,6 +319,7 @@ export function ActivitiesSection({
       const canonicalHasMore = browsedPages.hasMore || Boolean(searchedPages?.hasMore)
 
       if (useCanonicalInteractions || !canViewLegacyActivities) {
+        setLoadedRefreshKey(refreshKey)
         setActivities(sortHistoryActivities(canonicalItems, sortMode))
         setHasMore(canonicalHasMore)
         return
@@ -366,6 +372,7 @@ export function ActivitiesSection({
           merged.push(item)
         }
       }
+      setLoadedRefreshKey(refreshKey)
       setActivities(sortHistoryActivities(merged, sortMode))
       setHasMore(canonicalHasMore || legacyTotalPages > loadedPages)
     } catch (error) {
@@ -378,7 +385,7 @@ export function ActivitiesSection({
     } finally {
       if (!isStale()) setLoading(false)
     }
-  }, [canViewLegacyActivities, dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, loadedPages, useCanonicalInteractions, refreshKey, serverHistoryControls, serverSearchTerm, sortMode])
+  }, [canViewLegacyActivities, dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, includeLinked, loadedPages, useCanonicalInteractions, refreshKey, serverHistoryControls, serverSearchTerm, sortMode])
 
   React.useEffect(() => {
     setLoadedPages(1)
@@ -565,7 +572,7 @@ export function ActivitiesSection({
         <>
           <ActivityTimeline
             activities={visibleActivities}
-            onEdit={onEditActivity}
+            onEdit={loadedRefreshKey === refreshKey ? onEditActivity : undefined}
             onMarkDone={readOnly ? undefined : handleMarkDone}
             onDelete={readOnly ? undefined : deleteActivity}
             canDelete={canDeleteActivity}

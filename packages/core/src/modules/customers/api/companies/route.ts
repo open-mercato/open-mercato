@@ -1,10 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
-  CustomerCompanyProfile,
   CustomerDealCompanyLink,
   CustomerEntity,
   CustomerPersonCompanyLink,
@@ -28,7 +28,13 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUuidListParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { PROFILE_PRESENCE_ALIAS, scopeCompanyProfileFilters } from '../../lib/companyProfileFilters'
 import { expandCreatedAtDayRules } from '../../lib/createdAtDayFilter'
+import {
+  applyRelationshipHealthFilters,
+  relationshipHealthFilterDescription,
+  relationshipHealthQuerySchema,
+} from '../../lib/relationshipHealthFilter'
 import {
   createCustomersCrudOpenApi,
   createPagedListResponseSchema,
@@ -40,6 +46,7 @@ import {
   withCustomerPersonCompanyLinkScope,
   withScopedCustomerDealLinkWhere,
 } from '../../lib/personCompanyLinkTable'
+import { bindCompanyMutationScope } from './mutationScope'
 import { normalizeCompanyProfilePayload } from './payload'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
@@ -47,7 +54,7 @@ import type { QueryJoinEdge } from '@open-mercato/shared/lib/query/types'
 import { COMPANY_HIERARCHY_CONFLICT_CODE } from '../../lib/companyHierarchy'
 import {
   hasCompanyRelationshipTypeFilterRule,
-  loadRelationshipTypesByCompanyIds,
+  loadCompanyListBatch,
   rewriteCompanyRelationshipTypeFilterRules,
 } from '../../lib/companyRelationshipTypes'
 import { COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD } from '../../lib/companyRelationshipTypeConstants'
@@ -68,6 +75,7 @@ const listSchema = z
     sortDir: z.enum(['asc', 'desc']).optional(),
     status: z.string().optional(),
     lifecycleStage: z.string().optional(),
+    relationshipHealth: relationshipHealthQuerySchema,
     source: z.string().optional(),
     hasEmail: z.string().optional(),
     hasPhone: z.string().optional(),
@@ -121,6 +129,15 @@ const companyListJoins = (): QueryJoinEdge[] => [
   },
   {
     alias: 'company_hierarchy',
+    entityId: E.customers.customer_company_profile,
+    table: 'customer_companies',
+    from: { field: 'id' },
+    to: { field: 'entity_id' },
+    type: 'left',
+  },
+  {
+    alias: PROFILE_PRESENCE_ALIAS,
+    entityId: E.customers.customer_company_profile,
     table: 'customer_companies',
     from: { field: 'id' },
     to: { field: 'entity_id' },
@@ -139,6 +156,7 @@ const companyListFields = [
   'status',
   'is_active',
   'lifecycle_stage',
+  'relationship_health',
   'source',
   'next_interaction_at',
   'next_interaction_name',
@@ -183,6 +201,7 @@ const crud = makeCrudRoute({
   },
   list: {
     schema: listSchema,
+    disableListCache: true,
     entityId: E.customers.customer_entity,
     fields: companyListFields,
     advancedFilterFields: companyAdvancedFilterFields,
@@ -208,7 +227,9 @@ const crud = makeCrudRoute({
       if (query.id) filters.id = { $eq: query.id }
       if (query.exactOrganizationId) filters.organization_id = { $eq: query.exactOrganizationId }
       if (query.exactTenantId) filters.tenant_id = { $eq: query.exactTenantId }
-      if (query.parentCompanyId) filters['company_hierarchy.parent_company_id'] = { $eq: query.parentCompanyId }
+      if (query.parentCompanyId) {
+        filters['company_hierarchy.parent_company_id'] = { $eq: query.parentCompanyId }
+      }
       if (query.search) {
         const matchingIds = ctx
           ? await resolveListSearchEntityIds({
@@ -393,7 +414,12 @@ const crud = makeCrudRoute({
           logger.warn('custom field filter resolution failed; falling back to base filters', { component: 'companies.list', err })
         }
       }
-      return ctx ? mergeAdvancedFilterTree(filters, advancedFilterTree) : filters
+      await applyRelationshipHealthFilters(filters, advancedFilterTree, query.relationshipHealth)
+      if (!ctx) return filters
+      const merged = mergeAdvancedFilterTree(filters, advancedFilterTree)
+      return query.parentCompanyId || advancedFilterTree
+        ? scopeCompanyProfileFilters(merged, ctx, routeMetadata.GET.requireFeatures)
+        : merged
     },
     customFieldSources: [
       {
@@ -428,6 +454,7 @@ const crud = makeCrudRoute({
         const scoped = withScopedPayload(raw ?? {}, ctx, translate)
         const { base, custom } = splitCustomFieldPayload(scoped)
         const parsed = withExactAmounts(companyCreateSchema.parse(base), base, COMPANY_MONEY_FIELDS)
+        if (parsed.taxId || parsed.identifiers?.length) bindCompanyMutationScope(ctx, parsed.organizationId)
         return Object.keys(custom).length ? { ...parsed, customFields: custom } : parsed
       },
       response: ({ result }) => ({
@@ -444,6 +471,7 @@ const crud = makeCrudRoute({
         const scoped = withScopedPayload(raw ?? {}, ctx, translate, {
           organizationForbiddenError: () => notFound(translate('customers.errors.company_not_found', 'Company not found')),
         })
+        if (Object.hasOwn(scoped, 'identifiers')) throw badRequest(translate('customers.identifiers.errors.collection'))
         const normalized = normalizeCompanyProfilePayload(scoped, translate)
         const { base, custom } = splitCustomFieldPayload(normalized)
         const parsed = withExactAmounts(companyUpdateSchema.parse(base), base, COMPANY_MONEY_FIELDS)
@@ -489,31 +517,26 @@ const crud = makeCrudRoute({
       const tenantId = ctx.auth?.tenantId ?? null
       const em = ctx.container.resolve<EntityManager>('em')
       const organizationIds = ctx.organizationIds ?? null
-      const profilesByEntityId = new Map<string, CustomerCompanyProfile>()
-      const typesByEntityId = new Map<string, string[]>()
+      const profileAccess = resolveRouteRecordReadGuard(ctx.container, {
+        request: ctx.request,
+        auth: ctx.auth,
+        requiredFeatures: routeMetadata.GET.requireFeatures,
+        effectiveOrganizationId: ctx.selectedOrganizationId,
+      })
+      const profiles = new Map<string, Record<string, unknown>>()
+      const relationshipTypes = new Map<string, string[]>()
       for (let start = 0; tenantId && start < ids.length; start += COMPANY_HYDRATION_BATCH_SIZE) {
         const companyIds = ids.slice(start, start + COMPANY_HYDRATION_BATCH_SIZE)
-        const [profiles, types] = await Promise.all([
-          findWithDecryption(em, CustomerCompanyProfile, {
-            entity: { $in: companyIds },
-            tenantId,
-            ...(organizationIds === null ? {} : { organizationId: { $in: organizationIds } }),
-          }, { populate: ['entity'] }, { tenantId }),
-          loadRelationshipTypesByCompanyIds(em, { companyIds, tenantId, organizationIds }),
-        ])
-        for (const profile of profiles) profilesByEntityId.set(profile.entity.id, profile)
-        for (const [id, tokens] of types) typesByEntityId.set(id, tokens)
-      }
-
-      payload.items = items.map((item) => {
-        if (!item || typeof item !== 'object') return item
-        const record = item as Record<string, unknown>
-        const id = typeof record.id === 'string' ? record.id : ''
-        const profile = profilesByEntityId.get(id)
-        return {
-          ...record,
-          created_by_user_id: record.created_by_user_id ?? null,
-          ...(profile ? {
+        const companies = await loadCompanyListBatch(em, { companyIds, tenantId, organizationIds })
+        for (const company of companies) relationshipTypes.set(company.id, company.relationshipTypes)
+        const readable = await profileAccess.filterRows(
+          E.customers.customer_company_profile,
+          companies.flatMap(({ id, profile }) => profile ? [{ companyId: id, profile }] : []),
+          ({ profile }) => profile.id,
+        )
+        const projected = await profileAccess.projectRows(
+          E.customers.customer_company_profile,
+          readable.map(({ profile }) => ({
             legal_name: profile.legalName ?? null,
             brand_name: profile.brandName ?? null,
             domain: profile.domain ?? null,
@@ -522,9 +545,28 @@ const crud = makeCrudRoute({
             size_bucket: profile.sizeBucket ?? null,
             annual_revenue: profile.annualRevenue ?? null,
             tax_id: profile.taxId ?? null,
-          } : {}),
-          parent_company_id: profile?.parentCompanyId ?? null,
-          relationship_type: typesByEntityId.get(id) ?? [],
+            parent_company_id: profile.parentCompanyId ?? null,
+          })),
+        )
+        readable.forEach(({ companyId, profile }, index) => {
+          const fields = projected[index]
+          if (!fields) return
+          const parentId = fields.parent_company_id
+          profiles.set(companyId, parentId != null && parentId !== profile.parentCompanyId
+            ? { ...fields, parent_company_id: null }
+            : fields)
+        })
+      }
+
+      payload.items = items.map((item) => {
+        if (!item || typeof item !== 'object') return item
+        const { relationship_health_hash: _hash, relationshipHealthHash: _entityHash, ...record } = item as Record<string, unknown>
+        const id = typeof record.id === 'string' ? record.id : ''
+        return {
+          ...record,
+          created_by_user_id: record.created_by_user_id ?? null,
+          ...(profiles.get(id) ?? { parent_company_id: null }),
+          relationship_type: relationshipTypes.get(id) ?? [],
         }
       })
     },
@@ -551,6 +593,7 @@ const companyListItemSchema = z.object({
   primary_phone: z.string().nullable().optional(),
   status: z.string().nullable().optional(),
   lifecycle_stage: z.string().nullable().optional(),
+  relationship_health: z.string().nullable().optional(),
   source: z.string().nullable().optional(),
   next_interaction_at: z.string().nullable().optional(),
   next_interaction_name: z.string().nullable().optional(),
@@ -576,18 +619,18 @@ const companyCreateResponseSchema = z.object({
 export const openApi = createCustomersCrudOpenApi({
   resourceName: 'Company',
   pluralName: 'Companies',
-  description: 'Returns a paginated collection of companies in the authorized organization scope. Advanced filters on relationship_type accept has_any_of, has_all_of and has_none_of with 1–32 normalized tokens, or is_empty without a value. Other operators and filters that resolve to more than 20,000 company IDs return 400.',
+  description: `Returns a paginated collection of companies in the authorized organization scope. Advanced filters on relationship_type accept has_any_of, has_all_of and has_none_of with 1–32 normalized tokens, or is_empty without a value. Other operators and filters that resolve to more than 20,000 company IDs return 400. ${relationshipHealthFilterDescription}`,
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(companyListItemSchema),
   create: {
     schema: companyCreateSchema,
     responseSchema: companyCreateResponseSchema,
-    description: `Creates a company record and associated profile data. Send relationshipType as an array of normalized tokens. Omitting it or sending [] creates a company with no types. A null value or an unknown token returns 400. ${parentCompanyErrorsDescription}`,
+    description: `Creates a company and its profile. Supply up to 32 identifiers in the same transaction. An explicit taxId takes precedence over the first eligible tax identifier. A duplicate on this company returns 409 and invalid type-specific details return 422. Send relationshipType as an array of normalized tokens. Omitting it or sending [] creates a company with no types. A null value or an unknown token returns 400. ${parentCompanyErrorsDescription}`,
   },
   update: {
     schema: companyUpdateSchema,
     responseSchema: defaultOkResponseSchema,
-    description: `Updates company profile fields, tags, or custom attributes. Send relationshipType as an array of normalized tokens. Omitting it preserves the current types and [] clears them. A null value or an unknown new token returns 400. A stale company version returns 409. Send parentCompanyId as null to clear the parent. ${parentCompanyErrorsDescription}`,
+    description: `Updates company profile fields, tags, or custom attributes. Changing taxId updates only the primary tax identifier. Send individual changes to /customers/company-identifiers. Sending identifiers here returns 400. Send relationshipType as an array of normalized tokens. Omitting it preserves the current types and [] clears them. A null value or an unknown new token returns 400. A stale company version returns 409. Send parentCompanyId as null to clear the parent. ${parentCompanyErrorsDescription}`,
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),

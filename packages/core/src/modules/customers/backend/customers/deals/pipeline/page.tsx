@@ -2,6 +2,8 @@
 
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
+import { useDealStatusVocabulary } from '../../../../components/hooks/useDealStatusVocabulary'
+import { canonicalDealStatus } from '../../../../lib/dealStatus'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -430,6 +432,7 @@ export default function DealsKanbanPage(): React.ReactElement {
   const router = useRouter()
   const requestedPipelineId = useSearchParams()?.get('pipelineId')
   const scopeVersion = useOrganizationScopeVersion()
+  const { vocabulary } = useDealStatusVocabulary()
   const activeOrgId = useCurrentOrganization()?.id ?? null
   const staffEnabled = useModuleEnabled('staff') === true
   const queryClient = useQueryClient()
@@ -631,7 +634,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       pipelineId: selectedPipelineId,
       search: search.trim(),
       dealType: JSON.stringify(dealTypeParams),
-      status: statusFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
+      status: JSON.stringify(statusFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))),
       owners: ownerFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
       people: peopleFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
       companies: companyFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
@@ -1730,11 +1733,30 @@ export default function DealsKanbanPage(): React.ReactElement {
     setCustomizeOpen(true)
   }, [])
 
-  // "Reset to default" must clear every filter chip the operator may have set, otherwise
-  // the menu copy ("Clear filters and restore columns") is a lie. Previously only the
-  // status filter and sort were reset, which left the operator confused when other chips
-  // (pipeline, owner, people, companies, close date, currency, search) stayed populated.
-  const handleResetView = React.useCallback(() => {
+  const hasActiveFilters = React.useMemo(
+    () => (
+      statusFilters.length > 0
+      || dealTypeParams.length > 0
+      || currencyFilter !== null
+      || ownerFilters.length > 0
+      || peopleFilters.length > 0
+      || companyFilters.length > 0
+      || Boolean(closeDateFilter.from || closeDateFilter.to)
+      || search.trim().length > 0
+    ),
+    [
+      statusFilters,
+      dealTypeParams,
+      currencyFilter,
+      ownerFilters,
+      peopleFilters,
+      companyFilters,
+      closeDateFilter,
+      search,
+    ],
+  )
+
+  const handleClearFilters = React.useCallback(() => {
     setStatusFilters([])
     setDealTypeFilter({ mode: 'all' })
     setOwnerFilters([])
@@ -1743,8 +1765,16 @@ export default function DealsKanbanPage(): React.ReactElement {
     setCloseDateFilter({ from: null, to: null })
     setCurrencyFilter(null)
     setSearch('')
-    setSortBy(DEFAULT_SORT)
   }, [])
+
+  // "Reset to default" must clear every filter chip the operator may have set, otherwise
+  // the menu copy ("Clear filters and restore columns") is a lie. Previously only the
+  // status filter and sort were reset, which left the operator confused when other chips
+  // (pipeline, owner, people, companies, close date, currency, search) stayed populated.
+  const handleResetView = React.useCallback(() => {
+    handleClearFilters()
+    setSortBy(DEFAULT_SORT)
+  }, [handleClearFilters])
 
   const stageLabelById = React.useMemo(() => {
     const map = new Map<string, string>()
@@ -1808,7 +1838,7 @@ export default function DealsKanbanPage(): React.ReactElement {
                 {
                   method: 'PUT',
                   headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ id: dealId, status }),
+                  body: JSON.stringify({ id: dealId, status: canonicalDealStatus(status, vocabulary) }),
                 },
                 {
                   errorMessage: translateWithFallback(
@@ -1853,7 +1883,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         setPendingDealId(null)
       }
     },
-    [deals, invalidateKanbanData, retryDealMutation, runDealMutation, t],
+    [deals, invalidateKanbanData, retryDealMutation, runDealMutation, t, vocabulary],
   )
 
   const deleteDeal = React.useCallback(
@@ -2764,6 +2794,16 @@ export default function DealsKanbanPage(): React.ReactElement {
           leadingChips={leadingChipsNode}
           chips={filterChips}
           sortNode={sortNode}
+          clearAction={hasActiveFilters ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleClearFilters}
+            >
+              {translateWithFallback(t, 'customers.deals.kanban.filter.clearAll', 'Clear filters')}
+            </Button>
+          ) : null}
           onChipClick={handleChipClick}
         />
 
@@ -2995,6 +3035,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       </PageBody>
 
       <QuickDealDialog
+        vocabulary={vocabulary}
         open={canManageDeals && !!quickDealContext}
         context={quickDealContext}
         onClose={() => setQuickDealContext(null)}
