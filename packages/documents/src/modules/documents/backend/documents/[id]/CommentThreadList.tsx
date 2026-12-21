@@ -11,6 +11,7 @@ import type { DocumentComment } from './commentTypes'
 type LabelFor = (userId: string) => string
 type CommentThreadListProps = {
   comments: DocumentComment[]
+  target?: { id: string; ref: React.Ref<HTMLElement> }
   canComment: boolean
   resolvingCommentId: string | null
   labelFor: LabelFor
@@ -49,6 +50,7 @@ function formatBody(body: string, labelFor: LabelFor): React.ReactNode[] {
 
 function CommentItem({
   comment,
+  target,
   canComment,
   resolvingCommentId,
   labelFor,
@@ -76,7 +78,11 @@ function CommentItem({
     </>
   )
   return (
-    <article className="space-y-3 rounded-lg border border-border bg-background p-3">
+    <article
+      ref={target?.id === comment.id ? target.ref : undefined}
+      tabIndex={target?.id === comment.id ? -1 : undefined}
+      className="space-y-3 rounded-lg border border-border bg-background p-3 focus:outline-none focus:shadow-focus"
+    >
       {canJump ? (
         <Button type="button" variant="ghost" className="h-auto w-full flex-col items-stretch gap-2 p-0 text-left hover:bg-transparent" onClick={() => onJump(comment)}>
           {content}
@@ -101,6 +107,7 @@ function CommentItem({
             <CommentItem
               key={reply.id}
               comment={reply}
+              target={target}
               comments={[]}
               canComment={false}
               resolvingCommentId={resolvingCommentId}
