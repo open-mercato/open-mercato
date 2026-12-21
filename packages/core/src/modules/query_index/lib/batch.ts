@@ -8,7 +8,16 @@ import {
   selectDefinitionForRecord,
   type CustomFieldDefinitionRow,
 } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
-import { buildIndexDocument, filterIndexDocumentForStorage, omitCustomerLookupHashes, rebuildAggregateSearchField, type IndexCustomFieldValue } from './document'
+import {
+  buildIndexDocument,
+  doesCustomerProfileParentMatchScope,
+  filterIndexDocumentForStorage,
+  isCustomerProfileEntityType,
+  omitCustomerLookupHashes,
+  readCustomerProfileScope,
+  rebuildAggregateSearchField,
+  type IndexCustomFieldValue,
+} from './document'
 import {
   replaceSearchTokensForBatch,
   deleteSearchTokensForRecord,
@@ -24,11 +33,6 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
-import {
-  doesCustomerProfileParentMatchScope,
-  isCustomerProfileEntityType,
-  readCustomerProfileScope,
-} from './customer-profile-parent'
 import { isAddressCustomFieldHost } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 
 const logger = createLogger('query_index').child({ component: 'reindex-batch' })

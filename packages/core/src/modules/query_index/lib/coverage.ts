@@ -4,7 +4,7 @@ import { type Kysely, type Transaction, sql } from 'kysely'
 import { resolveEntityTableName as resolveFallbackEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import { currentDatabaseReadVisibilityKey } from '@open-mercato/shared/lib/db/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { customerProfileParentActive, isCustomerProfileEntityType } from './customer-profile-parent'
+import { customerProfileParentActive, isCustomerProfileEntityType } from './document'
 
 function resolveEntityTableName(em: EntityManager, entity: string): string {
   return resolveQueryIndexSourceTableMetadata(em, entity)?.table ?? resolveFallbackEntityTableName(em, entity)

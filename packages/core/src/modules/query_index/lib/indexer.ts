@@ -31,14 +31,18 @@ import {
   resolveCiphertextGuard,
   resolveEncryptedFieldsForTokenPolicy,
 } from './search-tokens'
-import { attachAggregateSearchField, filterIndexDocumentForStorage, omitCustomerLookupHashes, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
+import {
+  attachAggregateSearchField,
+  doesCustomerProfileParentMatchScope,
+  filterIndexDocumentForStorage,
+  isCustomerProfileEntityType,
+  omitCustomerLookupHashes,
+  omitCustomerPhoneLookupField,
+  readCustomerProfileScope,
+  rebuildAggregateSearchField,
+} from './document'
 import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { applyIndexDocEnrichers } from './doc-enrichers'
-import {
-  doesCustomerProfileParentMatchScope,
-  isCustomerProfileEntityType,
-  readCustomerProfileScope,
-} from './customer-profile-parent'
 import {
   createSearchTokenGateQueryEngine,
   passesSearchTokenIndexGates,

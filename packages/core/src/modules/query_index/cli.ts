@@ -44,7 +44,7 @@ function warnIfReindexRefused(entityType: string, result: ReindexJobResult): voi
   console.warn(`  -> ${entityType}: reindex REFUSED, nothing was indexed - ${detail}`)
 }
 import { purgeIndexScope } from './lib/purge'
-import { customerProfileParentActive, isCustomerProfileEntityType } from './lib/customer-profile-parent'
+import { customerProfileParentActive, isCustomerProfileEntityType } from './lib/document'
 import { refreshCoverageSnapshot } from './lib/coverage'
 import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system-entities'
 import type { VectorIndexService } from '@open-mercato/search/vector'

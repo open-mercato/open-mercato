@@ -25,7 +25,7 @@ import {
 } from './coverage'
 import { prepareJob, updateJobProgress, finalizeJob, type JobScope } from './jobs'
 import { purgeOrphans, retireScopedCatalogueRows } from './stale'
-import { customerProfileParentActive, isCustomerProfileEntityType } from './customer-profile-parent'
+import { customerProfileParentActive, isCustomerProfileEntityType } from './document'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { isSearchDebugEnabled, resolveCiphertextGuard } from './search-tokens'
 import { isTenantGlobalEntityType } from './tenant-global'
