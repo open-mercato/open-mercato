@@ -856,7 +856,7 @@ export class HybridQueryEngine implements QueryEngine {
               const resultWithWarning = {
                 ...fallbackResult,
                 meta: {
-                  ...('meta' in fallbackResult ? fallbackResult.meta : {}),
+                  ...('meta' in fallbackResult && typeof fallbackResult.meta === 'object' ? fallbackResult.meta : {}),
                   partialIndexWarning: {
                     entity,
                     entityLabel: this.resolveEntityLabel(entity),

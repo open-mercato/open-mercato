@@ -57,7 +57,7 @@ describe('ai_assistant setup schedules', () => {
     await setup.seedDefaults?.({ container } as never)
 
     expect(ensureModuleSchedule).toHaveBeenCalledTimes(3)
-    expect(ensureModuleSchedule.mock.calls.map(([r]) => (r as Record<string, unknown>).targetQueue)).toEqual([
+    expect(ensureModuleSchedule.mock.calls.map(([registration]) => registration.targetQueue)).toEqual([
       'ai-pending-action-cleanup',
       'ai-token-usage-prune',
       'ai-agent-run-prune',
