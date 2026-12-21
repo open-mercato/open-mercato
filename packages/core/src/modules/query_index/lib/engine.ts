@@ -101,7 +101,7 @@ import {
   selectSortedPage,
   sortRowsInMemory,
 } from '@open-mercato/shared/lib/query/encrypted-sort'
-import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
+import { LIST_COUNT_ALIAS, resolveListCountCap, takeListCount } from '@open-mercato/shared/lib/query/count-cap'
 import { queryExportContinuation, registerExportContinuation, type ExportPage } from '@open-mercato/shared/lib/query/export-continuation'
 import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 import { getSortFields, resolveBaseSortExpression } from '@open-mercato/shared/lib/query/sort-fields'
@@ -1889,7 +1889,7 @@ export class HybridQueryEngine implements QueryEngine {
       // timing so operators can keep telling the two shapes apart.
       // TODO(2026-08-12): remove `canOptimizeCount` once the shape convergence
       // has soaked (tracked in the #4552 spec as the Phase 2 follow-up).
-      const runBoundedCount = async (wasOptimizable: boolean): Promise<{ total: number; warning?: ListCountCapWarning }> => {
+      const prepareCount = async () => {
         const countCap = resolveListCountCap()
         const countRoot = db.selectFrom(`${baseTable} as b` as any)
         const shape = await applyCountShape(countRoot)
@@ -1898,25 +1898,31 @@ export class HybridQueryEngine implements QueryEngine {
               .selectFrom(shape.select(sql<number>`1`.as('one')).limit(countCap + 1).as('om_count_probe') as any)
               .select(sql<string>`count(*)`.as('count'))
           : shape.select(sql<string>`count(*)`.as('count'))
-        if (debugEnabled && sqlDebugEnabled) {
-          const compiled = countQuery.compile()
-          this.debug('query:sql:count', { entity, sql: compiled.sql, bindings: compiled.parameters })
+        const run = async () => {
+          if (debugEnabled && sqlDebugEnabled) {
+            const compiled = countQuery.compile()
+            this.debug('query:sql:count', { entity, sql: compiled.sql, bindings: compiled.parameters })
+          }
+          const countRow = await this.captureSqlTiming(
+            'query:sql:count', entity,
+            () => countQuery.executeTakeFirst(),
+            { optimized: canOptimizeCount }, profiler,
+          )
+          return this.parseCount(countRow)
         }
-        const countRow = await this.captureSqlTiming(
-          'query:sql:count', entity,
-          () => countQuery.executeTakeFirst(),
-          { optimized: wasOptimizable }, profiler,
-        )
-        const probed = this.parseCount(countRow)
-        if (countCap !== null && probed > countCap) {
-          return { total: countCap, warning: { entity, cap: countCap } }
+        const result = (probed: number): { total: number; warning?: ListCountCapWarning } => {
+          if (countCap !== null && probed > countCap) {
+            return { total: countCap, warning: { entity, cap: countCap } }
+          }
+          return { total: probed }
         }
-        return { total: probed }
+        return { countQuery, run, result }
       }
-
-      const counted = rowsOnly && !requiresPlaintextSort && !partialIndexWarning
-        ? null
-        : await runBoundedCount(canOptimizeCount)
+      const count = rowsOnly && !requiresPlaintextSort && !partialIndexWarning ? null : await prepareCount()
+      // An uncorrelated scalar retains the independent capped probe and its row-access
+      // predicates. An empty page has no scalar to read, so execute the same probe alone.
+      const inlineCount = count && opts.inlineListCount && !requiresPlaintextSort && !rowsOnly ? count : null
+      let counted = count && !inlineCount ? count.result(await count.run()) : null
 
       const dekKeyCache = new Map<string | null, string | null>()
       // Resolved lazily and only once per query, then memoized per scope: rows of one
@@ -2073,6 +2079,7 @@ export class HybridQueryEngine implements QueryEngine {
         const dataRoot = db.selectFrom(`${baseTable} as b` as any)
         let dataBuilder = await applyQueryShape(dataRoot)
         dataBuilder = applySelection(dataBuilder)
+        if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
         dataBuilder = applySort(dataBuilder)
         dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
 
@@ -2093,6 +2100,7 @@ export class HybridQueryEngine implements QueryEngine {
           },
           { page, pageSize }, profiler,
         ) as Record<string, unknown>[]
+        if (inlineCount) counted = inlineCount.result(takeListCount(itemsRaw) ?? await inlineCount.run())
         items = await mapWithConcurrency(itemsRaw, DECRYPT_CONCURRENCY, decryptRow)
       }
       reportDecryptRefusals()
