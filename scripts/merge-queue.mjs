@@ -48,7 +48,7 @@ export function classifyCi(head, target, headChecks, targetChecks, proofs = []) 
     if (check.status !== 'completed') { pending = true; continue }
     if (['success', 'neutral', 'skipped'].includes(check.conclusion)) continue
     const proof = proofs.find((entry) => entry.head === head && entry.target === target &&
-      entry.name === check.name && entry.headUrl === check.html_url && entry.targetUrl &&
+      ['failure', 'error'].includes(check.conclusion) && entry.name === check.name && entry.headUrl === check.html_url && entry.targetUrl &&
       targetChecks.some((baseline) => baseline.name === check.name && baseline.html_url === entry.targetUrl &&
         baseline.status === 'completed' && baseline.conclusion === check.conclusion) &&
       entry.diagnostic && entry.rootCause && entry.sameContext === true && entry.unchangedDependencies === true &&
@@ -117,12 +117,22 @@ export async function scan({ api, state = {}, scheduler = {}, coreTeam = [], pro
         if (login === normalize(MAINTENANCE_BOT) || login === normalize(pr.user.login) || permissions[login]) continue
         try { permissions[login] = (await api(`/collaborators/${encodeURIComponent(login)}/permission`)).permission } catch { permissions[login] = 'unknown' }
       }
-      const headChecks = (await api(`/commits/${pr.head.sha}/check-runs?per_page=100&filter=latest`, true, 'check_runs'))
-      const statuses = await api(`/commits/${pr.head.sha}/status?per_page=100`, true, 'statuses')
-      for (const status of statuses) headChecks.push({ name: status.context, status: status.state === 'pending' ? 'pending' : 'completed', conclusion: status.state === 'success' ? 'success' : 'failure', html_url: status.target_url })
-      const runs = await api(`/actions/runs?head_sha=${pr.head.sha}&per_page=100`, true, 'workflow_runs')
-      for (const run of runs.filter((entry) => entry.head_sha === pr.head.sha && (entry.status !== 'completed' || !['success', 'neutral', 'skipped'].includes(entry.conclusion)))) headChecks.push({ name: run.name, status: run.status, conclusion: run.conclusion, html_url: run.html_url })
-      const targetChecks = await api(`/commits/${target.sha}/check-runs?per_page=100&filter=latest`, true, 'check_runs')
+      const collectChecks = async (sha) => {
+        const checks = await api(`/commits/${sha}/check-runs?per_page=100&filter=latest`, true, 'check_runs')
+        const statuses = await api(`/commits/${sha}/status?per_page=100`, true, 'statuses')
+        for (const status of statuses) checks.push({ name: status.context, status: status.state === 'pending' ? 'pending' : 'completed', conclusion: status.state === 'success' ? 'success' : 'failure', html_url: status.target_url })
+        const workflows = await api(`/actions/runs?head_sha=${sha}&per_page=100`, true, 'workflow_runs')
+        const latest = new Map()
+        for (const run of workflows.filter((entry) => entry.head_sha === sha).sort((left, right) => right.id - left.id || (right.run_attempt ?? 1) - (left.run_attempt ?? 1))) {
+          const key = run.workflow_id ?? run.path ?? run.name
+          if (!latest.has(key)) latest.set(key, run)
+        }
+        const runs = [...latest.values()]
+        for (const run of runs.filter((entry) => entry.status !== 'completed' || !['success', 'neutral', 'skipped'].includes(entry.conclusion))) checks.push({ name: run.name, status: run.status, conclusion: run.conclusion, html_url: run.html_url })
+        return { checks, runs }
+      }
+      const { checks: headChecks, runs } = await collectChecks(pr.head.sha)
+      const { checks: targetChecks, runs: targetRuns } = await collectChecks(target.sha)
       const comments = await api(`/issues/${pr.number}/comments?per_page=100`, true)
       const trusted = [MAINTENANCE_BOT, 'open-mercato-assistant[bot]', ...coreTeam].map(normalize)
       const triaged = comments.some((comment) => trusted.includes(normalize(comment.user.login)) && comment.body.includes(`CI-Triage-Head: ${pr.head.sha}`))
@@ -133,7 +143,7 @@ export async function scan({ api, state = {}, scheduler = {}, coreTeam = [], pro
       const events = review.external ? await api(`/issues/${pr.number}/events?per_page=100`, true) : []
       const acceptance = events.filter((event) => ['labeled', 'unlabeled'].includes(event.event) && event.label?.name === 'human-triage-accepted').at(-1)
       const accepted = !review.external || (labelsOf(pr).includes('human-triage-accepted') && acceptance?.event === 'labeled' && acceptance.actor?.type === 'User' && coreTeam.map(normalize).includes(normalize(acceptance.actor.login)))
-      const evidence = { review, ci, triaged, accepted, claimed, headChecks, runs }
+      const evidence = { review, ci, triaged, accepted, claimed, headChecks, targetChecks, runs, targetRuns }
       const decision = decide(pr, evidence)
       const fresh = await api(`/pulls/${pr.number}`)
       const freshTarget = await api(`/commits/${encodeURIComponent(pr.base.ref)}`)

@@ -136,3 +136,24 @@ test('previous manager handoff reconciles confirmed merged state without replayi
   assert.match(report.results[0].managerHandoff.mergeContract, /user-selected head re-pinning/)
   assert.match(report.results[0].managerHandoff.next, /live head/)
 })
+
+test('scan collects symmetric exact-target failed workflow and legacy-status evidence, selecting latest runs', async () => {
+  const setup = fakeApi()
+  const api = async (path, ...rest) => {
+    const sha = path.includes('target') ? 'target' : 'head'
+    if (path.includes('/status?')) return [{ context: 'legacy-ci', state: 'failure', target_url: `https://github.com/status/${sha}` }]
+    if (path.includes('/actions/runs?')) return [
+      { id: 2, workflow_id: 7, name: 'CI', head_sha: sha, status: 'completed', conclusion: 'failure', html_url: `https://github.com/run/${sha}` },
+      { id: 1, workflow_id: 7, name: 'CI', head_sha: sha, status: 'queued', conclusion: null, html_url: `https://github.com/run/${sha}-old` },
+    ]
+    return setup.api(path, ...rest)
+  }
+  const proofs = [['CI', 'run'], ['legacy-ci', 'status']].map(([name, type]) => ({ head: 'head', target: 'target', name, headUrl: `https://github.com/${type}/head`, targetUrl: `https://github.com/${type}/target`, diagnostic: 'same failing command', rootCause: 'attributable outage', sameContext: true, unchangedDependencies: true, diffReviewed: true, attribution: 'unrelated', evidenceUrl: 'https://github.com/evidence' }))
+  const report = await scan({ api, proofs, coreTeam: ['author'] })
+  const { ci, targetChecks } = report.results[0].evidence
+  assert.equal(ci.state, 'manager-host-rules-required')
+  assert.equal(ci.failures.length, 2)
+  assert.ok(ci.failures.every((failure) => failure.attribution === 'documented-unrelated'))
+  assert.ok(targetChecks.some((entry) => entry.html_url === 'https://github.com/run/target'))
+  assert.equal(report.results[0].outcome, 'preparation-required')
+})
