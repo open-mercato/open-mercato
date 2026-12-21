@@ -4,6 +4,7 @@ import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { schedulerExecutionBacklogSchema } from './health.js'
 import {
   SCHEDULER_TRIGGER_PROVIDER_CONTRACT_VERSION,
   SchedulerTriggerProviderError,
@@ -58,6 +59,7 @@ const healthSnapshotSchema = z.object({
   observedAt: z.string().datetime({ offset: true }).nullable(),
   reasonCode: reasonCodeSchema.optional(),
   attentionRequiredCount: z.number().int().min(0).optional(),
+  executionBacklog: schedulerExecutionBacklogSchema.optional(),
 })
 
 export type SchedulerTriggerEnv = Record<string, string | undefined>
@@ -618,6 +620,7 @@ export function normalizeTriggerHealthSnapshot(
     ...(parsed.data.attentionRequiredCount !== undefined
       ? { attentionRequiredCount: parsed.data.attentionRequiredCount }
       : {}),
+    ...(parsed.data.executionBacklog ? { executionBacklog: parsed.data.executionBacklog } : {}),
   }
 }
 
@@ -693,6 +696,7 @@ export async function readSchedulerTriggerStatus(options: {
         state: normalized.state,
         observedAt: normalized.observedAt,
         ...(normalized.reasonCode ? { reasonCode: normalized.reasonCode } : {}),
+        ...(normalized.executionBacklog ? { executionBacklog: normalized.executionBacklog } : {}),
       },
       ...(normalized.attentionRequiredCount !== undefined
         ? { attentionRequiredCount: normalized.attentionRequiredCount }
@@ -709,6 +713,7 @@ export async function readSchedulerTriggerStatus(options: {
         state: fixtureOverride.state,
         observedAt: fixtureOverride.observedAt,
         ...(fixtureOverride.reasonCode ? { reasonCode: fixtureOverride.reasonCode } : {}),
+        ...(fixtureOverride.executionBacklog ? { executionBacklog: fixtureOverride.executionBacklog } : {}),
       },
       ...(fixtureOverride.attentionRequiredCount !== undefined
         ? { attentionRequiredCount: fixtureOverride.attentionRequiredCount }
@@ -752,6 +757,7 @@ export async function readSchedulerTriggerStatus(options: {
       state: normalized.state,
       observedAt: normalized.observedAt,
       ...(normalized.reasonCode ? { reasonCode: normalized.reasonCode } : {}),
+      ...(normalized.executionBacklog ? { executionBacklog: normalized.executionBacklog } : {}),
     }
     host.healthCache = {
       key: cacheKey,

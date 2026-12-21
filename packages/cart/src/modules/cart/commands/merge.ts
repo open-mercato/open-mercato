@@ -12,6 +12,10 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { compareDecimals } from '@open-mercato/shared/lib/decimal'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E } from '#generated/entities.ids.generated'
 
 import { CatalogProduct } from '@open-mercato/core/modules/catalog/data/entities'
@@ -31,7 +35,10 @@ import type { CartVisibilityResult } from '../lib/visibility'
 import { assertCartNotLocked } from '../lib/lockGuard'
 import { CartLineMutationLockTimeoutError, withCartLineMutationLock } from '../lib/lineMutationLock'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
+import { resolveCustomerSessionUserId } from '../lib/customerSession'
 import { assertCartCurrencyUnchanged, resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
+import { releaseCartCodeReservations } from '../lib/sweepers'
+import type { CartCodeServiceLike } from '../lib/sweepers'
 import { emitCartEvent } from '../events'
 import { loadCartRepriceLines, prepareCartReprice } from './cart'
 import type { CartRepriceInput, CartRepricePlan, CartRepriceResult } from './cart'
@@ -424,6 +431,28 @@ function assertMergeScope(sessionCart: Cart, guestCart: Cart, storeId: string): 
   }
 }
 
+/**
+ * §8.4 (D-R5-21): a `sourceToken` that names an identified basket of another buyer is the same
+ * `404` as an unknown token, so nothing is merged into, adopted from or summed out of it. A
+ * guest source (`customerUserId` null) stays token-only.
+ */
+function assertSourceCartOwnedByRequester(guestCart: Cart, requesterCustomerUserId: string | null): void {
+  if (guestCart.customerUserId && guestCart.customerUserId !== requesterCustomerUserId) {
+    throw notFound('[internal] source cart not found')
+  }
+}
+
+/**
+ * §8.4 (D-R5-21): the route edge bound the session cart to the requester before the command
+ * ran. Re-checked on the row re-read under the cart locks, so a basket another buyer's login
+ * identified meanwhile is not merged into, restored or re-tokened for this request.
+ */
+function assertSessionCartOwnedByRequester(sessionCart: Cart, requesterCustomerUserId: string | null): void {
+  if (sessionCart.customerUserId && sessionCart.customerUserId !== requesterCustomerUserId) {
+    throw notFound('[internal] cart not found')
+  }
+}
+
 function assertMergeableCartStates(sessionCart: Cart, guestCart: Cart): void {
   assertCartNotLocked(sessionCart)
   if (
@@ -431,6 +460,24 @@ function assertMergeableCartStates(sessionCart: Cart, guestCart: Cart): void {
     (guestCart.status !== 'active' && guestCart.status !== 'abandoned')
   ) {
     throw notFound('[internal] cart not found')
+  }
+}
+
+const mergeLogger = createLogger('cart').child({ component: 'merge' })
+
+/**
+ * §12 (rev 10.1 — V9): the absorbed cart of a committed merge releases its code reservations by `cartId`.
+ * It never passes through the sweeps. Best effort: an unregistered `promotionCodeService` skips the release,
+ * and a failure is logged and reported and never fails the merge (promotions' TTL sweep is the safety net).
+ */
+async function releaseAbsorbedCartCodes(ctx: CommandRuntimeContext, em: EntityManager, absorbedCart: Cart): Promise<void> {
+  try {
+    const codeService = tryResolve<CartCodeServiceLike>(ctx.container, 'promotionCodeService')
+    if (!codeService) return
+    await releaseCartCodeReservations(em, codeService, absorbedCart, 'cart.merge')
+  } catch (error) {
+    mergeLogger.warn('cart.merge could not release the absorbed cart code reservations', { cartId: absorbedCart.id, err: error })
+    reportTelemetryError(error, { module: 'cart', code: 'cart.code_reservation_release_failed' })
   }
 }
 
@@ -464,6 +511,8 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
     // token, a cross-tenant token and a genuinely absent source cart all collapse to the
     // same 404 — never a distinguishable reason.
     if (!guestCart) throw notFound('[internal] source cart not found')
+    const requesterCustomerUserId = await resolveCustomerSessionUserId(ctx.request)
+    assertSourceCartOwnedByRequester(guestCart, requesterCustomerUserId)
     if (guestCart.id === sessionCart.id) throw badRequest('[internal] cannot merge a cart into itself')
     assertMergeScope(sessionCart, guestCart, input.routeContext.storeId)
     assertMergeableCartStates(sessionCart, guestCart)
@@ -604,12 +653,16 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
           // §8.3: a concurrent merge or adoption that rotated the TARGET's token leaves the
           // target active, so its status alone cannot prove the route's token still holds.
           assertCartTokenHashUnchanged(sessionCart, input.targetTokenHash)
+          assertSessionCartOwnedByRequester(sessionCart, requesterCustomerUserId)
           assertMergeableCartStates(sessionCart, guestCart)
           // §8.3: a concurrent merge or adoption of this guest cart rotated its token, so the
           // token this request presented no longer proves possession of the cart.
           if (guestCart.tokenHash !== hashCartToken(input.sourceToken)) {
             throw notFound('[internal] source cart not found')
           }
+          // §8.4: a guest source identified to another buyer after the pre-check is refused
+          // here, before any activity stamp, adoption or line move.
+          assertSourceCartOwnedByRequester(guestCart, requesterCustomerUserId)
           assertCartCurrencyUnchanged(sessionCart, expectedCurrencyCode)
           assertMergeScope(sessionCart, guestCart, input.routeContext.storeId)
           await recordBasketMutationActivity(em, sessionCart, now)
@@ -659,6 +712,7 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
     )
     if (!locked.decision || !locked.reprice) throw new Error('[internal] cart.merge finished without a merge decision')
     const { strategy, survivorCart, absorbedCart, outcome, newLines, mergeLog } = locked.decision
+    await releaseAbsorbedCartCodes(ctx, em, absorbedCart)
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     // The SURVIVOR cart's own `cart.cart.updated` + indexing fires from the re-price's side
@@ -685,19 +739,23 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
     await emitCartEvent('cart.cart.merged', {
       sourceCartId: absorbedCart.id,
       targetCartId: survivorCart.id,
+      tenantId: survivorCart.tenantId,
+      organizationId: survivorCart.organizationId,
       kind: 'basket',
       mergeLogId: mergeLog.id,
       strategy,
       proposalCartId: null,
       customerId: survivorCart.customerId ?? null,
       customerUserId: survivorCart.customerUserId ?? null,
-    })
+    }, { persistent: true, ...organizationEventScope(survivorCart) })
     if (strategy === 'replace') {
       await emitCartEvent('cart.cart.adopted', {
         cartId: survivorCart.id,
+        tenantId: survivorCart.tenantId,
+        organizationId: survivorCart.organizationId,
         customerId: survivorCart.customerId ?? null,
         customerUserId: survivorCart.customerUserId ?? null,
-      })
+      }, { persistent: true, ...organizationEventScope(survivorCart) })
     }
 
     await locked.reprice.emitSideEffects()
@@ -928,6 +986,7 @@ async function restoreSelectedCartMerge(
         now = new Date()
         if (!await em.refresh(survivorCart)) throw notFound('[internal] merged cart no longer exists')
         assertCartTokenHashUnchanged(survivorCart, options.expectedTokenHash)
+        if (options.routeContext) assertSessionCartOwnedByRequester(survivorCart, options.routeContext.customerUserId ?? null)
         assertCartNotLocked(survivorCart)
         if (survivorCart.status !== 'active') {
           throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: survivorCart.status })

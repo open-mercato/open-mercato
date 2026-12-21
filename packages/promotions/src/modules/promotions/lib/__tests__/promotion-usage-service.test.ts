@@ -165,6 +165,19 @@ function lineDiscountEffect(amountNet: string): ResolvedEffect {
   }
 }
 
+function deliveryDiscountEffect(amountGross: string): ResolvedEffect {
+  return {
+    type: 'DELIVERY_DISCOUNT',
+    appliesTo: 'order',
+    currency: 'USD',
+    label: {},
+    deliveryMethodCode: 'standard',
+    amountNet: amountGross,
+    amountGross,
+    basis: 'gross',
+  }
+}
+
 function freeItemEffect(promotionId: string): ResolvedEffect {
   return {
     type: 'ADD_FREE_ITEM',
@@ -423,6 +436,50 @@ describe('PromotionUsageService.registerUsage', () => {
     expect(result).toEqual({ ok: true, budgetExceeded: [cappedPromotion.id] })
     const rows = tables.get(PromotionUsage) ?? []
     expect(rows.map((row) => row.promotionId)).toEqual([uncappedPromotion.id])
+  })
+
+  it('counts |amountNet| of a DELIVERY_DISCOUNT (its gross amount) into total_discount_amount', async () => {
+    const { em, tables } = createFakeEm()
+    const promotion = seedPromotion(tables)
+    const service = new PromotionUsageService()
+
+    const result = await service.registerUsage(
+      asEm(em),
+      {
+        orderId: 'order-1',
+        orderType: 'order',
+        customerId: null,
+        currency: 'USD',
+        appliedPromotions: [appliedPromotion(promotion.id as string, [deliveryDiscountEffect('-5.00')])],
+      },
+      SCOPE,
+    )
+
+    expect(result).toEqual({ ok: true, budgetExceeded: [] })
+    const rows = tables.get(PromotionUsage) ?? []
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ totalDiscountAmount: '5.00' })
+  })
+
+  it('blocks a DELIVERY_DISCOUNT-producing promotion once it would exceed max_budget', async () => {
+    const { em, tables } = createFakeEm()
+    const promotion = seedPromotion(tables, { maxBudget: '5.00', budgetCurrency: 'USD' })
+    const service = new PromotionUsageService()
+    const register = (orderId: string, amountGross: string) =>
+      service.registerUsage(
+        asEm(em),
+        {
+          orderId,
+          orderType: 'order',
+          customerId: null,
+          currency: 'USD',
+          appliedPromotions: [appliedPromotion(promotion.id as string, [deliveryDiscountEffect(amountGross)])],
+        },
+        SCOPE,
+      )
+
+    expect(await register('order-1', '-5.00')).toEqual({ ok: true, budgetExceeded: [] })
+    expect(await register('order-2', '-1.00')).toEqual({ ok: true, budgetExceeded: [promotion.id] })
   })
 })
 

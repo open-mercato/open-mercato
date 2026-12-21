@@ -64,7 +64,8 @@ describe('agent_orchestrator P0 honesty & safety invariants', () => {
     // be confirming nothing destructive.
     const source = read('backend/processes/definitions/[id]/page.tsx')
     expect(source).not.toContain('event-triggers/')
-    expect(source).toContain('setTriggerDraft(task.triggers)')
+    expect(source).toContain('setTriggerDraft(null)')
+    expect(source).toContain('triggerDraft !== null ? triggerDraft : task.triggers')
     expect(source).toContain('buildOptimisticLockHeader(task.updatedAt)')
   })
 

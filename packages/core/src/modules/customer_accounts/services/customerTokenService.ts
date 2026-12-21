@@ -86,7 +86,13 @@ export class CustomerTokenService {
     return tenantId
   }
 
-  async verifyEmailToken(token: string, purpose: string, tenantId?: string, em = this.em): Promise<{ userId: string; tenantId: string } | null> {
+  async verifyEmailToken(
+    token: string,
+    purpose: string,
+    tenantId?: string,
+    em = this.em,
+    beforeConsume?: (tenantId: string) => Promise<void>,
+  ): Promise<{ userId: string; tenantId: string; organizationId?: string } | null> {
     const tokenHashed = hashToken(token)
     const record = await em.findOne(CustomerUserEmailVerification, {
       token: tokenHashed,
@@ -99,6 +105,8 @@ export class CustomerTokenService {
     const user = record.user as CustomerUser
     if (tenantId && user?.tenantId !== tenantId) return null
     if (purpose === 'magic_link' && !(await isCustomerTenantActive(em, user?.tenantId))) return null
+
+    await beforeConsume?.(user.tenantId)
 
     const db = getKysely(em)
     const updateResult = await db
@@ -113,7 +121,11 @@ export class CustomerTokenService {
 
     const resolvedUserId = typeof user === 'string' ? user : user.id
     const resolvedTenantId = typeof user === 'string' ? '' : user.tenantId
-    return { userId: resolvedUserId, tenantId: resolvedTenantId }
+    return {
+      userId: resolvedUserId,
+      tenantId: resolvedTenantId,
+      ...(purpose === 'email_verification' && typeof user !== 'string' ? { organizationId: user.organizationId } : {}),
+    }
   }
 
   /**
@@ -122,7 +134,12 @@ export class CustomerTokenService {
    * waits instead of deadlocking. Pass the caller's transactional `em` to hold the lock until the
    * new password is written.
    */
-  async verifyPasswordResetToken(token: string, tenantId?: string, em = this.em): Promise<{ userId: string; tenantId: string } | null> {
+  async verifyPasswordResetToken(
+    token: string,
+    tenantId?: string,
+    em = this.em,
+    beforeConsume?: (tenantId: string) => Promise<void>,
+  ): Promise<{ userId: string; tenantId: string } | null> {
     const tokenHashed = hashToken(token)
     const record = await em.findOne(CustomerUserPasswordReset, {
       token: tokenHashed,
@@ -133,6 +150,8 @@ export class CustomerTokenService {
 
     const user = record.user
     if (!user || (tenantId && user.tenantId !== tenantId)) return null
+
+    await beforeConsume?.(user.tenantId)
     if (!await lockCustomerForPasswordChange(em, user)) return null
 
     const db = getKysely(em)

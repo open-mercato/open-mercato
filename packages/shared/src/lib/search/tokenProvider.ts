@@ -28,6 +28,7 @@ import {
   type SearchTokenKeySet,
 } from './tokenKey'
 import { hashToken } from './tokenize'
+import type { ScopedIdRead } from '../query/scoped-id-read-batch'
 
 export const SEARCH_TOKEN_PROVIDER_CONTRACT_VERSION = 1 as const
 export const DEFAULT_SEARCH_TOKEN_PROVIDER_ID = 'open-mercato/postgres' as const
@@ -260,6 +261,7 @@ export interface LogicalTokenLookupInput {
   scope?: SearchTokenScope
   maxCrossTenantScopes: number
   keyDeps?: SearchTokenKeyDeps
+  readScopedIds?: ScopedIdRead
 }
 
 export interface LogicalCrossSourceSpec {
@@ -281,6 +283,7 @@ export interface LogicalCrossSourceLookupInput {
   scope?: SearchTokenScope
   maxCrossTenantScopes: number
   keyDeps?: SearchTokenKeyDeps
+  readScopedIds?: ScopedIdRead
 }
 
 export interface LogicalRankedParentSourceArm {

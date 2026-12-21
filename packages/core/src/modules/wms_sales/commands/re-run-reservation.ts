@@ -7,6 +7,7 @@ import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/core/m
 import { invalidateWmsInventoryEnricherCache } from '@open-mercato/core/modules/wms/lib/invalidateInventoryEnricherCache'
 import {
   reRunReservationInputSchema,
+  resolveAssignmentFeatureScope,
   type ReRunReservationInput,
 } from '@open-mercato/core/modules/wms/commands/sales-order-assignment'
 import { isSalesOrderCancelled, reserveInventoryForConfirmedOrder } from '../lib/salesOrderInventoryAutomation'
@@ -53,4 +54,4 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boole
   },
 }
 
-registerCommand(withRequiredFeatures(reRunReservationHandler, [['wms.manage_reservations']]))
+registerCommand(withRequiredFeatures(reRunReservationHandler, [['wms.manage_reservations']], resolveAssignmentFeatureScope))

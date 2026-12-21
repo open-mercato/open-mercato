@@ -8,6 +8,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import en from '../i18n/en.json'
 import { TraceExplorer } from '../components/trace/TraceExplorer'
 import type { RunView, SpanView, ToolCallView } from '../components/types'
+import { GEN_AI_ATTRIBUTES } from '../lib/trace/genAiAttributes'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn().mockResolvedValue({ ok: false, status: 404, result: null }) }))
 
@@ -60,9 +61,17 @@ const toolCalls: ToolCallView[] = [
   },
 ]
 
-function renderExplorer() {
+function renderExplorer(overrides?: { run?: Partial<RunView>; spans?: SpanView[] }) {
+  const effectiveRun = { ...run, ...overrides?.run } as RunView
+  const effectiveSpans = overrides?.spans ?? spans
   return renderWithProviders(
-    <TraceExplorer run={run} agentLabel="Product researcher" spans={spans} toolCalls={toolCalls} canViewContent />,
+    <TraceExplorer
+      run={effectiveRun}
+      agentLabel="Product researcher"
+      spans={effectiveSpans}
+      toolCalls={toolCalls}
+      canViewContent
+    />,
     { dict },
   )
 }
@@ -101,5 +110,42 @@ describe('TraceExplorer', () => {
     fireEvent.keyDown(llmRow, { key: 'ArrowLeft' })
     expect(screen.getAllByTestId('trace-explorer-row')).toHaveLength(3)
     expect(llmRow.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('shows a Reasoning row marked as part of output for native runs with reasoning tokens', () => {
+    renderExplorer({ run: { runtime: 'native', inputTokens: 1200, outputTokens: 800, reasoningTokens: 300 } })
+    const detail = screen.getByTestId('trace-explorer-detail')
+    fireEvent.click(within(detail).getByRole('tab', { name: dict['agent_orchestrator.traces.explorer.tab.details'] }))
+    expect(within(detail).getByText(dict['agent_orchestrator.traces.explorer.reasoningTokens'])).toBeTruthy()
+    expect(within(detail).getByText('300 (part of output)')).toBeTruthy()
+  })
+
+  it('falls back to span reasoning totals and marks opencode runs as separate from output', () => {
+    const reasoningSpans: SpanView[] = [
+      {
+        ...spans[0],
+        attributes: { [GEN_AI_ATTRIBUTES.usageReasoningOutputTokens]: 120 },
+      },
+      spans[1],
+      {
+        ...spans[2],
+        attributes: { [GEN_AI_ATTRIBUTES.usageReasoningOutputTokens]: 80 },
+      },
+    ]
+    renderExplorer({
+      run: { runtime: 'opencode', inputTokens: 1200, outputTokens: 500, reasoningTokens: 0 },
+      spans: reasoningSpans,
+    })
+    const detail = screen.getByTestId('trace-explorer-detail')
+    fireEvent.click(within(detail).getByRole('tab', { name: dict['agent_orchestrator.traces.explorer.tab.details'] }))
+    expect(within(detail).getByText(dict['agent_orchestrator.traces.explorer.reasoningTokens'])).toBeTruthy()
+    expect(within(detail).getByText('200 (separate from output)')).toBeTruthy()
+  })
+
+  it('omits the Reasoning row when reasoning tokens are absent or zero', () => {
+    renderExplorer({ run: { runtime: 'native', inputTokens: 100, outputTokens: 20, reasoningTokens: 0 } })
+    const detail = screen.getByTestId('trace-explorer-detail')
+    fireEvent.click(within(detail).getByRole('tab', { name: dict['agent_orchestrator.traces.explorer.tab.details'] }))
+    expect(within(detail).queryByText(dict['agent_orchestrator.traces.explorer.reasoningTokens'])).toBeNull()
   })
 })

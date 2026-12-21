@@ -202,6 +202,12 @@ export type ReindexAllParams = {
   useQueue?: boolean
 }
 
+type FulltextReindexRun = {
+  generation: string
+  isActive: () => Promise<boolean>
+  enqueue: (publish: () => Promise<unknown>) => Promise<boolean>
+}
+
 /**
  * Progress information during reindex.
  */
@@ -932,7 +938,7 @@ export class SearchIndexer {
    * When `useQueue` is true, batches are enqueued for background processing by workers.
    * When `useQueue` is false (default), batches are indexed directly (blocking).
    */
-  async reindexEntityToFulltext(params: ReindexEntityParams): Promise<ReindexResult> {
+  async reindexEntityToFulltext(params: ReindexEntityParams & { run?: FulltextReindexRun }): Promise<ReindexResult> {
     const result: ReindexResult = {
       success: true,
       entitiesProcessed: 0,
@@ -942,6 +948,7 @@ export class SearchIndexer {
       errors: [],
     }
 
+    if (params.run && !await params.run.isActive()) return result
     if (!isEntityIndexStrategyAllowed(params.entityId, 'fulltext', this.moduleConfigs)) return result
 
     const fulltext = this.getFulltextStrategy()
@@ -1035,18 +1042,26 @@ export class SearchIndexer {
 
           // Index to fulltext - either via queue or directly
           if (indexableRecords.length > 0) {
-            if (params.useQueue && this.fulltextQueue) {
+            const queue = this.fulltextQueue
+            if (params.useQueue && queue) {
               // Enqueue batch for background processing - only pass minimal references
               // Worker will load fresh data from entity_indexes table
-              await this.fulltextQueue.enqueue({
+              const publish = () => queue.enqueue({
                 jobType: 'batch-index',
                 tenantId: params.tenantId,
                 organizationId: params.organizationId,
                 records: indexableRecords.map((r) => ({ entityId: r.entityId, recordId: r.recordId })),
+                reindexGeneration: params.run?.generation ?? null,
               })
+              if (params.run) {
+                if (!await params.run.enqueue(publish)) break
+              } else {
+                await publish()
+              }
               jobsEnqueued += 1
               totalProcessed += indexableRecords.length
             } else {
+              if (params.run && !await params.run.isActive()) break
               // Direct indexing (blocking)
               try {
                 await fulltext.bulkIndex(indexableRecords)
@@ -1062,7 +1077,7 @@ export class SearchIndexer {
             }
           }
 
-          if (queryResult.items.length < pageSize) {
+          if (queryResult.items.length < pageSize || (params.run && !await params.run.isActive())) {
             break
           }
           page += 1
@@ -1108,7 +1123,7 @@ export class SearchIndexer {
    * When `useQueue` is true, batches are enqueued for background processing by workers.
    * When `useQueue` is false (default), batches are indexed directly (blocking).
    */
-  async reindexAllToFulltext(params: ReindexAllParams): Promise<ReindexResult> {
+  async reindexAllToFulltext(params: ReindexAllParams & { run?: FulltextReindexRun }): Promise<ReindexResult> {
     const result: ReindexResult = {
       success: true,
       entitiesProcessed: 0,
@@ -1118,6 +1133,7 @@ export class SearchIndexer {
       errors: [],
     }
 
+    if (params.run && !await params.run.isActive()) return result
     const fulltext = this.getFulltextStrategy()
     if (!fulltext) {
       result.success = false
@@ -1127,10 +1143,17 @@ export class SearchIndexer {
 
     const clearIndex = params.recreateIndex !== false
     const organizationScoped = typeof params.organizationId === 'string' && params.organizationId.trim().length > 0
+    let purgeEachEntity = clearIndex && organizationScoped
     if (clearIndex && !organizationScoped) {
-      await fulltext.recreateIndex(params.tenantId)
+      if (!fulltext.capabilities || fulltext.capabilities.supportsRecreateIndex) {
+        await fulltext.recreateIndex(params.tenantId)
+      } else if (fulltext.capabilities.supportsClearIndex) {
+        await fulltext.clearIndex(params.tenantId)
+      } else {
+        purgeEachEntity = true
+      }
     }
-    if (clearIndex && organizationScoped && !canScopedPurge(fulltext)) {
+    if (purgeEachEntity && !canScopedPurge(fulltext)) {
       result.success = false
       result.errors.push({ entityId: 'all' as EntityId, error: scopedPurgeUnsupportedError(fulltext) })
       return result
@@ -1139,13 +1162,15 @@ export class SearchIndexer {
     const entities = this.listEnabledEntities()
 
     for (const entityId of entities) {
+      if (params.run && !await params.run.isActive()) break
       const entityResult = await this.reindexEntityToFulltext({
         entityId,
         tenantId: params.tenantId,
         organizationId: params.organizationId,
-        recreateIndex: clearIndex && organizationScoped,
+        recreateIndex: purgeEachEntity,
         onProgress: params.onProgress,
         useQueue: params.useQueue,
+        run: params.run,
       })
 
       result.entitiesProcessed += entityResult.entitiesProcessed

@@ -259,6 +259,7 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 })
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
   getTelemetryRuntime: () => ({
     reportError: (...args: unknown[]) => mockReportError(...args),
     captureTraceContext: () => ({}),
@@ -414,7 +415,11 @@ describe('customer_accounts: blocked-transport / durable-acceptance boundary (#8
       expect(secondRedemption).toBeNull()
 
       await new Promise((resolve) => setImmediate(resolve))
-      expect(mockEmit).toHaveBeenCalledWith(eventId, expect.objectContaining({ userId: knownUserId, tenantId }))
+      expect(mockEmit).toHaveBeenCalledWith(
+        eventId,
+        expect.objectContaining({ userId: knownUserId, tenantId }),
+        { tenantId, organizationId: orgId },
+      )
     })
 
     it('silently drops an unknown account without minting or sending anything', async () => {

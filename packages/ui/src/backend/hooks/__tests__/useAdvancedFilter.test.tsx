@@ -210,4 +210,65 @@ describe('useAdvancedFilterTree — single source of truth', () => {
 
     expect(result.current.appliedTree.root.children).toHaveLength(1)
   })
+
+  it('UI-15: clear(), replaceTree(), and flush() each invoke onApply exactly once even past debounceMs', () => {
+    jest.useFakeTimers()
+    try {
+      const fields = [{ key: 'n', label: 'Name', type: 'text' as const }]
+      const initial = {
+        root: {
+          id: 'root',
+          type: 'group' as const,
+          combinator: 'and' as const,
+          children: [{ id: 'r1', type: 'rule' as const, field: 'n', operator: 'contains' as const, value: 'a' } as any],
+        },
+      }
+      const replaced = {
+        root: {
+          id: 'root',
+          type: 'group' as const,
+          combinator: 'and' as const,
+          children: [{ id: 'r2', type: 'rule' as const, field: 'n', operator: 'contains' as const, value: 'b' } as any],
+        },
+      }
+
+      // clear()
+      const onClearApply = jest.fn()
+      const clearHook = renderHook(() => useAdvancedFilterTree({ initial, fields, debounceMs: 50, onApply: onClearApply }))
+      act(() => { clearHook.result.current.clear() })
+      expect(onClearApply).toHaveBeenCalledTimes(1)
+      act(() => { jest.advanceTimersByTime(150) })
+      expect(onClearApply).toHaveBeenCalledTimes(1)
+      clearHook.unmount()
+
+      // replaceTree()
+      const onReplaceApply = jest.fn()
+      const replaceHook = renderHook(() => useAdvancedFilterTree({ initial, fields, debounceMs: 50, onApply: onReplaceApply }))
+      act(() => { replaceHook.result.current.replaceTree(replaced) })
+      expect(onReplaceApply).toHaveBeenCalledTimes(1)
+      act(() => { jest.advanceTimersByTime(150) })
+      expect(onReplaceApply).toHaveBeenCalledTimes(1)
+      replaceHook.unmount()
+
+      // flush() after typing
+      const onFlushApply = jest.fn()
+      const flushHook = renderHook(() => useAdvancedFilterTree({ initial, fields, debounceMs: 50, onApply: onFlushApply }))
+      act(() => { flushHook.result.current.setTree(replaced) })
+      act(() => { flushHook.result.current.flush() })
+      expect(onFlushApply).toHaveBeenCalledTimes(1)
+      act(() => { jest.advanceTimersByTime(150) })
+      expect(onFlushApply).toHaveBeenCalledTimes(1)
+      flushHook.unmount()
+
+      // unmount cancels pending debounce
+      const onUnmountApply = jest.fn()
+      const unmountHook = renderHook(() => useAdvancedFilterTree({ initial, fields, debounceMs: 50, onApply: onUnmountApply }))
+      act(() => { unmountHook.result.current.setTree(replaced) })
+      unmountHook.unmount()
+      act(() => { jest.advanceTimersByTime(150) })
+      expect(onUnmountApply).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 })

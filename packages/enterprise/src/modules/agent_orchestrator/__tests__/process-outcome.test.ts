@@ -187,13 +187,15 @@ function fakeExecution(overrides: Partial<FakeExecution> = {}): FakeExecution {
 
 /** No proposals, no runs — the projection under test here is the terminal stamp. */
 function fakeEm(execution: FakeExecution | null) {
-  return {
+  const em = {
     find: jest.fn().mockResolvedValue([]),
     findOne: jest.fn().mockResolvedValue(execution),
     create: jest.fn(),
     persist: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
+    transactional: jest.fn(async <T,>(work: (tx: unknown) => Promise<T>): Promise<T> => work(em)),
   }
+  return em
 }
 
 function fakeResolver(instance: unknown) {

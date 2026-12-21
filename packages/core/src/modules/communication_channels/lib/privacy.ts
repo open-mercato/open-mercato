@@ -24,6 +24,7 @@ import {
   MessageChannelLink,
   MessageReaction,
 } from '../data/entities'
+import { bumpChannelLifecycleGeneration } from './lifecycle-generation'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SCAN_BATCH_SIZE = 500
@@ -71,7 +72,7 @@ function identifierMatchesLookup(
 }
 
 export type IntegrationCredentialsDeleter = {
-  deleteForUser?: (input: { tenantId: string; userId: string }) => Promise<number>
+  deleteForUser?: (input: { tenantId: string; userId: string; organizationId?: string | null }) => Promise<number>
 }
 
 type ResolvedChannelRecords = {
@@ -483,16 +484,18 @@ export function createCommunicationChannelsPrivacyHandler(
 
         const now = new Date()
         for (const ch of records.channels) {
-          ch.status = 'disconnected'
-          ch.isActive = false
           ch.isPrimary = false
-          ch.credentialsRef = null
           ch.externalIdentifier = null
           ch.channelState = null
           ch.inboundSources = null
           ch.inboundSourcesUpdatedAt = now
           ch.lastError = 'privacy-erased'
           ch.lastPolledAt = now
+          bumpChannelLifecycleGeneration(ch, {
+            status: 'disconnected',
+            isActive: false,
+            credentialsRef: null,
+          })
         }
 
         for (const conv of records.conversations) {
@@ -531,6 +534,7 @@ export function createCommunicationChannelsPrivacyHandler(
           await integrationCredentialsService.deleteForUser({
             tenantId: request.scope.tenantId,
             userId: request.subject.id,
+            ...(request.scope.organizationId ? { organizationId: request.scope.organizationId } : {}),
           })
         }
 

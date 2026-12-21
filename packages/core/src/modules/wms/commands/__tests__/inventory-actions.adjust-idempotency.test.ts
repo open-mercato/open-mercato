@@ -57,6 +57,7 @@ function createEm() {
     })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    execute: jest.fn(async () => [{ id: VARIANT_ID }]),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     fork: jest.fn(),
     transactional: jest.fn(),
@@ -263,6 +264,7 @@ describe('wms inventory adjust / cycle-count idempotent replay', () => {
     expect(emitWmsEvent).toHaveBeenCalledWith(
       'wms.inventory.adjusted',
       expect.objectContaining({ movementId: 'generated-id' }),
+      { tenantId: TENANT, organizationId: ORG },
     )
   })
 

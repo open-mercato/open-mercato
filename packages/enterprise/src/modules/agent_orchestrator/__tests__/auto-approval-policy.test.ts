@@ -266,17 +266,15 @@ describe('DispositionService applies the rule', () => {
   ) {
     const execute = jest.fn<(...args: unknown[]) => Promise<unknown>>()
     const nativeUpdate = jest.fn<(...args: unknown[]) => Promise<number>>().mockResolvedValue(1)
-    const count = jest.fn<(...args: unknown[]) => Promise<number>>(async (entity: unknown) => {
+    const count = jest.fn<(...args: unknown[]) => Promise<number>>(async (entity: unknown, where?: unknown) => {
       const name = (entity as { name?: string })?.name ?? ''
-      if (name === 'AgentGuardrailCheck') return evidence.guardrailBlocks ?? 0
+      if (name === 'AgentGuardrailCheck') {
+        const filter = where as { result?: string; holdsAutoApproval?: boolean }
+        if (filter.result === 'warn' && filter.holdsAutoApproval === true) return evidence.heldWarns ?? 0
+        return evidence.guardrailBlocks ?? 0
+      }
       return evidence.spans ?? 1
     })
-    const find = jest.fn<(...args: unknown[]) => Promise<unknown[]>>(async () =>
-      Array.from({ length: evidence.heldWarns ?? 0 }, (_slot, index) => ({
-        id: `warn-${index}`,
-        evidence: { holdsAutoApproval: true },
-      })),
-    )
     const getRecord = jest
       .fn<(...args: unknown[]) => Promise<unknown>>()
       .mockResolvedValue(
@@ -285,7 +283,7 @@ describe('DispositionService applies the rule', () => {
     const container = {
       resolve: (token: string) => {
         if (token === 'commandBus') return { execute }
-        if (token === 'em') return { fork: () => ({ nativeUpdate, count, find }) }
+        if (token === 'em') return { fork: () => ({ nativeUpdate, count }) }
         if (token === 'moduleConfigService') return { getRecord }
         throw new Error(`Unexpected DI token in test: ${token}`)
       },
@@ -530,10 +528,15 @@ describe('readTenantAutoApprovalPolicy reports where the policy came from', () =
   }
 
   test('a saved row reports source=tenant and its own values', async () => {
-    const container = makeContainer({ value: { enabled: false, maxAutoApproveRisk: 'high' } })
+    const container = makeContainer({
+      value: { enabled: false, maxAutoApproveRisk: 'high' },
+      source: 'tenant',
+      updatedAt: '2026-12-15T10:00:00.000Z',
+    })
     await expect(readTenantAutoApprovalPolicy(container as never, TENANT_ID)).resolves.toEqual({
       policy: { enabled: false, maxAutoApproveRisk: 'high' },
       source: 'tenant',
+      updatedAt: '2026-12-15T10:00:00.000Z',
     })
   })
 
@@ -542,6 +545,7 @@ describe('readTenantAutoApprovalPolicy reports where the policy came from', () =
     await expect(readTenantAutoApprovalPolicy(container as never, TENANT_ID)).resolves.toEqual({
       policy: DEFAULT_TENANT_AUTO_APPROVAL_POLICY,
       source: 'default',
+      updatedAt: null,
     })
   })
 
@@ -550,6 +554,7 @@ describe('readTenantAutoApprovalPolicy reports where the policy came from', () =
     await expect(readTenantAutoApprovalPolicy(container as never, TENANT_ID)).resolves.toEqual({
       policy: DEFAULT_TENANT_AUTO_APPROVAL_POLICY,
       source: 'default',
+      updatedAt: null,
     })
   })
 
@@ -558,6 +563,7 @@ describe('readTenantAutoApprovalPolicy reports where the policy came from', () =
     await expect(readTenantAutoApprovalPolicy(container as never, TENANT_ID)).resolves.toEqual({
       policy: DEFAULT_TENANT_AUTO_APPROVAL_POLICY,
       source: 'default',
+      updatedAt: null,
     })
   })
 })

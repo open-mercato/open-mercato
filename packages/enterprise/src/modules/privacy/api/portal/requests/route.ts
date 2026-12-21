@@ -43,19 +43,6 @@ export async function POST(req: Request) {
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
 
-  // Strict empty JSON body: reject malformed JSON and caller-supplied identity or scope fields.
-  const jsonBody = await readStrictJsonBody(req)
-  if (!jsonBody.ok) return jsonBody.response
-  const parsed = privacyPortalIntakeSchema.safeParse(jsonBody.body)
-  if (!parsed.success) {
-    return privacyIntakeValidationError(parsed.error)
-  }
-
-  const idempotencyKey = readIdempotencyKey(req)
-  if (!idempotencyKey) {
-    return privacyIntakeValidationError('missing-idempotency-key')
-  }
-
   const ipInfo = captureTrustedRequestIp(req, 'portal')
   const buckets = [
     {
@@ -81,6 +68,19 @@ export async function POST(req: Request) {
   }
   const rateLimited = await enforcePrivacyIntakeRateLimit(ctx.container, buckets)
   if (rateLimited) return rateLimited
+
+  // Strict empty JSON body: reject malformed JSON and caller-supplied identity or scope fields.
+  const jsonBody = await readStrictJsonBody(req, { maxBytes: 1024 })
+  if (!jsonBody.ok) return jsonBody.response
+  const parsed = privacyPortalIntakeSchema.safeParse(jsonBody.body)
+  if (!parsed.success) {
+    return privacyIntakeValidationError(parsed.error)
+  }
+
+  const idempotencyKey = readIdempotencyKey(req)
+  if (!idempotencyKey) {
+    return privacyIntakeValidationError('missing-idempotency-key')
+  }
 
   try {
     const service = ctx.container.resolve('privacyRequestService') as PrivacyRequestService
@@ -126,6 +126,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 401, description: 'Unauthorized', schema: privacyErrorSchema },
         { status: 403, description: 'Missing feature or origin mismatch', schema: privacyErrorSchema },
+        { status: 413, description: 'Payload too large', schema: privacyErrorSchema },
         { status: 422, description: 'Unexpected payload fields', schema: privacyErrorSchema },
         { status: 429, description: 'Rate limited', schema: privacyErrorSchema },
       ],

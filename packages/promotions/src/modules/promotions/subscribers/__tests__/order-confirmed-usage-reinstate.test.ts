@@ -278,6 +278,23 @@ describe('promotions order-confirmed-usage-reinstate subscriber', () => {
     )
   })
 
+    it('routes code exhaustion to the scoped usage even when the order payload names another tenant', async () => {
+      const harness = createFakeEm({ orderStatus: 'confirmed' })
+      seedClaimedCode(harness)
+      const { commandBus } = salesOrdersUpdate(harness)
+
+      await handle(
+        { ...payload, tenantId: 'tenant-2', organizationId: 'org-2' },
+        buildCtx(harness.em, { tenantId: TENANT, organizationId: ORG }, { commandBus }),
+      )
+
+      expect(emitPromotionsEvent).toHaveBeenCalledWith(
+        'promotions.code.exhausted',
+        expect.objectContaining({ orderId: ORDER_ID }),
+        { persistent: true, tenantId: TENANT, organizationId: ORG },
+      )
+    })
+
   describe('refusal policy', () => {
     it('cancels the order again as a system actor when a code use cannot be reinstated, then notifies "cancelled"', async () => {
       const harness = createFakeEm({ orderStatus: 'confirmed' })
@@ -320,7 +337,7 @@ describe('promotions order-confirmed-usage-reinstate subscriber', () => {
       expect(emitPromotionsEvent).toHaveBeenCalledWith(
         'promotions.code.exhausted',
         expect.objectContaining({ orderId: ORDER_ID, reason: 'code_cap_exceeded', codeName: 'Test code' }),
-        { persistent: true },
+        { persistent: true, tenantId: TENANT, organizationId: ORG },
       )
     })
 
@@ -340,7 +357,7 @@ describe('promotions order-confirmed-usage-reinstate subscriber', () => {
       expect(emitPromotionsEvent).toHaveBeenCalledWith(
         'promotions.promotion.budget_exhausted',
         expect.objectContaining({ promotionId: promotion.id, orderId: ORDER_ID, origin: 'reinstate' }),
-        { persistent: true },
+        { persistent: true, tenantId: TENANT, organizationId: ORG },
       )
     })
 
@@ -496,10 +513,10 @@ describe('promotions order-confirmed-usage-reinstate subscriber', () => {
       expect(reportError).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ code: 'promotions.order_usage_refusal_failed' }))
     })
 
-    it('acknowledges a refusal superseded by a status change: no cancel, no notification', async () => {
+    it('still cancels and notifies "cancelled" when the order moved to another live status before the cancel', async () => {
       const harness = createFakeEm({ orderStatus: 'confirmed' })
-      seedClaimedCode(harness)
-      const { commandBus } = salesOrdersUpdate(harness, {
+      const { codeUsage } = seedClaimedCode(harness)
+      const { commandBus, calls } = salesOrdersUpdate(harness, {
         beforeCommand: () => {
           harness.salesOrders[0].status = 'on_hold'
         },
@@ -507,8 +524,73 @@ describe('promotions order-confirmed-usage-reinstate subscriber', () => {
 
       await expect(handle(payload, buildCtx(harness.em, {}, { commandBus }))).resolves.toBeUndefined()
 
+      expect(calls).toHaveLength(1)
+      expect(orderStatus(harness)).toBe('canceled')
+      expect(codeUsage.revertedAt).toBe(REVERTED_AT)
+      expect(notify).toHaveBeenCalledTimes(1)
+      expect(notify).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ outcome: 'cancelled' }))
+      expect(reportError).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ code: 'promotions.order_usage_refusal_failed' }))
+    })
+
+    it.each(['cancelled', 'canceled'])(
+      'acknowledges a refusal for an order cancelled (%s) before the cancel: no second cancel, no notification',
+      async (cancelledStatus) => {
+        const harness = createFakeEm({ orderStatus: 'confirmed' })
+        seedClaimedCode(harness)
+        const { commandBus } = salesOrdersUpdate(harness, {
+          beforeCommand: () => {
+            harness.salesOrders[0].status = cancelledStatus
+          },
+        })
+        const transactions = jest.spyOn(harness.em, 'transactional')
+
+        await expect(handle(payload, buildCtx(harness.em, {}, { commandBus }))).resolves.toBeUndefined()
+
+        expect(orderStatus(harness)).toBe(cancelledStatus)
+        expect(harness.timeline.slice(-2)).toEqual(['begin', 'rollback'])
+        expect(transactions).toHaveBeenCalledTimes(2)
+        expect(notify).not.toHaveBeenCalled()
+        expect(reportError).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ code: 'promotions.order_usage_refusal_failed' }))
+      },
+    )
+
+    it('notifies "not cancelled" and acknowledges when sales refuses the cancel after a move to another live status', async () => {
+      const harness = createFakeEm({ orderStatus: 'confirmed' })
+      seedClaimedCode(harness)
+      const refusal = new CrudHttpError(409, { error: 'This order has payments that were not refunded.' })
+      const { commandBus } = salesOrdersUpdate(harness, {
+        beforeCommand: () => {
+          harness.salesOrders[0].status = 'on_hold'
+        },
+        error: refusal,
+      })
+
+      await expect(handle(payload, buildCtx(harness.em, {}, { commandBus }))).resolves.toBeUndefined()
+
       expect(orderStatus(harness)).toBe('on_hold')
-      expect(notify).not.toHaveBeenCalled()
+      expect(notify).toHaveBeenCalledTimes(1)
+      expect(notify).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ outcome: 'not_cancelled' }))
+      expect(reportError).toHaveBeenCalledWith(refusal, expect.objectContaining({ code: 'promotions.order_usage_refusal_failed' }))
+    })
+
+    it('a transient cancel failure notifies "not cancelled" and rethrows; the redelivery cancels and notifies "cancelled"', async () => {
+      const harness = createFakeEm({ orderStatus: 'confirmed' })
+      seedClaimedCode(harness)
+      const { commandBus } = salesOrdersUpdate(harness)
+      const transient = new Error('[internal] connection reset')
+      commandBus.execute.mockImplementationOnce(async () => {
+        throw transient
+      })
+      const ctx = buildCtx(harness.em, {}, { commandBus })
+
+      await expect(handle(payload, ctx)).rejects.toBe(transient)
+      expect(orderStatus(harness)).toBe('confirmed')
+
+      await expect(handle(payload, ctx)).resolves.toBeUndefined()
+
+      expect(orderStatus(harness)).toBe('canceled')
+      expect(commandBus.execute).toHaveBeenCalledTimes(2)
+      expect(notify.mock.calls.map(([, input]) => input.outcome)).toEqual(['not_cancelled', 'cancelled'])
     })
 
     it('acknowledges a re-cancel answered 404 (the order was deleted meanwhile) without notifying', async () => {

@@ -100,6 +100,14 @@ type SalesDocumentRow = {
   updatedAt?: string | null
 }
 
+function formatDocumentRowDate(row: Pick<SalesDocumentRow, 'date' | 'dateIsPlacedAt'>, locale: string): string {
+  const { date, dateIsPlacedAt } = row
+  if (!date) return ''
+  return (dateIsPlacedAt
+    ? formatDisplayDate(toUtcDateInputValue(date), locale)
+    : formatDisplayDate(date, locale)) ?? ''
+}
+
 const PAGE_SIZE = 20
 
 // Not a uuid on purpose: the API drops non-uuid entries from channelIds, so a leak of this sentinel
@@ -762,11 +770,11 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       id: 'createdAt',
       accessorKey: 'date',
       header: t('sales.documents.list.table.date', 'Date'),
+      meta: {
+        tooltipContent: (row: SalesDocumentRow) => formatDocumentRowDate(row, locale) || undefined,
+      },
       cell: ({ row }) => {
-        const { date, dateIsPlacedAt } = row.original
-        const displayDate = dateIsPlacedAt
-          ? formatDisplayDate(toUtcDateInputValue(date), locale)
-          : date && new Date(date).toLocaleString()
+        const displayDate = formatDocumentRowDate(row.original, locale)
         return <span className="text-xs text-muted-foreground">{displayDate || '—'}</span>
       },
     },
@@ -783,12 +791,11 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
           stickyFirstColumn
           stickyActionsColumn
           title={(
-            <span className="flex flex-col">
-              <span>{title}</span>
-              <span className="text-sm font-normal text-muted-foreground">{subtitle}</span>
-            </span>
+            <div className="flex flex-col">
+              <h1 className="text-base font-semibold">{title}</h1>
+              <p className="text-sm font-normal text-muted-foreground">{subtitle}</p>
+            </div>
           )}
-          titleHeadingLevel={1}
           actions={(
             <Button asChild>
               <Link href={`/backend/sales/documents/create?kind=${kind}`}>

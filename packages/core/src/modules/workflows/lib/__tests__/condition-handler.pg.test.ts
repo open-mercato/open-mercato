@@ -401,7 +401,7 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
     expect(emitWorkflowsEvent).toHaveBeenLastCalledWith(
       'workflows.instance.resumed',
       expect.objectContaining({ id: seedRow.instanceId, status: 'RUNNING', stepId: WAIT_STEP_ID }),
-      { persistent: true },
+      { persistent: true, tenantId: seedRow.tenantId, organizationId: seedRow.organizationId },
     )
   })
 })

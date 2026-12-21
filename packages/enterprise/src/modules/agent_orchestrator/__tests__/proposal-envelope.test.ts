@@ -5,6 +5,7 @@ import { describe, test, expect } from '@jest/globals'
 import { agentProposalSchema, proposalOptionSchema } from '../data/validators'
 import {
   deriveEnvelopeConfidence,
+  hasProposalOptions,
   leadProposalOption,
   listProposalOptionIds,
   normalizeProposalEnvelope,
@@ -12,15 +13,14 @@ import {
   readProposalActions,
   replaceOptionActions,
 } from '../data/proposalEnvelope'
+import { shapeResult } from '../lib/runtime/persistence'
+import { AgentOutputInvalidError } from '../lib/runtime/errors'
 
 /**
  * The proposal envelope (spec `2026-08-11-agent-taxonomy.md`, Phase 1).
  *
- * `normalizeProposalEnvelope` is the RUNTIME TWIN of the backfill migration: both
- * lift a pre-envelope `{ actions, confidence, rationale }` payload onto one implicit
- * option, and both must turn an EMPTY action list into an empty option SET rather
- * than an option that would fail `actions.min(1)`. The two are asserted against the
- * same rule here so they cannot drift.
+ * `{ options[], rationale? }` is the only proposal shape: the pre-envelope
+ * `{ actions, confidence, rationale }` payload is no longer lifted.
  */
 
 const ACTION = { type: 'set_stage', payload: { stage: 'won' } }
@@ -47,25 +47,29 @@ describe('the option schema states the bounds', () => {
   })
 })
 
-describe('normalizeProposalEnvelope — the backfill rule, at runtime', () => {
-  test('a pre-envelope payload becomes ONE implicit option labelled with the agent id', () => {
+describe('normalizeProposalEnvelope', () => {
+  test('a pre-envelope payload is no longer lifted into an option', () => {
+    const legacy = { actions: [ACTION], confidence: 0.85, rationale: 'because' }
+    expect(normalizeProposalEnvelope(legacy, 'deals.health_check')).toEqual({ options: [], rationale: 'because' })
+    expect(hasProposalOptions(legacy)).toBe(false)
+  })
+
+  test('an option without its own id or label gets the agent label and an indexed id', () => {
     const envelope = normalizeProposalEnvelope(
-      { actions: [ACTION], confidence: 0.85, rationale: 'because' },
+      { options: [{ actions: [ACTION], confidence: 0.85 }], rationale: 'because' },
       'deals.health_check',
     )
     expect(envelope).toEqual({
-      options: [
-        { id: 'primary', label: 'deals.health_check', actions: [ACTION], confidence: 0.85 },
-      ],
+      options: [{ id: 'primary_1', label: 'deals.health_check', actions: [ACTION], confidence: 0.85 }],
       rationale: 'because',
     })
     expect(agentProposalSchema.safeParse(envelope).success).toBe(true)
   })
 
-  test('an EMPTY action list backfills to an empty option SET, never to an invalid option', () => {
-    const envelope = normalizeProposalEnvelope({ actions: [], confidence: 0.4, rationale: 'nothing to do' })
-    expect(envelope).toEqual({ options: [], rationale: 'nothing to do' })
-    expect(agentProposalSchema.safeParse(envelope).success).toBe(true)
+  test('hasProposalOptions accepts an encrypted-JSONB string and an empty option set', () => {
+    expect(hasProposalOptions(JSON.stringify({ options: [] }))).toBe(true)
+    expect(hasProposalOptions({ options: [] })).toBe(true)
+    expect(hasProposalOptions(null)).toBe(false)
   })
 
   test('an already-canonical envelope passes through untouched', () => {
@@ -94,7 +98,7 @@ describe('normalizeProposalEnvelope — the backfill rule, at runtime', () => {
   })
 
   test('bounds are clamped, not rejected — a long rationale must not lose the whole proposal', () => {
-    const envelope = normalizeProposalEnvelope({ actions: [ACTION], rationale: 'x'.repeat(5000), confidence: 4 })
+    const envelope = normalizeProposalEnvelope({ options: [{ actions: [ACTION], confidence: 4 }], rationale: 'x'.repeat(5000) })
     expect(agentProposalSchema.safeParse(envelope).success).toBe(true)
     expect(envelope.rationale).toHaveLength(2000)
     expect(envelope.options[0].confidence).toBe(1)
@@ -104,6 +108,22 @@ describe('normalizeProposalEnvelope — the backfill rule, at runtime', () => {
     expect(normalizeProposalEnvelope(null)).toEqual({ options: [] })
     expect(normalizeProposalEnvelope('text')).toEqual({ options: [] })
     expect(normalizeProposalEnvelope({ decision: 'approve' })).toEqual({ options: [] })
+  })
+})
+
+describe('shapeResult — the proposal write boundary', () => {
+  test('persists the envelope of a proposal outcome', () => {
+    const shaped = shapeResult('proposal', { proposal: { options: [{ actions: [ACTION] }], rationale: 'r' } }, 'agent.x')
+    expect(shaped).toEqual({
+      kind: 'proposal',
+      proposal: { options: [{ id: 'primary_1', label: 'agent.x', actions: [ACTION] }], rationale: 'r' },
+    })
+  })
+
+  test('fails loudly on a pre-envelope outcome instead of persisting an empty option set', () => {
+    expect(() =>
+      shapeResult('proposal', { proposal: { actions: [ACTION], confidence: 0.9, rationale: 'r' } }, 'agent.x'),
+    ).toThrow(AgentOutputInvalidError)
   })
 })
 
@@ -137,8 +157,8 @@ describe('derived envelope confidence', () => {
     expect(deriveEnvelopeConfidence({ options: [] })).toBeNull()
   })
 
-  test('falls back to a top-level confidence so a pre-envelope OUTCOME does not null the facet', () => {
-    expect(deriveEnvelopeConfidence({ confidence: 0.83 })).toBe(0.83)
+  test('a top-level confidence outside any option is ignored', () => {
+    expect(deriveEnvelopeConfidence({ confidence: 0.83 })).toBeNull()
   })
 
   test('an unknown option id resolves to no confidence rather than the leader', () => {

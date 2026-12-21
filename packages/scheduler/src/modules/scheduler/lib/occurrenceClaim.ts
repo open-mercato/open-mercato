@@ -74,10 +74,20 @@ export async function claimScheduledJobOccurrence(
   const rows = await getSqlExecutor(em).execute<Array<{ claim_token: string }>>(
     `update scheduled_job_occurrences as occ
      set execution_state = 'claimed',
+         delivery_state = 'accepted',
+         queue_job_id = coalesce(occ.queue_job_id, 'occ-' || occ.id::text),
+         attention_reason = null,
          claimed_at = clock_timestamp(),
          updated_at = clock_timestamp()
      where ${authorityPredicate}
-       and occ.execution_state = 'pending'
+       and (
+         occ.execution_state = 'pending'
+         or (
+           occ.execution_state = 'attention_required'
+           and occ.attention_reason in ('publish_attempts_exhausted', 'publish_confirmation_unknown')
+           and occ.resolved_at is null
+         )
+       )
        and exists (
          select 1 from scheduled_jobs as schedule
          where ${liveSchedulePredicate}

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { runWithCacheTenant } from '@open-mercato/cache'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -2409,13 +2410,13 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       },
     }, scope)
     if (rejectionKey && revision) {
-      await cacheService?.set?.(rejectionKey, {
+      await runWithCacheTenant(scope.tenantId, async () => cacheService?.set?.(rejectionKey, {
         ...revision,
         recheckContentType: reason === 'active_content' && asset.remote.mimeTypeHint === null,
       }, {
         ttl: MEDIA_REJECTION_TTL_MS,
         tags: [`tenant:${scope.tenantId}`, `sync_akeneo:media-rejections:${scope.tenantId}:${scope.organizationId}`],
-      }).catch(() => undefined)
+      })).catch(() => undefined)
     }
   }
 
@@ -2429,7 +2430,9 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
         resolveAttachmentMaxBytes(),
       ])).digest('hex')}`
       : null
-    const cachedRejection = rejectionKey ? await cacheService?.get?.(rejectionKey).catch(() => null) : null
+    const cachedRejection = rejectionKey
+      ? await runWithCacheTenant(scope.tenantId, async () => cacheService?.get?.(rejectionKey)).catch(() => null)
+      : null
     const rejection = isCachedMediaRejection(cachedRejection) ? cachedRejection : null
     let binary: AkeneoMediaDownloadWithRevision | null
     try {

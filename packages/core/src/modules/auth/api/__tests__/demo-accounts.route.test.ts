@@ -141,7 +141,49 @@ describe('GET /api/auth/demo-accounts', () => {
       headers: { 'x-forwarded-host': 'qa1.openmercato.com' },
     })
     expect(await (await GET(forwardedRequest)).json()).toEqual({ accounts: [], demoMode: false })
+
+    const forwardedForRequest = new Request('http://localhost:3000/api/auth/demo-accounts', {
+      headers: { 'x-forwarded-for': '203.0.113.42' },
+    })
+    expect(await (await GET(forwardedForRequest)).json()).toEqual({ accounts: [], demoMode: false })
+
+    const realIpRequest = new Request('http://localhost:3000/api/auth/demo-accounts', {
+      headers: { 'x-real-ip': '198.51.100.9' },
+    })
+    expect(await (await GET(realIpRequest)).json()).toEqual({ accounts: [], demoMode: false })
+
+    const cfIpRequest = new Request('http://localhost:3000/api/auth/demo-accounts', {
+      headers: { 'cf-connecting-ip': '192.0.2.15' },
+    })
+    expect(await (await GET(cfIpRequest)).json()).toEqual({ accounts: [], demoMode: false })
+
+    const rfcForwardedIpRequest = new Request('http://localhost:3000/api/auth/demo-accounts', {
+      headers: { forwarded: 'for=203.0.113.42;host=localhost:3000' },
+    })
+    expect(await (await GET(rfcForwardedIpRequest)).json()).toEqual({ accounts: [], demoMode: false })
+
+    const rfcForwardedHostRequest = new Request('http://localhost:3000/api/auth/demo-accounts', {
+      headers: { forwarded: 'for=127.0.0.1;host=qa1.openmercato.com' },
+    })
+    expect(await (await GET(rfcForwardedHostRequest)).json()).toEqual({ accounts: [], demoMode: false })
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('continues serving verified demo accounts for loopback forwarded requests', async () => {
+    const { GET } = await loadRoute()
+    const loopbackForwardedRequest = new Request('http://localhost:3000/api/auth/demo-accounts', {
+      headers: {
+        'x-forwarded-for': '127.0.0.1',
+        'x-real-ip': '::ffff:127.0.0.1',
+        forwarded: 'for="[::1]:54321";host="localhost:3000"',
+      },
+    })
+    const body = await (await GET(loopbackForwardedRequest)).json()
+    expect(body.accounts.map((account: { email: string }) => account.email)).toEqual([
+      'superadmin@acme.com',
+      'admin@acme.com',
+    ])
+    expect(body.localDevGuidance).toMatchObject({ hasScopedDemoAccounts: true })
   })
 
   it('does not flag a demo instance when DEMO_MODE is off', async () => {

@@ -14,9 +14,10 @@ import {
   type SchedulerTriggerProvider,
   type SchedulerTriggerProviderDefinition,
 } from '@open-mercato/scheduler/trigger-provider'
+import packageJson from '../package.json' with { type: 'json' }
 
 export const POSTGRES_TRIGGER_PROVIDER_ID = 'open-mercato/postgres' as const
-export const POSTGRES_TRIGGER_PACKAGE_VERSION = '0.11.0' as const
+export const POSTGRES_TRIGGER_PACKAGE_VERSION = packageJson.version
 
 const logger = createLogger('scheduler').child({ component: 'trigger-provider-postgres' })
 
@@ -171,6 +172,8 @@ export function createPostgresSchedulerTriggerProvider(
     let oldestPendingAt: Date | null = null
     let pendingCount = 0
     let attentionRequiredCount = 0
+    let unclaimedCount: number | undefined
+    let oldestUnclaimedAt: Date | null | undefined
     let lastErrorCode: string | null = null
 
     try {
@@ -192,6 +195,8 @@ export function createPostgresSchedulerTriggerProvider(
       oldestPendingAt = publishResult.oldestPendingAt
       pendingCount = publishResult.pendingCount
       attentionRequiredCount = publishResult.attentionRequiredCount
+      unclaimedCount = publishResult.unclaimedCount
+      oldestUnclaimedAt = publishResult.oldestUnclaimedAt
       lastErrorCode = publishResult.lastErrorCode ?? null
 
       const now = Date.now()
@@ -241,6 +246,7 @@ export function createPostgresSchedulerTriggerProvider(
           oldestPendingAt,
           pendingCount,
           attentionRequiredCount,
+          ...(unclaimedCount !== undefined ? { unclaimedCount, oldestUnclaimedAt } : {}),
           lastErrorCode,
           signal,
         })

@@ -6,6 +6,7 @@ import { dataExitBatchErasurePreviewSchema } from '../../../../../data/validator
 import { apiError, authorizeErasureScope, resolveDataExitRequest } from '../../../../../lib/apiContext'
 import { dataExitErrorSchema } from '../../../../../lib/apiSchemas'
 import { createDataExitSubjectErasureService } from '../../../../../lib/subjectErasureService'
+import { DataExitError } from '../../../../../lib/tableJsonExporter'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['data_exit.view'] },
@@ -30,21 +31,28 @@ export async function POST(req: Request) {
   if (!authorized.ok) return authorized.response
 
   const service = createDataExitSubjectErasureService({ container: ctx.container, em: ctx.em })
-  const result = await service.previewBatchErasure(
-    {
-      actorUserId: ctx.auth.sub,
-      isApiKey: ctx.auth.isApiKey,
-      tenantId: authorized.scope.tenantId,
-      organizationId: authorized.scope.organizationId,
-      via: 'api',
-    },
-    {
-      mode: parsed.data.mode,
-      hardDeletePolicy: parsed.data.hardDeletePolicy,
-      subjects: parsed.data.subjects,
-    },
-  )
-  return NextResponse.json(result)
+  try {
+    const result = await service.previewBatchErasure(
+      {
+        actorUserId: ctx.auth.sub,
+        isApiKey: ctx.auth.isApiKey,
+        tenantId: authorized.scope.tenantId,
+        organizationId: authorized.scope.organizationId,
+        via: 'api',
+      },
+      {
+        mode: parsed.data.mode,
+        hardDeletePolicy: parsed.data.hardDeletePolicy,
+        subjects: parsed.data.subjects,
+      },
+    )
+    return NextResponse.json(result)
+  } catch (error) {
+    if (error instanceof DataExitError && error.code === 'unknown_subject_kind') {
+      return apiError('unknown_subject_kind', 422)
+    }
+    throw error
+  }
 }
 
 export const openApi: OpenApiRouteDoc = {

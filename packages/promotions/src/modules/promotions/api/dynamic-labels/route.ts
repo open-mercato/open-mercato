@@ -64,6 +64,7 @@ const DYNAMIC_LABEL_RULE_FIELDS: Partial<Record<string, readonly string[]>> = {
   product: ['productId', 'variantId', 'quantity', 'operator'],
   category: ['categoryId', 'quantity', 'operator'],
   product_attribute: ['attributeCode', 'operator', 'value'],
+  delivery_method: ['deliveryMethodCode'],
 }
 
 function sanitizeRuleForLabel(rule: NormalizedRule): NormalizedRule | null {

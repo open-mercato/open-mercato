@@ -5,13 +5,23 @@ import { describeReadScopeCharacterization } from './readScopeCharacterization'
 import { GET } from '@open-mercato/core/modules/audit_logs/api/audit-logs/actions/export/route'
 import { actionLogListSchema } from '@open-mercato/core/modules/audit_logs/data/validators'
 import {
+  DATA_EXPORT_ACTION_LABEL_FALLBACK,
+  DATA_EXPORT_COMMAND_ID,
+} from '@open-mercato/shared/lib/crud/export-audit'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryRuntime,
+} from '@open-mercato/shared/lib/telemetry/runtime'
+import {
   loadCustomerAuditRedactionContext,
   redactCustomerAuditEntry,
 } from '@open-mercato/core/modules/customers/lib/auditRedaction'
 
 const mockRbac = { userHasAllFeatures: jest.fn(), resolveFeatureOrganizationAccess: jest.fn() }
-const mockActionLogs = { list: jest.fn() }
+const mockActionLogs = { list: jest.fn(), log: jest.fn(async () => ({ id: 'export-audit-1' })) }
 const mockEm = {}
+let actionLogRegistrationVisible = true
 // Mirrors the real DI registration in `customers/di.ts` against the generic
 // `actionLogRedactionProvider` extension point (see
 // `audit_logs/lib/actionLogRedaction.ts`) — a missing token simulates the
@@ -32,6 +42,11 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
+    hasRegistration: (token: string) => {
+      if (token === 'actionLogService') return actionLogRegistrationVisible
+      if (token === 'actionLogRedactionProvider') return customersModuleEnabled
+      return token === 'rbacService' || token === 'em' || token === 'actionLogRedactors'
+    },
     resolve: (token: string) => {
       if (token === 'rbacService') return mockRbac
       if (token === 'actionLogService') return mockActionLogs
@@ -63,6 +78,8 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
     jest.clearAllMocks()
     mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
     customersModuleEnabled = true
+    actionLogRegistrationVisible = true
+    mockActionLogs.log.mockResolvedValue({ id: 'export-audit-1' })
     mockActionLogRedactors = null
     const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
     ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
@@ -78,6 +95,31 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
 
     const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions/export'))
     expect(res.status).toBe(401)
+  })
+
+
+  it.each(['semicolon', 'comma', undefined])('supports an explicit CSV delimiter %s with unchanged columns', async (delimiter) => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
+    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
+    mockActionLogs.list.mockResolvedValue({ items: [], total: 0 })
+    const query = delimiter ? `?csvDelimiter=${delimiter}` : ''
+    const response = await GET(makeRequest(`http://localhost/api/audit_logs/audit-logs/actions/export${query}`))
+    expect(response.status).toBe(200)
+    const expected = delimiter === 'semicolon'
+      ? '\uFEFFWhen;User;Action;Field;Old Value;New Value;Source'
+      : 'When,User,Action,Field,Old Value,New Value,Source'
+    expect(Buffer.from(await response.arrayBuffer()).toString('utf8')).toBe(expected)
+    expect(response.headers.get('content-disposition')).toContain('changelog-export.csv')
+  })
+
+  it.each(['tab', '', 'comma&csvDelimiter=semicolon'])('rejects invalid or repeated delimiter %j before reading logs', async (value) => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    const response = await GET(makeRequest(`http://localhost/api/audit_logs/audit-logs/actions/export?csvDelimiter=${value}`))
+    expect(response.status).toBe(400)
+    expect(mockActionLogs.list).not.toHaveBeenCalled()
   })
 
   it('returns 400 (not 500) when a filter fails uuid validation', async () => {
@@ -154,7 +196,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       })
       mockRbac.userHasAllFeatures.mockResolvedValue(true)
       const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
-      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
       mockActionLogs.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 0 })
 
       const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions/export'))
@@ -175,7 +217,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       orgId: null,
       isSuperAdmin: true,
     })
-    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
     mockActionLogs.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 0 })
 
@@ -194,9 +236,9 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       orgId: 'org-1',
     })
     ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({
-      users: {
-        'active-key': 'API key: import',
-        'revoked-key': 'API key: legacy-import (revoked)',
+      actors: {
+        'log-1': 'API key: import',
+        'log-2': 'API key: legacy-import (revoked)',
       },
       tenants: {},
       organizations: {},
@@ -236,7 +278,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       tenantId: 'tenant-1',
       orgId: 'org-1',
     })
-    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
     mockActionLogs.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 0 })
 
@@ -257,7 +299,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       tenantId: 'tenant-1',
       orgId: 'org-1',
     })
-    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
     mockActionLogs.list.mockResolvedValue({
       items: [
@@ -323,7 +365,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
       const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
       ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
-      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
       mockRbac.userHasAllFeatures.mockResolvedValue(true)
       const find = mockLiveInteraction({
         id: 'interaction-revoked',
@@ -381,7 +423,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
       const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
       ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-2', tenantId: 'tenant-1', orgId: 'org-1' })
-      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
       mockRbac.userHasAllFeatures.mockResolvedValue(true)
       mockLiveInteraction({
         id: 'interaction-revoked',
@@ -432,7 +474,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
       const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
       ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: viewerUserId, tenantId: 'tenant-1', orgId: 'org-1' })
-      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
       mockRbac.userHasAllFeatures.mockResolvedValue(true)
       mockLiveInteraction(null)
       mockActionLogs.list.mockResolvedValue({
@@ -483,7 +525,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
       const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
       ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
-      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
       mockRbac.userHasAllFeatures.mockResolvedValue(true)
       const find = jest.fn(async (_entityName: unknown, where: Record<string, unknown>) => {
         const idFilter = where?.id as { $in?: string[] } | undefined
@@ -557,7 +599,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       tenantId: 'tenant-1',
       orgId: 'org-1',
     })
-    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
     mockActionLogs.list.mockResolvedValue({
       items: [
@@ -615,7 +657,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       tenantId: 'tenant-1',
       orgId: 'org-1',
     })
-    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
     mockActionLogs.list.mockResolvedValue({
       items: [
@@ -665,7 +707,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       tenantId: 'tenant-1',
       orgId: 'org-1',
     })
-    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
     mockActionLogs.list.mockResolvedValue({
       items: [
@@ -721,7 +763,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       tenantId: 'tenant-1',
       orgId: 'org-1',
     })
-    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
     mockActionLogs.list.mockResolvedValue({
       items: [
@@ -772,7 +814,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       tenantId: 'tenant-1',
       orgId: 'org-1',
     })
-    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
     mockActionLogs.list.mockResolvedValue({
       items: [
@@ -816,7 +858,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       tenantId: 'tenant-1',
       orgId: 'org-1',
     })
-    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
     mockRbac.userHasAllFeatures.mockResolvedValue(false)
     mockActionLogs.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 0 })
 
@@ -842,7 +884,7 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
       const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
       ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
-      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ users: {}, tenants: {}, organizations: {} })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
       mockRbac.userHasAllFeatures.mockResolvedValue(true)
       mockActionLogs.list.mockResolvedValue({
         items: [{
@@ -904,6 +946,240 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
       expect(res.status).toBe(200)
       expect(await res.text()).toContain('SECRET-NEW-PRICE')
     })
+  })
+
+  describe('export audit evidence (Phase 4)', () => {
+    const makeTelemetryRuntime = (reportError: jest.Mock): TelemetryRuntime => ({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      reportError,
+      shutdown: async () => {},
+    })
+
+    afterEach(() => {
+      resetTelemetryRuntime()
+    })
+
+    it('records one value-free data.export entry with actor, effective org scope, and rowCount', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      mockActionLogs.list.mockResolvedValue({
+        items: [{
+          id: 'action-exp-1',
+          commandId: 'customers.people.update',
+          actionLabel: 'Update person',
+          actorUserId: 'user-2',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          resourceKind: 'customers.person',
+          resourceId: 'person-1',
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          contextJson: null,
+          snapshotBefore: null,
+          changesJson: {
+            email: { from: 'old@example.test', to: 'new@example.test' },
+            name: { from: 'Old Name', to: 'New Name' },
+          },
+        }],
+        total: 1,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions/export'))
+
+      expect(res.status).toBe(200)
+      expect(mockActionLogs.log).toHaveBeenCalledTimes(1)
+      const entry = mockActionLogs.log.mock.calls[0][0]
+      expect(entry).toEqual({
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        actorUserId: 'user-1',
+        commandId: DATA_EXPORT_COMMAND_ID,
+        actionLabel: DATA_EXPORT_ACTION_LABEL_FALLBACK,
+        resourceKind: 'audit_logs:action_log',
+        context: {
+          format: 'csv',
+          scope: 'full',
+          rowCount: 2,
+          filtered: false,
+        },
+      })
+      const serialized = JSON.stringify(entry)
+      expect(serialized).not.toContain('old@example.test')
+      expect(serialized).not.toContain('new@example.test')
+      expect(serialized).not.toContain('Old Name')
+      expect(serialized).not.toContain('changelog-export')
+      expect(entry).not.toHaveProperty('resourceId')
+    })
+
+    it('records filtered=true and null effective org scope without leaking filter values', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+      const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
+        organizationId: null,
+        scope: { selectedId: null, filterIds: null, allowedIds: null },
+      })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      mockActionLogs.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 0 })
+
+      const res = await GET(makeRequest(
+        'http://localhost/api/audit_logs/audit-logs/actions/export?resourceKind=customers.person&resourceId=11111111-1111-4111-8111-111111111111&actionType=edit',
+      ))
+
+      expect(res.status).toBe(200)
+      expect(mockActionLogs.log).toHaveBeenCalledTimes(1)
+      const entry = mockActionLogs.log.mock.calls[0][0]
+      expect(entry.organizationId).toBeNull()
+      expect(entry.context).toEqual({
+        format: 'csv',
+        scope: 'full',
+        rowCount: 0,
+        filtered: true,
+      })
+      expect(JSON.stringify(entry)).not.toContain('customers.person')
+      expect(JSON.stringify(entry)).not.toContain('11111111-1111-4111-8111-111111111111')
+    })
+
+    it('preserves the CSV response and reports via reportError when actionLogService.log fails', async () => {
+      const reportError = jest.fn()
+      registerTelemetryRuntime(makeTelemetryRuntime(reportError))
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      mockActionLogs.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 0 })
+      const logFailure = new Error('action_logs write failed')
+      mockActionLogs.log.mockRejectedValueOnce(logFailure)
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions/export'))
+
+      expect(res.status).toBe(200)
+      expect(res.headers.get('content-type')).toContain('text/csv')
+      expect(reportError).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledWith(logFailure, expect.objectContaining({
+        module: 'shared',
+        code: 'shared.data_export_audit_log_failed',
+      }))
+    })
+
+    it('skips export audit write without error when actionLogService is not registered', async () => {
+      actionLogRegistrationVisible = false
+      const reportError = jest.fn()
+      registerTelemetryRuntime(makeTelemetryRuntime(reportError))
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      mockActionLogs.list.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 0 })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions/export'))
+
+      expect(res.status).toBe(200)
+      expect(mockActionLogs.log).not.toHaveBeenCalled()
+      expect(reportError).not.toHaveBeenCalled()
+    })
+
+    it('does not record an export entry when the export fails authorization or redaction', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: null,
+        orgId: null,
+      })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions/export'))
+
+      expect(res.status).toBe(403)
+      expect(mockActionLogs.log).not.toHaveBeenCalled()
+    })
+  })
+
+  it('localizes system action labels into the viewer locale in CSV exports (#11909)', async () => {
+    const {
+      invalidateDictionaryCache,
+      registerAppDictionaryLoader,
+    } = await import('@open-mercato/shared/lib/i18n/server')
+    const prevForceLocale = process.env.OM_FORCE_LOCALE
+    try {
+      registerAppDictionaryLoader(async (locale) => {
+        if (locale === 'en') {
+          return {
+            'audit_logs.actions.dataExport': 'Data export',
+          }
+        }
+        if (locale === 'pl') {
+          return {
+            'audit_logs.actions.dataExport': 'Eksport danych',
+          }
+        }
+        return {}
+      })
+      process.env.OM_FORCE_LOCALE = 'pl'
+
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+      mockActionLogs.list.mockResolvedValue({
+        items: [
+          {
+            id: 'log-export-1',
+            createdAt: new Date('2026-01-04T00:00:00.000Z'),
+            actorUserId: null,
+            actionLabel: 'Data export',
+            commandId: 'data.export',
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions/export'))
+      expect(res.status).toBe(200)
+      const csv = await res.text()
+      expect(csv).toContain('Eksport danych')
+      expect(csv).not.toContain('Data export')
+    } finally {
+      if (prevForceLocale === undefined) delete process.env.OM_FORCE_LOCALE
+      else process.env.OM_FORCE_LOCALE = prevForceLocale
+      registerAppDictionaryLoader(async () => ({}))
+      invalidateDictionaryCache()
+    }
   })
 })
 

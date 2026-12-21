@@ -34,6 +34,7 @@ export function makeCtx(overrides: Partial<FakeCtx & { organizationId: string | 
   }
   const container = {
     resolve: jest.fn((name: string) => {
+      if (name === 'moduleConfigService') return undefined
       if (name === 'em') return em
       if (name === 'queryEngine') return queryEngine
       throw new Error(`unexpected resolve: ${name}`)

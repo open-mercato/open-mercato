@@ -5,6 +5,9 @@ import { restoreMoney } from '@open-mercato/shared/lib/money'
 import { register } from '../di'
 import type { CustomerCreditService, CustomerCreditServiceFactory } from '../services/customerCreditService'
 import type { CustomerGroupsService } from '../services/customerGroupsService'
+import type {
+  CustomerPurchaseApprovalServiceFactory,
+} from '../services/customerPurchaseApprovalService'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -168,6 +171,34 @@ describe('customer_groups DI wiring', () => {
 
       expect(override.resolveTerms).toHaveBeenCalledTimes(2)
       expect(override.resolveTerms).toHaveBeenCalledWith({ customerId: COMPANY_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+    })
+  })
+
+  describe('customer purchase approval keys', () => {
+    const APPROVAL_METHODS = ['requestApproval', 'getApproval', 'getActiveApprovalForSubject', 'withdrawApproval', 'decideApproval']
+
+    test('resolves customerPurchaseApprovalService, its factory and the privacy handler per scope', () => {
+      const container = buildContainer()
+      const first = container.createScope()
+      const second = container.createScope()
+
+      const service = first.resolve<Record<string, unknown>>('customerPurchaseApprovalService')
+      const bound = first.resolve<CustomerPurchaseApprovalServiceFactory>('customerPurchaseApprovalServiceFactory')(
+        {} as EntityManager,
+      ) as unknown as Record<string, unknown>
+
+      for (const method of APPROVAL_METHODS) {
+        expect(typeof service[method]).toBe('function')
+        expect(typeof bound[method]).toBe('function')
+      }
+      expect(typeof bound.drainPendingEvents).toBe('function')
+      expect(first.resolve('customerPurchaseApprovalService')).not.toBe(second.resolve('customerPurchaseApprovalService'))
+      expect(typeof first.resolve<{ eraseSubject: unknown }>('customerPurchaseApprovalPrivacyHandler').eraseSubject).toBe('function')
+    })
+
+    test('adds no approval method to customerGroupsService', () => {
+      const customerGroupsService = buildContainer().createScope().resolve<Record<string, unknown>>('customerGroupsService')
+      for (const method of APPROVAL_METHODS) expect(customerGroupsService[method]).toBeUndefined()
     })
   })
 })

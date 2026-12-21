@@ -8,10 +8,16 @@ import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { ensureEncryptionMapFields, invalidateEncryptionMapScopes } from '@open-mercato/shared/lib/encryption/maps'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { PHONE_CALL_RESOURCE_KIND } from '@open-mercato/shared/modules/phone_calls/types'
 import type { PhoneCallTranscriptSegment } from '@open-mercato/shared/modules/phone_calls/types'
 import { PhoneCall, PhoneCallTranscriptVersion } from '../data/entities'
+import { defaultEncryptionMaps } from '../encryption'
 import {
   eraseTranscriptsSchema,
   recordTranscriptSchema,
@@ -89,6 +95,113 @@ async function lockScopedCall(em: EntityManager, phoneCallId: string, scope: Sco
   )
 }
 
+const TRANSCRIPT_ENTITY_ID = 'phone_calls:phone_call_transcript_version'
+const PHONE_CALL_ENTITY_ID = 'phone_calls:phone_call'
+const REQUIRED_TRANSCRIPT_ENCRYPTED_FIELDS = ['segments', 'text', 'metadata'] as const
+
+function tryResolveEncryptionService(ctx: CommandRuntimeContext): TenantDataEncryptionService | null {
+  const container = ctx.container as unknown as {
+    hasRegistration?: (name: string) => boolean
+    resolve: (name: string) => unknown
+  }
+  if (typeof container.hasRegistration === 'function' && !container.hasRegistration('tenantEncryptionService')) {
+    return null
+  }
+  try {
+    return (container.resolve('tenantEncryptionService') as TenantDataEncryptionService | null) ?? null
+  } catch (error) {
+    if (
+      typeof container.hasRegistration !== 'function'
+      && error instanceof Error
+      && error.name === 'AwilixResolutionError'
+      && error.message.includes("Could not resolve 'tenantEncryptionService'")
+    ) {
+      return null
+    }
+    reportError(
+      new Error('[internal] Failed to resolve tenantEncryptionService for transcript encryption guard'),
+      {
+        module: 'phone_calls',
+        code: 'phone_calls.transcript_encryption_service_resolve_failed',
+      },
+    )
+    throw new EncryptionUnavailableError({ cause: error })
+  }
+}
+
+async function scopeHasActiveEncryptionMaps(
+  em: EntityManager,
+  encryptionService: TenantDataEncryptionService,
+  scope: ScopeIds,
+): Promise<boolean> {
+  const callFields = await encryptionService.getEncryptedFieldNames(
+    PHONE_CALL_ENTITY_ID,
+    scope.tenantId,
+    scope.organizationId,
+    { ignoreRuntimeHealth: true, em },
+  )
+  if (callFields.length > 0) return true
+  if (typeof em.getConnection !== 'function') return false
+  const rows = await em.getConnection().execute<Array<{ exists?: unknown }>>(
+    `select 1 as exists from "encryption_maps"
+     where "is_active" = true and "deleted_at" is null
+       and "tenant_id" is not distinct from ?
+       and ("organization_id" = ? or "organization_id" is null)
+     limit 1`,
+    [scope.tenantId, scope.organizationId],
+  )
+  return Array.isArray(rows) && rows.length > 0
+}
+
+async function ensureTranscriptEncryptionMap(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  scope: ScopeIds,
+): Promise<void> {
+  if (!isTenantDataEncryptionEnabled()) return
+  const encryptionService = tryResolveEncryptionService(ctx)
+  if (!encryptionService) return
+
+  const hasAllRequired = (fields: readonly string[]) =>
+    REQUIRED_TRANSCRIPT_ENCRYPTED_FIELDS.every((field) => fields.includes(field))
+
+  const currentFields = await encryptionService.getEncryptedFieldNames(
+    TRANSCRIPT_ENTITY_ID,
+    scope.tenantId,
+    scope.organizationId,
+    { ignoreRuntimeHealth: true, em },
+  )
+  if (hasAllRequired(currentFields)) return
+
+  const tenantEncrypted = await scopeHasActiveEncryptionMaps(em, encryptionService, scope)
+  if (!tenantEncrypted) return
+
+  const transcriptFields = defaultEncryptionMaps
+    .filter((map) => map.entityId === TRANSCRIPT_ENTITY_ID)
+    .flatMap((map) => map.fields)
+  try {
+    const materializedScopes = await ensureEncryptionMapFields(em, {
+      entityId: TRANSCRIPT_ENTITY_ID,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      fields: transcriptFields,
+    })
+    await invalidateEncryptionMapScopes(encryptionService, materializedScopes)
+  } catch (cause) {
+    throw new EncryptionUnavailableError({ cause })
+  }
+
+  const verifiedFields = await encryptionService.getEncryptedFieldNames(
+    TRANSCRIPT_ENTITY_ID,
+    scope.tenantId,
+    scope.organizationId,
+    { ignoreRuntimeHealth: true, em },
+  )
+  if (!hasAllRequired(verifiedFields)) {
+    throw new EncryptionUnavailableError()
+  }
+}
+
 async function callNotFound(): Promise<never> {
   const { translate } = await resolveTranslations()
   throw notFound(translate('phone_calls.errors.callNotFound', 'Phone call not found'))
@@ -106,6 +219,7 @@ const recordTranscriptCommand: CommandHandler<RecordTranscriptInput, RecordTrans
     const text = input.text?.trim() ? input.text : buildTranscriptText(segments)
 
     const em = resolveEm(ctx)
+    await ensureTranscriptEncryptionMap(ctx, em, scope)
     const state: { call: PhoneCall | null; result: RecordTranscriptResult | null } = { call: null, result: null }
 
     await withAtomicFlush(
@@ -169,7 +283,7 @@ const recordTranscriptCommand: CommandHandler<RecordTranscriptInput, RecordTrans
         segmentCount: segments.length,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
-      }).catch((error: unknown) => {
+      }, organizationEventScope(scope)).catch((error: unknown) => {
         reportError(error, { module: 'phone_calls', code: 'phone_calls.transcript_recorded_emit_failed' })
       })
     }
@@ -318,7 +432,7 @@ const eraseTranscriptsCommand: CommandHandler<EraseTranscriptsInput, EraseTransc
       versionCount,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    }).catch((error: unknown) => {
+    }, organizationEventScope(scope)).catch((error: unknown) => {
       reportError(error, { module: 'phone_calls', code: 'phone_calls.transcript_erased_emit_failed' })
     })
     return { phoneCallId: input.phoneCallId, versionCount }

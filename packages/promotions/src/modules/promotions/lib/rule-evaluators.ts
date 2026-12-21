@@ -233,8 +233,16 @@ function evaluateCode(config: Record<string, unknown>, context: EvaluationContex
   return context.codes.some((code) => code.id === codeId)
 }
 
-// Dispatcher over the Release 4 shipped set (`RELEASE_4_SHIPPED_RULE_TYPES` in
-// `data/validators.ts`). An unrecognized type (one of the six hidden types, or anything
+// Fails closed to `false` when the caller omits delivery context, as every cart-stage
+// caller does: a delivery-gated promotion matches only where a delivery method is chosen.
+function evaluateDeliveryMethod(config: Record<string, unknown>, context: EvaluationContext): boolean {
+  if (context.deliveryMethodCode == null) return false
+  if (typeof config.deliveryMethodCode !== 'string') return false
+  return context.deliveryMethodCode === config.deliveryMethodCode
+}
+
+// Dispatcher over the shipped set (`RELEASE_4_SHIPPED_RULE_TYPES` in
+// `data/validators.ts`). An unrecognized type (one of the hidden types, or anything
 // else) fails closed to `false` rather than throwing — per D-R4-14, hidden types have no
 // data source and should never appear in a real rule tree, but the write-path validators
 // are the enforcement point, not this evaluator.
@@ -262,6 +270,8 @@ function evaluateRule(rule: NormalizedRule, context: EvaluationContext): boolean
       return evaluateCustomerOrderHistory(rule.config, context)
     case 'code':
       return evaluateCode(rule.config, context)
+    case 'delivery_method':
+      return evaluateDeliveryMethod(rule.config, context)
     default:
       return false
   }

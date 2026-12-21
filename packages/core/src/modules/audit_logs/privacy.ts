@@ -13,6 +13,9 @@ export const privacy: PrivacyModuleDeclaration = {
       supportedEraseModes: ['anonymize', 'hard_delete'],
       capabilities: ['post_erase', 'retention'],
       retentionSetting: 'audit_logs.retention.actionLogDays',
+      labelKey: 'audit_logs.privacy.classes.action_logs',
+      retentionMinDays: 90,
+      retentionRecommendedDays: 365,
     },
   ],
   exemptTables: {

@@ -15,6 +15,8 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveSupportedLocalesForServerRender } from '@open-mercato/shared/lib/i18n/server-render'
 import { resolveForcedLocale } from '@open-mercato/shared/lib/i18n/locale'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import { resolveStaffRenderSettings } from '@/app/staff-render-settings'
+import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
 import { profilePathPrefixes } from '@open-mercato/core/modules/auth/lib/profile-sections'
 import { APP_VERSION } from '@open-mercato/shared/lib/version'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
@@ -23,7 +25,10 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { BrowserTelemetry } from '@open-mercato/telemetry/browser'
 import { resolveBrowserTelemetryConfig } from '@open-mercato/telemetry/browser/server'
 import { DemoFeedbackWidget } from '@/components/DemoFeedbackWidget'
+import { EnterpriseGdprNotice } from '@/components/EnterpriseGdprNotice'
 import { BackendHeaderChrome } from '@/components/BackendHeaderChrome'
+import { ENTERPRISE_GDPR_NOTICE_ACK_COOKIE } from '@open-mercato/shared/lib/enterprise/gdpr-warning'
+import { resolveEnterpriseGdprWarningState } from '@open-mercato/shared/lib/enterprise/gdpr-warning-server'
 
 function collectStaticSettingsPathPrefixes(): string[] {
   const prefixes = new Set<string>()
@@ -51,7 +56,9 @@ export default async function BackendLayout(props: BackendLayoutProps) {
 }
 
 async function renderBackendLayout({ children, params }: BackendLayoutProps) {
-  const auth = await getStaffAuthForServerRender()
+  // The root layout's settings are not re-rendered by a client-side navigation, so a login
+  // redirect into the backend would keep the anonymous defaults without this nested provider.
+  const { auth, dateLocaleSettings } = await resolveStaffRenderSettings()
   const cookieStore = await cookies()
   const headerStore = await headers()
   const nonce = headerStore.get('x-nonce') ?? undefined
@@ -136,44 +143,50 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
   // toggled per environment without a rebuild. Null keeps the SDK chunk from
   // ever being requested.
   const browserTelemetryConfig = resolveBrowserTelemetryConfig({ cookieHeader: cookieStore.toString() })
+  const enterpriseGdprWarningState = resolveEnterpriseGdprWarningState({ env: process.env })
+  const enterpriseGdprNoticeAcknowledged = Boolean(cookieStore.get(ENTERPRISE_GDPR_NOTICE_ACK_COOKIE)?.value)
+  const showEnterpriseGdprNotice = enterpriseGdprWarningState.shouldWarn && !enterpriseGdprNoticeAcknowledged
 
   return (
     <I18nProvider locale={locale} dict={dict} localeLocked={resolveForcedLocale(process.env) !== null} supportedLocales={supportedLocales}>
-      <TenantBrandStyle branding={tenantBranding} nonce={nonce} />
-      <AppShell
-        productName={productName}
-        initialBrand={initialBrand}
-        email={auth?.email}
-        groups={[]}
-        currentTitle={currentTitle}
-        breadcrumb={breadcrumb}
-        sidebarCollapsedDefault={initialCollapsed}
-        rightHeaderSlot={(
-          <BackendHeaderChrome
-            email={auth?.email}
-            userId={auth?.sub ?? null}
-            embeddingConfigured={embeddingConfigured}
-            missingConfigMessage={missingConfigMessage}
-            tenantId={auth?.tenantId ?? null}
-            organizationId={auth?.orgId ?? null}
-          />
-        )}
-        adminNavApi="/api/auth/admin/nav"
-        version={APP_VERSION}
-        hideFooter={hideBackendFooter}
-        settingsPathPrefixes={collectStaticSettingsPathPrefixes()}
-        settingsSections={[]}
-        settingsSectionTitle={translate('backend.nav.settings', 'Settings')}
-        profileSections={[]}
-        profileSectionTitle={translate('profile.page.title', 'Profile')}
-        profilePathPrefixes={profilePathPrefixes}
-      >
-        <PageInjectionBoundary path={path} context={injectionContext}>
-          {children}
-        </PageInjectionBoundary>
-        {demoModeEnabled ? <DemoFeedbackWidget demoModeEnabled={demoModeEnabled} /> : null}
-        <BrowserTelemetry config={browserTelemetryConfig} />
-      </AppShell>
+      <DateLocaleSettingsProvider value={dateLocaleSettings}>
+        <TenantBrandStyle branding={tenantBranding} nonce={nonce} />
+        <AppShell
+          productName={productName}
+          initialBrand={initialBrand}
+          email={auth?.email}
+          groups={[]}
+          currentTitle={currentTitle}
+          breadcrumb={breadcrumb}
+          sidebarCollapsedDefault={initialCollapsed}
+          rightHeaderSlot={(
+            <BackendHeaderChrome
+              email={auth?.email}
+              userId={auth?.sub ?? null}
+              embeddingConfigured={embeddingConfigured}
+              missingConfigMessage={missingConfigMessage}
+              tenantId={auth?.tenantId ?? null}
+              organizationId={auth?.orgId ?? null}
+            />
+          )}
+          adminNavApi="/api/auth/admin/nav"
+          version={APP_VERSION}
+          hideFooter={hideBackendFooter}
+          settingsPathPrefixes={collectStaticSettingsPathPrefixes()}
+          settingsSections={[]}
+          settingsSectionTitle={translate('backend.nav.settings', 'Settings')}
+          profileSections={[]}
+          profileSectionTitle={translate('profile.page.title', 'Profile')}
+          profilePathPrefixes={profilePathPrefixes}
+        >
+          <PageInjectionBoundary path={path} context={injectionContext}>
+            {children}
+          </PageInjectionBoundary>
+          {demoModeEnabled ? <DemoFeedbackWidget demoModeEnabled={demoModeEnabled} /> : null}
+          {showEnterpriseGdprNotice ? <EnterpriseGdprNotice /> : null}
+          <BrowserTelemetry config={browserTelemetryConfig} />
+        </AppShell>
+      </DateLocaleSettingsProvider>
     </I18nProvider>
   )
 }

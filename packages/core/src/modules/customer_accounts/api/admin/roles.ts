@@ -4,10 +4,10 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
-import { CustomerRole, CustomerRoleAcl } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { createRoleSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
-import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { resolveAdminRoleScope } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
+import { runAdminMutation } from '@open-mercato/core/modules/customer_accounts/lib/adminMutation'
 
 export const metadata = {}
 
@@ -80,8 +80,6 @@ export async function POST(req: Request) {
   const container = await createRequestContainer()
   const target = await resolveAdminRoleScope({ container, auth, request: req, feature: 'customer_accounts.roles.manage' })
   if (!target.ok) return target.response
-  const { tenantId, organizationId } = target.scope
-
   let body: unknown
   try {
     body = await req.json()
@@ -94,62 +92,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: 'Validation failed', details: parsed.error.flatten().fieldErrors }, { status: 400 })
   }
 
-  const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
-
-  const existing = await em.findOne(CustomerRole, {
-    tenantId,
-    slug: parsed.data.slug,
-    deletedAt: null,
+  return runAdminMutation({
+    req, container, auth, organizationId: target.scope.organizationId,
+    resourceKind: 'customer_accounts.role', operation: 'create',
+    data: parsed.data, schema: createRoleSchema,
   })
-  if (existing) {
-    return NextResponse.json({ ok: false, error: 'A role with this slug already exists' }, { status: 409 })
-  }
-
-  const role = em.create(CustomerRole, {
-    tenantId,
-    organizationId,
-    name: parsed.data.name,
-    slug: parsed.data.slug,
-    description: parsed.data.description || null,
-    isDefault: parsed.data.isDefault ?? false,
-    customerAssignable: parsed.data.customerAssignable ?? false,
-    isSystem: false,
-    createdAt: new Date(),
-  } as any) as CustomerRole
-  em.persist(role)
-
-  const acl = em.create(CustomerRoleAcl, {
-    role,
-    tenantId,
-    featuresJson: [],
-    isPortalAdmin: false,
-    createdAt: new Date(),
-  } as any)
-  em.persist(acl)
-
-  await em.flush()
-
-  void emitCustomerAccountsEvent('customer_accounts.role.created', {
-    id: role.id,
-    name: role.name,
-    slug: role.slug,
-    tenantId,
-    organizationId,
-  }).catch(() => undefined)
-
-  return NextResponse.json({
-    ok: true,
-    role: {
-      id: role.id,
-      name: role.name,
-      slug: role.slug,
-      description: role.description || null,
-      isDefault: role.isDefault,
-      isSystem: role.isSystem,
-      customerAssignable: role.customerAssignable,
-      createdAt: role.createdAt,
-    },
-  }, { status: 201 })
 }
 
 const roleSchema = z.object({
@@ -173,6 +120,7 @@ const roleResponseSchema = z.object({
   isSystem: z.boolean(),
   customerAssignable: z.boolean(),
   createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime().nullable(),
 })
 
 const errorSchema = z.object({ ok: z.literal(false), error: z.string() })

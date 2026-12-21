@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { randomUUID } from 'crypto'
 import { UniqueConstraintViolationException, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -13,6 +14,7 @@ import type {
   AuditHistoryOrganizationScope,
 } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
+import { canonicalizeResourceTag } from '@open-mercato/shared/lib/crud/cache'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { defaultLocale } from '@open-mercato/shared/lib/i18n/config'
@@ -45,6 +47,7 @@ import {
   type RecordLockStrategy,
 } from './config'
 import { isRecordValue, valuesEqual } from './conflictValues'
+import { canReadRecordLockTarget, filterRecordLockTargetReaders, projectRecordLockNotificationChanges, type RecordLockNotificationChanges, type RecordLockReadAccessFactory } from './recordReadAccess'
 
 const ACTIVE_LOCK_STATUS: RecordLockStatus = 'active'
 const ACTIVE_SCOPE_UNIQUE_CONSTRAINTS = new Set([
@@ -161,8 +164,8 @@ export type RecordLockAcquireResult = {
 }
 
 export type RecordLockAcquireFailure = Omit<RecordLockValidationFailure, 'status' | 'code'> & {
-  status: RecordLockValidationFailure['status'] | 429
-  code: RecordLockValidationFailure['code'] | 'record_lock_quota_exceeded'
+  status: RecordLockValidationFailure['status'] | 404 | 429
+  code: RecordLockValidationFailure['code'] | 'record_lock_quota_exceeded' | 'record_not_found'
   allowForceUnlock: boolean
 }
 
@@ -210,6 +213,7 @@ export type RecordLockServiceDeps = {
   actionLogService?: ActionLogService | null
   resolveAuditHistory?: () => ActionLogHistoryService | undefined
   rbacService?: RbacService | null
+  resolveRecordAccess?: RecordLockReadAccessFactory
 }
 
 export class RecordLockHistoryUnavailableError extends CrudHttpError {
@@ -438,7 +442,10 @@ export class RecordLockService {
 
   private readonly rbacService: RbacService | null
 
+  private readonly resolveRecordAccess: RecordLockReadAccessFactory | undefined
+
   constructor(deps: RecordLockServiceDeps) {
+    this.resolveRecordAccess = deps.resolveRecordAccess
     this.em = deps.em
     this.moduleConfigService = deps.moduleConfigService ?? null
     this.resolveAuditHistory = deps.resolveAuditHistory ?? (() => {
@@ -573,6 +580,17 @@ export class RecordLockService {
   }
 
   async acquire(input: RecordLockAcquireInput): Promise<RecordLockAcquireResult | RecordLockAcquireFailure> {
+    if (!await this.canReadTarget(input)) {
+      return {
+        ok: false,
+        status: 404,
+        error: 'record_locks.errors.not_found',
+        code: 'record_not_found',
+        lock: null,
+        allowForceUnlock: false,
+      }
+    }
+
     this.scheduleCleanup(input.tenantId)
     const settings = await this.getSettings(input.tenantId)
     const resourceEnabled = isRecordLockingEnabledForResource(settings, input.resourceKind)
@@ -615,7 +633,7 @@ export class RecordLockService {
           organizationId: competingActiveLock.organizationId,
           lockedByUserId: competingActiveLock.lockedByUserId,
           attemptedByUserId: input.userId,
-        })
+        }, organizationEventScope(competingActiveLock))
       }
       return {
         ok: false,
@@ -634,6 +652,20 @@ export class RecordLockService {
       ownedActiveLock.lockedByIp = input.lockedByIp ?? ownedActiveLock.lockedByIp ?? null
       ownedActiveLock.lastHeartbeatAt = now
       ownedActiveLock.expiresAt = new Date(now.getTime() + settings.timeoutSeconds * 1000)
+      if (latest?.id && ownedActiveLock.baseActionLogId !== latest.id && latest.actorUserId === input.userId) {
+        const recentlySavedByOwner = await this.hasRecentSavedRelease({
+          tenantId: input.tenantId,
+          organizationId: ownedActiveLock.organizationId ?? null,
+          userId: input.userId,
+          resourceKind: input.resourceKind,
+          resourceId: input.resourceId,
+          now,
+          exactOrganization: true,
+        })
+        if (recentlySavedByOwner) {
+          ownedActiveLock.baseActionLogId = latest.id
+        }
+      }
       await this.em.flush()
 
       activeLocks = await this.findActiveLocks(input, now)
@@ -801,7 +833,7 @@ export class RecordLockService {
           organizationId: outcome.contentionLock.organizationId,
           lockedByUserId: outcome.contentionLock.lockedByUserId,
           attemptedByUserId: input.userId,
-        })
+        }, organizationEventScope(outcome.contentionLock))
       }
 
       activeAfterAcquire = outcome.activeAfterAcquire
@@ -834,7 +866,7 @@ export class RecordLockService {
             organizationId: competingAfterCollision.organizationId,
             lockedByUserId: competingAfterCollision.lockedByUserId,
             attemptedByUserId: input.userId,
-          })
+          }, organizationEventScope(competingAfterCollision))
         }
         return {
           ok: false,
@@ -878,7 +910,7 @@ export class RecordLockService {
         strategy: ownedAfterAcquire.strategy,
         baseActionLogId: ownedAfterAcquire.baseActionLogId,
         activeParticipantCount: activeAfterAcquire.length,
-      })
+      }, organizationEventScope(ownedAfterAcquire))
 
       const recipientUserIds = activeAfterAcquire
         .filter((item) => item.lockedByUserId !== input.userId)
@@ -903,7 +935,7 @@ export class RecordLockService {
           joinedIp: ownedAfterAcquire.lockedByIp ?? null,
           recipientUserIds,
           activeParticipantCount: activeAfterAcquire.length,
-        })
+        }, organizationEventScope(ownedAfterAcquire))
       }
     }
 
@@ -921,6 +953,8 @@ export class RecordLockService {
   }
 
   async heartbeat(input: RecordLockHeartbeatInput): Promise<RecordLockHeartbeatResult> {
+    if (!await this.canReadTarget(input)) return { ok: true, expiresAt: null }
+
     const settings = await this.getSettings(input.tenantId)
     const resourceEnabled = isRecordLockingEnabledForResource(settings, input.resourceKind)
     if (!resourceEnabled) return { ok: true, expiresAt: null }
@@ -983,7 +1017,7 @@ export class RecordLockService {
       lockedByUserId: lock.lockedByUserId,
       releasedByUserId: input.userId,
       reason: lock.releaseReason,
-    })
+    }, organizationEventScope(lock))
 
     if (lock.releaseReason === 'unmount') {
       const remainingActiveLocks = await this.findActiveLocks(input, now)
@@ -1002,7 +1036,7 @@ export class RecordLockService {
           reason: 'unmount',
           recipientUserIds,
           activeParticipantCount: remainingActiveLocks.length,
-        })
+        }, organizationEventScope(lock))
       }
     }
 
@@ -1039,7 +1073,7 @@ export class RecordLockService {
       lockedByUserId: lock.lockedByUserId,
       releasedByUserId: input.userId,
       reason: input.reason ?? null,
-    })
+    }, organizationEventScope(lock))
 
     const remainingLocks = this.sortLocksByJoinOrder(activeLocks.filter((item) => item.id !== lock.id))
     const nextInQueue = remainingLocks[0] ?? null
@@ -1111,12 +1145,28 @@ export class RecordLockService {
     }
 
     const parsedHeaders = this.normalizeMutationHeaders(input.headers)
+    const canonicalHeaderKind = parsedHeaders.resourceKind ? canonicalizeResourceTag(parsedHeaders.resourceKind) : null
+    const aliasInput: RecordLockMutationValidationInput =
+      parsedHeaders.resourceKind
+      && parsedHeaders.resourceKind !== input.resourceKind
+      && canonicalHeaderKind !== null
+      && canonicalHeaderKind === canonicalizeResourceTag(input.resourceKind)
+        ? { ...input, resourceKind: parsedHeaders.resourceKind }
+        : input
     const keepMineResolution = parsedHeaders.resolution === 'accept_mine' || parsedHeaders.resolution === 'merged'
       ? parsedHeaders.resolution
       : null
     const hasKeepMineIntent = keepMineResolution !== null
     const now = new Date()
-    const activeLocks = await this.findActiveLocks(input, now)
+    let activeLocks = await this.findActiveLocks(input, now)
+    let lockScope: RecordLockMutationValidationInput = input
+    if (!activeLocks.length && aliasInput !== input) {
+      const aliasLocks = await this.findActiveLocks(aliasInput, now)
+      if (aliasLocks.length) {
+        activeLocks = aliasLocks
+        lockScope = aliasInput
+      }
+    }
     const ownedActiveLock = activeLocks.find((lock) => lock.lockedByUserId === input.userId) ?? null
     const competingLock = activeLocks.find((lock) => lock.lockedByUserId !== input.userId) ?? null
     const shouldReleaseOnSuccess = Boolean(
@@ -1159,9 +1209,12 @@ export class RecordLockService {
       }
     }
 
-    const existingConflict = parsedHeaders.conflictId
+    let existingConflict = parsedHeaders.conflictId
       ? await this.findConflictById(parsedHeaders.conflictId, input)
       : null
+    if (!existingConflict && parsedHeaders.conflictId && aliasInput !== input) {
+      existingConflict = await this.findConflictById(parsedHeaders.conflictId, aliasInput)
+    }
 
     if (existingConflict) {
       const canResolveExistingConflict = existingConflict.status === 'pending'
@@ -1209,7 +1262,13 @@ export class RecordLockService {
 
     const baseActionLogId = parsedHeaders.baseLogId ?? ownedActiveLock?.baseActionLogId ?? null
     const requiresHistory = !existingConflict && Boolean(baseActionLogId || ownedActiveLock)
-    const latest = await this.findLatestActionLogForGuard(input, requiresHistory)
+    let latest = await this.findLatestActionLogForGuard(input, requiresHistory && aliasInput === input)
+    let auditScope: RecordLockMutationValidationInput = input
+    if (!latest && aliasInput !== input) {
+      latest = await this.findLatestActionLogForGuard(aliasInput, requiresHistory)
+      if (latest) auditScope = aliasInput
+    }
+    const conflictScope = auditScope !== input ? auditScope : lockScope
     if (!existingConflict) {
       const hasConflictingBaseLog = Boolean(
         latest?.id
@@ -1230,7 +1289,7 @@ export class RecordLockService {
       if (isConflictingWrite) {
         if (keepMineResolution && canOverrideIncoming) {
           const autoResolvedConflict = await this.createConflict({
-            scope: input,
+            scope: conflictScope,
             baseActionLogId,
             incomingActionLogId: latest?.id ?? null,
             conflictActorUserId: input.userId,
@@ -1250,7 +1309,7 @@ export class RecordLockService {
         }
 
         const conflict = await this.createConflict({
-          scope: input,
+          scope: conflictScope,
           baseActionLogId,
           incomingActionLogId: latest?.id ?? null,
           conflictActorUserId: input.userId,
@@ -1285,7 +1344,29 @@ export class RecordLockService {
       ...input,
       reason: input.reason ?? 'saved',
     })
-    if (!releaseResult.released) return
+    if (!releaseResult.released && input.token) {
+      await this.release({
+        ...input,
+        token: undefined,
+        reason: input.reason ?? 'saved',
+      })
+    }
+  }
+
+  canReadTarget(input: RecordLockScope & RecordLockResource): Promise<boolean> {
+    return canReadRecordLockTarget(this.em, this.rbacService, input, this.resolveRecordAccess)
+  }
+
+  filterTargetReaders(input: Omit<RecordLockScope, 'userId'> & RecordLockResource, userIds: readonly string[]): Promise<string[]> {
+    return filterRecordLockTargetReaders(this.em, this.rbacService, input, userIds, this.resolveRecordAccess)
+  }
+
+  projectTargetNotificationChanges(
+    input: Omit<RecordLockScope, 'userId'> & RecordLockResource,
+    userIds: readonly string[],
+    changes: RecordLockNotificationChanges,
+  ): Promise<Map<string, RecordLockNotificationChanges>> {
+    return projectRecordLockNotificationChanges(this.em, input, userIds, changes, this.resolveRecordAccess)
   }
 
   async emitIncomingChangesNotificationAfterMutation(input: RecordLockScope & RecordLockAuditScope & {
@@ -1310,9 +1391,11 @@ export class RecordLockService {
     }
 
     const recipientUserIds = new Set<string>()
+    const candidateOrganizationIds = new Set<string | null>([null])
     for (const lock of activeLocks) {
       if (lock.lockedByUserId !== input.userId) {
         recipientUserIds.add(lock.lockedByUserId)
+        candidateOrganizationIds.add(lock.organizationId)
       }
     }
     if (!recipientUserIds.size) {
@@ -1329,6 +1412,7 @@ export class RecordLockService {
       for (const lock of (Array.isArray(recentLocks) ? recentLocks : [])) {
         if (lock.lockedByUserId !== input.userId) {
           recipientUserIds.add(lock.lockedByUserId)
+          candidateOrganizationIds.add(lock.organizationId)
         }
       }
     }
@@ -1339,6 +1423,15 @@ export class RecordLockService {
       ? latest
       : await this.findLatestActionLogByActor(input, input.userId)
     const incomingLog = actorLog ?? latest
+    let organizationId = normalizeScopeOrganization(input.organizationId)
+    if (incomingLog && input.organizationId === null && input.organizationScope) {
+      const auditOrganizationId = await this.findIncomingChangesOrganization(input, incomingLog.id, candidateOrganizationIds)
+      if (auditOrganizationId === undefined) return
+      organizationId = auditOrganizationId
+    }
+    const notificationScope = { ...input, organizationId }
+    const authorizedRecipients = await this.filterTargetReaders(notificationScope, [...recipientUserIds])
+    if (!authorizedRecipients.length) return
 
     const changedFields = incomingLog
       ? this.summarizeChangedFieldsFromActionLog(incomingLog)
@@ -1350,13 +1443,27 @@ export class RecordLockService {
       resourceKind: input.resourceKind,
       resourceId: input.resourceId,
       tenantId: input.tenantId,
-      organizationId: normalizeScopeOrganization(input.organizationId),
+      organizationId,
       incomingActorUserId: input.userId,
       incomingActionLogId: incomingLog?.id ?? null,
-      recipientUserIds: Array.from(recipientUserIds),
+      recipientUserIds: authorizedRecipients,
       changedFields: changedFields || '-',
       changedRowsJson,
-    })
+    }, organizationEventScope({ tenantId: input.tenantId, organizationId: normalizeScopeOrganization(input.organizationId) }))
+  }
+
+  private async findIncomingChangesOrganization(
+    scope: RecordLockAuditScope,
+    actionLogId: string,
+    organizationIds: ReadonlySet<string | null>,
+  ): Promise<string | null | undefined> {
+    const { tenantId, resourceKind, resourceId } = scope
+    for (const organizationId of organizationIds) {
+      if (await this.findActionLogById(actionLogId, { tenantId, resourceKind, resourceId, organizationId })) {
+        return organizationId
+      }
+    }
+    return undefined
   }
 
   async emitRecordDeletedNotificationAfterMutation(input: {
@@ -1418,7 +1525,7 @@ export class RecordLockService {
       organizationId: normalizeScopeOrganization(input.organizationId),
       deletedByUserId: input.userId,
       recipientUserIds: Array.from(recipientUserIds),
-    })
+    }, organizationEventScope({ tenantId: input.tenantId, organizationId: normalizeScopeOrganization(input.organizationId) }))
   }
 
   async resolveConflictById(input: {
@@ -1656,7 +1763,7 @@ export class RecordLockService {
           reason: 'expired',
           recipientUserIds,
           activeParticipantCount: active.length,
-        })
+        }, organizationEventScope(expiredLock))
       }
     }
     return active
@@ -1730,6 +1837,7 @@ export class RecordLockService {
     resourceKind: string
     resourceId: string
     now: Date
+    exactOrganization?: boolean
   }): Promise<boolean> {
     const cutoff = new Date(input.now.getTime() - PARTICIPANT_REJOIN_AFTER_SAVE_SUPPRESS_MS)
     const where: FilterQuery<RecordLock> = {
@@ -1748,7 +1856,7 @@ export class RecordLockService {
 
     const scoped = await this.em.findOne(RecordLock, where, { orderBy: { releasedAt: 'desc' } })
     if (scoped) return true
-    if (input.organizationId === undefined) return false
+    if (input.exactOrganization || input.organizationId === undefined) return false
 
     return Boolean(await this.em.findOne(RecordLock, {
       tenantId: input.tenantId,
@@ -1899,13 +2007,14 @@ export class RecordLockService {
 
   private buildIncomingChangeRowsFromActionLog(log: AuditHistoryEntry | null): Array<{
     field: string
+    fieldKey: string
     incoming: string
     current: string
   }> {
     const changesJson = log?.changesJson
     if (!changesJson) return []
 
-    const rows: Array<{ field: string; incoming: string; current: string }> = []
+    const rows: Array<{ field: string; fieldKey: string; incoming: string; current: string }> = []
     for (const [rawField, rawChange] of Object.entries(changesJson)) {
       if (rows.length >= 12) break
       if (shouldSkipConflictField(rawField)) continue
@@ -1920,6 +2029,7 @@ export class RecordLockService {
 
       rows.push({
         field: formatChangedFieldLabel(rawField),
+        fieldKey: rawField,
         incoming,
         current,
       })
@@ -2033,7 +2143,7 @@ export class RecordLockService {
         incomingActorUserId: result.conflict.incomingActorUserId,
         baseActionLogId: result.conflict.baseActionLogId,
         incomingActionLogId: result.conflict.incomingActionLogId,
-      })
+      }, organizationEventScope(result.conflict))
     }
 
     return result.conflict
@@ -2095,7 +2205,7 @@ export class RecordLockService {
       incomingActorUserId: conflict.incomingActorUserId,
       resolution: conflict.resolution,
       resolvedByUserId,
-    })
+    }, organizationEventScope(conflict))
   }
 
   private async findConflictById(

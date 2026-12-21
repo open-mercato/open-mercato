@@ -1,4 +1,5 @@
 "use client"
+import { MarketingConsentWithdrawal } from '@open-mercato/core/modules/auth/components/MarketingConsentWithdrawal'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { z } from 'zod'
@@ -227,6 +228,7 @@ export default function AuthProfilePage() {
               trackDirtyWhenEmbedded
               onDirtyChange={handleDirtyChange}
             />
+            <MarketingConsentWithdrawal />
             <FormSaveBar
               saveState={saveState}
               formId={formId}

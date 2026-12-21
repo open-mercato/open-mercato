@@ -1,3 +1,4 @@
+import { isQueryIndexEntityExcluded } from './entity-exclusions'
 import { type Kysely, sql } from 'kysely'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
@@ -7,7 +8,7 @@ import {
   selectDefinitionForRecord,
   type CustomFieldDefinitionRow,
 } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
-import { buildIndexDocument, omitCustomerLookupHashes, rebuildAggregateSearchField, type IndexCustomFieldValue } from './document'
+import { buildIndexDocument, filterIndexDocumentForStorage, omitCustomerLookupHashes, rebuildAggregateSearchField, type IndexCustomFieldValue } from './document'
 import {
   replaceSearchTokensForBatch,
   deleteSearchTokensForRecord,
@@ -182,7 +183,7 @@ export async function upsertIndexBatch(
   scope: ScopeOverrides,
   options: IndexBatchOptions = {},
 ): Promise<UpsertIndexBatchResult> {
-  if (!rows.length) return createEmptyUpsertIndexBatchResult()
+  if (!rows.length || isQueryIndexEntityExcluded(entityType)) return createEmptyUpsertIndexBatchResult()
   const recordIds = rows.map((row) => normalizeId(row.id))
 
   const failedRecordIds: string[] = []
@@ -490,7 +491,7 @@ export async function upsertIndexBatch(
       entity_id: recordId,
       organization_id: scopeOrg ?? null,
       tenant_id: scopeTenant ?? null,
-      doc,
+      doc: filterIndexDocumentForStorage(doc, searchConfig),
       tokenDoc,
       ...(guardCiphertext === undefined ? {} : { guardCiphertext }),
       index_version: 1,

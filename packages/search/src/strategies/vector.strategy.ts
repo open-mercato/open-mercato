@@ -13,6 +13,7 @@ import { searchDebugWarn } from '../lib/debug'
 import { plaintextSearchFields } from '../lib/plaintext-fields'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { decryptVectorResultFields } from '../vector/lib/result-decryption'
+import { STRATEGY_AVAILABILITY_CACHE_KEY, type StrategyAvailabilityCacheKey } from '../service'
 
 /** @internal Marks an explicit vector opt-out returned by a configured source. */
 export const VECTOR_SOURCE_EXCLUDED = Symbol('vectorSourceExcluded')
@@ -76,6 +77,14 @@ export class VectorSearchStrategy implements SearchStrategy {
     this.encryptionService = config?.encryptionService ?? null
   }
 
+  /** @internal */
+  [STRATEGY_AVAILABILITY_CACHE_KEY](): StrategyAvailabilityCacheKey {
+    return {
+      target: this.vectorDriver,
+      variant: this.embeddingService.available ? 'embedding-ready' : 'embedding-unavailable',
+    }
+  }
+
   async isAvailable(): Promise<boolean> {
     if (!this.embeddingService.available) return false
     // A configured embedding provider says nothing about the vector store. When the
@@ -131,10 +140,34 @@ export class VectorSearchStrategy implements SearchStrategy {
       }
     }
 
-    const results = await this.vectorDriver.query({
+    const rawResults = await this.vectorDriver.query({
       vector: embedding,
       limit: options.limit ?? this.defaultLimit,
       filter,
+    })
+
+    // Host-side identity verification: never trust an external vector store blindly.
+    // Drop hits with missing identity, mismatched tenantId (when echoed), disallowed
+    // entityId, or non-null organizationId outside the requested organization scope.
+    const allowedEntityTypes = Array.isArray(options.entityTypes) && options.entityTypes.length > 0
+      ? new Set(options.entityTypes)
+      : null
+    const allowedOrganizationIds = organizationIds ? new Set(organizationIds) : null
+    const results = rawResults.filter((hit) => {
+      if (!hit || typeof hit.entityId !== 'string' || !hit.entityId.trim()) return false
+      if (typeof hit.recordId !== 'string' || !hit.recordId.trim()) return false
+      const hitTenantId = (hit as { tenantId?: unknown }).tenantId
+      if (typeof hitTenantId === 'string' && hitTenantId !== options.tenantId) return false
+      if (allowedEntityTypes && !allowedEntityTypes.has(hit.entityId)) return false
+      if (
+        allowedOrganizationIds
+        && hit.organizationId !== null
+        && hit.organizationId !== undefined
+        && !allowedOrganizationIds.has(hit.organizationId)
+      ) {
+        return false
+      }
+      return true
     })
 
     return Promise.all(results.map(async (hit) => {

@@ -244,6 +244,7 @@ function makeCtx(em: any, scope?: { tenantId: string; orgId: string }) {
   return {
     container: {
       resolve: (token: string) => {
+        if (token === 'moduleConfigService') return undefined
         if (token === 'em') return em
         if (token === 'dataEngine') return engine as unknown as DataEngine
         if (token === 'eventBus') return undefined

@@ -70,6 +70,12 @@ export interface McpToolContext {
   /** Correlation id shared by the call's audit row and any run it starts. */
   correlationId?: string | null
   /**
+   * Aborted when the caller of this tool call goes away (HTTP client
+   * disconnect on `/tools/execute`, MCP connection close). Handlers that start
+   * long-running work (agent runs) SHOULD forward it so the work is cancelled.
+   */
+  abortSignal?: AbortSignal
+  /**
    * Per-call UI-part collector. Set by the in-process agent dispatcher for each
    * tool call (never shared across calls); the parts a handler enqueues travel
    * in the tool output's `uiParts` envelope. Undefined on MCP and
@@ -196,6 +202,8 @@ export interface AiToolDefinition<TInput = unknown, TOutput = unknown>
    * and must be explicitly whitelisted via the agent's `allowedTools`.
    */
   isMutation?: boolean
+  /** Agent approval callbacks receive submitted arguments by default. Opt into Zod output for both preview and execution. */
+  approvalInput?: 'submitted' | 'parsed'
   /**
    * True when the tool acts on multiple records in a single call. Routes the
    * `prepareMutation` wrapper into the batch code path (Step 5.6) — the tool
@@ -280,6 +288,8 @@ export interface AiToolExternalOptions {
    * and refuses a call whose value differs.
    */
   subjectArg?: string
+  /** Entity type to require when the executor pins `subjectArg`. */
+  subjectEntityType?: string
   /** Explicit declaration that the tool addresses no subject record. */
   subjectFree?: boolean
 }

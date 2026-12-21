@@ -1,7 +1,7 @@
 'use client'
 
 // Inline benefit card (Step 1.7/1.8, SPEC-055 §UI/UX "Rule Group Tree Builder"): a
-// filterable type dropdown restricted to the five Release 4 shipped benefit types,
+// filterable type dropdown restricted to the shipped benefit types,
 // type-specific inline fields, the "Applies to" segmented control, the "Limits" row
 // with its conditional "Which pieces" selector, a plain-language echo line, a
 // collapsible Labels section (locale → string), and a delete button.
@@ -178,6 +178,7 @@ const BENEFIT_TYPE_LABEL_KEYS: Record<BenefitTypeId, { key: string; fallback: st
   free_product: { key: 'promotions.benefits.types.free_product', fallback: 'Free product' },
   buy_x_get_y: { key: 'promotions.benefits.types.buy_x_get_y', fallback: 'Buy X get Y' },
   tiered_discount: { key: 'promotions.benefits.types.tiered_discount', fallback: 'Tiered discount' },
+  delivery_discount: { key: 'promotions.benefits.types.delivery_discount', fallback: 'Delivery discount' },
 }
 
 const DISCOUNT_TYPE_LABEL_KEYS: Record<DiscountTypeId, string> = {

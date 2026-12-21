@@ -110,6 +110,14 @@ function buildComposePayload(
   params: ComposeOperationParams | DraftOperationParams,
   input: { attachmentIds: string[]; isDraft: boolean },
 ): Record<string, unknown> {
+  const preserveStoredVisibility = Boolean(
+    'messageId' in params
+    && params.messageId
+    && params.defaultValues
+    && 'visibility' in params.defaultValues
+    && params.defaultValues.visibility === undefined
+    && params.visibility === 'internal',
+  )
   const publicMessage = params.visibility === 'public'
   const senderChannelId = !input.isDraft && publicMessage ? params.senderChannelId || undefined : undefined
   const sourceEntityType = params.contextObject?.sourceEntityType ?? params.defaultValues?.sourceEntityType
@@ -138,7 +146,7 @@ function buildComposePayload(
   return {
     type: params.messageType,
     priority: params.priority,
-    visibility: params.visibility,
+    visibility: preserveStoredVisibility ? undefined : params.visibility,
     externalEmail: publicMessage ? params.externalEmail.trim() : undefined,
     externalName: undefined,
     recipients: publicMessage ? [] : mapRecipients(params.recipientIds),

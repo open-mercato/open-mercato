@@ -1,0 +1,22 @@
+<!--meta
+{
+  "id": "s09-faktura", "order": 9.1, "label": "09a Rozliczenie wpłaty — podgląd faktury",
+  "task": "Kliknięcie numeru faktury w tabeli przypisań pokazuje jej skrót bez opuszczania rozliczenia.",
+  "base": "s09", "overlay": "modal",
+  "refs": ["Figma 14:39546"],
+  "notes": ["Podgląd jest tylko do odczytu; pełny dokument otwiera się z listy należności. \"Wróć do rozliczenia\" i X zamykają okno bez zmian w formularzu."]
+}
+meta-->
+<div class="fin-modal w-600">
+  <div class="fin-modal-head"><div><b>FS/2026/094</b><small>Faktura sprzedaży, Nord GmbH</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s09"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-stats">
+      <div class="fin-stat"><span class="l">Klient</span><span class="v md">Nord GmbH</span></div>
+      <div class="fin-stat"><span class="l">Termin płatności</span><span class="v md num">25 września 2026</span></div>
+    </div>
+    <div class="fin-info-tile"><b>Do zapłaty</b><div class="big num">6 400,00 EUR</div></div>
+    <div class="fin-stat"><span class="l">Waluta dokumentu</span><span class="v md">EUR</span></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-primary" type="button" data-goto="s09">Wróć do rozliczenia</button></div>
+</div>

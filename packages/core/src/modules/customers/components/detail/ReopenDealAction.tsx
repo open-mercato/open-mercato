@@ -13,24 +13,26 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import type { GuardedMutationRunner } from '../../backend/customers/deals/[id]/hooks/types'
 import { dealReopenValues } from '../../lib/dealReopen'
+import type { DealStatusVocabulary } from '../../lib/dealStatus'
 import { isTerminalPipelineOutcomeLabel } from './pipelineStageUtils'
 
 type ReopenDealActionProps = {
   deal: { id: string; pipelineId: string | null; updatedAt: string }
   stages: { id: string; label: string }[]
+  vocabulary?: DealStatusVocabulary
   disabled: boolean
   runMutation: GuardedMutationRunner
   confirmDiscardIfDirty: () => Promise<boolean>
   onReopened: () => Promise<void>
 }
 
-export function ReopenDealAction({ deal, stages, disabled, runMutation, confirmDiscardIfDirty, onReopened }: ReopenDealActionProps) {
+export function ReopenDealAction({ deal, stages, vocabulary, disabled, runMutation, confirmDiscardIfDirty, onReopened }: ReopenDealActionProps) {
   const t = useT()
   const stageLabelId = useId()
   const [open, setOpen] = useState(false)
   const [stageId, setStageId] = useState('')
   const [pending, setPending] = useState(false)
-  const openStages = stages.filter((stage) => !isTerminalPipelineOutcomeLabel(stage.label))
+  const openStages = stages.filter((stage) => !isTerminalPipelineOutcomeLabel(stage.label, vocabulary))
   const requiresStage = deal.pipelineId !== null
   const hasValidStage = !requiresStage || openStages.some((stage) => stage.id === stageId)
   const actionLabel = t('customers.deals.reopen.action', 'Reopen deal')

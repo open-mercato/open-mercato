@@ -10,10 +10,14 @@ const runRouteMutationGuards = jest.fn()
 const execute = jest.fn()
 const runAfterSuccess = jest.fn(async () => undefined)
 const userHasAllFeatures = jest.fn()
+const resolveAuthorizedOrganizationIdForRequest = jest.fn()
 let toggleOn = true
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => getAuthFromRequest(...args),
+}))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) => resolveAuthorizedOrganizationIdForRequest(...args),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryption(...args),
@@ -70,6 +74,7 @@ describe('PUT /api/guided_tours/states/:tourId', () => {
     resetGuidedTourConfigForTests()
     toggleOn = true
     getAuthFromRequest.mockResolvedValue({ sub: USER, tenantId: TENANT, orgId: ORG })
+    resolveAuthorizedOrganizationIdForRequest.mockResolvedValue(ORG)
     findOneWithDecryption.mockResolvedValue(null)
     loadGuidedTourRegistries.mockResolvedValue({
       tourAnchorEntries: [],

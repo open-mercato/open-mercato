@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/rate-limit-provider-memory",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "description": "Default in-memory rate-limit provider for Open Mercato",
   "type": "module",

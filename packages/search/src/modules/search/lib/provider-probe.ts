@@ -19,10 +19,12 @@ export type ProviderAvailabilityEntry = ProviderAvailability & {
   providerId: EmbeddingProviderId
 }
 
+type ProviderProbeOptions = { force?: boolean; baseUrl?: string; enforceTenantDestinationPolicy?: boolean }
+
 export type EmbeddingProviderProbe = {
   checkAvailability(
     providerId: EmbeddingProviderId,
-    options?: { force?: boolean; baseUrl?: string },
+    options?: ProviderProbeOptions,
   ): Promise<ProviderAvailability>
 }
 
@@ -101,14 +103,14 @@ const keyPresence = (providerId: EmbeddingProviderId): ProviderAvailability => {
   }
 }
 
-export async function probeOllama(baseUrl: string): Promise<ProviderAvailability> {
+export async function probeOllama(baseUrl: string, enforceTenantDestinationPolicy = false): Promise<ProviderAvailability> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), OLLAMA_PROBE_TIMEOUT_MS)
   try {
     const response = await safeOllamaFetch(`${baseUrl.replace(/\/$/, '')}/api/tags`, {
       method: 'GET',
       signal: controller.signal,
-    })
+    }, { tenantBaseUrl: enforceTenantDestinationPolicy ? baseUrl : undefined })
     if (!response.ok) {
       return { available: false, reason: `Ollama responded ${response.status} at ${baseUrl}`, diagnostic: { key: 'ollamaResponse', params: { status: response.status, baseUrl } } }
     }
@@ -132,11 +134,11 @@ export async function probeOllama(baseUrl: string): Promise<ProviderAvailability
 
 async function computeAvailability(
   providerId: EmbeddingProviderId,
-  options?: { baseUrl?: string },
+  options?: ProviderProbeOptions,
 ): Promise<ProviderAvailability> {
   try {
     if (providerId === 'ollama') {
-      return await probeOllama(options?.baseUrl?.trim() || ollamaBaseUrl())
+      return await probeOllama(options?.baseUrl?.trim() || ollamaBaseUrl(), options?.enforceTenantDestinationPolicy)
     }
     return keyPresence(providerId)
   } catch (error) {
@@ -148,7 +150,7 @@ async function computeAvailability(
 export function createEmbeddingProviderProbe(container: AppContainer): EmbeddingProviderProbe {
   const checkAvailability = async (
     providerId: EmbeddingProviderId,
-    options?: { force?: boolean; baseUrl?: string },
+    options?: ProviderProbeOptions,
   ): Promise<ProviderAvailability> => {
     const cache = resolveCache(container)
     const key = cacheKey(providerId)

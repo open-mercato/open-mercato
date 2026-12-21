@@ -208,7 +208,9 @@ describe('module-facts BC resolve guard (T2)', () => {
     // across all platform modules (zero remaining baseline tables):
     //   completeJson ~6,620,000 · keeping ~15% headroom at 7,650,000.
     expect(Buffer.byteLength(completeJson)).toBeLessThan(7_650_000)
-    expect(Buffer.byteLength(completeJson) - Buffer.byteLength(legacyJson)).toBeLessThan(2_790_000)
+    // Staff sign-in activity adds 16,455 bytes across auth and security. The 100-module
+    // extension delta grew from 2,774,623 to 2,791,078 bytes. Keep ~15% headroom.
+    expect(Buffer.byteLength(completeJson) - Buffer.byteLength(legacyJson)).toBeLessThan(3_210_000)
     // Markdown cap raised with the source-link contract and the Phase 3–4 GDPR
     // privacy coverage rollout (`## Privacy` sections across all 93 platform
     // modules; measured ~2,453,204 bytes markdown / ~2,650,000 bytes directory

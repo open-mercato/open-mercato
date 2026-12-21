@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   ProcessInstance,
@@ -5,10 +6,9 @@ import {
   AgentRun,
   type ProcessInstanceStatus,
 } from '../../data/entities'
-import { processSubjectSchema, type ProcessSubject } from '../../data/validators'
+import { processSubjectSchema, type ProcessMilestoneReached, type ProcessSubject } from '../../data/validators'
 import { emitAgentOrchestratorEvent } from '../../events'
 import { declaredOutcomeOf, type ProcessOutcome } from '../tasks/outcome'
-import { appendMilestoneReached, parseMilestonesReached } from '../tasks/milestones'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { moneyFromColumns, moneyToColumns, type MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import { addMoney, currenciesEqual, type Money } from '@open-mercato/shared/lib/money'
@@ -76,9 +76,30 @@ const TERMINAL_STATUSES: ReadonlySet<ProcessInstanceStatus> = new Set([
   'auto_completed', 'completed', 'failed', 'cancelled',
 ])
 
-function readFacetFlag(facets: unknown, key: string): boolean {
-  if (!facets || typeof facets !== 'object') return false
-  return (facets as Record<string, unknown>)[key] === true
+type SubjectStatusFlag = 'docsRequested' | 'questionOpen'
+
+const SUBJECT_STATUS_FLAGS: readonly SubjectStatusFlag[] = ['docsRequested', 'questionOpen']
+
+/**
+ * The status flag a subject descriptor declares: its own typed field first, else
+ * the same key inside `facets`. Null when the descriptor says nothing, so the
+ * stored column survives a later subject that does not mention it.
+ */
+export function readSubjectStatusFlag(subject: ProcessSubject | null, key: SubjectStatusFlag): boolean | null {
+  if (!subject) return null
+  const declared = subject[key]
+  if (typeof declared === 'boolean') return declared
+  if (subject.facets) return subject.facets[key] === true
+  return null
+}
+
+/** Display extras only: the status flags live on their own columns, never in `subject_facets`. */
+function displayFacets(facets: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
+  if (!facets) return null
+  const extras = Object.fromEntries(
+    Object.entries(facets).filter(([key]) => !SUBJECT_STATUS_FLAGS.includes(key as SubjectStatusFlag)),
+  )
+  return Object.keys(extras).length > 0 ? extras : null
 }
 
 /**
@@ -90,7 +111,8 @@ function readFacetFlag(facets: unknown, key: string): boolean {
 export function deriveProcessStatus(input: {
   terminal: TerminalSignal | null
   subjectFraud: boolean | null
-  subjectFacets: unknown
+  docsRequested: boolean
+  questionOpen: boolean
   pendingProposalCount: number
   dispositions: string[]
   latestDisposition: string | null
@@ -99,8 +121,8 @@ export function deriveProcessStatus(input: {
   if (input.terminal === 'cancelled') return 'cancelled'
   const pending = input.pendingProposalCount > 0
   if (input.subjectFraud === true && pending) return 'fraud_hold'
-  if (pending && readFacetFlag(input.subjectFacets, 'docsRequested')) return 'docs_requested'
-  if (pending && readFacetFlag(input.subjectFacets, 'questionOpen')) return 'question_open'
+  if (pending && input.docsRequested) return 'docs_requested'
+  if (pending && input.questionOpen) return 'question_open'
   if (pending) return 'waiting_on_you'
   if (input.terminal === 'completed') {
     const disposed = input.dispositions.filter((d) => d !== 'pending')
@@ -206,21 +228,27 @@ export function sumRunCosts(runs: readonly RunCostSource[]): RunCostTotal {
 
 export type RecomputeResult = { executionId: string; status: ProcessInstanceStatus } | null
 
-/**
- * Recompute one execution row from proposals + runs and upsert it. Returns null
- * when there is no activity for the execution and `createIfMissing` is off (or
- * nothing to project at all). Emits `process.updated` (clientBroadcast,
- * best-effort) after a successful upsert.
- */
-export async function recomputeProcessInstance(
+async function projectInTransaction(
   em: EntityManager,
   scope: ProjectionScope,
   workflowInstanceId: string,
-  opts: RecomputeOptions = {},
-): Promise<RecomputeResult> {
+  opts: RecomputeOptions,
+): Promise<ProcessInstance | null> {
   const where = { tenantId: scope.tenantId, organizationId: scope.organizationId }
 
-  const [proposals, runs, existing] = await Promise.all([
+  // The row is locked FOR UPDATE before anything is derived from it: the terminal
+  // latch below reads `existing.status`, and ~8 persistent subscribers recompute
+  // the same execution concurrently. Without the lock a recompute that read the
+  // row before a terminal signal committed would write `running` over it.
+  // Exclude `milestonesReached` so recompute's UPDATE never touches
+  // `milestones_reached` and cannot clobber milestones concurrently appended
+  // by `recordMilestoneReached`.
+  const existing = await em.findOne(
+    ProcessInstance,
+    { ...where, workflowInstanceId, deletedAt: null },
+    { exclude: ['milestonesReached'], lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+  )
+  const [proposals, runs] = await Promise.all([
     em.find(
       AgentProposal,
       { ...where, workflowInstanceId, deletedAt: null },
@@ -237,7 +265,6 @@ export async function recomputeProcessInstance(
         fields: ['id', 'agentId', 'costMinor', 'cost', 'currency', 'stepId', 'createdAt', 'updatedAt'],
       },
     ),
-    em.findOne(ProcessInstance, { ...where, workflowInstanceId, deletedAt: null }),
   ])
 
   const hasActivity = proposals.length > 0 || runs.length > 0
@@ -262,9 +289,11 @@ export async function recomputeProcessInstance(
   const openedAt =
     existing?.openedAt ??
     (timestamps.length ? new Date(Math.min(...timestamps.map((row) => row.createdAt.getTime()))) : new Date())
-  const lastActivityAt = timestamps.length
-    ? new Date(Math.max(...timestamps.map((row) => (row.updatedAt ?? row.createdAt).getTime())))
-    : existing?.lastActivityAt ?? new Date()
+  const latestActivityMs = Math.max(
+    existing?.lastActivityAt?.getTime() ?? 0,
+    ...timestamps.map((row) => (row.updatedAt ?? row.createdAt).getTime()),
+  )
+  const lastActivityAt = latestActivityMs > 0 ? new Date(latestActivityMs) : new Date()
 
   // Latest known stage: an explicit lifecycle hint wins; otherwise the newest
   // agent-side stepId (proposals and runs both carry the workflow node id).
@@ -281,6 +310,9 @@ export async function recomputeProcessInstance(
 
   // Terminal latch: once a row is terminal it can only change via an explicit
   // new terminal signal — a late agent event must not flip completed → running.
+  // A `completed` signal that arrived while a proposal was still pending kept
+  // `status` non-terminal (e.g. `waiting_on_you`) while stamping `completedAt`,
+  // so `completedAt` latches completion until pending proposals clear.
   const priorTerminal: TerminalSignal | null =
     existing && TERMINAL_STATUSES.has(existing.status)
       ? existing.status === 'failed'
@@ -288,15 +320,19 @@ export async function recomputeProcessInstance(
         : existing.status === 'cancelled'
           ? 'cancelled'
           : 'completed'
-      : null
+      : existing?.completedAt
+        ? 'completed'
+        : null
 
   const subjectFraud = subject?.fraud ?? existing?.subjectFraud ?? null
-  const subjectFacets = subject?.facets ?? existing?.subjectFacets ?? null
+  const docsRequested = readSubjectStatusFlag(subject, 'docsRequested') ?? existing?.docsRequested ?? false
+  const questionOpen = readSubjectStatusFlag(subject, 'questionOpen') ?? existing?.questionOpen ?? false
 
   const status = deriveProcessStatus({
     terminal: opts.terminal ?? priorTerminal,
     subjectFraud,
-    subjectFacets,
+    docsRequested,
+    questionOpen,
     pendingProposalCount: pendingProposals.length,
     dispositions,
     latestDisposition: latestProposal?.disposition ?? null,
@@ -314,16 +350,19 @@ export async function recomputeProcessInstance(
   row.workflowId = opts.workflowId ?? row.workflowId ?? null
   row.workflowVersion = opts.workflowVersion ?? row.workflowVersion ?? null
   if (subject) {
+    const normalizedSubjectLabel = subject.subjectLabel?.trim() || null
     row.subjectType = subject.subjectType ?? row.subjectType ?? null
     row.subjectId = subject.subjectId ?? row.subjectId ?? null
-    row.subjectLabel = subject.subjectLabel ?? row.subjectLabel ?? null
+    row.subjectLabel = normalizedSubjectLabel ?? (row.subjectLabel?.trim() || null)
     row.subjectTitle = subject.subjectTitle ?? row.subjectTitle ?? null
     row.subjectValueMinor = subject.valueMinor ?? row.subjectValueMinor ?? null
     row.subjectCurrency = subject.currency ?? row.subjectCurrency ?? null
     row.subjectFraud = subject.fraud ?? row.subjectFraud ?? null
-    row.subjectFacets = subject.facets ?? row.subjectFacets ?? null
+    row.subjectFacets = subject.facets ? displayFacets(subject.facets) : row.subjectFacets ?? null
     if (subject.currency && !row.currency) row.currency = subject.currency
   }
+  row.docsRequested = docsRequested
+  row.questionOpen = questionOpen
   row.status = status
   row.currentStage = currentStage
   row.agentIds = agentIds
@@ -354,6 +393,23 @@ export async function recomputeProcessInstance(
 
   em.persist(row)
   await em.flush()
+  return row
+}
+
+/**
+ * Recompute one execution row from proposals + runs and upsert it. Returns null
+ * when there is no activity for the execution and `createIfMissing` is off (or
+ * nothing to project at all). Emits `process.updated` (clientBroadcast,
+ * best-effort) after a successful upsert.
+ */
+export async function recomputeProcessInstance(
+  em: EntityManager,
+  scope: ProjectionScope,
+  workflowInstanceId: string,
+  opts: RecomputeOptions = {},
+): Promise<RecomputeResult> {
+  const row = await em.transactional((tx) => projectInTransaction(tx, scope, workflowInstanceId, opts))
+  if (!row) return null
 
   // Best-effort live-list echo — a bus failure never fails the projection write.
   try {
@@ -372,9 +428,10 @@ export async function recomputeProcessInstance(
 }
 
 /**
- * Records one business milestone a workflow emitted. Append-only and idempotent
- * per key — a retried step or a redelivered event must not make the business
- * narrative stutter.
+ * Records one business milestone a workflow emitted. Append-only, idempotent
+ * per key, and atomic under concurrent workflow branches: a single conditional
+ * PostgreSQL JSONB UPDATE acquires the row lock, checks key presence against
+ * the latest committed tuple, and appends in place without a JS read-modify-write.
  *
  * Deliberately NOT part of the recompute: a milestone is an event that HAPPENED,
  * not a value derivable from the current row, so it is the one field the
@@ -386,40 +443,70 @@ export async function recordMilestoneReached(
   workflowInstanceId: string,
   milestone: { key: string; at?: string; data?: Record<string, unknown> | null },
 ): Promise<RecomputeResult> {
-  const row = await em.findOne(ProcessInstance, {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    workflowInstanceId,
-    deletedAt: null,
-  })
-  if (!row) return null
-
-  const reached = parseMilestonesReached(row.milestonesReached)
-  const next = appendMilestoneReached(reached, {
+  const entry: ProcessMilestoneReached = {
     key: milestone.key,
     at: milestone.at ?? new Date().toISOString(),
     data: milestone.data ?? null,
-  })
-  if (next === reached) return { executionId: row.id, status: row.status }
+  }
+  const now = new Date()
+  const connection = em.getConnection()
 
-  row.milestonesReached = next
-  row.lastActivityAt = new Date()
-  em.persist(row)
-  await em.flush()
+  const updated = (await connection.execute(
+    `update process_instances
+     set
+       milestones_reached = coalesce(milestones_reached, '[]'::jsonb) || ?::jsonb,
+       last_activity_at = greatest(last_activity_at, ?::timestamptz),
+       updated_at = ?::timestamptz
+     where tenant_id = ?
+       and organization_id = ?
+       and workflow_instance_id = ?
+       and deleted_at is null
+       and not exists (
+         select 1
+         from jsonb_array_elements(coalesce(milestones_reached, '[]'::jsonb)) as elem
+         where elem->>'key' = ?
+       )
+     returning id, status`,
+    [
+      JSON.stringify([entry]),
+      now,
+      now,
+      scope.tenantId,
+      scope.organizationId,
+      workflowInstanceId,
+      entry.key,
+    ],
+  )) as Array<{ id: string; status: ProcessInstanceStatus }>
 
-  try {
-    await emitAgentOrchestratorEvent('agent_orchestrator.process.updated', {
-      id: row.id,
-      workflowInstanceId: row.workflowInstanceId,
-      status: row.status,
-      tenantId: row.tenantId,
-      organizationId: row.organizationId,
-    })
-  } catch {
-    // ignore
+  if (Array.isArray(updated) && updated.length > 0) {
+    const row = updated[0]
+    try {
+      await emitAgentOrchestratorEvent('agent_orchestrator.process.updated', {
+        id: row.id,
+        workflowInstanceId,
+        status: row.status,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+    } catch {
+      // ignore
+    }
+    return { executionId: row.id, status: row.status }
   }
 
-  return { executionId: row.id, status: row.status }
+  const existing = (await connection.execute(
+    `select id, status
+     from process_instances
+     where tenant_id = ?
+       and organization_id = ?
+       and workflow_instance_id = ?
+       and deleted_at is null
+     limit 1`,
+    [scope.tenantId, scope.organizationId, workflowInstanceId],
+  )) as Array<{ id: string; status: ProcessInstanceStatus }>
+
+  if (!Array.isArray(existing) || existing.length === 0) return null
+  return { executionId: existing[0].id, status: existing[0].status }
 }
 
 type ScopedEventPayload = {

@@ -20,17 +20,18 @@ import { StyleAgents } from './StyleAgents'
 import { ComponentIndex } from './ComponentIndex'
 import { FoundationGuide } from './FoundationGuide'
 import { IconsBrowser } from './IconsBrowser'
-import { fullWidthEntryIds } from '../presentation'
+import { fullWidthEntryIds, galleryEntryTitle } from '../presentation'
+import { localizeBlockPreview } from '../demos/localize-block-example'
 
 /** 'buttons' → 'Buttons' — untranslated fallback when a family labelKey has no message. */
 function familyLabelFallback(id: string): string {
   return id.charAt(0).toUpperCase() + id.slice(1).replace(/[-_]/g, ' ')
 }
 
-function matchesQuery(entry: GalleryEntry, query: string): boolean {
+function matchesQuery(entry: GalleryEntry, query: string, localizedTitle: string): boolean {
   const needle = query.trim().toLowerCase()
   if (!needle) return true
-  if (entry.id.toLowerCase().includes(needle) || entry.title.toLowerCase().includes(needle)) return true
+  if (entry.id.toLowerCase().includes(needle) || entry.title.toLowerCase().includes(needle) || localizedTitle.toLowerCase().includes(needle)) return true
   if (entry.keywords?.some((keyword) => keyword.toLowerCase().includes(needle))) return true
   // 'radiobutton' should still find 'radio' — match when the query CONTAINS the id/title too.
   return needle.includes(entry.id.toLowerCase()) || needle.includes(entry.title.toLowerCase())
@@ -115,7 +116,13 @@ export function GalleryShell() {
     family
       .load()
       .then((mod) => {
-        setLoaded((prev) => (prev[family.id] ? prev : { ...prev, [family.id]: mod.entries }))
+        const entries = family.id === 'blocks'
+          ? mod.entries.map(entry => ({
+              ...entry,
+              variants: entry.variants.map(variant => ({ ...variant, render: localizeBlockPreview(variant.render) })),
+            }))
+          : mod.entries
+        setLoaded((prev) => (prev[family.id] ? prev : { ...prev, [family.id]: entries }))
       })
       .catch(() => {
         pendingRef.current.delete(family.id)
@@ -153,7 +160,7 @@ export function GalleryShell() {
       icon: family.icon,
       href: `${GALLERY_BASE_PATH}?family=${family.id}`,
       ...(!['library', 'icons'].includes(family.id) ? { children: (loaded[family.id] ?? []).map(entry => ({
-        id: `entry:${entry.id}`, label: entry.title,
+        id: `entry:${entry.id}`, label: galleryEntryTitle(entry, t),
         ...(family.id === 'foundations' ? { labelKey: `design_system.foundations.${entry.id}.title` } : {}),
         href: `${GALLERY_BASE_PATH}?family=${family.id}&entry=${entry.id}`,
       })) } : {}),
@@ -173,10 +180,10 @@ export function GalleryShell() {
         ...galleryFamilies.filter(family => family.id === 'library').map(familyItem),
       ] },
     ]
-  }, [loaded])
+  }, [loaded, t])
   const selectedEntry = entryParam ? activeEntries?.find(entry => entry.id === entryParam) : undefined
   const familyTitle = activeFamily ? t(activeFamily.labelKey, familyLabelFallback(activeFamily.id)) : t('design_system.nav.title')
-  const pageTitle = showingComponents ? t('design_system.portal.nav.components') : showingEntry && selectedEntry ? selectedEntry.title : familyTitle
+  const pageTitle = showingComponents ? t('design_system.portal.nav.components') : showingEntry && selectedEntry ? galleryEntryTitle(selectedEntry, t) : familyTitle
 
   const renderFamilySkeleton = () => (
     <div className="space-y-4" data-testid="gallery-family-skeleton">
@@ -189,7 +196,7 @@ export function GalleryShell() {
     const groups = galleryFamilies
       .map((family) => ({
         family,
-        entries: (loaded[family.id] ?? []).filter((entry) => matchesQuery(entry, search)),
+        entries: (loaded[family.id] ?? []).filter((entry) => matchesQuery(entry, search, galleryEntryTitle(entry, t))),
       }))
       .filter((group) => group.entries.length > 0)
     const stillLoading = galleryFamilies.some((family) => !loaded[family.id] && !failed[family.id])

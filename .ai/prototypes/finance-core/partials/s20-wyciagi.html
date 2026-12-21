@@ -1,0 +1,18 @@
+<!--meta
+{
+  "id": "s20-wyciagi", "order": 20.3, "label": "20c Wyciągi bankowe",
+  "task": "Lista wyciągów rachunku; księgowa wybiera wyciąg, który chce otworzyć w widoku uzgodnienia.",
+  "base": "s20", "overlay": "modal",
+  "refs": ["Figma 14:40196"],
+  "notes": ["Każdy wiersz pokazuje zakres dat i liczbę operacji albo status \"uzgodniono\" dla zamkniętych wyciągów. Wybór wiersza i \"Otwórz wyciąg\" prowadzą do ekranu 04."]
+}
+meta-->
+<div class="fin-modal s20-wyciagi">
+  <div class="fin-modal-head"><div><b>Wyciągi bankowe</b><small>Rachunek operacyjny PLN</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s20"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <button class="fin-option selected" type="button" data-goto="s04"><span class="fin-radio" role="radio" aria-checked="true"></span><div><b>WB/09/2026</b><small>23-25 września / 3 operacje</small></div></button>
+    <button class="fin-option" type="button" data-goto="s04"><span class="fin-radio" role="radio" aria-checked="false"></span><div><b>WB/08/2026</b><small>Sierpień 2026 / uzgodniono</small></div></button>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s20">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s04">Otwórz wyciąg</button></div>
+</div>

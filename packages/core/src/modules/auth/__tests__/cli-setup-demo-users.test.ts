@@ -72,6 +72,7 @@ describe('mercato auth setup --include-demo-users', () => {
   let originalExitCode: number | string | undefined
   let originalNodeEnv: string | undefined
   const ENV_KEYS = [
+    'SELF_SERVICE_ONBOARDING_ENABLED',
     'OM_INIT_ADMIN_PASSWORD',
     'OM_INIT_EMPLOYEE_PASSWORD',
     'OM_INIT_ADMIN_EMAIL',

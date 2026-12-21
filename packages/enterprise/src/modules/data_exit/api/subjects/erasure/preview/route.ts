@@ -48,8 +48,8 @@ export async function POST(req: Request) {
     )
     return NextResponse.json(preview)
   } catch (error) {
-    if (error instanceof DataExitError && error.code === 'unknown_identifier_kind') {
-      return apiError('unknown_identifier_kind', 422)
+    if (error instanceof DataExitError && (error.code === 'unknown_identifier_kind' || error.code === 'unknown_subject_kind')) {
+      return apiError(error.code, 422)
     }
     throw error
   }

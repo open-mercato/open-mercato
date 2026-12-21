@@ -1,34 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { createRequire } from 'node:module'
-import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { expect, test } from '@playwright/test'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { bootstrapFromAppRoot } from '@open-mercato/shared/lib/bootstrap/dynamicLoader'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { ensureRoles } from '@open-mercato/core/modules/auth/lib/setup-app'
+import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
+import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
+import { withNextRuntime } from '@open-mercato/core/helpers/integration/nextRuntime'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
-const APP_ROOT = path.resolve(process.env.OM_TEST_APP_ROOT?.trim() || path.resolve(process.cwd(), 'apps/mercato'))
 const ROLE_NAMES = ['admin', 'employee', 'superadmin']
 const ANALYTICS_WIDGET_ID = 'dashboards.analytics.revenueKpi'
-
-type SetupHook = (input: Record<string, unknown>) => Promise<unknown>
-
-type ModuleLike = {
-  id: string
-  setup?: {
-    onTenantCreated?: SetupHook
-    seedDefaults?: SetupHook
-  }
-}
-
-type TargetAppBootstrap = {
-  modules: ModuleLike[]
-  entityIds: Record<string, Record<string, string>>
-}
 
 type TenantFixture = { tenantId: string; organizationId: string }
 
@@ -40,24 +21,16 @@ type RoleWidgetsResponse = {
   scope?: { tenantId: string | null; organizationId: string | null }
 }
 
-let bootstrapPromise: Promise<TargetAppBootstrap> | null = null
-
-async function getDashboardsModule(): Promise<ModuleLike> {
-  if (!bootstrapPromise) {
-    bootstrapPromise = (async () => {
-      const bootstrap = await bootstrapFromAppRoot(APP_ROOT) as TargetAppBootstrap
-      const targetRequire = createRequire(path.join(APP_ROOT, 'package.json'))
-      const targetEntityIdsPath = targetRequire.resolve('@open-mercato/shared/lib/encryption/entityIds')
-      const targetEntityIds = await import(pathToFileURL(targetEntityIdsPath).href) as {
-        registerEntityIds: (ids: TargetAppBootstrap['entityIds']) => void
-      }
-      targetEntityIds.registerEntityIds(bootstrap.entityIds)
-      return bootstrap
-    })()
-  }
-  const found = (await bootstrapPromise).modules.find((module) => module.id === 'dashboards')
-  expect(found, 'the dashboards module must be registered in this app').toBeTruthy()
-  return found!
+async function loadDashboardsRuntime() {
+  return withNextRuntime(async () => {
+    const { bootstrapFromAppRoot } = await importFromAppRuntime<typeof import('@open-mercato/shared/lib/bootstrap/dynamicLoader')>('@open-mercato/shared/lib/bootstrap/dynamicLoader')
+    const { modules } = await bootstrapFromAppRoot(resolveAppRoot())
+    const dashboards = modules.find((module) => module.id === 'dashboards')
+    expect(dashboards, 'the dashboards module must be registered in this app').toBeTruthy()
+    const { createRequestContainer } = await importFromAppRuntime<typeof import('@open-mercato/shared/lib/di/container')>('@open-mercato/shared/lib/di/container')
+    const { ensureRoles } = await importFromAppRuntime<typeof import('@open-mercato/core/modules/auth/lib/setup-app')>('@open-mercato/core/modules/auth/lib/setup-app')
+    return { setup: dashboards!.setup, createRequestContainer, ensureRoles }
+  })
 }
 
 async function createTenantFixture(label: string): Promise<TenantFixture> {
@@ -151,11 +124,15 @@ async function readRoleId(fixture: TenantFixture, roleName: string): Promise<str
  * for them are removed in `finally`.
  */
 test.describe('TC-DASH-013: dashboards tenant setup seeds widgets onto the tenant\'s own roles', () => {
+  let runtime: Awaited<ReturnType<typeof loadDashboardsRuntime>>
+
+  test.beforeAll(async () => {
+    runtime = await loadDashboardsRuntime()
+  })
+
   test('onTenantCreated and seedDefaults scope role lookups to the new tenant', async ({ request }) => {
-    test.slow()
-    const dashboardsModule = await getDashboardsModule()
-    const onTenantCreated = dashboardsModule.setup?.onTenantCreated
-    const seedDefaults = dashboardsModule.setup?.seedDefaults
+    const onTenantCreated = runtime.setup?.onTenantCreated
+    const seedDefaults = runtime.setup?.seedDefaults
     expect(onTenantCreated, 'dashboards must declare onTenantCreated').toBeTruthy()
     expect(seedDefaults, 'dashboards must declare seedDefaults').toBeTruthy()
 
@@ -167,10 +144,10 @@ test.describe('TC-DASH-013: dashboards tenant setup seeds widgets onto the tenan
       first = await createTenantFixture(`TC-DASH-013 first ${suffix}`)
       second = await createTenantFixture(`TC-DASH-013 second ${suffix}`)
 
-      const container = await createRequestContainer()
-      const em = container.resolve('em') as EntityManager
-      await ensureRoles(em.fork(), { tenantId: first.tenantId })
-      await ensureRoles(em.fork(), { tenantId: second.tenantId })
+      const container = await runtime.createRequestContainer()
+      const em = container.resolve<EntityManager>('em')
+      await runtime.ensureRoles(em.fork(), { tenantId: first.tenantId })
+      await runtime.ensureRoles(em.fork(), { tenantId: second.tenantId })
 
       await onTenantCreated!({ em: em.fork(), tenantId: second.tenantId, organizationId: second.organizationId })
 
@@ -181,7 +158,7 @@ test.describe('TC-DASH-013: dashboards tenant setup seeds widgets onto the tenan
       }
       expect(await countRowsReferencingRolesOf(first), 'no row is attached to the other tenant\'s roles').toBe(0)
 
-      await seedDefaults!({ em: em.fork(), tenantId: second.tenantId, organizationId: second.organizationId })
+      await seedDefaults!({ container, em: em.fork(), tenantId: second.tenantId, organizationId: second.organizationId })
 
       const employeeRow = (await readRoleWidgetRows(second)).find((row) => row.roleName === 'employee')
       expect(employeeRow?.widgetIds, 'seedDefaults appends analytics widgets to the tenant role').toContain(ANALYTICS_WIDGET_ID)
@@ -208,9 +185,9 @@ test.describe('TC-DASH-013: dashboards tenant setup seeds widgets onto the tenan
     let fixture: TenantFixture | null = null
     try {
       fixture = await createTenantFixture(`TC-DASH-013 role widgets ${randomUUID()}`)
-      const container = await createRequestContainer()
+      const container = await runtime.createRequestContainer()
       const em = container.resolve<EntityManager>('em')
-      await ensureRoles(em.fork(), { tenantId: fixture.tenantId })
+      await runtime.ensureRoles(em.fork(), { tenantId: fixture.tenantId })
 
       const token = await getAuthToken(request, 'superadmin')
       const roleId = await readRoleId(fixture, 'employee')

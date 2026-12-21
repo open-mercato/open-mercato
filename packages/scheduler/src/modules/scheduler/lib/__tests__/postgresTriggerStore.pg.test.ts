@@ -26,8 +26,10 @@ import {
   reserveDueOccurrencesInEm,
   settleScheduledJobOccurrence,
   type PostgresExecutionEnvelope,
+  type PostgresOccurrencePublisher,
 } from '../postgresTriggerStore'
 import { renewScheduledJobOccurrence } from '../occurrenceClaim'
+import { listOccurrenceIncidents, resolveOccurrenceIncident } from '../occurrenceIncidents'
 
 const PG_URL = process.env.OM_SCHEDULER_PG_URL ?? ''
 const maybe = PG_URL ? describe : describe.skip
@@ -123,6 +125,93 @@ maybe('PostgreSQL trigger store two-controller qualification', () => {
 
   const reservationOptions = { batchSize: 10, leaseOwner: 'ctrl-a' }
   const publicationOptions = { batchSize: 10, leaseOwner: 'ctrl-a', leaseMs: 30_000, maxAttempts: 5 }
+
+  it('audits closure without replay and prunes resolved incidents after retention', async () => {
+    const { scheduleId } = await insertDueSchedule()
+    const em = forkEm()
+    const inserted = await em.execute<Array<{ id: string; tenant_id: string }>>(
+      `insert into scheduled_job_occurrences (scheduled_job_id, tenant_id, scope_type, trigger_revision, scheduled_at)
+       select id, tenant_id, scope_type, trigger_revision, now() + slot * interval '1 second'
+       from scheduled_jobs cross join generate_series(1, 2) as series(slot)
+       where id = ? returning id, tenant_id`,
+      [scheduleId],
+    )
+    const publisher = jest.fn(async () => { throw new Error('[internal] Queue unavailable') })
+    const initial = await publishPendingOccurrencesInEm(forkEm(), publisher, { ...publicationOptions, maxAttempts: 1 })
+    expect(initial.attentionRequiredCount).toBe(2)
+    const scope = { tenantId: inserted[0].tenant_id, organizationId: null }
+    const actorId = randomUUID()
+    const [first, second] = inserted
+
+    expect(await listOccurrenceIncidents(forkEm(), scope, 1, 1)).toMatchObject({
+      items: [{ scheduleId, updatedAt: expect.any(String), reason: 'publish_attempts_exhausted', attempts: 1 }], total: 2,
+    })
+    await expect(resolveOccurrenceIncident(forkEm(), { ...scope, tenantId: randomUUID() }, {
+      id: first.id, actorId, outcome: 'confirmed_no_effect',
+    })).resolves.toBe(false)
+    await expect(resolveOccurrenceIncident(forkEm(), scope, {
+      id: first.id, actorId, outcome: 'confirmed_no_effect',
+    })).resolves.toBe(true)
+    await expect(resolveOccurrenceIncident(forkEm(), scope, {
+      id: first.id, actorId: randomUUID(), outcome: 'confirmed_completed',
+    })).resolves.toBe(false)
+    expect(await em.execute(
+      'select execution_state, resolved_by_user_id, resolution_outcome from scheduled_job_occurrences where id = ?',
+      [first.id],
+    )).toEqual([{ execution_state: 'attention_required', resolved_by_user_id: actorId, resolution_outcome: 'confirmed_no_effect' }])
+
+    const heartbeat = { deploymentId: 'incident-test', providerId: 'open-mercato/postgres', processInstanceId: 'ctrl-a' }
+    const checkOptions = { ...heartbeat, maxHeartbeatAgeMs: 30_000, maxPendingAgeMs: 60_000 }
+    const partial = await publishPendingOccurrencesInEm(forkEm(), publisher, publicationOptions)
+    await recordHeartbeatInEm(forkEm(), { ...heartbeat, ...partial })
+    await expect(readPostgresDeploymentHealthFromEm(forkEm(), checkOptions)).resolves.toMatchObject({
+      state: 'degraded', attentionRequiredCount: 1,
+    })
+
+    await expect(resolveOccurrenceIncident(forkEm(), scope, {
+      id: second.id, actorId, outcome: 'unconfirmed',
+    })).resolves.toBe(true)
+    const resolved = await publishPendingOccurrencesInEm(forkEm(), publisher, publicationOptions)
+    await recordHeartbeatInEm(forkEm(), { ...heartbeat, ...resolved })
+    await expect(readPostgresDeploymentHealthFromEm(forkEm(), checkOptions)).resolves.toMatchObject({
+      state: 'healthy', attentionRequiredCount: 0,
+    })
+    expect(publisher).toHaveBeenCalledTimes(2)
+    const pruneOptions = { settledRetentionMs: 60_000, heartbeatExpiryMs: 60_000, batchSize: 10 }
+    await expect(pruneOperationalStateInEm(forkEm(), pruneOptions)).resolves.toMatchObject({ prunedOccurrences: 0 })
+    await em.execute("update scheduled_job_occurrences set resolved_at = now() - interval '2 minutes'")
+    await expect(pruneOperationalStateInEm(forkEm(), pruneOptions)).resolves.toMatchObject({ prunedOccurrences: 2 })
+  })
+
+  it('signals accepted work without confusing it with clock health and clears it after a claim', async () => {
+    await insertDueSchedule()
+    await reserveDueOccurrencesInEm(forkEm(), reservationOptions)
+    let delivery: PostgresExecutionEnvelope | undefined
+    await publishPendingOccurrencesInEm(forkEm(), async (envelope, { jobId }) => {
+      delivery = envelope
+      return jobId
+    }, publicationOptions)
+    await forkEm().execute("update scheduled_job_occurrences set updated_at = now() - interval '65 seconds'")
+    if (!delivery) throw new Error('[internal] No occurrence was delivered')
+    const idlePublisher = jest.fn()
+    const heartbeat = { deploymentId: 'backlog-test', providerId: 'open-mercato/postgres', processInstanceId: 'ctrl-a' }
+    const checkOptions = { ...heartbeat, maxHeartbeatAgeMs: 30_000, maxPendingAgeMs: 60_000 }
+    const stalled = await publishPendingOccurrencesInEm(forkEm(), idlePublisher, publicationOptions)
+    await recordHeartbeatInEm(forkEm(), { ...heartbeat, ...stalled })
+    await expect(readPostgresDeploymentHealthFromEm(forkEm(), checkOptions)).resolves.toMatchObject({
+      state: 'healthy',
+      executionBacklog: { count: 1, oldestAgeMs: expect.any(Number), stalled: true },
+    })
+
+    expect(await claimScheduledJobOccurrence(forkEm(), delivery)).not.toBeNull()
+    const claimed = await publishPendingOccurrencesInEm(forkEm(), idlePublisher, publicationOptions)
+    await recordHeartbeatInEm(forkEm(), { ...heartbeat, ...claimed })
+    await expect(readPostgresDeploymentHealthFromEm(forkEm(), checkOptions)).resolves.toMatchObject({
+      state: 'healthy',
+      executionBacklog: { count: 0, oldestAgeMs: null, stalled: false },
+    })
+    expect(idlePublisher).not.toHaveBeenCalled()
+  })
 
   it('holds selection locks until reservation and publication lease updates commit', async () => {
     const em = forkEm()
@@ -258,6 +347,98 @@ maybe('PostgreSQL trigger store two-controller qualification', () => {
     }])
   })
 
+  it('lets an admitted delivery claim when persistence of the final acknowledgement fails', async () => {
+    await insertDueSchedule()
+    await reserveDueOccurrencesInEm(forkEm(), reservationOptions)
+    const options = { ...publicationOptions, maxAttempts: 1 }
+    const connection = orm.em.getConnection()
+    const execute = connection.execute.bind(connection)
+    const lostAcknowledgement = jest.spyOn(connection, 'execute').mockImplementation(async (sql, ...args) => {
+      if (typeof sql === 'string' && sql.includes("set delivery_state = 'accepted'")) {
+        throw new Error('[internal] Simulated acceptance write failure')
+      }
+      return execute(sql, ...args)
+    })
+    let delivery: PostgresExecutionEnvelope | undefined
+    try {
+      await expect(publishPendingOccurrencesInEm(forkEm(), async (envelope, { jobId }) => {
+        delivery = envelope
+        return jobId
+      }, options)).rejects.toThrow('Simulated acceptance write failure')
+    } finally {
+      lostAcknowledgement.mockRestore()
+    }
+
+    const em = forkEm()
+    const inspect = () => em.execute('select execution_state, delivery_state, attention_reason from scheduled_job_occurrences')
+    await expect(inspect()).resolves.toEqual([{ execution_state: 'pending', delivery_state: 'pending', attention_reason: null }])
+    await em.execute("update scheduled_job_occurrences set lease_expires_at = now() - interval '1 second'")
+    const publisher = jest.fn()
+    await expect(publishPendingOccurrencesInEm(forkEm(), publisher, { ...options, leaseOwner: 'ctrl-b' }))
+      .resolves.toMatchObject({ attentionRequiredCount: 1, publishedCount: 0 })
+    expect(publisher).not.toHaveBeenCalled()
+    await expect(inspect()).resolves.toEqual([
+      { execution_state: 'attention_required', delivery_state: 'failed', attention_reason: 'publish_confirmation_unknown' },
+    ])
+    if (!delivery) throw new Error('[internal] No admitted delivery')
+    const claim = await claimScheduledJobOccurrence(forkEm(), delivery)
+    expect(claim).not.toBeNull()
+    await expect(claimScheduledJobOccurrence(forkEm(), delivery)).resolves.toBeNull()
+    await expect(inspect()).resolves.toEqual([{ execution_state: 'claimed', delivery_state: 'accepted', attention_reason: null }])
+  })
+
+  it('charges only publication entries across two interrupted 50-row reservations', async () => {
+    const { scheduleId } = await insertDueSchedule()
+    const em = forkEm()
+    await em.execute(
+      `insert into scheduled_job_occurrences (
+         scheduled_job_id, tenant_id, scope_type, trigger_revision, scheduled_at
+       )
+       select id, tenant_id, scope_type, trigger_revision, now() + slot * interval '1 second'
+       from scheduled_jobs cross join generate_series(1, 50) as series(slot)
+       where id = ?`,
+      [scheduleId],
+    )
+    const afterReservation = new AbortController()
+    const barrier = pauseFirstSelect('scheduled_job_occurrences')
+    const publisher = jest.fn<ReturnType<PostgresOccurrencePublisher>, Parameters<PostgresOccurrencePublisher>>()
+    const first = publishPendingOccurrencesInEm(forkEm(), publisher, {
+      ...publicationOptions, batchSize: 50, signal: afterReservation.signal,
+    })
+    try {
+      await barrier.waitForSelection(first)
+      afterReservation.abort()
+    } finally {
+      barrier.release()
+      await first
+    }
+
+    expect(publisher).not.toHaveBeenCalled()
+    expect(await em.execute('select count(*)::int as count from scheduled_job_occurrences where attempt_count = 0'))
+      .toEqual([{ count: 50 }])
+
+    await em.execute("update scheduled_job_occurrences set lease_expires_at = now() - interval '1 second'")
+    const afterFirstSend = new AbortController()
+    let firstQueueId: string | undefined
+    const second = await publishPendingOccurrencesInEm(forkEm(), async (_envelope, { jobId }) => {
+      firstQueueId = jobId
+      afterFirstSend.abort()
+      throw new Error('[internal] Simulated ambiguous publication result')
+    }, { ...publicationOptions, leaseOwner: 'ctrl-b', batchSize: 50, signal: afterFirstSend.signal })
+    expect(second.failedCount).toBe(1)
+    expect(await em.execute('select attempt_count, count(*)::int as count from scheduled_job_occurrences group by attempt_count order by attempt_count'))
+      .toEqual([{ attempt_count: 0, count: 49 }, { attempt_count: 1, count: 1 }])
+
+    await em.execute("update scheduled_job_occurrences set lease_expires_at = now() - interval '1 second', next_retry_at = now() - interval '1 second'")
+    const accepted: string[] = []
+    await expect(publishPendingOccurrencesInEm(forkEm(), async (_envelope, { jobId }) => {
+      accepted.push(jobId)
+      return jobId
+    }, { ...publicationOptions, batchSize: 50 })).resolves.toMatchObject({ publishedCount: 50 })
+    expect(accepted[0]).toBe(firstQueueId)
+    expect(new Set(accepted).size).toBe(50)
+  })
+
   it('only claims an occurrence for its exact persisted identity and current schedule', async () => {
     const { scheduleId } = await insertDueSchedule()
     await reserveDueOccurrencesInEm(forkEm(), reservationOptions)
@@ -326,9 +507,16 @@ maybe('PostgreSQL trigger store two-controller qualification', () => {
     expect(await forkEm().execute('select execution_state, attention_reason from scheduled_job_occurrences'))
       .toEqual([{ execution_state: 'attention_required', attention_reason: 'worker_claim_stale' }])
 
+    const actorId = randomUUID()
+    await expect(resolveOccurrenceIncident(forkEm(), { tenantId: occurrence.tenant_id, organizationId: null }, {
+      id: occurrence.id, actorId, outcome: 'unconfirmed',
+    })).resolves.toBe(true)
     await settleScheduledJobOccurrence(forkEm(), authority, 'completed', { claimToken: aged.claim_token })
-    expect(await forkEm().execute('select execution_state, attention_reason from scheduled_job_occurrences'))
-      .toEqual([{ execution_state: 'completed', attention_reason: null }])
+    expect(await forkEm().execute(
+      'select execution_state, attention_reason, resolved_by_user_id, resolution_outcome from scheduled_job_occurrences',
+    )).toEqual([{
+      execution_state: 'completed', attention_reason: null, resolved_by_user_id: actorId, resolution_outcome: 'unconfirmed',
+    }])
   })
 
   it('reclaims expired publisher lease after crash, surfaces stale worker claims as attention_required, and prunes settled rows', async () => {
