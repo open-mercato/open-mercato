@@ -58,6 +58,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
 
 type PersonOverview = {
+  interactionMode?: 'legacy' | 'canonical'
   person: {
     id: string
     displayName: string
@@ -128,7 +129,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
-  const access = useCustomerDetailAccess('people', data?.person)
+  const access = useCustomerDetailAccess('people', data?.person, data?.interactionMode)
   const [activeTab, setActiveTab] = React.useState<SectionKey>(initialTab)
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
   const [isDeleting, setIsDeleting] = React.useState(false)
@@ -892,7 +893,9 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
               if (visibleTab === 'activities') {
                 return (
                   <ActivitiesSection
-                    readOnly={!access.canManageActivities}
+                    canViewInteractions={access.canViewInteractions}
+                    canMarkDone={access.canManageInteractions}
+                    readOnly={!access.canManageActivities && !access.canManageInteractions}
                     entityId={personId}
                     includeLinked
                     dealOptions={dealSelectOptions}
@@ -947,7 +950,8 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
               if (visibleTab === 'tasks') {
                 return (
                   <TasksSection
-                    readOnly={!access.canManageTasks}
+                    useLegacyReadEndpoint={access.useLegacyTaskRead}
+                    readOnly={!access.canManageInteractions}
                     entityId={personId}
                     initialTasks={data.todos}
                     runGuardedMutation={runMutationWithContext}

@@ -109,6 +109,26 @@ describe('Customer ActivitiesSection wrapper', () => {
     confirmMock.mockResolvedValue(true)
   })
 
+  it('loads only legacy history and omits completion for an activities-only role', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ items: [] })
+    renderWithProviders(
+      <CustomerActivitiesSection
+        entityId="company-123"
+        canViewInteractions={false}
+        canMarkDone={false}
+        addActionLabel="Log activity"
+        emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+      />,
+    )
+    await waitFor(() => {
+      expect(readApiResultOrThrowMock).toHaveBeenCalledWith(expect.stringContaining('/api/customers/activities?'))
+    })
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(expect.stringContaining('/api/customers/interactions?'))
+    const calls = activityTimelineMock.mock.calls as unknown as Array<[{ onMarkDone?: unknown }]>
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls.at(-1)?.[0].onMarkDone).toBeUndefined()
+  })
+
   it('loads canonical interactions without hitting the legacy activities route', async () => {
     readApiResultOrThrowMock.mockResolvedValue({ items: [] })
     const props = {

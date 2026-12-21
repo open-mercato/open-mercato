@@ -1376,7 +1376,7 @@ The company detail page uses the presence of the server-authorized Active deals 
 
 ### Legacy person and company details (2026-12-21, #12690)
 
-The legacy details hide record editors and deletion until the matching manage grant is available and the record permits edits. The opt-in `DetailReadOnly` boundary applies to inline fields and custom data, including nested editors. Revoking access closes open editors. Message composition requires `messages.compose`. Each related tab uses its own view and manage grants independently of the parent record. Hidden tabs fall back to the first available section.
+The legacy details hide record editors and deletion until the matching manage grant is available and the record permits edits. The opt-in `DetailReadOnly` boundary applies to inline fields and custom data, including nested editors. Revoking access closes open editors. Message composition requires `messages.compose`. Each related tab uses its own view and manage grants independently of the parent record. Hidden tabs fall back to the first available section. The legacy task adapter remains readable with `customers.view` in compatibility mode. The Activities tab requests canonical history only with `customers.interactions.view`. Completion requires `customers.interactions.manage`. Viewers can read an unreconciled relationship health warning without controls for applying or clearing it.
 
 `TC-CRM-12690-detail-access.spec.ts` covers both routes with tenant-scoped viewers and managers, including task visibility, missing activities access and inline editing. Server permissions and API contracts remain unchanged.
 

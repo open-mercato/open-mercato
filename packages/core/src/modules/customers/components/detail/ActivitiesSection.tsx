@@ -56,6 +56,8 @@ export type ActivitiesSectionProps = {
   /** Hides the row write actions for a user who cannot manage interactions. */
   readOnly?: boolean
   canViewLegacyActivities?: boolean
+  canViewInteractions?: boolean
+  canMarkDone?: boolean
   /** Interaction type hidden from the timeline by default ('task'). Pass null or an empty string to disable the exclusion. */
   excludeInteractionType?: string | null
   /** Sends the search term and a sort choice to the interactions API, shows the sort control and surfaces failed interaction loads as an error with retry. Callers that omit it keep the local filter over loaded rows. */
@@ -184,6 +186,8 @@ export function ActivitiesSection({
   runGuardedMutation,
   excludeInteractionType = 'task',
   canViewLegacyActivities = true,
+  canViewInteractions = true,
+  canMarkDone = true,
   serverHistoryControls = false,
   includeLinked = false,
 }: ActivitiesSectionProps) {
@@ -257,7 +261,6 @@ export function ActivitiesSection({
 
     setLoading(true)
     try {
-      // Always fetch canonical interactions (new activities are always created here)
       const canonicalParams = new URLSearchParams({
         entityId,
         limit: '50',
@@ -280,6 +283,7 @@ export function ActivitiesSection({
       const surfaceCanonicalFailure = useCanonicalInteractions || serverHistoryControls
       const fetchCanonicalPages = async (search?: string) => {
         const items: InteractionSummary[] = []
+        if (!canViewInteractions) return { items, hasMore: false }
         let cursor: string | undefined
         let pageIndex = 0
         do {
@@ -382,7 +386,7 @@ export function ActivitiesSection({
     } finally {
       if (!isStale()) setLoading(false)
     }
-  }, [canViewLegacyActivities, dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, includeLinked, loadedPages, useCanonicalInteractions, refreshKey, serverHistoryControls, serverSearchTerm, sortMode])
+  }, [canViewInteractions, canViewLegacyActivities, dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, includeLinked, loadedPages, useCanonicalInteractions, refreshKey, serverHistoryControls, serverSearchTerm, sortMode])
 
   React.useEffect(() => {
     setLoadedPages(1)
@@ -570,7 +574,7 @@ export function ActivitiesSection({
           <ActivityTimeline
             activities={visibleActivities}
             onEdit={onEditActivity}
-            onMarkDone={readOnly ? undefined : handleMarkDone}
+            onMarkDone={readOnly || !canMarkDone ? undefined : handleMarkDone}
             onDelete={readOnly ? undefined : deleteActivity}
             canDelete={canDeleteActivity}
           />

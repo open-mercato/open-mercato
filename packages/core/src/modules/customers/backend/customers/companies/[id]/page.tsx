@@ -66,6 +66,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
 
 type CompanyOverview = {
+  interactionMode?: 'legacy' | 'canonical'
   company: {
     id: string
     displayName: string
@@ -134,7 +135,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
-  const access = useCustomerDetailAccess('companies', data?.company)
+  const access = useCustomerDetailAccess('companies', data?.company, data?.interactionMode)
   const [activeTab, setActiveTab] = React.useState<SectionKey>(initialTab)
   const { canViewPeople } = usePeopleAccess()
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
@@ -989,7 +990,9 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
               if (visibleTab === 'activities') {
                 return (
                   <ActivitiesSection
-                    readOnly={!access.canManageActivities}
+                    canViewInteractions={access.canViewInteractions}
+                    canMarkDone={access.canManageInteractions}
+                    readOnly={!access.canManageActivities && !access.canManageInteractions}
                     entityId={companyId}
                     runGuardedMutation={runMutationWithContext}
                     addActionLabel={t('customers.companies.detail.activities.add', 'Log activity')}
@@ -1064,7 +1067,8 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
               if (visibleTab === 'tasks') {
                 return (
                   <TasksSection
-                    readOnly={!access.canManageTasks}
+                    useLegacyReadEndpoint={access.useLegacyTaskRead}
+                    readOnly={!access.canManageInteractions}
                     entityId={companyId}
                     initialTasks={data.todos}
                     runGuardedMutation={runMutationWithContext}
