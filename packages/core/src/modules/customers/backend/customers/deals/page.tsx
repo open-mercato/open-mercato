@@ -152,6 +152,7 @@ type DealRow = {
   valueCurrency?: string | null
   probability?: number | null
   expectedCloseAt?: string | null
+  last_contacted_at?: string | null
   createdAt?: string | null
   updatedAt?: string | null
   ownerUserId?: string | null
@@ -1176,6 +1177,20 @@ export default function CustomersDealsPage() {
         },
       },
       {
+        accessorKey: 'last_contacted_at',
+        header: t('customers.lastContacted.label', 'Last contacted'),
+        enableSorting: false,
+        meta: {
+          hidden: true,
+          filterable: false,
+          columnChooserGroup: t('customers.columnGroups.dates', 'Dates'),
+        },
+        cell: ({ row }) => {
+          const value = row.original.last_contacted_at
+          return value === undefined ? null : formatDateValue(value, '—', locale)
+        },
+      },
+      {
         accessorKey: 'createdAt',
         header: t('customers.deals.list.columns.createdAt'),
         meta: {
@@ -1605,6 +1620,9 @@ function mapDeal(item: Record<string, unknown>): DealRow | null {
     valueCurrency,
     probability,
     expectedCloseAt,
+    ...(typeof item.last_contacted_at === 'string' || item.last_contacted_at === null
+      ? { last_contacted_at: item.last_contacted_at }
+      : {}),
     createdAt,
     updatedAt,
     ownerUserId,

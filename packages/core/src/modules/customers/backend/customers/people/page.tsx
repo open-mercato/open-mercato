@@ -134,6 +134,7 @@ type PersonRow = {
   organizationId?: string | null
   source?: string | null
   ownerUserId?: string | null
+  last_contacted_at?: string | null
   createdAt?: string | null
 } & Record<string, unknown>
 
@@ -212,6 +213,9 @@ function mapApiItem(item: Record<string, unknown>): PersonRow | null {
     nextInteractionColor,
     organizationId,
     source,
+    ...(typeof item.last_contacted_at === 'string' || item.last_contacted_at === null
+      ? { last_contacted_at: item.last_contacted_at }
+      : {}),
     createdAt,
     ...customFields,
   }, item)
@@ -770,6 +774,20 @@ export default function CustomersPeoplePage() {
               </div>
             )
             : <span className="text-muted-foreground text-sm">{t('customers.people.list.noValue')}</span>,
+      },
+      {
+        accessorKey: 'last_contacted_at',
+        header: t('customers.lastContacted.label', 'Last contacted'),
+        enableSorting: false,
+        meta: {
+          hidden: true,
+          filterable: false,
+          columnChooserGroup: t('customers.columnGroups.dates', 'Dates'),
+        },
+        cell: ({ row }) => {
+          const value = row.original.last_contacted_at
+          return value === undefined ? null : formatDate(value, '—', locale)
+        },
       },
       {
         accessorKey: 'createdAt',
