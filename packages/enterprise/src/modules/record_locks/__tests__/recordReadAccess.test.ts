@@ -564,3 +564,80 @@ test.each([null, organizationId])('directory organization row and field decision
   expect(decide).toHaveBeenCalledWith('directory:organization', expect.objectContaining({ effectiveOrganizationId: resourceId }))
   expect(fieldSubjects).toEqual([resourceId])
 })
+
+test.each(['staff.timesheets.time_entry', 'staff.timesheets.time.entry'])(
+  'authorizes %s for manage_all and restricts view/manage_own to own staffMemberId',
+  async (resourceKind) => {
+    const { em, readEm, rbac, findMetadata } = fixture(['record_locks.view', 'staff.timesheets.manage_all'])
+    findMetadata.mockImplementation((name: string) => ({ class: name, properties: { deletedAt: {} } }))
+
+    await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind })).resolves.toBe(true)
+    expect(findOneWithDecryption).toHaveBeenLastCalledWith(
+      readEm,
+      'StaffTimeEntry',
+      { id: resourceId, tenantId, organizationId, deletedAt: null },
+      { fields: ['id'] },
+      { tenantId, organizationId },
+    )
+
+    const memberId = '80000000-0000-4000-8000-000000000001'
+    const otherMemberId = '80000000-0000-4000-8000-000000000002'
+    rbac.loadAclWithEntityManager.mockResolvedValue({
+      features: ['record_locks.view', 'staff.timesheets.manage_own'],
+      organizations: [organizationId],
+      isSuperAdmin: false,
+    })
+    jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity, where) => {
+      if (entity === User) return { id: userId, organizationId } as never
+      if (entity === 'StaffTeamMember') return { id: memberId } as never
+      return (where as Record<string, unknown>).staffMemberId === memberId ? { id: resourceId } as never : null
+    })
+    await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind })).resolves.toBe(true)
+    expect(findOneWithDecryption).toHaveBeenLastCalledWith(
+      readEm,
+      'StaffTimeEntry',
+      { id: resourceId, tenantId, organizationId, deletedAt: null, staffMemberId: memberId },
+      { fields: ['id'] },
+      { tenantId, organizationId },
+    )
+
+    const batchRbac = {
+      ...rbac,
+      loadAclsForUsersWithEntityManager: jest.fn().mockResolvedValue(new Map([
+        [userId, { features: ['record_locks.view', 'staff.timesheets.view'], organizations: [organizationId], isSuperAdmin: false }],
+        ['40000000-0000-4000-8000-000000000002', { features: ['record_locks.view', 'staff.timesheets.manage_own'], organizations: [organizationId], isSuperAdmin: false }],
+        ['40000000-0000-4000-8000-000000000003', { features: ['staff.timesheets.manage_all'], organizations: [organizationId], isSuperAdmin: false }],
+      ])),
+    }
+    jest.mocked(findWithDecryption).mockImplementation(async (_em, entity) => (
+      entity === User
+        ? [
+          { id: userId, organizationId },
+          { id: '40000000-0000-4000-8000-000000000002', organizationId },
+          { id: '40000000-0000-4000-8000-000000000003', organizationId },
+        ]
+        : entity === 'StaffTeamMember'
+          ? [
+            { id: memberId, userId },
+            { id: otherMemberId, userId: '40000000-0000-4000-8000-000000000002' },
+          ]
+          : [{ id: organizationId }]
+    ) as never)
+    jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity) => (
+      entity === 'StaffTimeEntry' ? { id: resourceId, staffMemberId: memberId } as never : null
+    ))
+    expect(await filterRecordLockTargetReaders(
+      em,
+      batchRbac,
+      { ...target, resourceKind },
+      [userId, '40000000-0000-4000-8000-000000000002', '40000000-0000-4000-8000-000000000003'],
+    )).toEqual([userId])
+
+    rbac.loadAclWithEntityManager.mockResolvedValue({
+      features: ['record_locks.view'],
+      organizations: [organizationId],
+      isSuperAdmin: false,
+    })
+    await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind })).resolves.toBe(false)
+  },
+)
