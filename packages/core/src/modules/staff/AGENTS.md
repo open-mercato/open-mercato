@@ -180,7 +180,7 @@ the same `targetEntity` and it composes with these rather than replacing them.
 | `staff:staff_time_task` | `staff.timesheets-tasks-rollup` | `ownMinutes`, `loggedMinutes`, `childCount`, `doneChildCount` (top level, by spec) |
 | `staff:staff_time_task` | `staff.timesheets-tasks-tags` | `tagIds`, `tags` |
 | `staff:staff_time_task` | `staff.timesheets-tasks-context` | `_staff`: project name/code/colour, status, assignee |
-| `staff:staff_time_entry` | `staff.timesheets-time-entries` | `description` alias, `roundedMinutes`, `isLocked`, `lockedReportId`, `tags`, plus `cost`/`currencyCode` |
+| `staff:staff_time_entry` | `staff.timesheets-time-entries` | `description` alias, `roundedMinutes`, `isLocked`, `lockedReportId`, `staffMemberName`, `tags`, plus `cost`/`currencyCode` |
 | `staff:staff_time_report` | `staff.timesheets-reports` | `_staff`: freeze state, frozen entry count, export history, totals |
 
 Money (`hourlyRate`, `cost`, `currencyCode`, `totalAmount`) is **added** for a holder of
