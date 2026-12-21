@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
+import { DEFAULT_CHECKOUT_CUSTOMER_FIELDS } from '../lib/defaults'
 
 test.describe('Required customer field labels fit their controls', () => {
   for (const editor of ['pay-links', 'templates']) {
@@ -11,7 +12,7 @@ test.describe('Required customer field labels fit their controls', () => {
       await page.goto(`/backend/checkout/${editor}/create`)
 
       const requiredControls = page.getByRole('checkbox', { name: 'Wymagane', exact: true })
-      await expect(requiredControls).toHaveCount(7)
+      await expect(requiredControls).toHaveCount(DEFAULT_CHECKOUT_CUSTOMER_FIELDS.length)
 
       for (const width of [1440, 1280, 1024, 768, 390]) {
         await page.setViewportSize({ width, height: 1000 })

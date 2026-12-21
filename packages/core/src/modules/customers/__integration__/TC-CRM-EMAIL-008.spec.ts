@@ -2,7 +2,6 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { config as loadEnv } from 'dotenv'
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import {
   getTokenScope,
@@ -24,7 +23,7 @@ import {
   seedConnectedChannel,
 } from '@open-mercato/core/modules/core/__integration__/helpers/communicationChannelsFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { drainIntegrationQueue, shouldDrainIntegrationQueues } from '@open-mercato/core/helpers/integration/queue'
 import { waitForEmailQueuesToSettle } from './helpers/emailQueueSettle'
 
 export const integrationMeta = { dependsOnModules: ['communication_channels'] }
@@ -75,7 +74,7 @@ async function fetchThreadMessages(
 }
 
 async function drainUntil(check: () => Promise<boolean>, label: string): Promise<void> {
-  const shouldDrainQueues = parseBooleanToken(process.env.AUTO_SPAWN_WORKERS) !== true
+  const shouldDrainQueues = shouldDrainIntegrationQueues()
   const deadline = Date.now() + 30_000
   while (Date.now() < deadline) {
     if (shouldDrainQueues) {
@@ -89,7 +88,7 @@ async function drainUntil(check: () => Promise<boolean>, label: string): Promise
 }
 
 async function settleEmailQueues(): Promise<void> {
-  if (parseBooleanToken(process.env.AUTO_SPAWN_WORKERS) === true) {
+  if (!shouldDrainIntegrationQueues()) {
     await waitForEmailQueuesToSettle(APP_ROOT)
     return
   }
