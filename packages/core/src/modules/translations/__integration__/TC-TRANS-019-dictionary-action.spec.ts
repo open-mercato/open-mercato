@@ -9,6 +9,7 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
+import { ENTERPRISE_GDPR_NOTICE_ACK_COOKIE } from '@open-mercato/shared/lib/enterprise/gdpr-warning'
 import { createDictionaryFixture } from '@open-mercato/core/helpers/integration/dictionariesFixtures'
 import { deleteEntityByPathIfExists, expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { deleteTranslationIfExists, getLocales, setLocales } from './helpers/translationFixtures'
@@ -64,7 +65,9 @@ const test = base.extend<{ entry: DictionaryEntry }>({
 
 async function openDictionary(page: Page, entry: DictionaryEntry, baseURL?: string) {
   const { token, dictionaryId, unique, entryLabel, translationPath } = entry
+  expect(baseURL).toBeTruthy()
   await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
+  await page.context().addCookies([{ name: ENTERPRISE_GDPR_NOTICE_ACK_COOKIE, value: 'ack', url: baseURL! }])
   await page.goto(`/backend/config/dictionaries?dictionaryId=${dictionaryId}`)
   const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: unique, exact: true }) })
   const translate = row.getByRole('button', { name: `Translate ${entryLabel}`, exact: true })

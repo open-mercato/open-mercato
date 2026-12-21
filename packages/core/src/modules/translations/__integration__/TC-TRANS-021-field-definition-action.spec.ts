@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { ENTERPRISE_GDPR_NOTICE_ACK_COOKIE } from '@open-mercato/shared/lib/enterprise/gdpr-warning'
 import { createCustomEntity, deleteCustomEntityIfExists, saveFieldDefinitions, uniqueEntityId } from '@open-mercato/core/modules/entities/__integration__/helpers/entitiesApi'
 import { deleteTranslationIfExists, getLocales, setLocales } from './helpers/translationFixtures'
 
@@ -25,7 +26,10 @@ test('TC-TRANS-021: injected field action saves labels, descriptions and option 
 
     await login(page, 'superadmin')
     expect(baseURL).toBeTruthy()
-    await page.context().addCookies([{ name: 'locale', value: 'en', url: baseURL! }])
+    await page.context().addCookies([
+      { name: 'locale', value: 'en', url: baseURL! },
+      { name: ENTERPRISE_GDPR_NOTICE_ACK_COOKIE, value: 'ack', url: baseURL! },
+    ])
     await page.goto(`/backend/entities/user/${encodeURIComponent(entityId)}`)
     await expect(page.getByPlaceholder('snake_case', { exact: true })).toHaveValue(fieldKey)
     const definitionWrites: string[] = []
