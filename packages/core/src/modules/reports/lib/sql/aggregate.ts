@@ -1125,7 +1125,7 @@ export function mapAggregateRows(raw: Record<string, unknown>[], prepared: Prepa
     kept.forEach(scan)
     if (otherRaw) scan(otherRaw)
     if (codes.size > 1 && !check.perRow) mixed = true
-    currencies[check.measureAlias] = { codes: Array.from(codes).sort(), mixed }
+    currencies[check.measureAlias] = { codes: Array.from(codes).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), mixed }
   })
 
   const project = (row: Record<string, unknown>, isOther: boolean): Record<string, unknown> => {

@@ -8,7 +8,7 @@ export const metadata: ModuleInfo = {
   description:
     'Self-serve reports and analytical dashboards over indexed entities. Datasets are declared in each module\'s reports.ts file; users compose flat-list, grouped, pivot, chart and summary reports with field-level RBAC, parameters, schedules, and embeds.',
   author: 'Open Mercato Team',
-  license: 'Proprietary',
+  license: 'MIT',
   ejectable: true,
 }
 

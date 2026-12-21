@@ -4,6 +4,7 @@ export const notificationTypes: NotificationTypeDefinition[] = [
   {
     type: 'reports.execution_ready',
     module: 'reports',
+    channels: ['in_app', 'email'],
     titleKey: 'reports.notifications.execution_ready.title',
     bodyKey: 'reports.notifications.execution_ready.body',
     icon: 'file-bar-chart',
@@ -24,6 +25,7 @@ export const notificationTypes: NotificationTypeDefinition[] = [
   {
     type: 'reports.schedule_delivered',
     module: 'reports',
+    channels: ['in_app', 'email'],
     titleKey: 'reports.notifications.schedule_delivered.title',
     bodyKey: 'reports.notifications.schedule_delivered.body',
     icon: 'mail',
@@ -44,6 +46,7 @@ export const notificationTypes: NotificationTypeDefinition[] = [
   {
     type: 'reports.export_ready',
     module: 'reports',
+    channels: ['in_app', 'email'],
     titleKey: 'reports.notifications.export_ready.title',
     bodyKey: 'reports.notifications.export_ready.body',
     icon: 'download',
@@ -63,6 +66,7 @@ export const notificationTypes: NotificationTypeDefinition[] = [
   {
     type: 'reports.schedule_failed',
     module: 'reports',
+    channels: ['in_app', 'email'],
     titleKey: 'reports.notifications.schedule_failed.title',
     bodyKey: 'reports.notifications.schedule_failed.body',
     icon: 'alert-triangle',
@@ -83,6 +87,7 @@ export const notificationTypes: NotificationTypeDefinition[] = [
   {
     type: 'reports.alert_triggered',
     module: 'reports',
+    channels: ['in_app', 'email'],
     titleKey: 'reports.notifications.alert_triggered.title',
     bodyKey: 'reports.notifications.alert_triggered.body',
     icon: 'bell-ring',
@@ -103,6 +108,7 @@ export const notificationTypes: NotificationTypeDefinition[] = [
   {
     type: 'reports.snapshot_failed',
     module: 'reports',
+    channels: ['in_app', 'email'],
     titleKey: 'reports.notifications.snapshot_failed.title',
     bodyKey: 'reports.notifications.snapshot_failed.body',
     icon: 'alert-triangle',

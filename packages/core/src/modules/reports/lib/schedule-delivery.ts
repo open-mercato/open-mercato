@@ -23,7 +23,7 @@ export type DeliveryPlan = {
 
 /** Stable fingerprint of a feature set (order-independent). */
 export function featureFingerprint(features: ReadonlySet<string>): string {
-  return createHash('sha256').update(Array.from(features).sort().join('\n')).digest('hex')
+  return createHash('sha256').update(Array.from(features).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join('\n')).digest('hex')
 }
 
 /**

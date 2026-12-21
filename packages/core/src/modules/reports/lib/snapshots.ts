@@ -126,8 +126,8 @@ function groupKeysOf(definition: Extract<ReportDefinition, { type: SnapshotableT
 function aclForPaths(paths: readonly string[], fieldAcl: DatasetFieldAclMap | undefined): string[] | undefined | null {
   const restricted = paths.map((path) => fieldAcl?.[path]).filter((list): list is string[] => Array.isArray(list) && list.length > 0)
   if (restricted.length === 0) return undefined
-  const first = JSON.stringify([...restricted[0]].sort())
-  if (restricted.every((list) => JSON.stringify([...list].sort()) === first)) return [...restricted[0]]
+  const first = JSON.stringify([...restricted[0]].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)))
+  if (restricted.every((list) => JSON.stringify([...list].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) === first)) return [...restricted[0]]
   return null
 }
 

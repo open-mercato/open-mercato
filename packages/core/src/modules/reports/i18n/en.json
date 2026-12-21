@@ -1,4 +1,5 @@
 {
+  "notifications.categories.reports": "Reports",
   "reports.ai.builder.fields.dataset": "Dataset",
   "reports.ai.builder.fields.definition": "Definition",
   "reports.ai.builder.fields.description": "Description",

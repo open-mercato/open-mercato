@@ -26,7 +26,7 @@ export function relevantDatasetFeatures(datasets: readonly Dataset[]): string[] 
       for (const feature of features) out.add(feature)
     }
   }
-  return Array.from(out).sort()
+  return Array.from(out).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 }
 
 /**

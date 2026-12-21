@@ -12,7 +12,7 @@ function stableStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value)
   if (Array.isArray(value)) return '[' + value.map(stableStringify).join(',') + ']'
   const record = value as Record<string, unknown>
-  const keys = Object.keys(record).filter((key) => record[key] !== undefined).sort()
+  const keys = Object.keys(record).filter((key) => record[key] !== undefined).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   return '{' + keys.map((key) => JSON.stringify(key) + ':' + stableStringify(record[key])).join(',') + '}'
 }
 
@@ -34,7 +34,7 @@ export function queryShapeOf(definition: ReportDefinition): Record<string, unkno
     case 'flat_list':
       return {
         type: definition.type,
-        fields: [...definition.fields].sort(),
+        fields: [...definition.fields].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
         filters: definition.filters,
         sort: definition.sort,
         limit: definition.limit,
@@ -42,7 +42,7 @@ export function queryShapeOf(definition: ReportDefinition): Record<string, unkno
     case 'grouped':
       return {
         type: definition.type,
-        fields: [...definition.fields].sort(),
+        fields: [...definition.fields].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
         groupBy: definition.groupBy,
         granularity: definition.granularity,
         rollup: definition.rollup,

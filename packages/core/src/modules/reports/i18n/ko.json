@@ -1,4 +1,5 @@
 {
+  "notifications.categories.reports": "보고서",
   "reports.ai.builder.fields.dataset": "데이터셋",
   "reports.ai.builder.fields.definition": "정의",
   "reports.ai.builder.fields.description": "설명",

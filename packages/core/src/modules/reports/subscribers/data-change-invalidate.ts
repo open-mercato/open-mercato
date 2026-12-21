@@ -40,7 +40,7 @@ export default async function handle(payload: unknown, ctx: Ctx): Promise<void> 
   if (!tenantId) return
   const affected = datasetsAffectedByEvent(eventName, await listAllDatasets())
   if (!affected.length) return
-  const datasetIds = affected.map((dataset) => dataset.id).sort()
+  const datasetIds = affected.map((dataset) => dataset.id).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   debouncer.trigger(`${tenantId}|${datasetIds.join(',')}`, async () => {
     try {
       const cache = resolveReportsCache(ctx)

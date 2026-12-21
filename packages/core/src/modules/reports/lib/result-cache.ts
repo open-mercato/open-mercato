@@ -36,7 +36,7 @@ function stableStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value)
   if (Array.isArray(value)) return '[' + value.map(stableStringify).join(',') + ']'
   const obj = value as Record<string, unknown>
-  const keys = Object.keys(obj).sort()
+  const keys = Object.keys(obj).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   const parts: string[] = []
   for (const key of keys) parts.push(JSON.stringify(key) + ':' + stableStringify(obj[key]))
   return '{' + parts.join(',') + '}'
@@ -85,7 +85,7 @@ export function buildReportInvalidationTags(input: {
 export function buildUserFeatureFingerprint(userFeatures: ReadonlySet<string>): string {
   if (userFeatures.has('*')) return '*'
   if (!userFeatures.size) return ''
-  const sorted = Array.from(userFeatures).sort()
+  const sorted = Array.from(userFeatures).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   return createHash('sha256').update(sorted.join('|')).digest('hex').slice(0, 16)
 }
 
