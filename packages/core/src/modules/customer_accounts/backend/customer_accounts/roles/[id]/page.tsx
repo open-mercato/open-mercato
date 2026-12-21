@@ -14,7 +14,7 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { RecordNotFoundState, ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 
 type RoleDetail = {
@@ -128,7 +128,7 @@ function useDeclaredPortalFeatures(): PortalFeatureCatalog {
       } catch (error) {
         if (cancelled) return
         setCatalog({ status: 'unavailable', items: [] })
-        getTelemetryRuntime()?.reportError(error, {
+        reportTelemetryError(error, {
           module: 'customer_accounts',
           code: 'customer_accounts.portal_feature_catalog_load_failed',
         })
