@@ -367,6 +367,12 @@ describe('POST /api/warranty_claims/return-label provider orchestration', () => 
       { 'x-om-ext-optimistic-lock-expected-updated-at': '2026-07-02T00:00:00.000Z' },
     ))
     expect(verMismatchRes.status).toBe(400)
+
+    const invalidHeaderVerRes = await POST(makeReq(
+      { claimId: CLAIM_ID, updatedAt: VERSION },
+      { 'x-om-ext-optimistic-lock-expected-updated-at': 'not-a-timestamp' },
+    ))
+    expect(invalidHeaderVerRes.status).toBe(400)
     expect(mockReserve).not.toHaveBeenCalled()
   })
 

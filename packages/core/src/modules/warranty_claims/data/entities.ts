@@ -1,5 +1,6 @@
 import { Collection, OptionalProps } from '@mikro-orm/core'
 import {
+  Check,
   Entity,
   Index,
   ManyToOne,
@@ -671,6 +672,10 @@ export type WarrantyClaimReturnLabelOperationStatus =
   | 'superseded'
 
 @Entity({ tableName: 'warranty_claim_return_label_operations' })
+@Check({
+  name: 'warranty_claim_rl_ops_status_check',
+  expression: '"status" in (\'reserved\', \'reconciling\', \'completed\', \'not_configured\', \'superseded\')',
+})
 @Index({
   name: 'warranty_claim_rl_ops_claim_idx',
   properties: ['tenantId', 'organizationId', 'claimId'],

@@ -2248,8 +2248,11 @@ const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetRe
           )
           if (activeOp) {
             const now = new Date()
-            const leaseLive = activeOp.status === 'reserved'
-              && Boolean(activeOp.leaseToken && activeOp.leaseExpiresAt && activeOp.leaseExpiresAt.getTime() > now.getTime())
+            const leaseLive = Boolean(
+              activeOp.leaseToken
+              && activeOp.leaseExpiresAt
+              && activeOp.leaseExpiresAt.getTime() > now.getTime(),
+            )
             if (leaseLive) {
               const { translate } = await resolveTranslations()
               throw new CrudHttpError(409, {

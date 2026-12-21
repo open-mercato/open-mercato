@@ -660,5 +660,68 @@ postgresDescribe('return-label durable reservations against disposable PostgreSQ
       [reserved.operationId],
     )
     expect(opRow.rows[0]).toEqual({ status: 'superseded', last_error_code: 'superseded_by_manual' })
+
+    // Retrying a superseded key must return 409 idempotencyKeyConflict and keep status = 'superseded'.
+    await expect(reserveOrReplayReturnLabelOperation({
+      em: orm.em.fork(),
+      ctx: makeCtx(first.claim.updatedAt.toISOString()).ctx,
+      scope,
+      claimId: first.claim.id,
+      idempotencyKey: key,
+      expectedUpdatedAt: first.claim.updatedAt.toISOString(),
+      providerSupportsIdempotency: true,
+      translate,
+    })).rejects.toMatchObject({ status: 409, body: { code: 'warranty_claims.errors.idempotencyKeyConflict' } })
+    const afterRetryRow = await observer.query<{ status: string }>(
+      `select status from "${schema}"."warranty_claim_return_label_operations" where id = $1`,
+      [reserved.operationId],
+    )
+    expect(afterRetryRow.rows[0].status).toBe('superseded')
+  })
+
+  test('manual entry is blocked with 409 while a reconciling operation holds a live recovery lease', async () => {
+    const { claim } = await createClaimFixture()
+    const version = claim.updatedAt.toISOString()
+    const key = `rl-live-rec-${randomUUID()}`
+
+    const reserved = await reserveOrReplayReturnLabelOperation({
+      em: orm.em.fork(),
+      ctx: makeCtx(version).ctx,
+      scope,
+      claimId: claim.id,
+      idempotencyKey: key,
+      expectedUpdatedAt: version,
+      providerSupportsIdempotency: true,
+      translate,
+    })
+    if (reserved.kind !== 'reserved') throw new Error('expected reserved')
+    await recordReturnLabelReconciling(orm.em.fork(), {
+      operationId: reserved.operationId,
+      leaseToken: reserved.leaseToken,
+      scope,
+      errorCode: 'provider_error',
+    })
+    const recovered = await reserveOrReplayReturnLabelOperation({
+      em: orm.em.fork(),
+      ctx: makeCtx(version).ctx,
+      scope,
+      claimId: claim.id,
+      idempotencyKey: key,
+      expectedUpdatedAt: version,
+      providerSupportsIdempotency: true,
+      translate,
+    })
+    expect(recovered.kind).toBe('recover')
+
+    await expect(setReturnLabelCommand.execute({
+      id: claim.id,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      trackingNumber: 'TRK-MANUAL-DURING-RECOVER',
+      updatedAt: version,
+    }, makeCtx(version).ctx)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'warranty_claims.errors.returnLabelInProgress' },
+    })
   })
 })

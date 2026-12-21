@@ -149,11 +149,14 @@ function resolveExpectedUpdatedAt(
 ): string | null {
   const rawHeader = readOptimisticLockExpected(req)
   const headerIso = rawHeader ? normalizeIsoToken(rawHeader) : null
+  if (rawHeader && !headerIso) {
+    throw new CrudHttpError(400, { error: translate('warranty_claims.errors.invalidInput', 'Invalid input') })
+  }
   const bodyIso = bodyUpdatedAt ? normalizeIsoToken(bodyUpdatedAt) : null
   if (headerIso && bodyIso && headerIso !== bodyIso) {
     throw new CrudHttpError(400, { error: translate('warranty_claims.errors.invalidInput', 'Invalid input') })
   }
-  return bodyIso ?? headerIso ?? bodyUpdatedAt ?? rawHeader ?? null
+  return bodyIso ?? headerIso ?? bodyUpdatedAt ?? null
 }
 
 function assertProviderLabelUrlHasNoCredentials(labelUrl: string | undefined): void {

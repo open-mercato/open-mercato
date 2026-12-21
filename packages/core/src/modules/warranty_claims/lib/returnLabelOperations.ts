@@ -264,6 +264,9 @@ export async function reserveOrReplayReturnLabelOperation(
           if (existingByKey.status === 'not_configured') {
             return { kind: 'replay', response: { status: 'notConfigured' } }
           }
+          if (existingByKey.status === 'superseded') {
+            throwIdempotencyConflict(translate)
+          }
           const leaseLive = Boolean(
             existingByKey.leaseToken
             && existingByKey.leaseExpiresAt
