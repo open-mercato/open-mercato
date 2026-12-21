@@ -292,6 +292,7 @@ export function resolveEffectiveEraseMode(
 
 export type PrivacyModuleDeclaration = {
   dataClasses: PrivacyDataClass[]
+  operationalRetention?: PrivacyOperationalRetentionScheduleDeclaration[]
   exemptTables?: Record<string, { reason: string }>
   identifierKinds?: PrivacyIdentifierKindDeclaration[]
 }
@@ -402,8 +403,23 @@ export const privacyDataClassSchema = z
     }
   })
 
+export const privacyOperationalRetentionScheduleSchema = z.object({
+  key: z.string().trim().min(1),
+  queue: z.string().trim().min(1).optional(),
+  name: z.string().trim().min(1),
+  description: z.string().optional(),
+  cron: z.string().trim().min(1).optional(),
+  timezone: z.string().trim().min(1).optional(),
+  targetPayload: z.record(z.string(), z.unknown()).optional(),
+  tables: z.array(z.string().regex(TABLE_NAME, 'table name must be snake_case')).min(1),
+  envVars: z.array(z.string().trim().min(1)).optional(),
+})
+
+export type PrivacyOperationalRetentionScheduleDeclaration = z.infer<typeof privacyOperationalRetentionScheduleSchema>
+
 export const privacyModuleDeclarationSchema = z.object({
   dataClasses: z.array(privacyDataClassSchema),
+  operationalRetention: z.array(privacyOperationalRetentionScheduleSchema).optional(),
   exemptTables: z
     .record(z.string().regex(TABLE_NAME, 'table name must be snake_case'), z.object({ reason: z.string().trim().min(1) }))
     .optional(),
@@ -499,6 +515,16 @@ export function validatePrivacyDeclaration(moduleId: string, declaration: unknow
     )
   }
   const value = parsed.data as PrivacyModuleDeclaration
+  const scheduleKeys = new Set<string>()
+  for (const { key } of value.operationalRetention ?? []) {
+    if (!key.startsWith(`${moduleId}:`) || !key.slice(moduleId.length + 1).trim()) {
+      throw new Error(`[privacy] Retention schedule key "${key}" must start with "${moduleId}:" and have a non-empty suffix`)
+    }
+    if (scheduleKeys.has(key)) {
+      throw new Error(`[privacy] Duplicate retention schedule key "${key}" in module "${moduleId}"`)
+    }
+    scheduleKeys.add(key)
+  }
   const claimedTables = new Map<string, string>()
   const seenClassIds = new Set<string>()
 
@@ -547,10 +573,18 @@ export function collectPrivacyDeclarations(
   const classOwners = new Map<string, string>()
   const tableOwners = new Map<string, string>()
   const kindOwners = new Map<string, string>()
+  const scheduleOwners = new Map<string, string>()
   const result: ModulePrivacyDeclaration[] = []
 
   for (const entry of entries) {
     const declaration = validatePrivacyDeclaration(entry.moduleId, entry.declaration)
+    for (const { key } of declaration.operationalRetention ?? []) {
+      const previousScheduleOwner = scheduleOwners.get(key)
+      if (previousScheduleOwner) {
+        throw new Error(`[privacy] Retention schedule key "${key}" is declared by both "${previousScheduleOwner}" and "${entry.moduleId}"`)
+      }
+      scheduleOwners.set(key, entry.moduleId)
+    }
     for (const dataClass of declaration.dataClasses) {
       const previousClassOwner = classOwners.get(dataClass.id)
       if (previousClassOwner) {
