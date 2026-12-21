@@ -13,6 +13,7 @@ const logger = createLogger('warranty_claims')
 export const AUTO_RECEIVED_SYSTEM_NOTE = 'warranty_claims.timeline.autoReceivedFromTracking'
 export const RETURN_DELIVERY_AMBIGUOUS_ACTION = 'return_delivery_ambiguous'
 export const RETURN_DELIVERY_NOT_APPLIED_ACTION = 'return_delivery_not_applied'
+export const RETURN_TRACKING_AMBIGUOUS_ERROR_CODE = 'RETURN_TRACKING_AMBIGUOUS'
 export const MAX_RETURN_TRACKING_MATCHES = 100
 
 export const PRE_AWAITING_RETURN_STATUSES = [
@@ -95,7 +96,10 @@ export function resolveContainer(ctx: SubscriberContext): ResolverContainer {
 
 /**
  * Normalizes a carrier or claim return tracking number for matching by removing
- * all whitespace characters and uppercasing. Stored display values stay intact.
+ * whitespace characters and uppercasing. Stored display values stay intact.
+ *
+ * Uses `\s+` on both JS and PostgreSQL sides (ASCII whitespace everywhere;
+ * Unicode whitespace follows the runtime JS/PG locale rules).
  */
 export function normalizeReturnTrackingNumber(value: string | null | undefined): string | null {
   if (typeof value !== 'string') return null
@@ -103,6 +107,19 @@ export function normalizeReturnTrackingNumber(value: string | null | undefined):
   return normalized.length > 0 ? normalized : null
 }
 
+export function buildReturnTrackingLockKey(scope: WarrantyClaimScope, normalizedTracking: string): string {
+  return `warranty_claims:return_tracking:${scope.tenantId}:${scope.organizationId}:${normalizedTracking}`
+}
+
+/**
+ * Matches a normalized tracking number in SQL using `upper(regexp_replace(...))`.
+ *
+ * Note: wrapping the column in `upper(regexp_replace(...))` cannot use the raw
+ * B-tree index on `warranty_claims.return_tracking_number` (and
+ * `carrier_shipments.tracking_number` is currently unindexed). Callers should
+ * keep an `IS NOT NULL` predicate for partial-index compatibility if functional
+ * expression indexes are added in a future migration.
+ */
 export function buildNormalizedTrackingMatchSql(
   columnName: 'return_tracking_number' | 'tracking_number',
   normalizedTracking: string,
@@ -123,6 +140,15 @@ export function isInvalidTransitionError(error: unknown): boolean {
   const candidate = toRecord(error)
   const body = toRecord(candidate.body)
   return candidate.status === 400 && body.error === 'warranty_claims.errors.invalidTransition'
+}
+
+export function isAmbiguousReturnTrackingError(error: unknown): boolean {
+  if (isCrudHttpError(error)) {
+    return error.status === 409 && error.body.code === RETURN_TRACKING_AMBIGUOUS_ERROR_CODE
+  }
+  const candidate = toRecord(error)
+  const body = toRecord(candidate.body)
+  return candidate.status === 409 && body.code === RETURN_TRACKING_AMBIGUOUS_ERROR_CODE
 }
 
 export type ReturnDeliveryEventAction =
@@ -191,6 +217,11 @@ export async function recordReturnDeliveryEvent(
   })
 }
 
+export type AutoReceiveResult = {
+  transitioned: boolean
+  ambiguous: boolean
+}
+
 export async function executeAutoReceiveTransition(
   container: ResolverContainer,
   input: {
@@ -199,7 +230,7 @@ export async function executeAutoReceiveTransition(
     scope: WarrantyClaimScope
     logPrefix: string
   },
-): Promise<boolean> {
+): Promise<AutoReceiveResult> {
   const { claimId, shipmentId, scope, logPrefix } = input
   const commandCtx: CommandRuntimeContext = {
     container: container as unknown as AwilixContainer,
@@ -226,8 +257,17 @@ export async function executeAutoReceiveTransition(
       'warranty_claims.claim.transition',
       { input: commandInput, ctx: commandCtx },
     )
-    return true
+    return { transitioned: true, ambiguous: false }
   } catch (error) {
+    if (isAmbiguousReturnTrackingError(error)) {
+      logger.warn(`${logPrefix} auto-receive aborted due to competing claim detected under lock`, {
+        claimId,
+        shipmentId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      return { transitioned: false, ambiguous: true }
+    }
     if (isInvalidTransitionError(error)) {
       logger.debug(`${logPrefix} claim no longer accepts received transition`, {
         claimId,
@@ -235,7 +275,7 @@ export async function executeAutoReceiveTransition(
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
       })
-      return false
+      return { transitioned: false, ambiguous: false }
     }
     logger.error(`${logPrefix} failed to transition matching warranty claim`, {
       err: error,

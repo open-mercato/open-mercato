@@ -33,6 +33,83 @@ type ClaimRow = {
   return_tracking_number: string | null
 }
 
+type CompetingClaimRow = {
+  id: string
+  claim_number: string
+  status: string
+}
+
+async function queryCompetingClaims(
+  db: Kysely<ReturnTrackingDb>,
+  tenantId: string,
+  organizationId: string,
+  normalizedTracking: string,
+): Promise<{ rows: CompetingClaimRow[]; matchLimitReached: boolean }> {
+  const raw = await db
+    .selectFrom('warranty_claims')
+    .select(['id', 'claim_number', 'status'])
+    .where('tenant_id', '=', tenantId)
+    .where('organization_id', '=', organizationId)
+    .where('deleted_at', 'is', null)
+    .where('status', 'in', [...COMPETING_RETURN_CLAIM_STATUSES])
+    .where('return_tracking_number', 'is not', null)
+    .where(buildNormalizedTrackingMatchSql('return_tracking_number', normalizedTracking))
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .limit(MAX_RETURN_TRACKING_MATCHES + 1)
+    .execute()
+  return {
+    rows: raw.slice(0, MAX_RETURN_TRACKING_MATCHES),
+    matchLimitReached: raw.length > MAX_RETURN_TRACKING_MATCHES,
+  }
+}
+
+async function recordAmbiguousForClaims(
+  container: ReturnType<typeof resolveContainer>,
+  scope: { tenantId: string; organizationId: string },
+  claim: ClaimRow,
+  shipment: { id: string; tracking_number: string | null },
+  shipmentTrackingNumber: string,
+  competingClaims: CompetingClaimRow[],
+  matchLimitReached: boolean,
+): Promise<void> {
+  const otherClaims = competingClaims.filter((candidate) => candidate.id !== claim.id)
+  const allNumbers = Array.from(
+    new Set([claim.claim_number, ...competingClaims.map((candidate) => candidate.claim_number)]),
+  )
+  logger.warn(`${LOG_PREFIX} delivered return shipment matched multiple warranty claims`, {
+    claimId: claim.id,
+    shipmentId: shipment.id,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    claimNumbers: allNumbers,
+    otherStatuses: otherClaims.map((candidate) => candidate.status),
+    matchLimitReached,
+  })
+  await recordReturnDeliveryEvent(container, {
+    claimId: claim.id,
+    scope,
+    action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
+    shipmentId: shipment.id,
+    trackingNumber: shipmentTrackingNumber,
+    claimNumbers: allNumbers,
+    logPrefix: LOG_PREFIX,
+  })
+  for (const other of otherClaims) {
+    if (other.status === 'awaiting_return') {
+      await recordReturnDeliveryEvent(container, {
+        claimId: other.id,
+        scope,
+        action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
+        shipmentId: shipment.id,
+        trackingNumber: shipmentTrackingNumber,
+        claimNumbers: allNumbers,
+        logPrefix: LOG_PREFIX,
+      })
+    }
+  }
+}
+
 export default async function handle(payload: unknown, ctx: SubscriberContext): Promise<void> {
   const record = toRecord(payload)
   const toStatus = readString(record, 'toStatus') ?? readString(record, 'status')
@@ -133,21 +210,12 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
     return
   }
 
-  let competingClaims: Array<{ id: string; claim_number: string; status: string }>
+  let competingClaims: CompetingClaimRow[]
+  let matchLimitReached: boolean
   try {
-    competingClaims = await db
-      .selectFrom('warranty_claims')
-      .select(['id', 'claim_number', 'status'])
-      .where('tenant_id', '=', tenantId)
-      .where('organization_id', '=', organizationId)
-      .where('deleted_at', 'is', null)
-      .where('status', 'in', [...COMPETING_RETURN_CLAIM_STATUSES])
-      .where('return_tracking_number', 'is not', null)
-      .where(buildNormalizedTrackingMatchSql('return_tracking_number', normalizedTracking))
-      .orderBy('created_at', 'asc')
-      .orderBy('id', 'asc')
-      .limit(MAX_RETURN_TRACKING_MATCHES)
-      .execute()
+    const result = await queryCompetingClaims(db, tenantId, organizationId, normalizedTracking)
+    competingClaims = result.rows
+    matchLimitReached = result.matchLimitReached
   } catch (error) {
     logger.error(`${LOG_PREFIX} failed to check competing warranty claims`, {
       err: error,
@@ -161,47 +229,34 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
 
   const otherClaims = competingClaims.filter((candidate) => candidate.id !== claim.id)
   if (otherClaims.length > 0) {
-    const allNumbers = Array.from(
-      new Set([claim.claim_number, ...competingClaims.map((candidate) => candidate.claim_number)]),
-    )
-    logger.warn(`${LOG_PREFIX} delivered return shipment matched multiple warranty claims`, {
-      claimId,
-      shipmentId: shipment.id,
-      tenantId,
-      organizationId,
-      claimNumbers: allNumbers,
-      otherStatuses: otherClaims.map((candidate) => candidate.status),
-      matchLimitReached: competingClaims.length >= MAX_RETURN_TRACKING_MATCHES,
-    })
-    await recordReturnDeliveryEvent(container, {
-      claimId: claim.id,
+    await recordAmbiguousForClaims(
+      container,
       scope,
-      action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
-      shipmentId: shipment.id,
-      trackingNumber: shipmentTrackingNumber,
-      claimNumbers: allNumbers,
-      logPrefix: LOG_PREFIX,
-    })
-    for (const other of otherClaims) {
-      if (other.status === 'awaiting_return') {
-        await recordReturnDeliveryEvent(container, {
-          claimId: other.id,
-          scope,
-          action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
-          shipmentId: shipment.id,
-          trackingNumber: shipmentTrackingNumber,
-          claimNumbers: allNumbers,
-          logPrefix: LOG_PREFIX,
-        })
-      }
-    }
+      claim,
+      shipment,
+      shipmentTrackingNumber,
+      competingClaims,
+      matchLimitReached,
+    )
     return
   }
 
-  await executeAutoReceiveTransition(container, {
+  const transition = await executeAutoReceiveTransition(container, {
     claimId: claim.id,
     shipmentId: shipment.id,
     scope,
     logPrefix: LOG_PREFIX,
   })
+  if (transition.ambiguous) {
+    const refreshed = await queryCompetingClaims(db, tenantId, organizationId, normalizedTracking)
+    await recordAmbiguousForClaims(
+      container,
+      scope,
+      claim,
+      shipment,
+      shipmentTrackingNumber,
+      refreshed.rows.length > 0 ? refreshed.rows : competingClaims,
+      refreshed.matchLimitReached,
+    )
+  }
 }

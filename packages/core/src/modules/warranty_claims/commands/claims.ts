@@ -12,6 +12,15 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readSafeDecryptedString } from '../lib/decryptionSafety'
 import { isInitialReplacementOrderApproval } from '../lib/replacementOrderUndo'
+import {
+  AUTO_RECEIVED_SYSTEM_NOTE,
+  COMPETING_RETURN_CLAIM_STATUSES,
+  RETURN_TRACKING_AMBIGUOUS_ERROR_CODE,
+  buildNormalizedTrackingMatchSql,
+  buildReturnTrackingLockKey,
+  normalizeReturnTrackingNumber,
+  type ReturnTrackingDb,
+} from '../lib/returnTracking'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
@@ -2051,26 +2060,72 @@ const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: st
       )
       : []
     if (input.toStatus === 'resolved') assertCanResolve(lines)
+    let activeClaim = claim
     await withAtomicFlush(em, [
       async () => {
+        if (input.toStatus === 'received' && input.systemNote === AUTO_RECEIVED_SYSTEM_NOTE) {
+          let lockedTracking = normalizeReturnTrackingNumber(activeClaim.returnTrackingNumber)
+          if (lockedTracking) {
+            await em.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+              buildReturnTrackingLockKey(scope, lockedTracking),
+            ])
+          }
+          activeClaim = await requireScopedClaim(em, input.id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          })
+          if (activeClaim.status !== 'awaiting_return') {
+            throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidTransition' })
+          }
+          const refreshedTracking = normalizeReturnTrackingNumber(activeClaim.returnTrackingNumber)
+          if (refreshedTracking && refreshedTracking !== lockedTracking) {
+            await em.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+              buildReturnTrackingLockKey(scope, refreshedTracking),
+            ])
+            lockedTracking = refreshedTracking
+          } else {
+            lockedTracking = refreshedTracking
+          }
+          if (lockedTracking) {
+            const competing = await em
+              .getKysely<ReturnTrackingDb>()
+              .selectFrom('warranty_claims')
+              .select('id')
+              .where('tenant_id', '=', scope.tenantId)
+              .where('organization_id', '=', scope.organizationId)
+              .where('deleted_at', 'is', null)
+              .where('id', '!=', activeClaim.id)
+              .where('status', 'in', [...COMPETING_RETURN_CLAIM_STATUSES])
+              .where('return_tracking_number', 'is not', null)
+              .where(buildNormalizedTrackingMatchSql('return_tracking_number', lockedTracking))
+              .limit(1)
+              .executeTakeFirst()
+            if (competing) {
+              throw new CrudHttpError(409, {
+                error: 'warranty_claims.errors.invalidTransition',
+                code: RETURN_TRACKING_AMBIGUOUS_ERROR_CODE,
+              })
+            }
+          }
+        }
         const effectiveSettings = await resolveEffectiveWarrantyClaimSettings(em, scope)
         const now = new Date()
-        claim.status = input.toStatus
-        if (input.toStatus === 'rejected') claim.rejectionReasonCode = input.rejectionReasonCode ?? null
+        activeClaim.status = input.toStatus
+        if (input.toStatus === 'rejected') activeClaim.rejectionReasonCode = input.rejectionReasonCode ?? null
         if (input.toStatus === 'resolved') {
-          claim.resolvedAt = now
-          if (hasOwn(input, 'resolutionSummary')) claim.resolutionSummary = input.resolutionSummary ?? null
+          activeClaim.resolvedAt = now
+          if (hasOwn(input, 'resolutionSummary')) activeClaim.resolutionSummary = input.resolutionSummary ?? null
         }
-        if (input.toStatus === 'closed') claim.closedAt = now
+        if (input.toStatus === 'closed') activeClaim.closedAt = now
         else if (fromStatus === 'closed') {
-          claim.closedAt = null
-          claim.resolvedAt = null
+          activeClaim.closedAt = null
+          activeClaim.resolvedAt = null
         }
-        applySlaResume(em, claim, fromStatus, input.toStatus, now, effectiveSettings)
-        applySlaPause(em, claim, fromStatus, input.toStatus, now, effectiveSettings)
-        claim.awaitingStaffReply = false
-        claim.updatedAt = now
-        appendClaimEvent(em, claim, 'status_changed', {
+        applySlaResume(em, activeClaim, fromStatus, input.toStatus, now, effectiveSettings)
+        applySlaPause(em, activeClaim, fromStatus, input.toStatus, now, effectiveSettings)
+        activeClaim.awaitingStaffReply = false
+        activeClaim.updatedAt = now
+        appendClaimEvent(em, activeClaim, 'status_changed', {
           visibility: 'customer',
           payload: {
             from: fromStatus,
@@ -2082,9 +2137,9 @@ const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: st
         })
       },
     ], { transaction: true, label: 'warranty_claims.claim.transition' })
-    await emitClaimCrud(ctx, 'updated', claim)
-    await emitClaimStatusChanged(ctx, claim, fromStatus, input.toStatus)
-    return { claimId: claim.id }
+    await emitClaimCrud(ctx, 'updated', activeClaim)
+    await emitClaimStatusChanged(ctx, activeClaim, fromStatus, input.toStatus)
+    return { claimId: activeClaim.id }
   },
   captureAfter: async (_rawInput, result, ctx) => {
     const scope = resolveScope(ctx, {})

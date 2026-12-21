@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { Kysely } from 'kysely'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
+  COMPETING_RETURN_CLAIM_STATUSES,
   MAX_RETURN_TRACKING_MATCHES,
   PRE_AWAITING_RETURN_STATUSES,
   RETURN_DELIVERY_AMBIGUOUS_ACTION,
@@ -32,6 +33,65 @@ type MatchedClaimRow = {
   claim_number: string
   status: string
   updated_at: Date | null
+}
+
+async function queryCompetingClaims(
+  db: Kysely<ReturnTrackingDb>,
+  tenantId: string,
+  organizationId: string,
+  normalizedTracking: string,
+): Promise<{ rows: MatchedClaimRow[]; matchLimitReached: boolean }> {
+  const raw = await db
+    .selectFrom('warranty_claims')
+    .select(['id', 'claim_number', 'status', 'updated_at'])
+    .where('tenant_id', '=', tenantId)
+    .where('organization_id', '=', organizationId)
+    .where('deleted_at', 'is', null)
+    .where('status', 'in', [...COMPETING_RETURN_CLAIM_STATUSES])
+    .where('return_tracking_number', 'is not', null)
+    .where(buildNormalizedTrackingMatchSql('return_tracking_number', normalizedTracking))
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .limit(MAX_RETURN_TRACKING_MATCHES + 1)
+    .execute()
+  return {
+    rows: raw.slice(0, MAX_RETURN_TRACKING_MATCHES),
+    matchLimitReached: raw.length > MAX_RETURN_TRACKING_MATCHES,
+  }
+}
+
+async function recordAmbiguousForAwaiting(
+  container: ReturnType<typeof resolveContainer>,
+  scope: { tenantId: string; organizationId: string },
+  shipmentId: string,
+  trackingNumber: string,
+  competingClaims: MatchedClaimRow[],
+  matchLimitReached: boolean,
+): Promise<void> {
+  const awaitingClaims = competingClaims.filter((claim) => claim.status === 'awaiting_return')
+  const claimNumbers = Array.from(new Set(competingClaims.map((claim) => claim.claim_number)))
+  const otherStatuses = competingClaims
+    .filter((claim) => claim.status !== 'awaiting_return')
+    .map((claim) => claim.status)
+  logger.warn(`${LOG_PREFIX} multiple claims matched return shipment`, {
+    shipmentId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    claimNumbers,
+    ...(otherStatuses.length > 0 ? { otherStatuses } : {}),
+    matchLimitReached,
+  })
+  for (const claim of awaitingClaims) {
+    await recordReturnDeliveryEvent(container, {
+      claimId: claim.id,
+      scope,
+      action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
+      shipmentId,
+      trackingNumber,
+      claimNumbers,
+      logPrefix: LOG_PREFIX,
+    })
+  }
 }
 
 export default async function handle(payload: unknown, ctx: SubscriberContext): Promise<void> {
@@ -104,21 +164,12 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
     return
   }
 
-  let awaitingClaims: MatchedClaimRow[]
+  let competingClaims: MatchedClaimRow[]
+  let matchLimitReached: boolean
   try {
-    awaitingClaims = await db
-      .selectFrom('warranty_claims')
-      .select(['id', 'claim_number', 'status', 'updated_at'])
-      .where('tenant_id', '=', tenantId)
-      .where('organization_id', '=', organizationId)
-      .where('deleted_at', 'is', null)
-      .where('status', '=', 'awaiting_return')
-      .where('return_tracking_number', 'is not', null)
-      .where(buildNormalizedTrackingMatchSql('return_tracking_number', normalizedTracking))
-      .orderBy('created_at', 'asc')
-      .orderBy('id', 'asc')
-      .limit(MAX_RETURN_TRACKING_MATCHES)
-      .execute()
+    const result = await queryCompetingClaims(db, tenantId, organizationId, normalizedTracking)
+    competingClaims = result.rows
+    matchLimitReached = result.matchLimitReached
   } catch (error) {
     logger.error(`${LOG_PREFIX} failed to find matching warranty claims`, {
       err: error,
@@ -129,42 +180,46 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
     throw error
   }
 
-  if (awaitingClaims.length === 1) {
-    await executeAutoReceiveTransition(container, {
+  const awaitingClaims = competingClaims.filter((claim) => claim.status === 'awaiting_return')
+  const otherClaims = competingClaims.filter((claim) => claim.status !== 'awaiting_return')
+
+  if (awaitingClaims.length === 1 && otherClaims.length === 0) {
+    const transition = await executeAutoReceiveTransition(container, {
       claimId: awaitingClaims[0].id,
       shipmentId,
       scope,
       logPrefix: LOG_PREFIX,
     })
-    return
-  }
-
-  if (awaitingClaims.length > 1) {
-    const claimNumbers = awaitingClaims.map((claim) => claim.claim_number)
-    logger.warn(`${LOG_PREFIX} multiple claims matched return shipment`, {
-      shipmentId,
-      tenantId,
-      organizationId,
-      claimNumbers,
-      matchLimitReached: awaitingClaims.length >= MAX_RETURN_TRACKING_MATCHES,
-    })
-    for (const claim of awaitingClaims) {
-      await recordReturnDeliveryEvent(container, {
-        claimId: claim.id,
+    if (transition.ambiguous) {
+      const refreshed = await queryCompetingClaims(db, tenantId, organizationId, normalizedTracking)
+      await recordAmbiguousForAwaiting(
+        container,
         scope,
-        action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
         shipmentId,
         trackingNumber,
-        claimNumbers,
-        logPrefix: LOG_PREFIX,
-      })
+        refreshed.rows.length > 0 ? refreshed.rows : awaitingClaims,
+        refreshed.matchLimitReached,
+      )
     }
     return
   }
 
+  if (awaitingClaims.length > 0) {
+    await recordAmbiguousForAwaiting(
+      container,
+      scope,
+      shipmentId,
+      trackingNumber,
+      competingClaims,
+      matchLimitReached,
+    )
+    return
+  }
+
   let preAwaitingClaims: MatchedClaimRow[]
+  let preAwaitingLimitReached: boolean
   try {
-    preAwaitingClaims = await db
+    const raw = await db
       .selectFrom('warranty_claims')
       .select(['id', 'claim_number', 'status', 'updated_at'])
       .where('tenant_id', '=', tenantId)
@@ -175,8 +230,10 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
       .where(buildNormalizedTrackingMatchSql('return_tracking_number', normalizedTracking))
       .orderBy('created_at', 'asc')
       .orderBy('id', 'asc')
-      .limit(MAX_RETURN_TRACKING_MATCHES)
+      .limit(MAX_RETURN_TRACKING_MATCHES + 1)
       .execute()
+    preAwaitingClaims = raw.slice(0, MAX_RETURN_TRACKING_MATCHES)
+    preAwaitingLimitReached = raw.length > MAX_RETURN_TRACKING_MATCHES
   } catch (error) {
     logger.error(`${LOG_PREFIX} failed to find pre-awaiting warranty claims`, {
       err: error,
@@ -201,7 +258,7 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
     tenantId,
     organizationId,
     claimNumbers: preAwaitingClaims.map((claim) => claim.claim_number),
-    matchLimitReached: preAwaitingClaims.length >= MAX_RETURN_TRACKING_MATCHES,
+    matchLimitReached: preAwaitingLimitReached,
   })
   for (const claim of preAwaitingClaims) {
     await recordReturnDeliveryEvent(container, {

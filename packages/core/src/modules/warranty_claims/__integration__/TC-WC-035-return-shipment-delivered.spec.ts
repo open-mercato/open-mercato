@@ -18,6 +18,7 @@ import {
 } from '@open-mercato/core/modules/shipping_carriers/__integration__/helpers/db'
 import {
   cancelThenDeleteClaimIfPossible,
+  cleanupReceivingClaimFixture,
   createClaimFixture,
   readClaim,
   readClaimEvents,
@@ -135,7 +136,7 @@ test.describe('TC-WC-035: return shipment delivery receives the warranty claim',
         })
         .toBe('received')
     } finally {
-      await cancelThenDeleteClaimIfPossible(request, adminToken, claimId).catch(() => undefined)
+      await cleanupReceivingClaimFixture(request, adminToken, claimId).catch(() => undefined)
       await deleteCarrierWebhookClaimsInDb(eventIds).catch(() => undefined)
       await deleteCarrierShipmentInDb(shipmentId).catch(() => undefined)
     }
@@ -174,7 +175,7 @@ test.describe('TC-WC-035: return shipment delivery receives the warranty claim',
         })
         .toBe('received')
     } finally {
-      await cancelThenDeleteClaimIfPossible(request, adminToken, claimId).catch(() => undefined)
+      await cleanupReceivingClaimFixture(request, adminToken, claimId).catch(() => undefined)
       await deleteCarrierWebhookClaimsInDb(eventIds).catch(() => undefined)
       await deleteCarrierShipmentInDb(shipmentId).catch(() => undefined)
     }
@@ -215,21 +216,37 @@ test.describe('TC-WC-035: return shipment delivery receives the warranty claim',
       eventIds.push(eventId)
       await deliverAndDrain(request, shipment.carrierShipmentId, eventId)
 
+      const claimOneNumber = claimOne.claimNumber
+      const claimTwoNumber = claimTwo.claimNumber
+      expect(claimOneNumber, 'first claim should expose a claimNumber').toBeTruthy()
+      expect(claimTwoNumber, 'second claim should expose a claimNumber').toBeTruthy()
       for (const id of [claimOneId!, claimTwoId!]) {
         await expect
           .poll(async () => {
             const events = await readClaimEvents(request, adminToken, id)
-            return events.some(
+            return events.filter(
               (event) =>
                 event.kind === 'system'
                 && event.visibility === 'internal'
                 && (event.payload as { action?: string } | null)?.action === 'return_delivery_ambiguous',
-            )
+            ).length
           }, {
-            message: 'each ambiguous claim should record a return_delivery_ambiguous internal timeline event',
+            message: 'each ambiguous claim should record one return_delivery_ambiguous internal timeline event',
             timeout: 30_000,
           })
-          .toBe(true)
+          .toBe(1)
+        const events = await readClaimEvents(request, adminToken, id)
+        const ambiguousEvents = events.filter(
+          (event) =>
+            event.kind === 'system'
+            && event.visibility === 'internal'
+            && (event.payload as { action?: string } | null)?.action === 'return_delivery_ambiguous',
+        )
+        expect(ambiguousEvents).toHaveLength(1)
+        expect(ambiguousEvents[0].actorUserId ?? null).toBeNull()
+        const payload = ambiguousEvents[0].payload as { trackingNumber?: string; claimNumbers?: string[] }
+        expect(payload.trackingNumber).toBe(shipment.trackingNumber)
+        expect(payload.claimNumbers).toEqual(expect.arrayContaining([claimOneNumber, claimTwoNumber]))
         const readback = await readClaim(request, adminToken, id)
         expect(readback.status).toBe('awaiting_return')
       }
@@ -294,7 +311,7 @@ test.describe('TC-WC-035: return shipment delivery receives the warranty claim',
         })
         .toBe('received')
     } finally {
-      await cancelThenDeleteClaimIfPossible(request, adminToken, claimId).catch(() => undefined)
+      await cleanupReceivingClaimFixture(request, adminToken, claimId).catch(() => undefined)
       await deleteCarrierWebhookClaimsInDb(eventIds).catch(() => undefined)
       await deleteCarrierShipmentInDb(shipmentId).catch(() => undefined)
     }
@@ -388,7 +405,7 @@ test.describe('TC-WC-035: return shipment delivery receives the warranty claim',
         ),
       ).toBe(false)
     } finally {
-      await cancelThenDeleteClaimIfPossible(request, adminToken, orgAClaimId).catch(() => undefined)
+      await cleanupReceivingClaimFixture(request, adminToken, orgAClaimId).catch(() => undefined)
       if (orgBToken) {
         await cancelThenDeleteClaimIfPossible(request, orgBToken, orgBClaimId).catch(() => undefined)
       }

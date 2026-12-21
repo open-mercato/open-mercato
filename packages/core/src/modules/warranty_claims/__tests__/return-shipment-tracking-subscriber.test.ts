@@ -98,10 +98,14 @@ import handleAwaiting, { metadata as awaitingMetadata } from '../subscribers/ret
 import { transitionClaimCommand } from '../commands/claims'
 import { transitionClaimInputSchema } from '../data/validators'
 import {
+  COMPETING_RETURN_CLAIM_STATUSES,
+  MAX_RETURN_TRACKING_MATCHES,
   PRE_AWAITING_RETURN_STATUSES,
   RETURN_DELIVERY_AMBIGUOUS_ACTION,
   RETURN_DELIVERY_NOT_APPLIED_ACTION,
+  RETURN_TRACKING_AMBIGUOUS_ERROR_CODE,
   buildNormalizedTrackingMatchSql,
+  buildReturnTrackingLockKey,
   normalizeReturnTrackingNumber,
   type ReturnTrackingDb,
 } from '../lib/returnTracking'
@@ -229,11 +233,18 @@ function makeSubscriberContext(options: SubscriberDbOptions = {}) {
 
     if (querySql.includes('from "warranty_claim_events"')) {
       const claimId = String(compiled.parameters[0])
+      const tenantId = String(compiled.parameters[1])
+      const organizationId = String(compiled.parameters[2])
+      const kind = String(compiled.parameters[3])
       const action = String(compiled.parameters[4])
       const shipmentId = String(compiled.parameters[5])
-      const found = existingEvents.some(
-        (evt) => evt.claimId === claimId && evt.action === action && evt.shipmentId === shipmentId,
-      )
+      const found =
+        tenantId === TENANT_ID
+        && organizationId === ORG_ID
+        && kind === 'system'
+        && existingEvents.some(
+          (evt) => evt.claimId === claimId && evt.action === action && evt.shipmentId === shipmentId,
+        )
       return { rows: found ? [{ id: 'existing-evt' }] : [] }
     }
 
@@ -250,6 +261,7 @@ function makeSubscriberContext(options: SubscriberDbOptions = {}) {
       }
       if (compiled.parameters.includes('inspecting') && compiled.parameters.includes('closed')) {
         if (options.competingClaimError) throw options.competingClaimError
+        if (options.claimError) throw options.claimError
         return { rows: competingClaims }
       }
       if (options.claimError) throw options.claimError
@@ -446,7 +458,13 @@ describe('warranty claim return-shipment tracking subscriber', () => {
 
     expect(queries[1].sql).toContain('upper(regexp_replace("return_tracking_number", \'\\s+\', \'\', \'g\')) = $')
     expect(queries[1].sql).toContain('"return_tracking_number" is not null')
-    expect(queries[1].parameters).toEqual([TENANT_ID, ORG_ID, 'awaiting_return', 'MOCKMV7HCAFNKNQO', 100])
+    expect(queries[1].parameters).toEqual([
+      TENANT_ID,
+      ORG_ID,
+      ...COMPETING_RETURN_CLAIM_STATUSES,
+      'MOCKMV7HCAFNKNQO',
+      MAX_RETURN_TRACKING_MATCHES + 1,
+    ])
     expect(execute).toHaveBeenCalledWith('warranty_claims.claim.transition', {
       input: {
         id: CLAIM_ID,
@@ -504,6 +522,60 @@ describe('warranty claim return-shipment tracking subscriber', () => {
         shipmentId: SHIPMENT_ID,
         trackingNumber: TRACKING_NUMBER,
         claimNumbers: ['WTY-000001', 'WTY-000002'],
+      },
+    })
+  })
+
+  test('warns, skips, and records ambiguous timeline event when one awaiting_return and one already received claim share the tracking number', async () => {
+    const claims = [
+      { id: CLAIM_TWO_ID, claim_number: 'WTY-000002', status: 'received', updated_at: new Date() },
+      { id: CLAIM_ID, claim_number: 'WTY-000001', status: 'awaiting_return', updated_at: new Date() },
+    ]
+    const { context, execute, persistedEvents } = makeSubscriberContext({ claims })
+
+    await handle(makePayload(), context)
+
+    expect(execute).not.toHaveBeenCalled()
+    expect(mockLoggerWarn).toHaveBeenCalledWith(
+      expect.stringContaining('multiple claims matched'),
+      expect.objectContaining({
+        claimNumbers: ['WTY-000002', 'WTY-000001'],
+        otherStatuses: ['received'],
+        matchLimitReached: false,
+      }),
+    )
+    expect(persistedEvents).toHaveLength(1)
+    expect(persistedEvents[0]).toMatchObject({
+      kind: 'system',
+      visibility: 'internal',
+      actorUserId: null,
+      payload: {
+        action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
+        shipmentId: SHIPMENT_ID,
+        trackingNumber: TRACKING_NUMBER,
+        claimNumbers: ['WTY-000002', 'WTY-000001'],
+      },
+    })
+  })
+
+  test('records ambiguous timeline event if auto-receive hits a lock-time ambiguity conflict', async () => {
+    const { context, execute, persistedEvents } = makeSubscriberContext()
+    execute.mockRejectedValueOnce(new CrudHttpError(409, {
+      error: 'warranty_claims.errors.invalidTransition',
+      code: RETURN_TRACKING_AMBIGUOUS_ERROR_CODE,
+    }))
+
+    await handle(makePayload(), context)
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(persistedEvents).toHaveLength(1)
+    expect(persistedEvents[0]).toMatchObject({
+      kind: 'system',
+      visibility: 'internal',
+      payload: {
+        action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
+        shipmentId: SHIPMENT_ID,
+        trackingNumber: TRACKING_NUMBER,
       },
     })
   })
@@ -742,9 +814,135 @@ describe('warranty claim return-awaiting reconciliation subscriber', () => {
     await expect(handleAwaiting(makeStatusChangedPayload(), context)).rejects.toBe(dbError)
     expect(execute).not.toHaveBeenCalled()
   })
+
+  test('records ambiguous timeline event if late auto-receive loses a concurrent lock race', async () => {
+    const { context, execute, persistedEvents } = makeSubscriberContext()
+    execute.mockRejectedValueOnce(new CrudHttpError(409, {
+      error: 'warranty_claims.errors.invalidTransition',
+      code: RETURN_TRACKING_AMBIGUOUS_ERROR_CODE,
+    }))
+
+    await handleAwaiting(makeStatusChangedPayload(), context)
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(persistedEvents).toHaveLength(1)
+    expect(persistedEvents[0]).toMatchObject({
+      kind: 'system',
+      visibility: 'internal',
+      payload: {
+        action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
+        shipmentId: SHIPMENT_ID,
+        trackingNumber: TRACKING_NUMBER,
+      },
+    })
+  })
+
+  test('sets matchLimitReached accurately only when rows exceed MAX_RETURN_TRACKING_MATCHES', async () => {
+    const exactLimitClaims = Array.from({ length: MAX_RETURN_TRACKING_MATCHES }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      claim_number: `WTY-${String(index + 1).padStart(6, '0')}`,
+      status: index === 0 ? 'awaiting_return' : 'received',
+      return_tracking_number: TRACKING_NUMBER,
+      updated_at: new Date(),
+    }))
+    const exactCtx = makeSubscriberContext({
+      singleClaimRow: exactLimitClaims[0],
+      competingClaims: exactLimitClaims,
+    })
+    await handleAwaiting(makeStatusChangedPayload({ id: exactLimitClaims[0].id, claimId: exactLimitClaims[0].id }), exactCtx.context)
+    expect(mockLoggerWarn).toHaveBeenLastCalledWith(
+      expect.stringContaining('matched multiple warranty claims'),
+      expect.objectContaining({ matchLimitReached: false }),
+    )
+
+    const overLimitClaims = [
+      ...exactLimitClaims,
+      {
+        id: `00000000-0000-4000-8000-${String(MAX_RETURN_TRACKING_MATCHES + 1).padStart(12, '0')}`,
+        claim_number: `WTY-${String(MAX_RETURN_TRACKING_MATCHES + 1).padStart(6, '0')}`,
+        status: 'received',
+        return_tracking_number: TRACKING_NUMBER,
+        updated_at: new Date(),
+      },
+    ]
+    const overCtx = makeSubscriberContext({
+      singleClaimRow: overLimitClaims[0],
+      competingClaims: overLimitClaims,
+    })
+    await handleAwaiting(makeStatusChangedPayload({ id: overLimitClaims[0].id, claimId: overLimitClaims[0].id }), overCtx.context)
+    expect(mockLoggerWarn).toHaveBeenLastCalledWith(
+      expect.stringContaining('matched multiple warranty claims'),
+      expect.objectContaining({ matchLimitReached: true }),
+    )
+  })
 })
 
 describe('warranty claim transition system note', () => {
+  test('acquires advisory lock and refuses auto-receive with 409 when a competing claim exists', async () => {
+    const executedSql: Array<{ sql: string; params: unknown[] }> = []
+    mockTransitionClaim = {
+      id: CLAIM_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      claimNumber: 'WTY-000001',
+      claimType: 'return',
+      status: 'awaiting_return',
+      returnTrackingNumber: ' mock mv7h ',
+      customerId: null,
+      externalRef: null,
+      awaitingStaffReply: false,
+      slaPausedAt: null,
+      updatedAt: new Date(),
+      deletedAt: null,
+    } as WarrantyClaim
+
+    const db = createCapturingKysely(() => ({ rows: [{ id: CLAIM_TWO_ID }] }))
+    const fork = {
+      execute: async (sqlText: string, params: unknown[]) => {
+        executedSql.push({ sql: sqlText, params })
+        return []
+      },
+      create: (_entity: unknown, data: Record<string, unknown>) => data,
+      persist: jest.fn(),
+      getKysely: () => db,
+    }
+    const em = { fork: () => fork } as unknown as EntityManager
+    const ctx: CommandRuntimeContext = {
+      container: {
+        resolve: <T = unknown>(name: string): T => {
+          if (name === 'em') return em as T
+          if (name === 'dataEngine') return { markOrmEntityChange: jest.fn() } as T
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      } as CommandRuntimeContext['container'],
+      auth: null,
+      organizationScope: { selectedId: ORG_ID, filterIds: null, allowedIds: null, tenantId: TENANT_ID },
+      selectedOrganizationId: ORG_ID,
+      organizationIds: [ORG_ID],
+      systemActor: true,
+    }
+
+    await expect(
+      transitionClaimCommand.execute({
+        id: CLAIM_ID,
+        toStatus: 'received',
+        systemNote: SYSTEM_NOTE,
+      }, ctx),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: {
+        error: 'warranty_claims.errors.invalidTransition',
+        code: RETURN_TRACKING_AMBIGUOUS_ERROR_CODE,
+      },
+    })
+
+    expect(executedSql).toEqual([
+      {
+        sql: 'select pg_advisory_xact_lock(hashtextextended(?, 0))',
+        params: [buildReturnTrackingLockKey({ tenantId: TENANT_ID, organizationId: ORG_ID }, 'MOCKMV7H')],
+      },
+    ])
+  })
   test('accepts only warranty-claim translation keys', () => {
     expect(transitionClaimInputSchema.parse({
       id: CLAIM_ID,
