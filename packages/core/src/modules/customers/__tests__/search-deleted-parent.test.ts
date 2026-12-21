@@ -7,6 +7,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 import type { QueryEngine, QueryOptions, QueryResult } from '@open-mercato/shared/lib/query/types'
 import type { SearchBuildContext } from '@open-mercato/shared/modules/search'
+import { markCustomerProfileParentVerifiedActive } from '../../query_index/lib/document'
 import { searchConfig } from '../search'
 
 const encryptionPolicyContainer = { resolve: () => ({ getEncryptedFieldNames: async () => [] }) }
@@ -135,5 +136,20 @@ describe.each(['person', 'company'] as const)('customers %s profile search with 
 
   it('indexes the profile when no query engine is available', async () => {
     await expect(config.shouldIndex!(makeContext(kind))).resolves.toBe(true)
+  })
+
+  it('skips the parent query when query_index already verified an active in-scope parent on the record, but re-checks an unmarked copy', async () => {
+    const { engine, calls } = makeQueryEngine('soft-deleted')
+    const verifiedCtx = makeContext(kind, engine)
+    const before = { ...verifiedCtx.record }
+    markCustomerProfileParentVerifiedActive(verifiedCtx.record)
+
+    await expect(config.shouldIndex!(verifiedCtx)).resolves.toBe(true)
+    expect(calls).toHaveLength(0)
+    expect(verifiedCtx.record).toEqual(before)
+
+    const unmarkedCopyCtx = makeContext(kind, engine)
+    await expect(config.shouldIndex!(unmarkedCopyCtx)).resolves.toBe(false)
+    expect(calls.some((opts) => opts.withDeleted === true)).toBe(true)
   })
 })

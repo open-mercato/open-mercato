@@ -36,6 +36,8 @@ import {
   doesCustomerProfileParentMatchScope,
   filterIndexDocumentForStorage,
   isCustomerProfileEntityType,
+  isCustomerProfileParentVerifiedActive,
+  markCustomerProfileParentVerifiedActive,
   omitCustomerLookupHashes,
   omitCustomerPhoneLookupField,
   readCustomerProfileScope,
@@ -356,7 +358,11 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     throw error
   }
 
-  return omitCustomerLookupHashes(doc, params.entityType)
+  const finalDoc = omitCustomerLookupHashes(doc, params.entityType)
+  if (parentEntityRow) {
+    markCustomerProfileParentVerifiedActive(finalDoc)
+  }
+  return finalDoc
 }
 
 export type UpsertIndexResult = {
@@ -658,6 +664,9 @@ export async function reindexSearchTokensForRecord(
     decryptStatus,
   )
   const guardCiphertext = resolveCiphertextGuard(encryption, decryptStatus)
+  if (isCustomerProfileEntityType(args.entityType) && isCustomerProfileParentVerifiedActive(args.doc)) {
+    markCustomerProfileParentVerifiedActive(tokenDoc)
+  }
   const gates = resolveSearchTokenIndexGates(args.entityType)
   if (gates.length) {
     const allowed = await passesSearchTokenIndexGates(args.entityType, gates, {

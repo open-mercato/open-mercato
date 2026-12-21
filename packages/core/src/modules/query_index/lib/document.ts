@@ -74,6 +74,24 @@ export function doesCustomerProfileParentMatchScope(
   return true
 }
 
+const VERIFIED_ACTIVE_CUSTOMER_PROFILE_DOCS_KEY = Symbol.for('@open-mercato/query-index/verified-active-customer-profile-docs')
+type VerifiedActiveCustomerProfileGlobals = typeof globalThis & {
+  [VERIFIED_ACTIVE_CUSTOMER_PROFILE_DOCS_KEY]?: WeakSet<Record<string, unknown>>
+}
+
+function verifiedActiveCustomerProfileDocs(): WeakSet<Record<string, unknown>> {
+  const globals = globalThis as VerifiedActiveCustomerProfileGlobals
+  return globals[VERIFIED_ACTIVE_CUSTOMER_PROFILE_DOCS_KEY] ??= new WeakSet<Record<string, unknown>>()
+}
+
+export function markCustomerProfileParentVerifiedActive(doc: Record<string, unknown>): void {
+  verifiedActiveCustomerProfileDocs().add(doc)
+}
+
+export function isCustomerProfileParentVerifiedActive(doc: Record<string, unknown>): boolean {
+  return verifiedActiveCustomerProfileDocs().has(doc)
+}
+
 export function omitCustomerPhoneLookupField(doc: Record<string, unknown>, entityType: string | null | undefined): void {
   if (
     entityType === 'customers:customer_entity'

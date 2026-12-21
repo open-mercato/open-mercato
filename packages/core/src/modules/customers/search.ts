@@ -21,6 +21,7 @@ import {
 } from './lib/recordLinks'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { isCustomerProfileParentVerifiedActive } from '@open-mercato/core/modules/query_index/lib/document'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { defaultEncryptionMaps } from './encryption'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -392,6 +393,7 @@ async function loadProfileParentId(ctx: SearchContext, kind: CustomerProfileKind
 }
 
 async function resolveProfileParentGone(ctx: SearchContext, kind: CustomerProfileKind): Promise<boolean> {
+  if (isCustomerProfileParentVerifiedActive(ctx.record)) return false
   const preloaded = profileEntityCache.get(ctx)?.[kind]
   if (preloaded?.entity) return preloaded.entity.deleted_at != null
   if (!ctx.queryEngine) return false

@@ -13,6 +13,7 @@ import {
   doesCustomerProfileParentMatchScope,
   filterIndexDocumentForStorage,
   isCustomerProfileEntityType,
+  markCustomerProfileParentVerifiedActive,
   omitCustomerLookupHashes,
   readCustomerProfileScope,
   rebuildAggregateSearchField,
@@ -384,6 +385,7 @@ export async function upsertIndexBatch(
   const searchConfig = resolveSearchConfig()
 
   const builtDocs: IndexDocEnrichmentTarget[] = []
+  const verifiedActiveProfileParentIds = new Set<string>()
   for (const row of rows) {
     const recordId = normalizeId(row.id)
     const baseOrg = normalizeScopedValue((row as AnyRow).organization_id)
@@ -417,6 +419,9 @@ export async function upsertIndexBatch(
       if (!entityId) return row
       const entityRow = customerEntitiesById.get(normalizeId(entityId))
       if (!entityRow || !doesCustomerProfileParentMatchScope(row as AnyRow, entityRow)) return row
+      if (entityRow.deleted_at == null) {
+        verifiedActiveProfileParentIds.add(recordId)
+      }
       return { ...entityRow, ...row }
     })()
     builtDocs.push({
@@ -554,6 +559,9 @@ export async function upsertIndexBatch(
   const gateRejectedPayloads: IndexRowPayload[] = []
   const tokenSourcePayloads: IndexRowPayload[] = []
   for (const payload of basePayloads) {
+    if (verifiedActiveProfileParentIds.has(payload.entity_id)) {
+      markCustomerProfileParentVerifiedActive(payload.tokenDoc)
+    }
     const allowed = !tokenGates.length || await passesSearchTokenIndexGates(entityType, tokenGates, {
       recordId: payload.entity_id,
       record: payload.tokenDoc,
