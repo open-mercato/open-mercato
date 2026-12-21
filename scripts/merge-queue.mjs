@@ -144,7 +144,7 @@ export async function scan({ api, state = {}, scheduler = {}, coreTeam = [], pro
       row.tasks = state.tasks?.[pr.number] ?? {}
       row.actions = row.actions.map((action) => ({ ...action, existingTask: row.tasks[action.stage === 'ci-investigation' ? 'fix' : action.stage] ?? null }))
       row.managerHandoff = { project: report.project, repository: REPOSITORY, pr: pr.number, reviewedHead: review.eligible ? pr.head.sha : null, observedHead: pr.head.sha, targetSha: target.sha, targetBranch: pr.base.ref, eligibility: row.outcome, blockers: row.blockers, evidenceKey: row.key,
-        requiredService: 'cez-manager merge', requiredCapabilities: ['enforce reviewed head SHA end-to-end'], next: 'OM must re-read current state, host rules, claims and policy gates. No merge was attempted.' }
+        requiredService: 'cez-manager merge', mergeContract: 'OM uses the supported manager service with its user-selected head re-pinning semantics', next: 'OM must read the live head, target, checks, reviews and claims before a deliberate merge request; revalidate changed code when necessary. No merge was attempted.' }
     } catch (error) { row = { number: candidate.number, outcome: 'read-error', blockers: [error.message], actions: [] } }
     report.results.push(row)
     checkpoint(report)

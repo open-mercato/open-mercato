@@ -16,7 +16,7 @@ Missing approval emits a review action; maintenance-bot, author, stale-head and 
 
 ## Manager and automation contract
 
-The JSON report includes project, PR, observed/reviewed SHA, actual target SHA/branch, evidence, blockers and next action. `queued-for-manager-evaluation` never means merged. The manager must re-read all gates and verify its supported merge path enforces the reviewed head; the worker cannot add unsupported SHA flags or use another merge endpoint. After any branch update/upstream merge rerun the snapshot. Save concrete decision evidence before `cez task notify --kind ready-for-merge --pr N --head SHA`. The next pass reconciles merged/closed PRs from GitHub.
+The JSON report includes project, PR, observed/reviewed SHA, actual target SHA/branch, evidence, blockers and next action. `queued-for-manager-evaluation` never means merged. The manager must re-read all gates and use its supported merge path with the user-selected head re-pinning semantics; read the live head and revalidate changed code where necessary. The worker cannot add unsupported SHA flags or use another merge endpoint. No additional approval gate is inferred from a missing CLI flag. After any branch update/upstream merge rerun the snapshot. Save concrete decision evidence before `cez task notify --kind ready-for-merge --pr N --head SHA`. The next pass reconciles merged/closed PRs from GitHub.
 
 No new dependencies, database changes, public APIs, app/UI paths or generated registries. No installation or credential creation. An unavailable eligible publishing identity is a recorded blocker, not permission to change authentication.
 

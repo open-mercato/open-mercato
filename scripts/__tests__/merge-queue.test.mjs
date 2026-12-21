@@ -132,5 +132,7 @@ test('previous manager handoff reconciles confirmed merged state without replayi
   const report = await scan({ api, state: { previousSelected: [99] }, coreTeam: ['author'] })
   assert.deepEqual(report.reconciled, [{ number: 99, head: 'head', outcome: 'merged' }])
   assert.equal(report.results[0].outcome, 'queued-for-manager-evaluation')
-  assert.match(report.results[0].managerHandoff.requiredCapabilities[0], /head SHA/)
+  assert.equal(report.results[0].managerHandoff.requiredService, 'cez-manager merge')
+  assert.match(report.results[0].managerHandoff.mergeContract, /user-selected head re-pinning/)
+  assert.match(report.results[0].managerHandoff.next, /live head/)
 })
