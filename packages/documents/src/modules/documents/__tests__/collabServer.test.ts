@@ -77,6 +77,9 @@ import {
   type onStoreDocumentPayload,
 } from '@hocuspocus/server'
 import * as Y from 'yjs'
+import { HocuspocusProvider } from '@hocuspocus/provider'
+import { htmlToYDoc } from '../lib/collabMaterializer'
+import { COLLAB_CONTENT_RESET_CLOSE_REASON, withCollaborationGeneration } from '../lib/collabCloseEvents'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import {
@@ -93,6 +96,62 @@ const DOCUMENT_ID = '11111111-1111-4111-8111-111111111111'
 const USER_ID = '22222222-2222-4222-8222-222222222222'
 const TENANT_ID = '33333333-3333-4333-8333-333333333333'
 const ORGANIZATION_ID = '44444444-4444-4444-8444-444444444444'
+
+describe('retained client reconnect over WebSocket', () => {
+  it.each([null, 1, 2])('checks generation %s before synchronizing with restored generation 2', async (generation) => {
+    const retained = htmlToYDoc('<p>Before</p>')
+    const restored = Buffer.from(Y.encodeStateAsUpdate(retained))
+    const paragraph = retained.getXmlFragment('default').get(0) as Y.XmlElement
+    const text = paragraph.get(0) as Y.XmlText
+    text.insert(text.length, ' later')
+    const context = {
+      userId: USER_ID, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID,
+      documentId: DOCUMENT_ID, tier: 'editor' as const, readOnly: false, exp: null,
+    }
+    let finish!: (result: string) => void
+    const outcome = new Promise<string>((resolve) => { finish = resolve })
+    const persistContent = jest.fn(async (_em: unknown, _id: string, _scope: unknown, content: { contentHtml?: string }) => {
+      finish(content.contentHtml ?? '')
+      return { updatedAt: new Date(), collaborationGeneration: 2 }
+    })
+    const hooks = createCollabHooks({
+      authorizeContext: async () => true,
+      resolveContainer: async () => ({ resolve: () => ({}) }),
+      loadContent: async () => ({
+        yjsState: restored, contentHtml: '<p>Before</p>', updatedAt: new Date(), collaborationGeneration: 2,
+      }),
+      initializeYjsState: async () => null,
+      persistContent,
+    })
+    const server = new Server({
+      port: 0, address: '127.0.0.1', quiet: true, stopOnSignals: false, debounce: 15, maxDebounce: 50,
+      onAuthenticate: async () => context,
+      beforeSync: (data) => hooks.beforeSync(data),
+      onLoadDocument: (data) => hooks.onLoadDocument(data),
+      onStoreDocument: (data) => hooks.onStoreDocument({
+        documentName: data.documentName, document: data.document, context: data.lastContext,
+      }),
+    })
+    await server.listen()
+    // Hocuspocus logs the expected beforeSync rejection to stderr.
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const provider = new HocuspocusProvider({
+      url: generation === null ? server.webSocketURL : withCollaborationGeneration(server.webSocketURL, generation),
+      name: DOCUMENT_ID, document: retained, token: 'fixture',
+    })
+    provider.on('close', ({ event }) => finish(event.reason))
+    try {
+      await expect(outcome).resolves.toBe(generation === 2 ? '<p>Before later</p>' : COLLAB_CONTENT_RESET_CLOSE_REASON)
+      if (generation !== 2) expect(provider.synced).toBe(false)
+    } finally {
+      provider.destroy()
+      retained.destroy()
+      await server.destroy()
+      errors.mockRestore()
+    }
+    expect(persistContent).toHaveBeenCalledTimes(generation === 2 ? 1 : 0)
+  }, 15_000)
+})
 
 describe('named version durable collaboration barrier', () => {
   const context = {

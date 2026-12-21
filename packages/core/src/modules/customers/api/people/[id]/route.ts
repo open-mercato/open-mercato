@@ -1,6 +1,7 @@
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveCustomerDetailView } from '../../../lib/detailViewAccess'
-import { enrichCustomerDetailResponse } from '../../../lib/detailResponseEnrichment'
+import { composeCustomerDetailResponse } from '../../../lib/interactionRecencyHttp'
+import { lastContactedAtSchema, lastContactedDetailUnavailableError } from '../../openapi'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -569,6 +570,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     const includeInteractions = include.has('interactions')
     const includeTodos = include.has('todos')
     const plannedPreviewLimit = 5
+    const respond = (payload: Record<string, unknown>) => composeCustomerDetailResponse(payload, 'person', {
+      request: _req, auth, container, em,
+      record: { id: person.id, organizationId: person.organizationId, tenantId: personDetailTenantId },
+      enrichment: { auth, container, em, tenantId: personDetailTenantId, organizationId: personDetailOrganizationId },
+    })
     const personDetailCache = isCrudCacheEnabled() && !recordAccess.isActive ? resolveCrudCache(container) : null
     const personDetailCacheKey = personDetailCache
       ? buildPersonDetailCacheKey({
@@ -591,10 +597,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     if (personDetailCache && personDetailCacheKey) {
       const cached = await runWithCacheTenant(personDetailTenantId, () => personDetailCache.get(personDetailCacheKey))
       if (cached) {
-        statusCode = 200
+        const response = await respond(cached as Record<string, unknown>)
+        statusCode = response.status
         profileMeta = { cacheHit: true, include: Array.from(include), interactionMode }
         profiler.mark('cache_hit')
-        return NextResponse.json(await enrichCustomerDetailResponse(cached as Record<string, unknown>, 'person', { auth, container, em, tenantId: personDetailTenantId, organizationId: personDetailOrganizationId }))
+        return response
       }
     }
 
@@ -965,6 +972,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         primaryPhone: person.primaryPhone,
         status: person.status,
         lifecycleStage: person.lifecycleStage,
+        relationshipHealth: person.relationshipHealth ?? null,
         source: person.source,
         temperature: person.temperature,
         renewalQuarter: person.renewalQuarter,
@@ -1191,8 +1199,8 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       } catch {}
     }
 
-    const response = NextResponse.json(await enrichCustomerDetailResponse(payload, 'person', { auth, container, em, tenantId: personDetailTenantId, organizationId: personDetailOrganizationId }))
-    statusCode = 200
+    const response = await respond(payload)
+    statusCode = response.status
     profileMeta = {
       include: Array.from(include),
       interactionMode,
@@ -1220,6 +1228,7 @@ const personDetailResponseSchema = z.object({
   interactionMode: z.enum(['canonical', 'legacy']),
   person: z.object({
     id: z.string().uuid(),
+    lastContactedAt: lastContactedAtSchema,
     displayName: z.string().nullable().optional(),
     description: z.string().nullable().optional(),
     ownerUserId: z.string().uuid().nullable().optional(),
@@ -1237,6 +1246,7 @@ const personDetailResponseSchema = z.object({
     primaryPhone: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
     lifecycleStage: z.string().nullable().optional(),
+    relationshipHealth: z.string().nullable().optional(),
     source: z.string().nullable().optional(),
     nextInteractionAt: z.string().nullable().optional(),
     nextInteractionName: z.string().nullable().optional(),
@@ -1428,6 +1438,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: personDetailErrorSchema },
         { status: 403, description: 'Forbidden — caller lacks the required feature', schema: personDetailErrorSchema },
         { status: 404, description: 'Person not found, or its organization is not in the caller’s scope', schema: personDetailErrorSchema },
+        lastContactedDetailUnavailableError,
       ],
     },
   },

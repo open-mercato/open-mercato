@@ -55,6 +55,10 @@ export const CATALOG_GTIN_TYPES = ['ean13', 'ean8', 'upc', 'isbn', 'asin', 'mpn'
 
 export type CatalogGtinType = (typeof CATALOG_GTIN_TYPES)[number]
 
+export const CATALOG_SKU_MAX_LENGTH = 191
+
+export const CATALOG_SKU_PATTERN = /^[^\p{Cc}]*$/u
+
 export type CatalogProductOptionChoice = {
   code: string
   label?: string | null

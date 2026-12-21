@@ -149,6 +149,15 @@ export interface TelemetryProvider {
     error: NonNullable<LogRecord['error']>,
     context: { module?: string; code?: string; attributes?: Attributes },
   ): void
+  /**
+   * Run `fn` with auto-instrumentation tracing suppressed (e.g. so dual-mode
+   * in-process observers writing to an external database do not emit self-tracing
+   * OTel spans).
+   *
+   * OPTIONAL, and MUST stay optional: third parties implement this interface,
+   * and a required method would break existing providers.
+   */
+  withTracingSuppressed?<T>(fn: () => T): T
 }
 
 /**

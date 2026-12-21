@@ -12,12 +12,14 @@ import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ReactElement } from 'react'
 import { createSalesDocumentLockKyselyFixture } from '../../commands/__tests__/salesDocumentLockFixture'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 
 const registeredGuards: MutationGuard[] = []
 const mockReportError = jest.fn()
 const mockInvalidateCrudCache = jest.fn()
 const mockCommandBus = { execute: jest.fn() }
 const mockRateLimiterService = { trustProxyDepth: 1, consume: jest.fn() }
+const mockApprovalService = { getApproval: jest.fn() }
 const mockEm: Record<string, jest.Mock> = {
   fork: jest.fn(),
   findOne: jest.fn(),
@@ -35,12 +37,25 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
 }))
 
+let approvalServiceAvailable = true
+const approvalFactoryEms: unknown[] = []
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (token: string) => {
       if (token === 'commandBus') return mockCommandBus
       if (token === 'em') return mockEm
       if (token === 'accessLogService') return null
+      if (token === 'customerPurchaseApprovalService') {
+        throw new Error('[test] the request-root approval service must not be used by quote acceptance')
+      }
+      if (token === 'customerPurchaseApprovalServiceFactory') {
+        if (!approvalServiceAvailable) return null
+        return (em: unknown) => {
+          approvalFactoryEms.push(em)
+          return mockApprovalService
+        }
+      }
       return null
     },
   })),
@@ -163,6 +178,43 @@ describe('quote send + accept flow', () => {
     // Send-state is now persisted inside em.transactional (committed before the email), not via a bare em.flush.
     expect(mockEm.transactional).toHaveBeenCalled()
     expect(mockEm.persist).toHaveBeenCalledWith(quote)
+  })
+
+  test('formats the quote total for the email locale without losing precision', async () => {
+    const quote = {
+      id: '22222222-2222-4222-8222-222222222222',
+      tenantId: '00000000-0000-4000-8000-000000000000',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      quoteNumber: 'SQ-8420',
+      currencyCode: 'EUR',
+      grandTotalGrossAmount: '9007199254740993.9994',
+      status: 'draft',
+      metadata: { customerEmail: 'customer@example.com' },
+    }
+    mockEm.findOne.mockImplementation(async (entity: unknown) => {
+      if (entity === SalesQuote) return quote
+      if (entity === Dictionary) return { id: 'dict-1' }
+      if (entity === DictionaryEntry) return { id: 'entry-sent' }
+      return null
+    })
+
+    const { detectLocale, resolveTranslations } = await import('@open-mercato/shared/lib/i18n/server')
+    const translations = await resolveTranslations()
+    jest.mocked(resolveTranslations).mockResolvedValueOnce(translations).mockResolvedValueOnce({
+      ...translations,
+      translate: (key, fallback, params) => key === 'sales.quotes.email.total'
+        ? `Suma: ${params?.amount} ${params?.currency}`
+        : translations.translate(key, fallback, params),
+    })
+    jest.mocked(detectLocale).mockResolvedValueOnce('pl')
+
+    const response = await sendQuote(makeRequest({ quoteId: quote.id, validForDays: 14 }))
+
+    expect(response.status).toBe(200)
+    const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+    const message = jest.mocked(sendEmail).mock.calls[0][0]
+    const markup = renderToStaticMarkup(message.react as ReactElement).replace(/[\u00a0\u202f]/g, ' ')
+    expect(markup).toContain('Suma: 9 007 199 254 740 993,9994 EUR')
   })
 
   test('delivers the committed quote to the customer selected while send waits for the row lock', async () => {
@@ -1527,4 +1579,235 @@ describe('configured quote-send fallback (#8140)', () => {
       }
     },
   )
+})
+
+describe('accept - re-checks the approval bound to a checkout quote', () => {
+  const ACCEPTANCE_TOKEN = '00000000-0000-4000-8000-0000000d23a0'
+  const APPROVAL_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const CART_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  const COMPANY_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+  const BUYER_ENTITY_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+
+  function eur(amount: string) {
+    return { amount, currencyCode: 'EUR', currencyDecimalPlaces: 2 }
+  }
+
+  function makeRequirement(overrides: Record<string, unknown> = {}) {
+    return {
+      required: true,
+      approvalId: APPROVAL_ID,
+      approvalSubjectType: 'cart',
+      approvalSubjectId: CART_ID,
+      approvalCustomerId: COMPANY_ID,
+      buyerCustomerEntityId: BUYER_ENTITY_ID,
+      quotedShippingGross: eur('5'),
+      recordedAt: '2026-12-18T00:00:00.000Z',
+      ...overrides,
+    }
+  }
+
+  function makeApproval(overrides: Record<string, unknown> = {}, amount = '615.00', currencyCode = 'EUR') {
+    return {
+      id: APPROVAL_ID,
+      status: 'approved',
+      amountGross: restoreMoney({ amount, currencyCode, currencyDecimalPlaces: 2 }),
+      subjectType: 'cart',
+      subjectId: CART_ID,
+      customerId: COMPANY_ID,
+      ...overrides,
+    }
+  }
+
+  function makeFlaggedQuote(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      tenantId: '00000000-0000-4000-8000-000000000000',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      quoteNumber: 'SQ-APPROVAL-1',
+      status: 'sent',
+      statusEntryId: null,
+      validUntil: new Date(Date.now() + 60_000),
+      updatedAt: new Date(),
+      currencyCode: 'EUR',
+      grandTotalGrossAmount: '620.00',
+      totalsSnapshot: { shippingGrossAmount: 5 },
+      customerEntityId: BUYER_ENTITY_ID,
+      metadata: { sourceModule: 'checkout' },
+      approvalRequirement: makeRequirement(),
+      ...overrides,
+    }
+  }
+
+  function mockConvertibleQuote(quote: Record<string, unknown>, orderId: string) {
+    mockEm.findOne.mockImplementation(async (cls: any) => {
+      if (cls === SalesQuote) return quote
+      if (cls === Dictionary) return { id: 'dict-1' }
+      if (cls === DictionaryEntry) return { id: 'entry-confirmed' }
+      if (cls === SalesOrder) return { id: orderId, orderNumber: `SO-${orderId}`, deletedAt: null }
+      return null
+    })
+    mockCommandBus.execute.mockResolvedValue({ result: { orderId } })
+  }
+
+  async function expectAccepted(quote: Record<string, unknown>, orderId: string) {
+    mockConvertibleQuote(quote, orderId)
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+    expect(res.status).toBe(200)
+    expect(quote.status).toBe('confirmed')
+    return res
+  }
+
+  async function expectRefusedWithApproval(quote: Record<string, unknown>) {
+    mockEm.findOne.mockImplementation(async (cls: any) => (cls === SalesQuote ? quote : null))
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body).toEqual({
+      error: 'This quote needs approval for its current total before it can be accepted. Please contact the seller.',
+      code: 'quote_requires_approval',
+    })
+    expect(quote.status).toBe('sent')
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  }
+
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    approvalServiceAvailable = true
+    approvalFactoryEms.length = 0
+    mockEm.fork.mockReturnValue(mockEm)
+    mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
+    ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+  })
+
+  test('refuses with 409 quote_requires_approval when no approval ever existed', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(null)
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('refuses when the approval is in another currency', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval({}, '615.00', 'USD'))
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('fails closed when customer_groups is not registered', async () => {
+    approvalServiceAvailable = false
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('refuses an approval that belongs to another company', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval({ customerId: 'a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0' }))
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('refuses an approval issued for another subject', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval({ subjectId: 'b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0' }))
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('refuses when the quote was re-targeted to another customer after the requirement was recorded', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectRefusedWithApproval(makeFlaggedQuote({ customerEntityId: 'c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0' }))
+  })
+
+  test('ignores metadata tampering: metadata.pendingApproval.required=false does not clear the requirement', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(null)
+    await expectRefusedWithApproval(
+      makeFlaggedQuote({ metadata: { sourceModule: 'checkout', pendingApproval: { required: false, approvalId: null } } }),
+    )
+  })
+
+  test('does not gate a quote whose metadata carries pendingApproval but has no protected requirement', async () => {
+    await expectAccepted(
+      makeFlaggedQuote({
+        approvalRequirement: null,
+        metadata: { sourceModule: 'checkout', pendingApproval: { required: true, approvalId: APPROVAL_ID } },
+      }),
+      'order-metadata-only',
+    )
+    expect(mockApprovalService.getApproval).not.toHaveBeenCalled()
+  })
+
+  test('fails closed for a malformed protected requirement', async () => {
+    await expectRefusedWithApproval(makeFlaggedQuote({ approvalRequirement: { required: 'no' } }))
+  })
+
+  test('refuses a pending approval past its expiry (the service reports it expired)', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval({ status: 'expired' }))
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('fails closed with the generic 400 and a rollback when the approval lookup throws', async () => {
+    const quote = makeFlaggedQuote()
+    mockApprovalService.getApproval.mockRejectedValue(new Error('[test] approval storage unavailable'))
+    mockEm.findOne.mockImplementation(async (cls: any) => (cls === SalesQuote ? quote : null))
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+    expect(res.status).toBe(400)
+    expect(quote.status).toBe('sent')
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  test('refuses a pending approval', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval({ status: 'pending' }))
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('reads the approval through the acceptance transaction EntityManager, never the request-root service', async () => {
+    const quote = makeFlaggedQuote()
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectAccepted(quote, 'order-approval-1')
+    expect(approvalFactoryEms).toEqual([mockEm])
+    expect(mockApprovalService.getApproval).toHaveBeenCalledWith({
+      scope: { tenantId: quote.tenantId, organizationId: quote.organizationId },
+      approvalId: APPROVAL_ID,
+    })
+    expect(mockCommandBus.execute).toHaveBeenCalledWith(
+      'sales.quotes.convert_to_order',
+      expect.objectContaining({ input: { quoteId: quote.id } }),
+    )
+  })
+
+  test('does not run the gate for a quote with no recorded requirement (staff-authored quote)', async () => {
+    await expectAccepted(makeFlaggedQuote({ approvalRequirement: null, metadata: null }), 'order-approval-2')
+    expect(mockApprovalService.getApproval).not.toHaveBeenCalled()
+  })
+
+  test('does not run the gate when the protected requirement says approval is not required', async () => {
+    await expectAccepted(makeFlaggedQuote({ approvalRequirement: makeRequirement({ required: false, approvalId: null }) }), 'order-approval-3')
+    expect(mockApprovalService.getApproval).not.toHaveBeenCalled()
+  })
+
+  test('accepts an approved 615.00 cart quoted at 620.00 including 5.00 delivery (#8818)', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectAccepted(makeFlaggedQuote(), 'order-approval-4')
+  })
+
+  test('refuses a total one minor unit over the approved amount plus the quoted delivery', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectRefusedWithApproval(makeFlaggedQuote({ grandTotalGrossAmount: '620.01' }))
+  })
+
+  test('refuses goods raised past the approved amount', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval({}, '614.00'))
+    await expectRefusedWithApproval(makeFlaggedQuote())
+  })
+
+  test('refuses a delivery charge raised to 4000.00 after the approval (#9084)', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectRefusedWithApproval(makeFlaggedQuote({ grandTotalGrossAmount: '4615.00', totalsSnapshot: { shippingGrossAmount: 4000 } }))
+  })
+
+  test('accepts a delivery charge lowered after the approval (#9084)', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectAccepted(makeFlaggedQuote({ grandTotalGrossAmount: '615.00', totalsSnapshot: { shippingGrossAmount: 0 } }), 'order-approval-5')
+  })
+
+  test('accepts lowered goods with raised delivery while the total stays within the ceiling (#9084)', async () => {
+    mockApprovalService.getApproval.mockResolvedValue(makeApproval())
+    await expectAccepted(makeFlaggedQuote({ grandTotalGrossAmount: '620.00', totalsSnapshot: { shippingGrossAmount: 20 } }), 'order-approval-6')
+  })
 })

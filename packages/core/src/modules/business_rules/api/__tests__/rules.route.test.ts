@@ -28,8 +28,8 @@ const mockLogger = jest.requireMock('@open-mercato/shared/lib/logger').createLog
 const mockGetAuthFromRequest = createAuthMock()
 const mockEm = createMockEntityManager()
 const mockCache = createMockCache()
-const mockContainer = createMockContainer(mockEm, mockCache)
 const mockUserHasAllFeatures = jest.fn(async () => true)
+const mockContainer = createMockContainer(mockEm, mockCache, { userHasAllFeatures: mockUserHasAllFeatures })
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
@@ -116,12 +116,6 @@ describe('Business Rules API - /api/business_rules/rules', () => {
         return query.id.$in.map((id: string) => ({ id, tenantId: validTenantId }))
       }
       return []
-    })
-    mockContainer.resolve.mockImplementation((token: string) => {
-      if (token === 'em') return mockEm
-      if (token === 'cache') return mockCache
-      if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
-      return undefined
     })
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
@@ -608,7 +602,8 @@ describe('Business Rules API - /api/business_rules/rules', () => {
           id: '123e4567-e89b-12d3-a456-426614174001',
           tenantId: validTenantId,
           organizationId: validOrgId,
-        })
+        }),
+        undefined,
       )
       expect(mockEm.assign).toHaveBeenCalledWith(existingRule, {
         id: existingRule.id,
@@ -616,7 +611,8 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       })
       expect(existingRule.effectiveFrom).toEqual(new Date('2026-01-29T00:00:00.000Z'))
       expect(existingRule.effectiveTo).toEqual(new Date('2026-12-31T00:00:00.000Z'))
-      expect(mockEm.flush).toHaveBeenCalled()
+        expect(mockEm.findOne).toHaveBeenCalledTimes(1)
+        expect(mockEm.flush).toHaveBeenCalledTimes(1)
     })
 
     test('should return 404 if rule not found', async () => {
