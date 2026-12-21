@@ -7,16 +7,16 @@ import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 describe('configured password verification startup', () => {
   const instrumentationPath = '../instrumentation'
   let env: NodeJS.ProcessEnv
+  let registrationResolved: boolean
   const stderrWrite = jest.fn<boolean, [string]>()
   const exit = jest.fn<never, [number]>()
   const prepare = jest.fn<Promise<void>, []>()
   const getPasswordHasher = jest.fn(() => ({ prepare }))
-  const assertEncryptionKeyPolicy = jest.fn<void, []>()
+  const assertTenantEncryptionKeyConfigured = jest.fn<void, []>()
   const initializeProcessContainer = jest.fn<Promise<null>, []>()
   const dispose = jest.fn<Promise<void>, []>()
   const createRequestContainer = jest.fn<Promise<{ dispose: typeof dispose }>, []>()
   const bootstrap = jest.fn<void, []>()
-  const readyNotice = jest.fn<void, []>()
   const halted = new Error('[internal] intercepted process exit')
   const failureMessage = '[internal] Password verification startup preparation failed; check configuration and adapter readiness.\n'
   const modules: Record<string, unknown> = {
@@ -24,8 +24,7 @@ describe('configured password verification startup', () => {
     './bootstrap-api': { bootstrap },
     '@open-mercato/shared/lib/telemetry/runtime': { isTelemetryBackendEnabled: () => false },
     '@open-mercato/shared/lib/auth/jwt': { assertJwtSecretPolicy: jest.fn() },
-    '@open-mercato/shared/lib/encryption/keyPolicy': { assertEncryptionKeyPolicy },
-    '@open-mercato/shared/lib/encryption/keyRequirement': { assertTenantEncryptionKeyConfigured: jest.fn() },
+    '@open-mercato/shared/lib/encryption/keyRequirement': { assertTenantEncryptionKeyConfigured },
     '@open-mercato/shared/lib/auth/passwordHasher': { getPasswordHasher },
     '@open-mercato/shared/lib/di/container': { initializeProcessContainer, createRequestContainer },
     '@open-mercato/queue/driver-runtime': { initializeQueueProviders: jest.fn() },
@@ -34,7 +33,6 @@ describe('configured password verification startup', () => {
     '@open-mercato/shared/lib/ratelimit/admission': { readSelectedRateLimitAdmissionProviderId: () => null },
     '@open-mercato/events/transport': { initializeEventTransports: jest.fn() },
     '@open-mercato/shared/lib/encryption/kms': { startVaultCapabilityCheck: jest.fn() },
-    '@open-mercato/shared/lib/enterprise/gdpr-warning-server': { emitEnterpriseGdprStartupNoticeOnce: readyNotice },
     '@/.mercato/generated/queue-providers.generated': { queueProviders: [], queueRouteQualifications: [] },
     '@/.mercato/generated/scheduler-providers.generated': { schedulerProviders: [] },
     '@/.mercato/generated/rate-limit-providers.generated': { rateLimitProviders: [] },
@@ -61,19 +59,23 @@ describe('configured password verification startup', () => {
       },
     }, { filename: sourcePath })
     if (!published.register) throw new Error('[internal] Startup test did not load register')
-    return published.register
+    const register = published.register
+    return async () => {
+      await register()
+      registrationResolved = true
+    }
   }
 
   beforeEach(() => {
     env = { NEXT_RUNTIME: 'nodejs', NEXT_PHASE: 'phase-production-server', TELEMETRY_BACKEND: '' }
+    registrationResolved = false
     prepare.mockReset().mockResolvedValue(undefined)
     getPasswordHasher.mockReset().mockReturnValue({ prepare })
-    assertEncryptionKeyPolicy.mockReset()
+    assertTenantEncryptionKeyConfigured.mockReset()
     initializeProcessContainer.mockReset().mockResolvedValue(null)
     dispose.mockReset().mockResolvedValue(undefined)
     createRequestContainer.mockReset().mockResolvedValue({ dispose })
     bootstrap.mockReset()
-    readyNotice.mockReset()
     stderrWrite.mockReset().mockReturnValue(true)
     exit.mockReset().mockImplementation(() => { throw halted })
   })
@@ -90,12 +92,12 @@ describe('configured password verification startup', () => {
     expect(createRequestContainer).toHaveBeenCalledTimes(1)
     expect(prepare).toHaveBeenCalledWith()
     expect(dispose).not.toHaveBeenCalled()
-    expect(readyNotice).not.toHaveBeenCalled()
+    expect(registrationResolved).toBe(false)
     release?.()
     expect(await observed).toBeUndefined()
     expect(dispose).toHaveBeenCalledTimes(1)
-    expect(readyNotice).toHaveBeenCalledTimes(1)
-    expect(dispose.mock.invocationCallOrder[0]).toBeLessThan(readyNotice.mock.invocationCallOrder[0])
+    expect(registrationResolved).toBe(true)
+    expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(dispose.mock.invocationCallOrder[0])
   })
 
   it('awaits readiness-scope disposal before publishing readiness', async () => {
@@ -107,10 +109,10 @@ describe('configured password verification startup', () => {
     await new Promise<void>((resolve) => setImmediate(resolve))
     expect(prepare).toHaveBeenCalledTimes(1)
     expect(dispose).toHaveBeenCalledTimes(1)
-    expect(readyNotice).not.toHaveBeenCalled()
+    expect(registrationResolved).toBe(false)
     releaseDisposal?.()
     expect(await observed).toBeUndefined()
-    expect(readyNotice).toHaveBeenCalledTimes(1)
+    expect(registrationResolved).toBe(true)
   })
 
   it('selects the custom hasher only after asynchronous application registration completes', async () => {
@@ -127,9 +129,10 @@ describe('configured password verification startup', () => {
     const observed = pending.catch((error: unknown) => error)
     await new Promise<void>((resolve) => setImmediate(resolve))
     expect(getPasswordHasher).not.toHaveBeenCalled()
-    expect(readyNotice).not.toHaveBeenCalled()
+    expect(registrationResolved).toBe(false)
     releaseRegistration?.()
     expect(await observed).toBeUndefined()
+    expect(registrationResolved).toBe(true)
     expect(customPrepare).toHaveBeenCalledTimes(1)
     expect(prepare).not.toHaveBeenCalled()
     expect(dispose).toHaveBeenCalledTimes(1)
@@ -155,19 +158,24 @@ describe('configured password verification startup', () => {
     expect(callerPrepare).toHaveBeenCalledTimes(1)
     expect(rootPrepare).not.toHaveBeenCalled()
     expect(prepare).not.toHaveBeenCalled()
-    expect(readyNotice).toHaveBeenCalledTimes(1)
+    expect(registrationResolved).toBe(true)
   })
 
-  it('does not initialize DI or passwords after the earlier encryption policy refuses startup', async () => {
+  it('does not initialize DI or passwords after the earlier tenant encryption guard refuses startup', async () => {
     env.OM_PASSWORD_VERIFY_SCHEDULE = '{}'
     const error = new Error('[internal] encryption policy refuses startup')
-    assertEncryptionKeyPolicy.mockImplementation(() => { throw error })
+    assertTenantEncryptionKeyConfigured.mockImplementation(() => { throw error })
     const register = loadRegister()
     await expect(register()).rejects.toBe(halted)
+    expect(assertTenantEncryptionKeyConfigured).toHaveBeenCalledTimes(1)
     expect(stderrWrite).toHaveBeenCalledWith(`${error.message}\n`)
+    expect(exit).toHaveBeenCalledWith(1)
+    expect(bootstrap).not.toHaveBeenCalled()
+    expect(initializeProcessContainer).not.toHaveBeenCalled()
     expect(createRequestContainer).not.toHaveBeenCalled()
     expect(getPasswordHasher).not.toHaveBeenCalled()
-    expect(readyNotice).not.toHaveBeenCalled()
+    expect(prepare).not.toHaveBeenCalled()
+    expect(registrationResolved).toBe(false)
   })
 
   it('refuses an opted-in custom adapter without preparation support after registration', async () => {
@@ -181,7 +189,7 @@ describe('configured password verification startup', () => {
     expect(stderrWrite).toHaveBeenCalledWith(failureMessage)
     expect(exit).toHaveBeenCalledWith(1)
     expect(dispose).toHaveBeenCalledTimes(1)
-    expect(readyNotice).not.toHaveBeenCalled()
+    expect(registrationResolved).toBe(false)
   })
 
   it.each(['configuration', 'adapter', 'registration', 'process registration', 'disposal'])('emits a value-free diagnostic on %s failure', async (failure) => {
@@ -200,7 +208,7 @@ describe('configured password verification startup', () => {
     expect(stderrWrite).toHaveBeenCalledTimes(1)
     expect(stderrWrite).toHaveBeenCalledWith(failureMessage)
     expect(exit).toHaveBeenCalledWith(1)
-    expect(readyNotice).not.toHaveBeenCalled()
+    expect(registrationResolved).toBe(false)
     if (failure === 'configuration' || failure === 'adapter' || failure === 'disposal') expect(dispose).toHaveBeenCalledTimes(1)
   })
 

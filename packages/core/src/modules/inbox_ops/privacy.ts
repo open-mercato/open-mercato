@@ -1,6 +1,16 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
+  operationalRetention: [
+    {
+      key: 'inbox_ops:retention-prune',
+      name: 'Inbox ops email payload retention prune',
+      description:
+        'Clears raw email payloads on aged processed or failed inbox emails without open proposals on an installation-wide daily schedule.',
+      tables: ['inbox_emails'],
+      envVars: ['OM_INBOX_OPS_INBOX_EMAILS_RETENTION_DAYS'],
+    },
+  ],
   dataClasses: [
     {
       id: 'inbox_ops.emails',

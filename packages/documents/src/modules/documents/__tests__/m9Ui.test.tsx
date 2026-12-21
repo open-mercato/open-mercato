@@ -2,7 +2,10 @@
 import * as React from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 
+let mockLocale = 'en'
+
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => mockLocale,
   useT: () => (key: string) => key,
 }))
 
@@ -123,6 +126,15 @@ function renderTable(rows: DocumentRow[], overrides: Partial<React.ComponentProp
 }
 
 describe('M9 documents table', () => {
+  beforeEach(() => { mockLocale = 'en' })
+
+  it('uses the selected locale and falls back to metadata activity', () => {
+    mockLocale = 'pl-PL'
+    const updatedAt = '2026-07-10T10:00:00.000Z'
+    renderTable([makeRow({ updatedAt, lastActivityAt: null })])
+    expect(screen.getByText(formatDateTime(updatedAt, '', 'pl-PL'))).toBeTruthy()
+  })
+
   it('displays the latest body activity and sends the metadata version to row actions', () => {
     const updatedAt = '2026-07-10T10:00:00.000Z'
     const lastActivityAt = '2026-07-14T11:00:00.000Z'

@@ -235,8 +235,6 @@ Rejected for the initial implementation. Parameterized routes need dedicated UI 
 - Mitigation: Parameterized routes are excluded until a typed parameter UI is available.
 - Residual risk: Initial endpoint coverage is intentionally narrower.
 
-<<<<<<< HEAD
-=======
 ## Migration & Backward Compatibility
 
 ### Standalone worker route manifests (#7361, PR #13381)
@@ -251,7 +249,6 @@ Coverage: `packages/shared/src/lib/bootstrap/__tests__/dynamicLoader.apiRoutes.t
 
 The change narrows the existing dynamic target list within `CALL_OPEN_MERCATO`. API URLs, methods, response schemas, and rule configuration fields stay stable. Existing rules keep their stored configuration. Operators with excluded targets can disable the affected rule, remove the action, or select another eligible endpoint. An excluded action that remains stored records an execution failure without sending a request. No data migration is needed.
 
->>>>>>> 3b4e352c40 (fix(business_rules): register API route manifests in standalone workers (#7361) (#13381))
 ## Final Compliance Report
 
 - Additive action type; no migration required.
@@ -263,8 +260,6 @@ The change narrows the existing dynamic target list within `CALL_OPEN_MERCATO`. 
 
 ## Changelog
 
-<<<<<<< HEAD
-=======
 ### 2026-12-20
 
 - Document the optional standalone bootstrap route manifest, existing-registry precedence, older-app fallback and regression coverage (#7361, PR #13381).
@@ -273,7 +268,6 @@ The change narrows the existing dynamic target list within `CALL_OPEN_MERCATO`. 
 
 - Specify shared endpoint exclusions across discovery, save and execution and document how operators can remediate affected rules (#4879).
 
->>>>>>> 3b4e352c40 (fix(business_rules): register API route manifests in standalone workers (#7361) (#13381))
 ### 2026-10-16
 
 - Review follow-ups for the grant ceiling: the execute routes and the CRUD trigger subscriber pass their container's `rbacService` to the engine; the two execution refusals are translated instead of `[internal]`; an edit-form save that only switches the rule off counts as a disable; the rules list shows the server's refusal reason; `TC-BR-016` covers the picker, edit form and list toggle in a browser (#7362).

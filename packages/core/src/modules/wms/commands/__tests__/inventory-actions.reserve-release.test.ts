@@ -950,6 +950,7 @@ describe('wms inventory release command', () => {
     expect(emitWmsEvent).toHaveBeenCalledWith(
       'wms.inventory.balance_drift',
       expect.objectContaining({ balanceId: BALANCE_ID, field: 'quantityReserved' }),
+      { tenantId: TENANT, organizationId: ORG },
     )
   })
 
@@ -1118,6 +1119,36 @@ describe('wms inventory release command', () => {
       body: { error: 'invalid_release_quantity' },
     } satisfies Partial<CrudHttpError>)
 
+    expect(balance.quantityReserved).toBe('5')
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('public reservation commands preserve checkout hold ownership', () => {
+  beforeAll(async () => {
+    await import('../inventory-actions')
+  })
+
+  it.each(['release', 'allocate'])('refuses to %s a checkout-owned reservation', async (operation) => {
+    findOneWithDecryption.mockReset()
+    findWithDecryption.mockReset()
+    const em = createEm()
+    const reservation = makeReservation({ sourceType: 'checkout' })
+    const balance = makeBalance({ quantityReserved: '5' })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) return balance
+      return null
+    })
+    const handler = commandRegistry.get('wms.inventory.' + operation)
+    await expect(handler!.execute!({
+      organizationId: ORG, tenantId: TENANT, reservationId: RESERVATION_ID, performedBy: USER_ID,
+      reason: 'manual_release', reasonCode: 'manual_release',
+    }, createCtx(em))).rejects.toMatchObject({
+      status: 400, body: { error: 'checkout_reservation_is_system_only' },
+    })
+    expect(reservation.status).toBe('active')
     expect(balance.quantityReserved).toBe('5')
     expect(em.flush).not.toHaveBeenCalled()
   })

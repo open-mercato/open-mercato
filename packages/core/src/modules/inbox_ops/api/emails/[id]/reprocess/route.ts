@@ -1,9 +1,6 @@
-<<<<<<< HEAD
-=======
 import { LockMode } from '@mikro-orm/core'
 import { dispatchExtraction } from '../../../../lib/extractionDispatch'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -67,22 +64,7 @@ export async function POST(req: Request) {
         emailId: email.id,
         tenantId: email.tenantId,
         organizationId: email.organizationId,
-<<<<<<< HEAD
-      })
-      await emitInboxOpsEvent('inbox_ops.email.received', {
-        emailId: email.id,
-        tenantId: email.tenantId,
-        organizationId: email.organizationId,
-        forwardedByAddress: email.forwardedByAddress,
-        subject: email.subject,
-      }, {
-        persistent: true,
-        tenantId: email.tenantId,
-        organizationId: email.organizationId,
-      })
-=======
       }, organizationEventScope(email))
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
     } catch (eventError) {
       logger.error('Failed to emit events', { err: eventError })
     }

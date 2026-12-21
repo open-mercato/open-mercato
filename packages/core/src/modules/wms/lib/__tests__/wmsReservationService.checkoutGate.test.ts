@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { LockMode } from '@mikro-orm/core'
+import * as lowStockEvents from '../lowStockEvents'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { WmsReservationService, type ReserveLinesForCheckoutInput } from '../wmsReservationService'
 import {
@@ -14,11 +15,7 @@ jest.mock('../../events', () => ({
   emitWmsEvent: (...args: unknown[]) => emitWmsEvent(...args),
 }))
 
-const emitLowStockEventSafely = jest.fn(async (..._args: unknown[]) => undefined)
-jest.mock('../../commands/shared', () => ({
-  ...jest.requireActual('../../commands/shared'),
-  emitLowStockEventSafely: (...args: unknown[]) => emitLowStockEventSafely(...args),
-}))
+const emitLowStockEventSafely = jest.spyOn(lowStockEvents, 'emitLowStockEventSafely').mockResolvedValue(undefined)
 
 const reportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({

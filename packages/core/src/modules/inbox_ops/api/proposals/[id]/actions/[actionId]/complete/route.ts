@@ -3,11 +3,6 @@ import { LockMode } from '@mikro-orm/core'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runWithCacheTenant } from '@open-mercato/cache'
-<<<<<<< HEAD
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { InboxProposal, InboxProposalAction } from '../../../../../../data/entities'
-import { ACTION_EXECUTABLE_STATUSES, recalculateProposalStatus } from '../../../../../../lib/executionEngine'
-=======
 import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -18,7 +13,6 @@ import { InboxDiscrepancy, InboxProposal, InboxProposalAction } from '../../../.
 import { getActionBlockReason } from '../../../../../../lib/actionEligibility'
 import { ExecutionError } from '../../../../../../lib/executionHelpers'
 import { ACTION_EXECUTABLE_STATUSES, ensureUserCanExecuteAction, lockActiveProposal, reconcileCompletedAction, RETRY_RECONCILIATION } from '../../../../../../lib/executionEngine'
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
 import { formatZodErrors } from '../../../../../../lib/validation'
 import { resolveCache, invalidateCountsCache } from '../../../../../../lib/cache'
 import {
@@ -27,6 +21,8 @@ import {
   handleRouteError,
   isErrorResponse,
 } from '../../../../../routeHelpers'
+
+const logger = createLogger('inbox_ops')
 
 export const metadata = {
   PATCH: { requireAuth: true, requireFeatures: ['inbox_ops.proposals.manage'] },
@@ -76,37 +72,6 @@ export async function PATCH(req: Request) {
     }
 
     const em = ctx.em.fork()
-<<<<<<< HEAD
-    const executedAt = new Date()
-    const claimed = await em.nativeUpdate(
-      InboxProposalAction,
-      {
-        id: action.id,
-        proposalId: action.proposalId,
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-        status: { $in: ACTION_EXECUTABLE_STATUSES },
-        deletedAt: null,
-      },
-      {
-        status: 'executed',
-        executedAt,
-        executedByUserId: ctx.userId,
-        createdEntityId: parsed.data.createdEntityId,
-        createdEntityType: parsed.data.createdEntityType,
-        executionError: null,
-        updatedAt: executedAt,
-      },
-    )
-    if (claimed === 0) {
-      return NextResponse.json(
-        { error: 'Action already processed' },
-        { status: 409 },
-      )
-    }
-
-    await recalculateProposalStatus(em, proposal.id, ctx.scope)
-=======
     const input = parsed.data
     const eventId = 'inbox_ops.action.executed'
     const where = { id: action.id, proposalId: proposal.id, ...ctx.scope, deletedAt: null }
@@ -205,7 +170,6 @@ export async function PATCH(req: Request) {
         reportTelemetryError(error, { module: 'inbox_ops', code: 'inbox_ops.action_executed_emit_failed' })
       }
     }
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
 
     const freshProposal = await findOneWithDecryption(
       em,
@@ -223,8 +187,8 @@ export async function PATCH(req: Request) {
       action: {
         id: action.id,
         status: 'executed',
-        createdEntityId: parsed.data.createdEntityId,
-        createdEntityType: parsed.data.createdEntityType,
+        createdEntityId,
+        createdEntityType,
         executedAt,
       },
       proposal: freshProposal ? {

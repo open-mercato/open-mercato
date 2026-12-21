@@ -1,15 +1,19 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode, type EntityClass } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import type { EventBus } from '@open-mercato/events/types'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { InboxActionExecutionContext } from '@open-mercato/shared/modules/inbox-actions'
 import { InboxEmail, InboxProposal, InboxProposalAction, InboxDiscrepancy } from '../data/entities'
 import type { InboxActionStatus, InboxActionType, InboxProposalStatus } from '../data/entities'
 import { getActionBlockReason } from './actionEligibility'
 import { REQUIRED_FEATURES_MAP } from './constants'
 import { formatZodErrors } from './validation'
+import { normalizeContactTypeFields } from './contactValidation'
 import {
   clearLatestCommandLogEntry,
   ExecutionError,
@@ -18,6 +22,8 @@ import {
   resolveProductDiscrepanciesInProposal,
   resolveEntityClass,
 } from './executionHelpers'
+
+const logger = createLogger('inbox_ops').child({ component: 'execution-engine' })
 
 interface CommonEntityFields {
   tenantId?: string
@@ -97,17 +103,13 @@ export async function executeAction(
 ): Promise<ExecutionResult> {
   const em = ctx.em.fork()
 
+  let checkedFeatures: string[]
   try {
-    await ensureUserCanExecuteAction(action, ctx)
+    checkedFeatures = await ensureUserCanExecuteAction(action, ctx)
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unable to verify permissions'
-    const statusCode = err instanceof ExecutionError ? err.statusCode : 503
-    return { success: false, error: message, statusCode }
+    return toPermissionFailure(err)
   }
 
-<<<<<<< HEAD
-  const claimed = await em.nativeUpdate(
-=======
   const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
   const claimedFromStatus = await em.transactional(async (transaction) => {
     if (!await lockActiveProposal(transaction, action.proposalId, scope)) return null
@@ -119,30 +121,15 @@ export async function executeAction(
 
   const freshAction = await findOneWithDecryption(
     em,
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
     InboxProposalAction,
     {
       id: action.id,
       proposalId: action.proposalId,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
-      status: { $in: ACTION_EXECUTABLE_STATUSES },
+      status: 'processing',
       deletedAt: null,
     },
-    {
-      status: 'processing',
-      executionError: null,
-    },
-  )
-
-  if (claimed === 0) {
-    return { success: false, error: 'Action already processed', statusCode: 409 }
-  }
-
-  const freshAction = await findOneWithDecryption(
-    em,
-    InboxProposalAction,
-    { id: action.id, deletedAt: null },
     undefined,
     { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
   )
@@ -150,8 +137,6 @@ export async function executeAction(
     return { success: false, error: 'Action not found', statusCode: 404 }
   }
 
-<<<<<<< HEAD
-=======
   if (!haveSameFeatures(checkedFeatures, getRequiredFeaturesForAction(freshAction))) {
     try {
       await ensureUserCanExecuteAction(freshAction, ctx)
@@ -162,7 +147,6 @@ export async function executeAction(
   }
 
   let result: TypeExecutionResult
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
   try {
     if (freshAction.createdEntityId && freshAction.createdEntityType) {
       // A retry after a committed action only finishes its outstanding bookkeeping.
@@ -180,26 +164,6 @@ export async function executeAction(
       }
       result = await executeByType(freshAction, ctx)
     }
-<<<<<<< HEAD
-
-    await recalculateProposalStatus(em, freshAction.proposalId, encScope)
-
-    if (ctx.eventBus) {
-      await ctx.eventBus.emit('inbox_ops.action.executed', {
-        actionId: freshAction.id,
-        proposalId: freshAction.proposalId,
-        actionType: freshAction.actionType,
-        createdEntityId: result.createdEntityId || null,
-        createdEntityType: result.createdEntityType || null,
-        executedByUserId: ctx.userId,
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-      })
-    }
-
-    return { success: true, ...result, statusCode: 200 }
-=======
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     const statusCode = err instanceof ExecutionError ? err.statusCode : 500
@@ -220,7 +184,7 @@ export async function executeAction(
         error: freshAction.executionError,
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId,
-      })
+      }, organizationEventScope(ctx))
     }
 
     return { success: false, error: freshAction.executionError || 'Unknown error', statusCode }
@@ -362,7 +326,7 @@ export async function tryRejectAction(
       actionType: freshAction.actionType,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
-    })
+    }, organizationEventScope(ctx))
   }
   return true
 }
@@ -401,7 +365,7 @@ export async function tryRejectProposal(
       proposalId,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
-    })
+    }, organizationEventScope(ctx))
   }
   return true
 }
@@ -454,16 +418,10 @@ export async function acceptAllActions(
  * Normalize common LLM payload issues before action-specific normalization.
  */
 function normalizeCommonPayloadFields(
-  payload: Record<string, unknown>,
+  rawPayload: Record<string, unknown>,
   actionType: string,
 ): Record<string, unknown> {
-  // Lowercase contact type fields (LLM often outputs "Person" / "Company")
-  if (typeof payload.type === 'string') {
-    payload.type = payload.type.toLowerCase()
-  }
-  if (typeof payload.contactType === 'string') {
-    payload.contactType = payload.contactType.toLowerCase()
-  }
+  const payload = normalizeContactTypeFields(rawPayload)
 
   // Normalize link_contact field names (LLM may use various alternatives)
   if (actionType === 'link_contact') {
@@ -583,15 +541,9 @@ async function resolveUnknownContactDiscrepanciesInProposal(
   }
 }
 
-<<<<<<< HEAD
-async function ensureUserCanExecuteAction(action: InboxProposalAction, ctx: ExecutionContext): Promise<void> {
-  const requiredFeature = getRequiredFeatureForAction(action)
-  if (!requiredFeature || requiredFeature.trim().length === 0) {
-=======
 export async function ensureUserCanExecuteAction(action: InboxProposalAction, ctx: ExecutionContext): Promise<string[]> {
   const requiredFeatures = getRequiredFeaturesForAction(action)
   if (requiredFeatures.length === 0 || requiredFeatures.some((feature) => !feature || feature.trim().length === 0)) {
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
     throw new ExecutionError(
       `No required feature is mapped for action type "${action.actionType}"; refusing to execute`,
       403,
@@ -612,15 +564,13 @@ export async function ensureUserCanExecuteAction(action: InboxProposalAction, ct
 
   const hasFeature = await rbacService.userHasAllFeatures(
     ctx.userId,
-    [requiredFeature],
+    requiredFeatures,
     { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
   )
 
   if (!hasFeature) {
-    throw new ExecutionError(`Insufficient permissions: ${requiredFeature} required`, 403)
+    throw new ExecutionError(`Insufficient permissions: ${requiredFeatures.join(', ')} required`, 403)
   }
-<<<<<<< HEAD
-=======
 
   return requiredFeatures
 }
@@ -736,7 +686,6 @@ function reportClaimReleaseFailure(error: unknown, actionId: string): void {
     actionId,
     errorType: error instanceof Error ? error.name : typeof error,
   })
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
 }
 
 function resolveEntityClassInternal(
@@ -815,12 +764,14 @@ export function getRequiredFeature(actionType: InboxActionType): string {
   return REQUIRED_FEATURES_MAP[actionType]
 }
 
-function getRequiredFeatureForAction(action: InboxProposalAction): string {
-  if (action.actionType === 'create_contact') {
-    const payload = action.payload as Record<string, unknown> | null
-    if (payload?.type === 'company') {
-      return 'customers.companies.manage'
-    }
-  }
-  return REQUIRED_FEATURES_MAP[action.actionType]
+const COMPANY_CONTACT_FEATURE = 'customers.companies.manage'
+
+function getRequiredFeaturesForAction(action: InboxProposalAction): string[] {
+  const baseFeature = REQUIRED_FEATURES_MAP[action.actionType]
+  const baseFeatures = baseFeature ? [baseFeature] : []
+  if (action.actionType !== 'create_contact') return baseFeatures
+
+  const rawPayload = (action.payload as Record<string, unknown> | null) ?? {}
+  const { type } = normalizeCommonPayloadFields(rawPayload, action.actionType)
+  return type === 'company' ? [COMPANY_CONTACT_FEATURE] : baseFeatures
 }

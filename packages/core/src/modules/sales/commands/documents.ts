@@ -144,6 +144,14 @@ import {
 } from "./payments";
 import { resolveConvertedOrderFeeTotals } from "../lib/convertedOrderTotals";
 import {
+  answerRecordedDocumentCreationKey,
+  findDocumentCreationKey,
+  lockDocumentCreationKey,
+  markDocumentCreationKeysRemoved,
+  recordDocumentCreationKey,
+  restoreDocumentCreationKey,
+} from "../lib/documentCreationKeys";
+import {
   findOrderRecurrenceRow,
   hasRecurringPeriods,
   loadOrderRecurrenceSnapshot,
@@ -287,6 +295,71 @@ function readDocumentCreateReplay(ctx: CommandRuntimeContext, scope: { tenantId:
     throw badRequest("[internal] sales document redo scope mismatch");
   }
   return replay;
+}
+
+type DocumentCreationKeyLookup = { tenantId: string; organizationId: string; creationKey: string };
+
+type AfterDocumentCommit = (effect: (dataEngine?: DataEngine) => Promise<void>) => Promise<void>;
+
+async function runKeyedDocumentCreate<TResult extends object>(
+  em: EntityManager,
+  creationKey: DocumentCreationKeyLookup | null,
+  replayed: boolean,
+  documentKind: "order" | "quote",
+  write: (afterCommit: AfterDocumentCommit, documentId?: string) => Promise<TResult>,
+  duplicate: (documentId: string) => TResult,
+  beforeClaim: () => Promise<void>,
+  ctx: CommandRuntimeContext,
+  input: OrderCreateInput | QuoteCreateInput,
+): Promise<TResult> {
+  if (!creationKey && !ctx.transactionalEm && !ctx.beforeTransactionalWrite) return write(async (effect) => effect());
+  const effects: Array<(dataEngine?: DataEngine) => Promise<void>> = [];
+  const callerTransaction = em.isInTransaction();
+  const dataEngine = callerTransaction && !ctx.transactionLifetime
+    ? ctx.container.resolve("dataEngine") as DataEngine
+    : undefined;
+  const commandEffects = dataEngine?.createCommandTransactionScope?.(em, ctx.container);
+  if (dataEngine && (!commandEffects || commandEffects.dataEngine === dataEngine)) {
+    throw new Error("[internal] Joined document creation requires an isolated data engine scope");
+  }
+  let result: TResult | undefined;
+  await withAtomicFlush(em, [async () => {
+    await ctx.beforeTransactionalWrite?.(em, input);
+    if (creationKey) await lockDocumentCreationKey(em, creationKey);
+    if (creationKey && !replayed) {
+      const recorded = await findDocumentCreationKey(em, creationKey, {
+        lockMode: LockMode.PESSIMISTIC_WRITE,
+        disableIdentityMap: true,
+      });
+      if (recorded) {
+        result = duplicate(await answerRecordedDocumentCreationKey(recorded, documentKind));
+        return;
+      }
+    }
+    const documentId = creationKey && !replayed ? randomUUID() : undefined;
+    if (creationKey && documentId) {
+      await beforeClaim();
+      await recordDocumentCreationKey(em, { ...creationKey, documentKind, documentId });
+    }
+    result = await write(async (effect) => { effects.push(effect); }, documentId);
+  }], { transaction: true });
+  if (!result) throw new Error("[internal] Document creation transaction returned no result");
+  const publish = async () => {
+    if (commandEffects) {
+      try {
+        for (const effect of effects) await effect(commandEffects.dataEngine);
+      } finally {
+        await commandEffects.complete("committed", ctx.bulkImport);
+      }
+      return;
+    }
+    for (const effect of effects) await effect();
+  };
+  if (effects.length) {
+    if (callerTransaction) await deferAfterTransactionCommit(em, publish);
+    else await publish();
+  }
+  return result;
 }
 
 function buildDocumentCreateReplay(
@@ -4904,6 +4977,14 @@ async function undoQuoteGraph(
     }
     restored = await restoreQuoteGraph(tx, { ...snapshot, lines: await normalizeLoggedOmnibusLines(ctx, snapshot.quote, snapshot.lines) }, ctx, quote && after ? after : null);
     await tx.flush();
+    if (!quote) {
+      await restoreDocumentCreationKey(tx, {
+        tenantId: before.quote.tenantId,
+        organizationId: before.quote.organizationId,
+        documentKind: "quote",
+        documentId: before.quote.id,
+      });
+    }
   });
   if (!restored) return;
   const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
@@ -5546,6 +5627,14 @@ async function undoOrderGraph(
       previousStatus = result.previousStatus;
       restoredFromDeletion = !result.existedBeforeRestore;
       await tx.flush();
+      if (restoredFromDeletion) {
+        await restoreDocumentCreationKey(tx, {
+          tenantId: before.order.tenantId,
+          organizationId: before.order.organizationId,
+          documentKind: "order",
+          documentId: before.order.id,
+        });
+      }
     },
     true,
   );
@@ -5959,7 +6048,7 @@ async function restoreOrderGraph(
   return { order, previousStatus, existedBeforeRestore };
 }
 
-type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot };
+type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot; duplicate?: true };
 
 const createQuoteCommand = {
   id: "sales.quotes.create",
@@ -5977,13 +6066,19 @@ const createQuoteCommand = {
         tenantId: initial.tenantId,
       });
     }
+    const creationKey: DocumentCreationKeyLookup | null = initial.creationKey
+      ? { tenantId: initial.tenantId, organizationId: initial.organizationId, creationKey: initial.creationKey }
+      : null;
+    const replayingCreate = Boolean(readDocumentCreateReplay(ctx, initial));
+    if (creationKey) ensureQuoteScope(ctx, initial.organizationId, initial.tenantId);
+    const em = ctx.transactionalEm ?? (ctx.container.resolve("em") as EntityManager).fork();
+    return runKeyedDocumentCreate<CreateQuoteResult>(em, creationKey, replayingCreate, "quote", async (afterCommit, claimedDocumentId) => {
     const quoteNumber = await resolveDocumentCreateNumber(ctx, initial, "quote", initial.quoteNumber);
     const parsed = quoteCreateSchema.parse({ ...initial, quoteNumber });
     const ensuredQuoteNumber = parsed.quoteNumber ?? quoteNumber;
     if (!ensuredQuoteNumber) {
       throw new CrudHttpError(400, { error: "Quote number is required." });
     }
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
     const {
       customerSnapshot: resolvedCustomerSnapshot,
       billingAddressSnapshot: resolvedBillingSnapshot,
@@ -6006,7 +6101,7 @@ const createQuoteCommand = {
       })),
     );
     const replay = readDocumentCreateReplay(ctx, parsed);
-    const quoteId = replay?.id ?? randomUUID();
+    const quoteId = replay?.id ?? claimedDocumentId ?? randomUUID();
     const hasAddressEdit = hasPrimaryAddressCustomEdit(parsed);
     const quote = em.create(SalesQuote, {
       id: quoteId,
@@ -6235,6 +6330,13 @@ const createQuoteCommand = {
             });
           }
           em.persist(quote);
+          if (creationKey && replayingCreate) {
+            await em.flush();
+            await restoreDocumentCreationKey(em, {
+              tenantId: creationKey.tenantId, organizationId: creationKey.organizationId,
+              documentKind: "quote", documentId: quote.id,
+            });
+          }
           ({ createdLines, linesWithCustomFields } = await replaceQuoteLines(
             em,
             quote,
@@ -6278,13 +6380,14 @@ const createQuoteCommand = {
         async () => {
           recurrence = await writeQuoteRecurrence(em, quote, parsed.recurrence);
         },
-        ...(hasAddressEdit ? [async () => {
+        ...(hasAddressEdit || ctx.transactionalEm ? [async () => {
           createdSnapshot = await loadQuoteSnapshot(em.fork({ keepTransactionContext: true }), quote.id, recurrence ?? null);
         }] : []),
       ],
       { transaction: true },
     );
 
+    await afterCommit(async (dataEngineOverride) => {
     // Create notification for users with sales.quotes.manage feature
     try {
       const notificationService = resolveNotificationService(ctx.container);
@@ -6324,7 +6427,7 @@ const createQuoteCommand = {
     }
 
     // Emit CRUD side effects to trigger workflow event listeners
-    const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
+    const dataEngine = dataEngineOverride ?? (ctx.container.resolve("dataEngine") as DataEngine);
     await queueCreatedLineIndexes(dataEngine, linesWithCustomFields, E.sales.sales_quote_line);
     await emitCrudSideEffects({
       dataEngine,
@@ -6355,13 +6458,20 @@ const createQuoteCommand = {
       "created",
     );
 
+    });
+
     const result: CreateQuoteResult = { quoteId: quote.id, ...(recurrence ? { recurrence } : {}) };
     documentCreateLineIds.set(result, createdLines.map((line) => line.id));
     if (createdSnapshot) lockedQuoteGraphSnapshots.set(result, { before: null, after: createdSnapshot });
     return result;
+    }, (quoteId) => ({ quoteId, duplicate: true }), async () => {
+      if (initial.quoteNumber !== undefined) await ensureDocumentNumberEditPermission(ctx, initial);
+    }, ctx, rawInput);
   },
-  captureAfter: async (_input, result, ctx) => captureLockedQuoteGraphAfter(ctx, result, result.quoteId, result.recurrence ?? null),
+  captureAfter: async (_input, result, ctx) =>
+    result.duplicate ? null : captureLockedQuoteGraphAfter(ctx, result, result.quoteId, result.recurrence ?? null),
   buildLog: async ({ result, snapshots }) => {
+    if (result?.duplicate) return { skipLog: true };
     const after = snapshots.after as QuoteGraphSnapshot | undefined;
     if (!after) return null;
     const { translate } = await resolveTranslations();
@@ -6406,6 +6516,12 @@ const createQuoteCommand = {
       });
       await tx.nativeDelete(SalesQuoteAdjustment, { quote: quote.id });
       await tx.nativeDelete(SalesQuoteLine, { quote: quote.id });
+      await markDocumentCreationKeysRemoved(tx, {
+        tenantId: quote.tenantId,
+        organizationId: quote.organizationId,
+        documentKind: "quote",
+        documentIds: [quote.id],
+      });
       tx.remove(quote);
       await tx.flush();
     });
@@ -6513,6 +6629,11 @@ const deleteQuoteCommand: CommandHandler<
           });
           await em.nativeDelete(SalesQuoteAdjustment, { quote: quote.id });
           await em.nativeDelete(SalesQuoteLine, { quote: quote.id });
+          await markDocumentCreationKeysRemoved(em, {
+            ...scope,
+            documentKind: "quote",
+            documentIds: [quote.id],
+          });
           em.remove(quote);
           deletedEntities.push(
             [quote, E.sales.sales_quote],
@@ -6802,7 +6923,7 @@ async function captureLockedOrderGraphAfter(
 ): Promise<OrderGraphSnapshot | null> {
   const locked = lockedOrderGraphSnapshots.get(result);
   if (locked) return locked.after;
-  const em = (ctx.container.resolve("em") as EntityManager).fork();
+  const em = ctx.transactionalEm?.fork({ keepTransactionContext: true }) ?? (ctx.container.resolve("em") as EntityManager).fork();
   return loadOrderSnapshot(em, orderId, recurrence);
 }
 
@@ -6814,7 +6935,7 @@ async function captureLockedQuoteGraphAfter(
 ): Promise<QuoteGraphSnapshot | null> {
   const locked = lockedQuoteGraphSnapshots.get(result);
   if (locked) return locked.after;
-  const em = (ctx.container.resolve("em") as EntityManager).fork();
+  const em = ctx.transactionalEm?.fork({ keepTransactionContext: true }) ?? (ctx.container.resolve("em") as EntityManager).fork();
   return loadQuoteSnapshot(em, quoteId, recurrence);
 }
 
@@ -7130,7 +7251,7 @@ const orderEntityOutputSchema = z.object({
 
 const orderUpdateOutputSchema = z.object({ order: orderEntityOutputSchema });
 
-const orderIdOutputSchema = z.object({ orderId: z.string().uuid() });
+const orderIdOutputSchema = z.object({ orderId: z.string().uuid(), duplicate: z.literal(true).optional() });
 
 type UpdateOrderResult = {
   order: SalesOrder;
@@ -7495,7 +7616,90 @@ type CreateOrderResult = {
   orderId: string;
   warnings?: OrderPaymentLedgerWarning[];
   recurrence?: OrderRecurrenceSnapshot;
+  duplicate?: true;
 };
+
+type OrderGraphRows = {
+  lines: SalesOrderLine[];
+  adjustments: SalesOrderAdjustment[];
+  shipments: SalesShipment[];
+  shipmentItems: SalesShipmentItem[];
+  payments: SalesPayment[];
+  paymentAllocations: SalesPaymentAllocation[];
+  addresses: SalesDocumentAddress[];
+  notes: SalesNote[];
+  tags: SalesDocumentTagAssignment[];
+};
+
+async function loadOrderGraphRows(em: EntityManager, order: SalesOrder): Promise<OrderGraphRows> {
+  const scope = { tenantId: order.tenantId, organizationId: order.organizationId };
+  const shipments = await em.find(SalesShipment, { ...scope, order: order.id });
+  const shipmentIds = shipments.map((entry) => entry.id);
+  const [shipmentItems, payments, paymentAllocations, addresses, notes, tags, adjustments, lines] = await Promise.all([
+    shipmentIds.length
+      ? em.find(SalesShipmentItem, { ...scope, shipment: { $in: shipmentIds } })
+      : Promise.resolve([]),
+    em.find(SalesPayment, { ...scope, order: order.id }),
+    em.find(SalesPaymentAllocation, { ...scope, order: order.id }),
+    findWithDecryption(em, SalesDocumentAddress, { ...scope, documentId: order.id, documentKind: "order" }, undefined, scope),
+    findWithDecryption(em, SalesNote, { ...scope, contextType: "order", contextId: order.id }, undefined, scope),
+    em.find(SalesDocumentTagAssignment, { ...scope, documentId: order.id, documentKind: "order" }),
+    em.find(SalesOrderAdjustment, { ...scope, order: order.id }),
+    em.find(SalesOrderLine, { ...scope, order: order.id }),
+  ]);
+  return { lines, adjustments, shipments, shipmentItems, payments, paymentAllocations, addresses, notes, tags };
+}
+
+/**
+ * The order's child rows removed by `sales.orders.delete` and by the undo of the create or
+ * quote conversion that made the order, in that order; the caller removes the order row.
+ */
+async function deleteOrderGraphRows(
+  em: EntityManager,
+  order: SalesOrder,
+  rows: Pick<OrderGraphRows, "shipments">,
+): Promise<void> {
+  const scope = { tenantId: order.tenantId, organizationId: order.organizationId };
+  const shipmentIds = rows.shipments.map((entry) => entry.id);
+  if (shipmentIds.length) {
+    await em.nativeDelete(SalesShipmentItem, { ...scope, shipment: { $in: shipmentIds } });
+    await em.nativeDelete(SalesShipment, { ...scope, id: { $in: shipmentIds } });
+  }
+  await em.nativeDelete(SalesPaymentAllocation, { ...scope, order: order.id });
+  await em.nativeDelete(SalesPayment, { ...scope, order: order.id });
+  await em.nativeDelete(SalesDocumentAddress, { ...scope, documentId: order.id, documentKind: "order" });
+  await em.nativeDelete(SalesNote, { ...scope, contextType: "order", contextId: order.id });
+  await em.nativeDelete(SalesDocumentTagAssignment, { ...scope, documentId: order.id, documentKind: "order" });
+  await retireOrderRecurrence(em, order);
+  await em.nativeDelete(SalesOrderAdjustment, { ...scope, order: order.id });
+  await em.nativeDelete(SalesOrderLine, { ...scope, order: order.id });
+  await markDocumentCreationKeysRemoved(em, {
+    tenantId: order.tenantId,
+    organizationId: order.organizationId,
+    documentKind: "order",
+    documentIds: [order.id],
+  });
+}
+
+async function queueOrderGraphDeletionSideEffects(
+  ctx: CommandRuntimeContext,
+  order: SalesOrder,
+  rows: OrderGraphRows,
+): Promise<void> {
+  const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
+  await Promise.all([
+    queueDeletionSideEffects(dataEngine, order, E.sales.sales_order),
+    queueDeletionSideEffects(dataEngine, rows.lines, E.sales.sales_order_line),
+    queueDeletionSideEffects(dataEngine, rows.adjustments, E.sales.sales_order_adjustment),
+    queueDeletionSideEffects(dataEngine, rows.shipments, E.sales.sales_shipment),
+    queueDeletionSideEffects(dataEngine, rows.shipmentItems, E.sales.sales_shipment_item),
+    queueDeletionSideEffects(dataEngine, rows.payments, E.sales.sales_payment),
+    queueDeletionSideEffects(dataEngine, rows.paymentAllocations, E.sales.sales_payment_allocation),
+    queueDeletionSideEffects(dataEngine, rows.addresses, E.sales.sales_document_address),
+    queueDeletionSideEffects(dataEngine, rows.notes, E.sales.sales_note),
+    queueDeletionSideEffects(dataEngine, rows.tags, E.sales.sales_document_tag_assignment),
+  ]);
+}
 
 const createOrderCommand = {
   id: "sales.orders.create",
@@ -7515,6 +7719,13 @@ const createOrderCommand = {
         tenantId: initial.tenantId,
       });
     }
+    const creationKey: DocumentCreationKeyLookup | null = initial.creationKey
+      ? { tenantId: initial.tenantId, organizationId: initial.organizationId, creationKey: initial.creationKey }
+      : null;
+    const replayingCreate = Boolean(readDocumentCreateReplay(ctx, initial));
+    if (creationKey) ensureOrderScope(ctx, initial.organizationId, initial.tenantId);
+    const em = ctx.transactionalEm ?? (ctx.container.resolve("em") as EntityManager).fork();
+    return runKeyedDocumentCreate<CreateOrderResult>(em, creationKey, replayingCreate, "order", async (afterCommit, claimedDocumentId) => {
     if (deprecatedPaymentLedgerFields.length && !warnedDeprecatedOrderPaymentLedgerInput) {
       warnedDeprecatedOrderPaymentLedgerInput = true
       logger.warn("sales.orders.create ignored deprecated payment ledger input", {
@@ -7532,7 +7743,6 @@ const createOrderCommand = {
     if (!ensuredOrderNumber) {
       throw new CrudHttpError(400, { error: "Order number is required." });
     }
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
     // Soft-resolve the cache so the per-order status/fulfillment/payment dictionary lookups are
     // memoized across a bulk import; degrades to a straight EM read when no cache is registered.
     const dictionaryCache = ctx.container.resolve("cache", { allowUnregistered: true }) as
@@ -7561,7 +7771,7 @@ const createOrderCommand = {
     );
 
     const replay = readDocumentCreateReplay(ctx, parsed);
-    const orderId = replay?.id ?? randomUUID()
+    const orderId = replay?.id ?? claimedDocumentId ?? randomUUID()
     if (parsed.recurrence) {
       await assertRecurringOrderStatusAllowed(
         em,
@@ -7841,6 +8051,13 @@ const createOrderCommand = {
             });
           }
           em.persist(order);
+          if (creationKey && replayingCreate) {
+            await em.flush();
+            await restoreDocumentCreationKey(em, {
+              tenantId: creationKey.tenantId, organizationId: creationKey.organizationId,
+              documentKind: "order", documentId: order.id,
+            });
+          }
           ({ createdLines, linesWithCustomFields } = await replaceOrderLines(
             em,
             order,
@@ -7884,15 +8101,16 @@ const createOrderCommand = {
         async () => {
           recurrence = await writeOrderRecurrence(em, order, parsed.recurrence);
         },
-        ...(hasAddressEdit ? [async () => {
+        ...(hasAddressEdit || ctx.transactionalEm ? [async () => {
           createdSnapshot = await loadOrderSnapshot(em.fork({ keepTransactionContext: true }), order.id, recurrence ?? null);
         }] : []),
       ],
       { transaction: true },
     );
 
+    await afterCommit(async (dataEngineOverride) => {
     // Create notification for users with sales.orders.manage feature
-    try {
+    if (!replayingCreate) try {
       const notificationService = resolveNotificationService(ctx.container);
       const typeDef = notificationTypes.find(
         (type) => type.type === "sales.order.created",
@@ -7930,7 +8148,7 @@ const createOrderCommand = {
     }
 
     // Emit CRUD side effects to trigger workflow event listeners
-    const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
+    const dataEngine = dataEngineOverride ?? (ctx.container.resolve("dataEngine") as DataEngine);
     await queueCreatedLineIndexes(dataEngine, linesWithCustomFields, E.sales.sales_order_line);
     await emitCrudSideEffects({
       dataEngine,
@@ -7941,7 +8159,7 @@ const createOrderCommand = {
         organizationId: order.organizationId,
         tenantId: order.tenantId,
       },
-      events: orderCrudEvents,
+      ...(replayingCreate ? {} : { events: orderCrudEvents }),
       indexer: { entityType: E.sales.sales_order },
       actorUserId: ctx.auth?.sub ?? null,
     });
@@ -7964,6 +8182,9 @@ const createOrderCommand = {
     await emitOrderLifecycleEventsForTransition({
       order,
       previousStatus: null,
+      restoredFromDeletion: replayingCreate,
+    });
+
     });
 
     const result: CreateOrderResult = {
@@ -7983,9 +8204,14 @@ const createOrderCommand = {
     documentCreateLineIds.set(result, createdLines.map((line) => line.id));
     if (createdSnapshot) lockedOrderGraphSnapshots.set(result, { before: null, after: createdSnapshot });
     return result;
+    }, (orderId) => ({ orderId, duplicate: true }), async () => {
+      if (initial.orderNumber !== undefined) await ensureDocumentNumberEditPermission(ctx, initial);
+    }, ctx, rawInput);
   },
-  captureAfter: async (_input, result, ctx) => captureLockedOrderGraphAfter(ctx, result, result.orderId, result.recurrence ?? null),
+  captureAfter: async (_input, result, ctx) =>
+    result.duplicate ? null : captureLockedOrderGraphAfter(ctx, result, result.orderId, result.recurrence ?? null),
   buildLog: async ({ result, snapshots }) => {
+    if (result?.duplicate) return { skipLog: true };
     const after = snapshots.after as OrderGraphSnapshot | undefined;
     if (!after) return null;
     const { translate } = await resolveTranslations();
@@ -8009,6 +8235,7 @@ const createOrderCommand = {
     const after = payload?.after;
     if (!after) return;
     ensureOrderScope(ctx, after.order.organizationId, after.order.tenantId);
+    let removed: { order: SalesOrder; rows: OrderGraphRows } | undefined;
     await withVerifiedOrderGraph(
       ctx,
       after,
@@ -8030,13 +8257,16 @@ const createOrderCommand = {
           },
         );
         if (!order) return;
-        await retireOrderRecurrence(tx, order);
-        await tx.nativeDelete(SalesOrderAdjustment, { order: order.id });
-        await tx.nativeDelete(SalesOrderLine, { order: order.id });
+        const rows = await loadOrderGraphRows(tx, order);
+        await deleteOrderGraphRows(tx, order, rows);
         tx.remove(order);
         await tx.flush();
+        removed = { order, rows };
       },
     );
+    if (!removed) return;
+    await emitOrderDeletedEvent(removed.order);
+    await queueOrderGraphDeletionSideEffects(ctx, removed.order, removed.rows);
   },
   async redo({ input, ctx, logEntry }): Promise<CreateOrderResult> {
     const payload = extractUndoPayload<OrderCreateUndoPayload>(logEntry);
@@ -8164,6 +8394,12 @@ const deleteOrderCommand: CommandHandler<
           await retireOrderRecurrence(em, lockedOrder);
           await em.nativeDelete(SalesOrderAdjustment, { order: order.id });
           await em.nativeDelete(SalesOrderLine, { order: order.id });
+          await markDocumentCreationKeysRemoved(em, {
+            tenantId: lockedOrder.tenantId,
+            organizationId: lockedOrder.organizationId,
+            documentKind: "order",
+            documentIds: [lockedOrder.id],
+          });
           em.remove(lockedOrder);
         },
       ],
@@ -8675,6 +8911,12 @@ const convertQuoteToOrderCommand: CommandHandler<
       }
       await em.nativeDelete(SalesQuoteAdjustment, { quote: snapshot.quote.id });
       await em.nativeDelete(SalesQuoteLine, { quote: snapshot.quote.id });
+      await markDocumentCreationKeysRemoved(em, {
+        tenantId: quote.tenantId,
+        organizationId: quote.organizationId,
+        documentKind: "quote",
+        documentIds: [quote.id],
+      });
       em.remove(quote);
       await em.flush();
 
@@ -8691,12 +8933,14 @@ const convertQuoteToOrderCommand: CommandHandler<
         const dataEngine = await queueConvertedOrderIndex(ctx, "created", order);
         await flushCrudSideEffects(dataEngine, ctx.bulkImport);
       });
+      await deferAfterTransactionCommit(callerEm, () => emitOrderLifecycleEventsForTransition({ order, previousStatus: null }));
       return result;
     }
     const { result, order } = typeof transactionalEm.transactional === "function"
       ? await transactionalEm.transactional(runConversion)
       : await runConversion(rootEm);
     await queueConvertedOrderIndex(ctx, "created", order);
+    await emitOrderLifecycleEventsForTransition({ order, previousStatus: null });
     return result;
   },
   captureAfter: async (_input, result, ctx) => {
@@ -8752,27 +8996,7 @@ const convertQuoteToOrderCommand: CommandHandler<
           ? await findOneWithDecryption(em, SalesOrder, { id: orderId }, undefined, { tenantId: quoteSnapshot.quote.tenantId, organizationId: quoteSnapshot.quote.organizationId })
           : null;
         if (existingOrder) {
-          const shipments = await em.find(SalesShipment, { order: orderId });
-          const shipmentIds = shipments.map((entry) => entry.id);
-          if (shipmentIds.length) {
-            await em.nativeDelete(SalesShipmentItem, {
-              shipment: { $in: shipmentIds },
-            });
-            await em.nativeDelete(SalesShipment, { id: { $in: shipmentIds } });
-          }
-          await em.nativeDelete(SalesPaymentAllocation, { order: orderId });
-          await em.nativeDelete(SalesPayment, { order: orderId });
-          await em.nativeDelete(SalesDocumentAddress, {
-            documentId: orderId,
-            documentKind: "order",
-          });
-          await em.nativeDelete(SalesDocumentTagAssignment, {
-            documentId: orderId,
-            documentKind: "order",
-          });
-          await retireOrderRecurrence(em, existingOrder);
-          await em.nativeDelete(SalesOrderAdjustment, { order: orderId });
-          await em.nativeDelete(SalesOrderLine, { order: orderId });
+          await deleteOrderGraphRows(em, existingOrder, { shipments: await em.find(SalesShipment, { order: orderId }) });
           em.remove(existingOrder);
           removedOrder = existingOrder;
         }
@@ -8793,6 +9017,12 @@ const convertQuoteToOrderCommand: CommandHandler<
       }
       await restoreQuoteGraph(em, { ...quoteSnapshot, lines: await normalizeLoggedOmnibusLines(ctx, quoteSnapshot.quote, quoteSnapshot.lines) }, ctx);
       await em.flush();
+      await restoreDocumentCreationKey(em, {
+        tenantId: quoteSnapshot.quote.tenantId,
+        organizationId: quoteSnapshot.quote.organizationId,
+        documentKind: "quote",
+        documentId: quoteSnapshot.quote.id,
+      });
     };
     if (orderSnapshot) {
       await withVerifiedOrderGraph(
@@ -8805,7 +9035,10 @@ const convertQuoteToOrderCommand: CommandHandler<
         },
         revertConversion,
       );
-      if (removedOrder) await queueConvertedOrderIndex(ctx, "deleted", removedOrder);
+      if (removedOrder) {
+        await emitOrderDeletedEvent(removedOrder);
+        await queueConvertedOrderIndex(ctx, "deleted", removedOrder);
+      }
       return;
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
@@ -11570,7 +11803,7 @@ const createInvoiceCommand: CommandHandler<
       { includeDeleted: true },
     );
 
-    const invoiceId = randomUUID();
+    const invoiceId = readDocumentCreateReplay(ctx, parsed)?.id ?? randomUUID();
     const invoice = em.create(SalesInvoice, {
       id: invoiceId,
       organizationId: parsed.organizationId,
@@ -11728,6 +11961,23 @@ const createInvoiceCommand: CommandHandler<
       tx.remove(invoice);
       await tx.flush();
     });
+  },
+  async redo({ input, ctx, logEntry }) {
+    const original = extractUndoPayload<InvoiceUndoPayload>(logEntry)?.after?.invoice;
+    if (!original) return createInvoiceCommand.execute(input, ctx);
+    const replayCtx: DocumentCreateReplayContext = {
+      ...ctx,
+      [documentCreateReplay]: {
+        id: original.id,
+        documentNumber: original.invoiceNumber,
+        tenantId: original.tenantId,
+        organizationId: original.organizationId,
+        lines: [],
+      },
+    };
+    const issueDate = original.issueDate ? new Date(original.issueDate) : input.issueDate;
+    const dueDate = original.dueDate ? new Date(original.dueDate) : input.dueDate;
+    return createInvoiceCommand.execute({ ...input, issueDate, dueDate }, replayCtx);
   },
 };
 
@@ -12156,7 +12406,7 @@ const createCreditMemoCommand: CommandHandler<
       { includeDeleted: true },
     );
 
-    const creditMemoId = randomUUID();
+    const creditMemoId = readDocumentCreateReplay(ctx, parsed)?.id ?? randomUUID();
     const creditMemo = em.create(SalesCreditMemo, {
       id: creditMemoId,
       organizationId: parsed.organizationId,
@@ -12310,6 +12560,22 @@ const createCreditMemoCommand: CommandHandler<
       tx.remove(creditMemo);
       await tx.flush();
     });
+  },
+  async redo({ input, ctx, logEntry }) {
+    const original = extractUndoPayload<CreditMemoUndoPayload>(logEntry)?.after?.creditMemo;
+    if (!original) return createCreditMemoCommand.execute(input, ctx);
+    const replayCtx: DocumentCreateReplayContext = {
+      ...ctx,
+      [documentCreateReplay]: {
+        id: original.id,
+        documentNumber: original.creditMemoNumber,
+        tenantId: original.tenantId,
+        organizationId: original.organizationId,
+        lines: [],
+      },
+    };
+    const issueDate = original.issueDate ? new Date(original.issueDate) : input.issueDate;
+    return createCreditMemoCommand.execute({ ...input, issueDate }, replayCtx);
   },
 };
 

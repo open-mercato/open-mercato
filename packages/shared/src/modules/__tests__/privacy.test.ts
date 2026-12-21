@@ -13,6 +13,46 @@ import {
 } from '../privacy'
 
 describe('privacy module contract', () => {
+  describe('operational retention declarations', () => {
+    const schedule = {
+      key: 'example:cleanup',
+      name: 'Example cleanup',
+      tables: ['example_items'],
+      envVars: ['OM_EXAMPLE_RETENTION_DAYS'],
+    }
+
+    it('preserves schedule metadata through real declaration validation and collection', () => {
+      const declaration = { dataClasses: [], operationalRetention: [schedule] }
+      expect(validatePrivacyDeclaration('example', declaration)).toEqual(declaration)
+      expect(getPrivacyDeclarations([{ id: 'example', privacy: declaration }])).toEqual([
+        { moduleId: 'example', ...declaration },
+      ])
+      expect(validatePrivacyDeclaration('example', { dataClasses: [] })).toEqual({ dataClasses: [] })
+    })
+
+    it.each(['other:cleanup', 'example:', 'example: '])('rejects an unowned or empty schedule key %s', (key) => {
+      expect(() => validatePrivacyDeclaration('example', {
+        dataClasses: [], operationalRetention: [{ ...schedule, key }],
+      })).toThrow('must start with "example:" and have a non-empty suffix')
+    })
+
+    it('rejects duplicate schedule keys within a declaration and across repeated module declarations', () => {
+      const declaration = { dataClasses: [], operationalRetention: [schedule] }
+      expect(() => validatePrivacyDeclaration('example', {
+        ...declaration, operationalRetention: [schedule, schedule],
+      })).toThrow('Duplicate retention schedule key')
+      expect(() => collectPrivacyDeclarations([
+        { moduleId: 'example', declaration }, { moduleId: 'example', declaration },
+      ])).toThrow('is declared by both')
+    })
+
+    it.each([[], ['unsafe;drop table'], ['schema.table']])('rejects empty or unsafe retention tables %j', (...tables) => {
+      expect(() => validatePrivacyDeclaration('example', {
+        dataClasses: [], operationalRetention: [{ ...schedule, tables }],
+      })).toThrow('Invalid declaration')
+    })
+  })
+
   describe('normalizePrivacyIdentifierValue', () => {
     it('normalizes email by trimming and lowercasing', () => {
       expect(normalizePrivacyIdentifierValue('  Jane.Doe@Example.COM  ', 'email')).toBe('jane.doe@example.com')

@@ -100,6 +100,38 @@ describe('inventoryIdempotency', () => {
     )
   })
 
+  it('preserves legacy reservation keys when a hold is absent or blank', () => {
+    const legacy = buildReservationIdempotencyKey(reservation)
+    expect(buildReservationIdempotencyKey({ ...reservation, holdId: undefined })).toBe(legacy)
+    expect(buildReservationIdempotencyKey({ ...reservation, holdId: null })).toBe(legacy)
+    expect(buildReservationIdempotencyKey({ ...reservation, holdId: '  ' })).toBe(legacy)
+  })
+
+  it('isolates hold identities while keeping retries stable', () => {
+    const held = { ...reservation, sourceType: 'checkout' as const, holdId: 'hold-one' }
+    const first = buildReservationIdempotencyKey(held)
+    expect(first).toBe(buildReservationIdempotencyKey({ ...held, holdId: ' hold-one ' }))
+    for (const other of [
+      { ...held, holdId: 'hold-two' },
+      { ...held, holdId: null },
+      { ...held, sourceId: 'other-source' },
+      { ...held, sourceType: 'order' as const },
+      { ...held, warehouseId: 'other-warehouse' },
+      { ...held, catalogVariantId: 'other-variant' },
+      { ...held, quantity: held.quantity + 1 },
+    ]) {
+      expect(buildReservationIdempotencyKey(other)).not.toBe(first)
+    }
+  })
+
+  it('places the hold segment before lot and serial targeting', () => {
+    const held = { ...reservation, holdId: 'hold-one', lotId: 'LOT-A', serialNumber: 'SN-1' }
+    expect(buildReservationIdempotencyKey(held)).toBe(
+      buildReservationIdempotencyKey(reservation) + '|hold:hold-one|target:["lot-a","SN-1"]',
+    )
+    expect(buildReservationIdempotencyKey({ ...held, serialNumber: 'SN-2' })).not.toBe(buildReservationIdempotencyKey(held))
+  })
+
   it('keys a cycle count on the request, including the counted quantity, apart from legacy movement keys', () => {
     const count = {
       referenceId: '88888888-8888-4888-8888-888888888888',

@@ -98,6 +98,7 @@ describe('wms inventory policy helpers', () => {
   it('evaluates lot eligibility for reservation buckets', () => {
     const now = new Date('2026-06-13T12:00:00.000Z')
     expect(isLotEligible(null, now)).toBe(true)
+    expect(isLotEligible({ status: 'available', expiresAt: null, deletedAt: now }, now)).toBe(false)
     expect(isLotEligible({ status: 'available', expiresAt: new Date('2026-07-01T00:00:00.000Z') }, now)).toBe(true)
     expect(isLotEligible({ status: 'hold', expiresAt: null }, now)).toBe(false)
     expect(isLotEligible({ status: 'quarantine', expiresAt: null }, now)).toBe(false)

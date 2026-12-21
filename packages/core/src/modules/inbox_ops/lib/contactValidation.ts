@@ -1,5 +1,17 @@
 import type { InboxActionType } from '../data/entities'
 
+export function normalizeContactTypeFields(payload: Record<string, unknown>): Record<string, unknown> {
+  const normalized = { ...payload }
+  if (typeof normalized.type === 'string') {
+    normalized.type = normalized.type.toLowerCase()
+  }
+  if (typeof normalized.contactType === 'string') {
+    normalized.contactType = normalized.contactType.toLowerCase()
+  }
+  return normalized
+}
+
+
 /**
  * Check if a contact action has a name issue that prevents acceptance.
  * - create_contact (person): requires first+last name (2+ space-separated parts)

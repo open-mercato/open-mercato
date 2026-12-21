@@ -815,9 +815,16 @@ export const primaryAddressCustomFields = {
   copyShippingAddressCustomValues: z.boolean().optional(),
 }
 
+const documentCreationKey = z.string().trim().min(1).max(191)
+
+const documentCreationKeyInput = documentCreationKey
+  .nullish()
+  .describe('Opt-in idempotency key, unique per tenant and organization and reserved for life. A replay answers the existing document id with duplicate: true; a key whose document was removed or retired answers 409 document_creation_key_retired; a key used for the other document kind answers 409 document_creation_key_conflict. Omitted or null: no key.')
+
 export const orderCreateSchema = scoped.extend({
   recurrence: recurrenceInputSchema.nullable().optional(),
   orderNumber: z.string().trim().min(1).max(191).optional(),
+  creationKey: documentCreationKeyInput,
   externalReference: z.string().trim().max(191).optional(),
   customerReference: z.string().trim().max(191).optional(),
   customerEntityId: uuid().optional(),
@@ -870,11 +877,12 @@ export const orderUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(orderCreateSchema.partial())
+  .merge(orderCreateSchema.omit({ creationKey: true }).partial())
 
 export const quoteCreateSchema = scoped.extend({
   recurrence: recurrenceInputSchema.nullable().optional(),
   quoteNumber: z.string().trim().min(1).max(191).optional(),
+  creationKey: documentCreationKeyInput,
   // Mirrors orderCreateSchema's pair; the SalesQuote entity already carries both
   // columns. Checkout's idempotent quote creation (request_quote) sets
   // externalReference to 'checkout:' + sessionId + ':' + attempt and
@@ -922,7 +930,7 @@ export const quoteUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(quoteCreateSchema.partial())
+  .merge(quoteCreateSchema.omit({ creationKey: true }).partial())
 
 const documentKind = z.enum(['order', 'quote'])
 

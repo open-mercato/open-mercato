@@ -862,6 +862,8 @@
   "sales.documents.detail.updatedMessage": "Dokument zaktualizowany.",
   "sales.documents.empty.adjustments.description": "Dodaj rabaty, opłaty lub podatki, aby doprecyzować sumy.",
   "sales.documents.empty.adjustments.title": "Brak korekt.",
+  "sales.documents.errors.creation_key_conflict": "Ten klucz utworzenia został już użyty dla dokumentu innego rodzaju.",
+  "sales.documents.errors.creation_key_retired": "Ten klucz utworzenia należy do dokumentu, który został usunięty lub wycofany, i nie można go użyć ponownie.",
   "sales.documents.errors.forbidden": "Brak uprawnień do generowania numerów.",
   "sales.documents.errors.guard_blocked": "Operacja zablokowana przez regułę",
   "sales.documents.errors.number_edit_forbidden": "Numer dokumentu nie może być edytowany.",

@@ -1,7 +1,13 @@
 import { readOmnibusPresentedPrices } from '../../../catalog/lib/omnibusPresentedPrices'
 import { randomUUID } from 'crypto'
 import { asValue, createContainer, InjectionMode } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
+import { transactionCommitSubscriber } from '@open-mercato/shared/lib/db/afterCommit'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { getTransactionLifetime } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands/types'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
@@ -20,8 +26,9 @@ jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/commands/helpers'),
   emitCrudSideEffects: jest.fn(),
 }))
+const mockCreateForFeature = jest.fn()
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', () => ({
-  resolveNotificationService: () => ({ createForFeature: jest.fn() }),
+  resolveNotificationService: () => ({ createForFeature: mockCreateForFeature }),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (em: TestEm, entity: unknown, where: Row) => em.find(entity, where),
@@ -36,9 +43,13 @@ type Row = Record<string, unknown>
 type TestEm = {
   rows: Map<string, Row[]>;
   trace: string[];
-  fork(): TestEm;
+  fork(options?: { keepTransactionContext?: boolean }): TestEm;
+  getContext(): TestEm;
+  getTransactionContext(): object | undefined;
+  getEventManager(): { getSubscribers(): Set<typeof transactionCommitSubscriber>; registerSubscriber(subscriber: typeof transactionCommitSubscriber): void };
   create(entity: unknown, data: Row): Row;
   persist(row: Row): void;
+  execute(query: string, params?: unknown[]): Promise<unknown>;
   find(entity: unknown, where?: Row): Promise<Row[]>;
   findOne(entity: unknown, where: Row): Promise<Row | null>;
   nativeUpdate(entity: unknown, where: Row, data: Row): Promise<number>;
@@ -102,10 +113,13 @@ function entityName(entity: unknown): string {
   return (entity as { name: string }).name
 }
 
-function makeEm(lineIds: string[] = []): TestEm {
+function makeEm(lineIds: string[] = [], transactionVisibility = false): TestEm {
   const rows = new Map<string, Row[]>()
   const trace: string[] = []
   let inTransaction = false
+  let transaction: object | undefined
+  let committedRows = new Map<string, Row[]>()
+  const subscribers = new Set<typeof transactionCommitSubscriber>()
   let nextLineId = 0
   const matches = (row: Row, where: Row): boolean => Object.entries(where).every(([key, value]) => {
     if (key === '$or' && Array.isArray(value)) return value.some((clause: Row) => matches(row, clause))
@@ -116,7 +130,21 @@ function makeEm(lineIds: string[] = []): TestEm {
   })
   const em: TestEm = {
     rows, trace,
-    fork: (): TestEm => em,
+    execute: async () => {
+      expect(inTransaction).toBe(true)
+      trace.push('key-lock')
+    },
+    getContext: () => em,
+    getTransactionContext: () => transaction,
+    getEventManager: () => ({ getSubscribers: () => subscribers, registerSubscriber: (subscriber) => { subscribers.add(subscriber) } }),
+    fork: (options = {}): TestEm => {
+      if (transactionVisibility) trace.push(options.keepTransactionContext ? 'fork:transaction' : 'fork:ordinary')
+      if (!transactionVisibility || !inTransaction || options.keepTransactionContext) return em
+      return { ...em,
+        find: async (entity, where = {}) => (committedRows.get(entityName(entity)) ?? []).filter((row) => matches(row, where)),
+        findOne: async (entity, where) => (committedRows.get(entityName(entity)) ?? []).find((row) => matches(row, where)) ?? null,
+      }
+    },
     create: (entity: unknown, data: Row) => {
       const name = entityName(entity)
       const isDocumentLine = name === 'SalesOrderLine' || name === 'SalesQuoteLine'
@@ -155,9 +183,22 @@ function makeEm(lineIds: string[] = []): TestEm {
       trace.push('flush')
     },
     isInTransaction: () => inTransaction,
-    begin: async () => { inTransaction = true; trace.push('begin') },
-    commit: async () => { inTransaction = false; trace.push('commit') },
-    rollback: async () => { inTransaction = false; trace.push('rollback') },
+    begin: async () => { committedRows = structuredClone(rows); transaction = {}; inTransaction = true; trace.push('begin') },
+    commit: async () => {
+      const completed = transaction
+      transaction = undefined
+      inTransaction = false
+      trace.push('commit')
+      for (const subscriber of subscribers) await subscriber.afterTransactionCommit?.({ transaction: completed } as never)
+    },
+    rollback: async () => {
+      const completed = transaction
+      transaction = undefined
+      inTransaction = false
+      if (transactionVisibility) { rows.clear(); for (const [name, values] of committedRows) rows.set(name, values) }
+      trace.push('rollback')
+      for (const subscriber of subscribers) await subscriber.afterTransactionRollback?.({ transaction: completed } as never)
+    },
     transactional: async (work: (tx: TestEm) => Promise<void>) => { await em.begin(); try { await work(em); await em.commit() } catch (error) { await em.rollback(); throw error } },
   }
   return em
@@ -171,12 +212,20 @@ function registerUnits(em: TestEm) {
   })))
 }
 
-function harness(lineIds?: string[]) {
-  const em = makeEm(lineIds)
+function harness(lineIds?: string[], transactionVisibility = false) {
+  const em = makeEm(lineIds, transactionVisibility)
   const logs: StoredLog[] = []
-  const log = jest.fn(async (input: StoredLog) => {
+  const pendingLogs: StoredLog[] = []
+  if (transactionVisibility) {
+    const commit = em.commit
+    em.commit = async () => { await commit(); logs.push(...pendingLogs.splice(0)) }
+    const rollback = em.rollback
+    em.rollback = async () => { await rollback(); pendingLogs.length = 0 }
+  }
+  const log = jest.fn(async (input: StoredLog, transactionalEm?: EntityManager) => {
+    if (transactionVisibility && em.isInTransaction()) expect(transactionalEm).toBe(em)
     const stored = JSON.parse(JSON.stringify({ ...input, id: randomUUID() })) as StoredLog
-    logs.push(stored)
+    ;(transactionVisibility && em.isInTransaction() ? pendingLogs : logs).push(stored)
     return stored
   })
   const actionLogService = {
@@ -227,6 +276,119 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
   const documentEntity = kind === 'order' ? 'SalesOrder' : 'SalesQuote'
   beforeAll(async () => { await import('../documents') })
   beforeEach(() => { jest.clearAllMocks(); registerCommandInterceptors([]) })
+
+  it('reserves a durable scoped key in the create transaction and answers retries without new writes or effects', async () => {
+    const { bus, ctx, em, logs, actionLogService } = harness()
+    const generator = ctx.container.resolve<{ generate(): Promise<{ number: string }> }>('salesDocumentNumberGenerator')
+    const generate = jest.spyOn(generator, 'generate')
+    const keyedInput = { ...input, creationKey: 'inbox-ops:accepted-action' }
+    const created = await bus.execute(commandId, { input: keyedInput, ctx })
+    const document = em.rows.get(documentEntity)?.[0]
+    expect(document).toBeDefined()
+    expect(em.rows.get('SalesDocumentCreationKey')).toEqual([expect.objectContaining({
+      tenantId, organizationId, creationKey: keyedInput.creationKey, documentKind: kind,
+      documentId: document?.id, state: 'created',
+    })])
+    expect(em.trace[0]).toBe('begin')
+    expect(em.trace.at(-1)).toBe('commit')
+    const persist = jest.spyOn(em, 'persist')
+    const flush = jest.spyOn(em, 'flush')
+    jest.clearAllMocks()
+
+    const repeated = await bus.execute(commandId, { input: { ...keyedInput, comment: 'different payload' }, ctx })
+
+    expect(repeated.result).toEqual({ [`${kind}Id`]: document?.id, duplicate: true })
+    expect(created.result).toEqual({ [`${kind}Id`]: document?.id })
+    expect(generate).not.toHaveBeenCalled()
+    expect(persist).not.toHaveBeenCalled()
+    expect(flush).toHaveBeenCalledTimes(1)
+    expect(emitCrudSideEffects).not.toHaveBeenCalled()
+    expect((ctx.container.resolve('eventBus') as { emitEvent: jest.Mock }).emitEvent).not.toHaveBeenCalled()
+    expect(actionLogService.log).not.toHaveBeenCalled()
+    expect(logs).toHaveLength(1)
+    expect(em.rows.get(documentEntity)).toHaveLength(1)
+  })
+
+  if (kind === 'order') it('announces an original order creation once while indexing both create and redo', async () => {
+    const { bus, ctx, em, logs } = harness()
+    const created = await bus.execute(commandId, { input, ctx })
+    const originalId = em.rows.get(documentEntity)?.[0]?.id
+    expect(mockCreateForFeature).toHaveBeenCalledTimes(1)
+
+    await bus.undo(logs[0].undoToken, ctx)
+    const redone = await bus.execute(commandId, { input, ctx, redoLogEntry: logs[0] })
+
+    expect(redone.result).toEqual(created.result)
+    expect(mockCreateForFeature).toHaveBeenCalledTimes(1)
+    const createdOrders = jest.mocked(emitCrudSideEffects).mock.calls.map(([effect]) => effect)
+      .filter((effect) => effect.action === 'created' && effect.identifiers.id === originalId)
+    expect(createdOrders).toHaveLength(2)
+    expect(createdOrders.filter((effect) => effect.events?.module === 'sales' && effect.events.entity === 'order')).toHaveLength(1)
+  })
+
+  it('keeps an undone key reserved and restores its original owner on redo', async () => {
+    const { bus, ctx, em, logs } = harness()
+    const generator = ctx.container.resolve<{ generate(): Promise<{ number: string }> }>('salesDocumentNumberGenerator')
+    const generate = jest.spyOn(generator, 'generate')
+    const keyedInput = { ...input, creationKey: 'undo-replay-key' }
+    const created = await bus.execute(commandId, { input: keyedInput, ctx })
+    const original = em.rows.get(documentEntity)?.[0]
+    await bus.undo(logs[0].undoToken, ctx)
+    expect(em.rows.get(documentEntity)).toEqual([])
+    expect(em.rows.get('SalesDocumentCreationKey')).toEqual([expect.objectContaining({ documentId: original?.id, state: 'removed' })])
+    await expect(bus.execute(commandId, { input: keyedInput, ctx })).rejects.toMatchObject({
+      status: 409, body: { code: 'document_creation_key_retired' },
+    })
+
+    const redone = await bus.execute(commandId, { input: keyedInput, ctx, redoLogEntry: logs[0] })
+
+    expect(redone.result).toEqual(created.result)
+    expect(em.rows.get(documentEntity)).toEqual([expect.objectContaining({ id: original?.id })])
+    expect(em.rows.get('SalesDocumentCreationKey')).toEqual([expect.objectContaining({ documentId: original?.id, state: 'created' })])
+    expect(generate).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not disclose or reuse a key in another tenant or organization', async () => {
+    const { bus, ctx, em } = harness()
+    const keyedInput = { ...input, creationKey: 'same-opaque-key' }
+    await bus.execute(commandId, { input: keyedInput, ctx })
+    const foreignScope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const foreignCtx = { ...ctx, selectedOrganizationId: foreignScope.organizationId, organizationIds: [foreignScope.organizationId] }
+
+    const distinct = await bus.execute(commandId, { input: { ...keyedInput, ...foreignScope }, ctx: foreignCtx })
+
+    expect(distinct.result).not.toHaveProperty('duplicate')
+    const entries = em.rows.get('SalesDocumentCreationKey') ?? []
+    expect(entries).toHaveLength(2)
+    expect(entries[0]).toMatchObject({ tenantId, organizationId, creationKey: keyedInput.creationKey })
+    expect(entries[1]).toMatchObject({ ...foreignScope, creationKey: keyedInput.creationKey })
+    expect(entries[0].documentId).not.toBe(entries[1].documentId)
+  })
+
+  it('refuses reuse for another document kind before allocating or writing', async () => {
+    const { bus, ctx, em } = harness()
+    const keyedInput = { ...input, creationKey: 'one-kind-only' }
+    await bus.execute(commandId, { input: keyedInput, ctx })
+    const generator = ctx.container.resolve<{ generate(): Promise<{ number: string }> }>('salesDocumentNumberGenerator')
+    const generate = jest.spyOn(generator, 'generate')
+    const persist = jest.spyOn(em, 'persist')
+    jest.clearAllMocks()
+
+    await expect(bus.execute(`sales.${kind === 'order' ? 'quotes' : 'orders'}.create`, { input: keyedInput, ctx }))
+      .rejects.toMatchObject({ status: 409, body: { code: 'document_creation_key_conflict' } })
+
+    expect(generate).not.toHaveBeenCalled()
+    expect(persist).not.toHaveBeenCalled()
+    expect(em.rows.get('SalesDocumentCreationKey')).toHaveLength(1)
+  })
+
+  it.each([undefined, null])('preserves ordinary creation without a key (%s)', async (creationKey) => {
+    const { bus, ctx, em } = harness()
+    const created = await bus.execute(commandId, { input: { ...input, creationKey }, ctx })
+    expect(created.result).not.toHaveProperty('duplicate')
+    expect(em.rows.get(documentEntity)).toHaveLength(1)
+    expect(em.rows.get('SalesDocumentCreationKey')).toBeUndefined()
+  })
 
   async function expectReplayRefused(test: ReturnType<typeof harness>, replayInput: unknown, message?: string) {
     const { bus, ctx, em, logs, service, actionLogService } = test
@@ -347,7 +509,13 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
     expect(actionLogService.claimForRedo).toHaveBeenCalledWith(source.id)
     expect(actionLogService.markUndone).toHaveBeenCalled()
     expect(logs).toHaveLength(2)
-    expect(emitCrudSideEffects).toHaveBeenCalledTimes(2)
+    const effects = jest.mocked(emitCrudSideEffects).mock.calls.map(([effect]) => effect)
+    expect(effects.filter((effect) => effect.action === 'created')).toHaveLength(2)
+    const deleted = effects.filter((effect) => effect.action === 'deleted')
+    expect(deleted.map((effect) => effect.identifiers.id).sort()).toEqual(kind === 'order'
+      ? [em.rows.get(documentEntity)?.[0]?.id, ...captured.map((line) => line.id)].sort()
+      : [])
+    expect(deleted.every((effect) => effect.events === undefined)).toBe(true)
     expect(em.trace).not.toContain('rollback')
     await bus.undo(logs[1].undoToken, ctx)
     expect(em.rows.get(lineEntity)).toEqual([])
@@ -840,5 +1008,301 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
     ctx.replayTransactionGuard = async () => { throw new Error('[internal] replay denied') }
     await expect(bus.execute(commandId, { input, ctx, redoLogEntry: logs[0] })).rejects.toThrow('replay denied')
     expect(em.rows.get(documentEntity)).toEqual([])
+  })
+})
+
+describe.each([
+  { commandId: 'sales.invoices.create', headerKey: 'invoice', idKey: 'invoiceId', numberKey: 'invoiceNumber', entity: 'SalesInvoice', lineEntity: 'SalesInvoiceLine' },
+  { commandId: 'sales.credit_memos.create', headerKey: 'creditMemo', idKey: 'creditMemoId', numberKey: 'creditMemoNumber', entity: 'SalesCreditMemo', lineEntity: 'SalesCreditMemoLine' },
+])('billing replay through real handlers: $commandId', ({ commandId, headerKey, idKey, numberKey, entity, lineEntity }) => {
+  const billingInput = {
+    tenantId, organizationId, currencyCode: 'EUR',
+    issueDate: new Date('2026-03-01T00:00:00.000Z'), dueDate: new Date('2026-03-31T00:00:00.000Z'),
+    subtotalNetAmount: 10, subtotalGrossAmount: 12, taxTotalAmount: 2, grandTotalNetAmount: 10, grandTotalGrossAmount: 12,
+    lines: [{ name: 'Billing line', kind: 'product', quantity: 1, currencyCode: 'EUR', unitPriceNet: 10, unitPriceGross: 12, taxRate: 20, totalNetAmount: 10, totalGrossAmount: 12 }],
+  }
+
+  beforeAll(async () => { await import('../documents') })
+  beforeEach(() => { jest.clearAllMocks(); registerCommandInterceptors([]) })
+
+  async function removedDocument() {
+    const test = harness()
+    const generator = test.ctx.container.resolve<{ generate(): Promise<{ number: string }> }>('salesDocumentNumberGenerator')
+    const generate = jest.spyOn(generator, 'generate')
+    const original = await test.bus.execute<Record<string, unknown>, Record<string, string>>(commandId, { input: billingInput, ctx: test.ctx })
+    const header = { ...test.em.rows.get(entity)![0] }
+    expect(header.id).toBe(original.result[idKey])
+    expect(header[numberKey]).toBe('DOC-1')
+    expect(test.em.rows.get(lineEntity)).toHaveLength(1)
+    await test.bus.undo(test.logs[0].undoToken, test.ctx)
+    expect(test.em.rows.get(entity)).toEqual([])
+    expect(test.em.rows.get(lineEntity)).toEqual([])
+    return { ...test, original, header, generate }
+  }
+
+  it.each(['legacy payload', 'snapshot only'])('writes the original identity, number and dates without allocating on %s replay', async (format) => {
+    const { bus, ctx, em, logs, original, header, generate } = await removedDocument()
+    const source = JSON.parse(JSON.stringify(logs[0])) as StoredLog
+    if (format === 'snapshot only') delete (source.commandPayload as Row).undo
+
+    await expect(bus.execute(commandId, {
+      input: { ...billingInput, [numberKey]: 'MANUAL' }, ctx, redoLogEntry: source,
+    })).rejects.toMatchObject({ status: 403 })
+    expect(em.rows.get(entity)).toEqual([])
+
+    const redone = await bus.execute(commandId, {
+      input: { ...billingInput, issueDate: new Date('2030-01-01'), dueDate: new Date('2030-02-01') },
+      ctx, redoLogEntry: source,
+    })
+    expect(redone.result).toEqual(original.result)
+    expect(em.rows.get(entity)).toHaveLength(1)
+    expect(em.rows.get(entity)![0]).toMatchObject({
+      id: original.result[idKey], [numberKey]: header[numberKey], tenantId, organizationId,
+      issueDate: header.issueDate,
+      ...(headerKey === 'invoice' ? { dueDate: header.dueDate } : {}),
+    })
+    expect(em.rows.get(lineEntity)).toHaveLength(1)
+    expect(generate).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains real ordinary creation and allocation when no snapshot is available', async () => {
+    const { ctx, em, logs, original, generate } = await removedDocument()
+    const handler = commandRegistry.get(commandId)
+    if (!handler?.redo) throw new Error(`[internal] Missing real billing redo handler ${commandId}`)
+    const result = await handler.redo({ input: billingInput, ctx, logEntry: { ...logs[0], commandPayload: {}, snapshotAfter: null } }) as Record<string, string>
+    expect(result[idKey]).not.toBe(original.result[idKey])
+    expect(em.rows.get(entity)![0].id).toBe(result[idKey])
+    expect(generate).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['tenant', 'organization'])('rejects actual %s access before allocation or writes', async (axis) => {
+    const { ctx, em, logs, generate } = await removedDocument()
+    const handler = commandRegistry.get(commandId)
+    if (!handler?.redo) throw new Error(`[internal] Missing real billing redo handler ${commandId}`)
+    const other = randomUUID()
+    const rejectedCtx: CommandRuntimeContext = {
+      ...ctx,
+      auth: { sub: 'other-user', tenantId: axis === 'tenant' ? other : tenantId, orgId: axis === 'organization' ? other : organizationId },
+      selectedOrganizationId: axis === 'organization' ? other : organizationId,
+      organizationIds: [axis === 'organization' ? other : organizationId],
+    }
+    const writes = (['create', 'persist', 'nativeUpdate', 'nativeDelete', 'remove', 'flush', 'begin', 'commit', 'rollback', 'transactional'] as const)
+      .map((method) => jest.spyOn(em, method))
+    jest.clearAllMocks()
+    await expect(handler.redo({ input: billingInput, ctx: rejectedCtx, logEntry: logs[0] })).rejects.toMatchObject({ status: 403 })
+    expect(generate).not.toHaveBeenCalled()
+    for (const write of writes) expect(write).not.toHaveBeenCalled()
+    expect(em.rows.get(entity)).toEqual([])
+    expect(em.rows.get(lineEntity)).toEqual([])
+  })
+
+  it.each(['tenantId', 'organizationId'])('rejects a corrupt persisted %s through the real replay guard', async (field) => {
+    const { ctx, em, logs, generate } = await removedDocument()
+    const handler = commandRegistry.get(commandId)
+    if (!handler?.redo) throw new Error(`[internal] Missing real billing redo handler ${commandId}`)
+    const source = JSON.parse(JSON.stringify(logs[0])) as StoredLog
+    const graph = (source.commandPayload as { undo: { after: Record<string, Row> } }).undo.after
+    graph[headerKey][field] = randomUUID()
+    const writes = (['create', 'persist', 'nativeUpdate', 'nativeDelete', 'remove', 'flush', 'begin', 'commit', 'rollback', 'transactional'] as const)
+      .map((method) => jest.spyOn(em, method))
+    jest.clearAllMocks()
+    await expect(handler.redo({ input: billingInput, ctx, logEntry: source })).rejects.toMatchObject({ status: 400 })
+    expect(generate).not.toHaveBeenCalled()
+    for (const write of writes) expect(write).not.toHaveBeenCalled()
+    expect(em.rows.get(entity)).toEqual([])
+    expect(em.rows.get(lineEntity)).toEqual([])
+  })
+})
+
+describe.each(['order', 'quote'] as const)('caller-owned %s create through real command and data-engine boundaries', (kind) => {
+  const commandId = `sales.${kind}s.create`
+  const documentEntity = kind === 'order' ? 'SalesOrder' : 'SalesQuote'
+  const lineEntity = kind === 'order' ? 'SalesOrderLine' : 'SalesQuoteLine'
+  beforeAll(async () => { await import('../documents') })
+  beforeEach(() => {
+    jest.clearAllMocks()
+    registerCommandInterceptors([])
+    jest.mocked(emitCrudSideEffects).mockImplementation(jest.requireActual('@open-mercato/shared/lib/commands/helpers').emitCrudSideEffects)
+  })
+  afterEach(() => { jest.mocked(emitCrudSideEffects).mockReset(); registerCommandInterceptors([]) })
+
+  function fixture() {
+    const fixture = harness(undefined, true)
+    const { ctx, em } = fixture
+    const dataEngine = new DefaultDataEngine(em as unknown as EntityManager, ctx.container)
+    ctx.container.register('dataEngine', asValue(dataEngine))
+    const eventBus = ctx.container.resolve<{ emitEvent: jest.Mock }>('eventBus')
+    eventBus.emitEvent.mockResolvedValue(undefined)
+    const scopes: Array<{ complete: jest.SpyInstance; engine: DefaultDataEngine }> = []
+    const createScope = dataEngine.createCommandTransactionScope.bind(dataEngine)
+    jest.spyOn(dataEngine, 'createCommandTransactionScope').mockImplementation((manager, container) => {
+      const scope = createScope(manager, container)
+      scopes.push({ complete: jest.spyOn(scope, 'complete'), engine: scope.dataEngine as DefaultDataEngine })
+      return scope
+    })
+    const admitted = jest.fn(async (manager: EntityManager, finalInput: unknown) => {
+      expect(manager).toBe(em)
+      expect(em.isInTransaction()).toBe(true)
+      expect(finalInput).toEqual(expect.objectContaining({ tenantId, organizationId, externalReference: 'final intercepted input' }))
+      em.trace.push('admitted')
+    })
+    ctx.beforeTransactionalWrite = admitted
+    registerCommandInterceptors([{ moduleId: 'sales', interceptors: [{
+      id: 'sales.test-final-create-input', targetCommand: commandId,
+      beforeExecute: async () => ({ modifiedInput: { externalReference: 'final intercepted input' } }),
+    }] }])
+    const data = { ...input, creationKey: `caller-${kind}`, lines: input.lines.map((line) => ({ ...line, customFields: { label: 'scoped' } })) }
+    const createdEvents = () => eventBus.emitEvent.mock.calls.filter(([name]) => name === `sales.${kind}.created`)
+    const indexedIds = () => eventBus.emitEvent.mock.calls.filter(([name]) => name === 'query_index.upsert_one').map(([, payload]) => payload.recordId)
+    return { ...fixture, dataEngine, eventBus, scopes, admitted, data, createdEvents, indexedIds }
+  }
+
+  describe.each(['token', 'without-token'] as const)('%s caller', (mode) => {
+    it.each([['commit', true], ['rollback', true], ['bulk', true], ['commit', false], ['rollback', false], ['bulk', false]] as const)('captures the addressless graph and isolates effects until %s with key:%s', async (outcome, keyed) => {
+      const { bus, ctx, em, logs, actionLogService, data, dataEngine, eventBus, scopes, admitted, createdEvents, indexedIds } = fixture()
+      if (outcome === 'bulk') ctx.bulkImport = { skipEvents: true, skipReindex: true, skipNotifications: true }
+      let createdId = ''
+      let undoToken = ''
+      const run = async () => {
+        const callerCtx = { ...ctx, transactionalEm: em as unknown as EntityManager,
+          ...(mode === 'token' ? { transactionLifetime: getTransactionLifetime(em as unknown as EntityManager)! } : {}),
+        }
+        const execution = await bus.execute<Record<string, unknown>, Record<string, string>>(commandId, { input: { ...data, creationKey: keyed ? data.creationKey : undefined }, ctx: callerCtx })
+        createdId = execution.result[`${kind}Id`]
+        const provisional = await actionLogService.log.mock.results[0].value as StoredLog
+        undoToken = provisional.undoToken
+        expect(provisional.commandPayload).toEqual(expect.objectContaining({ undo: expect.objectContaining({ after: expect.objectContaining({
+          [kind]: expect.objectContaining({ id: createdId, tenantId, organizationId }),
+          lines: expect.arrayContaining([expect.objectContaining({ name: 'priced' }), expect.objectContaining({ name: 'manual' })]),
+        }) }) }))
+        expect(em.rows.get(documentEntity)?.[0]).toEqual(expect.objectContaining({ externalReference: 'final intercepted input' }))
+        expect(undoToken).toBeTruthy()
+        expect(actionLogService.log.mock.calls[0][1]).toBe(em)
+        expect(logs).toHaveLength(0)
+        expect(createdEvents()).toHaveLength(0)
+        expect(indexedIds()).toHaveLength(0)
+        expect(mockCreateForFeature).not.toHaveBeenCalled()
+        expect(scopes).toHaveLength(1)
+        expect(scopes[0].complete).not.toHaveBeenCalled()
+        if (keyed) expect(em.trace.indexOf('admitted')).toBeLessThan(em.trace.indexOf('key-lock'))
+        else expect(em.trace).not.toContain('key-lock')
+        expect(em.trace).toContain('fork:transaction')
+        if (outcome === 'rollback') throw new Error('caller rolls back')
+      }
+      if (mode === 'token') {
+        const execution = withAtomicFlush(em as unknown as EntityManager, [run], { transaction: true })
+        if (outcome === 'rollback') await expect(execution).rejects.toThrow('caller rolls back')
+        else await execution
+      } else {
+        await em.begin()
+        if (outcome === 'rollback') { await expect(run()).rejects.toThrow('caller rolls back'); await em.rollback() }
+        else { await run(); await em.commit() }
+      }
+      expect(admitted).toHaveBeenCalledTimes(1)
+      if (outcome === 'rollback') {
+        expect(em.rows.get(documentEntity) ?? []).toHaveLength(0)
+        expect(em.rows.get(lineEntity) ?? []).toHaveLength(0)
+        expect(logs).toHaveLength(0)
+        expect(createdEvents()).toHaveLength(0)
+        expect(indexedIds()).toHaveLength(0)
+        expect(mockCreateForFeature).not.toHaveBeenCalled()
+        for (const scope of scopes) await scope.engine.flushOrmEntityChanges()
+        await dataEngine.flushOrmEntityChanges()
+        expect(indexedIds()).toHaveLength(0)
+        return
+      }
+      expect(logs).toHaveLength(1)
+      expect(scopes[0].complete).toHaveBeenCalledTimes(1)
+      expect(scopes[0].complete).toHaveBeenCalledWith('committed', ctx.bulkImport)
+      await expect(scopes[0].complete.mock.results[0].value).resolves.toBeUndefined()
+      expect(createdEvents()).toHaveLength(outcome === 'bulk' ? 0 : 1)
+      const expectedIds = [createdId, ...(em.rows.get(lineEntity) ?? []).map((row) => row.id)].sort()
+      expect(indexedIds().sort()).toEqual(outcome === 'bulk' ? [] : expectedIds)
+      expect(mockCreateForFeature).toHaveBeenCalledTimes(outcome === 'bulk' ? 0 : 1)
+      const calls = eventBus.emitEvent.mock.calls.length
+      await dataEngine.flushOrmEntityChanges()
+      expect(eventBus.emitEvent.mock.calls).toHaveLength(calls)
+      await bus.undo(undoToken, ctx)
+      expect(em.rows.get(documentEntity) ?? []).toHaveLength(0)
+      expect(em.rows.get(lineEntity) ?? []).toHaveLength(0)
+    })
+
+    it.each(['commit', 'rollback'] as const)('admits a duplicate without allocating, logging or leaking another creation on %s', async (outcome) => {
+      const { bus, ctx, em, logs, data, admitted, createdEvents, indexedIds, dataEngine } = fixture()
+      const first = await bus.execute<Record<string, unknown>, Record<string, string>>(commandId, { input: data, ctx })
+      const generate = jest.spyOn(ctx.container.resolve<{ generate(): Promise<{ number: string }> }>('salesDocumentNumberGenerator'), 'generate')
+      const eventsBefore = createdEvents().length
+      const indexesBefore = indexedIds().length
+      admitted.mockClear()
+      const run = async () => {
+        const repeated = await bus.execute(commandId, { input: data, ctx: { ...ctx, transactionalEm: em as unknown as EntityManager,
+          ...(mode === 'token' ? { transactionLifetime: getTransactionLifetime(em as unknown as EntityManager)! } : {}),
+        } })
+        expect(repeated.result).toEqual({ [`${kind}Id`]: first.result[`${kind}Id`], duplicate: true })
+        if (outcome === 'rollback') throw new Error('duplicate caller rollback')
+      }
+      if (mode === 'token') {
+        const execution = withAtomicFlush(em as unknown as EntityManager, [run], { transaction: true })
+        if (outcome === 'rollback') await expect(execution).rejects.toThrow('duplicate caller rollback')
+        else await execution
+      } else {
+        await em.begin()
+        if (outcome === 'rollback') { await expect(run()).rejects.toThrow('duplicate caller rollback'); await em.rollback() }
+        else { await run(); await em.commit() }
+      }
+      expect(admitted).toHaveBeenCalledTimes(1)
+      expect(generate).not.toHaveBeenCalled()
+      expect(logs).toHaveLength(1)
+      await dataEngine.flushOrmEntityChanges()
+      expect(createdEvents()).toHaveLength(eventsBefore)
+      expect(indexedIds()).toHaveLength(indexesBefore)
+    })
+
+    it('rejects admission before locking, numbering, persistence or logging', async () => {
+      const { bus, ctx, em, data, createdEvents, indexedIds, actionLogService } = fixture()
+      const denied = new Error('transaction admission denied')
+      const originalAdmission = ctx.beforeTransactionalWrite!
+      ctx.beforeTransactionalWrite = async (manager, finalInput) => { await originalAdmission(manager, finalInput); throw denied }
+      const generate = jest.spyOn(ctx.container.resolve<{ generate(): Promise<{ number: string }> }>('salesDocumentNumberGenerator'), 'generate')
+      const persist = jest.spyOn(em, 'persist')
+      const run = () => bus.execute(commandId, { input: data, ctx: { ...ctx, transactionalEm: em as unknown as EntityManager,
+        ...(mode === 'token' ? { transactionLifetime: getTransactionLifetime(em as unknown as EntityManager)! } : {}),
+      } })
+      if (mode === 'token') await expect(withAtomicFlush(em as unknown as EntityManager, [async () => { await run() }], { transaction: true })).rejects.toBe(denied)
+      else { await em.begin(); await expect(run()).rejects.toBe(denied); await em.rollback() }
+      expect(em.trace).not.toContain('key-lock')
+      expect(generate).not.toHaveBeenCalled()
+      expect(persist).not.toHaveBeenCalled()
+      expect(actionLogService.log).not.toHaveBeenCalled()
+      expect(createdEvents()).toHaveLength(0)
+      expect(indexedIds()).toHaveLength(0)
+      expect(mockCreateForFeature).not.toHaveBeenCalled()
+    })
+
+    it('keeps its completion queue separate from work queued by a later command', async () => {
+      const { bus, ctx, em, data, dataEngine, indexedIds, createdEvents } = fixture()
+      const laterId = randomUUID()
+      let createdId = ''
+      const run = async () => {
+        const execution = await bus.execute<Record<string, unknown>, Record<string, string>>(commandId, { input: data, ctx: {
+          ...ctx, transactionalEm: em as unknown as EntityManager,
+          ...(mode === 'token' ? { transactionLifetime: getTransactionLifetime(em as unknown as EntityManager)! } : {}),
+        } })
+        createdId = execution.result[`${kind}Id`]
+        dataEngine.markOrmEntityChange({ action: 'updated', entity: { id: laterId }, identifiers: { id: laterId, tenantId, organizationId },
+          indexer: { entityType: 'sales:later-command' },
+        })
+      }
+      if (mode === 'token') await withAtomicFlush(em as unknown as EntityManager, [run], { transaction: true })
+      else { await em.begin(); await run(); await em.commit() }
+      const ownIds = [createdId, ...(em.rows.get(lineEntity) ?? []).map((row) => row.id)].sort()
+      expect(indexedIds().sort()).toEqual(ownIds)
+      expect(createdEvents()).toHaveLength(1)
+      await dataEngine.flushOrmEntityChanges()
+      expect(indexedIds().sort()).toEqual([...ownIds, laterId].sort())
+      expect(createdEvents()).toHaveLength(1)
+      await dataEngine.flushOrmEntityChanges()
+      expect(indexedIds()).toHaveLength(ownIds.length + 1)
+    })
   })
 })
