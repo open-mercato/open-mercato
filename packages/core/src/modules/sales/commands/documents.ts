@@ -9939,8 +9939,14 @@ function placeOrderLine(
  *
  * All-or-nothing: a refusal on any line or delete aborts the whole batch.
  */
+// Internal command option. Keep header changes out of the public line-edit body.
+const bulkOrderChangesSchema = z.object({
+  expectedDeliveryAt: z.coerce.date().optional(),
+  noteAdditions: z.array(z.string().trim().min(1).max(4000)),
+});
+
 const orderLineBulkUpsertCommand: CommandHandler<
-  { body?: Record<string, unknown>; query?: Record<string, unknown> },
+  { body?: Record<string, unknown>; query?: Record<string, unknown>; orderChanges?: z.input<typeof bulkOrderChangesSchema> },
   { orderId: string; lineIds: string[] }
 > = {
   id: "sales.orders.lines.upsert_many",
@@ -10130,6 +10136,13 @@ const orderLineBulkUpsertCommand: CommandHandler<
         replaySnapshots: readOmnibusReplaySnapshots(ctx),
       });
       applyOrderTotals(order, calculation.totals, calculation.lines.length);
+      if (input.orderChanges) {
+        const { expectedDeliveryAt, noteAdditions } = bulkOrderChangesSchema.parse(input.orderChanges);
+        if (expectedDeliveryAt) order.expectedDeliveryAt = expectedDeliveryAt;
+        if (noteAdditions.length) {
+          order.comments = z.string().max(4000).parse([order.comments, ...noteAdditions].filter(Boolean).join("\n"));
+        }
+      }
       return { result: { orderId: order.id, lineIds }, calculation };
     });
   },
