@@ -15,6 +15,8 @@ import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/qu
  * rows for the record and must remove, not rewrite, them while the parent is deleted.
  */
 
+export const integrationMeta = { dependsOnModules: ['query_index', 'customers', 'search'] }
+
 const PERSON_PROFILE = 'customers:customer_person_profile'
 const REINDEX_TIMEOUT_MS = 90_000
 
