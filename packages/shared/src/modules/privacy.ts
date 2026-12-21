@@ -403,16 +403,18 @@ export const privacyDataClassSchema = z
     }
   })
 
+const retentionNonEmptyString = z.string().refine((value) => value.trim().length > 0, 'Must not be blank')
+
 export const privacyOperationalRetentionScheduleSchema = z.object({
-  key: z.string().trim().min(1),
-  queue: z.string().trim().min(1).optional(),
-  name: z.string().trim().min(1),
+  key: retentionNonEmptyString,
+  queue: retentionNonEmptyString.optional(),
+  name: retentionNonEmptyString,
   description: z.string().optional(),
-  cron: z.string().trim().min(1).optional(),
-  timezone: z.string().trim().min(1).optional(),
+  cron: retentionNonEmptyString.optional(),
+  timezone: retentionNonEmptyString.optional(),
   targetPayload: z.record(z.string(), z.unknown()).optional(),
-  tables: z.array(z.string().regex(TABLE_NAME, 'table name must be snake_case')).min(1),
-  envVars: z.array(z.string().trim().min(1)).optional(),
+  tables: z.array(z.string().regex(TABLE_NAME, 'Expected a snake_case SQL identifier')).min(1),
+  envVars: z.array(retentionNonEmptyString).optional(),
 })
 
 export type PrivacyOperationalRetentionScheduleDeclaration = z.infer<typeof privacyOperationalRetentionScheduleSchema>
