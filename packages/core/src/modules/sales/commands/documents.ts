@@ -337,7 +337,7 @@ async function runKeyedDocumentCreate<TResult extends object>(
       }
     }
     const documentId = creationKey && !replayed ? randomUUID() : undefined;
-    if (documentId) {
+    if (creationKey && documentId) {
       await beforeClaim();
       await recordDocumentCreationKey(em, { ...creationKey, documentKind, documentId });
     }
