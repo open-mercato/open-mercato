@@ -1,6 +1,10 @@
 /** @jest-environment node */
 import { POST } from '@open-mercato/core/modules/shipping_carriers/api/cancel/route'
-import { CarrierShipmentNotFoundError } from '@open-mercato/core/modules/shipping_carriers/lib/shipping-service'
+import {
+  CarrierShipmentNotFoundError,
+  ShipmentCancelInProgressError,
+} from '@open-mercato/core/modules/shipping_carriers/lib/shipping-service'
+import { ShipmentCancelNotAllowedError } from '@open-mercato/core/modules/shipping_carriers/lib/status-sync'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
@@ -57,6 +61,28 @@ function createNotFoundErrorFromSeparateBundle(): Error {
   if (!separateCopy) throw new Error('[internal] shipping-service did not load')
   const error = new separateCopy.CarrierShipmentNotFoundError()
   expect(error).not.toBeInstanceOf(CarrierShipmentNotFoundError)
+  return error
+}
+
+function createCancelInProgressErrorFromSeparateBundle(): Error {
+  let separateCopy: typeof import('@open-mercato/core/modules/shipping_carriers/lib/shipping-service') | undefined
+  jest.isolateModules(() => {
+    separateCopy = jest.requireActual('@open-mercato/core/modules/shipping_carriers/lib/shipping-service')
+  })
+  if (!separateCopy) throw new Error('[internal] shipping-service did not load')
+  const error = new separateCopy.ShipmentCancelInProgressError(shipmentId)
+  expect(error).not.toBeInstanceOf(ShipmentCancelInProgressError)
+  return error
+}
+
+function createCancelNotAllowedErrorFromSeparateBundle(status: string): Error {
+  let separateCopy: typeof import('@open-mercato/core/modules/shipping_carriers/lib/status-sync') | undefined
+  jest.isolateModules(() => {
+    separateCopy = jest.requireActual('@open-mercato/core/modules/shipping_carriers/lib/status-sync')
+  })
+  if (!separateCopy) throw new Error('[internal] status-sync did not load')
+  const error = new separateCopy.ShipmentCancelNotAllowedError(status)
+  expect(error).not.toBeInstanceOf(ShipmentCancelNotAllowedError)
   return error
 }
 
@@ -141,5 +167,47 @@ describe('shipping carrier cancel route', () => {
 
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ error: 'Shipment not found' })
+  })
+
+  it('returns 409 conflict when another cancellation is already in progress', async () => {
+    cancelShipmentMock.mockRejectedValueOnce(new ShipmentCancelInProgressError(shipmentId))
+
+    const response = await POST(createMockRequest(validCancelPayload))
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({
+      error: 'Shipment cancellation is already in progress',
+      code: 'cancel_in_progress',
+    })
+    expect(translateMock).toHaveBeenCalledWith(
+      'shipping_carriers.errors.cancelInProgress',
+      'Shipment cancellation is already in progress',
+    )
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
+  })
+
+  it('returns 409 when the cancel-in-progress error comes from a separately bundled copy of the service', async () => {
+    cancelShipmentMock.mockRejectedValueOnce(createCancelInProgressErrorFromSeparateBundle())
+
+    const response = await POST(createMockRequest(validCancelPayload))
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({
+      error: 'Shipment cancellation is already in progress',
+      code: 'cancel_in_progress',
+    })
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 when the shipment is already cancelled (including cross-bundle error)', async () => {
+    cancelShipmentMock.mockRejectedValueOnce(createCancelNotAllowedErrorFromSeparateBundle('cancelled'))
+
+    const response = await POST(createMockRequest(validCancelPayload))
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual({
+      error: 'Shipment cannot be cancelled in its current status: cancelled',
+    })
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 })

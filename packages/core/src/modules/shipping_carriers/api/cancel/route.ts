@@ -6,7 +6,11 @@ import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/mo
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { isCarrierShipmentNotFoundError, type ShippingCarrierService } from '../../lib/shipping-service'
+import {
+  isCarrierShipmentNotFoundError,
+  isShipmentCancelInProgressError,
+  type ShippingCarrierService,
+} from '../../lib/shipping-service'
 import { isShipmentCancelNotAllowedError } from '../../lib/status-sync'
 import { shippingCarrierUpstreamErrorResponse } from '../../lib/upstream-error-response'
 import { cancelShipmentSchema } from '../../data/validators'
@@ -87,6 +91,16 @@ export async function POST(req: Request) {
 
     return NextResponse.json(result)
   } catch (error: unknown) {
+    if (isShipmentCancelInProgressError(error)) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          error: translate('shipping_carriers.errors.cancelInProgress', 'Shipment cancellation is already in progress'),
+          code: 'cancel_in_progress',
+        },
+        { status: 409 },
+      )
+    }
     if (isShipmentCancelNotAllowedError(error)) {
       return NextResponse.json({ error: error.message }, { status: 422 })
     }
@@ -108,6 +122,7 @@ export const openApi = {
       responses: [
         { status: 200, description: 'Shipment cancelled' },
         { status: 404, description: 'Shipment not found' },
+        { status: 409, description: 'Another cancellation request for this shipment is already in progress' },
         { status: 422, description: 'Validation failed or shipment cannot be cancelled in its current status' },
         { status: 502, description: 'Provider upstream error' },
       ],

@@ -3,7 +3,13 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CredentialsService } from '../../../integrations/lib/credentials-service'
 import { CarrierShipment } from '../../data/entities'
-import { CarrierShipmentNotFoundError, createShippingCarrierService } from '../shipping-service'
+import { AdvisoryLockUnavailableError, withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
+import {
+  CarrierShipmentNotFoundError,
+  createShippingCarrierService,
+  isShipmentCancelInProgressError,
+  ShipmentCancelInProgressError,
+} from '../shipping-service'
 import { ShipmentCancelNotAllowedError } from '../status-sync'
 
 const chance = new Chance()
@@ -11,6 +17,14 @@ const chance = new Chance()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
+
+jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/db/advisoryLock')
+  return {
+    ...actual,
+    withAdvisoryXactLock: jest.fn(),
+  }
+})
 
 jest.mock('../adapter-registry', () => ({
   getShippingAdapter: jest.fn(),
@@ -26,6 +40,7 @@ import { emitShippingEvent } from '../../events'
 
 const mockFindOne = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
 const mockGetAdapter = getShippingAdapter as jest.MockedFunction<typeof getShippingAdapter>
+const mockWithAdvisoryXactLock = withAdvisoryXactLock as jest.MockedFunction<typeof withAdvisoryXactLock>
 
 const makeScope = () => ({
   organizationId: chance.guid(),
@@ -56,9 +71,11 @@ const makeCredentialsService = () => ({
 
 const makeEm = () => {
   const tx = { flush: jest.fn().mockResolvedValue(undefined) }
+  const transactional = jest.fn(async (run: (txEm: EntityManager) => Promise<unknown>) => run(tx as unknown as EntityManager))
+  mockWithAdvisoryXactLock.mockImplementation(async (_em, _key, run) => transactional(run) as any)
   return {
     flush: jest.fn().mockResolvedValue(undefined),
-    transactional: jest.fn(async (run: (txEm: EntityManager) => Promise<void>) => run(tx as unknown as EntityManager)),
+    transactional,
     tx,
   }
 }
@@ -301,7 +318,14 @@ describe('ShippingCarrierService.cancelShipment concurrent updates', () => {
 
       const cancellation = service.cancelShipment(input)
       await started.promise
-      expect(em.transactional).not.toHaveBeenCalled()
+      expect(mockFindOne).not.toHaveBeenCalledWith(
+        expect.anything(),
+        CarrierShipment,
+        expect.anything(),
+        expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE }),
+        expect.anything(),
+      )
+      expect(em.tx.flush).not.toHaveBeenCalled()
       current.unifiedStatus = status
       carrierResponse.resolve({ status: 'cancelled' })
 
@@ -320,9 +344,10 @@ describe('ShippingCarrierService.cancelShipment concurrent updates', () => {
     const flushed = deferred<void>()
     const commit = deferred<void>()
     em.transactional.mockImplementation(async (run) => {
-      await run(em.tx as unknown as EntityManager)
+      const result = await run(em.tx as unknown as EntityManager)
       flushed.resolve()
       await commit.promise
+      return result
     })
 
     const cancellation = service.cancelShipment(input)
@@ -331,7 +356,11 @@ describe('ShippingCarrierService.cancelShipment concurrent updates', () => {
       cancellation.then(() => { throw new Error('Cancellation completed before the locked transaction') }),
     ])
 
-    expect(em.transactional).toHaveBeenCalledWith(expect.any(Function), { clear: true })
+    expect(mockWithAdvisoryXactLock).toHaveBeenCalledWith(
+      em,
+      `shipping_carriers:cancel:${scope.tenantId}:${scope.organizationId}:${input.shipmentId}`,
+      expect.any(Function),
+    )
     expect(mockFindOne).toHaveBeenLastCalledWith(
       em.tx,
       CarrierShipment,
@@ -367,6 +396,57 @@ describe('ShippingCarrierService.cancelShipment concurrent updates', () => {
     })
 
     await expect(service.cancelShipment(input)).rejects.toThrow('commit failed')
+    expect(mockEmitEvent).not.toHaveBeenCalled()
+  })
+
+  it('throws ShipmentCancelInProgressError without calling the adapter or emitting when the advisory lock deadline expires', async () => {
+    const { scope, input, adapter, service } = makeHarness()
+    const lockKey = `shipping_carriers:cancel:${scope.tenantId}:${scope.organizationId}:${input.shipmentId}`
+    mockWithAdvisoryXactLock.mockRejectedValueOnce(new AdvisoryLockUnavailableError('deadline', lockKey))
+
+    const error = await service.cancelShipment(input).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ShipmentCancelInProgressError)
+    expect(isShipmentCancelInProgressError(error)).toBe(true)
+    expect((error as ShipmentCancelInProgressError).shipmentId).toBe(input.shipmentId)
+    expect(adapter.cancelShipment).not.toHaveBeenCalled()
+    expect(mockEmitEvent).not.toHaveBeenCalled()
+  })
+
+  it.each(['transient_db', 'commit_unknown'] as const)(
+    'propagates AdvisoryLockUnavailableError(%s) unchanged without converting it to ShipmentCancelInProgressError',
+    async (reason) => {
+      const { scope, input, service } = makeHarness()
+      const lockKey = `shipping_carriers:cancel:${scope.tenantId}:${scope.organizationId}:${input.shipmentId}`
+      const cause = new Error(`db failure: ${reason}`)
+      mockWithAdvisoryXactLock.mockRejectedValueOnce(new AdvisoryLockUnavailableError(reason, lockKey, cause))
+
+      const error = await service.cancelShipment(input).catch((caught: unknown) => caught)
+
+      expect(error).toBeInstanceOf(AdvisoryLockUnavailableError)
+      expect(isShipmentCancelInProgressError(error)).toBe(false)
+      expect((error as AdvisoryLockUnavailableError).reason).toBe(reason)
+      expect(mockEmitEvent).not.toHaveBeenCalled()
+    },
+  )
+
+  it('refuses a shipment already cancelled before calling resolveAdapter or the carrier', async () => {
+    const scope = makeScope()
+    const input = { ...makeCancelInput(), ...scope }
+    const cancelled = makeShipment({ id: input.shipmentId, unifiedStatus: 'cancelled', ...scope })
+    const em = makeEm()
+    const adapter = makeAdapter()
+    const credentials = makeCredentialsService()
+    mockFindOne.mockResolvedValueOnce(cancelled as CarrierShipment)
+    mockGetAdapter.mockReturnValue(adapter)
+    const service = createShippingCarrierService({
+      em: em as unknown as EntityManager,
+      integrationCredentialsService: credentials as unknown as CredentialsService,
+    })
+
+    await expect(service.cancelShipment(input)).rejects.toBeInstanceOf(ShipmentCancelNotAllowedError)
+    expect(credentials.resolve).not.toHaveBeenCalled()
+    expect(adapter.cancelShipment).not.toHaveBeenCalled()
     expect(mockEmitEvent).not.toHaveBeenCalled()
   })
 })
