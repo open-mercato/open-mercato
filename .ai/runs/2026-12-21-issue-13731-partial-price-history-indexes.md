@@ -49,5 +49,5 @@ Convert three nullable composite indexes on `catalog_price_history_entries` (`ca
 
 ### Phase 2: Tests and verification
 
-- [ ] 2.1 Update schema tests and add migration verification tests
-- [ ] 2.2 Run PostgreSQL verification and validation gate
+- [x] 2.1 Update schema tests and add migration verification tests — 4b208411883
+- [x] 2.2 Run PostgreSQL verification and validation gate — 4b208411883
