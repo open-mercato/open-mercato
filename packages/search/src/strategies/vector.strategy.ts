@@ -12,6 +12,9 @@ import { searchDebugWarn } from '../lib/debug'
 import { plaintextSearchFields } from '../lib/plaintext-fields'
 import { STRATEGY_AVAILABILITY_CACHE_KEY, type StrategyAvailabilityCacheKey } from '../service'
 
+/** @internal Marks an explicit vector opt-out returned by a configured source. */
+export const VECTOR_SOURCE_EXCLUDED = Symbol('vectorSourceExcluded')
+
 /**
  * Embedding service interface - minimal subset needed by VectorSearchStrategy.
  */
@@ -139,6 +142,11 @@ export class VectorSearchStrategy implements SearchStrategy {
   }
 
   async index(record: IndexableRecord): Promise<void> {
+    if (VECTOR_SOURCE_EXCLUDED in record) {
+      await this.delete(record.entityId as EntityId, record.recordId, record.tenantId)
+      return
+    }
+
     await this.ensureReady()
     // Use text from buildSource if available, otherwise fall back to generic extraction
     const textContent = record.text !== undefined
