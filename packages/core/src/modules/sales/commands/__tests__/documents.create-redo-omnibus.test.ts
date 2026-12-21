@@ -2,6 +2,7 @@ import { readOmnibusPresentedPrices } from '../../../catalog/lib/omnibusPresente
 import { randomUUID } from 'crypto'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands/types'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
@@ -840,5 +841,108 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
     ctx.replayTransactionGuard = async () => { throw new Error('[internal] replay denied') }
     await expect(bus.execute(commandId, { input, ctx, redoLogEntry: logs[0] })).rejects.toThrow('replay denied')
     expect(em.rows.get(documentEntity)).toEqual([])
+  })
+})
+
+describe.each([
+  { commandId: 'sales.invoices.create', headerKey: 'invoice', idKey: 'invoiceId', numberKey: 'invoiceNumber', entity: 'SalesInvoice', lineEntity: 'SalesInvoiceLine' },
+  { commandId: 'sales.credit_memos.create', headerKey: 'creditMemo', idKey: 'creditMemoId', numberKey: 'creditMemoNumber', entity: 'SalesCreditMemo', lineEntity: 'SalesCreditMemoLine' },
+])('billing replay through real handlers: $commandId', ({ commandId, headerKey, idKey, numberKey, entity, lineEntity }) => {
+  const billingInput = {
+    tenantId, organizationId, currencyCode: 'EUR',
+    issueDate: new Date('2026-03-01T00:00:00.000Z'), dueDate: new Date('2026-03-31T00:00:00.000Z'),
+    subtotalNetAmount: 10, subtotalGrossAmount: 12, taxTotalAmount: 2, grandTotalNetAmount: 10, grandTotalGrossAmount: 12,
+    lines: [{ name: 'Billing line', kind: 'product', quantity: 1, currencyCode: 'EUR', unitPriceNet: 10, unitPriceGross: 12, taxRate: 20, totalNetAmount: 10, totalGrossAmount: 12 }],
+  }
+
+  beforeAll(async () => { await import('../documents') })
+  beforeEach(() => { jest.clearAllMocks(); registerCommandInterceptors([]) })
+
+  async function removedDocument() {
+    const test = harness()
+    const generator = test.ctx.container.resolve<{ generate(): Promise<{ number: string }> }>('salesDocumentNumberGenerator')
+    const generate = jest.spyOn(generator, 'generate')
+    const original = await test.bus.execute<Record<string, unknown>, Record<string, string>>(commandId, { input: billingInput, ctx: test.ctx })
+    const header = { ...test.em.rows.get(entity)![0] }
+    expect(header.id).toBe(original.result[idKey])
+    expect(header[numberKey]).toBe('DOC-1')
+    expect(test.em.rows.get(lineEntity)).toHaveLength(1)
+    await test.bus.undo(test.logs[0].undoToken, test.ctx)
+    expect(test.em.rows.get(entity)).toEqual([])
+    expect(test.em.rows.get(lineEntity)).toEqual([])
+    return { ...test, original, header, generate }
+  }
+
+  it.each(['legacy payload', 'snapshot only'])('writes the original identity, number and dates without allocating on %s replay', async (format) => {
+    const { bus, ctx, em, logs, original, header, generate } = await removedDocument()
+    const source = JSON.parse(JSON.stringify(logs[0])) as StoredLog
+    if (format === 'snapshot only') delete (source.commandPayload as Row).undo
+
+    await expect(bus.execute(commandId, {
+      input: { ...billingInput, [numberKey]: 'MANUAL' }, ctx, redoLogEntry: source,
+    })).rejects.toMatchObject({ status: 403 })
+    expect(em.rows.get(entity)).toEqual([])
+
+    const redone = await bus.execute(commandId, {
+      input: { ...billingInput, issueDate: new Date('2030-01-01'), dueDate: new Date('2030-02-01') },
+      ctx, redoLogEntry: source,
+    })
+    expect(redone.result).toEqual(original.result)
+    expect(em.rows.get(entity)).toHaveLength(1)
+    expect(em.rows.get(entity)![0]).toMatchObject({
+      id: original.result[idKey], [numberKey]: header[numberKey], tenantId, organizationId,
+      issueDate: header.issueDate,
+      ...(headerKey === 'invoice' ? { dueDate: header.dueDate } : {}),
+    })
+    expect(em.rows.get(lineEntity)).toHaveLength(1)
+    expect(generate).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains real ordinary creation and allocation when no snapshot is available', async () => {
+    const { ctx, em, logs, original, generate } = await removedDocument()
+    const handler = commandRegistry.get(commandId)
+    if (!handler?.redo) throw new Error(`[internal] Missing real billing redo handler ${commandId}`)
+    const result = await handler.redo({ input: billingInput, ctx, logEntry: { ...logs[0], commandPayload: {}, snapshotAfter: null } }) as Record<string, string>
+    expect(result[idKey]).not.toBe(original.result[idKey])
+    expect(em.rows.get(entity)![0].id).toBe(result[idKey])
+    expect(generate).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['tenant', 'organization'])('rejects actual %s access before allocation or writes', async (axis) => {
+    const { ctx, em, logs, generate } = await removedDocument()
+    const handler = commandRegistry.get(commandId)
+    if (!handler?.redo) throw new Error(`[internal] Missing real billing redo handler ${commandId}`)
+    const other = randomUUID()
+    const rejectedCtx: CommandRuntimeContext = {
+      ...ctx,
+      auth: { sub: 'other-user', tenantId: axis === 'tenant' ? other : tenantId, orgId: axis === 'organization' ? other : organizationId },
+      selectedOrganizationId: axis === 'organization' ? other : organizationId,
+      organizationIds: [axis === 'organization' ? other : organizationId],
+    }
+    const writes = (['create', 'persist', 'nativeUpdate', 'nativeDelete', 'remove', 'flush', 'begin', 'commit', 'rollback', 'transactional'] as const)
+      .map((method) => jest.spyOn(em, method))
+    jest.clearAllMocks()
+    await expect(handler.redo({ input: billingInput, ctx: rejectedCtx, logEntry: logs[0] })).rejects.toMatchObject({ status: 403 })
+    expect(generate).not.toHaveBeenCalled()
+    for (const write of writes) expect(write).not.toHaveBeenCalled()
+    expect(em.rows.get(entity)).toEqual([])
+    expect(em.rows.get(lineEntity)).toEqual([])
+  })
+
+  it.each(['tenantId', 'organizationId'])('rejects a corrupt persisted %s through the real replay guard', async (field) => {
+    const { ctx, em, logs, generate } = await removedDocument()
+    const handler = commandRegistry.get(commandId)
+    if (!handler?.redo) throw new Error(`[internal] Missing real billing redo handler ${commandId}`)
+    const source = JSON.parse(JSON.stringify(logs[0])) as StoredLog
+    const graph = (source.commandPayload as { undo: { after: Record<string, Row> } }).undo.after
+    graph[headerKey][field] = randomUUID()
+    const writes = (['create', 'persist', 'nativeUpdate', 'nativeDelete', 'remove', 'flush', 'begin', 'commit', 'rollback', 'transactional'] as const)
+      .map((method) => jest.spyOn(em, method))
+    jest.clearAllMocks()
+    await expect(handler.redo({ input: billingInput, ctx, logEntry: source })).rejects.toMatchObject({ status: 400 })
+    expect(generate).not.toHaveBeenCalled()
+    for (const write of writes) expect(write).not.toHaveBeenCalled()
+    expect(em.rows.get(entity)).toEqual([])
+    expect(em.rows.get(lineEntity)).toEqual([])
   })
 })
