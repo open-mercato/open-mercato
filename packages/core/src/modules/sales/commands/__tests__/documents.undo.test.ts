@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands/types'
 import { asValue, createContainer } from 'awilix'
 import { SalesCreditMemoLine, SalesInvoiceLine } from '../../data/entities'
 
@@ -207,5 +208,71 @@ describe('sales document create undo', () => {
     expect(tx.nativeDelete).toHaveBeenCalledWith(lineEntity, { [relation]: document.id })
     expect(tx.remove).toHaveBeenCalledWith(document)
     expect(tx.flush).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('sales billing document create redo', () => {
+  afterEach(() => jest.restoreAllMocks())
+
+  const documents = [
+    ['sales.invoices.create', 'invoice', 'invoiceId', 'invoiceNumber'],
+    ['sales.credit_memos.create', 'creditMemo', 'creditMemoId', 'creditMemoNumber'],
+  ] as const
+
+  function context(): CommandRuntimeContext {
+    return {
+      container: createContainer(),
+      auth: { sub: 'user-1', orgId: 'org-1', tenantId: 'tenant-1' },
+      organizationScope: null,
+      selectedOrganizationId: 'org-1',
+      organizationIds: ['org-1'],
+    } as CommandRuntimeContext
+  }
+
+  it.each(documents)('restores persisted billing identity and dates for %s from both log formats', async (commandId, kind, idKey, numberKey) => {
+    const handler = commandRegistry.get(commandId)
+    if (!handler?.redo) throw new Error(`[internal] Missing real billing redo handler ${commandId}`)
+    const execute = jest.spyOn(handler, 'execute').mockResolvedValue({ [idKey]: 'original-id' })
+    const original = {
+      id: 'original-id', [numberKey]: 'ORIGINAL-100', tenantId: 'tenant-1', organizationId: 'org-1',
+      issueDate: '2026-01-03T00:00:00.000Z', dueDate: '2026-02-03T00:00:00.000Z',
+    }
+    const after = { [kind]: original }
+    const input = { tenantId: 'tenant-1', organizationId: 'org-1', issueDate: new Date('2030-01-01'), dueDate: new Date('2030-02-01') }
+
+    for (const logEntry of [
+      { commandPayload: { undo: { after } } },
+      { snapshotAfter: after },
+    ]) {
+      const ctx = context()
+      await expect(handler.redo({ input, ctx, logEntry: logEntry as CommandUndoLogEntry })).resolves.toEqual({ [idKey]: 'original-id' })
+      const [replayInput, replayContext] = execute.mock.calls.at(-1)!
+      expect(replayInput).toEqual({
+        ...input, issueDate: new Date(original.issueDate),
+        ...(kind === 'invoice' ? { dueDate: new Date(original.dueDate) } : {}),
+      })
+      expect(replayContext.container).toBe(ctx.container)
+      expect(replayContext.auth).toBe(ctx.auth)
+      expect(replayContext.organizationScope).toBe(ctx.organizationScope)
+      expect(replayContext.selectedOrganizationId).toBe(ctx.selectedOrganizationId)
+      expect(replayContext.organizationIds).toBe(ctx.organizationIds)
+      const symbols = Object.getOwnPropertySymbols(replayContext)
+      expect(symbols).toHaveLength(1)
+      expect(Reflect.get(replayContext, symbols[0])).toEqual({
+        id: original.id, documentNumber: original[numberKey],
+        tenantId: original.tenantId, organizationId: original.organizationId, lines: [],
+      })
+    }
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(documents)('retains the legacy no-snapshot creation path for %s', async (commandId, _kind, idKey) => {
+    const handler = commandRegistry.get(commandId)
+    if (!handler?.redo) throw new Error(`[internal] Missing real billing redo handler ${commandId}`)
+    const execute = jest.spyOn(handler, 'execute').mockResolvedValue({ [idKey]: 'new-id' })
+    const input = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const ctx = context()
+    await expect(handler.redo({ input, ctx, logEntry: {} })).resolves.toEqual({ [idKey]: 'new-id' })
+    expect(execute).toHaveBeenCalledWith(input, ctx)
   })
 })
