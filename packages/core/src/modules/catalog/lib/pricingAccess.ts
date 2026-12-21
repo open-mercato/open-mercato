@@ -56,7 +56,10 @@ export async function resolveCatalogPricingViewAccess(params: {
           [
             ...params.organizationIds,
             ...(params.fallbackOrganizationId ? [params.fallbackOrganizationId] : []),
-          ].filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+          ]
+            .filter((id): id is string => typeof id === 'string')
+            .map((id) => id.trim())
+            .filter((id) => id.length > 0),
         ),
       )
   if (candidateIds !== null && !candidateIds.length) return DENIED_PRICING_VIEW_ACCESS

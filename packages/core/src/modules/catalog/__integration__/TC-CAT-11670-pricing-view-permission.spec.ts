@@ -72,7 +72,6 @@ test.describe('TC-CAT-11670: catalog.pricing.view permission', () => {
     browser,
     request,
   }) => {
-    test.setTimeout(180_000);
     const adminToken = await getAuthToken(request, 'admin');
     const scope = getTokenContext(adminToken);
     const stamp = `${Date.now()}_${randomUUID().replace(/-/g, '').slice(0, 8)}`;

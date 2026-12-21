@@ -324,6 +324,13 @@ function resolvePricingService(ctx: CatalogToolContext): CatalogPricingService |
   }
 }
 
+export function resolveCatalogPricingSubject(ctx: {
+  principalApiKeyId?: string | null
+  userId?: string | null
+}): string | null {
+  return ctx.principalApiKeyId ? `api_key:${ctx.principalApiKeyId}` : (ctx.userId ?? null)
+}
+
 export async function buildProductBundle(
   em: EntityManager,
   ctx: CatalogToolContext,
@@ -347,7 +354,7 @@ export async function buildProductBundle(
   const productScope = { tenantId: scope.tenantId, organizationId: product.organizationId }
   const pricingAccess = await resolveCatalogPricingViewAccess({
     container: ctx.container,
-    userId: ctx.userId,
+    userId: resolveCatalogPricingSubject(ctx),
     tenantId: scope.tenantId,
     organizationIds: [product.organizationId],
     telemetryCode: 'catalog.ai_product_bundle_pricing_acl_failed',

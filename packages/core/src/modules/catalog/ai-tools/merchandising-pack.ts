@@ -51,6 +51,7 @@ import {
   listPriceKindsCore,
   listProductMediaForAiTool,
   resolveAttributeSchema,
+  resolveCatalogPricingSubject,
   resolveEm,
   toPriceNumeric,
   toProductSummary,
@@ -193,7 +194,7 @@ async function queryProductsWithFilters(
   if (input.priceMin !== undefined || input.priceMax !== undefined) {
     const pricingAccess = await resolveCatalogPricingViewAccess({
       container: ctx.container,
-      userId: ctx.userId,
+      userId: resolveCatalogPricingSubject(ctx),
       tenantId: scope.tenantId,
       organizationIds: scope.organizationIds ?? null,
       fallbackOrganizationId: scope.organizationId,

@@ -28,7 +28,7 @@ import {
   CatalogProductUnitConversion,
 } from '../data/entities'
 import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
-import { resolveEm } from './_shared'
+import { resolveCatalogPricingSubject, resolveEm } from './_shared'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { emitCatalogCitations, toProductCitation, withCitationsTag } from './_citations'
 import { canViewCatalogPricingForOrg, resolveCatalogPricingViewAccess } from '../lib/pricingAccess'
@@ -209,7 +209,7 @@ const getProductTool: CatalogAiToolDefinition = {
       const productScope = { tenantId: scope.tenantId, organizationId: product.organizationId }
       const pricingAccess = await resolveCatalogPricingViewAccess({
         container: ctx.container,
-        userId: ctx.userId,
+        userId: resolveCatalogPricingSubject(ctx),
         tenantId: scope.tenantId,
         organizationIds: [product.organizationId],
         telemetryCode: 'catalog.ai_get_product_pricing_acl_failed',

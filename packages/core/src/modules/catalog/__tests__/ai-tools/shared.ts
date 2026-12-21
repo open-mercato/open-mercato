@@ -10,6 +10,7 @@ export type FakeCtx = {
   organizationId: string | null
   allowedOrganizationIds?: string[]
   userId: string | null
+  principalApiKeyId?: string | null
   container: { resolve: jest.Mock }
   userFeatures: string[]
   isSuperAdmin: boolean
@@ -76,11 +77,11 @@ export function makeCtx(overrides: Partial<FakeCtx & { organizationId: string | 
 }
 
 export async function resolveFixtureAiToolScope(
-  ctx: Pick<FakeCtx, 'tenantId' | 'organizationId' | 'allowedOrganizationIds' | 'userId'>,
+  ctx: Pick<FakeCtx, 'tenantId' | 'organizationId' | 'allowedOrganizationIds' | 'userId' | 'principalApiKeyId'>,
 ): Promise<AiToolScope> {
   if (!ctx.tenantId) throw new Error('Tenant context is required for catalog AI tools')
   const tenantId = ctx.tenantId
-  const organizationIds = ctx.userId
+  const organizationIds = ctx.principalApiKeyId || ctx.userId
     ? ctx.allowedOrganizationIds ?? (ctx.organizationId ? [ctx.organizationId] : undefined)
     : []
   return {
