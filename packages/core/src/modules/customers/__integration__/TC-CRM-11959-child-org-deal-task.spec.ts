@@ -111,6 +111,7 @@ test.describe('TC-CRM-11959: Child-organization deal task creation under parent 
       uiInteractionId = ((await postRes.json().catch(() => null)) as { id?: string } | null)?.id ?? null
 
       await expect(page.locator('[role="dialog"]')).toBeHidden({ timeout: 15_000 })
+      await page.getByRole('button', { name: /^(Task|Zadanie)\s+\d+$/i }).click()
       await expect(page.getByText(uiTaskTitle)).toBeVisible({ timeout: 15_000 })
     } finally {
       if (uiInteractionId) {

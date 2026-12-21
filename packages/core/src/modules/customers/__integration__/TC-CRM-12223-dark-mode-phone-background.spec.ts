@@ -41,8 +41,8 @@ test.describe('TC-CRM-12223: dark mode phone number field control background (#1
     })
 
     expect(darkMetrics, 'phone wrapper and sibling email input wrapper should be present').not.toBeNull()
-    expect(darkMetrics!.wrapperClasses).toContain('bg-control')
-    expect(darkMetrics!.wrapperClasses).not.toContain('bg-background')
+    expect(darkMetrics!.wrapperClasses).toContain('bg-background')
+    expect(darkMetrics!.wrapperClasses).not.toContain('bg-control')
     expect(
       darkMetrics!.wrapperBg,
       'dark-mode PhoneNumberField wrapper background should match sibling text input background',

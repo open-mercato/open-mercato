@@ -193,6 +193,7 @@ export class SchedulerService {
     }
     
     await em.flush()
+    if (!schedule || !this.bullmqService) return
     try {
       await this.syncScheduleWithBullMQ(schedule)
     } catch (error) {
