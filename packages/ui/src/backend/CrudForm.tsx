@@ -5725,7 +5725,7 @@ const FieldControl = React.memo(function FieldControlImpl({
       setValue(field.id, nextValue === undefined && isCustomFieldId ? null : nextValue),
     [setValue, field.id, isCustomFieldId],
   )
-  const setFormValue =React.useCallback(
+  const setFormValue = React.useCallback(
     (targetId: string, nextValue: unknown) => setValue(targetId, nextValue),
     [setValue],
   )
