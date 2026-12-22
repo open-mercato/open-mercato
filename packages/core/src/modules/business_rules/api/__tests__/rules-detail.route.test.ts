@@ -111,5 +111,37 @@ describe('Business Rules API - Individual Rule Operations', () => {
       const body = await response.json()
       expect(body.error).toBe('Invalid rule id')
     })
+
+    test('should return 404 before querying for non-super-admin with null tenantId (#2825)', async () => {
+      mockGetAuthFromRequest.mockResolvedValue({
+        sub: 'api-key-1',
+        tenantId: null,
+        orgId: null,
+        isSuperAdmin: false,
+      })
+
+      const request = new Request(`http://localhost:3000/api/business_rules/rules/${validRuleId}`)
+      const response = await detailGET(request, { params: { id: validRuleId } })
+
+      expect(response.status).toBe(404)
+      expect(mockEm.findOne).not.toHaveBeenCalled()
+    })
+
+    test('should inject caller tenantId into the WHERE clause (#2825)', async () => {
+      mockEm.findOne.mockResolvedValue(null)
+
+      const request = new Request(`http://localhost:3000/api/business_rules/rules/${validRuleId}`)
+      await detailGET(request, { params: { id: validRuleId } })
+
+      expect(mockEm.findOne).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          id: validRuleId,
+          tenantId: validTenantId,
+          organizationId: validOrgId,
+          deletedAt: null,
+        }),
+      )
+    })
   })
 })

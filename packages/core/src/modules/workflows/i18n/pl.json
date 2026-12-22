@@ -657,6 +657,7 @@
   "workflows.errors.callApi.redirectRefused": "CALL_API odmówił podążenia za przekierowaniem {status} do {location}",
   "workflows.errors.codeOverrideConflict": "Tej wersji procesu nie można dostosować.",
   "workflows.errors.createFailed": "Nie udało się utworzyć przepływu",
+  "workflows.errors.definitionNotFound": "Nie znaleziono definicji przepływu pracy",
   "workflows.errors.executionAuthorRequired": "Tylko pierwotny autor może zmienić sposób wykonania tego procesu bez autoryzowanych uprawnień.",
   "workflows.errors.fetchFailed": "Nie udało się pobrać przepływu",
   "workflows.errors.invokeAgent.triggerGrantRequired": "Nadaj temu przepływowi pracy uprawnienia wymagane przez agenta, zanim uruchomisz go za pomocą zdarzenia.",

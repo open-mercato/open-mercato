@@ -147,6 +147,7 @@
   "business_rules.logs.detail.ruleInfo": "규칙 정보",
   "business_rules.logs.detail.summary": "실행 요약",
   "business_rules.logs.detail.title": "실행 로그 상세 정보",
+  "business_rules.logs.errors.entryNotFound": "로그 항목을 찾을 수 없습니다",
   "business_rules.logs.errors.fetchFailed": "실행 로그를 가져오지 못했습니다",
   "business_rules.logs.errors.loadFailed": "실행 로그를 불러오지 못했습니다",
   "business_rules.logs.errors.notFound": "실행 로그를 찾을 수 없습니다",
