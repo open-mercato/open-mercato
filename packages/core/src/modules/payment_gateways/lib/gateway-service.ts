@@ -312,9 +312,8 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           const current = await findTransactionOrThrow(input.transactionId, input.scope, tx, {
             lockMode: LockMode.PESSIMISTIC_WRITE,
           })
-          assertManualActionAllowed(input.action, current)
+          assertManualActionAllowed(input.action, current, translate)
           if (parseAmountUnits(current.capturedAmount) > 0n) {
-            const translate = await resolveConflictTranslator()
             throw new CrudHttpError(409, {
               code: 'payment_cancel_captured_funds',
               error: translate(

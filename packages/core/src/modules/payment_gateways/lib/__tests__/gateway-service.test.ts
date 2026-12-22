@@ -322,6 +322,20 @@ describe('payment gateway cancel/capture concurrency (#8224)', () => {
     expect(cancelFn).not.toHaveBeenCalled()
     expect(transaction.capturedAmount).toBe('0.0001')
   })
+
+  it('rejects cancellation with localized payment_invalid_status when status changes before the locked re-read', async () => {
+    const transaction = makeTransaction('authorized')
+    const { service, cancelFn, credentialsResolve } = buildConcurrentService(transaction)
+    credentialsResolve.mockImplementationOnce(async () => {
+      transaction.unifiedStatus = 'cancelled'
+      return {}
+    })
+
+    await expect(service.cancelPayment(transaction.id, undefined, scope, 'cancel-stale-status'))
+      .rejects.toMatchObject({ status: 409, body: { code: 'payment_invalid_status' } })
+
+    expect(cancelFn).not.toHaveBeenCalled()
+  })
 })
 
 function refundWithOperation(
