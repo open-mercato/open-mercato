@@ -14,6 +14,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import {
   findApiRouteManifestMatch,
@@ -1792,6 +1793,58 @@ describe('CRUD Factory', () => {
       error: 'A conflicting record already exists.',
       conflictingId: 'todo-9',
     })
+  })
+
+  it('POST and PUT command routes map EncryptionUnavailableError to HTTP 503 with translated error and ENCRYPTION_UNAVAILABLE code (#2241)', async () => {
+    const route = makeCrudRoute({
+      metadata: { POST: { requireAuth: true }, PUT: { requireAuth: true } },
+      orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+      indexer: { entityType: 'example.todo' },
+      actions: {
+        create: {
+          commandId: 'example.todo.create',
+          schema: createSchema,
+          response: () => ({ ok: true }),
+        },
+        update: {
+          commandId: 'example.todo.update',
+          schema: updateSchema,
+          response: () => ({ ok: true }),
+        },
+      },
+    })
+
+    mockTranslate.mockImplementation((key: string, fallback?: string) =>
+      key === 'api.errors.serviceUnavailable' ? 'Service temporarily unavailable' : (fallback ?? key),
+    )
+    commandBus.execute.mockRejectedValue(new EncryptionUnavailableError())
+
+    const postRes = await route.POST(
+      new Request('http://x/api/example/todos/command', {
+        method: 'POST',
+        body: JSON.stringify({ title: 'A' }),
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    expect(postRes.status).toBe(503)
+    await expect(postRes.json()).resolves.toEqual({
+      error: 'Service temporarily unavailable',
+      code: 'ENCRYPTION_UNAVAILABLE',
+    })
+
+    const putRes = await route.PUT(
+      new Request('http://x/api/example/todos/command', {
+        method: 'PUT',
+        body: JSON.stringify({ id: '11111111-1111-4111-8111-111111111111', title: 'B' }),
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    expect(putRes.status).toBe(503)
+    await expect(putRes.json()).resolves.toEqual({
+      error: 'Service temporarily unavailable',
+      code: 'ENCRYPTION_UNAVAILABLE',
+    })
+    expect(mockTranslate).toHaveBeenCalledWith('api.errors.serviceUnavailable', 'api.errors.serviceUnavailable')
   })
 
   // Issue #5608 — a generic 500 must carry a requestId the client/support can cite, and
