@@ -52,6 +52,10 @@ import {
 import { ProductCategorizeSection } from "@open-mercato/core/modules/catalog/components/products/ProductCategorizeSection";
 import { VariantPriceInput } from "@open-mercato/core/modules/catalog/components/products/VariantPriceInput";
 import {
+  resolveVariantSkuErrorMessage,
+  validateVariantSkuInput,
+} from "@open-mercato/core/modules/catalog/components/products/variantForm";
+import {
   PRODUCT_FORM_STEPS,
   type PriceKindSummary,
   type PriceKindApiPayload,
@@ -654,6 +658,18 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
                   ],
               variantPriceEditsRef.current,
             );
+            const variantSkuErrors: Record<string, string> = {};
+            variantDrafts.forEach((variant, index) => {
+              const skuError = validateVariantSkuInput(variant.sku);
+              if (skuError) {
+                variantSkuErrors[`variants.${index}.sku`] =
+                  resolveVariantSkuErrorMessage(skuError, t);
+              }
+            });
+            if (Object.keys(variantSkuErrors).length) {
+              const firstMessage = Object.values(variantSkuErrors)[0];
+              throw createCrudFormError(firstMessage, variantSkuErrors);
+            }
             const priceRequests: VariantPriceRequest[] = [];
             for (const variant of variantDrafts) {
               const { resolvedVariantTaxRateId, resolvedVariantTaxRate } =
@@ -1695,7 +1711,10 @@ function ProductBuilder({
                           isDefault: true,
                         }),
                       ]
-                  ).map((variant) => (
+                  ).map((variant, variantIndex) => {
+                    const variantSkuError =
+                      errors[`variants.${variantIndex}.sku`];
+                    return (
                     <tr key={variant.id} className="border-t">
                       <td className="px-3 py-2">
                         <label className="inline-flex items-center gap-1 text-xs">
@@ -1746,7 +1765,13 @@ function ProductBuilder({
                             "catalog.products.create.variantsBuilder.skuPlaceholder",
                             "e.g., SKU-001",
                           )}
+                          aria-invalid={Boolean(variantSkuError)}
                         />
+                        {variantSkuError ? (
+                          <p role="alert" className="mt-1 text-xs text-status-error-text">
+                            {variantSkuError}
+                          </p>
+                        ) : null}
                       </td>
                       <td className="px-3 py-2">
                         <Select
@@ -1845,7 +1870,8 @@ function ProductBuilder({
                         />
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2000,7 +2026,7 @@ function ProductMetaSection({
         <p className="text-xs text-muted-foreground">
           {t(
             "catalog.products.create.skuHelp",
-            "Unique product identifier. Any characters except tabs, line breaks, and other control characters.",
+            "Unique product identifier. Use visible characters and spaces.",
           )}
         </p>
         {errors.sku ? (
