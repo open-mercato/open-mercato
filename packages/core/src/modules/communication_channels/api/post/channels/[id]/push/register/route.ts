@@ -13,7 +13,9 @@ import {
   channelOrgScopeWhereFromFilter,
 } from '../../../../../../lib/access-control'
 import {
+  channelNotFoundResponse,
   isOutOfScopeOrglessPersonalChannel,
+  noOrganizationScopeResponse,
   resolveChannelRequestOrgScope,
   withScopedAuthOrg,
 } from '../../../../../../lib/request-org-scope'
@@ -68,7 +70,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
   if (!orgScope.ok) return orgScope.response
   if (orgScope.isEmpty) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   const { orgFilter, organizationId } = orgScope
 
@@ -92,7 +94,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     { tenantId: auth.tenantId as string, organizationId },
   )
   if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   const targetOrganizationId = channelOrgId ?? organizationId
@@ -116,12 +118,12 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     )
   } catch (err) {
     if (err instanceof ChannelAccessDeniedError) {
-      return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+      return channelNotFoundResponse()
     }
     throw err
   }
   if (!targetOrganizationId) {
-    return NextResponse.json({ error: 'No organization scope' }, { status: 400 })
+    return noOrganizationScopeResponse()
   }
 
   const guard = await validateRouteMutationGuard({

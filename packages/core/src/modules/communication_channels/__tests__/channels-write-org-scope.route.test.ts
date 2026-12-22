@@ -58,7 +58,13 @@ type ThreadMappingRecord = {
   channelId: string
 }
 
+import polishDict from '../i18n/pl.json'
+
 const mockGetAuthFromRequest = jest.fn()
+const mockResolveTranslations = jest.fn(async () => ({
+  t: (_key: string, fallback?: string) => fallback ?? _key,
+  translate: (_key: string, fallback?: string) => fallback ?? _key,
+}))
 const mockLoadAcl = jest.fn()
 const mockCommandExecute = jest.fn()
 const mockValidateGuard = jest.fn()
@@ -144,10 +150,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({
-    t: (_key: string, fallback?: string) => fallback ?? _key,
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
-  }),
+  resolveTranslations: () => mockResolveTranslations(),
   detectLocale: async () => 'en',
 }))
 
@@ -1041,6 +1044,185 @@ describe('communication_channels mutating/action routes follow selected organiza
           }),
         }),
       )
+    })
+  })
+
+  describe('localized error responses (#5077)', () => {
+    beforeEach(() => {
+      const translatePl = (key: string, fallback?: string) =>
+        (polishDict as Record<string, string>)[key] ?? fallback ?? key
+      mockResolveTranslations.mockResolvedValue({
+        t: translatePl,
+        translate: translatePl,
+      })
+    })
+
+    afterEach(() => {
+      mockResolveTranslations.mockResolvedValue({
+        t: (_key: string, fallback?: string) => fallback ?? _key,
+        translate: (_key: string, fallback?: string) => fallback ?? _key,
+      })
+    })
+
+    it('returns Polish error for rejected om_selected_org on send-as-user', async () => {
+      const res = await sendAsUserRoute(
+        makeRequest('POST', '/api/communication_channels/send-as-user', {
+          selectedOrgId: 'not-a-uuid',
+          body: {
+            userChannelId: HOME_CHANNEL_ID,
+            to: ['to@example.com'],
+            subject: 'Hi',
+            body: { plain: 'Hello' },
+          },
+        }),
+      )
+      expect(res.status).toBe(400)
+      await expect(res.json()).resolves.toEqual({ error: polishDict['communication_channels.errors.invalidOrganizationScope'] })
+    })
+
+    it('returns Polish error for missing/out-of-scope channel across mutated routes', async () => {
+      const unknownId = '999e4567-e89b-12d3-a456-426614174099'
+      const expected = { error: polishDict['communication_channels.detail.notFound'] }
+
+      const sendRes = await sendAsUserRoute(
+        makeRequest('POST', '/api/communication_channels/send-as-user', {
+          selectedOrgId: HOME_ORG_ID,
+          body: {
+            userChannelId: unknownId,
+            to: ['to@example.com'],
+            subject: 'Hi',
+            body: { plain: 'Hello' },
+          },
+        }),
+      )
+      expect(sendRes.status).toBe(404)
+      await expect(sendRes.json()).resolves.toEqual(expected)
+
+      const delRes = await deleteChannel(
+        makeRequest('DELETE', `/api/communication_channels/channels/${unknownId}`, { selectedOrgId: HOME_ORG_ID }),
+        { params: { id: unknownId } },
+      )
+      expect(delRes.status).toBe(404)
+      await expect(delRes.json()).resolves.toEqual(expected)
+
+      const adminDelRes = await adminDeleteChannel(
+        makeRequest('DELETE', `/api/communication_channels/admin/channels/${unknownId}`, { selectedOrgId: HOME_ORG_ID }),
+        { params: { id: unknownId } },
+      )
+      expect(adminDelRes.status).toBe(404)
+      await expect(adminDelRes.json()).resolves.toEqual(expected)
+
+      const setPrimaryRes = await setPrimary(
+        makeRequest('POST', `/api/communication_channels/channels/${unknownId}/set-primary`, { selectedOrgId: HOME_ORG_ID }),
+        { params: { id: unknownId } },
+      )
+      expect(setPrimaryRes.status).toBe(404)
+      await expect(setPrimaryRes.json()).resolves.toEqual(expected)
+
+      const pollRes = await pollNow(
+        makeRequest('POST', `/api/communication_channels/channels/${unknownId}/poll-now`, { selectedOrgId: HOME_ORG_ID }),
+        { params: { id: unknownId } },
+      )
+      expect(pollRes.status).toBe(404)
+      await expect(pollRes.json()).resolves.toEqual(expected)
+
+      const testSendRes = await testSend(
+        makeRequest('POST', `/api/communication_channels/channels/${unknownId}/test-send`, {
+          selectedOrgId: HOME_ORG_ID,
+          body: { to: 'qa@example.com' },
+        }),
+        { params: { id: unknownId } },
+      )
+      expect(testSendRes.status).toBe(404)
+      await expect(testSendRes.json()).resolves.toEqual(expected)
+
+      const importRes = await importHistory(
+        makeRequest('POST', `/api/communication_channels/channels/${unknownId}/import-history`, {
+          selectedOrgId: HOME_ORG_ID,
+          body: { sinceDays: 1, maxMessages: 1 },
+        }),
+        { params: { id: unknownId } },
+      )
+      expect(importRes.status).toBe(404)
+      await expect(importRes.json()).resolves.toEqual(expected)
+
+      const pushRes = await pushRegisterRoute(
+        makeRequest('POST', `/api/communication_channels/channels/${unknownId}/push/register`, { selectedOrgId: HOME_ORG_ID }),
+        { params: { id: unknownId } },
+      )
+      expect(pushRes.status).toBe(404)
+      await expect(pushRes.json()).resolves.toEqual(expected)
+
+      const visRes = await setVisibility(
+        makeRequest('PUT', `/api/communication_channels/channels/${unknownId}/visibility`, {
+          selectedOrgId: HOME_ORG_ID,
+          body: { visibility: 'shared' },
+        }),
+        { params: { id: unknownId } },
+      )
+      expect(visRes.status).toBe(404)
+      await expect(visRes.json()).resolves.toEqual(expected)
+    })
+
+    it('returns Polish error for denied/ambiguous organization on connect routes', async () => {
+      mockLoadAcl.mockResolvedValue({ isSuperAdmin: false, features: ['*'], organizations: [] })
+
+      const credRes = await connectCredentials(
+        makeRequest('POST', '/api/communication_channels/channels/connect/credentials', {
+          body: { providerKey: 'imap', displayName: 'Test', credentials: {} },
+        }),
+      )
+      expect(credRes.status).toBe(403)
+      await expect(credRes.json()).resolves.toEqual({ error: polishDict['communication_channels.errors.organizationAccessDenied'] })
+
+      const tenantRes = await connectTenantCredentials(
+        makeRequest('POST', '/api/communication_channels/channels/connect/tenant-credentials', {
+          body: { providerKey: 'fcm', displayName: 'Test', credentials: {} },
+        }),
+      )
+      expect(tenantRes.status).toBe(403)
+      await expect(tenantRes.json()).resolves.toEqual({ error: polishDict['communication_channels.errors.organizationAccessDenied'] })
+
+      mockGetAuthFromRequest.mockResolvedValue({ ...DEFAULT_AUTH, orgId: THIRD_ORG_ID })
+      mockLoadAcl.mockResolvedValue({ isSuperAdmin: false, features: ['*'], organizations: [HOME_ORG_ID, OTHER_ORG_ID] })
+      const ambiguousRes = await connectCredentials(
+        makeRequest('POST', '/api/communication_channels/channels/connect/credentials', {
+          body: { providerKey: 'imap', displayName: 'Test', credentials: {} },
+        }),
+      )
+      expect(ambiguousRes.status).toBe(400)
+      await expect(ambiguousRes.json()).resolves.toEqual({ error: polishDict['communication_channels.errors.selectOrganizationToConnect'] })
+    })
+
+    it('returns Polish error for no organization scope on import-history and push/register', async () => {
+      const orglessCalendarId = '423e4567-e89b-12d3-a456-426614174088'
+      channelStore.push(
+        makeChannel({
+          id: orglessCalendarId,
+          organizationId: null,
+          channelType: 'calendar',
+          userId: USER_ID,
+        }),
+      )
+      mockGetAuthFromRequest.mockResolvedValue({ ...DEFAULT_AUTH, orgId: null, isSuperAdmin: true, roles: ['superadmin'] })
+      mockLoadAcl.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+      const expected = { error: polishDict['communication_channels.errors.noOrganizationScope'] }
+
+      const importRes = await importHistory(
+        makeRequest('POST', `/api/communication_channels/channels/${orglessCalendarId}/import-history`, {
+          body: { sinceDays: 1, maxMessages: 1 },
+        }),
+        { params: { id: orglessCalendarId } },
+      )
+      expect(importRes.status).toBe(400)
+      await expect(importRes.json()).resolves.toEqual(expected)
+
+      const pushRes = await pushRegisterRoute(
+        makeRequest('POST', `/api/communication_channels/channels/${orglessCalendarId}/push/register`),
+        { params: { id: orglessCalendarId } },
+      )
+      expect(pushRes.status).toBe(400)
+      await expect(pushRes.json()).resolves.toEqual(expected)
     })
   })
 })

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
 import { parseSelectedOrganizationCookie } from '@open-mercato/core/modules/directory/utils/scopeCookies'
 import {
@@ -51,6 +52,47 @@ function isIdAllowedByScope(scope: OrganizationScope, orgId: string): boolean {
   return true
 }
 
+async function localizedErrorResponse(key: string, fallback: string, status: number): Promise<Response> {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json({ error: translate(key, fallback) }, { status })
+}
+
+export function channelNotFoundResponse(): Promise<Response> {
+  return localizedErrorResponse('communication_channels.detail.notFound', 'Channel not found', 404)
+}
+
+export function invalidOrganizationScopeResponse(): Promise<Response> {
+  return localizedErrorResponse(
+    'communication_channels.errors.invalidOrganizationScope',
+    'Invalid organization scope',
+    400,
+  )
+}
+
+export function noOrganizationScopeResponse(): Promise<Response> {
+  return localizedErrorResponse(
+    'communication_channels.errors.noOrganizationScope',
+    'No organization scope',
+    400,
+  )
+}
+
+export function organizationAccessDeniedResponse(): Promise<Response> {
+  return localizedErrorResponse(
+    'communication_channels.errors.organizationAccessDenied',
+    'Organization access is denied',
+    403,
+  )
+}
+
+export function selectOrganizationToConnectResponse(): Promise<Response> {
+  return localizedErrorResponse(
+    'communication_channels.errors.selectOrganizationToConnect',
+    'Select an organization to connect a channel',
+    400,
+  )
+}
+
 /**
  * Resolve the caller's selected organization scope for communication_channels
  * mutating/action routes (#5077). Fails closed on rejected selections, tenant
@@ -66,7 +108,7 @@ export async function resolveChannelRequestOrgScope(params: {
   if (scope.selectionRejected || (scope.tenantId && auth.tenantId && scope.tenantId !== auth.tenantId)) {
     return {
       ok: false,
-      response: NextResponse.json({ error: 'Invalid organization scope' }, { status: 400 }),
+      response: await invalidOrganizationScopeResponse(),
     }
   }
 

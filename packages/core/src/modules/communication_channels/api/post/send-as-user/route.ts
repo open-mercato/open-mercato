@@ -7,6 +7,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../../../data/entities'
 import {
+  channelNotFoundResponse,
   isOutOfScopeOrglessPersonalChannel,
   resolveChannelRequestOrgScope,
   withScopedAuthOrg,
@@ -84,7 +85,7 @@ export async function POST(req: Request): Promise<Response> {
   const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
   if (!orgScope.ok) return orgScope.response
   if (orgScope.isEmpty) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   const { orgFilter, organizationId } = orgScope
   const em = (container.resolve('em') as EntityManager).fork()
@@ -101,7 +102,7 @@ export async function POST(req: Request): Promise<Response> {
     { tenantId: auth.tenantId as string, organizationId },
   )
   if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   const guard = await validateRouteMutationGuard({

@@ -12,6 +12,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../../../../../data/entities'
 import {
   buildChannelCommandOrgContext,
+  channelNotFoundResponse,
   isOutOfScopeOrglessPersonalChannel,
   resolveChannelRequestOrgScope,
   withScopedAuthOrg,
@@ -54,7 +55,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   }
   // An API-key principal owns no mailbox, so it has nothing to share.
   if ((auth as { isApiKey?: boolean }).isApiKey) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
 
   let body: z.infer<typeof bodySchema>
@@ -71,7 +72,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
   if (!orgScope.ok) return orgScope.response
   if (orgScope.isEmpty) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   const { orgFilter, organizationId } = orgScope
 
@@ -93,7 +94,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
     isOutOfScopeOrglessPersonalChannel(channel, orgScope) ||
     (channel as { userId?: string | null }).userId !== (auth.sub as string)
   ) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
 
@@ -152,7 +153,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   // Non-ownership maps to 404 (existence masking), consistent with every other
   // channel-scoped route.
   if (result.status === 'not_owner') {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   if (result.status === 'noop') {
     return NextResponse.json(

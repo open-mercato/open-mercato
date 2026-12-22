@@ -11,6 +11,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import {
   buildChannelCommandOrgContext,
+  channelNotFoundResponse,
   isOutOfScopeOrglessPersonalChannel,
   resolveChannelRequestOrgScope,
   withScopedAuthOrg,
@@ -78,7 +79,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
   const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
   if (!orgScope.ok) return orgScope.response
   if (orgScope.isEmpty) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   const { orgFilter, organizationId } = orgScope
   const dscope = { tenantId: auth.tenantId as string, organizationId }
@@ -96,14 +97,14 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
     dscope,
   )
   if (!channel) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   // Non-calendar personal channels stay strictly within the caller's selected org scope
   // when a specific organization is selected; tenant-wide (userId == null) and calendar channels
   // are allowed across their permitted organization filter (including org-less calendar channels).
   if (isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
 
   let userFeatures: string[] = []
@@ -129,7 +130,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
     )
   } catch (err) {
     if (err instanceof ChannelAccessDeniedError) {
-      return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+      return channelNotFoundResponse()
     }
     throw err
   }
@@ -187,7 +188,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
   // 'noop' (channel vanished between the load and the command) and 'not_owner'
   // both map to 404 to avoid leaking ownership/existence.
   if (result.status !== 'deleted') {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   await guard.afterSuccess()
   return new NextResponse(null, { status: 204 })

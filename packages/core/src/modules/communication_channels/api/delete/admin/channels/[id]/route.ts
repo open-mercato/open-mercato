@@ -13,6 +13,7 @@ import {
 } from '../../../../../lib/access-control'
 import {
   buildChannelCommandOrgContext,
+  channelNotFoundResponse,
   resolveChannelRequestOrgScope,
   withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
@@ -67,7 +68,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
   const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
   if (!orgScope.ok) return orgScope.response
   if (orgScope.isEmpty) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   const { orgFilter, organizationId } = orgScope
   const em = (container.resolve('em') as EntityManager).fork()
@@ -88,7 +89,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
   // Mask a missing channel AND a per-user channel (which must go through the
   // owner path) as 404 so admins can't probe personal-mailbox existence.
   if (!channel || (channel as { userId?: string | null }).userId != null) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   const channelOrganizationId = (channel as { organizationId?: string | null }).organizationId ?? null
 
@@ -112,7 +113,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
     )
   } catch (err) {
     if (err instanceof ChannelAccessDeniedError) {
-      return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+      return channelNotFoundResponse()
     }
     throw err
   }
@@ -151,7 +152,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
   // 'noop' (channel vanished between the load and the command) and
   // 'not_tenant_wide' both map to 404 to avoid leaking existence.
   if (result.status !== 'deleted') {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   await guard.afterSuccess()
   return new NextResponse(null, { status: 204 })

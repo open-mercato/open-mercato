@@ -9,6 +9,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../../../../../data/entities'
 import {
   buildChannelCommandOrgContext,
+  channelNotFoundResponse,
   isOutOfScopeOrglessPersonalChannel,
   resolveChannelRequestOrgScope,
   withScopedAuthOrg,
@@ -51,7 +52,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
   if (!orgScope.ok) return orgScope.response
   if (orgScope.isEmpty) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   const { orgFilter, organizationId } = orgScope
 
@@ -69,11 +70,11 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     { tenantId: auth.tenantId as string, organizationId },
   )
   if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   if ((channel as { userId?: string | null }).userId !== (auth.sub as string)) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
 
   const guard = await validateRouteMutationGuard({
@@ -114,7 +115,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   // Non-ownership maps to 404 (existence masking), consistent with the other
   // channel-scoped routes (GET [id], poll-now, import-history, test-send, DELETE).
   if (result.status === 'not_owner') {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   if (result.status === 'disconnected') {
     const { translate } = await resolveTranslations()

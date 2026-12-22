@@ -12,7 +12,9 @@ import {
 import type { ChannelAdapterRegistry } from '../../../../../lib/registry'
 import {
   buildChannelCommandOrgContext,
+  organizationAccessDeniedResponse,
   resolveChannelRequestOrgScope,
+  selectOrganizationToConnectResponse,
   withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
@@ -51,11 +53,11 @@ export async function POST(req: Request): Promise<Response> {
   const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
   if (!orgScope.ok) return orgScope.response
   if (orgScope.isEmpty) {
-    return NextResponse.json({ error: 'Organization access is denied' }, { status: 403 })
+    return organizationAccessDeniedResponse()
   }
   const { organizationId } = orgScope
   if (organizationId === null && Array.isArray(orgScope.scope.allowedIds)) {
-    return NextResponse.json({ error: 'Select an organization to connect a channel' }, { status: 400 })
+    return selectOrganizationToConnectResponse()
   }
 
   // Tenant-scoped providers (push: FCM/APNs/Expo) must go through the admin-gated

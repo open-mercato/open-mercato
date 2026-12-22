@@ -12,6 +12,7 @@ import {
 import type { ChannelAdapterRegistry } from '../../../../../lib/registry'
 import {
   buildChannelCommandOrgContext,
+  organizationAccessDeniedResponse,
   resolveChannelRequestOrgScope,
   withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
@@ -51,7 +52,7 @@ export async function POST(req: Request): Promise<Response> {
   const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
   if (!orgScope.ok) return orgScope.response
   if (orgScope.isEmpty) {
-    return NextResponse.json({ error: 'Organization access is denied' }, { status: 403 })
+    return organizationAccessDeniedResponse()
   }
 
   // Reject providers that are NOT tenant-scoped so an admin can't force a
