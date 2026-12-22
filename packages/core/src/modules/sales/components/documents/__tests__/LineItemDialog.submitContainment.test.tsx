@@ -2,9 +2,10 @@
 import * as React from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 
-jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
-  useInjectionSpotEvents: () => ({ triggerEvent: async () => ({ ok: true }) }),
-}))
+jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => {
+  const spot = { triggerEvent: async () => ({ ok: true }) }
+  return { useInjectionSpotEvents: () => spot }
+})
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(async () => ({ ok: true, result: { items: [] } })),
@@ -12,9 +13,10 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   withScopedApiRequestHeaders: async (_headers: Record<string, string>, operation: () => Promise<unknown>) => operation(),
 }))
 
-jest.mock('@open-mercato/ui/hooks/useDialogKeyHandler', () => ({
-  useDialogKeyHandler: () => () => {},
-}))
+jest.mock('@open-mercato/ui/hooks/useDialogKeyHandler', () => {
+  const noop = () => {}
+  return { useDialogKeyHandler: () => noop }
+})
 
 type ChildrenProps = { children?: React.ReactNode }
 
@@ -64,14 +66,18 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   ),
 }))
 
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (_key: string, fallback?: unknown) => (typeof fallback === 'string' ? fallback : _key),
-  useLocale: () => 'en-US',
-}))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => {
+  const translate = (_key: string, fallback?: unknown) => (typeof fallback === 'string' ? fallback : _key)
+  return {
+    useT: () => translate,
+    useLocale: () => 'en-US',
+  }
+})
 
-jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
-  useOrganizationScopeDetail: () => ({ organizationId: 'org-1', tenantId: 'tenant-1' }),
-}))
+jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => {
+  const scope = { organizationId: 'org-1', tenantId: 'tenant-1' }
+  return { useOrganizationScopeDetail: () => scope }
+})
 
 jest.mock('lucide-react', () => {
   const IconStub = () => null
