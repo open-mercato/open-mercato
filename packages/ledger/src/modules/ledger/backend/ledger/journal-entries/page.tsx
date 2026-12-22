@@ -9,11 +9,12 @@ import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { loadFiscalPeriodOptions, loadLedgerAccountOptions } from '../../lib/optionLoaders'
+import { loadOrganizationListPage } from '../../lib/organizationList'
+import { useSelectedOrganizationId } from '../../lib/selectedOrganization'
 
 // Read-only list — no create/edit/delete anywhere on this page. Entries are
 // only ever produced by `postJournalEntry` / `reverseJournalEntry` (see
@@ -30,14 +31,7 @@ type JournalEntryRow = {
   currencyId: string
   referenceType: string | null
   referenceId: string | null
-}
-
-type ResponsePayload = {
-  items: JournalEntryRow[]
-  total: number
-  page: number
-  totalPages: number
-  totalIsCapped?: boolean
+  organizationId: string
 }
 
 const TYPE_BADGE_VARIANT: Record<JournalEntryRow['type'], 'default' | 'secondary' | 'destructive'> = {
@@ -79,33 +73,30 @@ export default function JournalEntriesPage() {
   const [filters, setFilters] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(true)
   const scopeVersion = useOrganizationScopeVersion()
+  const organizationId = useSelectedOrganizationId()
 
   React.useEffect(() => {
+    if (organizationId === undefined) return
+    const selectedOrganizationId = organizationId
     let cancelled = false
     async function load() {
       setIsLoading(true)
       try {
         const params = new URLSearchParams()
-        params.set('page', String(page))
-        params.set('pageSize', '50')
         if (filters.accountId) params.set('accountId', String(filters.accountId))
         if (filters.periodId) params.set('periodId', String(filters.periodId))
         if (filters.type) params.set('type', String(filters.type))
 
-        const fallback: ResponsePayload = { items: [], total: 0, page, totalPages: 1 }
-        const call = await apiCall<ResponsePayload>(`/api/ledger/journal-entries?${params.toString()}`, undefined, {
-          fallback,
-        })
-        if (!call.ok) {
+        const result = await loadOrganizationListPage<JournalEntryRow>('/api/ledger/journal-entries', params, selectedOrganizationId, page, 50)
+        if (!result.ok) {
           flash(t('ledger.journal_entries.list.error.load', 'Failed to load journal entries'), 'error')
           return
         }
-        const payload = call.result ?? fallback
         if (!cancelled) {
-          setRows(Array.isArray(payload.items) ? payload.items : [])
-          setTotal(payload.total || 0)
-          setTotalPages(payload.totalPages || 1)
-          setTotalIsCapped(payload.totalIsCapped === true)
+          setRows(result.items)
+          setTotal(result.total)
+          setTotalPages(result.totalPages)
+          setTotalIsCapped(result.totalIsCapped)
         }
       } catch {
         if (!cancelled) flash(t('ledger.journal_entries.list.error.load', 'Failed to load journal entries'), 'error')
@@ -117,7 +108,7 @@ export default function JournalEntriesPage() {
     return () => {
       cancelled = true
     }
-  }, [page, filters, scopeVersion, t])
+  }, [page, filters, scopeVersion, organizationId, t])
 
   const columns = React.useMemo<ColumnDef<JournalEntryRow>[]>(
     () => [
@@ -175,13 +166,13 @@ export default function JournalEntriesPage() {
         id: 'accountId',
         label: t('ledger.journal_entries.list.filters.account', 'Account'),
         type: 'combobox',
-        loadOptions: (query?: string) => loadLedgerAccountOptions(query),
+        loadOptions: (query?: string) => loadLedgerAccountOptions(query, { organizationId }),
       },
       {
         id: 'periodId',
         label: t('ledger.journal_entries.list.filters.period', 'Fiscal period'),
         type: 'combobox',
-        loadOptions: (query?: string) => loadFiscalPeriodOptions(query),
+        loadOptions: (query?: string) => loadFiscalPeriodOptions(query, { organizationId }),
       },
       {
         id: 'type',
@@ -196,7 +187,7 @@ export default function JournalEntriesPage() {
         ],
       },
     ],
-    [t],
+    [t, organizationId],
   )
 
   return (

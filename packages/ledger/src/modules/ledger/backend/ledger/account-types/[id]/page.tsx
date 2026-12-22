@@ -71,7 +71,7 @@ export default function EditLedgerAccountTypePage({ params }: { params?: { id?: 
               'ledger.account_types.form.field.accountGroupHelp',
               'Optional. System-seeded reference data. Cannot be changed once an account of this type has posted entries.',
             ),
-            loadOptions: (query?: string) => loadLedgerAccountGroupOptions(query),
+            loadOptions: (query?: string) => loadLedgerAccountGroupOptions(query, { organizationId: accountType?.organizationId ?? null }),
           },
           {
             id: 'number',
@@ -108,7 +108,7 @@ export default function EditLedgerAccountTypePage({ params }: { params?: { id?: 
         ],
       },
     ],
-    [t],
+    [t, accountType?.organizationId],
   )
 
   if (loading) {

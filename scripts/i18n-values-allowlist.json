@@ -30,6 +30,7 @@
     "elevenlabs.variables.namePlaceholder": "customer_name",
     "elevenlabs.variables.pathPlaceholder": "display_name",
     "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
+    "ledger.journal_entries.detail.subtitle": "{{type}} · {{description}}",
     "sales.recurring.totalLabel": "{label} ({interval})",
     "storage_s3.credentials.accessKeyId.placeholder": "AKIAIOSFODNN7EXAMPLE",
     "storage_s3.credentials.region.placeholder": "eu-central-1",
@@ -120,6 +121,7 @@
       "elevenlabs.wizard.steps.agent": "Agent",
       "example.portal.dashboard.quickLinks.support.label": "Support",
       "finance_previews.screen.dashboardPeriod": "September 2026",
+      "ledger.accounts.list.columns.status": "Status",
       "security.admin.portalMfa.enforcement.optional": "Optional",
       "security.admin.portalMfa.fields.status": "Status",
       "security.admin.portalMfa.methods.passkey": "Passkey",
@@ -218,6 +220,7 @@
       "elevenlabs.wizard.steps.agent": "Agent",
       "finance_previews.screen.dashboardPlan": "Plan",
       "finance_previews.summary.bank": "Bank",
+      "ledger.accounts.list.columns.status": "Status",
       "security.admin.portalMfa.fields.status": "Status"
     },
     "ko": {
