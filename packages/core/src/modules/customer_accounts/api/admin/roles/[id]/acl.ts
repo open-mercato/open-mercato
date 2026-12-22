@@ -10,6 +10,8 @@ import { updateRoleAclSchema } from '@open-mercato/core/modules/customer_account
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findRoleForUpdate, nextRoleVersion } from '@open-mercato/core/modules/customer_accounts/lib/customerRoleLock'
 
 export const metadata = {}
 
@@ -27,7 +29,8 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   const container = await createRequestContainer()
   const target = await resolveAdminRoleScope({ container, auth, request: req, feature: 'customer_accounts.roles.manage' })
   if (!target.ok) return target.response
-  const { tenantId } = target.scope
+  const { scope } = target
+  const { tenantId } = scope
 
   let body: unknown
   try {
@@ -41,86 +44,64 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
-  const role = await em.findOne(CustomerRole, {
-    id: params.id,
-    ...target.scope,
-    deletedAt: null,
-  })
-  if (!role) {
-    return NextResponse.json({ ok: false, error: 'Role not found' }, { status: 404 })
-  }
+  const result = await em.transactional(async (tx) => {
+    const role = await findRoleForUpdate(tx, params.id, scope)
+    if (!role) {
+      return NextResponse.json({ ok: false, error: 'Role not found' }, { status: 404 })
+    }
 
-  // The ACL is part of the role aggregate: the role-edit screen loads and saves
-  // the role and its permissions together. Guard the write against the parent
-  // role's `updatedAt` so two admins editing the same role cannot silently
-  // overwrite each other's permission changes (#3194). Strictly additive — when
-  // the client sends no expected-version header the helper is a no-op.
-  try {
-    enforceCommandOptimisticLock({
-      resourceKind: ROLE_RESOURCE_KIND,
-      resourceId: role.id,
-      current: role.updatedAt ?? role.createdAt ?? null,
-      request: req,
+    const currentVersion = role.updatedAt ?? role.createdAt ?? null
+    try {
+      enforceCommandOptimisticLock({
+        resourceKind: ROLE_RESOURCE_KIND,
+        resourceId: role.id,
+        current: currentVersion,
+        request: req,
+      })
+    } catch (err) {
+      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      throw err
+    }
+
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req,
+      auth: { ...scope, userId: auth.sub },
+      input: {
+        resourceKind: ROLE_RESOURCE_KIND,
+        resourceId: role.id,
+        operation: 'update',
+        mutationPayload: parsed.data,
+      },
     })
-  } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-    throw err
-  }
+    if (!guardResult.ok) return guardResult.response
+    const payload = guardResult.modifiedPayload ? updateRoleAclSchema.safeParse(guardResult.modifiedPayload) : parsed
+    if (!payload.success) return invalidPayloadResponse(payload.error)
 
-  const guardResult = await runRouteMutationGuards({
-    container,
-    req,
-    auth: { ...target.scope, userId: auth.sub },
-    input: {
-      resourceKind: ROLE_RESOURCE_KIND,
-      resourceId: role.id,
-      operation: 'update',
-      mutationPayload: parsed.data,
-    },
+    const acl = await findOneWithDecryption(tx, CustomerRoleAcl, { role: role.id, tenantId }, undefined, scope)
+    const updates = {
+      featuresJson: payload.data.features,
+      isPortalAdmin: payload.data.isPortalAdmin ?? acl?.isPortalAdmin ?? false,
+    }
+    if (acl) {
+      await tx.nativeUpdate(CustomerRoleAcl, { id: acl.id, tenantId }, updates)
+    } else {
+      tx.persist(tx.create(CustomerRoleAcl, { ...updates, role, tenantId, createdAt: new Date() }))
+      await tx.flush()
+    }
+
+    const updatedAt = nextRoleVersion(currentVersion)
+    await tx.nativeUpdate(CustomerRole, { ...scope, id: role.id }, { updatedAt })
+    return { roleId: role.id, updatedAt, runAfterSuccess: guardResult.runAfterSuccess }
   })
-  if (!guardResult.ok) {
-    return guardResult.response
-  }
-  if (guardResult.modifiedPayload) {
-    const updated = updateRoleAclSchema.safeParse(guardResult.modifiedPayload)
-    if (!updated.success) return invalidPayloadResponse(updated.error)
-    parsed.data = updated.data
-  }
-
-  const acl = await em.findOne(CustomerRoleAcl, {
-    role: role.id as any,
-    tenantId,
-  })
-
-  if (acl) {
-    await em.nativeUpdate(CustomerRoleAcl, { id: acl.id, tenantId }, {
-      featuresJson: parsed.data.features,
-      isPortalAdmin: parsed.data.isPortalAdmin ?? acl.isPortalAdmin,
-    })
-  } else {
-    const newAcl = em.create(CustomerRoleAcl, {
-      role,
-      tenantId,
-      featuresJson: parsed.data.features,
-      isPortalAdmin: parsed.data.isPortalAdmin ?? false,
-      createdAt: new Date(),
-    } as any)
-    em.persist(newAcl)
-    await em.flush()
-  }
-
-  // Bump the aggregate version so a stale role-edit screen (which holds the role's
-  // pre-edit `updatedAt`) cannot save old permission arrays afterwards. `nativeUpdate`
-  // bypasses MikroORM's `onUpdate` hook, so set it explicitly.
-  const nextUpdatedAt = new Date()
-  await em.nativeUpdate(CustomerRole, { id: role.id, ...target.scope }, { updatedAt: nextUpdatedAt })
+  if (result instanceof Response) return result
 
   const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
-  await customerRbacService.invalidateRoleCache(role.id)
+  await customerRbacService.invalidateRoleCache(result.roleId, tenantId)
 
-  await guardResult.runAfterSuccess()
+  await result.runAfterSuccess()
 
-  return NextResponse.json({ ok: true, updatedAt: nextUpdatedAt.toISOString() })
+  return NextResponse.json({ ok: true, updatedAt: result.updatedAt.toISOString() })
 }
 
 const successSchema = z.object({ ok: z.literal(true), updatedAt: z.string().datetime() })

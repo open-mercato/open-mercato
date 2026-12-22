@@ -5,7 +5,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { WebhookDeliveryEntity, WebhookEntity } from '../data/entities'
 import { emitWebhooksEvent } from '../events'
-import { enqueueWebhookDelivery, enqueueWebhookDeliveryFromJob } from './queue'
+import { enqueueWebhookDeliveryFromJob } from './queue'
 import { isWebhookIntegrationEnabled, WEBHOOK_INTEGRATION_DISABLED_MESSAGE } from './integration-state'
 import { sanitizeWebhookCustomHeaders } from './custom-headers'
 import {
@@ -30,6 +30,7 @@ export interface CreateWebhookDeliveryInput {
   webhook: WebhookEntity
   eventId: string
   payload: Record<string, unknown>
+  messageId?: string
 }
 
 const logger = createLogger('webhooks')
@@ -61,7 +62,7 @@ export async function createWebhookDelivery(input: CreateWebhookDeliveryInput): 
   const delivery = input.em.create(WebhookDeliveryEntity, {
     webhookId: input.webhook.id,
     eventType: input.eventId,
-    messageId: generateMessageId(),
+    messageId: input.messageId ?? generateMessageId(),
     payload: bodyPayload,
     status: 'pending',
     attemptNumber: 0,
@@ -471,7 +472,7 @@ async function handleFailedDelivery(input: HandleFailedDeliveryInput): Promise<v
 
     if (input.scheduleRetries) {
       try {
-        await enqueueWebhookDelivery(
+        await enqueueWebhookDeliveryFromJob(
           {
             deliveryId: delivery.id,
             tenantId: delivery.tenantId,

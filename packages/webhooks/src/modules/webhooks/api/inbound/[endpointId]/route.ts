@@ -32,6 +32,20 @@ type IntegrationCredentialsService = {
 }
 
 const logger = createLogger('webhooks').child({ component: 'inbound-webhook' })
+let loggedMissingRateLimiter = false
+
+function logMissingRateLimiterOnce(endpointId: string): void {
+  if (loggedMissingRateLimiter) return
+  loggedMissingRateLimiter = true
+  logger.error('Rate limiter service is not registered — check RATE_LIMIT_* configuration; skipping inbound webhook rate limit check', {
+    endpointId,
+  })
+}
+
+/** @internal Reset the one-time absent rate-limiter diagnostic flag in unit tests. */
+export function resetMissingRateLimiterDiagnostic(): void {
+  loggedMissingRateLimiter = false
+}
 
 const CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
 
@@ -65,6 +79,7 @@ const inboundResponseSchema = z.object({
 const errorSchema = z.object({ error: z.string() })
 const INBOUND_TIMESTAMP_TOLERANCE_ENV = 'OM_WEBHOOKS_INBOUND_TIMESTAMP_TOLERANCE_SECONDS'
 const STALE_TIMESTAMP_ERROR = 'Webhook timestamp is outside the allowed replay window'
+const sourceTimestampSchema = z.iso.datetime({ offset: true })
 
 export async function POST(request: Request, context: RouteContext): Promise<Response> {
   const params = await context.params
@@ -81,14 +96,38 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
   const rateLimiterService = tryResolve<RateLimiterService>(container, 'rateLimiterService')
 
   if (rateLimiterService) {
-    const rateLimitResponse = await checkRateLimit(
-      rateLimiterService,
-      { points: 60, duration: 60, keyPrefix: `webhooks:inbound:${params.endpointId}` },
-      buildInboundRateLimitKey(params.endpointId, request, rateLimiterService.trustProxyDepth),
-      translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
-    )
+    let rateLimitResponse: Response | null = null
+    try {
+      rateLimitResponse = await checkRateLimit(
+        rateLimiterService,
+        { points: 60, duration: 60, keyPrefix: `webhooks:inbound:${params.endpointId}` },
+        buildInboundRateLimitKey(params.endpointId, request, rateLimiterService.trustProxyDepth),
+        translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+      )
+    } catch (error) {
+      // Fail-open: signature verification, bounded bodies, and replay checks
+      // remain enforced; letting a limiter failure return 5xx risks dropped
+      // deliveries or disabled provider webhooks.
+      logger.warn('Inbound webhook rate limit check failed; allowing request (fail-open)', {
+        endpointId: params.endpointId,
+        err: error,
+      })
+      try {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'webhooks',
+          code: 'webhooks.inbound_rate_limit_failed',
+          attributes: { endpointId: params.endpointId },
+        })
+      } catch {
+        logger.warn('Inbound webhook rate limit failure could not be reported', {
+          endpointId: params.endpointId,
+        })
+      }
+    }
 
     if (rateLimitResponse) return rateLimitResponse
+  } else {
+    logMissingRateLimiterOnce(params.endpointId)
   }
 
   let body: string
@@ -101,7 +140,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     throw error
   }
   const headers = Object.fromEntries(request.headers.entries())
-  if (!isInboundWebhookTimestampFresh(headers)) {
+  if (!source?.timestampExtractor && !isInboundWebhookTimestampFresh(headers)) {
     return json({ error: STALE_TIMESTAMP_ERROR }, { status: 400 })
   }
 
@@ -167,12 +206,30 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       return json({ error: 'Signature verification failed' }, { status: 401 })
     }
 
+    if (source.timestampExtractor) {
+      let timestamp: unknown
+      try {
+        timestamp = source.timestampExtractor(parsedBody, headers)
+      } catch {
+        getTelemetryRuntime()?.reportError(new Error('[internal] Inbound webhook timestamp extractor failed'), {
+          module: 'webhooks',
+          code: 'webhooks.inbound_timestamp_extraction_failed',
+          attributes: { endpointId: params.endpointId },
+        })
+        return json({ error: STALE_TIMESTAMP_ERROR }, { status: 400 })
+      }
+      const toleranceSeconds = source.toleranceSeconds ?? resolveInboundTimestampTolerance()
+      if (!isSourceTimestampFresh(timestamp, toleranceSeconds)) {
+        return json({ error: STALE_TIMESTAMP_ERROR }, { status: 400 })
+      }
+    }
+
     const eventType = source.eventTypeExtractor(parsedBody, headers)
     const messageId = source.messageIdExtractor?.(parsedBody, headers)
       ?? resolveInboundReceiptMessageId({
         endpointId: params.endpointId,
         providerKey: params.endpointId,
-        headers,
+        headers: source.timestampExtractor ? {} : headers,
         body,
       })
 
@@ -290,12 +347,40 @@ function isInboundWebhookTimestampFresh(headers: Record<string, string>): boolea
     return true
   }
 
-  const toleranceSeconds = parseNumberWithDefault(
+  const toleranceSeconds = resolveInboundTimestampTolerance()
+  return timestamps.every((timestamp) => isWebhookTimestampWithinTolerance(timestamp.trim(), toleranceSeconds))
+}
+
+function resolveInboundTimestampTolerance(): number {
+  return parseNumberWithDefault(
     process.env[INBOUND_TIMESTAMP_TOLERANCE_ENV],
     WEBHOOK_SIGNATURE_TOLERANCE_SECONDS,
     { integer: true, min: 0 },
   )
-  return timestamps.every((timestamp) => isWebhookTimestampWithinTolerance(timestamp.trim(), toleranceSeconds))
+}
+
+function isSourceTimestampFresh(timestamp: unknown, toleranceSeconds: number): boolean {
+  if (!Number.isSafeInteger(toleranceSeconds) || toleranceSeconds < 0) return false
+
+  let seconds: number
+  if (typeof timestamp === 'number') {
+    seconds = timestamp
+  } else if (timestamp instanceof Date) {
+    seconds = Math.floor(timestamp.getTime() / 1000)
+  } else if (typeof timestamp === 'string') {
+    const value = timestamp.trim()
+    if (/^\d+$/.test(value)) {
+      seconds = Number(value)
+    } else {
+      if (!sourceTimestampSchema.safeParse(value).success) return false
+      seconds = Math.floor(Date.parse(value) / 1000)
+    }
+  } else {
+    return false
+  }
+
+  return Number.isSafeInteger(seconds) && seconds >= 0
+    && isWebhookTimestampWithinTolerance(String(seconds), toleranceSeconds)
 }
 
 type ResolveInboundReceiptMessageIdInput = {

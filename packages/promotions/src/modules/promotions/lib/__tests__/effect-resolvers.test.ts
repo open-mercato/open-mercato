@@ -2,10 +2,12 @@
 // Contracts "Resolved Effect Types"/"Invariants", §Amendment — 2026-09-07, D-R4-7,
 // D-R4-10). All fixtures are pure in-memory objects — no DB, no helpers needed.
 
+import { restoreMoney, type Money } from '@open-mercato/shared/lib/money'
 import { resolveEffects } from '../effect-resolvers'
 import type {
   AddFreeItemEffect,
   CartDiscountEffect,
+  DeliveryDiscountEffect,
   EnrichedEvaluateItem,
   EvaluationContext,
   LineDiscountEffect,
@@ -378,10 +380,91 @@ describe('tiered_discount', () => {
   })
 })
 
+function money(amount: string, currencyCode = 'USD'): Money {
+  return restoreMoney({ amount, currencyCode, currencyDecimalPlaces: 2 })
+}
+
 describe('delivery_discount and unrecognized types', () => {
-  it('delivery_discount always returns no effect (D-R4-14)', () => {
-    const b = benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'percentage', value: '10', labels })
-    expect(resolveEffects([b], context({ items: [] }), 'promo-1')).toEqual([])
+  const percentage = () =>
+    benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'percentage', value: '10', labels })
+
+  it('returns no effect when the context carries no delivery method or cost (every cart-stage caller)', () => {
+    expect(resolveEffects([percentage()], context({ items: [] }), 'promo-1')).toEqual([])
+    expect(resolveEffects([percentage()], context({ deliveryMethodCode: 'standard' }), 'promo-1')).toEqual([])
+    expect(resolveEffects([percentage()], context({ deliveryCost: money('20.00') }), 'promo-1')).toEqual([])
+  })
+
+  it('returns no effect when the context delivery method does not match the benefit config', () => {
+    const ctx = context({ deliveryMethodCode: 'express', deliveryCost: money('20.00') })
+    expect(resolveEffects([percentage()], ctx, 'promo-1')).toEqual([])
+  })
+
+  it('resolves a percentage DELIVERY_DISCOUNT on the gross cost with amountNet equal to amountGross', () => {
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('20.00') })
+    const effects = resolveEffects([percentage()], ctx, 'promo-1')
+    expect(effects).toEqual([
+      {
+        type: 'DELIVERY_DISCOUNT',
+        appliesTo: 'order',
+        currency: 'USD',
+        label: labels,
+        deliveryMethodCode: 'standard',
+        amountNet: '-2.00',
+        amountGross: '-2.00',
+        basis: 'gross',
+      },
+    ])
+  })
+
+  it('a fixed delivery_discount is clamped to the delivery cost, never exceeding it', () => {
+    const b = benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'fixed', value: '100', labels })
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('9.99') })
+    const effect = resolveEffects([b], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(effect.amountNet).toBe('-9.99')
+    expect(effect.amountGross).toBe('-9.99')
+    expect(effect.basis).toBe('gross')
+  })
+
+  it('rounds the gross discount half-up at the currency minor unit', () => {
+    const b = benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'percentage', value: '15', labels })
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('9.99') })
+    const effect = resolveEffects([b], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(effect.amountGross).toBe('-1.50')
+    expect(effect.amountNet).toBe('-1.50')
+  })
+
+  it('clamps a percentage above 100 to the delivery cost', () => {
+    const b = benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'percentage', value: '150', labels })
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('8.00') })
+    const effect = resolveEffects([b], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(effect.amountGross).toBe('-8.00')
+  })
+
+  it('matches the delivery cost currency case-insensitively against the evaluation currency', () => {
+    const ctx = context({ currency: 'usd', deliveryMethodCode: 'standard', deliveryCost: money('20.00') })
+    const effect = resolveEffects([percentage()], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(effect.amountGross).toBe('-2.00')
+  })
+
+  it('resolves a zero discount for a free delivery charge', () => {
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('0.00') })
+    const effect = resolveEffects([percentage()], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(Number(effect.amountGross)).toBe(0)
+    expect(effect.amountNet).toBe(effect.amountGross)
+  })
+
+  it('returns no effect when the delivery cost is in another currency than the evaluation', () => {
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('20.00', 'EUR') })
+    expect(resolveEffects([percentage()], ctx, 'promo-1')).toEqual([])
+  })
+
+  it('returns no effect, without throwing, for a malformed or negative in-process cost', () => {
+    const malformed = { amount: 'not-a-number', currency: money('0').currency } as unknown as Money
+    const malformedCtx = context({ deliveryMethodCode: 'standard', deliveryCost: malformed })
+    expect(() => resolveEffects([percentage()], malformedCtx, 'promo-1')).not.toThrow()
+    expect(resolveEffects([percentage()], malformedCtx, 'promo-1')).toEqual([])
+    const negativeCtx = context({ deliveryMethodCode: 'standard', deliveryCost: money('-5.00') })
+    expect(resolveEffects([percentage()], negativeCtx, 'promo-1')).toEqual([])
   })
 
   it('an unrecognized benefit type returns no effect without throwing', () => {

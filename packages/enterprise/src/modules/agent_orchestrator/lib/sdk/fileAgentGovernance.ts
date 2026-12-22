@@ -18,11 +18,12 @@ export type FileAgentGovernanceInput = {
   integrity?: unknown
   untrustedInputs?: unknown
   modelSettings?: unknown
+  outputRepair?: unknown
 }
 
 type GovernedEntry = Pick<
   AgentRegistryEntry,
-  'id' | 'schema' | 'tools' | 'subAgents' | 'principal' | 'integrity' | 'untrustedInputs' | 'modelSettings'
+  'id' | 'schema' | 'tools' | 'subAgents' | 'principal' | 'integrity' | 'untrustedInputs' | 'modelSettings' | 'outputRepair'
 >
 
 /**
@@ -49,10 +50,14 @@ export function applyFileAgentGovernance(
   const integrity = parseAgentIntegrityRules(entry.id, entry.schema, governance.integrity, { effectiveTools })
   const untrustedInputs = parseAgentUntrustedInputs(entry.id, governance.untrustedInputs)
   const modelSettings = parseAgentModelSettings(entry.id, governance.modelSettings)
+  if (governance.outputRepair !== undefined && typeof governance.outputRepair !== 'boolean') {
+    throw new Error(`[internal] agent "${entry.id}" declares invalid outputRepair: expected a boolean`)
+  }
   if (principal) entry.principal = principal
   if (integrity) entry.integrity = integrity
   if (untrustedInputs) entry.untrustedInputs = untrustedInputs
   if (modelSettings) entry.modelSettings = modelSettings
+  if (typeof governance.outputRepair === 'boolean') entry.outputRepair = governance.outputRepair
 }
 
 /**

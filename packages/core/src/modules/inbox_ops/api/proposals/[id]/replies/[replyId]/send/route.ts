@@ -1,3 +1,6 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { raw } from '@mikro-orm/core'
 import { z } from 'zod'
@@ -25,6 +28,10 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('inbox_ops').child({ component: 'reply-send' })
 const budgetSubjectSchema = z.uuid()
+
+function normalizeReplyHeader(value: string): string {
+  return value.replace(/[\r\n]+[ \t]*/g, ' ').trim()
+}
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['inbox_ops.replies.send'] },
@@ -89,7 +96,7 @@ export async function POST(req: Request) {
     if (!payloadResult.success) {
       return NextResponse.json({ error: 'Reply payload missing required fields (to, subject, body)' }, { status: 400 })
     }
-    const { to: toAddress, toName, subject, body } = payloadResult.data
+    const { to: toAddress, toName, subject: draftSubject, body } = payloadResult.data
 
     const apiKey = process.env.RESEND_API_KEY
     if (!apiKey) {
@@ -120,95 +127,107 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) }, { status: 503 })
     }
 
+    const subject = normalizeReplyHeader(draftSubject)
     const headers: Record<string, string> = {}
-    const inReplyTo = inReplyToMessageId || email?.messageId
+    const inReplyTo = normalizeReplyHeader(inReplyToMessageId || email?.messageId || '')
     if (inReplyTo) {
       headers['In-Reply-To'] = inReplyTo
     }
-    const references = payloadReferences || (email?.emailReferences as string[])
-    if (references && references.length > 0) {
-      headers['References'] = references.join(' ')
+    const references = (payloadReferences ?? email?.emailReferences ?? [])
+      .map(normalizeReplyHeader)
+      .filter(Boolean)
+      .join(' ')
+    if (references) {
+      headers['References'] = references
     }
 
-    // Atomically claim the send right before calling the external email provider so
-    // two concurrent requests cannot both deliver the same reply. The claim only
-    // succeeds when neither replySentAt nor replySendClaimedAt is already set in the
-    // metadata; a losing request gets 0 rows back and is rejected with 409.
-    const sendClaimedAt = new Date().toISOString()
-    const claimed = await ctx.em.nativeUpdate(
-      InboxProposalAction,
-      {
-        id: action.id,
-        proposalId: proposal.id,
-        actionType: 'draft_reply',
-        organizationId: ctx.organizationId,
-        tenantId: ctx.tenantId,
-        deletedAt: null,
-        status: 'executed',
-        [raw(`coalesce("metadata"->>'replySentAt', '')`)]: '',
-        [raw(`coalesce("metadata"->>'replySendClaimedAt', '')`)]: '',
-      },
-      {
-        metadata: raw(
-          `coalesce("metadata", '{}'::jsonb) || jsonb_build_object('replySendClaimedAt', ?::text)`,
-          [sendClaimedAt],
-        ),
-      },
-    )
-
-    if (claimed === 0) {
-      return NextResponse.json(
-        { error: 'Reply send is already in progress or has been sent for this action' },
-        { status: 409 },
-      )
-    }
-
-    const releaseSendClaim = async () => {
-      try {
-        await ctx.em.nativeUpdate(
-          InboxProposalAction,
-          {
-            id: action.id,
-            organizationId: ctx.organizationId,
-            tenantId: ctx.tenantId,
-            [raw(`coalesce("metadata"->>'replySentAt', '')`)]: '',
-            [raw(`("metadata"->>'replySendClaimedAt')`)]: sendClaimedAt,
-          },
-          { metadata: raw(`"metadata" - 'replySendClaimedAt'`) },
-        )
-      } catch (releaseError) {
-        logger.error('Failed to release send claim', { err: releaseError })
-      }
-    }
-
-    let budgetResponse: Response | null
-    try {
-      budgetResponse = await budget.reserve({ tenantId: ctx.tenantId, userId: apiKeyBudgetSubject?.data ?? ctx.userId }, toAddress)
-    } catch (error) {
-      await releaseSendClaim()
-      throw error
-    }
-    if (budgetResponse) {
-      await releaseSendClaim()
-      return budgetResponse
-    }
-
-    const resend = new Resend(apiKey)
-    const { data: sendData, error: sendError } = await resend.emails.send({
+    const message = {
       to: toAddress,
       from: fromAddress,
       subject,
       text: body,
       ...(Object.keys(headers).length > 0 ? { headers } : {}),
-    })
-
-    if (sendError) {
-      await releaseSendClaim()
-      const errorMessage = sendError.message || 'Unknown error'
-      return NextResponse.json({ error: `Failed to send email: ${errorMessage}` }, { status: 502 })
+    }
+    const key = 'inbox-reply/' + createHash('sha256')
+      .update(JSON.stringify([ctx.tenantId, ctx.organizationId, action.id, message])).digest('hex')
+    const previous = existingMetadata.replySendClaimedAt
+    const now = Date.now()
+    const claimedAt = new Date(now).toISOString()
+    const startedAt = previous ? String(existingMetadata.replySendStartedAt) : claimedAt
+    if (previous) {
+      // Resend returns the original acceptance for an identical request for
+      // 24 hours. Never restart that window or replay a legacy unkeyed send.
+      const age = now - Date.parse(startedAt)
+      if (existingMetadata.replySendKey !== key || !Number.isFinite(age) || age < 0 || age >= 23 * 60 * 60_000) {
+        return NextResponse.json({ error: 'Verify the previous delivery with the email provider' }, { status: 409 })
+      }
+      if (!existingMetadata.replySendUncertainAt && now - Date.parse(String(previous)) < 5 * 60_000) {
+        return NextResponse.json({ error: 'Reply send is already in progress' }, { status: 409 })
+      }
     }
 
-    const sentMessageId = sendData?.id || null
+    const target = {
+      id: action.id, proposalId: proposal.id, actionType: 'draft_reply' as const,
+      ...ctx.scope, deletedAt: null, status: 'executed' as const,
+    }
+    const attempt = {
+      replySendKey: key, replySendStartedAt: startedAt, replySendClaimedAt: claimedAt, replySendAttemptId: randomUUID(),
+    }
+    const claimed = await ctx.em.nativeUpdate(InboxProposalAction, {
+      ...target,
+      [raw(`coalesce("metadata"->>'replySentAt', '')`)]: '',
+      [raw(`coalesce("metadata"->>'replySendClaimedAt', '')`)]: previous ?? '',
+      [raw(`coalesce("metadata"->>'replySendAttemptId', '')`)]: existingMetadata.replySendAttemptId ?? '',
+    }, {
+      metadata: raw(`(coalesce("metadata", '{}'::jsonb) - 'replySendUncertainAt') || ?::jsonb`, [JSON.stringify(attempt)]),
+    })
+    if (!claimed) {
+      return NextResponse.json({ error: 'Reply send is already in progress or has been sent for this action' }, { status: 409 })
+    }
+
+    const finish = (patch: Record<string, unknown>) => ctx.em.nativeUpdate(InboxProposalAction, {
+      ...target, [raw(`("metadata"->>'replySendAttemptId')`)]: attempt.replySendAttemptId,
+    }, {
+      metadata: raw(`("metadata" - 'replySendAttemptId' - 'replySendClaimedAt' - 'replySendStartedAt'
+        - 'replySendKey' - 'replySendUncertainAt') || ?::jsonb`, [JSON.stringify(patch)]),
+    })
+    // A refusal of a retry cannot disprove acceptance of the original attempt.
+    const recordFailure = (definite: boolean) => finish(definite && !previous ? {} : {
+      ...attempt, replySendUncertainAt: new Date().toISOString(),
+    })
+
+    let budgetResponse: Response | null
+    try {
+      budgetResponse = await budget.reserve({ tenantId: ctx.tenantId, userId: apiKeyBudgetSubject?.data ?? ctx.userId }, toAddress)
+    } catch (error) {
+      await recordFailure(true)
+      throw error
+    }
+    if (budgetResponse) {
+      await recordFailure(true)
+      return budgetResponse
+    }
+
+    let result
+    try {
+      result = await new Resend(apiKey).emails.send(message, { idempotencyKey: key })
+    } catch (error) {
+      await recordFailure(false)
+      reportTelemetryError(error, { module: 'inbox_ops', code: 'inbox_ops.reply_delivery_uncertain' })
+      return NextResponse.json({ error: 'Reply delivery could not be confirmed' }, { status: 502 })
+    }
+    if (result.error || !result.data?.id) {
+      const status = result.error?.statusCode
+      await recordFailure(status != null && [400, 401, 403, 404, 422, 429].includes(status))
+      return NextResponse.json({ error: 'Failed to send email' }, { status: 502 })
+    }
+
+    const sentMessageId = result.data.id
+    // Commit acceptance before any optional side effects. If this write fails,
+    // a stale claim can be reconciled using the original key.
+    if (!await finish({ replySentAt: new Date().toISOString(), sentMessageId, replySendKey: key })) {
+      return NextResponse.json({ error: 'Reply delivery is being reconciled' }, { status: 409 })
+    }
     const messagesResult = await createMessageRecordForReply(
       { to: toAddress, toName, subject, body },
       proposal.inboxEmailId,
@@ -222,13 +241,11 @@ export async function POST(req: Request) {
       },
     )
 
-    action.metadata = {
-      ...existingMetadata,
-      replySentAt: new Date().toISOString(),
-      sentMessageId,
-      ...(messagesResult ? { messageRecordId: messagesResult.messageId } : {}),
+    if (messagesResult) {
+      await ctx.em.nativeUpdate(InboxProposalAction, {
+        ...target, [raw(`("metadata"->>'sentMessageId')`)]: sentMessageId,
+      }, { metadata: raw(`"metadata" || jsonb_build_object('messageRecordId', ?::text)`, [messagesResult.messageId]) })
     }
-    await ctx.em.flush()
 
     try {
       await emitInboxOpsEvent('inbox_ops.reply.sent', {
@@ -239,7 +256,7 @@ export async function POST(req: Request) {
         toAddress,
         sentMessageId,
         messageRecordId: messagesResult?.messageId ?? null,
-      })
+      }, organizationEventScope(ctx))
     } catch (eventError) {
       logger.error('Failed to emit event', { err: eventError })
     }

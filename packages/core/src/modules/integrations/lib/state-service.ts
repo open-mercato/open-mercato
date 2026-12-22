@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getIntegration, type IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 import { IntegrationState } from '../data/entities'
 
@@ -67,6 +67,29 @@ export function createIntegrationStateService(em: EntityManager) {
     async isEnabled(integrationId: string, scope: IntegrationScope): Promise<boolean> {
       const state = await this.resolveState(integrationId, scope)
       return state.isEnabled
+    },
+
+    async resolveEnabledStates(integrationIds: readonly string[], scope: IntegrationScope): Promise<Map<string, boolean>> {
+      const uniqueIds = Array.from(new Set(integrationIds))
+      const enabledById = new Map<string, boolean>()
+      if (uniqueIds.length === 0) return enabledById
+      const rows = await findWithDecryption(
+        em,
+        IntegrationState,
+        {
+          integrationId: { $in: uniqueIds },
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+          deletedAt: null,
+        },
+        undefined,
+        scope,
+      )
+      const storedById = new Map(rows.map((row) => [row.integrationId, row.isEnabled]))
+      for (const integrationId of uniqueIds) {
+        enabledById.set(integrationId, storedById.get(integrationId) ?? resolveDefinitionDefaults(integrationId).isEnabled)
+      }
+      return enabledById
     },
 
     async upsert(

@@ -29,6 +29,21 @@ jest.mock('@open-mercato/shared/lib/crud/cache', () => {
   }
 })
 
+jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/crud/custom-fields')
+  return { ...actual, loadCustomFieldValues: jest.fn(async () => ({})) }
+})
+
+const lockSalesDocumentRowMock = jest.fn(async (..._args: unknown[]) => true)
+
+jest.mock('../shared', () => {
+  const actual = jest.requireActual('../shared')
+  return {
+    ...actual,
+    lockSalesDocumentRow: (...args: unknown[]) => lockSalesDocumentRowMock(...args),
+  }
+})
+
 const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111'
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
 const INVOICE_ID = '33333333-3333-4333-8333-333333333333'
@@ -120,15 +135,18 @@ function makeCreditMemo(): SalesCreditMemo {
 
 function makeHarness(entity: SalesInvoice | SalesCreditMemo) {
   const findOneOrFail = jest.fn(async () => entity)
+  // The invoice update reads under a row lock inside a transaction.
+  const findOne = jest.fn(async () => entity)
   const flush = jest.fn(async () => undefined)
   const entityManager = {
     findOneOrFail,
-    findOne: jest.fn(async () => entity),
+    findOne,
     find: jest.fn(async () => []),
+    flush,
+    clear: jest.fn(),
     begin: jest.fn(async () => undefined),
     commit: jest.fn(async () => undefined),
     rollback: jest.fn(async () => undefined),
-    flush,
     fork: jest.fn(),
   }
   entityManager.fork.mockReturnValue(entityManager)
@@ -159,6 +177,7 @@ function makeHarness(entity: SalesInvoice | SalesCreditMemo) {
     container,
     entityManager,
     findOneOrFail,
+    findOne,
     flush,
     markOrmEntityChange,
     userHasAllFeatures,
@@ -298,7 +317,7 @@ describe('invoice and credit memo header updates', () => {
     const invoice = makeInvoice()
     const originalDueDate = invoice.dueDate
     const originalDiscount = invoice.discountTotalAmount
-    const { ctx, container, findOneOrFail, flush, markOrmEntityChange } = makeHarness(invoice)
+    const { ctx, container, entityManager, findOne, markOrmEntityChange } = makeHarness(invoice)
     const handler = getInvoiceUpdateHandler()
     const issueDate = new Date('2026-08-10T00:00:00.000Z')
 
@@ -317,12 +336,29 @@ describe('invoice and credit memo header updates', () => {
 
     expect(handler.id).toBe('sales.invoices.update')
     expect(result).toStrictEqual({ invoiceId: INVOICE_ID })
-    expect(findOneOrFail).toHaveBeenCalledWith(SalesInvoice, {
-      id: INVOICE_ID,
-      organizationId: ORGANIZATION_ID,
-      tenantId: TENANT_ID,
-      deletedAt: null,
-    })
+    expect(findOne).toHaveBeenCalledWith(
+      SalesInvoice,
+      {
+        id: INVOICE_ID,
+        organizationId: ORGANIZATION_ID,
+        tenantId: TENANT_ID,
+        deletedAt: null,
+      },
+      {},
+    )
+    expect(lockSalesDocumentRowMock).toHaveBeenCalledWith(
+      entityManager,
+      'sales_invoices',
+      INVOICE_ID,
+      { organizationId: ORGANIZATION_ID, tenantId: TENANT_ID },
+    )
+    expect(entityManager.begin).toHaveBeenCalledTimes(1)
+    expect(entityManager.commit).toHaveBeenCalledTimes(1)
+    // The header is flushed inside the transaction, before it commits.
+    expect(entityManager.flush).toHaveBeenCalled()
+    expect(entityManager.flush.mock.invocationCallOrder[0]).toBeLessThan(
+      entityManager.commit.mock.invocationCallOrder[0],
+    )
     expect(invoice).toMatchObject({
       invoiceNumber: 'INV-UPDATED',
       issueDate,
@@ -338,7 +374,6 @@ describe('invoice and credit memo header updates', () => {
       metadata: { source: 'updated' },
     })
     expectNoDiffObjects(invoice, invoiceHeaderKeys)
-    expect(flush).toHaveBeenCalledTimes(1)
     expect(markOrmEntityChange).toHaveBeenCalledWith(expect.objectContaining({
       action: 'updated',
       entity: invoice,
@@ -363,7 +398,7 @@ describe('invoice and credit memo header updates', () => {
     )
   })
 
-  it('sales.invoices.update builds audit changes from snapshots and retains the undo envelope', async () => {
+  it('sales.invoices.update builds audit changes from snapshots without duplicate undo graphs', async () => {
     const invoice = makeInvoice()
     const { ctx } = makeHarness(invoice)
     const handler = getInvoiceUpdateHandler()
@@ -390,7 +425,9 @@ describe('invoice and credit memo header updates', () => {
       invoiceNumber: { from: 'INV-BEFORE', to: 'INV-AFTER' },
       subtotalNetAmount: { from: '100', to: '125.5' },
     })
-    expect(metadata?.payload).toStrictEqual({ undo: { before, after } })
+    expect(metadata?.snapshotBefore).toBe(before)
+    expect(metadata?.snapshotAfter).toBe(after)
+    expect(metadata?.payload).toBeUndefined()
   })
 
   it('sales.invoices.update omits equal-valued dates and metadata from audit changes', async () => {
@@ -427,7 +464,9 @@ describe('invoice and credit memo header updates', () => {
     })
 
     expect(metadata?.changes).toBeNull()
-    expect(metadata?.payload).toStrictEqual({ undo: { before, after } })
+    expect(metadata?.snapshotBefore).toBe(before)
+    expect(metadata?.snapshotAfter).toBe(after)
+    expect(metadata?.payload).toBeUndefined()
   })
 
   it('sales.credit_memos.update assigns scalar values, normalizes numbers, and preserves omitted fields', async () => {
@@ -508,7 +547,7 @@ describe('invoice and credit memo header updates', () => {
     )
   })
 
-  it('sales.credit_memos.update builds audit changes from snapshots and retains the undo envelope', async () => {
+  it('sales.credit_memos.update builds audit changes from snapshots without duplicate undo graphs', async () => {
     const creditMemo = makeCreditMemo()
     const { ctx } = makeHarness(creditMemo)
     const handler = getCreditMemoUpdateHandler()
@@ -535,7 +574,9 @@ describe('invoice and credit memo header updates', () => {
       reason: { from: 'Before reason', to: 'After reason' },
       grandTotalGrossAmount: { from: '61.5', to: '75.25' },
     })
-    expect(metadata?.payload).toStrictEqual({ undo: { before, after } })
+    expect(metadata?.snapshotBefore).toBe(before)
+    expect(metadata?.snapshotAfter).toBe(after)
+    expect(metadata?.payload).toBeUndefined()
   })
 
   it('sales.credit_memos.update omits equal-valued dates and metadata from audit changes', async () => {
@@ -568,6 +609,8 @@ describe('invoice and credit memo header updates', () => {
     })
 
     expect(metadata?.changes).toBeNull()
-    expect(metadata?.payload).toStrictEqual({ undo: { before, after } })
+    expect(metadata?.snapshotBefore).toBe(before)
+    expect(metadata?.snapshotAfter).toBe(after)
+    expect(metadata?.payload).toBeUndefined()
   })
 })

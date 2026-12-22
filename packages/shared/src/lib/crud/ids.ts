@@ -3,26 +3,50 @@ import { toQueryValueList } from './query-params'
 
 export const MAX_IDS_PER_REQUEST = 200
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+// Matches Zod 4 z.uuid() (RFC 9562 versions 1-8 plus lowercase nil and max UUIDs).
+const UUID_REGEX = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/
 
-function isUuid(value: unknown): value is string {
+// Matches Zod 4 z.guid() (any 8-4-4-4-12 hex UUID shape).
+const UUID_SHAPE_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+
+/**
+ * Checks whether a value is a strict UUID matching Zod's `z.uuid()`
+ * (versions 1-8 with RFC variant bits, plus lowercase nil and max UUIDs).
+ */
+export function isUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_REGEX.test(value)
+}
+
+/**
+ * Checks whether a value has the 8-4-4-4-12 hexadecimal UUID shape matching
+ * Zod's `z.guid()`, regardless of version or variant bits.
+ */
+export function isGuidShape(value: unknown): value is string {
+  return typeof value === 'string' && UUID_SHAPE_REGEX.test(value)
+}
+
+function canonicalizeUuid(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || !isUuid(trimmed)) return null
+  return trimmed.toLowerCase()
 }
 
 function normalizeIdList(values: string[]): string[] {
   if (values.length === 0) return values
   const deduped = new Set<string>()
   for (const value of values) {
-    const trimmed = value.trim()
-    if (!trimmed || !isUuid(trimmed)) continue
-    deduped.add(trimmed)
+    const canonical = canonicalizeUuid(value)
+    if (!canonical) continue
+    deduped.add(canonical)
   }
   return Array.from(deduped)
 }
 
 function readExistingIds(filter: unknown): string[] | null {
   if (typeof filter === 'string') {
-    return isUuid(filter) ? [filter] : null
+    const canonical = canonicalizeUuid(filter)
+    return canonical ? [canonical] : null
   }
   if (Array.isArray(filter)) {
     return normalizeIdList(
@@ -32,7 +56,8 @@ function readExistingIds(filter: unknown): string[] | null {
   if (!filter || typeof filter !== 'object') return null
 
   const operators = filter as Record<string, unknown>
-  if (isUuid(operators.$eq)) return [operators.$eq]
+  const eqCanonical = canonicalizeUuid(operators.$eq)
+  if (eqCanonical) return [eqCanonical]
 
   if (Array.isArray(operators.$in)) {
     return normalizeIdList(
@@ -50,8 +75,6 @@ export function parseIdsParam(raw: unknown, maxIds: number = MAX_IDS_PER_REQUEST
   const parsed = normalizeIdList(values)
   return parsed.slice(0, safeMax)
 }
-
-const UUID_SHAPE_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
  * Splits a comma-separated id list query param into its trimmed, non-empty entries.
@@ -72,7 +95,7 @@ export function splitIdListParam(raw: unknown): string[] {
 export function isUuidListParam(raw: unknown): boolean {
   if (raw === undefined) return true
   if (typeof raw !== 'string') return false
-  return splitIdListParam(raw).every((value) => UUID_SHAPE_REGEX.test(value))
+  return splitIdListParam(raw).every(isGuidShape)
 }
 
 /**
@@ -103,13 +126,21 @@ export function mergeIdFilter<Fields extends Record<string, unknown>>(
     return existingFilters
   }
 
+  const canonicalParsedIds = normalizeIdList(parsedIds)
+  if (canonicalParsedIds.length === 0) {
+    if (options?.idsParamProvided) {
+      return { ...existingFilters, id: { $in: [] } }
+    }
+    return existingFilters
+  }
+
   const existingFilter = (existingFilters as Record<string, unknown>).id
   const existingIds = readExistingIds(existingFilter)
 
   if (!existingIds) {
     // No existing narrowing — safe to install the user-supplied `$in`.
     if (existingFilter === undefined || existingFilter === null) {
-      return { ...existingFilters, id: { $in: parsedIds } }
+      return { ...existingFilters, id: { $in: canonicalParsedIds } }
     }
     // Existing `id` filter is in a shape we do not recognise. Fail closed by
     // ANDing both constraints rather than dropping either: `parsedIds` may be
@@ -118,10 +149,10 @@ export function mergeIdFilter<Fields extends Record<string, unknown>>(
     // filter would silently disable that narrowing (#7641). Adding a new
     // recognised shape to `readExistingIds` remains preferable when the
     // shapes can be intersected directly.
-    return { $and: [existingFilters, { id: { $in: parsedIds } }] } as Where<Fields>
+    return { $and: [existingFilters, { id: { $in: canonicalParsedIds } }] } as Where<Fields>
   }
 
-  const allowed = new Set(parsedIds)
+  const allowed = new Set(canonicalParsedIds)
   const intersection = existingIds.filter((id) => allowed.has(id))
   return {
     ...existingFilters,

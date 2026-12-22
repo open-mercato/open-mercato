@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
-import { buildDerivedKeyFallbackBannerLines, createKmsService, HashicorpVaultKmsService } from '../kms'
+import { buildDerivedKeyFallbackBannerLines, createKmsService, HashicorpVaultKmsService, resetKmsServiceForTests } from '../kms'
+import { TenantEncryptionKeyMissingError } from '../keyRequirement'
 
 jest.mock('../../logger', () => {
   const warn = jest.fn()
@@ -71,8 +72,9 @@ describe('kms timeout handling', () => {
   })
 
   it('does not derive tenant keys from auth secrets', async () => {
-    process.env.NODE_ENV = 'production'
+    process.env.NODE_ENV = 'development'
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    delete process.env.ALLOW_DERIVED_KMS_FALLBACK
     process.env.AUTH_SECRET = 'auth-secret-that-must-not-encrypt-tenant-data'
     process.env.NEXTAUTH_SECRET = 'nextauth-secret-that-must-not-encrypt-tenant-data'
     delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
@@ -85,6 +87,20 @@ describe('kms timeout handling', () => {
 
     expect(service.isHealthy()).toBe(false)
     expect(dek).toBeNull()
+  })
+
+  it('refuses production when only auth secrets are set instead of storing plaintext', () => {
+    process.env.NODE_ENV = 'production'
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.AUTH_SECRET = 'auth-secret-that-must-not-encrypt-tenant-data'
+    process.env.NEXTAUTH_SECRET = 'nextauth-secret-that-must-not-encrypt-tenant-data'
+    delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    delete process.env.TENANT_DATA_ENCRYPTION_KEY
+    delete process.env.VAULT_ADDR
+    delete process.env.VAULT_TOKEN
+    resetKmsServiceForTests()
+
+    expect(() => createKmsService()).toThrow(TenantEncryptionKeyMissingError)
   })
 
   it('never prints the explicit fallback secret or a deterministic verifier in the banner', () => {
@@ -134,6 +150,22 @@ describe('kms timeout handling', () => {
       'Using derived tenant encryption keys (Vault unavailable / no DEK)',
       { fallbackSource: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY' },
     )
+  })
+
+  it('rejects a published production key before reusing a memoized development KMS', () => {
+    process.env.NODE_ENV = 'development'
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'om-dev-tenant-encryption'
+    delete process.env.OM_ALLOW_PUBLISHED_DEV_KEY
+
+    expect(createKmsService()).toBeDefined()
+    process.env.NODE_ENV = 'production'
+
+    expect(createKmsService).toThrow(expect.objectContaining({
+      name: 'PublishedEncryptionKeyError',
+      code: 'published_tenant_key',
+      envName: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY',
+    }))
   })
 
   it('does not echo the dev default secret verbatim in the banner either', () => {

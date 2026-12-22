@@ -241,11 +241,15 @@ test('production focus can resolve optional queue driver workspace dependencies'
   assert.ok(runnerManifestCopyIndex >= 0 && runnerManifestCopyIndex < productionFocus, 'runner must copy staged manifests before production focus')
 
   const directories = await readdir(path.join(repoRoot, 'packages'))
-  for (const packageName of directories.filter((name) => name.startsWith('enterprise-queue-'))) {
+  for (const packageName of directories.filter((name) => name.startsWith('enterprise-queue-') || name.startsWith('enterprise-storage-'))) {
     const workspace = `packages/${packageName}`
     const builderManifestIndex = builderStage.indexOf(`COPY ${workspace}/package.json ./${workspace}/`)
     assert.ok(builderManifestIndex >= 0 && builderManifestIndex < stageManifestsIndex, `${packageName} must be staged into /tmp/manifests for opt-in app dependencies`)
   }
+  assert.ok(
+    dockerfile.includes('COPY --from=dev-build /app/packages/storage-provider-local/dist /opt/prebuilt/dist/storage-provider-local'),
+    'storage-provider-local must be copied into /opt/prebuilt/dist for dev volume seeding',
+  )
 })
 
 test('preview build stages provide the upstream guides required by package builds', async () => {

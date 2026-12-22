@@ -147,9 +147,11 @@ services:
       - pkg_cache_provider_sqlite_dist:/app/packages/cache-provider-sqlite/dist
       - pkg_kms_driver_vault_dist:/app/packages/kms-driver-vault/dist
       - pkg_search_token_provider_postgres_dist:/app/packages/search-token-provider-postgres/dist
+      - pkg_fulltext_meilisearch_dist:/app/packages/fulltext-meilisearch/dist
       - pkg_scheduler_provider_bullmq_dist:/app/packages/scheduler-provider-bullmq/dist
       - pkg_scheduler_provider_local_dist:/app/packages/scheduler-provider-local/dist
       - pkg_scheduler_provider_postgres_dist:/app/packages/scheduler-provider-postgres/dist
+      - pkg_event_transport_provider_postgres_dist:/app/packages/event-transport-provider-postgres/dist
       - pkg_content_dist:/app/packages/content/dist
       - pkg_checkout_dist:/app/packages/checkout/dist
       - pkg_assisted_selling_dist:/app/packages/assisted-selling/dist
@@ -157,6 +159,7 @@ services:
       - pkg_cart_dist:/app/packages/cart/dist
       - pkg_customer_groups_dist:/app/packages/customer-groups/dist
       - pkg_ecommerce_dist:/app/packages/ecommerce/dist
+      - pkg_ledger_dist:/app/packages/ledger/dist
       - pkg_promotions_dist:/app/packages/promotions/dist
       - pkg_events_dist:/app/packages/events/dist
       - pkg_onboarding_dist:/app/packages/onboarding/dist
@@ -164,6 +167,7 @@ services:
       - pkg_queue_provider_bullmq_dist:/app/packages/queue-provider-bullmq/dist
       - pkg_queue_provider_kit_dist:/app/packages/queue-provider-kit/dist
       - pkg_queue_provider_local_dist:/app/packages/queue-provider-local/dist
+      - pkg_storage_provider_local_dist:/app/packages/storage-provider-local/dist
       - pkg_rate_limit_provider_memory_dist:/app/packages/rate-limit-provider-memory/dist
       - pkg_rate_limit_provider_redis_dist:/app/packages/rate-limit-provider-redis/dist
       - pkg_search_dist:/app/packages/search/dist
@@ -198,11 +202,14 @@ services:
       # Session-token (tier 2) decryption requires the app's encryption config.
       <<: [*kms-driver-environment, *audit-logs-environment]
       TENANT_DATA_ENCRYPTION: ${TENANT_DATA_ENCRYPTION:-true}
+      CACHE_PERSISTENCE_ENCRYPTION_MODE: ${CACHE_PERSISTENCE_ENCRYPTION_MODE:-write}
       TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
+      OM_ALLOW_PUBLISHED_DEV_KEY: "1"
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-dev-tenant-encryption-fallback-key-32chars}
       TENANT_DATA_ENCRYPTION_KEY: ${TENANT_DATA_ENCRYPTION_KEY:-}
       OM_ENCRYPTION_UNAVAILABLE_POLICY: ${OM_ENCRYPTION_UNAVAILABLE_POLICY:-}
       OM_INIT_SUPERADMIN_EMAIL: ${OM_INIT_SUPERADMIN_EMAIL:-}
+      OM_INIT_DEV_FALLBACK_EMAIL: ${OM_INIT_DEV_FALLBACK_EMAIL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
@@ -311,9 +318,11 @@ services:
       - pkg_cache_provider_sqlite_dist:/app/packages/cache-provider-sqlite/dist
       - pkg_kms_driver_vault_dist:/app/packages/kms-driver-vault/dist
       - pkg_search_token_provider_postgres_dist:/app/packages/search-token-provider-postgres/dist
+      - pkg_fulltext_meilisearch_dist:/app/packages/fulltext-meilisearch/dist
       - pkg_scheduler_provider_bullmq_dist:/app/packages/scheduler-provider-bullmq/dist
       - pkg_scheduler_provider_local_dist:/app/packages/scheduler-provider-local/dist
       - pkg_scheduler_provider_postgres_dist:/app/packages/scheduler-provider-postgres/dist
+      - pkg_event_transport_provider_postgres_dist:/app/packages/event-transport-provider-postgres/dist
       - pkg_content_dist:/app/packages/content/dist
       - pkg_checkout_dist:/app/packages/checkout/dist
       - pkg_assisted_selling_dist:/app/packages/assisted-selling/dist
@@ -321,6 +330,7 @@ services:
       - pkg_cart_dist:/app/packages/cart/dist
       - pkg_customer_groups_dist:/app/packages/customer-groups/dist
       - pkg_ecommerce_dist:/app/packages/ecommerce/dist
+      - pkg_ledger_dist:/app/packages/ledger/dist
       - pkg_promotions_dist:/app/packages/promotions/dist
       - pkg_events_dist:/app/packages/events/dist
       - pkg_onboarding_dist:/app/packages/onboarding/dist
@@ -328,6 +338,7 @@ services:
       - pkg_queue_provider_bullmq_dist:/app/packages/queue-provider-bullmq/dist
       - pkg_queue_provider_kit_dist:/app/packages/queue-provider-kit/dist
       - pkg_queue_provider_local_dist:/app/packages/queue-provider-local/dist
+      - pkg_storage_provider_local_dist:/app/packages/storage-provider-local/dist
       - pkg_rate_limit_provider_memory_dist:/app/packages/rate-limit-provider-memory/dist
       - pkg_rate_limit_provider_redis_dist:/app/packages/rate-limit-provider-redis/dist
       - pkg_search_dist:/app/packages/search/dist
@@ -378,7 +389,9 @@ services:
       # https://docs.openmercato.com/framework/events/queue-workers#enterprise-queue-drivers
       <<: [*kms-driver-environment, *audit-logs-environment]
       TENANT_DATA_ENCRYPTION: ${TENANT_DATA_ENCRYPTION:-true}
+      CACHE_PERSISTENCE_ENCRYPTION_MODE: ${CACHE_PERSISTENCE_ENCRYPTION_MODE:-write}
       TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
+      OM_ALLOW_PUBLISHED_DEV_KEY: "1"
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-dev-tenant-encryption-fallback-key-32chars}
       NODE_ENV: development
       NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=3072}
@@ -387,6 +400,11 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@mercato-postgres-${DEPLOY_ENV:-local}:5432/${POSTGRES_DB:-open-mercato}
       JWT_SECRET: ${JWT_SECRET:-JWT}
       APP_URL: ${APP_URL:-http://localhost:3000}
+      # The Compose profile runs a separate service. Keep host-only auto-start off.
+      DOCUMENTS_COLLAB_DEV_AUTO: "false"
+      DOCUMENTS_COLLAB_MODE: ${DOCUMENTS_COLLAB_MODE:-}
+      DOCUMENTS_COLLAB_URL: ${DOCUMENTS_COLLAB_URL:-}
+      DOCUMENTS_COLLAB_PORT: ${DOCUMENTS_COLLAB_PORT:-4101}
       NEXT_PUBLIC_DOCUMENTS_COLLAB_URL: ${NEXT_PUBLIC_DOCUMENTS_COLLAB_URL:-}
       DOCUMENTS_COLLAB_JWT_SECRET_V2: ${DOCUMENTS_COLLAB_JWT_SECRET_V2:-dev-only-documents-collab-v2-secret}
       # Additional trusted app/dev origins for the Open Mercato origin allowlist (resolveAllowedDevOrigins)
@@ -435,7 +453,9 @@ services:
       OM_ENCRYPTION_UNAVAILABLE_POLICY: ${OM_ENCRYPTION_UNAVAILABLE_POLICY:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
       OM_INIT_SUPERADMIN_EMAIL: ${OM_INIT_SUPERADMIN_EMAIL:-}
-      OM_INIT_SUPERADMIN_PASSWORD: ${OM_INIT_SUPERADMIN_PASSWORD:-password}
+      OM_INIT_SUPERADMIN_PASSWORD: ${OM_INIT_SUPERADMIN_PASSWORD:-}
+      OM_INIT_DEV_FALLBACK_EMAIL: ${OM_INIT_DEV_FALLBACK_EMAIL:-}
+      OM_INIT_DEV_FALLBACK_PASSWORD: ${OM_INIT_DEV_FALLBACK_PASSWORD:-password}
       OM_INIT_ADMIN_EMAIL: ${OM_INIT_ADMIN_EMAIL:-}
       OM_INIT_ADMIN_PASSWORD: ${OM_INIT_ADMIN_PASSWORD:-}
       OM_INIT_EMPLOYEE_EMAIL: ${OM_INIT_EMPLOYEE_EMAIL:-}
@@ -499,6 +519,11 @@ services:
       - pkg_documents_dist:/app/packages/documents/dist
     ports:
       - "${INFRA_BIND_HOST:-127.0.0.1}:${DOCUMENTS_COLLAB_PORT:-4101}:${DOCUMENTS_COLLAB_PORT:-4101}"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:'+(process.env.DOCUMENTS_COLLAB_PORT||4101)+'/healthz',res=>process.exit(res.statusCode===200?0:1)).on('error',()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     environment:
       NODE_ENV: development
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@mercato-postgres-${DEPLOY_ENV:-local}:5432/${POSTGRES_DB:-open-mercato}
@@ -519,7 +544,9 @@ services:
       # can decrypt the same data as the app.
       <<: *kms-driver-environment
       TENANT_DATA_ENCRYPTION: ${TENANT_DATA_ENCRYPTION:-true}
+      CACHE_PERSISTENCE_ENCRYPTION_MODE: ${CACHE_PERSISTENCE_ENCRYPTION_MODE:-write}
       TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
+      OM_ALLOW_PUBLISHED_DEV_KEY: "1"
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-dev-tenant-encryption-fallback-key-32chars}
       TENANT_DATA_ENCRYPTION_KEY: ${TENANT_DATA_ENCRYPTION_KEY:-}
       OM_ENCRYPTION_UNAVAILABLE_POLICY: ${OM_ENCRYPTION_UNAVAILABLE_POLICY:-}
@@ -676,12 +703,16 @@ volumes:
     name: mercato-pkg-kms-driver-vault-dist-${DEPLOY_ENV:-local}
   pkg_search_token_provider_postgres_dist:
     name: mercato-pkg-search-token-provider-postgres-dist-${DEPLOY_ENV:-local}
+  pkg_fulltext_meilisearch_dist:
+    name: mercato-pkg-fulltext-meilisearch-dist-${DEPLOY_ENV:-local}
   pkg_scheduler_provider_bullmq_dist:
     name: mercato-pkg-scheduler-provider-bullmq-dist-${DEPLOY_ENV:-local}
   pkg_scheduler_provider_local_dist:
     name: mercato-pkg-scheduler-provider-local-dist-${DEPLOY_ENV:-local}
   pkg_scheduler_provider_postgres_dist:
     name: mercato-pkg-scheduler-provider-postgres-dist-${DEPLOY_ENV:-local}
+  pkg_event_transport_provider_postgres_dist:
+    name: mercato-pkg-event-transport-provider-postgres-dist-${DEPLOY_ENV:-local}
   pkg_content_dist:
     name: mercato-pkg-content-dist-${DEPLOY_ENV:-local}
   pkg_checkout_dist:
@@ -696,6 +727,8 @@ volumes:
     name: mercato-pkg-customer-groups-dist-${DEPLOY_ENV:-local}
   pkg_ecommerce_dist:
     name: mercato-pkg-ecommerce-dist-${DEPLOY_ENV:-local}
+  pkg_ledger_dist:
+    name: mercato-pkg-ledger-dist-${DEPLOY_ENV:-local}
   pkg_promotions_dist:
     name: mercato-pkg-promotions-dist-${DEPLOY_ENV:-local}
   pkg_events_dist:
@@ -710,6 +743,8 @@ volumes:
     name: mercato-pkg-queue-provider-kit-dist-${DEPLOY_ENV:-local}
   pkg_queue_provider_local_dist:
     name: mercato-pkg-queue-provider-local-dist-${DEPLOY_ENV:-local}
+  pkg_storage_provider_local_dist:
+    name: mercato-pkg-storage-provider-local-dist-${DEPLOY_ENV:-local}
   pkg_rate_limit_provider_memory_dist:
     name: mercato-pkg-rate-limit-provider-memory-dist-${DEPLOY_ENV:-local}
   pkg_rate_limit_provider_redis_dist:

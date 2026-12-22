@@ -11,7 +11,7 @@ import { agentOrchestratorTag } from '../../openapi'
 
 /**
  * Regression dashboard trend: pass score of an agent's completed suite runs
- * with the agent version(s) each run executed, plus a per-version summary.
+ * with the agent version each run executed, plus a per-version summary.
  * Read-only; same gate as the suite-run history.
  */
 export const metadata = {
@@ -49,7 +49,7 @@ export const openApi: OpenApiRouteDoc = {
       summary: 'Pass-score trend of an agent\'s completed evaluation runs, grouped by agent version',
       query: evalRunTrendQuerySchema,
       description:
-        'Returns the newest `limit` (1–100, default 30) COMPLETED suite runs of `agentDefinitionId` as `points`, oldest first, optionally narrowed to one `evalSetVersion`. Each point carries `agentVersions` — the distinct agent versions of the agent runs its case runs produced (null for runs that predate version stamping; empty when the suite produced no agent run) — its dataset key (frozen manifest hash, else evalSetVersion) and `passScoreDelta` against the previous point of the SAME dataset (null when none). `versions` has one row per agent version ordered by its latest run: run count, latest and mean pass score, and `passScoreDelta` of its latest run against the newest strictly older run of another version (`previousVersion`), null when none exists or they ran different datasets (`sameDataset: false`). Tenant- and organization-scoped. Gated by agent_orchestrator.eval.manage.',
+        'Returns the newest `limit` (1–100, default 30) COMPLETED suite runs of `agentDefinitionId` as `points`, oldest first, optionally narrowed to one `evalSetVersion`. Each point carries `agentVersions` — the agent version stamped on the suite run when it completed (the newest versioned agent run it produced; empty when none) — its dataset key (frozen manifest hash, else evalSetVersion) and `passScoreDelta` against the previous point of the SAME dataset (null when none). `versions` has one row per agent version ordered by its latest run: run count, latest and mean pass score, and `passScoreDelta` of its latest run against the newest strictly older run of another version (`previousVersion`), null when none exists or they ran different datasets (`sameDataset: false`). Tenant- and organization-scoped. Gated by agent_orchestrator.eval.manage.',
       responses: [{ status: 200, description: 'Trend points and per-version summary' }],
       errors: [
         { status: 400, description: 'Invalid query', schema: errorSchema },

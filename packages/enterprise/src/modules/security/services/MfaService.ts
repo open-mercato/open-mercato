@@ -1,14 +1,16 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { randomBytes } from 'node:crypto'
+import { requireMfaEnrollmentSudo } from '../lib/mfa-sudo'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { compare, hash } from 'bcryptjs'
 import { ZodError } from 'zod'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
-import { EnforcementAudience, EnforcementScope, MfaEnforcementPolicy, MfaRecoveryCode, UserMfaMethod } from '../data/entities'
+import { EnforcementAudience, MfaRecoveryCode, UserMfaMethod } from '../data/entities'
 import { emitSecurityEvent } from '../events'
 import type { MfaProviderRegistry } from '../lib/mfa-provider-registry'
-import type { MfaProviderConfirmResult, MfaProviderRuntimeContext, MfaProviderUser } from '../lib/mfa-provider-interface'
+import type { MfaProviderConfirmResult, MfaProviderRuntimeContext, MfaProviderSetupResult, MfaProviderUser } from '../lib/mfa-provider-interface'
 import { mfaProviderSupportsAudience } from '../lib/mfa-provider-interface'
 import {
   audienceForPrincipal,
@@ -21,12 +23,11 @@ import {
 } from '../lib/mfa-principal'
 import type { SecurityModuleConfig } from '../lib/security-config'
 import { readSecurityModuleConfig } from '../lib/security-config'
-import { resolveEffectivePortalPolicy, type MfaEnforcementService } from './MfaEnforcementService'
-
-type SetupResult = {
-  setupId: string
-  clientData: Record<string, unknown>
-}
+import {
+  resolveEffectiveBackofficeEnforcement,
+  resolveEffectivePortalPolicy,
+  type MfaEnforcementService,
+} from './MfaEnforcementService'
 
 type PortalMfaRemovalScope = { tenantId: string; organizationId: string }
 
@@ -67,19 +68,19 @@ export class MfaService {
     providerType: string,
     payload: unknown,
     context?: MfaProviderRuntimeContext,
-  ): Promise<SetupResult>
+  ): Promise<MfaProviderSetupResult>
   async setupMethod(
     principal: MfaPrincipal,
     providerType: string,
     payload: unknown,
     context?: MfaProviderRuntimeContext,
-  ): Promise<SetupResult>
+  ): Promise<MfaProviderSetupResult>
   async setupMethod(
     principalInput: string | MfaPrincipal,
     providerType: string,
     payload: unknown,
     context?: MfaProviderRuntimeContext,
-  ): Promise<SetupResult> {
+  ): Promise<MfaProviderSetupResult> {
     const principal = toMfaPrincipal(principalInput)
     const userId = principal.id
     const provider = this.mfaProviderRegistry.get(providerType)
@@ -94,38 +95,74 @@ export class MfaService {
     if (!user?.tenantId) {
       throw new MfaServiceError('User not found', 404)
     }
+    const tenantId = user.tenantId
 
-    await this.ensureProviderCanBeConfigured(principal, providerType, provider.allowMultiple)
-
-    const resolvedPayload = provider.resolveSetupPayload
-      ? await provider.resolveSetupPayload({
+    const resolveSetupPayload = async () => provider.resolveSetupPayload
+      ? provider.resolveSetupPayload({
         id: user.id,
         email: user.email ?? null,
-        tenantId: user.tenantId,
+        tenantId,
         organizationId: user.organizationId ?? null,
       }, payload)
       : payload
 
-    const result = context
-      ? await provider.setup(userId, resolvedPayload, context)
-      : await provider.setup(userId, resolvedPayload)
-    const now = new Date()
-    const method = this.em.create(UserMfaMethod, {
-      ...principalFilter(principal),
-      tenantId: user.tenantId,
-      organizationId: user.organizationId ?? null,
-      type: providerType,
-      isActive: false,
-      secret: result.setupId,
-      secretHash: hashForLookup(result.setupId),
-      providerMetadata: null,
-      createdAt: now,
-      updatedAt: now,
-    })
-    this.em.persist(method)
-    await this.em.flush()
+    const beginSetup = async () => {
+      const resolvedPayload = await resolveSetupPayload()
+      return context
+        ? provider.setup(userId, resolvedPayload, context)
+        : provider.setup(userId, resolvedPayload)
+    }
 
-    return result
+    const setup = async (
+      em: EntityManager,
+      activatePendingSetup?: () => MfaProviderSetupResult,
+    ): Promise<MfaProviderSetupResult> => {
+      await this.ensureProviderCanBeConfigured(principal, providerType, provider.allowMultiple, em)
+
+      const result = activatePendingSetup ? activatePendingSetup() : await beginSetup()
+      const now = new Date()
+      const pending = providerType === 'otp_email'
+        ? await findOneWithDecryption(em, UserMfaMethod, {
+          ...principalFilter(principal),
+          tenantId,
+          organizationId: user.organizationId ?? null,
+          type: providerType,
+          isActive: false,
+          deletedAt: null,
+        }, { refresh: true }, { tenantId, organizationId: user.organizationId ?? null })
+        : null
+      const method = pending ?? em.create(UserMfaMethod, {
+        ...principalFilter(principal),
+        tenantId,
+        organizationId: user.organizationId ?? null,
+        type: providerType,
+        isActive: false,
+        secret: result.setupId,
+        secretHash: hashForLookup(result.setupId),
+        providerMetadata: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      method.secret = result.setupId
+      method.secretHash = hashForLookup(result.setupId)
+      method.updatedAt = now
+      em.persist(method)
+      await em.flush()
+
+      return result
+    }
+
+    if (providerType !== 'otp_email') return setup(this.em)
+
+    let activatePendingSetup: (() => MfaProviderSetupResult) | undefined
+    if (provider.prepareSetup) {
+      await this.ensureProviderCanBeConfigured(principal, providerType, provider.allowMultiple)
+      activatePendingSetup = await provider.prepareSetup(userId, await resolveSetupPayload(), context)
+    }
+    return this.em.transactional(async (em) => {
+      await em.execute('select pg_advisory_xact_lock(hashtextextended(?::text, 0))', [enrollmentLockKey(principal)])
+      return setup(em, activatePendingSetup)
+    })
   }
 
   async confirmMethod(
@@ -180,6 +217,15 @@ export class MfaService {
 
       await this.ensureProviderCanBeConfigured(principal, method.type, provider.allowMultiple, em)
 
+      if (context?.request && !isCustomerPrincipal(principal)) {
+        const activeMethodCount = await em.count(UserMfaMethod, {
+          ...principalFilter(principal),
+          isActive: true,
+          deletedAt: null,
+        })
+        await requireMfaEnrollmentSudo(context.request, userId, activeMethodCount > 0, context.commandContext)
+      }
+
       let confirmation: MfaProviderConfirmResult
       try {
         confirmation = await provider.confirmSetup(userId, setupId, payload, context)
@@ -223,7 +269,7 @@ export class MfaService {
       methodType: method.type,
       methodId: method.id,
       enrolledAt: new Date().toISOString(),
-    })
+    }, organizationEventScope(method))
 
     return {}
   }
@@ -251,10 +297,13 @@ export class MfaService {
     orgId?: string,
     audience: EnforcementAudience = EnforcementAudience.BACKOFFICE,
   ): Promise<ProviderDisplay[]> {
-    const policy = audience === EnforcementAudience.PORTAL
-      ? await this.resolvePortalPolicy(this.em, tenantId, orgId)
-      : await this.resolveActiveEnforcementPolicy(tenantId, orgId, audience)
-    return this.getProviderDisplays(audience, policy?.isEnforced ? policy.allowedMethods ?? null : null)
+    if (audience === EnforcementAudience.PORTAL) {
+      const policy = await this.resolvePortalPolicy(this.em, tenantId, orgId)
+      return this.getProviderDisplays(audience, policy?.isEnforced ? policy.allowedMethods ?? null : null)
+    }
+
+    const allowedMethods = await this.resolveBackofficeAllowedMethods(this.em, tenantId, orgId)
+    return this.getProviderDisplays(audience, allowedMethods)
   }
 
   getProviderDisplays(audience: EnforcementAudience, allowedMethods: string[] | null): ProviderDisplay[] {
@@ -506,38 +555,23 @@ export class MfaService {
       ?? resolveEffectivePortalPolicy(em, tenantId, orgId)
   }
 
-  private async resolveActiveEnforcementPolicy(
+  private async resolveBackofficeAllowedMethods(
+    em: EntityManager,
     tenantId: string,
-    orgId: string | undefined,
-    audience: EnforcementAudience,
-  ): Promise<MfaEnforcementPolicy | null> {
-    if (orgId) {
-      const organizationPolicy = await this.em.findOne(MfaEnforcementPolicy, {
-        audience,
-        scope: EnforcementScope.ORGANISATION,
+    orgId?: string | null,
+  ): Promise<string[] | null> {
+    if (this.mfaEnforcementService) {
+      const policy = await this.mfaEnforcementService.resolveEffectivePolicy(
         tenantId,
-        organizationId: orgId,
-        isEnforced: true,
-        deletedAt: null,
-      })
-      if (organizationPolicy) return organizationPolicy
+        orgId,
+        EnforcementAudience.BACKOFFICE,
+        em,
+      )
+      return policy?.isEnforced ? policy.allowedMethods ?? null : null
     }
 
-    const tenantPolicy = await this.em.findOne(MfaEnforcementPolicy, {
-      audience,
-      scope: EnforcementScope.TENANT,
-      tenantId,
-      isEnforced: true,
-      deletedAt: null,
-    })
-    if (tenantPolicy) return tenantPolicy
-
-    return this.em.findOne(MfaEnforcementPolicy, {
-      audience,
-      scope: EnforcementScope.PLATFORM,
-      isEnforced: true,
-      deletedAt: null,
-    })
+    const effective = await resolveEffectiveBackofficeEnforcement(em, tenantId, orgId)
+    return effective.allowedMethods
   }
 }
 

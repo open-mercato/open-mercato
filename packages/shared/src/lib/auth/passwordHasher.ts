@@ -3,6 +3,13 @@ import { compare as bcryptCompare, hash as bcryptHash } from 'bcryptjs'
 import { createLogger } from '../logger'
 import { parseBooleanWithDefault } from '../boolean'
 import { getTelemetryRuntime } from '../telemetry/runtime'
+import {
+  passwordVerificationScheduleSchema,
+  validateVerificationSchedule,
+  verificationProfileKey,
+  type PasswordVerificationSchedule,
+  type PasswordVerificationProfile,
+} from './passwordVerificationSchedule'
 
 /**
  * Pluggable password hashing for user and customer-portal passwords.
@@ -42,6 +49,7 @@ export type Argon2WorkLimits = {
 
 export type PasswordHasherConfig = {
   algorithm: PasswordHashAlgorithm
+  verificationSchedule?: PasswordVerificationSchedule
   bcryptCost: number
   argon2id: Argon2idParams
   /** Bounds for memory-hard Argon2 work. Defaults to `DEFAULT_ARGON2_WORK_LIMITS`. */
@@ -74,6 +82,7 @@ export interface PasswordHasher {
    * hash, so response latency does not reveal whether an account exists.
    */
   equalizeTiming(password: string): Promise<void>
+  prepare?(): Promise<void>
 }
 
 export const PASSWORD_HASH_ENV = 'OM_PASSWORD_HASH'
@@ -188,6 +197,9 @@ export function resolvePasswordHasherConfig(env: NodeJS.ProcessEnv = process.env
   )
   return {
     algorithm,
+    ...(env.OM_PASSWORD_VERIFY_SCHEDULE !== undefined ? {
+      verificationSchedule: passwordVerificationScheduleSchema.parse(JSON.parse(env.OM_PASSWORD_VERIFY_SCHEDULE)),
+    } : {}),
     bcryptCost: DEFAULT_BCRYPT_COST,
     argon2id: { memoryCost, timeCost, parallelism },
     argon2Limits: { maxConcurrency, maxQueue },
@@ -291,8 +303,6 @@ function getArgon2Padding(stored: ParsedArgon2idHash, current: Argon2idParams): 
   if (
     stored.version !== ARGON2_VERSION
     || stored.parallelism !== current.parallelism
-    || stored.memoryCost > current.memoryCost
-    || stored.timeCost > current.timeCost
   ) return null
 
   const memoryBlockMultiple = 4 * current.parallelism
@@ -336,11 +346,19 @@ export function createPasswordHasher(
 ): PasswordHasher {
   const loadArgon2 = deps.loadArgon2 ?? loadDefaultArgon2
   const argon2Params: Argon2idParams = { ...config.argon2id }
-  const withArgon2Slot = createArgon2WorkLimiter(config.argon2Limits ?? DEFAULT_ARGON2_WORK_LIMITS)
+  const schedule = config.verificationSchedule ? validateVerificationSchedule(config.verificationSchedule, [
+    { algorithm: 'bcrypt', cost: config.bcryptCost },
+    { algorithm: 'argon2id', version: 19, ...argon2Params, saltLength: 16, outputLength: 32 },
+  ]) : null
+  if (schedule && config.algorithm !== 'argon2id' && config.argon2LegacyVerify !== true) {
+    throw new Error('[internal] Password verification schedule requires Argon2 verification enabled')
+  }
+  const withArgon2Slot = createArgon2WorkLimiter(schedule?.budgets ?? config.argon2Limits ?? DEFAULT_ARGON2_WORK_LIMITS)
   const argon2InProfile = config.algorithm === 'argon2id' || config.argon2LegacyVerify === true
   let loadedArgon2: Promise<Argon2Module> | null = null
   let argon2TimingHash: Promise<string> | null = null
   let warnedLegacyArgon2Rejected = false
+  let warnedScheduleMiss = false
 
   const getArgon2 = (): Promise<Argon2Module> => {
     if (!loadedArgon2) {
@@ -375,7 +393,9 @@ export function createPasswordHasher(
       const argon2 = await getArgon2()
       return withArgon2Slot(() => argon2.hash(password, argon2Params))
     }
-    return bcryptHash(password, config.bcryptCost)
+    return schedule
+      ? withArgon2Slot(() => bcryptHash(password, config.bcryptCost))
+      : bcryptHash(password, config.bcryptCost)
   }
 
   const verifyStoredArgon2id = async (
@@ -421,7 +441,114 @@ export function createPasswordHasher(
     })
   }
 
+  const storedProfile = (storedHash: string) => {
+    const bcrypt = BCRYPT_HASH.exec(storedHash)
+    if (bcrypt) return { algorithm: 'bcrypt' as const, cost: Number(bcrypt[1]) }
+    const parsed = parseArgon2idHash(storedHash)
+    return parsed ? { algorithm: 'argon2id' as const, ...parsed } : null
+  }
+
+  let scheduleDummies: Promise<Array<{ hash: string; password: string }>> | null = null
+  const getScheduleDummies = (profiles: PasswordVerificationProfile[]): Promise<Array<{ hash: string; password: string }>> => {
+    if (!scheduleDummies) {
+      scheduleDummies = (async () => {
+        const dummies: Array<{ hash: string; password: string }> = []
+        for (const profile of profiles) {
+          const password = randomBytes(32).toString('hex')
+          const dummy = profile.algorithm === 'bcrypt'
+            ? await bcryptHash(password, profile.cost)
+            : await (await getArgon2()).hash(password, {
+              memoryCost: profile.memoryCost,
+              timeCost: profile.timeCost,
+              parallelism: profile.parallelism,
+              ...{ algorithm: 2, version: profile.version === 16 ? 0 : 1,
+                salt: randomBytes(profile.saltLength), outputLen: profile.outputLength },
+            })
+          const actual = storedProfile(dummy)
+          if (!actual || verificationProfileKey(actual) !== verificationProfileKey(profile)) {
+            throw new Error('[internal] Password hashing adapter cannot create exact verification profile')
+          }
+          dummies.push({ hash: dummy, password })
+        }
+        return dummies
+      })().catch((error: unknown) => {
+        scheduleDummies = null
+        throw error
+      })
+    }
+    return scheduleDummies
+  }
+
+  const prepare = async (): Promise<void> => {
+    if (!schedule) return
+    await withArgon2Slot(async () => {
+      const dummies = await getScheduleDummies(schedule.profiles)
+      for (const [index, slot] of schedule.profiles.entries()) {
+        const dummy = dummies[index]
+        const verifyDummy = slot.algorithm === 'bcrypt'
+          ? (password: string) => bcryptCompare(password, dummy.hash)
+          : async (password: string) => (await getArgon2()).verify(dummy.hash, password)
+        if (!await verifyDummy(dummy.password) || await verifyDummy(`${dummy.password}-incorrect`)) {
+          throw new Error('[internal] Password verification adapter failed startup capability validation')
+        }
+      }
+    })
+  }
+
+  const verifySchedule = async (password: string, storedHash?: string): Promise<boolean> => {
+    if (!schedule) throw new Error('[internal] Missing password verification schedule')
+    return withArgon2Slot(async () => {
+      const dummies = await getScheduleDummies(schedule.profiles)
+      const profile = storedHash ? storedProfile(storedHash) : null
+      const matchingKey = profile ? verificationProfileKey(profile) : null
+      let found = false
+      let matched = false
+      let busyError: PasswordHasherBusyError | null = null
+      const reportFailure = () => {
+        try {
+          getTelemetryRuntime()?.reportError(new Error('[internal] Scheduled password verification failed'), {
+            module: 'shared', code: 'shared.password_hash_verification_failed',
+          })
+        } catch {
+          return
+        }
+      }
+      for (const [index, slot] of schedule.profiles.entries()) {
+        const real = matchingKey === verificationProfileKey(slot)
+        const encoded = real && storedHash ? storedHash : dummies[index].hash
+        found ||= real
+        try {
+          const result = slot.algorithm === 'bcrypt'
+            ? await bcryptCompare(password, encoded)
+            : await (await getArgon2()).verify(encoded, password)
+          if (real) matched = result
+        } catch (error) {
+          if (isPasswordHasherBusyError(error)) busyError ??= error
+          else reportFailure()
+        }
+      }
+      if (!found && profile && storedHash) {
+        if (!warnedScheduleMiss) {
+          warnedScheduleMiss = true
+          logger.warn('Password verification profile missing from schedule; compatible fallback retains timing and resource-budget residuals')
+        }
+        try {
+          matched = profile.algorithm === 'bcrypt'
+            ? await bcryptCompare(password, storedHash)
+            : await (await getArgon2()).verify(storedHash, password)
+        } catch (error) {
+          if (isPasswordHasherBusyError(error)) busyError ??= error
+          else reportFailure()
+          matched = false
+        }
+      }
+      if (busyError) throw busyError
+      return matched
+    })
+  }
+
   const verify = async (password: string, storedHash: string): Promise<boolean> => {
+    if (schedule) return verifySchedule(password, storedHash)
     const algorithm = detectPasswordHashAlgorithm(storedHash)
     if (algorithm === 'argon2id') {
       if (!argon2InProfile) {
@@ -472,6 +599,10 @@ export function createPasswordHasher(
   }
 
   const equalizeTiming = async (password: string): Promise<void> => {
+    if (schedule) {
+      await verifySchedule(password)
+      return
+    }
     await bcryptCompare(password, BCRYPT_TIMING_EQUALIZER_HASH)
     if (argon2InProfile) await verifyArgon2TimingHash(password)
   }
@@ -482,6 +613,7 @@ export function createPasswordHasher(
     verify,
     needsRehash,
     equalizeTiming,
+    prepare,
   }
 }
 

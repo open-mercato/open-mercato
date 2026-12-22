@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { mfaChallengeIdSchema, mfaVerifySchema } from '../../../data/validators'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
 import { securityApiError } from '../../i18n'
-import { issueVerifiedMfaToken, mapMfaError, readJsonRecord, readString, resolveMfaRequestContext, setAuthCookie } from '../_shared'
+import { completeMfaDeviceRecognition, issueVerifiedMfaToken, mapMfaError, readJsonRecord, readString, resolveMfaRequestContext, setAuthCookie } from '../_shared'
 
 const requestSchema = mfaVerifySchema.extend({ challengeId: mfaChallengeIdSchema })
 
@@ -42,7 +42,7 @@ export async function POST(req: Request) {
       methodType,
       payload,
       { request: req },
-      { userId: context.auth.sub },
+      { userId: context.auth.sub, tenantId: context.auth.tenantId ?? null, sessionId: context.auth.sid ?? null },
     )
     if (!verified) {
       return securityApiError(401, 'Invalid MFA verification code.')
@@ -52,6 +52,7 @@ export async function POST(req: Request) {
     const token = issueVerifiedMfaToken(context.auth, methods.map((method) => method.type))
     const response = NextResponse.json({ ok: true, token, redirect: '/backend' })
     setAuthCookie(response, token)
+    await completeMfaDeviceRecognition(req, response, context)
     return response
   } catch (error) {
     return await mapMfaError(error)

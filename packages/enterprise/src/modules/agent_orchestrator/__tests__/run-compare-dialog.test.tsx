@@ -69,10 +69,8 @@ function runView(overrides: Partial<RunView> = {}): RunView {
     outputTokens: null,
     currency: null,
     agentVersion: null,
-    humanConfirmedAt: null,
     completedAt: null,
     flaggedAt: null,
-    contextRouting: null,
     workflowInstanceId: null,
     rerunOfRunId: null,
     ...overrides,
@@ -106,7 +104,7 @@ const MANIFEST_SPAN: SpanView = {
   endedAt: null,
   durationMs: null,
   status: 'ok',
-  attributes: { 'om.agent.definition_hash': 'def-hash' },
+  attributes: { 'om.tools.sha256': 'tools-hash' },
 }
 
 const SPANS: SpanView[] = [

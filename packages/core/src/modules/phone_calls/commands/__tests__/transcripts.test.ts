@@ -2,15 +2,22 @@ import { randomUUID } from 'crypto'
 import { PhoneCall, PhoneCallTranscriptVersion } from '@open-mercato/core/modules/phone_calls/data/entities'
 
 const emitPhoneCallsEventMock = jest.fn(async () => {})
+const reportErrorMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/commands', () => ({
   registerCommand: jest.fn(),
+}))
+
+jest.mock('@open-mercato/telemetry', () => ({
+  reportError: (...args: unknown[]) => reportErrorMock(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/phone_calls/events', () => ({
   emitPhoneCallsEvent: (...args: unknown[]) => emitPhoneCallsEventMock(...args),
 }))
 
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   computeTranscriptContentHash,
   eraseTranscriptsCommand,
@@ -95,6 +102,7 @@ function createFakeEm() {
 function createCtx(em: Record<string, unknown>, scopeTenantId = tenantId) {
   return {
     container: {
+      hasRegistration: (name: string) => name === 'em',
       resolve: (name: string) => {
         if (name === 'em') return em
         throw new Error(`[internal] unexpected dependency: ${name}`)
@@ -161,7 +169,7 @@ describe('phone_calls.transcript.record', () => {
       segmentCount: 2,
       tenantId,
       organizationId,
-    })
+    }, { tenantId, organizationId })
   })
 
   it('treats identical content as a no-op and new content as the next version', async () => {
@@ -299,7 +307,7 @@ describe('phone_calls.transcript.erase', () => {
       versionCount: 2,
       tenantId,
       organizationId,
-    })
+    }, { tenantId, organizationId })
 
     const log = await eraseTranscriptsCommand.buildLog!({
       input: { tenantId, organizationId, phoneCallId },
@@ -335,4 +343,289 @@ describe('transcript content hash', () => {
       segments: [{ role: 'caller', startSec: 0, text: 'x'.repeat(10001) }],
     }))).toThrow()
   })
+})
+
+describe('transcript encryption fail-closed guard', () => {
+  const originalEncryptionFlag = process.env.TENANT_DATA_ENCRYPTION
+
+  afterEach(() => {
+    if (originalEncryptionFlag === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = originalEncryptionFlag
+  })
+
+  it('fails closed when an encrypted tenant is missing the transcript encryption map and cannot materialize it', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const { em, versions } = createFakeEm()
+    const encryptionService = {
+      getEncryptedFieldNames: jest.fn(async (entityId: string) => {
+        if (entityId === 'phone_calls:phone_call') return ['raw_snapshot', 'provider_facts', 'recording_url']
+        return []
+      }),
+      invalidateMap: jest.fn(async () => undefined),
+    }
+    const ctx = {
+      container: {
+        hasRegistration: (name: string) => name === 'em' || name === 'tenantEncryptionService',
+        resolve: (name: string) => {
+          if (name === 'em') return em
+          if (name === 'tenantEncryptionService') return encryptionService
+          throw new Error(`[internal] unexpected dependency: ${name}`)
+        },
+      } as never,
+      auth: { sub: userId, tenantId, orgId: organizationId } as never,
+      organizationScope: null,
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+    }
+
+    await expect(recordTranscriptCommand.execute(recordInput(), ctx)).rejects.toMatchObject({ status: 503 })
+    expect(versions).toHaveLength(0)
+  })
+
+  it('skips repair without telemetry when tenantEncryptionService is genuinely unregistered', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const { em, versions } = createFakeEm()
+    const ctx = {
+      container: {
+        hasRegistration: (name: string) => name === 'em',
+        resolve: (name: string) => {
+          if (name === 'em') return em
+          throw new Error(`[internal] unexpected dependency: ${name}`)
+        },
+      } as never,
+      auth: { sub: userId, tenantId, orgId: organizationId } as never,
+      organizationScope: null,
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+    }
+
+    const result = await recordTranscriptCommand.execute(recordInput(), ctx)
+    expect(result.created).toBe(true)
+    expect(versions).toHaveLength(1)
+    expect(reportErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('reports sanitized telemetry and fails closed when resolving a registered tenantEncryptionService fails', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const { em, versions } = createFakeEm()
+    const ctx = {
+      container: {
+        hasRegistration: (name: string) => name === 'em' || name === 'tenantEncryptionService',
+        resolve: (name: string) => {
+          if (name === 'em') return em
+          if (name === 'tenantEncryptionService') {
+            throw new Error('KMS bootstrap failure: token=super-secret-value')
+          }
+          throw new Error(`[internal] unexpected dependency: ${name}`)
+        },
+      } as never,
+      auth: { sub: userId, tenantId, orgId: organizationId } as never,
+      organizationScope: null,
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+    }
+
+    await expect(recordTranscriptCommand.execute(recordInput(), ctx)).rejects.toMatchObject({ status: 503 })
+    expect(versions).toHaveLength(0)
+    expect(reportErrorMock).toHaveBeenCalledTimes(1)
+    const [reportedError, meta] = reportErrorMock.mock.calls[0]
+    expect(reportedError).toBeInstanceOf(Error)
+    expect((reportedError as Error).message).not.toContain('super-secret-value')
+    expect(meta).toEqual({
+      module: 'phone_calls',
+      code: 'phone_calls.transcript_encryption_service_resolve_failed',
+    })
+  })
+
+  it.each(['organization', 'tenant'] as const)(
+    'appends missing required transcript fields to a partial custom %s map without losing custom rules or hashField',
+    async (scopeKind) => {
+      process.env.TENANT_DATA_ENCRYPTION = 'yes'
+      type MapRow = {
+        id: string
+        entity_id: string
+        tenant_id: string | null
+        organization_id: string | null
+        fields_json: Array<{ field: string; hashField?: string | null }>
+        is_active: boolean
+        deleted_at: Date | null
+      }
+      const mapRows: MapRow[] = [
+        {
+          id: randomUUID(),
+          entity_id: 'phone_calls:phone_call',
+          tenant_id: tenantId,
+          organization_id: scopeKind === 'organization' ? organizationId : null,
+          fields_json: [{ field: 'raw_snapshot' }, { field: 'provider_facts' }, { field: 'recording_url' }],
+          is_active: true,
+          deleted_at: null,
+        },
+        {
+          id: randomUUID(),
+          entity_id: 'phone_calls:phone_call_transcript_version',
+          tenant_id: tenantId,
+          organization_id: scopeKind === 'organization' ? organizationId : null,
+          fields_json: [
+            { field: 'language', hashField: 'language_hash' },
+            { field: 'segments', hashField: 'segments_hash' },
+            { field: 'text' },
+          ],
+          is_active: true,
+          deleted_at: null,
+        },
+      ]
+
+      const { em, versions } = createFakeEm()
+      const execute = async (sqlText: string, params: unknown[] = []) => {
+        const normalized = sqlText.replace(/\s+/g, ' ').trim().toLowerCase()
+        if (normalized.startsWith('update "encryption_maps"')) {
+          const required = JSON.parse(String(params[0])) as Array<{ field: string; hashField?: string | null }>
+          const entityIdParam = params[1]
+          const tenantParam = params[2]
+          const orgParam = params[3]
+          const matched = mapRows.filter((row) =>
+            row.deleted_at === null
+            && row.entity_id === entityIdParam
+            && row.tenant_id === tenantParam
+            && row.organization_id === orgParam,
+          )
+          for (const row of matched) {
+            for (const rule of required) {
+              if (!row.fields_json.some((existing) => existing.field === rule.field)) {
+                row.fields_json = [...row.fields_json, rule]
+              }
+            }
+            row.is_active = true
+          }
+          return matched.map((row) => ({ id: row.id }))
+        }
+        if (normalized.startsWith('select entity_id, tenant_id, organization_id, fields_json from encryption_maps')) {
+          const entityParam = params[0]
+          return mapRows.filter((row) =>
+            row.is_active
+            && row.deleted_at === null
+            && (normalized.includes('entity_id = ?') ? row.entity_id === entityParam : true)
+            && (row.tenant_id === tenantId || row.tenant_id === null),
+          )
+        }
+        if (normalized.startsWith('select 1 as exists from "encryption_maps"')) {
+          return [{ exists: 1 }]
+        }
+        throw new Error(`[internal] unexpected SQL in test: ${normalized}`)
+      }
+
+      em.execute = execute
+      em.getConnection = () => ({ execute })
+      em.transactional = async (cb: (trx: typeof em) => Promise<unknown>) => cb(em)
+
+      const encryptionService = new TenantDataEncryptionService(em as never, {
+        kms: {
+          isHealthy: () => true,
+          getTenantDek: async (targetTenantId) => ({
+            tenantId: targetTenantId,
+            key: Buffer.alloc(32, 7).toString('base64'),
+            fetchedAt: Date.now(),
+          }),
+          createTenantDek: async () => null,
+        },
+      })
+
+      // Simulate an already-stored transcript encrypted under the partial custom map before repair
+      const legacyCiphertext = await encryptionService.encryptEntityPayload(
+        'phone_calls:phone_call_transcript_version',
+        { language: 'en-US', segments: [{ text: 'Old utterance' }], text: 'Old utterance', metadata: { legacy: true } },
+        tenantId,
+        organizationId,
+        { em: em as never },
+      )
+      expect(isEncryptedPayloadShape(legacyCiphertext.language)).toBe(true)
+      expect(legacyCiphertext.metadata).toEqual({ legacy: true })
+
+      // Hook flush so newly written transcript rows are encrypted by the live encryptionService
+      const rawFlush = em.flush as () => Promise<void>
+      em.flush = async () => {
+        await rawFlush()
+        for (const row of versions) {
+          if (row.__encrypted) continue
+          const encrypted = await encryptionService.encryptEntityPayload(
+            'phone_calls:phone_call_transcript_version',
+            {
+              language: row.language,
+              segments: row.segments,
+              text: row.text,
+              metadata: row.metadata,
+            },
+            tenantId,
+            organizationId,
+            { em: em as never },
+          )
+          Object.assign(row, encrypted, { __encrypted: true })
+        }
+      }
+
+      const ctx = {
+        container: {
+          hasRegistration: (name: string) => name === 'em' || name === 'tenantEncryptionService',
+          resolve: (name: string) => {
+            if (name === 'em') return em
+            if (name === 'tenantEncryptionService') return encryptionService
+            throw new Error(`[internal] unexpected dependency: ${name}`)
+          },
+        } as never,
+        auth: { sub: userId, tenantId, orgId: organizationId } as never,
+        organizationScope: null,
+        selectedOrganizationId: organizationId,
+        organizationIds: [organizationId],
+      }
+
+      const recorded = await recordTranscriptCommand.execute(
+        recordInput({ language: 'de-DE', metadata: { model: 'sensitive-model' } }),
+        ctx,
+      )
+      expect(recorded.created).toBe(true)
+
+      const transcriptRows = mapRows.filter((row) => row.entity_id === 'phone_calls:phone_call_transcript_version')
+      expect(transcriptRows).toHaveLength(1)
+      expect(transcriptRows[0].organization_id).toBe(scopeKind === 'organization' ? organizationId : null)
+      expect(transcriptRows[0].fields_json).toEqual([
+        { field: 'language', hashField: 'language_hash' },
+        { field: 'segments', hashField: 'segments_hash' },
+        { field: 'text' },
+        { field: 'metadata' },
+      ])
+
+      // Old ciphertext for custom-encrypted `language` must still decrypt after repair
+      const decryptedLegacy = await encryptionService.decryptEntityPayload(
+        'phone_calls:phone_call_transcript_version',
+        legacyCiphertext,
+        tenantId,
+        organizationId,
+        { em: em as never },
+      )
+      expect(decryptedLegacy.language).toBe('en-US')
+      expect(decryptedLegacy.text).toBe('Old utterance')
+
+      // New transcript values (custom `language` + newly required `metadata`) must be encrypted at rest
+      expect(versions).toHaveLength(1)
+      expect(isEncryptedPayloadShape(versions[0].language)).toBe(true)
+      expect(isEncryptedPayloadShape(versions[0].segments)).toBe(true)
+      expect(isEncryptedPayloadShape(versions[0].text)).toBe(true)
+      expect(isEncryptedPayloadShape(versions[0].metadata)).toBe(true)
+
+      const decryptedNew = await encryptionService.decryptEntityPayload(
+        'phone_calls:phone_call_transcript_version',
+        {
+          language: versions[0].language,
+          segments: versions[0].segments,
+          text: versions[0].text,
+          metadata: versions[0].metadata,
+        },
+        tenantId,
+        organizationId,
+        { em: em as never },
+      )
+      expect(decryptedNew.language).toBe('de-DE')
+      expect(JSON.parse(String(decryptedNew.metadata))).toEqual({ model: 'sensitive-model' })
+    },
+  )
 })

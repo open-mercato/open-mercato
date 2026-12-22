@@ -12,6 +12,13 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { isKmsDriverError } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import {
+  ALL_ORGANIZATIONS_COOKIE_VALUE,
+  SELECTED_ORGANIZATION_COOKIE,
+  SELECTED_TENANT_COOKIE,
+  decodeScopeCookieValue,
+  readScopeCookieRaw,
+} from '@open-mercato/shared/lib/scope/cookies'
 import { isSuperAdminAuth } from './superAdmin'
 
 export { isSuperAdminAuth }
@@ -24,9 +31,6 @@ function readRequestPathname(req: Request): string | null {
   }
 }
 
-const TENANT_COOKIE_NAME = 'om_selected_tenant'
-const ORGANIZATION_COOKIE_NAME = 'om_selected_org'
-const ALL_ORGANIZATIONS_COOKIE_VALUE = '__all__'
 const SUPERADMIN_ROLE = 'superadmin'
 const regularApiKeyAuthContexts = new WeakSet<object>()
 
@@ -128,28 +132,6 @@ function readTrustedAuthContext(request: Request): TrustedAuthContextEnvelope | 
   return candidate
 }
 
-function decodeCookieValue(raw: string | undefined): string | null {
-  if (raw === undefined) return null
-  try {
-    const decoded = decodeURIComponent(raw)
-    return decoded ?? null
-  } catch {
-    return raw ?? null
-  }
-}
-
-function readCookieFromHeader(header: string | null | undefined, name: string): string | undefined {
-  if (!header) return undefined
-  const parts = header.split(';')
-  for (const part of parts) {
-    const trimmed = part.trim()
-    if (trimmed.startsWith(`${name}=`)) {
-      return trimmed.slice(name.length + 1)
-    }
-  }
-  return undefined
-}
-
 /**
  * A blank `om_selected_tenant` is "no selection", not a deliberate "no tenant".
  *
@@ -162,7 +144,7 @@ function readCookieFromHeader(header: string | null | undefined, name: string): 
  */
 function resolveTenantOverride(raw: string | undefined): CookieOverride {
   if (raw === undefined) return { applied: false, value: null }
-  const decoded = decodeCookieValue(raw)
+  const decoded = decodeScopeCookieValue(raw)
   if (!decoded) return { applied: false, value: null }
   const trimmed = decoded.trim()
   if (!trimmed) return { applied: false, value: null }
@@ -171,7 +153,7 @@ function resolveTenantOverride(raw: string | undefined): CookieOverride {
 
 function resolveOrganizationOverride(raw: string | undefined): CookieOverride {
   if (raw === undefined) return { applied: false, value: null }
-  const decoded = decodeCookieValue(raw)
+  const decoded = decodeScopeCookieValue(raw)
   if (!decoded || decoded === ALL_ORGANIZATIONS_COOKIE_VALUE) {
     return { applied: true, value: null }
   }
@@ -305,12 +287,15 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
     const keyOrganizationId = typeof record.organizationId === 'string' && record.organizationId.trim().length > 0
       ? record.organizationId.trim()
       : null
-    if (liveRoleIds.length && !keyOrganizationId && !record.sessionUserId) {
+    const keyTenantId = typeof record.tenantId === 'string' && record.tenantId.trim().length > 0
+      ? record.tenantId.trim()
+      : null
+    if (keyTenantId && liveRoleIds.length && !keyOrganizationId && !record.sessionUserId) {
       const superAcls = await em.find(
         RoleAcl,
         {
-          role: { id: { $in: liveRoleIds }, deletedAt: null },
-          tenantId: record.tenantId ?? null,
+          role: { id: { $in: liveRoleIds }, tenantId: keyTenantId, deletedAt: null },
+          tenantId: keyTenantId,
           isSuperAdmin: true,
           deletedAt: null,
         },
@@ -431,6 +416,7 @@ function extractApiKey(req: Request): string | null {
 
 async function resolveCanonicalInteractiveAuthContext(
   auth: AuthContext,
+  verifiedToken: string,
   existingContainer?: AppContainer,
 ): Promise<AuthContext> {
   if (!auth || auth.isApiKey) return auth
@@ -447,7 +433,7 @@ async function resolveCanonicalInteractiveAuthContext(
         ])
         const container = existingContainer ?? await createRequestContainer()
         const em = container.resolve('em') as EntityManager
-        return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'))
+        return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'), verifiedToken)
       } catch (err) {
         // A thrown error here means we could not check the token against the
         // database (DB down, pool exhausted, timeout). This is NOT the same as the
@@ -470,10 +456,10 @@ export async function resolveAuthFromCookiesDetailed(container?: AppContainer): 
     // MFA-pending tokens are provisional: pages never complete the second factor, so they
     // must not resolve to an authenticated context anywhere in the RSC/page flow.
     if (isMfaPendingJwtPayload(payload)) return { auth: null, status: 'invalid' }
-    const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, container)
+    const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, token, container)
     if (!canonicalAuth) return { auth: null, status: 'invalid' }
-    const tenantCookie = cookieStore.get(TENANT_COOKIE_NAME)?.value
-    const orgCookie = cookieStore.get(ORGANIZATION_COOKIE_NAME)?.value
+    const tenantCookie = cookieStore.get(SELECTED_TENANT_COOKIE)?.value
+    const orgCookie = cookieStore.get(SELECTED_ORGANIZATION_COOKIE)?.value
     return {
       auth: applySuperAdminScope(canonicalAuth, tenantCookie, orgCookie),
       status: 'authenticated',
@@ -499,8 +485,8 @@ export async function resolveAuthFromRequestDetailed(req: Request): Promise<Auth
     }
   }
   const cookieHeader = req.headers.get('cookie') || ''
-  const tenantCookie = readCookieFromHeader(cookieHeader, TENANT_COOKIE_NAME)
-  const orgCookie = readCookieFromHeader(cookieHeader, ORGANIZATION_COOKIE_NAME)
+  const tenantCookie = readScopeCookieRaw(cookieHeader, SELECTED_TENANT_COOKIE)
+  const orgCookie = readScopeCookieRaw(cookieHeader, SELECTED_ORGANIZATION_COOKIE)
   const authHeader = (req.headers.get('authorization') || '').trim()
   let token: string | undefined
   let hadInvalidInteractiveToken = false
@@ -508,7 +494,7 @@ export async function resolveAuthFromRequestDetailed(req: Request): Promise<Auth
   if (authHeader.toLowerCase().startsWith('bearer ')) token = authHeader.slice(7).trim()
   if (!token) {
     const match = cookieHeader.match(/(?:^|;\s*)auth_token=([^;]+)/)
-    if (match) token = decodeCookieValue(match[1]) ?? undefined
+    if (match) token = decodeScopeCookieValue(match[1]) ?? undefined
   }
   if (token) {
     try {
@@ -523,7 +509,7 @@ export async function resolveAuthFromRequestDetailed(req: Request): Promise<Auth
         }
       }
       if (payload) {
-        const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload)
+        const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, token)
         if (canonicalAuth) {
           return {
             auth: applySuperAdminScope(canonicalAuth, tenantCookie, orgCookie),

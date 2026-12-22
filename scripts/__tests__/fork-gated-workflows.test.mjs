@@ -34,3 +34,19 @@ test('the enterprise contribution guard is skipped in forks without keying on th
   const workflow = readWorkflow('enterprise-contribution-guard.yml')
   assert.equal(workflow.jobs.guard.if, forkGate)
 })
+
+test('the enterprise contribution guard stays read-only and never checks out PR code', () => {
+  const workflow = readWorkflow('enterprise-contribution-guard.yml')
+  assert.deepEqual(workflow.permissions, { contents: 'read', 'pull-requests': 'read' })
+  assert.deepEqual(Object.keys(workflow.on), ['pull_request'])
+  assert.deepEqual(workflow.on.pull_request.types, ['opened', 'synchronize', 'reopened'])
+  assert.equal(workflow.jobs.guard.permissions, undefined)
+  const checkout = workflow.jobs.guard.steps.find((step) => String(step.uses ?? '').startsWith('actions/checkout@'))
+  assert.deepEqual(checkout.with, {
+    ref: '${{ github.event.pull_request.base.sha }}',
+    'sparse-checkout': 'scripts/ci/enterprise-contribution-guard.ts',
+    'sparse-checkout-cone-mode': false,
+    'persist-credentials': false,
+    'fetch-depth': 1,
+  })
+})

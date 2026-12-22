@@ -7,6 +7,7 @@ import {
   PRIVACY_RETENTION_QUEUE,
   PRIVACY_RETENTION_SCHEDULE_ID,
 } from './lib/constants'
+import { registerPrivacyDataRetentionSchedule } from './lib/retentionRunnerService'
 
 const logger = createLogger('privacy').child({ component: 'setup' })
 
@@ -64,6 +65,7 @@ export async function registerPrivacySchedules(container: ContainerLike): Promis
     sourceModule: 'privacy',
     isEnabled: true,
   })
+  await registerPrivacyDataRetentionSchedule(container)
   return true
 }
 

@@ -11,6 +11,12 @@ export const extensionPoints = defineModuleExtensionPoints({
       supported: ['render-widget'],
       source: 'backend/profile/communication-channels/ConnectChannelMenu.tsx',
     }),
+    profileNotice: injectionExtensionHost({
+      family: 'generic',
+      spotId: 'profile:communication-channels:notice',
+      supported: ['render-widget'],
+      source: 'backend/profile/communication-channels/page.tsx',
+    }),
     profileChannelsTable: dataTableExtensionHost({ tableId: 'communication_channels.profile.channels', source: 'backend/profile/communication-channels/page.tsx' }),
   },
 })

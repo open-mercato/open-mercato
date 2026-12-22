@@ -232,6 +232,7 @@ const createProductMappingCommand: CommandHandler<ScopedProductMappingCreateInpu
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: productMappingCrudEvents,
       indexer: productMappingCrudIndexer,
       sideEffect: () => ({
@@ -373,6 +374,7 @@ const updateProductMappingCommand: CommandHandler<ScopedProductMappingUpdateInpu
         action: 'updated',
         scope: { tenantId: record.tenantId, organizationId: record.organizationId },
         customFields: custom,
+      atomicCustomFields: true,
         events: productMappingCrudEvents,
         indexer: productMappingCrudIndexer,
         sideEffect: () => ({

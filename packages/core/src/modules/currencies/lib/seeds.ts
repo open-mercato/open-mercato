@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Currency } from '../data/entities'
+import { enforceBaseCurrencyFence, lockBaseCurrencyScope, readLiveBaseCurrencyIds } from './baseCurrencyFence'
 
 export type CurrencySeedScope = { tenantId: string; organizationId: string }
 
@@ -117,7 +118,20 @@ const SEED_CURRENCIES: CurrencySeed[] = [
   },
 ]
 
+/**
+ * Seeds the example currencies; makes USD the base only when the scope has no
+ * live base. Runs under the base-currency fence (lib/baseCurrencyFence.ts), so
+ * a seed that would set a base in a scope whose guards forbid base changes
+ * (e.g. one with ledger postings) is refused and writes nothing.
+ */
 export async function seedExampleCurrencies(em: EntityManager, scope: CurrencySeedScope): Promise<boolean> {
+  if (em.isInTransaction()) return seedInTransaction(em, scope)
+  return em.transactional((tem) => seedInTransaction(tem as EntityManager, scope))
+}
+
+async function seedInTransaction(em: EntityManager, scope: CurrencySeedScope): Promise<boolean> {
+  await lockBaseCurrencyScope(em, scope)
+  const baseBefore = await readLiveBaseCurrencyIds(em, scope)
   const existingEntries = await em.find(Currency, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
@@ -154,6 +168,7 @@ export async function seedExampleCurrencies(em: EntityManager, scope: CurrencySe
 
   if (touched) {
     await em.flush()
+    await enforceBaseCurrencyFence(em, scope, baseBefore, 'seed')
   }
   return touched
 }

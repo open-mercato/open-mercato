@@ -1,4 +1,6 @@
 {
+  "sync_shopify.credentials.accessToken.help": "기존 레거시 설치 환경을 위해 유지되는 선택적 토큰입니다. 새 연결에는 클라이언트 ID와 클라이언트 비밀 키를 사용하세요.",
+  "sync_shopify.credentials.accessToken.label": "레거시 액세스 토큰",
   "sync_shopify.credentials.apiVersion.defaultOption": "{version} (기본값)",
   "sync_shopify.credentials.apiVersion.help": "GraphQL에 사용할 Shopify Admin API 버전입니다. 기본값은 2026-07입니다.",
   "sync_shopify.credentials.apiVersion.label": "API 버전",

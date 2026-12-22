@@ -12,6 +12,8 @@ import { DataTable, type DataTableExportConfig, type DataTableExportFormat } fro
 import type { FilterDef } from '@open-mercato/ui/backend/FilterBar'
 import { ContextHelp } from '@open-mercato/ui/backend/ContextHelp'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import Link from 'next/link'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -78,6 +80,9 @@ export default function RecordsPage({ params }: { params: { entityId?: string } 
 
 function RecordsPageInner({ params }: { params: { entityId?: string } }) {
   const t = useT()
+  const { payload } = useBackendChrome()
+  const canManageDefinitions = hasFeature(payload?.grantedFeatures, 'entities.definitions.manage')
+  const canManageRecords = hasFeature(payload?.grantedFeatures, 'entities.records.manage')
   const entityId = decodeURIComponent(params?.entityId || '')
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'id', desc: false }])
   const [page, setPage] = React.useState(1)
@@ -248,12 +253,14 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
   const hasAnyFormFields = React.useMemo(() => filterCustomFieldDefs(cfDefs, 'form').length > 0, [cfDefs])
   const actions = (
     <>
-      <Button asChild variant="outline" size="sm">
-        <Link href={`/backend/entities/user/${encodeURIComponent(entityId)}`}>
-          {t('entities.userEntities.records.actions.editDefinition', 'Edit Entity Definition')}
-        </Link>
-      </Button>
-      {hasAnyFormFields && (
+      {canManageDefinitions && (
+        <Button asChild variant="outline" size="sm">
+          <Link href={`/backend/entities/user/${encodeURIComponent(entityId)}`}>
+            {t('entities.userEntities.records.actions.editDefinition', 'Edit Entity Definition')}
+          </Link>
+        </Button>
+      )}
+      {canManageRecords && hasAnyFormFields && (
         <Button asChild>
           <Link href={`/backend/entities/user/${encodeURIComponent(entityId)}/records/create`}>
             {t('entities.userEntities.records.form.submitCreate', 'Create')}
@@ -373,15 +380,15 @@ export RECORD_ID="<record uuid>"`}</code></pre>
             exporter={exportConfig}
             filters={baseFilters}
             filterValues={filterValues}
-            rowActions={(row) => (
+            rowActions={canManageRecords ? (row) => (
               <RowActions
                 items={[
-                  { id: 'edit', label: 'Edit', href: `/backend/entities/user/${encodeURIComponent(entityId)}/records/${encodeURIComponent(String((row as any).id))}` },
-                  { id: 'delete', label: 'Delete', destructive: true, onSelect: async () => {
+                  { id: 'edit', label: t('entities.userEntities.records.actions.edit', 'Edit'), href: `/backend/entities/user/${encodeURIComponent(entityId)}/records/${encodeURIComponent(String((row as any).id))}` },
+                  { id: 'delete', label: t('entities.userEntities.records.actions.delete', 'Delete'), destructive: true, onSelect: async () => {
                     const recordId = String((row as any).id)
                     try {
                       const confirmed = await confirm({
-                        title: 'Delete this record?',
+                        title: t('entities.userEntities.records.confirm.delete', 'Delete this record?'),
                         variant: 'destructive',
                       })
                       if (!confirmed) return
@@ -395,7 +402,7 @@ export RECORD_ID="<record uuid>"`}</code></pre>
                             ),
                           )
                           if (!deleteCall.ok) {
-                            await raiseCrudError(deleteCall.response, 'Failed to delete record')
+                            await raiseCrudError(deleteCall.response, t('entities.userEntities.records.errors.deleteFailed', 'Failed to delete record'))
                           }
                         },
                         context: {
@@ -409,22 +416,22 @@ export RECORD_ID="<record uuid>"`}</code></pre>
                         `/api/entities/records?entityId=${encodeURIComponent(entityId)}&page=${page}&pageSize=${pageSize}`,
                         undefined,
                         {
-                          errorMessage: 'Failed to reload records',
+                          errorMessage: t('entities.userEntities.records.errors.reloadFailed', 'Failed to reload records'),
                           fallback: { items: [], total: 0, page, pageSize, totalPages: 1 },
                         },
                       )
                       setRawData(j.items || [])
                       setTotal(j.total || 0)
                       setTotalPages(j.totalPages || 1)
-                      flash('Record has been removed', 'success')
+                      flash(t('entities.userEntities.records.flash.deleted', 'Record has been removed'), 'success')
                     } catch (error) {
-                      const message = error instanceof Error ? error.message : 'Failed to delete record'
+                      const message = error instanceof Error ? error.message : t('entities.userEntities.records.errors.deleteFailed', 'Failed to delete record')
                       flash(message, 'error')
                     }
                   } },
                 ]}
               />
-            )}
+            ) : undefined}
             sortable
             sorting={sorting}
             onSortingChange={setSorting}

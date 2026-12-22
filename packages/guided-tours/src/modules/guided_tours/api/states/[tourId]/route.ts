@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createGenericOptimisticLockReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaderIfAbsent } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
@@ -126,6 +127,8 @@ export async function PUT(req: Request, routeContext: RouteContext) {
     return json(body, 200)
   } catch (error) {
     if (isCrudHttpError(error)) return json(error.body, error.status)
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return json(interceptorRejection.body, interceptorRejection.status)
     logger.error('Failed to save guided tour state', { tourId, err: error })
     getTelemetryRuntime()?.reportError(error, {
       module: 'guided_tours',

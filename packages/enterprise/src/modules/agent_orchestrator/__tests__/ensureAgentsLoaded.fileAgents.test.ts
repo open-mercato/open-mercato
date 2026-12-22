@@ -75,7 +75,7 @@ test('ensureAgentsLoaded registers file agents even when the registry was alread
     label: 'In-process',
     description: '',
     instructions: '',
-    runtime: 'in-process',
+    runtime: 'native',
   }
   registerFileAgent(inProcess)
   // Pre-populated → the old `registry.size > 0` guard would skip file loading.

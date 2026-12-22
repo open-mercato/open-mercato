@@ -150,6 +150,9 @@ Steps:
 2. **Apply, outside that transaction.** Rebuild the job payload from the envelope and run the shared tail, as
    the worker does. `sendSignal` keeps its own atomic claim, so the following steps (HTTP calls, the next
    agent enqueue) never run inside the claim transaction.
+   If the scoped instance disappears after the claim, return `ignored` after attempting to restore the
+   envelope to the same unresolved attempt. Restoration updates that attempt only when it still exists
+   and has no envelope.
 3. **`user_task`** leaves the step parked and returns `parked`. The external run raised a proposal for a human,
    and the existing dispose path resumes the step.
 4. **`guardrail_blocked`** goes through `resumeInvokeAgentWithGuardrailBlock`.
@@ -327,3 +330,11 @@ Implementation notes and deviations from the text above:
 - A claimed completion that cannot be applied restores the envelope and throws a retryable
   `DeferredInvokeAgentNotAppliedError`, so an orchestrator retry is no longer `ignored`. Cancel-race handling
   stays as documented (no change, by decision).
+
+### 2026-12-15 - Injection spot for the external runtime's live status
+- Additive widget-injection spot `workflows.instance.step:deferred-agent` (`lib/deferred-agent-spot.ts`,
+  declared in `extension-points.ts`) rendered in the run inspector's "Waiting for external agent" block and in
+  the instance banner, context `{ runId, state, stepId, instanceId, placement }`. The enterprise ElevenLabs
+  package mounts its live call status (ringing / on call / ending) there; workflows still imports and subscribes
+  to nothing from the orchestrator. No engine, API or schema change.
+

@@ -93,3 +93,11 @@ export function collectAgentTagOptions(rows: AgentFilterableRow[]): string[] {
   for (const row of rows) for (const tag of row.tags) tags.add(tag)
   return Array.from(tags).sort((a, b) => a.localeCompare(b))
 }
+
+/** Busiest agents first; registration order breaks ties so idle agents keep a stable order. */
+export function orderByActivity<T extends { runs: number }>(rows: T[]): T[] {
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((left, right) => right.row.runs - left.row.runs || left.index - right.index)
+    .map(({ row }) => row)
+}

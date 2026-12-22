@@ -70,6 +70,7 @@ TODO: Fix that latter to have reference by the package names
   --color-chart-legend-gray: var(--chart-legend-gray);
   --color-chart-legend-light-gray: var(--chart-legend-light-gray);
   --color-background: var(--background);
+  --color-canvas: var(--canvas);
   --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
@@ -365,6 +366,7 @@ TODO: Fix that latter to have reference by the package names
   --brand-dropbox: #0061FF;
   --brand-linkedin: #0A66C2;
   --background: oklch(1 0 0);
+  --canvas: oklch(0.967 0.002 247);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
   --control: var(--card);
@@ -439,11 +441,11 @@ TODO: Fix that latter to have reference by the package names
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.646 0.222 41.116);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
+  --chart-1: oklch(0.511 0.262 276.966);
+  --chart-2: oklch(0.627 0.134 175.001);
+  --chart-3: oklch(0.705 0.213 47.604);
+  --chart-4: oklch(0.715 0.143 215.221);
+  --chart-5: oklch(0.645 0.246 16.439);
   /* Chart named colors - light theme */
   --chart-blue: oklch(0.546 0.245 262.881);
   --chart-emerald: oklch(0.596 0.145 163.225);
@@ -455,11 +457,11 @@ TODO: Fix that latter to have reference by the package names
   --chart-pink: oklch(0.656 0.241 354.308);
   --chart-teal: oklch(0.627 0.134 175.001);
   --chart-orange: oklch(0.705 0.213 47.604);
-  --sidebar: oklch(0.985 0 0);
+  --sidebar: oklch(1 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-primary: oklch(0.205 0 0);
   --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent: oklch(0.955 0.002 247);
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: oklch(0.708 0 0);
@@ -581,6 +583,7 @@ TODO: Fix that latter to have reference by the package names
   /* Switch thumb: brighter outline in dark mode for visibility against the muted track. */
   --shadow-switch-thumb: 0 1px 2px rgb(0 0 0 / 0.40), 0 0 0 0.5px rgb(0 0 0 / 0.30);
   --background: oklch(0.145 0 0);
+  --canvas: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
   --control: oklch(1 0 0 / 4.5%);
@@ -635,10 +638,10 @@ TODO: Fix that latter to have reference by the package names
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
+  --chart-1: oklch(0.585 0.233 277.117);
+  --chart-2: oklch(0.627 0.134 175.001);
+  --chart-3: oklch(0.646 0.222 41.116);
+  --chart-4: oklch(0.609 0.126 221.723);
   --chart-5: oklch(0.645 0.246 16.439);
   /* Chart named colors - dark theme (increased lightness) */
   --chart-blue: oklch(0.623 0.214 259.815);
@@ -1152,6 +1155,16 @@ body[data-demo-feedback-fab="visible"] #main-content:has(+ footer) {
 }
 .om-mdx-editor [role="toolbar"] {
   border-bottom: 1px solid var(--border);
+}
+@media (width < 40rem) {
+  .om-mdx-editor.mdxeditor-popup-container [role="dialog"]:has(input[name="altText"]) {
+    max-width: calc(100vw - 2 * var(--spacing-4));
+    flex-wrap: wrap;
+
+    & form, & input {
+      min-width: 0;
+    }
+  }
 }
 .om-mdx-prose {
   min-height: 9rem;

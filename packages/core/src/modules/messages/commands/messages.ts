@@ -15,9 +15,11 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   isMessageComposerUploadRecordId,
   MAILBOX_ATTACHMENT_COUNT_LIMIT,
+  type ComposeTransactionGuard,
   type MailboxComposeTransaction,
 } from '@open-mercato/shared/modules/messages/compose-payload'
-import { Message, MessageObject, MessageRecipient, type MessageActionData } from '../data/entities'
+import { ensureChannelInboxRecipient } from '../lib/channelInboxRecipient'
+import { Message, MessageObject, MessageChannelInboxState, MessageRecipient, type MessageActionData } from '../data/entities'
 import { emitMessagesEvent } from '../events'
 import {
   composeMessageSchema,
@@ -34,6 +36,8 @@ import {
   moveComposerAttachmentsToMessage,
   type DeletedMessageAttachmentRows,
 } from '../lib/attachments'
+import { sanitizeMessageActionHref } from '../lib/action-href'
+import { resolveMessageActionData } from '../lib/actions'
 import { resolveAttachmentLinkAccess } from '../lib/attachmentLinkAccess'
 import {
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
@@ -47,6 +51,11 @@ import { canPostToChannelThread, canUseChannelThreadFallback, canUseMessageEmail
 import { getMessageTypeOrDefault } from '../lib/message-types-registry'
 import { validateMessageObjectsForType } from '../lib/object-validation'
 import { assertExternalEmailBudget } from '../lib/externalEmailBudget'
+import {
+  assertOutboundPoliciesAllowed,
+  hasOutboundPoliciesToEvaluate,
+  normalizeOutboundRecipients,
+} from '../lib/outboundPolicy'
 import { buildForwardBodyFromLegacyInput, buildForwardPreviewFromThreadSlice, buildForwardThreadSlice } from '../lib/forwarding'
 import {
   assertOrganizationAccess,
@@ -81,7 +90,11 @@ type ContainerWithResolve = {
 }
 
 async function emitMessageSentEvent(_container: ContainerWithResolve, payload: MessageSentEventPayload) {
-  await emitMessagesEvent('messages.message.sent', payload, { persistent: true })
+  await emitMessagesEvent('messages.message.sent', payload, {
+    persistent: true,
+    tenantId: payload.tenantId,
+    organizationId: payload.organizationId ?? null,
+  })
 }
 
 async function emitMessageDeletedEvent(_container: ContainerWithResolve, payload: {
@@ -94,7 +107,11 @@ async function emitMessageDeletedEvent(_container: ContainerWithResolve, payload
   await emitMessagesEvent(
     'messages.message.deleted',
     { ...payload, recipientUserId: payload.actorUserId },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId ?? null,
+    },
   )
 }
 
@@ -116,7 +133,11 @@ async function emitMessageGloballyDeletedEvent(_container: ContainerWithResolve,
       tenantId: payload.tenantId,
       organizationId: payload.organizationId,
     },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId ?? null,
+    },
   )
 }
 
@@ -211,6 +232,7 @@ type ForwardCommandInput = z.infer<typeof forwardCommandSchema>
 type DeleteForActorCommandInput = z.infer<typeof deleteForActorCommandSchema>
 
 type MessageDeleteUndoState = {
+  channelScope?: z.infer<typeof scopeSchema>
   messageId: string
   messageDeletedAt: string | null
   recipientId: string | null
@@ -309,7 +331,7 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
   id: 'messages.messages.compose',
   async execute(rawInput, ctx) {
     const input = composeCommandSchema.parse(rawInput)
-    const { persistMailboxDelivery } = ctx as CommandRuntimeContext & MailboxComposeTransaction
+    const { persistMailboxDelivery, composeTransactionGuard } = ctx as CommandRuntimeContext & MailboxComposeTransaction & ComposeTransactionGuard
     if ((input.mailboxComposeUpload || input.mailboxComposeMessageType) && !persistMailboxDelivery) {
       throw new Error('[internal] Mailbox composer payload requires a delivery link writer')
     }
@@ -342,6 +364,35 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
         { tenantId: input.tenantId, userId: input.userId },
         input.externalEmailRecipients ? [input.externalEmail, ...input.externalEmailRecipients] : input.externalEmail,
       )
+      if (
+        !input.inboundFromChannel &&
+        input.sourceEntityType !== SEND_AS_USER_SOURCE_ENTITY_TYPE &&
+        hasOutboundPoliciesToEvaluate()
+      ) {
+        const externalRecipients = input.externalEmailRecipients?.length
+          ? input.externalEmailRecipients
+          : [input.externalEmail]
+        await assertOutboundPoliciesAllowed({
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          channel: 'email',
+          recipients: normalizeOutboundRecipients({ to: externalRecipients }),
+          policyContext: {
+            version: 1,
+            channel: 'email',
+            ...(input.objects?.length
+              ? {
+                  objects: input.objects.map((obj) => ({
+                    entityModule: obj.entityModule,
+                    entityType: obj.entityType,
+                    entityId: obj.entityId,
+                  })),
+                }
+              : {}),
+          },
+          container: ctx.container,
+        })
+      }
     }
 
     let messageId = ''
@@ -349,6 +400,7 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
     let responseExternalEmail: string | null = null
 
     const composeTx = em.transactional(async (trx) => {
+      await composeTransactionGuard?.(trx)
       const threadId = input.parentMessageId
         ? (
           await findOneWithDecryption(
@@ -611,15 +663,30 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     const isSending = input.isDraft === false
     const senderChannelId = isSending ? input.senderChannelId : undefined
     const delivery = isSending ? draftDelivery(input, message) : undefined
+    if (delivery) {
+      const requiresEmailFeature =
+        delivery.visibility === 'public' || Boolean(senderChannelId) || delivery.sendViaEmail
+      const requiresChannelThreadAccess =
+        delivery.visibility === 'public' || Boolean(senderChannelId)
+      if (
+        (requiresEmailFeature && !(await canUseMessageEmailFeature(ctx, scope))) ||
+        (requiresChannelThreadAccess && !(await canPostToChannelThread(ctx, scope, delivery.threadId)))
+      ) {
+        throw new Error('Access denied')
+      }
+    }
+
     if (
-      delivery &&
-      (delivery.visibility === 'public' || senderChannelId) &&
-      (
-        !(await canUseMessageEmailFeature(ctx, scope)) ||
-        !(await canPostToChannelThread(ctx, scope, delivery.threadId))
+      isSending &&
+      input.actionData === undefined &&
+      resolveMessageActionData(message)?.actions.some((action) =>
+        action.href != null && sanitizeMessageActionHref(action.href) == null,
       )
     ) {
-      throw new Error('Access denied')
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate('messages.errors.actionLinkUnavailable', 'This action link is unavailable.'),
+      })
     }
 
     const nextMessageType = input.type ?? message.type
@@ -656,6 +723,26 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       if (!(input.body ?? message.body)?.trim()) throw new Error('body is required')
       if (!senderChannelId && (delivery.visibility === 'public' || delivery.sendViaEmail) && delivery.externalEmail) {
         await assertExternalEmailBudget(ctx.container, { tenantId: scope.tenantId, userId: scope.userId }, delivery.externalEmail)
+        if (hasOutboundPoliciesToEvaluate()) {
+          const draftObjects = await em.find(MessageObject, { messageId: message.id })
+          await assertOutboundPoliciesAllowed({
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+            messageId: message.id,
+            channel: 'email',
+            recipients: normalizeOutboundRecipients({ to: [delivery.externalEmail] }),
+            policyContext: {
+              version: 1,
+              channel: 'email',
+              objects: draftObjects.map((obj) => ({
+                entityModule: obj.entityModule,
+                entityType: obj.entityType,
+                entityId: obj.entityId,
+              })),
+            },
+            container: ctx.container,
+          })
+        }
       }
     }
 
@@ -811,6 +898,7 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
           tenantId: input.tenantId,
           organizationId: input.organizationId,
           excludeIds: input.attachmentIds,
+          keepCopiesOfExcludedIds: true,
         })
         await linkAttachmentsToMessage(
           em,
@@ -999,6 +1087,25 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
         { tenantId: input.tenantId, userId: input.userId },
         original.externalEmail ?? [],
       )
+      if (hasOutboundPoliciesToEvaluate()) {
+        const replyObjects = await em.find(MessageObject, { messageId: original.id })
+        await assertOutboundPoliciesAllowed({
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          channel: channelThread?.channelType ?? 'email',
+          recipients: original.externalEmail ? normalizeOutboundRecipients({ to: [original.externalEmail] }) : [],
+          policyContext: {
+            version: 1,
+            channel: channelThread?.channelType ?? 'email',
+            objects: replyObjects.map((obj) => ({
+              entityModule: obj.entityModule,
+              entityType: obj.entityType,
+              entityId: obj.entityId,
+            })),
+          },
+          container: ctx.container,
+        })
+      }
     }
 
     let messageId = ''
@@ -1173,6 +1280,24 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
         { tenantId: input.tenantId, userId: input.userId },
         original.externalEmail,
       )
+      if (hasOutboundPoliciesToEvaluate()) {
+        await assertOutboundPoliciesAllowed({
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          channel: 'email',
+          recipients: normalizeOutboundRecipients({ to: [original.externalEmail] }),
+          policyContext: {
+            version: 1,
+            channel: 'email',
+            objects: originalObjects.map((obj) => ({
+              entityModule: obj.entityModule,
+              entityType: obj.entityType,
+              entityId: obj.entityId,
+            })),
+          },
+          container: ctx.container,
+        })
+      }
     }
     let newMessageId = ''
     let responseExternalEmail: string | null = null
@@ -1226,6 +1351,7 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
           forwardThreadSlice.map((item) => item.id),
           newMessage.id,
           input.tenantId,
+          resolveAttachmentLinkAccess(ctx),
         )
       }
       newMessageId = newMessage.id
@@ -1326,7 +1452,19 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
     const input = deleteForActorCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const message = await requireMessageById(em, input, input.messageId)
-    const recipient = await claimRecipientDelete(em, input.messageId, input.userId)
+    let recipient = await claimRecipientDelete(em, input.messageId, input.userId)
+    const channelScope = { tenantId: input.tenantId, organizationId: input.organizationId, userId: input.userId }
+    const state = !recipient && message.senderUserId !== input.userId
+      ? await ensureChannelInboxRecipient(ctx.container, em, channelScope, input.messageId, 'read')
+      : null
+    if (state) {
+      const updated = await em.nativeUpdate(MessageChannelInboxState, {
+        id: state.id, tenantId: input.tenantId, organizationId: input.organizationId,
+        messageId: input.messageId, recipientUserId: input.userId, deletedAt: null, updatedAt: state.updatedAt,
+      }, { status: 'deleted', deletedAt: new Date(), updatedAt: new Date() })
+      if (!updated) throw new Error('[internal] Channel state changed concurrently during delete')
+      recipient = { id: state.id, status: state.status }
+    }
     if (recipient) {
       await emitMessageDeletedEvent(ctx.container, {
         messageId: input.messageId,
@@ -1340,6 +1478,7 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
         executed: {
           messageId: message.id,
           messageDeletedAt: toIso(message.deletedAt),
+          ...(state ? { channelScope } : {}),
           recipientId: recipient.id,
           recipientStatus: recipient.status,
           recipientDeletedAt: null,
@@ -1374,15 +1513,19 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
     }
     throw new Error('Access denied')
   },
-  async captureAfter(rawInput, _result, ctx) {
+  async captureAfter(rawInput, result, ctx) {
     const input = deleteForActorCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const message = await em.findOne(Message, { id: input.messageId, tenantId: input.tenantId })
-    const recipient = await em.findOne(MessageRecipient, {
-      messageId: input.messageId,
-      recipientUserId: input.userId,
-    })
+    const channelScope = result.executed.channelScope
+    const recipient = channelScope
+      ? await findOneWithDecryption(em, MessageChannelInboxState, {
+          id: result.executed.recipientId, messageId: input.messageId, recipientUserId: input.userId,
+          tenantId: input.tenantId, organizationId: input.organizationId,
+        }, undefined, channelScope)
+      : await em.findOne(MessageRecipient, { messageId: input.messageId, recipientUserId: input.userId })
     return {
+      ...(channelScope ? { channelScope } : {}),
       messageId: input.messageId,
       messageDeletedAt: toIso(message?.deletedAt),
       recipientId: recipient?.id ?? null,
@@ -1414,7 +1557,12 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
     const before = undo?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    if (before.recipientId) {
+    if (before.channelScope) {
+      const state = await ensureChannelInboxRecipient(ctx.container, em, before.channelScope, before.messageId, 'undoDelete')
+      if (!state || state.id !== before.recipientId || !state.deletedAt) throw new Error('[internal] Channel state unavailable')
+      state.status = before.recipientStatus ?? 'unread'
+      state.deletedAt = null
+    } else if (before.recipientId) {
       const recipient = await em.findOne(MessageRecipient, { id: before.recipientId })
       if (recipient) {
         recipient.status = (before.recipientStatus ?? 'unread') as MessageRecipient['status']

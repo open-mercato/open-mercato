@@ -123,6 +123,8 @@ export type EditorParticipant = {
   email?: string
   isCustomer: boolean
   status?: string
+  role?: string
+  rsvpStatus?: string
 }
 
 const CUSTOMER_PARTICIPANT_STATUS = 'customer'
@@ -177,6 +179,7 @@ export type EditorFormState = {
   repeatUntilDate: string
   category: string | null
   location: string
+  meetingUrl?: string
   participants: EditorParticipant[]
   resources: EditorResource[]
   preservedLinkedEntities: EditorLinkedEntity[]
@@ -239,36 +242,52 @@ export function createDefaultFormState(
   now: Date = new Date(),
   range?: { start: Date; end: Date } | null,
 ): EditorFormState {
-  let base: Date
-  let end: Date
+  const timezone = defaultCalendarTimezone()
+  let startWall: { date: string; time: string }
+  let endWall: { date: string; time: string }
   if (range) {
-    base = new Date(range.start)
-    end = new Date(range.end)
+    // The grid hands over real instants; read them back as wall times in the editor's zone so the
+    // submit path (`calendarWallTimeToInstant` in that zone) saves the slot the user picked.
+    startWall = calendarInstantToWallTime(new Date(range.start), timezone)
+    endWall = calendarInstantToWallTime(new Date(range.end), timezone)
   } else {
-    base = defaultDate ? new Date(defaultDate) : new Date(now)
-    base.setHours(now.getHours(), 0, 0, 0)
-    base.setHours(base.getHours() + 1)
-    end = new Date(base.getTime() + 90 * 60_000)
+    // The next whole hour in the editor's zone, placed on the grid day the user opened. Grid days
+    // are browser-local dates, so their day is read with local getters, never shifted into the
+    // editor zone (a far-away zone would otherwise open the editor on a neighbouring day).
+    const nowWall = calendarInstantToWallTime(now, timezone)
+    const hourStart = calendarWallTimeToInstant(nowWall.date, `${nowWall.time.slice(0, 2)}:00`, timezone) ?? now
+    const nextHour = calendarInstantToWallTime(new Date(hourStart.getTime() + 60 * 60_000), timezone)
+    const defaultDay = defaultDate ? formatLocalDateInput(defaultDate) : null
+    // When the grid anchor is today and the next whole hour rolls past midnight (23:xx -> 00:00),
+    // advance the start date to nextHour.date instead of placing the new event 23 hours in the past.
+    const startDate =
+      defaultDay && !(defaultDay === nowWall.date && nextHour.date !== nowWall.date)
+        ? defaultDay
+        : nextHour.date
+    startWall = { date: startDate, time: nextHour.time }
+    const startInstant = calendarWallTimeToInstant(startWall.date, startWall.time, timezone) ?? hourStart
+    endWall = calendarInstantToWallTime(new Date(startInstant.getTime() + 90 * 60_000), timezone)
   }
   return {
     kind: 'meeting',
-    timezone: defaultCalendarTimezone(),
+    timezone,
     title: '',
     relatedTo: null,
     dealId: null,
     dealLabel: null,
     allDay: false,
-    date: formatLocalDateInput(base),
-    startTime: formatLocalTimeInput(base),
-    endDate: formatLocalDateInput(end),
-    endTime: formatLocalTimeInput(end),
+    date: startWall.date,
+    startTime: startWall.time,
+    endDate: endWall.date,
+    endTime: endWall.time,
     repeatFreq: 'none',
-    repeatDays: defaultRepeatDays(base),
+    repeatDays: defaultRepeatDaysForDateInput(startWall.date),
     repeatEndType: 'never',
     repeatCount: 8,
     repeatUntilDate: '',
     category: null,
     location: '',
+    meetingUrl: '',
     participants: [],
     resources: [],
     preservedLinkedEntities: [],
@@ -352,6 +371,9 @@ export function buildInteractionPayload(state: EditorFormState, options: BuildPa
     durationMinutes: config.hasEnd && !(state.allDay && config.hasAllDay) ? computeDurationMinutes(state) : null,
     allDay: config.hasAllDay ? state.allDay : null,
     location: config.location ? state.location.trim() || null : null,
+    ...(state.kind === 'meeting' || state.kind === 'event'
+      ? { meetingUrl: state.meetingUrl?.trim() || null }
+      : {}),
     recurrenceRule,
     recurrenceEnd: recurrenceEnd?.toISOString() ?? null,
     participants:
@@ -361,6 +383,8 @@ export function buildInteractionPayload(state: EditorFormState, options: BuildPa
             name: participant.name,
             email: participant.email,
             status: resolveParticipantStatus(participant),
+            ...(participant.role ? { role: participant.role } : {}),
+            ...(participant.rsvpStatus ? { rsvpStatus: participant.rsvpStatus } : {}),
           }))
         : null,
   }
@@ -374,6 +398,8 @@ export function buildInteractionPayload(state: EditorFormState, options: BuildPa
       ...state.resources.map((resource) => ({ id: resource.id, type: RESOURCE_LINK_TYPE, label: resource.label })),
     ]
     payload.linkedEntities = linkedEntities.length > 0 ? linkedEntities : null
+  } else if (state.preservedLinkedEntities.length > 0) {
+    payload.linkedEntities = state.preservedLinkedEntities
   }
   return payload
 }
@@ -434,6 +460,8 @@ function parseParticipants(item: CalendarItem): EditorParticipant[] {
       email: participant.email,
       isCustomer: Boolean(participant.userId) && status === CUSTOMER_PARTICIPANT_STATUS,
       ...(status ? { status } : {}),
+      ...(participant.role ? { role: participant.role } : {}),
+      ...(participant.rsvpStatus ? { rsvpStatus: participant.rsvpStatus } : {}),
     }
   })
 }
@@ -461,6 +489,7 @@ export function parseItemToFormState(item: CalendarItem): EditorFormState {
     ...(item.raw.recurrenceEnd && isCalendarTimezone(raw.timezone) ? { repeatUntilDate: calendarInstantToWallTime(new Date(item.raw.recurrenceEnd), timezone).date } : {}),
     category: item.interactionType,
     location: item.location ?? '',
+    meetingUrl: item.meetingUrl ?? readUnknownString(raw.meetingUrl) ?? '',
     participants: parseParticipants(item),
     resources,
     preservedLinkedEntities,

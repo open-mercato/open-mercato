@@ -15,6 +15,7 @@ import { getFetchWindow } from '../../../lib/calendar/range'
 import type { CalendarItem, CalendarRange } from '../types'
 import { fetchCalendarCandidates } from '../useCalendarItems'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
 import { fetchDealById, fetchRelatedEntityById, findStaffMemberName } from './lookups'
 
 // Edit-mode prefill stores ids only (parseItemToFormState is pure); resolve the
@@ -22,44 +23,52 @@ import { fetchDealById, fetchRelatedEntityById, findStaffMemberName } from './lo
 export function useEditorLabelResolution(
   open: boolean,
   form: EditorFormState,
-  update: (patch: Partial<EditorFormState>) => void,
+  update: (patch: Partial<EditorFormState>, id: string) => void,
 ): void {
   const activeOrgId = useCurrentOrganization()?.id ?? null
+  const relatedId = form.relatedTo?.kind === 'unknown' && !form.relatedTo.label ? form.relatedTo.id : null
+  const dealId = !form.dealLabel ? form.dealId : null
+  const assigneeId = !form.assigneeName ? form.assigneeUserId : null
+
   React.useEffect(() => {
-    if (!open) return
+    if (!open || !relatedId) return
     const controller = new AbortController()
-    let cancelled = false
-    async function resolveLabels() {
-      if (form.relatedTo && form.relatedTo.kind === 'unknown') {
-        const resolved = await fetchRelatedEntityById(form.relatedTo.id, controller.signal)
-        if (!cancelled && resolved) update({ relatedTo: { id: resolved.id, kind: resolved.kind, label: resolved.label } })
-      }
-      if (form.dealId && !form.dealLabel) {
-        const deal = await fetchDealById(form.dealId, controller.signal)
-        if (!cancelled && deal) update({ dealLabel: deal.label })
-      }
-      if (form.assigneeUserId && !form.assigneeName) {
-        const name = await findStaffMemberName(form.assigneeUserId, controller.signal, activeOrgId)
-        if (!cancelled && name) update({ assigneeName: name })
-      }
-    }
-    resolveLabels().catch(() => {
-      if (cancelled || controller.signal.aborted || !form.relatedTo || form.relatedTo.kind !== 'unknown' || form.relatedTo.label) {
-        return
-      }
-      update({ relatedTo: { ...form.relatedTo, label: form.relatedTo.id } })
+    const { signal } = controller
+    void fetchRelatedEntityById(relatedId, signal).catch(() => null).then((resolved) => {
+      if (signal.aborted) return
+      const relatedTo = resolved?.id === relatedId
+        ? { id: relatedId, kind: resolved.kind, label: resolved.label }
+        : { id: relatedId, kind: 'unknown' as const, label: relatedId }
+      update({ relatedTo }, relatedId)
     })
-    return () => {
-      cancelled = true
-      controller.abort()
-    }
-  }, [activeOrgId, open, form.relatedTo, form.dealId, form.dealLabel, form.assigneeUserId, form.assigneeName, update])
+    return () => controller.abort()
+  }, [activeOrgId, open, relatedId, update])
+
+  React.useEffect(() => {
+    if (!open || !dealId) return
+    const controller = new AbortController()
+    const { signal } = controller
+    void fetchDealById(dealId, signal).catch(() => null).then((deal) => {
+      if (!signal.aborted && deal?.id === dealId) update({ dealLabel: deal.label }, dealId)
+    })
+    return () => controller.abort()
+  }, [activeOrgId, open, dealId, update])
+
+  React.useEffect(() => {
+    if (!open || !assigneeId) return
+    const controller = new AbortController()
+    const { signal } = controller
+    void findStaffMemberName(assigneeId, signal, activeOrgId).catch(() => null).then((name) => {
+      if (!signal.aborted && name) update({ assigneeName: name }, assigneeId)
+    })
+    return () => controller.abort()
+  }, [activeOrgId, open, assigneeId, update])
 }
 
 const NO_DRAFT_RESOURCES: ReadonlyArray<{ id: string; label: string }> = []
 
 function formatClock(date: Date): string {
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  return formatDisplayTime(date) ?? ''
 }
 
 export function resolveDraftConflictRange(

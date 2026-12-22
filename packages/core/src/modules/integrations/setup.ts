@@ -1,6 +1,7 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { getCrudFormSectionOutboxRuntimes } from './lib/crud-form-outbox'
 import { ensureCrudFormSectionOutboxSweep, stableIntegrationScheduleId, type IntegrationScheduler } from './lib/crud-form-outbox-schedules'
+import { registerIntegrationsRetentionSchedule } from './lib/retention'
 
 async function ensureHealthProbeSchedule(ctx: {
   container: import('awilix').AwilixContainer
@@ -50,6 +51,7 @@ export const setup: ModuleSetupConfig = {
       { container, organizationId, tenantId },
       stableIntegrationScheduleId(`integrations:health-probe:${tenantId}`),
     )
+    await registerIntegrationsRetentionSchedule(container)
   },
 
   async onOrganizationCreated({ container, organizationId, tenantId }) {

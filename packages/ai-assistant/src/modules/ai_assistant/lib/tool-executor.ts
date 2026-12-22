@@ -15,7 +15,7 @@ import { parseLocalizedToolInput } from './tool-input'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { isMutationTool } from './mcp-audit'
 import { isRefusedInApprovalMode, type McpMutationMode } from './mcp-exposure'
-import { AiMutationPreparationError, prepareRawToolMutation } from './prepare-mutation'
+import { AiMutationPreparationError, prepareRawToolMutation, RawToolPreviewRefusal } from './prepare-mutation'
 import { isAgentToolError } from './agent-tool-error'
 import { checkAgentToolRateLimit } from './agent-tool-rate-limit'
 import { isExternalRuntimeExposed, readExternalSubjectArg } from './external-runtime-exposure'
@@ -134,6 +134,9 @@ async function queueMutationForApproval(
       },
     }
   } catch (error) {
+    if (error instanceof RawToolPreviewRefusal) {
+      return { success: false, error: error.message, errorCode: 'EXECUTION_ERROR' }
+    }
     if (error instanceof AiMutationPreparationError && error.code === 'requester_unresolved') {
       return {
         success: false,
@@ -164,9 +167,14 @@ function pinExternalSubject(
 ): SubjectPinResult {
   const subjectArg = readExternalSubjectArg(tool)
   if (subjectArg === null) return { ok: true, input }
-  const subjectId = externalScope?.subject?.id
+  const subject = externalScope?.subject
+  const subjectId = subject?.id
   if (typeof subjectId !== 'string' || subjectId.length === 0) {
     return { ok: false, result: buildSubjectMismatchResult(tool.name, 'the call has no subject record in scope') }
+  }
+  const subjectEntityType = (tool as AiToolDefinition).external?.subjectEntityType
+  if (subjectEntityType !== undefined && subject?.entityType !== subjectEntityType) {
+    return { ok: false, result: buildSubjectMismatchResult(tool.name, 'the subject entity type does not match the tool') }
   }
   if (input !== undefined && input !== null && !isPlainRecord(input)) {
     return { ok: false, result: buildSubjectMismatchResult(tool.name, 'arguments must be an object') }

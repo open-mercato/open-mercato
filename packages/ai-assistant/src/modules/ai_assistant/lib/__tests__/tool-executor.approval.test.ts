@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { executeTool, type ExecuteToolOptions } from '../tool-executor'
 import type { AiToolDefinition, McpToolContext, McpToolDefinition } from '../types'
 import {
@@ -49,6 +50,7 @@ type CreateContext = { tenantId: string; organizationId?: string | null; userId?
 
 const mockStoredRows: StoredRow[] = []
 const mockCreateCalls: Array<{ input: CreateInput; ctx: CreateContext }> = []
+let mockPersistenceFailure: Error | undefined
 
 jest.mock('../../data/repositories/AiPendingActionRepository', () => ({
   AiPendingActionRepository: class {
@@ -63,6 +65,7 @@ jest.mock('../../data/repositories/AiPendingActionRepository', () => ({
 
     async create(input: CreateInput, ctx: CreateContext): Promise<StoredRow> {
       mockCreateCalls.push({ input, ctx })
+      if (mockPersistenceFailure) throw mockPersistenceFailure
       const existing = mockStoredRows.find(
         (row) =>
           row.tenantId === ctx.tenantId &&
@@ -140,6 +143,7 @@ describe('executeTool approval mode', () => {
   beforeEach(() => {
     mockStoredRows.length = 0
     mockCreateCalls.length = 0
+    mockPersistenceFailure = undefined
     mockRegisteredTools.clear()
     mutationHandler.mockClear()
     delete process.env[MCP_PENDING_ACTION_TTL_ENV_VAR]
@@ -265,6 +269,57 @@ describe('executeTool approval mode', () => {
 
     expect(result.errorCode).toBe('VALIDATION_ERROR')
     expect(mockCreateCalls).toHaveLength(0)
+    expect(mutationHandler).not.toHaveBeenCalled()
+  })
+
+  it.each(['mcp', 'tools-api'] as const)('returns a client-facing preview refusal on %s', async (channel) => {
+    const tool = mockRegisteredTools.get(MUTATION_TOOL) as AiToolDefinition
+    tool.loadBeforeRecord = async () => {
+      throw new CrudHttpError(422, 'The deadline must be after today')
+    }
+
+    const result = await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions({ channel }))
+
+    expect(result).toEqual({
+      success: false,
+      error: 'The deadline must be after today',
+      errorCode: 'EXECUTION_ERROR',
+    })
+    expect(mockCreateCalls).toHaveLength(0)
+    expect(mutationHandler).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    new Error('Unclassified error detail'),
+    new CrudHttpError(503, 'Service error detail'),
+    new CrudHttpError(400, '[internal] Private validation detail'),
+  ])('keeps internal preview failures generic (%s)', async (failure) => {
+    const tool = mockRegisteredTools.get(MUTATION_TOOL) as AiToolDefinition
+    tool.loadBeforeRecord = async () => { throw failure }
+
+    const result = await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions())
+
+    expect(result).toEqual({
+      success: false,
+      error: `Tool "${MUTATION_TOOL}" could not be queued for approval`,
+      errorCode: 'EXECUTION_ERROR',
+    })
+    expect(mockCreateCalls).toHaveLength(0)
+    expect(mutationHandler).not.toHaveBeenCalled()
+  })
+
+  it('keeps persistence failures generic even when reported as a client error', async () => {
+    mockPersistenceFailure = new CrudHttpError(409, 'Private persistence detail')
+
+    const result = await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions())
+
+    expect(result).toEqual({
+      success: false,
+      error: `Tool "${MUTATION_TOOL}" could not be queued for approval`,
+      errorCode: 'EXECUTION_ERROR',
+    })
+    expect(mockCreateCalls).toHaveLength(1)
+    expect(mockStoredRows).toHaveLength(0)
     expect(mutationHandler).not.toHaveBeenCalled()
   })
 

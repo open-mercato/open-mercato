@@ -28,7 +28,7 @@ import { createOrFindRunByOriginKey, findRun, findRunByOriginKey, isResumable, r
 import { recordSubjectDsrAction } from './subjectAudit'
 import { estimateSubjects } from './subjectEstimator'
 import { maskEmail, maskGeneric } from './subjectMasking'
-import { buildSubjectPrivacyRegistry } from './subjectRegistry'
+import { assertKnownSubjectKinds, buildSubjectPrivacyRegistry } from './subjectRegistry'
 import { resolveSubjects } from './subjectResolver'
 import { DataExitError } from './tableJsonExporter'
 
@@ -234,7 +234,11 @@ export function createDataExitSubjectService(deps: {
         throw new DataExitSubjectError('forbidden', 'Missing permission to resolve data subjects.')
       }
 
-      const registry = buildSubjectPrivacyRegistry()
+      const registry = buildSubjectPrivacyRegistry(undefined, undefined, {
+        orm: deps.em,
+        container: deps.container,
+        requireOrmMetadata: true,
+      })
       try {
         const result = await resolveSubjects(
           { container: deps.container, registry },
@@ -279,15 +283,34 @@ export function createDataExitSubjectService(deps: {
             'Data Exit subject anonymization and erasure runner is not installed in this deployment.',
           )
         }
-        return delegate.previewErasure(actor, {
-          scope: input.scope,
-          action: input.action,
-          subjects: input.subjects,
-        })
+        try {
+          return await delegate.previewErasure(actor, {
+            scope: input.scope,
+            action: input.action,
+            subjects: input.subjects,
+          })
+        } catch (error) {
+          if (error instanceof DataExitError && error.code === 'unknown_subject_kind') {
+            throw new DataExitSubjectError('validation_failed', error.message)
+          }
+          throw error
+        }
       }
 
-      const registry = buildSubjectPrivacyRegistry()
+      const registry = buildSubjectPrivacyRegistry(undefined, undefined, {
+        orm: deps.em,
+        container: deps.container,
+        requireOrmMetadata: true,
+      })
       const subjects = canonicalSubjects(input.subjects)
+      try {
+        assertKnownSubjectKinds(registry, subjects)
+      } catch (error) {
+        if (error instanceof DataExitError && error.code === 'unknown_subject_kind') {
+          throw new DataExitSubjectError('validation_failed', error.message)
+        }
+        throw error
+      }
       const estimate = await estimateSubjects(
         { container: deps.container, registry },
         {
@@ -413,18 +436,26 @@ export function createDataExitSubjectService(deps: {
             'Data Exit subject anonymization and erasure runner is not installed in this deployment.',
           )
         }
-        const freshErasure = delegate.verifyPlanReference
-          ? await delegate.verifyPlanReference(actor, {
-              scope: input.scope,
-              planReference: input.planReference,
-              expectedAction: token.action,
-              subjects: input.subjects,
-            })
-          : await delegate.previewErasure(actor, {
-              scope: input.scope,
-              action: token.action,
-              subjects: input.subjects,
-            })
+        let freshErasure: DataExitSubjectPreviewResult
+        try {
+          freshErasure = delegate.verifyPlanReference
+            ? await delegate.verifyPlanReference(actor, {
+                scope: input.scope,
+                planReference: input.planReference,
+                expectedAction: token.action,
+                subjects: input.subjects,
+              })
+            : await delegate.previewErasure(actor, {
+                scope: input.scope,
+                action: token.action,
+                subjects: input.subjects,
+              })
+        } catch (error) {
+          if (error instanceof DataExitError && error.code === 'unknown_subject_kind') {
+            throw new DataExitSubjectError('validation_failed', error.message)
+          }
+          throw error
+        }
         if (freshErasure.planDigest !== token.planDigest) {
           throw new DataExitSubjectError('plan_mismatch', 'Subject data changed since preview. Run preview again.')
         }
@@ -435,7 +466,19 @@ export function createDataExitSubjectService(deps: {
         }
       }
 
-      const registry = buildSubjectPrivacyRegistry()
+      const registry = buildSubjectPrivacyRegistry(undefined, undefined, {
+        orm: deps.em,
+        container: deps.container,
+        requireOrmMetadata: true,
+      })
+      try {
+        assertKnownSubjectKinds(registry, subjects)
+      } catch (error) {
+        if (error instanceof DataExitError && error.code === 'unknown_subject_kind') {
+          throw new DataExitSubjectError('validation_failed', error.message)
+        }
+        throw error
+      }
       const freshEstimate = await estimateSubjects(
         { container: deps.container, registry },
         {
@@ -495,7 +538,14 @@ export function createDataExitSubjectService(deps: {
             'Data Exit subject anonymization and erasure runner is not installed in this deployment.',
           )
         }
-        return delegate.admitErasure({ ...input, action: input.action })
+        try {
+          return await delegate.admitErasure({ ...input, action: input.action })
+        } catch (error) {
+          if (error instanceof DataExitError && error.code === 'unknown_subject_kind') {
+            throw new DataExitSubjectError('validation_failed', error.message)
+          }
+          throw error
+        }
       }
 
       // First check idempotent replay by originKey before re-validating plan expiry so retries settle cleanly.
@@ -520,7 +570,19 @@ export function createDataExitSubjectService(deps: {
       }
 
       // Revalidate the export estimate against live state before creating the run.
-      const registry = buildSubjectPrivacyRegistry()
+      const registry = buildSubjectPrivacyRegistry(undefined, undefined, {
+        orm: deps.em,
+        container: deps.container,
+        requireOrmMetadata: true,
+      })
+      try {
+        assertKnownSubjectKinds(registry, subjects)
+      } catch (error) {
+        if (error instanceof DataExitError && error.code === 'unknown_subject_kind') {
+          throw new DataExitSubjectError('validation_failed', error.message)
+        }
+        throw error
+      }
       const freshEstimate = await estimateSubjects(
         { container: deps.container, registry },
         {

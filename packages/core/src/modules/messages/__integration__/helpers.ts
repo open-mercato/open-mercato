@@ -1,7 +1,7 @@
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
-import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash';
+import { hashMessageAccessTokenForSeed } from './tokenHashHelper';
 import type { MessagePriority } from '../lib/priorityUtils';
 
 export type IntegrationRole = 'admin' | 'employee' | 'superadmin';
@@ -208,28 +208,19 @@ export async function selectRecipientFromComposer(root: Page | Locator, email: s
 
 export async function searchMessages(page: Page, searchValue: string): Promise<void> {
   const input = page.getByPlaceholder('Search messages');
-  const currentValue = await input.inputValue().catch(() => '');
   const expectedSearch = searchValue.trim();
-  if (currentValue.trim() === expectedSearch) {
-    await page.waitForTimeout(200);
-    return;
+  const matchesSearch = (url: URL) => (url.searchParams.get('search') ?? '') === expectedSearch;
+  if ((await input.inputValue()).trim() !== expectedSearch) {
+    await Promise.all([
+      page.waitForResponse((response) => {
+        if (response.request().method() !== 'GET' || !response.ok()) return false;
+        const url = new URL(response.url());
+        return url.pathname === '/api/messages' && matchesSearch(url);
+      }),
+      input.fill(searchValue),
+    ]);
   }
-  // Register the response listener BEFORE filling so a fast network response is
-  // not missed. Accept any /api/messages OK GET — the initial unfiltered load
-  // or the debounced search-filtered response — either signals that the table
-  // has fresh data. Search tokens are populated by an ephemeral subscriber, so
-  // waiting strictly for `search=expected` can resolve against an empty index.
-  const listResponsePromise = page.waitForResponse(
-    (response) => {
-      if (response.request().method() !== 'GET' || !response.ok()) return false;
-      const url = new URL(response.url());
-      return url.pathname === '/api/messages';
-    },
-    { timeout: 10_000 },
-  ).catch(() => null);
-  await input.fill(searchValue);
-  await listResponsePromise;
-  await page.waitForTimeout(200);
+  await page.waitForURL(matchesSearch);
 }
 
 function escapeRegex(value: string): string {
@@ -283,16 +274,19 @@ export async function deleteMessageIfExists(
 // browser" email link) and are stored HMAC-SHA-256 hashed at rest, so there is
 // no API to obtain a usable raw token in a test. We seed rows directly via the
 // shared dbFixtures pg client and store the same hash the route computes from
-// the URL token (`hashAuthToken(raw)`), so the route's hashed-only lookup
-// matches. The integration run and the app server share `JWT_SECRET`, so the
-// hash computed here equals the one the route derives. Callers pass the raw
-// sentinel for both seeding and lookup; these helpers hash it internally.
+// the URL token. `hashMessageAccessTokenForSeed` mirrors Next.js `.env` merge
+// precedence and `.ai/qa/ephemeral-env.json` so the Playwright process derives
+// the exact same HMAC secret as the target app server even when invoked
+// standalone (for example when `apps/mercato/.env` sets `AUTH_SECRET` or the
+// ephemeral runner overrode `JWT_SECRET`). Callers pass the raw sentinel for
+// both seeding and lookup; these helpers hash it internally.
 export async function seedMessageAccessToken(input: {
   messageId: string;
   recipientUserId: string;
   token: string;
   expiresAt: Date;
   useCount?: number;
+  baseUrl?: string;
 }): Promise<void> {
   await withClient(async (client) => {
     // created_at is NOT NULL without a DB default (MikroORM sets it via onCreate),
@@ -303,7 +297,7 @@ export async function seedMessageAccessToken(input: {
       [
         input.messageId,
         input.recipientUserId,
-        hashAuthToken(input.token),
+        hashMessageAccessTokenForSeed(input.token, { baseUrl: input.baseUrl }),
         input.expiresAt.toISOString(),
         input.useCount ?? 0,
       ],
@@ -311,20 +305,28 @@ export async function seedMessageAccessToken(input: {
   });
 }
 
-export async function readMessageAccessTokenUseCount(token: string): Promise<number | null> {
+export async function readMessageAccessTokenUseCount(
+  token: string,
+  options?: { baseUrl?: string },
+): Promise<number | null> {
   return withClient(async (client) => {
     const result = await client.query<{ use_count: number }>(
       `select use_count from message_access_tokens where token = $1`,
-      [hashAuthToken(token)],
+      [hashMessageAccessTokenForSeed(token, options)],
     );
     if (result.rows.length === 0) return null;
     return Number(result.rows[0].use_count);
   });
 }
 
-export async function deleteMessageAccessTokenIfExists(token: string | null | undefined): Promise<void> {
+export async function deleteMessageAccessTokenIfExists(
+  token: string | null | undefined,
+  options?: { baseUrl?: string },
+): Promise<void> {
   if (!token) return;
   await withClient(async (client) => {
-    await client.query(`delete from message_access_tokens where token = $1`, [hashAuthToken(token)]);
+    await client.query(`delete from message_access_tokens where token = $1`, [
+      hashMessageAccessTokenForSeed(token, options),
+    ]);
   }).catch(() => {});
 }
