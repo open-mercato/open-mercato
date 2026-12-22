@@ -2796,7 +2796,7 @@
   "customers.people.detail.deals.pipelineIdInvalid": "Select a valid pipeline.",
   "customers.people.detail.deals.pipelineStageIdInvalid": "Select a valid pipeline stage.",
   "customers.people.detail.deals.pipelineTooLong": "Pipeline stage is too long",
-  "customers.people.detail.deals.probabilityInvalid": "Probability must be between 0 and 100",
+  "customers.people.detail.deals.probabilityInvalid": "Probability must be a whole number between 0 and 100",
   "customers.people.detail.deals.removeConfirm": "Remove this deal from this record? The deal itself will not be deleted.",
   "customers.people.detail.deals.removeError": "Failed to remove deal from this record.",
   "customers.people.detail.deals.removeSuccess": "Deal removed from this record.",

@@ -166,7 +166,13 @@ export function QuickDealDialog({
         companyId: z.string().optional(),
         status: z.string().refine((value) => STATUS_OPTIONS.some((status) => canonicalDealStatus(status, vocabulary) === value)),
         dealType: z.string().trim().refine((value) => normalizeDealTypeToken(value).ok, 'customers.deals.form.dealType.invalid').nullish(),
-        probability: z.number().min(0).max(100).nullable().optional(),
+        probability: z
+          .number('customers.people.detail.deals.probabilityInvalid')
+          .int('customers.people.detail.deals.probabilityInvalid')
+          .min(0, 'customers.people.detail.deals.probabilityInvalid')
+          .max(100, 'customers.people.detail.deals.probabilityInvalid')
+          .nullable()
+          .optional(),
         expectedCloseAt: z.string().optional(),
         description: z.string().optional(),
       }),

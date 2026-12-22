@@ -2796,7 +2796,7 @@
   "customers.people.detail.deals.pipelineIdInvalid": "유효한 파이프라인을 선택하세요.",
   "customers.people.detail.deals.pipelineStageIdInvalid": "유효한 파이프라인 단계를 선택하세요.",
   "customers.people.detail.deals.pipelineTooLong": "파이프라인 단계가 너무 깁니다",
-  "customers.people.detail.deals.probabilityInvalid": "성사 확률은 0에서 100 사이여야 합니다",
+  "customers.people.detail.deals.probabilityInvalid": "성사 확률은 0에서 100 사이의 정수여야 합니다",
   "customers.people.detail.deals.removeConfirm": "이 레코드에서 거래를 제거하시겠습니까? 거래 자체는 삭제되지 않습니다.",
   "customers.people.detail.deals.removeError": "이 레코드에서 거래를 제거하지 못했습니다.",
   "customers.people.detail.deals.removeSuccess": "이 레코드에서 거래가 제거되었습니다.",

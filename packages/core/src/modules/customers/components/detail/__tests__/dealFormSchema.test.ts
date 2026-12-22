@@ -51,6 +51,34 @@ describe('dealFormSchema', () => {
     }
   })
 
+  it.each(['7.5', '7,5', '0.5', '0,5', '33.5', '-5', '150', 'abc', 7.5, 33.5, -1])(
+    'rejects non-integer or out-of-range probability %p with probabilityInvalid (#9307)',
+    (probability) => {
+      const result = dealFormSchema.safeParse({ title: 'Invalid probability', probability })
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        const probabilityIssue = result.error.issues.find((issue) => issue.path[0] === 'probability')
+        expect(probabilityIssue?.message).toBe('customers.people.detail.deals.probabilityInvalid')
+      }
+    },
+  )
+
+  it.each([
+    { input: '', expected: undefined },
+    { input: '0', expected: 0 },
+    { input: '33', expected: 33 },
+    { input: '100', expected: 100 },
+    { input: 0, expected: 0 },
+    { input: 33, expected: 33 },
+    { input: 100, expected: 100 },
+  ])('accepts valid whole-number probability $input (#9307)', ({ input, expected }) => {
+    const result = dealFormSchema.safeParse({ title: 'Valid probability', probability: input })
+    expect(result.success).toBe(true)
+    if (result.success) {
+      expect(result.data.probability).toBe(expected)
+    }
+  })
+
   it('upper-cases a provided valueCurrency and allows it to be empty', () => {
     const upper = dealFormSchema.safeParse({ title: 'Currency casing', valueCurrency: 'usd' })
     expect(upper.success).toBe(true)

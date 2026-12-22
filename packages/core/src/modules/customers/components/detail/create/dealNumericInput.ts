@@ -2,14 +2,15 @@ import { decimalToString, isDecimalInput } from '@open-mercato/shared/lib/decima
 import { parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 
 /**
- * Input sanitizers for the deal create form's numeric fields. They guarantee the
- * underlying state only ever holds a valid numeric string (or empty), so non-numeric
- * input can never reach the zod schema and surface a raw "expected number" type error.
+ * Numeric input helpers for deal forms. `sanitizeAmount` and `parseDealAmount` normalize
+ * locale-formatted currency amounts, while `parseDealProbability` validates whole-number
+ * percentages without mutating invalid input into a different number.
  */
 
 const DOT_GROUPED_AMOUNT = /^[1-9]\d*(\.\d{3})+(?:,|$)/
 const STRICT_DOT_GROUPED_DEAL_AMOUNT = /^[+-]?[1-9]\d{0,2}(\.\d{3})+(?:,\d*)?$/
 const STRICT_COMMA_GROUPED_DEAL_AMOUNT = /^[+-]?[1-9]\d{0,2}(,\d{3})+(?:\.\d*)?$/
+const WHOLE_PROBABILITY_PATTERN = /^\d+$/
 
 function usesDecimalComma(locale: string | undefined): boolean {
   if (!locale) return false
@@ -57,9 +58,27 @@ export function parseDealAmount(raw: string, locale?: string): string | undefine
   return parseLocaleDecimal(raw, locale) ?? raw
 }
 
-/** Digits only, clamped to 0–100, so probability is always a valid percentage. */
-export function sanitizeProbability(raw: string): string {
-  const digits = raw.replace(/\D/g, '')
-  if (!digits) return ''
-  return String(Math.min(100, Number(digits)))
+/**
+ * Parses a deal probability input into a whole integer in 0–100.
+ * Returns `undefined` when empty, an integer in `0..100` when valid, or `null` when
+ * invalid (decimals with `.` or `,`, negatives, values above 100, or non-numeric text)
+ * so invalid input is rejected instead of silently rewritten into another number.
+ */
+export function parseDealProbability(raw: unknown): number | undefined | null {
+  if (raw === '' || raw === null || raw === undefined) return undefined
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 0 && raw <= 100 ? raw : null
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed) return undefined
+    if (!WHOLE_PROBABILITY_PATTERN.test(trimmed)) return null
+    const parsed = Number(trimmed)
+    return Number.isInteger(parsed) && parsed >= 0 && parsed <= 100 ? parsed : null
+  }
+  return null
+}
+
+export function isValidDealProbabilityInput(raw: unknown): boolean {
+  return parseDealProbability(raw) !== null
 }

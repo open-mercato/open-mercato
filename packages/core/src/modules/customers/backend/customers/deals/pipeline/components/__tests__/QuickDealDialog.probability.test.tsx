@@ -25,14 +25,17 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 
 let capturedInitialValues: Record<string, unknown> | null = null
 let capturedOnSubmit: ((values: Record<string, unknown>) => Promise<void>) | null = null
+let capturedSchema: { safeParse: (value: unknown) => { success: boolean; error?: { issues: Array<{ path: PropertyKey[]; message: string }> } } } | null = null
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   __esModule: true,
   CrudForm: (props: {
     initialValues?: Record<string, unknown>
     onSubmit?: (values: Record<string, unknown>) => Promise<void>
+    schema?: { safeParse: (value: unknown) => { success: boolean; error?: { issues: Array<{ path: PropertyKey[]; message: string }> } } }
   }) => {
     capturedInitialValues = props.initialValues ?? null
     capturedOnSubmit = props.onSubmit ?? null
+    capturedSchema = props.schema ?? null
     return null
   },
 }))
@@ -81,6 +84,7 @@ describe('QuickDealDialog default probability (#4329)', () => {
   afterEach(() => {
     capturedInitialValues = null
     capturedOnSubmit = null
+    capturedSchema = null
     mockCreateCrud.mockClear()
     registerComponentOverrides([])
   })
@@ -164,5 +168,29 @@ describe('QuickDealDialog default probability (#4329)', () => {
     )
 
     expect(capturedInitialValues?.probability).toBeNull()
+  })
+
+  it.each([7.5, 0.5, 33.5, -1, 101])('rejects invalid probability %p with probabilityInvalid (#9307)', (probability) => {
+    renderDialog()
+    const result = capturedSchema?.safeParse({
+      title: 'Quick deal',
+      valueCurrency: 'PLN',
+      status: 'open',
+      probability,
+    })
+    expect(result?.success).toBe(false)
+    const issue = result?.error?.issues.find((entry) => entry.path[0] === 'probability')
+    expect(issue?.message).toBe('customers.people.detail.deals.probabilityInvalid')
+  })
+
+  it.each([0, 33, 100, null])('accepts valid whole-number probability %p (#9307)', (probability) => {
+    renderDialog()
+    const result = capturedSchema?.safeParse({
+      title: 'Quick deal',
+      valueCurrency: 'PLN',
+      status: 'open',
+      probability,
+    })
+    expect(result?.success).toBe(true)
   })
 })
