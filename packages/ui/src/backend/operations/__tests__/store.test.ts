@@ -6,6 +6,8 @@ import {
   coalesceLastOperations,
   dismissOperation,
   getLastOperation,
+  getOperationStorageKey,
+  markUndoRefused,
   markUndoSuccess,
   pushOperation,
   clearAllOperations,
@@ -165,7 +167,7 @@ describe('banner dismissal includes earlier operations (#8865)', () => {
     dismissOperation('latest-token', { includeEarlier: true })
 
     expect(getLastOperation()).toBeNull()
-    expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toEqual({ stack: [], undone: [] })
+    expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toEqual({ stack: [], undone: [], refusedUndoTokens: [] })
   })
 
   it('preserves a newer operation when an earlier banner timer fires', () => {
@@ -212,7 +214,7 @@ describe('banner dismissal includes earlier operations (#8865)', () => {
     dismissOperation(batchToken, { includeEarlier: true })
 
     expect(getLastOperation()).toBeNull()
-    expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toEqual({ stack: [], undone: [] })
+    expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toEqual({ stack: [], undone: [], refusedUndoTokens: [] })
   })
 
   it('retains existing redo history', () => {
@@ -359,5 +361,52 @@ describe('LAST_OPERATION_AUTO_DISMISS_MS — env override (NEXT_PUBLIC_OM_UNDO_B
   it('falls back to the default when the env value is negative', () => {
     const mod = loadStoreWithEnv('-1000')
     expect(mod.operationStackConstants.LAST_OPERATION_AUTO_DISMISS_MS).toBe(10_000)
+  })
+})
+
+describe('markUndoRefused', () => {
+  beforeEach(() => clearAllOperations())
+
+  it('persists refusal without creating a redo candidate', () => {
+    pushOperation(makeMeta('stale', 'stale-token'))
+    markUndoRefused('stale-token', storageKey)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
+    expect(state.stack).toEqual([])
+    expect(state.undone).toEqual([])
+    expect(state.refusedUndoTokens).toEqual(['stale-token'])
+    pushOperation(makeMeta('fresh', 'fresh-token'))
+    const afterPush = JSON.parse(window.localStorage.getItem(storageKey)!)
+    expect(afterPush.refusedUndoTokens).toEqual(['stale-token'])
+    clearAllOperations()
+    expect(JSON.parse(window.localStorage.getItem(storageKey)!).refusedUndoTokens).toEqual([])
+  })
+
+  it('removes only the refused token from a bulk operation', () => {
+    pushOperation(makeMeta('first', 'first-token'))
+    pushOperation(makeMeta('second', 'second-token'))
+    coalesceLastOperations(2)
+    markUndoRefused('second-token', storageKey)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
+    expect(state.stack[0].bulkUndoTokens).toEqual(['first-token'])
+    expect(state.undone).toEqual([])
+  })
+
+  it('retires a late refusal in the workspace that initiated the undo', () => {
+    pushOperation(makeMeta('stale', 'stale-token'))
+    const initiatingWorkspace = getOperationStorageKey()
+
+    const otherScope = { ...scope, organizationId: 'other-organization' }
+    setOperationOwner('user', otherScope)
+    clearAllOperations()
+    pushOperation(makeMeta('current', 'current-token'))
+    markUndoRefused('stale-token', initiatingWorkspace)
+
+    const otherKey = workspaceStorageKey('last-operations:v1', 'user', otherScope)!
+    expect(JSON.parse(window.localStorage.getItem(otherKey)!).refusedUndoTokens).toEqual([])
+    expect(getLastOperation()?.undoToken).toBe('current-token')
+
+    setOperationOwner('user', scope)
+    expect(getLastOperation()).toBeNull()
+    expect(JSON.parse(window.localStorage.getItem(storageKey)!).refusedUndoTokens).toEqual(['stale-token'])
   })
 })
