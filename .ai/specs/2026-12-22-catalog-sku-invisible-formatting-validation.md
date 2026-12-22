@@ -41,7 +41,7 @@ This created two integrity and security issues:
   - `packages/core/src/modules/catalog/components/products/__tests__/variantPricePages.test.tsx` (standalone variant create/edit raw SKU rejection before trimming + inline alert + unchanged legacy SKU preservation)
   - `packages/core/src/modules/catalog/api/__tests__/products.route.test.ts` & `packages/core/src/modules/catalog/api/__tests__/variants.route.sku.test.ts` (translated HTTP 400 rejection on product and variant write endpoints)
 - Integration tests:
-  - `packages/core/src/modules/catalog/__integration__/TC-CAT-053-sku-invisible-format-validation.spec.ts` (API create/update for products and variants + backend product and variant form rejection and unchanged-SKU edit path)
+  - `packages/core/src/modules/catalog/__integration__/TC-CAT-13419-sku-invisible-format-validation.spec.ts` (API create/update for products and variants + backend product and variant form rejection and unchanged-SKU edit path)
 
 ## Changelog
 

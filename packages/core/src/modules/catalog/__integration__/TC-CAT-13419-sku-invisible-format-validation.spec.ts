@@ -29,10 +29,10 @@ function readSkuErrorMessage(body: ValidationErrorResponse | null): string | und
 }
 
 /**
- * TC-CAT-053: Catalog SKU Invisible Formatting & Separator Validation
+ * TC-CAT-13419: Catalog SKU Invisible Formatting & Separator Validation
  * Spec: .ai/specs/2026-12-22-catalog-sku-invisible-formatting-validation.md
  */
-test.describe('TC-CAT-053: Catalog SKU Invisible Formatting Validation', () => {
+test.describe('TC-CAT-13419: Catalog SKU Invisible Formatting Validation', () => {
   test('rejects invisible formatting and separator characters in product and variant APIs and forms', async ({ page, request }) => {
     test.slow();
     const stamp = Date.now();
@@ -132,7 +132,8 @@ test.describe('TC-CAT-053: Catalog SKU Invisible Formatting Validation', () => {
       await page.getByPlaceholder('e.g., Blue / Small').fill(`QA Variant UI ${stamp}`);
       await page.getByPlaceholder('Unique identifier').fill(`\u2028VAR-UI-${stamp}`);
       await page.locator('button[type="submit"]').first().click();
-      await expect(page.getByRole('alert').filter({ hasText: EXPECTED_SKU_ERROR })).toBeVisible();
+      await expect(page.locator('p[role="alert"]').filter({ hasText: EXPECTED_SKU_ERROR })).toBeVisible();
+      await expect(page.getByPlaceholder('Unique identifier')).toHaveAttribute('aria-invalid', 'true');
     } finally {
       await deleteCatalogProductIfExists(request, token, productId);
     }
