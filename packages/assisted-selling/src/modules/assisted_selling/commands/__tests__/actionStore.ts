@@ -47,6 +47,7 @@ export function createActionStore(seed: ActionStoreSeed = {}) {
   const pending: Row[] = []
   const flushErrors: unknown[] = []
   const beforeLock: Array<() => void> = []
+  const afterRollback: Array<() => void> = []
   let snapshot: Map<Row, Row> | null = null
   let snapshotLengths: Map<unknown, number> | null = null
   let inTransaction = false
@@ -97,6 +98,7 @@ export function createActionStore(seed: ActionStoreSeed = {}) {
         }
       }
       snapshot = null
+      for (const hook of afterRollback.splice(0)) hook()
     }),
     isInTransaction: jest.fn(() => inTransaction),
     fork: jest.fn(),
@@ -108,6 +110,7 @@ export function createActionStore(seed: ActionStoreSeed = {}) {
     rows: (entity: unknown) => table(entity),
     failNextFlush: (error: unknown) => flushErrors.push(error),
     beforeNextLock: (hook: () => void) => beforeLock.push(hook),
+    afterNextRollback: (hook: () => void) => afterRollback.push(hook),
     lockCalls: () =>
       em.findOne.mock.calls.filter((call) => (call[2] as FindOptions | undefined)?.lockMode === LockMode.PESSIMISTIC_WRITE),
   }

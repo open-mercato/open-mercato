@@ -203,7 +203,7 @@ describe('assisted_selling.thread.join', () => {
     store.em.flush.mockImplementationOnce(async () => {
       throw violation
     })
-    store.em.rollback.mockImplementationOnce(async () => {
+    store.afterNextRollback(() => {
       store.rows(AssistedSellingParticipant).splice(0, store.rows(AssistedSellingParticipant).length, repParticipant({ id: 'winner-participant' }))
       store.rows(AssistedSellingThread)[0].assignedActorId = REP_ID
     })
