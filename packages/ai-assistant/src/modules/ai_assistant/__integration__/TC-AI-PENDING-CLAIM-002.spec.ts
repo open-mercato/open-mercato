@@ -114,31 +114,37 @@ test('cleanup and competing approvals cannot replay a slow or interrupted mutati
     await test.step('PostgreSQL permits only one overlapping pending-to-confirmed claim', async () => {
       const { row: approval } = await repo().create({ ...input, idempotencyKey: randomUUID() }, scope)
       const outcomes = await withClient(async (locker) => {
+        const { rows: [{ pid: lockerPid }] } = await locker.query<{ pid: number }>('select pg_backend_pid() as pid')
         await locker.query('begin')
-        await locker.query(
-          `select id from "${schema}".ai_pending_actions
-           where id = $1 and tenant_id = $2 and organization_id = $3
-           for update`,
-          [approval.id, scope.tenantId, scope.organizationId],
-        )
-        const claim = () => repo().setStatus(approval.id, 'confirmed', scope, { expectedStatus: 'pending', now })
-        const claims = Promise.allSettled([claim(), claim()])
+        let claims: Promise<PromiseSettledResult<AiPendingAction>[]> | null = null
         try {
-          await expect.poll(async () => {
-            const { rows } = await locker.query<{ count: number }>(
-              `with recursive blocked(pid) as (
-                 select pid from pg_stat_activity where pg_backend_pid() = any(pg_blocking_pids(pid))
-                 union
-                 select activity.pid from pg_stat_activity activity
-                 join blocked on blocked.pid = any(pg_blocking_pids(activity.pid))
-               )
-               select count(*)::int as count from blocked`,
-            )
-            return rows[0].count
-          }, { message: 'Both claim transactions are waiting on the approval row', timeout: 5_000 }).toBe(2)
+          const locked = await locker.query(
+            `select id from "${schema}".ai_pending_actions
+             where id = $1 and tenant_id = $2 and organization_id = $3
+             for update`,
+            [approval.id, scope.tenantId, scope.organizationId],
+          )
+          expect(locked.rowCount).toBe(1)
+          const claim = () => repo().setStatus(approval.id, 'confirmed', scope, { expectedStatus: 'pending', now })
+          claims = Promise.allSettled([claim(), claim()])
+          await withClient(async (observer) => {
+            await expect.poll(async () => {
+              const { rows } = await observer.query<{ count: number }>(
+                `with recursive blocked(pid) as (
+                   select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))
+                   union
+                   select activity.pid from pg_stat_activity activity
+                   join blocked on blocked.pid = any(pg_blocking_pids(activity.pid))
+                 )
+                 select count(*)::int as count from blocked`,
+                [lockerPid],
+              )
+              return rows[0].count
+            }, { message: 'Both claim transactions are waiting on the approval row', timeout: 5_000 }).toBe(2)
+          })
         } finally {
           await locker.query('rollback')
-          await claims
+          if (claims) await claims
         }
         return claims
       })
