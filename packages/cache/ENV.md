@@ -113,7 +113,7 @@ Skipped seals and failed opens are counted in `om.cache.sealing_issues` (labels 
 
 Sealing happens before `CACHE_COMPRESSION`, so sealed entries compress only back to about their plaintext JSON size: ~1.35× the legacy size with compression off, ~7× the compressed legacy size with `zstd`. Size Redis `maxmemory` for that before switching to `write`.
 
-Enable `write` on an existing store only after all application, worker and maintenance processes can read and invalidate sealed records. The structural purge after `yarn generate` deletes sealed records it cannot open, so it completes even while keys are unavailable. Follow the [rollout and legacy cleanup procedure](../../upgrade-notes/unreleased/2026-12-21-persistent-cache-sealing-v010.md) before treating the store as protected.
+Enable `write` on an existing store only after all application, worker and maintenance processes can read and invalidate sealed records. During pattern-scoped structural purges (such as after `yarn generate`), sealed records whose logical key cannot be established—whether because tenant keys are temporarily unavailable (`key_unavailable`), an unexpected sealer error occurs (`error`), or the stored envelope is corrupted (`unreadable`)—are skipped and reported via `om.cache.sealing_issues` rather than treated as matching every pattern. Follow the [rollout and legacy cleanup procedure](../../upgrade-notes/unreleased/2026-12-21-persistent-cache-sealing-v010.md) before treating the store as protected.
 
 ## Example Configurations
 

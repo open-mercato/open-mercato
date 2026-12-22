@@ -142,7 +142,7 @@ describe('persistent cache record sealing', () => {
     await keyless.close?.()
   })
 
-  it('drops sealed records it cannot open during structural purge instead of aborting it', async () => {
+  it('skips sealed records without a sealer during structural purge while still purging matching legacy entries', async () => {
     process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'off'
     const jsonFilePath = join(directory, 'cache.json')
     const options = { strategy: 'jsonfile' as const, jsonFilePath }
@@ -161,14 +161,118 @@ describe('persistent cache record sealing', () => {
     await writer.close?.()
 
     process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'read-only'
-    await expect(purgeConfiguredCachePatternsAcrossTenantScopes(['nav:*'], options)).resolves.toBe(3)
+    const onSealingIssue = jest.fn()
+    await expect(purgeConfiguredCachePatternsAcrossTenantScopes(['nav:*'], { ...options, onSealingIssue })).resolves.toBe(1)
+    expect(onSealingIssue).toHaveBeenCalledWith(expect.objectContaining({
+      operation: 'open',
+      reason: 'key_unavailable',
+      strategy: 'jsonfile',
+    }))
     const reader = createCacheService({ ...options, recordSealer: sealer })
     await runWithCacheTenant(tenantId, async () => {
-      await expect(reader.keys()).resolves.toEqual(['keep:legacy'])
+      await expect(reader.keys().then((keys) => keys.sort())).resolves.toEqual(['keep:legacy', logicalKey])
       await expect(reader.get('nav:legacy')).resolves.toBeNull()
-      await expect(reader.get(logicalKey)).resolves.toBeNull()
+      await expect(reader.get(logicalKey)).resolves.toEqual(response)
     })
-    await runWithCacheTenant(secondTenantId, () => expect(reader.get('keep:sealed')).resolves.toBeNull())
+    await runWithCacheTenant(secondTenantId, () => expect(reader.get('keep:sealed')).resolves.toBe(true))
+    await reader.close?.()
+  })
+
+  it('does not delete unrelated sealed records when the sealer returns ENCRYPTION_UNAVAILABLE during a narrow purge', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const jsonFilePath = join(directory, 'cache.json')
+    const options = { strategy: 'jsonfile' as const, jsonFilePath }
+    const { sealer } = createKeys()
+    const writer = createCacheService({ ...options, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await writer.set('billing:invoice-summary', { total: 42 })
+      await writer.set('catalog:pricing-snapshot', { sku: 'ABC-1' })
+    })
+    await runWithCacheTenant(secondTenantId, () => writer.set('keep:other-tenant', { ok: true }))
+    await writer.close?.()
+
+    let kmsUnavailable = true
+    const flakySealer = {
+      seal: (tId: string, plaintext: string) => sealer.seal(tId, plaintext),
+      open: async (tId: string, ciphertext: string) => {
+        if (kmsUnavailable) {
+          throw Object.assign(new Error('KMS temporarily unavailable'), { code: 'ENCRYPTION_UNAVAILABLE' })
+        }
+        return sealer.open(tId, ciphertext)
+      },
+    }
+    const onSealingIssue = jest.fn()
+    await expect(
+      purgeConfiguredCachePatternsAcrossTenantScopes(['nav:*'], { ...options, recordSealer: flakySealer, onSealingIssue }),
+    ).resolves.toBe(0)
+    expect(onSealingIssue).toHaveBeenCalledWith(expect.objectContaining({
+      operation: 'open',
+      reason: 'key_unavailable',
+      strategy: 'jsonfile',
+    }))
+
+    kmsUnavailable = false
+    const reader = createCacheService({ ...options, recordSealer: flakySealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await expect(reader.get('billing:invoice-summary')).resolves.toEqual({ total: 42 })
+      await expect(reader.get('catalog:pricing-snapshot')).resolves.toEqual({ sku: 'ABC-1' })
+    })
+    await runWithCacheTenant(secondTenantId, () => expect(reader.get('keep:other-tenant')).resolves.toEqual({ ok: true }))
+    await reader.close?.()
+  })
+
+  it('skips and reports a corrupted sealed record during a narrow purge while deleting only verified matches', async () => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const jsonFilePath = join(directory, 'cache.json')
+    const options = { strategy: 'jsonfile' as const, jsonFilePath }
+    const { sealer } = createKeys()
+    const writer = createCacheService({ ...options, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await writer.set('nav:healthy', response)
+      await writer.set('keep:corrupt-target', { intact: true })
+      await writer.set('keep:healthy', { intact: true })
+    })
+    await writer.close?.()
+
+    // Corrupt one sealed metadata record so its logical key cannot be authenticated.
+    const raw = createJsonFileStrategy(jsonFilePath)
+    const metaKeys = (await raw.keys()).filter((key) => key.includes(':meta:'))
+    expect(metaKeys).toHaveLength(3)
+    let corruptedMetaKey: string | null = null
+    for (const metaKey of metaKeys) {
+      const stored = await raw.get(metaKey) as { ciphertext?: string } | null
+      const opened = stored?.ciphertext ? await sealer.open(tenantId, stored.ciphertext) : null
+      if (opened && opened.includes('keep:corrupt-target')) {
+        corruptedMetaKey = metaKey
+        await raw.set(metaKey, { ciphertext: 'corrupted-not-valid-envelope' })
+        break
+      }
+    }
+    expect(corruptedMetaKey).not.toBeNull()
+    await raw.close?.()
+
+    const onSealingIssue = jest.fn()
+    await expect(
+      purgeConfiguredCachePatternsAcrossTenantScopes(['nav:*'], { ...options, recordSealer: sealer, onSealingIssue }),
+    ).resolves.toBe(1)
+    expect(onSealingIssue).toHaveBeenCalledWith(expect.objectContaining({
+      operation: 'open',
+      reason: 'unreadable',
+      strategy: 'jsonfile',
+    }))
+
+    // The corrupted record's physical entries remain untouched (unknown key is never treated as matching nav:*),
+    // the healthy matching nav:* entry is deleted, and the unrelated healthy entry survives.
+    const rawAfter = createJsonFileStrategy(jsonFilePath)
+    await expect(rawAfter.get(corruptedMetaKey!)).resolves.toEqual({ ciphertext: 'corrupted-not-valid-envelope' })
+    await rawAfter.close?.()
+
+    const reader = createCacheService({ ...options, recordSealer: sealer })
+    await runWithCacheTenant(tenantId, async () => {
+      await expect(reader.get('nav:healthy')).resolves.toBeNull()
+      await expect(reader.get('keep:healthy')).resolves.toEqual({ intact: true })
+      await expect(reader.get('keep:corrupt-target')).resolves.toEqual({ intact: true })
+    })
     await reader.close?.()
   })
 

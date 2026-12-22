@@ -14,7 +14,7 @@ import { getCurrentCacheTenant } from './tenantContext'
 import { createHash } from 'node:crypto'
 import { CacheDependencyUnavailableError } from './errors'
 import { matchCacheKeyPattern } from './patterns'
-import { openCacheRecord, readCacheSealingMode, sealCacheRecord, type CacheSealingReporter } from './record-sealing'
+import { openCacheRecord, openCacheRecordDetailed, readCacheSealingMode, sealCacheRecord, type CacheSealingReporter } from './record-sealing'
 import { parseCacheCompression, parseCacheCompressionMinBytes } from './codec'
 import type { CacheCodecOptions } from './codec'
 
@@ -131,7 +131,6 @@ type ScannedCacheRecord = {
   physicalKey: string
   key: string
   expiresAt: number | null
-  unreadable?: boolean
 }
 
 function reportFirstIssue(report: CacheSealingReporter | undefined): CacheSealingReporter | undefined {
@@ -202,10 +201,11 @@ function createTenantAwareWrapper(
         ? layout.peek(physicalKey)
         : base.get(physicalKey, { returnExpired: true }))
       if (sealed && record !== null) {
-        const opened = await openCacheRecord(sealer, physicalKey, record, report)
-        record = opened?.value ?? null
-        if (maintenance && (!isCacheMetadata(record) || (layout.kind !== 'split' && !isCacheValueRecord(record)))) {
-          yield { physicalKey, key: '', expiresAt: null, unreadable: true }
+        const opened = await openCacheRecordDetailed(sealer, physicalKey, record, report)
+        if (!opened.ok) continue
+        record = opened.value
+        if (!isCacheMetadata(record) || (layout.kind !== 'split' && !isCacheValueRecord(record))) {
+          report?.({ operation: 'open', reason: 'unreadable' })
           continue
         }
       }
@@ -340,11 +340,9 @@ function createTenantAwareWrapper(
     if (normalizedPatterns.length === 0) return 0
 
     let deleted = 0
-    for await (const { physicalKey, key, unreadable } of scanRecords('tenant:*:key:', true)) {
-      if (!unreadable) {
-        if (layout.kind === 'split' && !key) continue
-        if (!normalizedPatterns.some((pattern) => matchCacheKeyPattern(key, pattern))) continue
-      }
+    for await (const { physicalKey, key } of scanRecords('tenant:*:key:', true)) {
+      if (layout.kind === 'split' && !key) continue
+      if (!normalizedPatterns.some((pattern) => matchCacheKeyPattern(key, pattern))) continue
       if (layout.kind !== 'split') {
         if (await base.delete(physicalKey)) deleted += 1
         continue
