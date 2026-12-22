@@ -10,6 +10,11 @@ import {
 } from '../../../../lib/interactionCompatibility'
 import { createRecordingKysely, isCountQuery } from '../../../../lib/__tests__/recordingKysely'
 import { GET } from '../route'
+import { GET as getWidget } from '../../../dashboard/widgets/customer-todos/route'
+
+jest.mock('../../../dashboard/widgets/utils', () => ({
+  resolveWidgetScope: jest.fn(),
+}))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -19,6 +24,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 jest.mock('../../../../lib/interactionRequestContext', () => ({
   resolveCustomersRequestContext: jest.fn(),
+  resolveAuthActorId: jest.fn((auth: { sub?: string }) => auth.sub ?? 'system'),
 }))
 
 jest.mock('../../../../lib/interactionFeatureFlags', () => ({
@@ -51,6 +57,9 @@ jest.mock('../../../../lib/interactionReadModel', () => ({
       status: interaction.status ?? 'planned',
       createdAt: interaction.createdAt.toISOString(),
       updatedAt: (interaction.updatedAt ?? interaction.createdAt).toISOString(),
+      priority: interaction.priority ?? null,
+      scheduledAt: interaction.scheduledAt ? interaction.scheduledAt.toISOString() : null,
+      ownerUserId: interaction.ownerUserId ?? null,
       tenantId: interaction.tenantId,
       organizationId: interaction.organizationId,
       entityId: interaction.entity,
@@ -80,6 +89,9 @@ type FakeInteraction = {
   deletedAt: Date | null
   status?: string
   updatedAt?: Date
+  priority?: number | null
+  scheduledAt?: Date | null
+  ownerUserId?: string | null
 }
 
 type FakeTodoLink = {
@@ -124,6 +136,21 @@ function makeTodoLink(overrides: Partial<FakeTodoLink> & { id: string; todoId: s
   }
 }
 
+type FakeSubquery = { __fakeSubquery: true; entity: unknown; where: Record<string, unknown> }
+
+function isFakeSubquery(value: unknown): value is FakeSubquery {
+  return typeof value === 'object' && value !== null && (value as FakeSubquery).__fakeSubquery === true
+}
+
+let activeStore: FakeStore | null = null
+
+function resolveSubqueryIds(subquery: FakeSubquery): unknown[] {
+  const rows = subquery.entity === CustomerInteraction
+    ? (activeStore?.interactions ?? []) as unknown as Array<Record<string, unknown>>
+    : (activeStore?.links ?? []) as unknown as Array<Record<string, unknown>>
+  return rows.filter((row) => matchesWhere(row, subquery.where)).map((row) => row.id)
+}
+
 function matchesWhere(record: Record<string, unknown>, where: Record<string, unknown>): boolean {
   for (const key of Object.getOwnPropertySymbols(where)) {
     const fragment = RawQueryFragment.getKnownFragment(key)
@@ -146,20 +173,26 @@ function matchesWhere(record: Record<string, unknown>, where: Record<string, unk
     if (condition !== null && typeof condition === 'object' && !(condition instanceof Date)) {
       const operators = condition as Record<string, unknown>
       if ('$in' in operators) return (operators.$in as unknown[]).includes(value)
+      if ('$nin' in operators) {
+        const excluded = isFakeSubquery(operators.$nin) ? resolveSubqueryIds(operators.$nin) : (operators.$nin as unknown[])
+        return value !== null && value !== undefined && !excluded.includes(value)
+      }
       if ('$ilike' in operators) {
         const needle = String(operators.$ilike).replace(/%/g, '').toLowerCase()
         return typeof value === 'string' && value.toLowerCase().includes(needle)
       }
-      if (value instanceof Date) {
-        const gte = operators.$gte
-        const lt = operators.$lt
-        return (!(gte instanceof Date) || value >= gte) && (!(lt instanceof Date) || value < lt)
-      }
       if (typeof value === 'string' && typeof operators.$lt === 'string') {
         return value < operators.$lt
       }
-      return false
+      const comparable = value instanceof Date ? value.getTime() : value
+      const bound = (operand: unknown) => (operand instanceof Date ? operand.getTime() : operand) as number
+      if (comparable === null || comparable === undefined) return false
+      if ('$gte' in operators && !((comparable as number) >= bound(operators.$gte))) return false
+      if ('$lt' in operators && !((comparable as number) < bound(operators.$lt))) return false
+      if ('$lte' in operators && !((comparable as number) <= bound(operators.$lte))) return false
+      return '$gte' in operators || '$lt' in operators || '$lte' in operators
     }
+    if (condition === null) return value === null || value === undefined
     return value === condition
   })
 }
@@ -170,9 +203,21 @@ function createFakeEntityManager(store: FakeStore) {
       entity === CustomerInteraction
         ? (store.interactions as unknown as Array<Record<string, unknown>>)
         : (store.links as unknown as Array<Record<string, unknown>>)
+    const primary = orderBy ? Object.entries(orderBy as Record<string, string>).find(([field]) => field === 'priority' || field === 'scheduledAt') : undefined
+    const numeric = (value: unknown) => (value instanceof Date ? value.getTime() : typeof value === 'number' ? value : null)
     return rows
       .filter((row) => matchesWhere(row, where))
       .sort((left, right) => {
+        if (primary) {
+          const [field, direction] = primary
+          const leftValue = numeric(left[field])
+          const rightValue = numeric(right[field])
+          if (leftValue !== rightValue) {
+            if (leftValue === null) return 1
+            if (rightValue === null) return -1
+            return direction.toLowerCase().startsWith('asc') ? leftValue - rightValue : rightValue - leftValue
+          }
+        }
         const leftTime = (left.createdAt as Date).getTime()
         const rightTime = (right.createdAt as Date).getTime()
         return rightTime - leftTime || (Array.isArray(orderBy)
@@ -183,7 +228,11 @@ function createFakeEntityManager(store: FakeStore) {
 
   const find = jest.fn(
     async (entity: unknown, where: Record<string, unknown>, options?: Record<string, unknown>) => {
-      const matched = select(entity, where, options?.orderBy)
+      const selected = select(entity, where, options?.orderBy)
+      const populatesEntity = Array.isArray(options?.populate) && options.populate.includes('entity')
+      const matched = populatesEntity
+        ? selected.map((row) => (typeof row.entity === 'string' ? { ...row, entity: { id: row.entity } } : row))
+        : selected
       const limit = typeof options?.limit === 'number' ? options.limit : undefined
       return limit === undefined ? matched : matched.slice(0, limit)
     },
@@ -191,7 +240,7 @@ function createFakeEntityManager(store: FakeStore) {
 
   const findAndCount = jest.fn(
     async (entity: unknown, where: Record<string, unknown>, options?: Record<string, unknown>) => {
-      const matched = select(entity, where)
+      const matched = select(entity, where, options?.orderBy as Record<string, string> | undefined)
       const offset = typeof options?.offset === 'number' ? options.offset : 0
       const limit = typeof options?.limit === 'number' ? options.limit : undefined
       const page = limit === undefined ? matched.slice(offset) : matched.slice(offset, offset + limit)
@@ -199,6 +248,19 @@ function createFakeEntityManager(store: FakeStore) {
     },
   )
 
+  const createQueryBuilder = jest.fn((entity: unknown) => {
+    const subquery: FakeSubquery = { __fakeSubquery: true, entity, where: {} }
+    const builder = {
+      select: () => builder,
+      where: (where: Record<string, unknown>) => {
+        subquery.where = where
+        return subquery
+      },
+    }
+    return builder
+  })
+
+  activeStore = store
   const kysely = createRecordingKysely((query) => {
     const entityIdMatch = query.sql.match(/"entity_id" = \$(\d+)/)
     const entityId = entityIdMatch ? (query.parameters[Number(entityIdMatch[1]) - 1] as string) : undefined
@@ -228,9 +290,10 @@ function createFakeEntityManager(store: FakeStore) {
   return {
     find,
     findAndCount,
+    createQueryBuilder,
     getKysely: () => kysely.db,
     kyselyQueries: kysely.queries,
-    fork: () => ({ find, findAndCount }),
+    fork: () => ({ find, findAndCount, createQueryBuilder }),
   }
 }
 
@@ -715,6 +778,168 @@ describe('GET /api/customers/interactions/tasks', () => {
     expect(body).toMatchObject({ total: 3, page: 1, pageSize: 3, totalPages: 1 })
     expect(body.items).toHaveLength(3)
   })
+  it('applies status, due date, priority and owner filters on the canonical read in unified mode', async () => {
+    const store: FakeStore = { interactions: [], links: [] }
+    const { em } = primeRequestContext(store)
+    setUnified(true)
+
+    const { status } = await callRoute(
+      '?status=open&dueFrom=2026-11-01&dueTo=2026-11-30&priorityMin=10&priorityMax=90&ownerUserId=me&sortField=dueAt&sortDir=asc',
+    )
+
+    expect(status).toBe(200)
+    const [, where, options] = em.findAndCount.mock.calls[0]
+    expect(where).toMatchObject({ tenantId: TENANT, interactionType: 'task' })
+    expect((where as Record<string, unknown>).$and).toEqual([
+      { $or: [{ status: null }, { status: { $nin: ['done', 'canceled', 'completed'] } }] },
+      { scheduledAt: { $gte: new Date('2026-11-01T00:00:00.000Z') } },
+      { scheduledAt: { $lt: new Date('2026-12-01T00:00:00.000Z') } },
+      { priority: { $gte: 10 } },
+      { priority: { $lte: 90 } },
+      { ownerUserId: 'user-1' },
+    ])
+    expect(options).toMatchObject({ orderBy: { scheduledAt: 'ASC NULLS LAST', createdAt: 'DESC', id: 'DESC' } })
+  })
+
+  it('narrows the merged compatibility list by completion status', async () => {
+    const store: FakeStore = {
+      interactions: [
+        makeInteraction({ id: 'aaaaaaaa-0000-0000-0000-000000000020', title: 'Open CRM task' }),
+        makeInteraction({
+          id: 'aaaaaaaa-0000-0000-0000-000000000021',
+          title: 'Done CRM task',
+          status: 'done',
+          createdAt: new Date('2026-08-07T10:00:00.000Z'),
+        }),
+      ],
+      links: [
+        makeTodoLink({
+          id: 'cccccccc-0000-0000-0000-000000000020',
+          todoId: 'dddddddd-0000-0000-0000-000000000020',
+        }),
+      ],
+    }
+    primeRequestContext(store)
+    setUnified(false)
+
+    const done = await callRoute('?status=done')
+    expect(done.status).toBe(200)
+    expect(done.body.items.map((item) => item.todoTitle)).toEqual(['Done CRM task'])
+    expect(done.body.total).toBe(1)
+
+    const open = await callRoute('?status=open')
+    expect(open.status).toBe(200)
+    expect(open.body.items.map((item) => item.todoTitle)).toEqual(['Open CRM task', 'Legacy 0020'])
+    expect(open.body.total).toBe(2)
+  })
+
+  it('rejects an owner filter that is neither a uuid nor me', async () => {
+    primeRequestContext({ interactions: [], links: [] })
+    setUnified(true)
+
+    const { status } = await callRoute('?ownerUserId=someone')
+
+    expect(status).toBe(400)
+  })
+  describe('compatibility mode applies criteria before the page window', () => {
+    const OWNER = '00000000-0000-4000-8000-0000000000aa'
+
+    function newerTasks(count: number, overrides: Partial<FakeInteraction> = {}): FakeInteraction[] {
+      return Array.from({ length: count }, (_, index) => makeInteraction({
+        id: `bbbbbbbb-0000-4000-8000-${String(index).padStart(12, '0')}`,
+        title: `Newer task ${index}`,
+        createdAt: new Date(Date.UTC(2026, 9, 1, 0, 0, index)),
+        ...overrides,
+      }))
+    }
+
+    it('finds the only owner match even when 2,100 newer tasks precede it', async () => {
+      const store: FakeStore = {
+        interactions: [
+          ...newerTasks(2100),
+          makeInteraction({
+            id: 'aaaaaaaa-0000-4000-8000-000000000099',
+            title: 'Owned old task',
+            createdAt: new Date('2026-01-01T10:00:00.000Z'),
+            ownerUserId: OWNER,
+          }),
+        ],
+        links: [],
+      }
+      primeRequestContext(store)
+      setUnified(false)
+
+      const { status, body } = await callRoute(`?ownerUserId=${OWNER}&page=1&pageSize=5`)
+
+      expect(status).toBe(200)
+      expect(body.total).toBe(1)
+      expect(body.items.map((item) => item.todoTitle)).toEqual(['Owned old task'])
+    })
+
+    it('sorts by priority across the whole set before paging', async () => {
+      const store: FakeStore = {
+        interactions: [
+          ...newerTasks(2100, { priority: 10 }),
+          makeInteraction({
+            id: 'aaaaaaaa-0000-4000-8000-000000000098',
+            title: 'Old urgent task',
+            createdAt: new Date('2026-01-01T10:00:00.000Z'),
+            priority: 95,
+          }),
+        ],
+        links: [],
+      }
+      primeRequestContext(store)
+      setUnified(false)
+
+      const { status, body } = await callRoute('?sortField=priority&sortDir=desc&page=1&pageSize=1')
+
+      expect(status).toBe(200)
+      expect(body.total).toBe(2101)
+      expect(body.items.map((item) => item.todoTitle)).toEqual(['Old urgent task'])
+    })
+
+    it('keeps an older open legacy todo when many newer tasks are completed', async () => {
+      const store: FakeStore = {
+        interactions: newerTasks(2100, { status: 'done' }),
+        links: [
+          makeTodoLink({
+            id: 'cccccccc-0000-4000-8000-000000000097',
+            todoId: 'dddddddd-0000-4000-8000-000000000097',
+            createdAt: new Date('2026-01-01T10:00:00.000Z'),
+          }),
+        ],
+      }
+      primeRequestContext(store)
+      setUnified(false)
+
+      const { status, body } = await callRoute('?status=open&page=1&pageSize=5')
+
+      expect(status).toBe(200)
+      expect(body.total).toBe(1)
+      expect(body.items.map((item) => item.todoTitle)).toEqual(['Legacy 0097'])
+    })
+  })
+  it('matches search on decrypted titles in unified mode without reading legacy links', async () => {
+    const store: FakeStore = {
+      interactions: [
+        makeInteraction({ id: 'aaaaaaaa-0000-4000-8000-000000000201', title: 'Quarterly review call' }),
+        makeInteraction({ id: 'aaaaaaaa-0000-4000-8000-000000000202', title: 'Send pricing deck' }),
+      ],
+      links: [
+        makeTodoLink({ id: 'cccccccc-0000-4000-8000-000000000201', todoId: 'dddddddd-0000-4000-8000-000000000201' }),
+      ],
+    }
+    const { em } = primeRequestContext(store)
+    setUnified(true)
+
+    const { status, body } = await callRoute('?search=quarterly&page=1&pageSize=10')
+
+    expect(status).toBe(200)
+    expect(body.items.map((item) => item.todoTitle)).toEqual(['Quarterly review call'])
+    expect(canonicalWhereClauses(em).every((where) => !('$or' in where))).toBe(true)
+    expect(em.find.mock.calls.some(([entity]) => entity !== CustomerInteraction)).toBe(false)
+  })
 
   it('pushes record ACL predicates down before COUNT(*) and OFFSET/LIMIT in compatibility mode', async () => {
     const DENIED_CUSTOMER = '00000000-0000-4000-8000-000000000012'
@@ -806,6 +1031,83 @@ describe('GET /api/customers/interactions/tasks', () => {
       expect(query.sql).toContain('"customer_entities" as "parent_customer"')
       expect(query.sql).toContain('"task"."entity_id" is null')
     }
+  })
+
+  it('hides unreadable tasks and legacy links before counting when a custom sort is active in compatibility mode', async () => {
+    const DENIED_CUSTOMER = '00000000-0000-4000-8000-000000000012'
+    const deniedCanonicalId = 'aaaaaaaa-0000-0000-0000-000000000041'
+    const deniedParentCanonicalId = 'aaaaaaaa-0000-0000-0000-000000000042'
+    const keptCanonicalId = 'aaaaaaaa-0000-0000-0000-000000000043'
+    const unlinkedCanonicalId = 'aaaaaaaa-0000-0000-0000-000000000044'
+    const keptLegacyTodoId = 'dddddddd-0000-0000-0000-000000000041'
+    const deniedParentLegacyTodoId = 'dddddddd-0000-0000-0000-000000000042'
+    const store: FakeStore = {
+      interactions: [
+        makeInteraction({ id: deniedCanonicalId, title: 'Denied canonical task', createdAt: new Date('2026-08-07T10:00:00.000Z') }),
+        makeInteraction({
+          id: deniedParentCanonicalId,
+          title: 'Task owned by a denied customer',
+          entity: DENIED_CUSTOMER,
+          createdAt: new Date('2026-08-07T09:30:00.000Z'),
+        }),
+        makeInteraction({ id: keptCanonicalId, title: 'Kept canonical task', createdAt: new Date('2026-08-07T09:00:00.000Z') }),
+        makeInteraction({
+          id: unlinkedCanonicalId,
+          title: 'Unlinked canonical task',
+          entity: null,
+          createdAt: new Date('2026-08-07T08:30:00.000Z'),
+        }),
+      ],
+      links: [
+        makeTodoLink({
+          id: 'cccccccc-0000-0000-0000-000000000041',
+          todoId: keptLegacyTodoId,
+          entity: COMPANY,
+          createdAt: new Date('2026-08-07T08:00:00.000Z'),
+        }),
+        makeTodoLink({
+          id: 'cccccccc-0000-0000-0000-000000000042',
+          todoId: deniedParentLegacyTodoId,
+          entity: DENIED_CUSTOMER,
+          createdAt: new Date('2026-08-07T07:00:00.000Z'),
+        }),
+      ],
+    }
+    const { em, container } = primeRequestContext(store)
+    const { resolveWidgetScope } = jest.requireMock('../../../dashboard/widgets/utils')
+    resolveWidgetScope.mockResolvedValue({ em, container, tenantId: TENANT, organizationIds: [ORG] })
+    setUnified(false)
+    mockReadGuard = {
+      isActive: true,
+      ormScope: async () => ({ kind: 'rows' }),
+      filterIds: async (entityId, ids) => {
+        if (entityId === 'customers:customer_interaction') return ids.filter((id) => id !== deniedCanonicalId)
+        if (entityId === 'customers:customer_entity') return ids.filter((id) => id !== DENIED_CUSTOMER)
+        return [...ids]
+      },
+      filterRows: async (entityId, rows, getId) => {
+        const ids = rows.map((row) => String(getId(row)))
+        const allowed = new Set(await mockReadGuard!.filterIds(entityId, ids))
+        return rows.filter((row) => allowed.has(String(getId(row))))
+      },
+      rowPredicate: async (entityId, alias) => {
+        const deniedId = entityId === 'customers:customer_interaction' ? deniedCanonicalId : DENIED_CUSTOMER
+        return sql<SqlBool>`${sql.ref(`${alias}.id`)} != ${deniedId}`
+      },
+    }
+
+    const widget = await getWidget(new Request('http://localhost/api?limit=1'))
+    expect(widget.status).toBe(200)
+    expect(await widget.json()).toMatchObject({ items: [{ todoId: keptCanonicalId }] })
+
+    const first = await callRoute('?page=1&pageSize=2&sortField=createdAt&sortDir=asc')
+    expect(first.status).toBe(200)
+    expect(first.body).toMatchObject({ total: 3, page: 1, pageSize: 2, totalPages: 2 })
+    expect(first.body.items.map((item) => item.todoId)).toEqual([keptLegacyTodoId, unlinkedCanonicalId])
+
+    const second = await callRoute('?page=2&pageSize=2&sortField=createdAt&sortDir=asc')
+    expect(second.body).toMatchObject({ total: 3, page: 2, pageSize: 2, totalPages: 2 })
+    expect(second.body.items.map((item) => item.todoId)).toEqual([keptCanonicalId])
   })
 
   it('filters hidden tasks before counting and slicing in search and unified modes', async () => {
@@ -908,6 +1210,11 @@ describe('GET /api/customers/interactions/tasks', () => {
       )
       primeRequestContext({ interactions: [], links })
       setUnified(false)
+
+      const exported = await callRoute('?all=true')
+      expect(exported.body.items.map((item) => item.id)).toEqual(links.map((link) => link.id))
+      const filtered = await callRoute('?status=open&page=25&pageSize=100')
+      expect(filtered.body.items.map((item) => item.id)).toEqual(links.slice(2400).map((link) => link.id))
 
       const middle = await callRoute('?page=19&pageSize=100')
       expect(middle.status).toBe(200)

@@ -1,13 +1,21 @@
 const mockFindOneWithDecryption = jest.fn()
+const mockFindWithDecryption = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { AssistedSellingParticipant } from '../../data/entities'
-import { resolveDisplayName, resolveOrBuildRepParticipant } from '../participants'
+import {
+  loadActiveStaffUserIds,
+  resolveDisplayName,
+  resolveOrBuildRepParticipant,
+  resolveParticipantDisplayLabel,
+  resolveStaffNames,
+} from '../participants'
 
 const scope = { tenantId: 'tenant-1', organizationId: 'org-1', threadId: 'thread-1' }
 
@@ -88,5 +96,68 @@ describe('resolveOrBuildRepParticipant', () => {
     expect(participant.displayName).toBeNull()
     expect(JSON.stringify(participant)).not.toContain('@')
     expect(JSON.stringify(participant)).not.toContain('Rep"')
+  })
+})
+
+describe('resolveParticipantDisplayLabel (§5.2, D-AS2b-1)', () => {
+  const translate = (key: string, fallback?: string) => `${key}|${fallback}`
+  const active = new Set(['rep-current'])
+
+  it('returns the stored name when there is one', () => {
+    expect(resolveParticipantDisplayLabel({ actorType: 'rep', actorId: 'rep-gone', displayName: ' Anna ' }, active, translate)).toBe('Anna')
+  })
+
+  it.each([
+    ['a guest buyer', { actorType: 'buyer' as const, actorId: null, displayName: null }, 'assisted_selling.participants.roleLabel.guest|Guest'],
+    ['an identified buyer', { actorType: 'buyer' as const, actorId: 'customer-user-1', displayName: null }, 'assisted_selling.participants.roleLabel.customer|Customer'],
+    ['a rep whose user is deleted or gone', { actorType: 'rep' as const, actorId: 'rep-gone', displayName: null }, 'assisted_selling.participants.roleLabel.formerTeamMember|Former team member'],
+    ['a current rep without a name', { actorType: 'rep' as const, actorId: 'rep-current', displayName: '  ' }, 'assisted_selling.participants.roleLabel.teamMember|Team member'],
+  ])('labels %s', (_label, participant, expected) => {
+    expect(resolveParticipantDisplayLabel(participant, active, translate)).toBe(expected)
+  })
+})
+
+describe('staff user reads', () => {
+  beforeEach(() => mockFindWithDecryption.mockReset())
+
+  it('loadActiveStaffUserIds reads ids and deletedAt in one batch without a deletedAt filter', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { id: 'rep-1', deletedAt: null },
+      { id: 'rep-2', deletedAt: new Date('2026-12-20T00:00:00.000Z') },
+    ])
+    const em = makeEm()
+
+    const active = await loadActiveStaffUserIds(em, 'tenant-1', ['rep-1', 'rep-2', 'rep-3', 'rep-1', null])
+
+    expect([...active]).toEqual(['rep-1'])
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em,
+      User,
+      { id: { $in: ['rep-1', 'rep-2', 'rep-3'] }, tenantId: 'tenant-1' },
+      { fields: ['id', 'deletedAt'] },
+      { tenantId: 'tenant-1', organizationId: null },
+    )
+  })
+
+  it('resolveStaffNames reads only users that are not deleted and never the e-mail', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([{ id: 'rep-1', name: ' Rep One ' }, { id: 'rep-2', name: '' }])
+    const em = makeEm()
+
+    const names = await resolveStaffNames(em, { tenantId: 'tenant-1', organizationId: 'org-1' }, ['rep-1', 'rep-2'])
+
+    expect(names).toEqual(new Map([['rep-1', 'Rep One'], ['rep-2', null]]))
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em,
+      User,
+      { id: { $in: ['rep-1', 'rep-2'] }, tenantId: 'tenant-1', deletedAt: null },
+      { fields: ['id', 'name'] },
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+  })
+
+  it('reads nothing for an empty id list', async () => {
+    expect(await loadActiveStaffUserIds(makeEm(), 'tenant-1', [null])).toEqual(new Set())
+    expect(await resolveStaffNames(makeEm(), { tenantId: 'tenant-1', organizationId: null }, [])).toEqual(new Map())
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 })

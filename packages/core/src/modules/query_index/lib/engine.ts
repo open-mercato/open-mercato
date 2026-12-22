@@ -64,7 +64,7 @@ import { resolveSearchConfig, type SearchConfig } from '@open-mercato/shared/lib
 import { isEncryptedLikeField, resolveEncryptedLikeFieldSet } from '@open-mercato/shared/lib/query/engine'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
-import { buildArrayBoundListPredicate } from '@open-mercato/shared/lib/query/array-bound-list'
+import { buildArrayBoundListPredicate, normalizeMembership } from '@open-mercato/shared/lib/query/array-bound-list'
 import {
   buildSearchTokensSubquery,
   prepareCompactSearchTokenReadContext,
@@ -2998,19 +2998,11 @@ export class HybridQueryEngine implements QueryEngine {
       case 'gte': return eb(column, '>=', value)
       case 'lt': return eb(column, '<', value)
       case 'lte': return eb(column, '<=', value)
-      case 'in': {
-        // An empty list ("no id survived validation", #7502) compiles to invalid
-        // SQL (`in ()`) under Kysely/Postgres — short-circuit to a predicate that
-        // never matches instead of letting the driver reject the query.
-        const inValues = this.toArray(value)
-        if (inValues.length === 0) return sql<boolean>`false`
-        return buildArrayBoundListPredicate(column, 'in', inValues) ?? eb(column, 'in', inValues)
-      }
+      case 'in':
       case 'nin': {
-        // Mirrors 'in' above: empty means "exclude nothing".
-        const ninValues = this.toArray(value)
-        if (ninValues.length === 0) return sql<boolean>`true`
-        return buildArrayBoundListPredicate(column, 'nin', ninValues) ?? eb(column, 'not in', ninValues)
+        const { values, operator, constant } = normalizeMembership(op, value === undefined ? [] : value)
+        if (constant !== undefined) return constant ? sql<boolean>`true` : sql<boolean>`false`
+        return buildArrayBoundListPredicate(column, op, values) ?? eb(column, operator, values)
       }
       case 'like': return eb(column, 'like', value)
       case 'ilike': return eb(column, 'ilike', value)
@@ -4271,19 +4263,12 @@ export class HybridQueryEngine implements QueryEngine {
         const operator = filter.op === 'gt' ? '>' : filter.op === 'gte' ? '>=' : filter.op === 'lt' ? '<' : '<='
         return q.where(col, operator, filter.value as any)
       }
-      case 'in': {
-        // Mirrors the guard in applyColumnFilter above (#7502).
-        const inValues = this.toArray(filter.value)
-        if (inValues.length === 0) return q.where(sql<boolean>`false`)
-        const arrayPredicate = buildArrayBoundListPredicate(column, 'in', inValues)
-        return arrayPredicate ? q.where(arrayPredicate) : q.where(col, 'in', inValues)
-      }
+      case 'in':
       case 'nin': {
-        // Mirrors 'in' above: empty means "exclude nothing".
-        const ninValues = this.toArray(filter.value)
-        if (ninValues.length === 0) return q.where(sql<boolean>`true`)
-        const arrayPredicate = buildArrayBoundListPredicate(column, 'nin', ninValues)
-        return arrayPredicate ? q.where(arrayPredicate) : q.where(col, 'not in', ninValues)
+        const { values, operator, constant } = normalizeMembership(filter.op, filter.value === undefined ? [] : filter.value)
+        if (constant !== undefined) return q.where(constant ? sql<boolean>`true` : sql<boolean>`false`)
+        const predicate = buildArrayBoundListPredicate(column, filter.op, values)
+        return predicate ? q.where(predicate) : q.where(col, operator, values)
       }
       case 'like':
         return q.where(col, 'like', filter.value as any)

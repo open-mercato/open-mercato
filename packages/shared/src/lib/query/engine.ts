@@ -51,7 +51,7 @@ import {
 import { buildContainmentPatterns } from '../search/containment'
 import { buildTokenContainmentPatterns, buildTokenContainmentPredicate } from '../search/tokenContainment'
 import { fieldNameCandidates } from './encrypted-sort'
-import { buildArrayBoundListPredicate } from './array-bound-list'
+import { buildArrayBoundListPredicate, normalizeMembership } from './array-bound-list'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import { isEncryptionUnavailableError } from '../encryption/encryptionUnavailableError'
 import {
@@ -2227,21 +2227,12 @@ export class BasicQueryEngine implements QueryEngine {
         return builder.where(column as any, '<', value as any)
       case 'lte':
         return builder.where(column as any, '<=', value as any)
-      case 'in': {
-        // An empty list ("no id survived validation", #7502) compiles to invalid
-        // SQL (`in ()`) under Kysely/Postgres — short-circuit to a predicate that
-        // never matches instead of letting the driver reject the query.
-        const inValues = Array.isArray(value) ? value : [value]
-        if (inValues.length === 0) return builder.where(sql<boolean>`false`)
-        const arrayPredicate = buildArrayBoundListPredicate(column, 'in', inValues)
-        return arrayPredicate ? builder.where(arrayPredicate) : builder.where(column as any, 'in', inValues)
-      }
+      case 'in':
       case 'nin': {
-        // Mirrors 'in' above: empty means "exclude nothing".
-        const ninValues = Array.isArray(value) ? value : [value]
-        if (ninValues.length === 0) return builder.where(sql<boolean>`true`)
-        const arrayPredicate = buildArrayBoundListPredicate(column, 'nin', ninValues)
-        return arrayPredicate ? builder.where(arrayPredicate) : builder.where(column as any, 'not in', ninValues)
+        const { values, operator, constant } = normalizeMembership(op, value)
+        if (constant !== undefined) return builder.where(constant ? sql<boolean>`true` : sql<boolean>`false`)
+        const predicate = buildArrayBoundListPredicate(column, op, values)
+        return predicate ? builder.where(predicate) : builder.where(column as any, operator, values)
       }
       case 'like':
         return builder.where(column as any, 'like', value as any)
@@ -2446,16 +2437,11 @@ export class BasicQueryEngine implements QueryEngine {
       case 'gte': return eb(column, '>=', value)
       case 'lt': return eb(column, '<', value)
       case 'lte': return eb(column, '<=', value)
-      case 'in': {
-        // Mirrors the guard in applyColumnOp above (#7502).
-        const inValues = Array.isArray(value) ? value : [value]
-        if (inValues.length === 0) return eb.val(false)
-        return buildArrayBoundListPredicate(column, 'in', inValues) ?? eb(column, 'in', inValues)
-      }
+      case 'in':
       case 'nin': {
-        const ninValues = Array.isArray(value) ? value : [value]
-        if (ninValues.length === 0) return eb.val(true)
-        return buildArrayBoundListPredicate(column, 'nin', ninValues) ?? eb(column, 'not in', ninValues)
+        const { values, operator, constant } = normalizeMembership(op, value)
+        if (constant !== undefined) return eb.val(constant)
+        return buildArrayBoundListPredicate(column, op, values) ?? eb(column, operator, values)
       }
       case 'like': return eb(column, 'like', value)
       case 'ilike': return eb(column, 'ilike', value)

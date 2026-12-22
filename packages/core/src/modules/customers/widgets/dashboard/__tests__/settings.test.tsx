@@ -13,7 +13,7 @@ const mockTranslate = (key: string, fallback?: string) => fallback ?? key
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: (...args: unknown[]) => mockApiCall(...args) }))
 jest.mock('@open-mercato/ui/backend/dashboard/widgetData', () => ({ useWidgetData: () => mockFetchWidgetData }))
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate }))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate, useLocale: () => 'en-US' }))
 jest.mock('@open-mercato/ui/backend/charts', () => ({ KpiCard: () => null }))
 jest.mock('@open-mercato/ui/backend/date-range', () => ({
   isValidDateRangePreset: () => true, DateRangeSelect: () => null,

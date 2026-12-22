@@ -5,18 +5,15 @@ import type { CrudCtx } from "@open-mercato/shared/lib/crud/factory";
 import { buildScopedWhere } from "@open-mercato/shared/lib/api/crud";
 import { parseBooleanFlag } from "@open-mercato/shared/lib/boolean";
 import { sanitizeSearchTerm } from "@open-mercato/shared/lib/query/sanitizeSearchTerm";
-import { attachPreferredSearchOrder } from "@open-mercato/shared/lib/query/types";
+import { attachPreferredSearchOrder, type QueryJoinEdge } from "@open-mercato/shared/lib/query/types";
 import { findWithDecryption } from "@open-mercato/shared/lib/encryption/find";
 import { warnOnEncryptedLikeFilter } from "@open-mercato/shared/lib/encryption/likeFilterWarning";
 import { createLogger } from "@open-mercato/shared/lib/logger";
 import { fieldsetCodeRegex } from "@open-mercato/core/modules/entities/data/validators";
 import { E } from "#generated/entities.ids.generated";
 import {
-  CatalogOffer,
   CatalogProduct,
   CatalogProductCategory,
-  CatalogProductCategoryAssignment,
-  CatalogProductTagAssignment,
 } from "../data/entities";
 import { CATALOG_PRODUCT_TYPES } from "../data/types";
 import { PRODUCT_SEARCH_COLUMNS } from "./productSearch";
@@ -61,6 +58,27 @@ export type BuildProductFiltersOptions = {
   includeCategoryDescendants?: boolean;
 };
 
+export const CATALOG_PRODUCT_FILTER_JOINS: QueryJoinEdge[] = [
+  {
+    alias: "product_tag",
+    table: "catalog_product_tag_assignments",
+    from: { field: "id" },
+    to: { field: "product_id" },
+  },
+  {
+    alias: "product_category",
+    table: "catalog_product_category_assignments",
+    from: { field: "id" },
+    to: { field: "product_id" },
+  },
+  {
+    alias: "product_offer",
+    table: "catalog_product_offers",
+    from: { field: "id" },
+    to: { field: "product_id" },
+  },
+];
+
 export function parseIdList(raw?: string): string[] {
   if (!raw) return [];
   return raw
@@ -77,24 +95,6 @@ export async function buildProductFilters(
   const filters: Record<string, unknown> = {};
   const em = (ctx.container.resolve("em") as EntityManager).fork();
   const restrictedProductIds: { value: Set<string> | null } = { value: null };
-
-  const intersectProductIds = (ids: string[]) => {
-    const normalized = ids.filter(
-      (id): id is string => typeof id === "string" && id.trim().length > 0,
-    );
-    const current = new Set(normalized);
-    if (!current.size) {
-      restrictedProductIds.value = new Set();
-      return;
-    }
-    if (!restrictedProductIds.value) {
-      restrictedProductIds.value = current;
-      return;
-    }
-    restrictedProductIds.value = new Set(
-      Array.from(restrictedProductIds.value).filter((id) => current.has(id)),
-    );
-  };
 
   const applyRestrictedProducts = () => {
     if (!restrictedProductIds.value) return;
@@ -190,6 +190,8 @@ export async function buildProductFilters(
   // instead of materializing all matching IDs upfront (#13726), while keeping
   // the development-only encrypted-ILIKE diagnostic (#5051) running alongside
   // the remaining independent prequeries without adding a serial round trip.
+  // Tag, category, and channel filters are pushed down to QueryEngine SQL EXISTS
+  // joins via CATALOG_PRODUCT_FILTER_JOINS instead of materializing ID lists in JS.
   const searchDiagnosticTask = async (): Promise<void> => {
     if (!term) return;
     await warnOnEncryptedLikeFilter({
@@ -200,29 +202,8 @@ export async function buildProductFilters(
     });
   };
 
-  const channelTask = async (): Promise<string[] | null> => {
-    if (!channelFilterIds.length) return null;
-    const offerRows = await findWithDecryption(
-      em,
-      CatalogOffer,
-      {
-        channelId: { $in: channelFilterIds },
-        deletedAt: null,
-        ...scopeWhere,
-      },
-      { fields: ["id", "product"] },
-      scope,
-    );
-    return offerRows
-      .map((offer) =>
-        typeof offer.product === "string"
-          ? offer.product
-          : (offer.product?.id ?? null),
-      )
-      .filter((id): id is string => !!id);
-  };
-
-  const expandCategoryIds = async (): Promise<string[]> => {
+  const expandCategoryIds = async (): Promise<string[] | null> => {
+    if (!categoryFilterIds.length) return null;
     if (!options.includeCategoryDescendants) return categoryFilterIds;
     const categories = await findWithDecryption(
       em,
@@ -241,43 +222,6 @@ export async function buildProductFilters(
       }
     }
     return Array.from(expanded);
-  };
-
-  const categoryTask = async (): Promise<string[] | null> => {
-    if (!categoryFilterIds.length) return null;
-    const categoryIds = await expandCategoryIds();
-    const assignments = await findWithDecryption(
-      em,
-      CatalogProductCategoryAssignment,
-      { category: { $in: categoryIds }, ...scopeWhere },
-      { fields: ["id", "product"] },
-      scope,
-    );
-    return assignments
-      .map((assignment) =>
-        typeof assignment.product === "string"
-          ? assignment.product
-          : (assignment.product?.id ?? null),
-      )
-      .filter((id): id is string => !!id);
-  };
-
-  const tagTask = async (): Promise<string[] | null> => {
-    if (!tagFilterIds.length) return null;
-    const assignments = await findWithDecryption(
-      em,
-      CatalogProductTagAssignment,
-      { tag: { $in: tagFilterIds }, ...scopeWhere },
-      { fields: ["id", "product"] },
-      scope,
-    );
-    return assignments
-      .map((assignment) =>
-        typeof assignment.product === "string"
-          ? assignment.product
-          : (assignment.product?.id ?? null),
-      )
-      .filter((id): id is string => !!id);
   };
 
   const customFieldTask = async (): Promise<Record<string, unknown>> => {
@@ -299,21 +243,23 @@ export async function buildProductFilters(
     }
   };
 
-  const [, channelIds, categoryIds, tagIds, cfFilters] =
-    await Promise.all([
-      searchDiagnosticTask(),
-      channelTask(),
-      categoryTask(),
-      tagTask(),
-      customFieldTask(),
-    ]);
+  const [, expandedCategoryIds, cfFilters] = await Promise.all([
+    searchDiagnosticTask(),
+    expandCategoryIds(),
+    customFieldTask(),
+  ]);
 
-  // Apply intersections in the original order; intersection is commutative, so
-  // the result is identical to the previous sequential pass. An empty array is
-  // still intersected (active filter that matched nothing); null is skipped.
-  for (const productIds of [channelIds, categoryIds, tagIds]) {
-    if (productIds) intersectProductIds(productIds);
+  if (tagFilterIds.length > 0) {
+    filters["product_tag.tag_id"] = { $in: tagFilterIds };
   }
+  if (expandedCategoryIds && expandedCategoryIds.length > 0) {
+    filters["product_category.category_id"] = { $in: expandedCategoryIds };
+  }
+  if (channelFilterIds.length > 0) {
+    filters["product_offer.channel_id"] = { $in: channelFilterIds };
+    filters["product_offer.deleted_at"] = { $eq: null };
+  }
+
   Object.assign(filters, cfFilters);
   applyRestrictedProducts();
   return filters;

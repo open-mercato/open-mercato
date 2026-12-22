@@ -1,27 +1,28 @@
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import type { EntityManager, EntityName } from '@mikro-orm/postgresql'
-import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
-import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
-import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
-import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { AssistedSellingThread } from '../../data/entities'
 import {
   assistedSellingThreadListQuerySchema,
   assistedSellingThreadOpenRequestSchema,
 } from '../../data/validators'
-import { resolveAssistedSellingOrganizationIds } from '../../lib/organizationScope'
+import { resolveStaffNames } from '../../lib/participants'
+import {
+  resolveCustomerNames,
+  resolveStaffCaller,
+  respondWithStaffRouteError,
+  type StaffCaller,
+  type StaffRouteContext,
+} from '../../lib/staffRoute'
 import { resolveCartService, type AssistedSellingCartSummary } from '../../lib/cartAccess'
 import {
   ASSISTED_SELLING_THREAD_OPEN_FEATURES,
@@ -31,8 +32,6 @@ import {
 } from '../../commands/threads'
 import { ASSISTED_SELLING_THREAD_RESOURCE_KIND } from '../../commands/shared'
 
-const logger = createLogger('assisted_selling').child({ component: 'api' })
-
 const DEFAULT_PAGE_SIZE = 25
 
 export const metadata = {
@@ -40,83 +39,7 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: ASSISTED_SELLING_THREAD_OPEN_FEATURES },
 }
 
-type RouteContext = {
-  auth?: AuthContext
-}
-
-type CustomerNameRow = { id: string; tenantId: string; organizationId: string; deletedAt?: Date | null; displayName?: string | null }
-
-type CallerContext = {
-  container: AppContainer
-  auth: NonNullable<AuthContext>
-  userId: string
-  tenantId: string
-  organizationIds: string[] | null
-}
-
-async function resolveCaller(req: Request, routeCtx: RouteContext | undefined): Promise<CallerContext> {
-  const auth = routeCtx?.auth ?? null
-  if (!auth?.sub || !auth.tenantId) {
-    throw new CrudHttpError(401, { error: 'assisted_selling.errors.unauthorized' })
-  }
-  const container = await createRequestContainer()
-  const organizationIds = await resolveAssistedSellingOrganizationIds({ container, auth, request: req })
-  return { container, auth, userId: auth.sub, tenantId: auth.tenantId, organizationIds }
-}
-
-async function respondWithError(err: unknown, fallbackKey: string, code: string) {
-  const { translate } = await resolveTranslations()
-  if (isCrudHttpError(err)) {
-    return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
-  }
-  if (err instanceof z.ZodError) {
-    return NextResponse.json(
-      { error: translate('assisted_selling.errors.invalidInput', 'Invalid input'), issues: err.issues },
-      { status: 400 },
-    )
-  }
-  logger.error(`${code} failed`, { err })
-  getTelemetryRuntime()?.reportError(err, { module: 'assisted_selling', code })
-  return NextResponse.json({ error: translate(fallbackKey) }, { status: 500 })
-}
-
-async function resolveCustomerNames(
-  container: AppContainer,
-  em: EntityManager,
-  tenantId: string,
-  decryptionOrganizationId: string | null,
-  customerIds: string[],
-  organizationIds: string[],
-): Promise<Map<string, string | null>> {
-  if (customerIds.length === 0 || organizationIds.length === 0) return new Map()
-  const customerEntity = tryResolve<EntityName<CustomerNameRow>>(container, 'CustomerEntity')
-  if (!customerEntity) return new Map()
-  const customers = await findWithDecryption(
-    em,
-    customerEntity,
-    { id: { $in: customerIds }, tenantId, organizationId: { $in: organizationIds }, deletedAt: null },
-    { fields: ['id', 'displayName'] },
-    { tenantId, organizationId: decryptionOrganizationId },
-  )
-  return new Map(customers.map((customer) => [customer.id, customer.displayName ?? null]))
-}
-
-async function resolveAssigneeNames(
-  em: EntityManager,
-  tenantId: string,
-  decryptionOrganizationId: string | null,
-  assigneeIds: string[],
-): Promise<Map<string, string | null>> {
-  if (assigneeIds.length === 0) return new Map()
-  const users = await findWithDecryption(
-    em,
-    User,
-    { id: { $in: assigneeIds }, tenantId },
-    { fields: ['id', 'name'] },
-    { tenantId, organizationId: decryptionOrganizationId },
-  )
-  return new Map(users.map((user) => [user.id, user.name?.trim() || null]))
-}
+type RouteContext = StaffRouteContext
 
 function uniqueIds(values: Array<string | null | undefined>): string[] {
   return Array.from(new Set(values.filter((value): value is string => typeof value === 'string' && value.length > 0)))
@@ -124,7 +47,7 @@ function uniqueIds(values: Array<string | null | undefined>): string[] {
 
 export async function GET(req: Request, routeCtx?: RouteContext) {
   try {
-    const { container, userId, tenantId, organizationIds } = await resolveCaller(req, routeCtx)
+    const { container, userId, tenantId, organizationIds } = await resolveStaffCaller(req, routeCtx, await createRequestContainer())
     const url = new URL(req.url)
     const query = assistedSellingThreadListQuerySchema.parse(Object.fromEntries(url.searchParams.entries()))
     const page = query.page ?? 1
@@ -155,7 +78,7 @@ export async function GET(req: Request, routeCtx?: RouteContext) {
 
     const [customerNames, assigneeNames] = await Promise.all([
       resolveCustomerNames(container, em, tenantId, decryptionOrganizationId, uniqueIds(rows.map((row) => row.customerId)), uniqueIds(rows.map((row) => row.organizationId))),
-      resolveAssigneeNames(em, tenantId, decryptionOrganizationId, uniqueIds(rows.map((row) => row.assignedActorId))),
+      resolveStaffNames(em, { tenantId, organizationId: decryptionOrganizationId }, rows.map((row) => row.assignedActorId)),
     ])
 
     return NextResponse.json({
@@ -182,11 +105,11 @@ export async function GET(req: Request, routeCtx?: RouteContext) {
       pageSize,
     })
   } catch (err) {
-    return respondWithError(err, 'assisted_selling.errors.list_failed', 'assisted_selling.threads.list')
+    return respondWithStaffRouteError(err, 'assisted_selling.errors.list_failed', 'assisted_selling.threads.list')
   }
 }
 
-async function readBasketForCaller(caller: CallerContext, cartId: string): Promise<AssistedSellingCartSummary> {
+async function readBasketForCaller(caller: StaffCaller, cartId: string): Promise<AssistedSellingCartSummary> {
   const cartService = resolveCartService(caller.container)
   if (!cartService?.getForOrganizations) {
     throw new CrudHttpError(503, {
@@ -207,7 +130,7 @@ async function readBasketForCaller(caller: CallerContext, cartId: string): Promi
 
 export async function POST(req: Request, routeCtx?: RouteContext) {
   try {
-    const caller = await resolveCaller(req, routeCtx)
+    const caller = await resolveStaffCaller(req, routeCtx, await createRequestContainer())
     const parsed = assistedSellingThreadOpenRequestSchema.parse(await readJsonSafe<unknown>(req, {}))
     const cart = await readBasketForCaller(caller, parsed.cartId)
 
@@ -257,7 +180,7 @@ export async function POST(req: Request, routeCtx?: RouteContext) {
     if (interceptorRejection) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     }
-    return respondWithError(err, 'assisted_selling.errors.unexpected', 'assisted_selling.threads.open')
+    return respondWithStaffRouteError(err, 'assisted_selling.errors.unexpected', 'assisted_selling.threads.open')
   }
 }
 

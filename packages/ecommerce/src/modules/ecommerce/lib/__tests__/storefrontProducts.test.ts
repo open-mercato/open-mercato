@@ -21,6 +21,7 @@ import {
   CatalogProductVariant,
 } from '@open-mercato/core/modules/catalog/data/entities'
 import type { OmnibusBlock } from '@open-mercato/core/modules/catalog/lib/omnibusTypes'
+import { CATALOG_PRODUCT_FILTER_JOINS } from '@open-mercato/core/modules/catalog/lib/productFilters'
 import { DefaultCatalogPricingService } from '@open-mercato/core/modules/catalog/services/catalogPricingService'
 import { batchLoadTranslationsMany } from '@open-mercato/core/modules/translations/lib/batch'
 import { ecommerceStoreSettingsSchema, type EcommercePriceSortFallback } from '../../data/validators'
@@ -384,7 +385,23 @@ function matchesWhere(record: Record<string, unknown>, where: Record<string, unk
   })
 }
 
-function evaluateLeaf(row: IndexRow, filter: NormalizedFilter): boolean {
+function evaluateLeaf(row: IndexRow, filter: NormalizedFilter, declaredAliases: Set<string>): boolean {
+  if (filter.field.includes('.')) {
+    const [alias, column] = filter.field.split('.')
+    if (!declaredAliases.has(alias)) {
+      throw new Error(`[internal] fake query engine missing join alias ${alias}`)
+    }
+    const list = Array.isArray(filter.value) ? filter.value.map(String) : [String(filter.value)]
+    const product = PRODUCTS.find((entry) => entry.id === row.id)
+    if (!product) return false
+    if (alias === 'product_category' && column === 'category_id' && filter.op === 'in') {
+      return product.categoryIds.some((categoryId) => list.includes(categoryId))
+    }
+    if (alias === 'product_tag' && column === 'tag_id' && filter.op === 'in') {
+      return product.tagIds.some((tagId) => list.includes(tagId))
+    }
+    throw new Error(`[internal] fake query engine does not support join filter ${filter.field} ${filter.op}`)
+  }
   const actual = row[filter.field]
   const list = Array.isArray(filter.value) ? filter.value.map(String) : [String(filter.value)]
   switch (filter.op) {
@@ -413,10 +430,10 @@ function evaluateLeaf(row: IndexRow, filter: NormalizedFilter): boolean {
   }
 }
 
-function rowMatches(row: IndexRow, filters: Where): boolean {
+function rowMatches(row: IndexRow, filters: Where, declaredAliases: Set<string>): boolean {
   const normalized = normalizeFilters(filters)
   const regular = normalized.filter((filter) => !filter.orGroup)
-  if (!regular.every((filter) => evaluateLeaf(row, filter))) return false
+  if (!regular.every((filter) => evaluateLeaf(row, filter, declaredAliases))) return false
   const groups = new Map<string, NormalizedFilter[]>()
   for (const filter of normalized) {
     if (!filter.orGroup) continue
@@ -425,7 +442,7 @@ function rowMatches(row: IndexRow, filters: Where): boolean {
     groups.set(filter.orGroup, group)
   }
   if (groups.size === 0) return true
-  return Array.from(groups.values()).some((group) => group.every((filter) => evaluateLeaf(row, filter)))
+  return Array.from(groups.values()).some((group) => group.every((filter) => evaluateLeaf(row, filter, declaredAliases)))
 }
 
 function compareValues(left: unknown, right: unknown): number {
@@ -437,9 +454,10 @@ const queryEngine = {
   async query(_entity: string, options: QueryOptions = {}) {
     counters.queryEngine += 1
     queryEngineCalls.push(options)
+    const declaredAliases = new Set((options.joins ?? []).map((join) => join.alias))
     const rows = PRODUCTS.map(indexRow).filter((row) => {
       if (row.tenant_id !== options.tenantId || row.organization_id !== options.organizationId) return false
-      return rowMatches(row, (options.filters ?? {}) as Where)
+      return rowMatches(row, (options.filters ?? {}) as Where, declaredAliases)
     })
     const sorts = options.sort ?? []
     rows.sort((left, right) => {
@@ -988,6 +1006,23 @@ describe('listStorefrontProducts — filters', () => {
     const response = await list('tagSlugs=sale,unknown')
     expect(ids(response)).toEqual(['p-alpha'])
     expect(response.appliedFilters.tagSlugs).toEqual(['sale'])
+  })
+
+  it('wires CATALOG_PRODUCT_FILTER_JOINS on catalog product queries and avoids assignment prequeries', async () => {
+    const response = await list('categorySlug=clothing&tagSlugs=sale&sort=title_asc', { cap: 1 })
+    expect(ids(response)).toEqual(['p-alpha'])
+    expect(queryEngineCalls.length).toBeGreaterThan(0)
+    for (const call of queryEngineCalls) {
+      expect(call.joins).toEqual(CATALOG_PRODUCT_FILTER_JOINS)
+    }
+    const prequeryCategoryAssignments = mockedFind.mock.calls.filter(
+      ([, entity, where]) => entity === CatalogProductCategoryAssignment && where && 'category' in where,
+    )
+    const prequeryTagAssignments = mockedFind.mock.calls.filter(
+      ([, entity, where]) => entity === CatalogProductTagAssignment && where && 'tag' in where,
+    )
+    expect(prequeryCategoryAssignments).toEqual([])
+    expect(prequeryTagAssignments).toEqual([])
   })
 
   it('filters by variant option values', async () => {

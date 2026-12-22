@@ -63,13 +63,9 @@ describe('catalog products route helpers', () => {
     expect(ctx.date).toBeInstanceOf(Date)
   })
 
-  it('builds product filters and merges offer + custom field context without a CatalogProduct prequery (#13726)', async () => {
-    const offerRows = [
-      { id: 'offer-1', product: 'prod-1' },
-      { id: 'offer-2', product: { id: 'prod-2' } },
-    ]
+  it('builds product filters and emits offer join filters alongside $accentSearch + custom field context (#13726)', async () => {
     const forkedEm = {
-      find: jest.fn(async () => offerRows),
+      find: jest.fn(async () => []),
     }
     const em = { fork: () => forkedEm }
     const container = { resolve: jest.fn().mockReturnValue(em) }
@@ -100,7 +96,8 @@ describe('catalog products route helpers', () => {
       columns: [...PRODUCT_SEARCH_COLUMNS],
       term: 'luxe',
     })
-    expect(filters.id).toEqual({ $in: ['prod-1', 'prod-2'] })
+    expect(filters['product_offer.channel_id']).toEqual({ $in: ['11111111-1111-4111-8111-111111111111'] })
+    expect(filters['product_offer.deleted_at']).toEqual({ $eq: null })
     expect((filters as any).custom).toEqual({ $eq: 'value' })
   })
 
@@ -168,8 +165,10 @@ describe('catalog products route helpers', () => {
     expect(explicit[0].tenantId).toBe('tenant-1')
   })
 
-  it('dispatches independent filter prequeries concurrently and intersects them alongside $accentSearch (issue #3179)', async () => {
-    const expectedConcurrent = 3
+  it('expands category descendants while emitting SQL join filters alongside $accentSearch (issue #3179)', async () => {
+    const expectedConcurrent = 1
+    const categoryRoot = '22222222-2222-4222-8222-222222222222'
+    const categoryChild = '44444444-4444-4444-8444-444444444444'
     let dispatched = 0
     let releaseBarrier: () => void = () => {}
     const barrier = new Promise<void>((resolve) => {
@@ -177,15 +176,14 @@ describe('catalog products route helpers', () => {
     })
 
     const rowsForWhere = (where: any) => {
-      if (where?.channelId) return [{ id: 'o2', product: 'p2' }, { id: 'o3', product: 'p3' }, { id: 'o4', product: 'p4' }]
-      if (where?.category) return [{ id: 'a2', product: 'p2' }, { id: 'a3', product: 'p3' }]
-      if (where?.tag) return [{ id: 't3', product: { id: 'p3' } }]
+      if (where?.id?.$in) {
+        return [{ id: categoryRoot, descendantIds: [categoryChild] }]
+      }
       return []
     }
 
-    // Each query parks on a shared barrier that only releases once every
-    // independent prequery has been dispatched. Sequential awaits can never
-    // reach that count, so this resolves only when they run concurrently.
+    // Both async queries (search and descendant expansion) park on a shared
+    // barrier that only releases once both have been dispatched concurrently.
     const find = jest.fn().mockImplementation(async (_entity: unknown, where: any) => {
       dispatched += 1
       if (dispatched >= expectedConcurrent) releaseBarrier()
@@ -211,31 +209,52 @@ describe('catalog products route helpers', () => {
           {
             search: 'widget',
             channelIds: '11111111-1111-4111-8111-111111111111',
-            categoryIds: '22222222-2222-4222-8222-222222222222',
+            categoryIds: categoryRoot,
             tagIds: '33333333-3333-4333-8333-333333333333',
           } as any,
           { container, auth: { tenantId: 'tenant-1' } } as any,
+          { includeCategoryDescendants: true },
         ),
         guard,
       ])
 
       expect(find).toHaveBeenCalledTimes(expectedConcurrent)
-      // channel {p2,p3,p4} ∩ category {p2,p3} ∩ tag {p3} = {p3}, combined with $accentSearch in QueryEngine
-      expect(filters.id).toEqual({ $eq: 'p3' })
       expect(filters.$accentSearch).toEqual({
         columns: [...PRODUCT_SEARCH_COLUMNS],
         term: 'widget',
       })
+      expect(filters.id).toBeUndefined()
+      expect(filters['product_offer.channel_id']).toEqual({ $in: ['11111111-1111-4111-8111-111111111111'] })
+      expect(filters['product_offer.deleted_at']).toEqual({ $eq: null })
+      expect(filters['product_category.category_id']).toEqual({ $in: [categoryRoot, categoryChild] })
+      expect(filters['product_tag.tag_id']).toEqual({ $in: ['33333333-3333-4333-8333-333333333333'] })
     } finally {
       if (timer) clearTimeout(timer)
       releaseBarrier()
     }
   })
 
-  it('falls back to sentinel id when restricted products exclude the requested record', async () => {
+  it('falls back to sentinel id when search results exclude the requested record', async () => {
     const forkedEm = {
-      find: jest.fn().mockResolvedValue([{ product: 'prod-allowed' }]),
+      find: jest.fn().mockResolvedValue([{ id: 'prod-allowed' }]),
     }
+    const em = { fork: () => forkedEm }
+    const container = { resolve: jest.fn().mockReturnValue(em) }
+    ;(buildCustomFieldFiltersFromQuery as jest.Mock).mockResolvedValueOnce({})
+
+    const filters = await buildProductFilters(
+      {
+        id: 'prod-requested',
+        search: 'widget',
+      } as any,
+      { container, auth: { tenantId: 'tenant-1' } } as any,
+    )
+
+    expect(filters.id).toEqual({ $eq: '00000000-0000-0000-0000-000000000000' })
+  })
+
+  it('preserves requested id alongside channel join filters without offer prequeries', async () => {
+    const forkedEm = { find: jest.fn() }
     const em = { fork: () => forkedEm }
     const container = { resolve: jest.fn().mockReturnValue(em) }
     ;(buildCustomFieldFiltersFromQuery as jest.Mock).mockResolvedValueOnce({})
@@ -248,7 +267,12 @@ describe('catalog products route helpers', () => {
       { container, auth: { tenantId: 'tenant-1' } } as any,
     )
 
-    expect(filters.id).toEqual({ $eq: '00000000-0000-0000-0000-000000000000' })
+    expect(forkedEm.find).not.toHaveBeenCalled()
+    expect(filters).toEqual({
+      id: { $eq: 'prod-requested' },
+      'product_offer.channel_id': { $in: ['11111111-1111-4111-8111-111111111111'] },
+      'product_offer.deleted_at': { $eq: null },
+    })
   })
 
   describe('prequery organization scope (issue #6466)', () => {
@@ -257,7 +281,7 @@ describe('catalog products route helpers', () => {
       const em = { fork: () => ({ find }) }
       const container = { resolve: jest.fn().mockReturnValue(em) }
       ;(buildCustomFieldFiltersFromQuery as jest.Mock).mockResolvedValueOnce({})
-      await buildProductFilters(
+      const filters = await buildProductFilters(
         {
           search: 'hustawka',
           channelIds: '11111111-1111-4111-8111-111111111111',
@@ -265,8 +289,13 @@ describe('catalog products route helpers', () => {
           tagIds: '33333333-3333-4333-8333-333333333333',
         } as any,
         { container, ...ctx } as any,
+        { includeCategoryDescendants: true },
       )
-      expect(find).toHaveBeenCalledTimes(3)
+      expect(find).toHaveBeenCalledTimes(1)
+      expect(filters['product_offer.channel_id']).toEqual({ $in: ['11111111-1111-4111-8111-111111111111'] })
+      expect(filters['product_offer.deleted_at']).toEqual({ $eq: null })
+      expect(filters['product_category.category_id']).toEqual({ $in: ['22222222-2222-4222-8222-222222222222'] })
+      expect(filters['product_tag.tag_id']).toEqual({ $in: ['33333333-3333-4333-8333-333333333333'] })
       return find.mock.calls.map(([, where]) => where as Record<string, unknown>)
     }
 

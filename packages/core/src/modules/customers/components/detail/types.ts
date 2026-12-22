@@ -172,6 +172,7 @@ export type InteractionSummary = {
     displayName: string | null
     kind: string | null
   } | null
+  externalMessageId?: string | null
   _integrations?: Record<string, unknown>
   pinned?: boolean
   timezone?: string | null
