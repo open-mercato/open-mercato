@@ -1,5 +1,13 @@
 import { FetchTimeoutError } from '@open-mercato/shared/lib/http/fetchWithTimeout'
-import { decodeBase64Url, encodeBase64Url, getGmailApiClient, GmailApiError, setGmailApiClient } from '../gmail-client'
+import {
+  classifyGmailQuota,
+  decodeBase64Url,
+  encodeBase64Url,
+  getGmailApiClient,
+  GMAIL_IMPORT_REQUEST_OPTIONS,
+  GmailApiError,
+  setGmailApiClient,
+} from '../gmail-client'
 
 describe('base64url encoding helpers', () => {
   it('encodeBase64Url uses URL-safe alphabet without padding', () => {
@@ -49,6 +57,8 @@ function fakeResponse(init: FakeResponseInit): Response {
     status: init.status,
     statusText: init.statusText ?? '',
     headers: { get: (name: string) => headerMap.get(name.toLowerCase()) ?? null },
+    // List and RAW reads go through the size-bounded stream reader.
+    body: new Response(init.body ?? '').body,
     text: async () => init.body ?? '',
   } as unknown as Response
 }
@@ -348,6 +358,101 @@ describe('FetchGmailApiClient.requestJson retry/backoff', () => {
     // 1 initial + 3 retries = 4 attempts; backoff fired on the first 3.
     expect(calls).toBe(4)
     expect(capturedDelays).toEqual([500, 1000, 2000])
+  })
+
+  describe('quota classification and the import retry budget (#12271)', () => {
+    function gmailError(status: number, reason: string, message = reason): string {
+      return JSON.stringify({ error: { code: status, message, errors: [{ reason, message }] } })
+    }
+
+    function failThenSucceed(failures: FakeResponseInit[]): () => number {
+      let calls = 0
+      globalThis.fetch = (() => {
+        const failure = failures[calls]
+        calls += 1
+        if (failure) return Promise.resolve(fakeResponse(failure))
+        return Promise.resolve(fakeResponse({ status: 200, body: JSON.stringify({ messages: [] }) }))
+      }) as unknown as typeof globalThis.fetch
+      return () => calls
+    }
+
+    it('classifies rate limits, daily quotas and permission refusals', () => {
+      expect(classifyGmailQuota(429, '')).toBe('rate_limit')
+      expect(classifyGmailQuota(403, gmailError(403, 'rateLimitExceeded'))).toBe('rate_limit')
+      expect(classifyGmailQuota(403, gmailError(403, 'userRateLimitExceeded'))).toBe('rate_limit')
+      expect(
+        classifyGmailQuota(403, gmailError(403, 'quotaExceeded', "Quota exceeded for quota metric 'Queries' and limit 'Queries per minute per user'")),
+      ).toBe('rate_limit')
+      expect(classifyGmailQuota(403, gmailError(403, 'dailyLimitExceeded'))).toBe('daily_limit')
+      expect(classifyGmailQuota(429, gmailError(429, 'RESOURCE_EXHAUSTED', "Quota exceeded for quota metric 'Queries per day'"))).toBe('daily_limit')
+      expect(classifyGmailQuota(403, gmailError(403, 'insufficientPermissions'))).toBeUndefined()
+      expect(classifyGmailQuota(403, gmailError(403, 'forbidden', 'Delegation denied'))).toBeUndefined()
+      expect(classifyGmailQuota(500, gmailError(500, 'backendError'))).toBeUndefined()
+    })
+
+    it('honours a Retry-After beyond 8 s for an import call', async () => {
+      const calls = failThenSucceed([{ status: 429, headers: { 'retry-after': '20' } }])
+      await getGmailApiClient().listMessages({ accessToken: 'token' }, {}, GMAIL_IMPORT_REQUEST_OPTIONS)
+      expect(calls()).toBe(2)
+      expect(capturedDelays).toEqual([20_000])
+    })
+
+    it('caps an import call wait at its budget', async () => {
+      failThenSucceed([{ status: 429, headers: { 'retry-after': '600' } }])
+      await getGmailApiClient().getMessageRaw({ accessToken: 'token' }, 'm1', GMAIL_IMPORT_REQUEST_OPTIONS)
+      expect(capturedDelays).toEqual([60_000])
+    })
+
+    it('keeps the 8 s cap for calls without the import budget', async () => {
+      failThenSucceed([{ status: 429, headers: { 'retry-after': '20' } }])
+      await getGmailApiClient().listMessages({ accessToken: 'token' }, {})
+      expect(capturedDelays).toEqual([8_000])
+    })
+
+    it('retries an import call more times before giving up', async () => {
+      Math.random = () => 0
+      const always = { status: 429, body: gmailError(429, 'rateLimitExceeded') }
+      const calls = failThenSucceed(Array.from({ length: 10 }, () => always))
+      const thrown = await getGmailApiClient()
+        .listMessages({ accessToken: 'token' }, {}, GMAIL_IMPORT_REQUEST_OPTIONS)
+        .catch((error: unknown) => error)
+      expect(calls()).toBe(6)
+      expect(capturedDelays).toEqual([500, 1000, 2000, 4000, 8000])
+      expect(thrown).toBeInstanceOf(GmailApiError)
+      expect((thrown as GmailApiError).quota).toBe('rate_limit')
+    })
+
+    it('retries a quota 403 that carries no rate-limit reason', async () => {
+      Math.random = () => 0
+      const calls = failThenSucceed([
+        { status: 403, body: gmailError(403, 'quotaExceeded', "Quota exceeded for quota metric 'Queries' and limit 'Queries per minute per user'") },
+      ])
+      await getGmailApiClient().listMessages({ accessToken: 'token' }, {})
+      expect(calls()).toBe(2)
+    })
+
+    it('does not retry a daily quota and marks the error with it', async () => {
+      const calls = failThenSucceed([
+        { status: 403, body: gmailError(403, 'dailyLimitExceeded'), headers: { 'retry-after': '3600' } },
+      ])
+      const thrown = await getGmailApiClient()
+        .listMessages({ accessToken: 'token' }, {}, GMAIL_IMPORT_REQUEST_OPTIONS)
+        .catch((error: unknown) => error)
+      expect(calls()).toBe(1)
+      expect(capturedDelays).toEqual([])
+      expect((thrown as GmailApiError).quota).toBe('daily_limit')
+      expect((thrown as GmailApiError).retryAfterMs).toBe(3_600_000)
+    })
+
+    it('does not retry a permission 403 and leaves it without a quota kind', async () => {
+      const calls = failThenSucceed([{ status: 403, body: gmailError(403, 'insufficientPermissions') }])
+      const thrown = await getGmailApiClient()
+        .listMessages({ accessToken: 'token' }, {}, GMAIL_IMPORT_REQUEST_OPTIONS)
+        .catch((error: unknown) => error)
+      expect(calls()).toBe(1)
+      expect((thrown as GmailApiError).status).toBe(403)
+      expect((thrown as GmailApiError).quota).toBeUndefined()
+    })
   })
 })
 

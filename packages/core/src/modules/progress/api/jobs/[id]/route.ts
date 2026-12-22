@@ -4,7 +4,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { updateProgressSchema } from '../../../data/validators'
-import type { ProgressService } from '../../../lib/progressService'
+import { toClientProgressMeta, type ProgressService } from '../../../lib/progressService'
 import { createProgressJobMutationPolicy, progressCancelFeatures } from '../../jobPermissions'
 import {
   hasReadableProgressScope,
@@ -60,7 +60,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     totalCount: job.totalCount,
     etaSeconds: job.etaSeconds,
     cancellable: job.cancellable,
-    meta: job.meta,
+    meta: toClientProgressMeta(job.meta),
     resultSummary: job.resultSummary,
     errorMessage: job.errorMessage,
     startedByUserId: job.startedByUserId,
@@ -113,7 +113,11 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
 
-  const job = await progressService.updateProgress(params.id, parsed.data, progressContext)
+  // Internal meta belongs to the job's producer; a client cannot write it.
+  const input = parsed.data.meta === undefined
+    ? parsed.data
+    : { ...parsed.data, meta: toClientProgressMeta(parsed.data.meta) ?? {} }
+  const job = await progressService.updateProgress(params.id, input, progressContext)
 
   return NextResponse.json({ ok: true, progressPercent: job.progressPercent })
 }

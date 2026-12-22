@@ -1436,12 +1436,17 @@ describe('GmailChannelAdapter.importHistory', () => {
     pages: Array<{ messages: Array<{ id: string; threadId: string }>; nextPageToken?: string }>
     listCalls: ListCall[]
     getMessageRaw?: GmailApiClient['getMessageRaw']
+    failList?: (callNumber: number) => Error | undefined
+    requestOptions?: unknown[]
   }): GmailApiClient {
     let pageIndex = 0
     return {
       listHistory: async () => ({ historyId: '0' }),
-      listMessages: async (_auth, listInput) => {
+      listMessages: async (_auth, listInput, requestOptions) => {
         options.listCalls.push({ ...listInput })
+        options.requestOptions?.push(requestOptions)
+        const failure = options.failList?.(options.listCalls.length)
+        if (failure) throw failure
         const page = options.pages[pageIndex] ?? { messages: [] }
         pageIndex += 1
         return { messages: page.messages, nextPageToken: page.nextPageToken, resultSizeEstimate: 9999 }
@@ -1743,5 +1748,179 @@ describe('GmailChannelAdapter.importHistory', () => {
 
     expect(page.hasMore).toBe(true)
     expect((page.nextCursor ?? '').length).toBeLessThan(512)
+  })
+
+  describe('rate limits and quotas (#12271)', () => {
+    const rateLimited = () => new GmailApiError('rate limited', 429, 'rate limited', { quota: 'rate_limit', retryAfterMs: 30_000 })
+    const quota403 = () => new GmailApiError('quota', 403, 'Quota exceeded', { quota: 'rate_limit' })
+    const daily403 = () => new GmailApiError('daily', 403, 'Daily Limit Exceeded', { quota: 'daily_limit' })
+
+    function rawFor(messageId: string): GmailGetMessageRawResponse {
+      return {
+        id: messageId,
+        threadId: `thread-${messageId}`,
+        labelIds: ['INBOX'],
+        raw: encodeBase64Url(buildRawMime(`${messageId}@gmail.com`, `body ${messageId}`)),
+      }
+    }
+
+    function idsOf(page: { messages: Array<{ channelMetadata?: Record<string, unknown> }> }): unknown[] {
+      return page.messages.map((message) => message.channelMetadata?.gmailMessageId)
+    }
+
+    it('passes the import retry budget to every list and message call', async () => {
+      const requestOptions: unknown[] = []
+      const rawOptions: unknown[] = []
+      setGmailApiClient(
+        buildImportApi({
+          listCalls: [],
+          requestOptions,
+          pages: [{ messages: [{ id: 'm1', threadId: 't1' }] }],
+          getMessageRaw: async (_auth, messageId, options) => {
+            rawOptions.push(options)
+            return rawFor(messageId)
+          },
+        }),
+      )
+      await getGmailChannelAdapter().importHistory({ credentials: userCredentials, scope, sinceDays: 30 })
+      expect(requestOptions).toEqual([{ maxRetries: 5, maxRetryWaitMs: 60_000 }])
+      expect(rawOptions).toEqual([{ maxRetries: 5, maxRetryWaitMs: 60_000 }])
+    })
+
+    it('stops the page at a message still rate-limited after retries and reads it on the next page', async () => {
+      process.env.OM_CHANNEL_GMAIL_IMPORT_CONCURRENCY = '1'
+      let refuse = true
+      const listCalls: ListCall[] = []
+      const page = { messages: ['m1', 'm2', 'm3'].map((id) => ({ id, threadId: 't1' })) }
+      setGmailApiClient(
+        buildImportApi({
+          listCalls,
+          // The resumed page re-lists the same provider page.
+          pages: [page, page],
+          getMessageRaw: async (_auth, messageId) => {
+            if (messageId === 'm2' && refuse) throw rateLimited()
+            return rawFor(messageId)
+          },
+        }),
+      )
+      const adapter = getGmailChannelAdapter()
+      const first = await adapter.importHistory({ credentials: userCredentials, scope, sinceDays: 30 })
+      expect(idsOf(first)).toEqual(['m1'])
+      expect(first.hasMore).toBe(true)
+      expect(first.throttled).toEqual({ kind: 'rate_limit', retryAfterMs: 30_000 })
+      const firstCursor = decodeImportCursor(first.nextCursor)
+      expect(firstCursor.pageToken).toBeUndefined()
+      expect(firstCursor.pageProgress).toEqual({ maxResults: listCalls[0].maxResults, consumedIds: ['m1'] })
+
+      refuse = false
+      const second = await adapter.importHistory({ credentials: userCredentials, scope, sinceDays: 30, cursor: first.nextCursor })
+      expect(idsOf(second)).toEqual(['m2', 'm3'])
+      expect(second.hasMore).toBe(false)
+      expect(second.throttled).toBeUndefined()
+      expect(listCalls[1].pageToken).toBeUndefined()
+      expect(listCalls[1].maxResults).toBe(listCalls[0].maxResults)
+    })
+
+    it('treats a quota 403 as a stop, not a fatal error', async () => {
+      setGmailApiClient(
+        buildImportApi({
+          listCalls: [],
+          pages: [{ messages: [{ id: 'm1', threadId: 't1' }] }],
+          getMessageRaw: async () => {
+            throw quota403()
+          },
+        }),
+      )
+      const page = await getGmailChannelAdapter().importHistory({ credentials: userCredentials, scope, sinceDays: 30 })
+      expect(page.messages).toEqual([])
+      expect(page.throttled).toEqual({ kind: 'rate_limit' })
+      expect(decodeImportCursor(page.nextCursor).pageProgress).toEqual({ maxResults: expect.any(Number), consumedIds: [] })
+    })
+
+    it('reports a daily quota so the hub can stop resumably', async () => {
+      setGmailApiClient(
+        buildImportApi({
+          listCalls: [],
+          pages: [{ messages: [{ id: 'm1', threadId: 't1' }] }],
+          getMessageRaw: async () => {
+            throw daily403()
+          },
+        }),
+      )
+      const page = await getGmailChannelAdapter().importHistory({ credentials: userCredentials, scope, sinceDays: 30 })
+      expect(page.throttled).toEqual({ kind: 'daily_limit' })
+      expect(page.hasMore).toBe(true)
+    })
+
+    it('still aborts the page on a permission 403', async () => {
+      setGmailApiClient(
+        buildImportApi({
+          listCalls: [],
+          pages: [{ messages: [{ id: 'm1', threadId: 't1' }] }],
+          getMessageRaw: async () => {
+            throw new GmailApiError('forbidden', 403, 'insufficientPermissions')
+          },
+        }),
+      )
+      await expect(
+        getGmailChannelAdapter().importHistory({ credentials: userCredentials, scope, sinceDays: 30 }),
+      ).rejects.toThrow('forbidden')
+    })
+
+    it('returns a resumable throttled page when the first list call is refused', async () => {
+      const listCalls: ListCall[] = []
+      setGmailApiClient(
+        buildImportApi({
+          listCalls,
+          pages: [{ messages: [{ id: 'm1', threadId: 't1' }] }],
+          failList: (callNumber) => (callNumber === 1 ? rateLimited() : undefined),
+        }),
+      )
+      const adapter = getGmailChannelAdapter()
+      const first = await adapter.importHistory({ credentials: userCredentials, scope, sinceDays: 30 })
+      expect(first.messages).toEqual([])
+      expect(first.hasMore).toBe(true)
+      expect(first.throttled?.kind).toBe('rate_limit')
+      const second = await adapter.importHistory({ credentials: userCredentials, scope, sinceDays: 30, cursor: first.nextCursor })
+      expect(idsOf(second)).toEqual(['m1'])
+      expect(listCalls[1].pageToken).toBeUndefined()
+      expect(listCalls[1].query).toBe(listCalls[0].query)
+    })
+
+    it('keeps the refs already listed when a later list call is refused and resumes at the refused page token', async () => {
+      process.env.OM_CHANNEL_GMAIL_IMPORT_PAGE_SIZE = '4'
+      const listCalls: ListCall[] = []
+      setGmailApiClient(
+        buildImportApi({
+          listCalls,
+          pages: [
+            { messages: [{ id: 'm1', threadId: 't1' }], nextPageToken: 'token-2' },
+            { messages: [{ id: 'm2', threadId: 't1' }] },
+          ],
+          failList: (callNumber) => (callNumber === 2 ? daily403() : undefined),
+        }),
+      )
+      const adapter = getGmailChannelAdapter()
+      const first = await adapter.importHistory({ credentials: userCredentials, scope, sinceDays: 30 })
+      expect(idsOf(first)).toEqual(['m1'])
+      expect(first.throttled).toEqual({ kind: 'daily_limit' })
+      expect(decodeImportCursor(first.nextCursor).pageToken).toBe('token-2')
+      const second = await adapter.importHistory({ credentials: userCredentials, scope, sinceDays: 30, cursor: first.nextCursor })
+      expect(listCalls[2].pageToken).toBe('token-2')
+      expect(idsOf(second)).toEqual(['m2'])
+    })
+
+    it('still throws a list failure that is not a rate limit', async () => {
+      setGmailApiClient(
+        buildImportApi({
+          listCalls: [],
+          pages: [],
+          failList: () => new GmailApiError('backend', 500, 'backendError'),
+        }),
+      )
+      await expect(
+        getGmailChannelAdapter().importHistory({ credentials: userCredentials, scope, sinceDays: 30 }),
+      ).rejects.toThrow('backend')
+    })
   })
 })

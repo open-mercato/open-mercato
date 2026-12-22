@@ -19,11 +19,16 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getChannelAdapterRegistry } from '../../lib/adapter-registry-singleton'
 import { getCommunicationChannelsQueue } from '../../lib/queue'
 import {
+  buildImportResumeKey,
+  IMPORT_RESUME_META_KEY,
+  importResumeMeta,
   queueImportHistory,
   queueImportHistorySchema,
+  readImportResumePoint,
   CHANNEL_IMPORT_HISTORY_JOB_TYPE,
 } from '../queue-import-history'
 import { IMPORT_HISTORY_MAX_SINCE_DAYS_FALLBACK } from '../../lib/import-history-limits'
+import { PROGRESS_JOB_INTERNAL_META_PREFIX, toClientProgressMeta } from '../../../progress/lib/progressService'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
@@ -185,7 +190,7 @@ describe('queueImportHistory', () => {
     ).rejects.toMatchObject({ status: 400 })
   })
 
-  it('returns 429 envelope when another import is in flight for the same channel', async () => {
+  it('returns a localized 409 envelope when another import is in flight for the same channel', async () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(buildConnectedChannel())
     ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({
       get: () => ({ providerKey: 'imap', importHistory: jest.fn() }),
@@ -201,7 +206,11 @@ describe('queueImportHistory', () => {
         scope: { tenantId: TENANT, organizationId: ORG, userId: USER },
         input: { channelId: CHANNEL, sinceDays: 30, maxMessages: 100 },
       }),
-    ).rejects.toMatchObject({ status: 429 })
+    ).rejects.toMatchObject({
+      status: 409,
+      message: 'A history import is already running for this channel.',
+      fieldErrors: { channelId: 'A history import is already running for this channel.' },
+    })
   })
 
   it('ignores in-flight jobs for other channels', async () => {
@@ -281,5 +290,95 @@ describe('queueImportHistory', () => {
       locale: 'pl',
     })
     expect(enqueueSpy).toHaveBeenLastCalledWith(expect.objectContaining({ locale: 'pl' }))
+  })
+
+  describe('resume point (#12271)', () => {
+    const key = buildImportResumeKey({ sinceDays: 30, maxMessages: 100, contactEmails: undefined, inboundSourcesVersion: null })
+    const stored = { v: 1, key, cursor: 'gmail-cursor', processedCount: 300, importedCount: 290 }
+
+    async function queueWithLatestJob(latest: Record<string, unknown> | null, channel: Record<string, unknown> = buildConnectedChannel()) {
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(channel).mockResolvedValueOnce(latest)
+      ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({
+        get: () => ({ providerKey: 'imap', importHistory: jest.fn() }),
+      })
+      const createSpy = jest.fn().mockResolvedValue({ id: 'progress-9' })
+      const { container } = buildContainer({ createSpy })
+      await queueImportHistory({
+        container,
+        scope: { tenantId: TENANT, organizationId: ORG, userId: USER },
+        input: { channelId: CHANNEL, sinceDays: 30, maxMessages: 100 },
+      })
+      return createSpy.mock.calls[0][0].meta as Record<string, unknown>
+    }
+
+    it('looks up the latest import job of the channel', async () => {
+      await queueWithLatestJob(null)
+      const lookup = (findOneWithDecryption as jest.Mock).mock.calls[1]
+      expect(lookup[2]).toEqual({
+        tenantId: TENANT,
+        organizationId: ORG,
+        jobType: CHANNEL_IMPORT_HISTORY_JOB_TYPE,
+        parentJobId: null,
+        meta: { channelId: CHANNEL },
+      })
+      expect(lookup[3]).toEqual({ orderBy: { createdAt: 'DESC' } })
+    })
+
+    it('stores the resume point under an internal meta key that clients never receive', () => {
+      expect(IMPORT_RESUME_META_KEY.startsWith(PROGRESS_JOB_INTERNAL_META_PREFIX)).toBe(true)
+      expect(toClientProgressMeta({ channelId: CHANNEL, ...importResumeMeta({ key, cursor: 'c', processedCount: 1, importedCount: 1 }) })).toEqual({
+        channelId: CHANNEL,
+      })
+    })
+
+    it('copies the resume point of a failed or cancelled import with the same settings into the new job', async () => {
+      for (const status of ['failed', 'cancelled']) {
+        const meta = await queueWithLatestJob({ status, meta: { channelId: CHANNEL, [IMPORT_RESUME_META_KEY]: stored } })
+        expect(meta[IMPORT_RESUME_META_KEY]).toEqual(stored)
+      }
+    })
+
+    it('starts fresh after a completed import', async () => {
+      expect((await queueWithLatestJob({ status: 'completed', meta: { [IMPORT_RESUME_META_KEY]: stored } }))[IMPORT_RESUME_META_KEY]).toBeUndefined()
+    })
+
+    it('starts fresh when the failed import used other settings', async () => {
+      const otherKey = buildImportResumeKey({ sinceDays: 30, maxMessages: 100, contactEmails: ['a@example.com'], inboundSourcesVersion: null })
+      const meta = await queueWithLatestJob({ status: 'failed', meta: { [IMPORT_RESUME_META_KEY]: { ...stored, key: otherKey } } })
+      expect(meta[IMPORT_RESUME_META_KEY]).toBeUndefined()
+    })
+
+    it('starts fresh when the inbound sources changed since the stopped import', async () => {
+      const before = new Date('2026-12-01T10:00:00.000Z')
+      const storedBefore = {
+        ...stored,
+        key: buildImportResumeKey({ sinceDays: 30, maxMessages: 100, contactEmails: undefined, inboundSourcesVersion: before.getTime() }),
+      }
+      const latest = { status: 'failed', meta: { [IMPORT_RESUME_META_KEY]: storedBefore } }
+      const unchanged = await queueWithLatestJob(latest, { ...buildConnectedChannel(), inboundSourcesUpdatedAt: before })
+      expect(unchanged[IMPORT_RESUME_META_KEY]).toEqual(storedBefore)
+      const changed = await queueWithLatestJob(latest, {
+        ...buildConnectedChannel(),
+        inboundSourcesUpdatedAt: new Date('2026-12-02T10:00:00.000Z'),
+      })
+      expect(changed[IMPORT_RESUME_META_KEY]).toBeUndefined()
+    })
+
+    it('keys settings independently of sender order and case, and per inbound sources version', () => {
+      const base = { sinceDays: 30, maxMessages: 100, inboundSourcesVersion: 5 }
+      expect(buildImportResumeKey({ ...base, contactEmails: ['B@x.com', 'a@x.com'] })).toBe(
+        buildImportResumeKey({ ...base, contactEmails: ['a@x.com', 'b@x.com'] }),
+      )
+      expect(buildImportResumeKey({ ...base, inboundSourcesVersion: 6 })).not.toBe(buildImportResumeKey(base))
+    })
+
+    it('round-trips through the meta helpers and rejects malformed points', () => {
+      const point = { key, cursor: 'c', processedCount: 1, importedCount: 1 }
+      expect(readImportResumePoint(importResumeMeta(point), key)).toEqual(point)
+      expect(readImportResumePoint(importResumeMeta(null), key)).toBeNull()
+      expect(readImportResumePoint({ [IMPORT_RESUME_META_KEY]: { ...stored, cursor: '' } }, key)).toBeNull()
+      expect(readImportResumePoint({ [IMPORT_RESUME_META_KEY]: { ...stored, v: 2 } }, key)).toBeNull()
+      expect(readImportResumePoint({ [IMPORT_RESUME_META_KEY]: { ...stored, processedCount: -4 } }, key)?.processedCount).toBe(0)
+    })
   })
 })

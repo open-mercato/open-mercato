@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -5,9 +6,11 @@ import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import type {
-  ProgressService,
-  ProgressServiceContext,
+import { ProgressJob } from '../../progress/data/entities'
+import {
+  PROGRESS_JOB_INTERNAL_META_PREFIX,
+  type ProgressService,
+  type ProgressServiceContext,
 } from '../../progress/lib/progressService'
 import { CommunicationChannel } from '../data/entities'
 import { getChannelAdapterRegistry } from '../lib/adapter-registry-singleton'
@@ -25,10 +28,15 @@ import {
  * enqueues a `channel-import-history` job. Returns the job id so the UI can
  * track progress via the existing ProgressTopBar.
  *
- * Concurrency guard: at most one in-flight import per channel — a second call
- * while the first is still running returns a 429 envelope via
- * `createCrudFormError`. The worker itself runs with `concurrency: 1` so a
- * dropped guard is still safe.
+ * Concurrency guard: a second call while an import of the channel is pending
+ * or running returns a 409 envelope via `createCrudFormError`. This check is
+ * best-effort; the worker's claim (`claimChannelImport`: a short advisory
+ * transaction lock, then the job heartbeat) is what keeps two imports of one
+ * mailbox from overlapping.
+ *
+ * Resume: when the channel's latest import failed or was cancelled with a
+ * stored resume point and the same settings, the new job starts from that
+ * point instead of the first page (see `findImportResumePoint`).
  */
 
 export function createQueueImportHistorySchema(limits: ImportHistoryLimits = getImportHistoryLimits()) {
@@ -90,11 +98,114 @@ export interface ChannelImportHistoryJobPayload {
   locale?: string
 }
 
+/**
+ * Where an interrupted import continues. Stored on the progress job's `meta`
+ * after every page; read back by a queue retry of that job, and copied into a
+ * new job when the user starts the same import again. All reads and writes of
+ * the stored shape go through the helpers below.
+ *
+ * The cursor is provider-specific and can embed the search query, including
+ * the `contactEmails` addresses, so it is stored under an internal meta key
+ * (`PROGRESS_JOB_INTERNAL_META_PREFIX`): the progress API and progress events
+ * never send it to clients.
+ */
+export interface ImportResumePoint {
+  /** `buildImportResumeKey` of the settings the cursor was produced under. */
+  key: string
+  /** Opaque adapter cursor for the next page. */
+  cursor: string
+  processedCount: number
+  importedCount: number
+}
+
+export const IMPORT_RESUME_META_KEY = `${PROGRESS_JOB_INTERNAL_META_PREFIX}importResume`
+const IMPORT_RESUME_VERSION = 1
+
+/**
+ * Identifies an import's settings. A cursor is only valid for the query it was
+ * produced by, so a resume point is used only when the key matches.
+ */
+export function buildImportResumeKey(input: {
+  sinceDays: number
+  maxMessages: number
+  contactEmails?: string[] | null
+  inboundSourcesVersion: number | null
+}): string {
+  const contactEmails = Array.from(new Set((input.contactEmails ?? []).map((email) => email.trim().toLowerCase()))).sort()
+  return createHash('sha256')
+    .update(JSON.stringify([input.sinceDays, input.maxMessages, contactEmails, input.inboundSourcesVersion]))
+    .digest('hex')
+    .slice(0, 32)
+}
+
+export function readImportResumePoint(
+  meta: Record<string, unknown> | null | undefined,
+  key: string,
+): ImportResumePoint | null {
+  const stored = meta?.[IMPORT_RESUME_META_KEY]
+  if (!stored || typeof stored !== 'object') return null
+  const candidate = stored as Record<string, unknown>
+  if (candidate.v !== IMPORT_RESUME_VERSION || candidate.key !== key) return null
+  if (typeof candidate.cursor !== 'string' || candidate.cursor.length === 0) return null
+  const count = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0)
+  return {
+    key,
+    cursor: candidate.cursor,
+    processedCount: count(candidate.processedCount),
+    importedCount: count(candidate.importedCount),
+  }
+}
+
+/** The `meta` patch that stores `point`, or clears the stored point when `null`. */
+export function importResumeMeta(point: ImportResumePoint | null): Record<string, unknown> {
+  return { [IMPORT_RESUME_META_KEY]: point ? { v: IMPORT_RESUME_VERSION, ...point } : null }
+}
+
+/**
+ * The resume point of the channel's latest import, when that import stopped
+ * (failed or cancelled) and was started with the same settings. A completed
+ * latest import means the next one starts from the first page. The settings
+ * key includes the inbound sources version, so after the sources change the
+ * next import starts over: the cursor remembers the old labels.
+ */
+export async function findImportResumePoint(
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+  channelId: string,
+  key: string,
+): Promise<ImportResumePoint | null> {
+  const latest = await findOneWithDecryption(
+    em,
+    ProgressJob,
+    {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      jobType: CHANNEL_IMPORT_HISTORY_JOB_TYPE,
+      parentJobId: null,
+      meta: { channelId },
+    },
+    { orderBy: { createdAt: 'DESC' } },
+    scope,
+  )
+  if (!latest || (latest.status !== 'failed' && latest.status !== 'cancelled')) return null
+  return readImportResumePoint(latest.meta, key)
+}
+
 async function importHistoryUnavailableMessage(): Promise<string> {
   const fallback = 'History import is unavailable because the progress module is disabled.'
   try {
     const { translate } = await resolveTranslations()
     return translate('communication_channels.errors.importHistoryUnavailable', fallback)
+  } catch {
+    return fallback
+  }
+}
+
+async function importHistoryInProgressMessage(): Promise<string> {
+  const fallback = 'A history import is already running for this channel.'
+  try {
+    const { translate } = await resolveTranslations()
+    return translate('communication_channels.errors.importHistoryInProgress', fallback)
   } catch {
     return fallback
   }
@@ -191,14 +302,12 @@ export async function queueImportHistory(params: {
   }
 
   // Concurrency guard (best-effort): refuse if another import is already
-  // in-flight for the same channel. We can't query by meta in a portable way
-  // without DB-specific JSON operators, so we scan the small active-jobs window.
-  // This check and `createJob` below are NOT atomic — two near-simultaneous
-  // requests for the same channel can both pass and enqueue. That is acceptable,
-  // not corrupting: the import worker runs at concurrency 1 (duplicate jobs run
-  // sequentially, never in parallel) and inbound ingest dedups by the
-  // `(channel_id, external_message_id)` unique index, so the worst case is
-  // wasted re-fetch work, never duplicate rows.
+  // in-flight for the same channel, scanning the small active-jobs window.
+  // This check and `createJob` below are NOT atomic, and it cannot see a run the
+  // stale sweep marked failed while it kept going. The worker's per-channel
+  // claim is the real guard: a job that cannot claim the channel does not run,
+  // and a run that loses its claim stops. Inbound ingest also dedups by the
+  // `(channel_id, external_message_id)` unique index.
   const active = await progressService.getActiveJobs(progressContext)
   const conflict = active.find((job) => {
     if (job.jobType !== CHANNEL_IMPORT_HISTORY_JOB_TYPE) return false
@@ -206,12 +315,21 @@ export async function queueImportHistory(params: {
     return meta.channelId === channel.id
   })
   if (conflict) {
-    throw createCrudFormError(
-      'An import is already in progress for this channel',
-      { channelId: 'Another history import is already running' },
-      { status: 429 },
-    )
+    const message = await importHistoryInProgressMessage()
+    throw createCrudFormError(message, { channelId: message }, { status: 409 })
   }
+
+  const resumePoint = await findImportResumePoint(
+    em,
+    dscope,
+    channel.id,
+    buildImportResumeKey({
+      sinceDays: input.sinceDays,
+      maxMessages: input.maxMessages,
+      contactEmails: input.contactEmails,
+      inboundSourcesVersion: channel.inboundSourcesUpdatedAt?.getTime() ?? null,
+    }),
+  )
 
   const progressJob = await progressService.createJob(
     {
@@ -226,6 +344,7 @@ export async function queueImportHistory(params: {
         sinceDays: input.sinceDays,
         contactEmailsCount: input.contactEmails?.length ?? 0,
         maxMessages: input.maxMessages,
+        ...(resumePoint ? importResumeMeta(resumePoint) : {}),
       },
     },
     progressContext,

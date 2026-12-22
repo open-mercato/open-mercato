@@ -3,6 +3,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { ProgressJob } from '../../data/entities'
 import { isProgressJobVisibleToViewer } from '../../lib/organizationScope'
+import { toClientProgressMeta } from '../../lib/progressService'
 import { createProgressJobMutationPolicy, resolveProgressCancellationScope, resolveProgressListViewer } from '../jobPermissions'
 import {
   hasReadableProgressScope,
@@ -76,7 +77,7 @@ function formatJob(job: ProgressJob) {
     totalCount: job.totalCount,
     etaSeconds: job.etaSeconds,
     cancellable: job.cancellable,
-    meta: job.meta ?? null,
+    meta: toClientProgressMeta(job.meta),
     startedAt: job.startedAt?.toISOString() ?? null,
     finishedAt: job.finishedAt?.toISOString() ?? null,
     errorMessage: job.errorMessage,
