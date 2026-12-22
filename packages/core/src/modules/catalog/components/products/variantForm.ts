@@ -1,8 +1,12 @@
 "use client"
 
+import { padDecimalPlaces, resolveCurrencyDisplayDecimalPlaces } from '@open-mercato/shared/lib/decimal'
+import { resolveLocaleNumberSeparators } from '@open-mercato/shared/lib/number'
 import type { ProductMediaItem } from './ProductMediaManager'
 import { createLocalId, type PriceKindSummary } from './productForm'
 import { validateCatalogPriceAmountInput } from '../../lib/priceValidation'
+
+const DEFAULT_VARIANT_PRICE_FRACTION_DIGITS = 2
 
 export type OptionDefinition = {
   id: string
@@ -127,6 +131,41 @@ export function resolveVariantPriceAmount(draft: VariantPriceDraft | null | unde
   if (!amount) return null
   const validation = validateCatalogPriceAmountInput(amount.replace(',', '.'))
   return validation.ok ? validation.exact : null
+}
+
+function resolveVariantPriceFractionDigits(currencyCode?: string | null): number {
+  const trimmed = typeof currencyCode === 'string' ? currencyCode.trim() : ''
+  return resolveCurrencyDisplayDecimalPlaces(trimmed || null) ?? DEFAULT_VARIANT_PRICE_FRACTION_DIGITS
+}
+
+function formatCanonicalVariantPrice(
+  canonical: string,
+  currencyCode?: string | null,
+  locale?: string,
+): string {
+  const padded = padDecimalPlaces(canonical, resolveVariantPriceFractionDigits(currencyCode))
+  const { decimal } = resolveLocaleNumberSeparators(locale)
+  return decimal === '.' ? padded : padded.replace('.', decimal)
+}
+
+export function formatVariantPricePlaceholder(
+  currencyCode?: string | null,
+  locale?: string,
+): string {
+  return formatCanonicalVariantPrice('0', currencyCode, locale)
+}
+
+export function formatVariantPriceDisplay(
+  value: string,
+  currencyCode?: string | null,
+  locale?: string,
+): string {
+  const canonical = resolveVariantPriceAmount({
+    priceKindId: '',
+    amount: value,
+    displayMode: 'excluding-tax',
+  })
+  return canonical === null ? value : formatCanonicalVariantPrice(canonical, currencyCode, locale)
 }
 
 export function mapPriceItemToDraft(

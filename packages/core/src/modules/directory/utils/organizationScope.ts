@@ -24,6 +24,7 @@ import { getCurrentCacheTenant, runWithCacheTenant, type CacheStrategy } from '@
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from './scopeCookies'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
 import {
   parseEffectiveOrganizationHeader,
@@ -180,6 +181,7 @@ function getGlobalRequestWeakMap<V>(symbol: symbol): WeakMap<object, V> {
 const orgScopeRequestMemo = getGlobalRequestWeakMap<Map<string, Promise<OrganizationScope>>>(
   ORG_SCOPE_REQUEST_MEMO_SYMBOL,
 )
+const aclErrorScopes = new WeakSet<OrganizationScope>()
 
 type BoundFeatureScope = {
   userId: string
@@ -336,8 +338,8 @@ export async function resolveOrganizationScope({
     return { selectedId: null, filterIds: null, allowedIds: null, tenantId: null }
   }
   const usingOverride = candidateTenantId !== actorTenantId
-  const isSuperAdminActor = auth.isSuperAdmin === true
-  const tenantId = usingOverride && actorTenantId && !isSuperAdminActor ? actorTenantId : candidateTenantId
+  const superAdminHint = auth.isSuperAdmin === true
+  let tenantId = usingOverride && actorTenantId && !superAdminHint ? actorTenantId : candidateTenantId
   if (!tenantId) {
     return { selectedId: null, filterIds: null, allowedIds: null, tenantId: null }
   }
@@ -346,10 +348,45 @@ export async function resolveOrganizationScope({
     normalizedRequestedSelection !== null && isAllOrganizationsSelection(normalizedRequestedSelection)
   const normalizedSelectedId = explicitAllOrgsChoice ? null : normalizedRequestedSelection
   const malformedSelection = isMalformedOrganizationSelection(normalizedSelectedId)
-  const contextOrgId = actorTenantId && actorTenantId === tenantId ? normalizeOrganizationId(auth.orgId) : null
-  const acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: contextOrgId })
-  const aclIsSuperAdmin = acl?.isSuperAdmin === true
-  const effectiveSuperAdmin = aclIsSuperAdmin || isSuperAdminActor
+  const actorOrgId = actorTenantId ? normalizeOrganizationId(auth.orgId) : null
+  const contextOrgId = actorTenantId && actorTenantId === tenantId ? actorOrgId : null
+  let acl: Awaited<ReturnType<RbacService['loadAcl']>> | null = null
+  try {
+    acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: contextOrgId })
+  } catch (err) {
+    logger.error('Failed to resolve ACL for organization scope', { err, userId: auth.sub, tenantId })
+    reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_acl_failed' })
+    const failedScope: OrganizationScope = {
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId: actorTenantId ?? tenantId,
+      ...(normalizedSelectedId ? { selectionRejected: true } : {}),
+    }
+    aclErrorScopes.add(failedScope)
+    return failedScope
+  }
+  let aclIsSuperAdmin = acl?.isSuperAdmin === true
+  if (usingOverride && actorTenantId && !aclIsSuperAdmin && tenantId !== actorTenantId) {
+    tenantId = actorTenantId
+    try {
+      acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: actorOrgId })
+    } catch (err) {
+      logger.error('Failed to resolve ACL for clamped organization scope', { err, userId: auth.sub, tenantId })
+      reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_clamped_acl_failed' })
+      const failedScope: OrganizationScope = {
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+        tenantId,
+        ...(normalizedSelectedId ? { selectionRejected: true } : {}),
+      }
+      aclErrorScopes.add(failedScope)
+      return failedScope
+    }
+    aclIsSuperAdmin = acl?.isSuperAdmin === true
+  }
+  const effectiveSuperAdmin = aclIsSuperAdmin
   const normalizedAccessible = effectiveSuperAdmin
     ? null
     : Array.isArray(acl?.organizations)
@@ -540,9 +577,9 @@ export async function resolveOrganizationScopeForRequest({
         ? cookieTenant
         : undefined
   const requestedTenantId = typeof requestedTenant === 'string' && requestedTenant.trim().length > 0 ? requestedTenant.trim() : null
-  const isSuperAdminActor = auth.isSuperAdmin === true
+  const superAdminHint = auth.isSuperAdmin === true
   let effectiveTenantId = requestedTenantId ?? actorTenant ?? null
-  if (actorTenant && effectiveTenantId && effectiveTenantId !== actorTenant && !isSuperAdminActor) {
+  if (actorTenant && effectiveTenantId && effectiveTenantId !== actorTenant && !superAdminHint) {
     effectiveTenantId = actorTenant
   }
   if (!effectiveTenantId) {
@@ -551,8 +588,8 @@ export async function resolveOrganizationScopeForRequest({
 
   const scopedAuth = {
     ...auth,
-    tenantId: effectiveTenantId,
-    orgId: actorTenant && actorTenant === effectiveTenantId ? actorOrgId ?? null : null,
+    tenantId: actorTenant ?? effectiveTenantId,
+    orgId: actorTenant ? actorOrgId ?? null : null,
   }
 
   const userId = typeof auth.sub === 'string' && auth.sub.length > 0 ? auth.sub : null
@@ -597,7 +634,14 @@ export async function resolveOrganizationScopeForRequest({
       tenantId: effectiveTenantId,
     })
 
-    if (crossRequestCache && cacheKey && userId && typeof crossRequestCache.set === 'function') {
+    if (
+      crossRequestCache
+      && cacheKey
+      && userId
+      && baseScope.tenantId === effectiveTenantId
+      && !aclErrorScopes.has(baseScope)
+      && typeof crossRequestCache.set === 'function'
+    ) {
       try {
         await crossRequestCache.set(cacheKey, baseScope, {
           ttl: ttlMs,

@@ -1788,6 +1788,7 @@ function ProductBuilder({
                             </span>
                             <VariantPriceInput
                               amount={variant.prices?.[kind.id]?.amount ?? ""}
+                              currencyCode={kind.currencyCode}
                               onAmountChange={(amount) =>
                                 setVariantPrice(variant.id, kind.id, amount)
                               }
