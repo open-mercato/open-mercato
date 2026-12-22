@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Proposal Mockup — Overview Advisory Strip &amp; Normal Rate-Limits State</title>
+<style>
+  :root {
+    --bg: #fafafa;
+    --card: #ffffff;
+    --border: #e4e4e7;
+    --muted-bg: #f4f4f5;
+    --fg: #09090b;
+    --muted: #71717a;
+    --status-success-bg: #ecfdf5;
+    --status-success-border: #a7f3d0;
+    --status-success-text: #065f46;
+    --status-warning-bg: #fffbeb;
+    --status-warning-border: #fde68a;
+    --status-warning-text: #92400e;
+    --status-error-bg: #fef2f2;
+    --status-error-border: #fecaca;
+    --status-error-text: #991b1b;
+    --status-info-bg: #eff6ff;
+    --status-info-border: #bfdbfe;
+    --status-info-text: #1e40af;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+    padding: 24px 32px 36px;
+    line-height: 1.45;
+  }
+  .page { max-width: 1200px; margin: 0 auto; }
+  .proposal-ribbon {
+    display: inline-flex;
+    align-items: center;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--status-info-text);
+    background: var(--status-info-bg);
+    border: 1px solid var(--status-info-border);
+    padding: 4px 10px;
+    border-radius: 999px;
+    margin-bottom: 18px;
+  }
+  .section-label {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin: 0 0 10px;
+  }
+  .frame {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px;
+    margin-bottom: 24px;
+  }
+  .segmented {
+    display: inline-flex;
+    background: var(--muted-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 3px;
+    gap: 2px;
+    margin-bottom: 14px;
+  }
+  .seg-item {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    padding: 5px 10px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .seg-item.active {
+    background: var(--card);
+    color: var(--fg);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+  }
+  .dot-warn { width: 7px; height: 7px; border-radius: 50%; background: #d97706; display: inline-block; }
+  .hero-ok {
+    background: var(--status-success-bg);
+    border: 1px solid var(--status-success-border);
+    border-radius: 10px;
+    padding: 14px 18px;
+    margin-bottom: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .hero-ok-title { font-size: 15px; font-weight: 600; color: var(--status-success-text); }
+  .hero-ok-sub { font-size: 12.5px; color: #047857; margin-top: 2px; }
+  .advisory {
+    background: var(--status-warning-bg);
+    border: 1px solid var(--status-warning-border);
+    border-radius: 10px;
+    padding: 12px 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 14px;
+  }
+  .advisory-text { font-size: 13px; color: var(--status-warning-text); }
+  .btn {
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--card);
+    border: 1px solid var(--status-warning-border);
+    color: var(--status-warning-text);
+    padding: 6px 12px;
+    border-radius: 7px;
+    white-space: nowrap;
+  }
+  .slices { display: flex; gap: 3px; }
+  .slice { width: 8px; height: 22px; border-radius: 2px; background: #10b981; }
+  .kpi-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    margin-top: 14px;
+  }
+  .kpi {
+    border: 1px solid var(--border);
+    border-top: 3px solid #10b981;
+    border-radius: 10px;
+    padding: 12px 14px;
+    background: var(--card);
+  }
+  .kpi-title { font-size: 12px; color: var(--muted); }
+  .kpi-val { font-size: 20px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .kpi-foot { font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .empty-card {
+    margin-top: 14px;
+    border: 1px dashed var(--border);
+    border-radius: 10px;
+    padding: 20px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .empty-card strong { color: var(--fg); display: block; margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="proposal-ribbon">Illustrative Proposal Mockup · Overview Integration &amp; Calm State</div>
+
+  <div class="section-label">1. Overview Tab — Healthy App with Security Advisory Strip (429 Shedding Active)</div>
+  <div class="frame">
+    <div class="segmented">
+      <span class="seg-item active">Overview</span>
+      <span class="seg-item"><span class="dot-warn"></span> Rate Limits &amp; Attacks</span>
+    </div>
+    <div class="hero-ok">
+      <div>
+        <div class="hero-ok-title">All systems healthy</div>
+        <div class="hero-ok-sub">428 req/min · 4 active instances · 99.8% SLO · 0.04% 5xx (successful 429 shedding does not false-alarm SRE health)</div>
+      </div>
+      <div class="slices" aria-label="24-slice uptime strip">
+        <span class="slice"></span><span class="slice"></span><span class="slice"></span><span class="slice"></span>
+        <span class="slice"></span><span class="slice"></span><span class="slice"></span><span class="slice"></span>
+        <span class="slice"></span><span class="slice"></span><span class="slice"></span><span class="slice"></span>
+        <span class="slice"></span><span class="slice"></span><span class="slice"></span><span class="slice"></span>
+        <span class="slice"></span><span class="slice"></span><span class="slice"></span><span class="slice"></span>
+        <span class="slice"></span><span class="slice"></span><span class="slice"></span><span class="slice"></span>
+      </div>
+    </div>
+    <div class="advisory">
+      <div class="advisory-text">
+        <strong>Elevated rate-limit overruns:</strong> 64/min (4.2&times; baseline) · Pattern: <em>Auth targeting</em> on <code>/auth/login</code>. Rate limiter is defending the app normally (0 fail-closed 503s).
+      </div>
+      <span class="btn">Inspect Rate Limits &rarr;</span>
+    </div>
+  </div>
+
+  <div class="section-label">2. Rate Limits &amp; Attacks Tab — Normal Calm State</div>
+  <div class="frame">
+    <div class="segmented">
+      <span class="seg-item">Overview</span>
+      <span class="seg-item active">Rate Limits &amp; Attacks</span>
+    </div>
+    <div class="hero-ok">
+      <div>
+        <div class="hero-ok-title">Rate limits normal — No attack detected</div>
+        <div class="hero-ok-sub">1.2 overruns/min across 4 active instances · 0 fail-closed 503s · External APM storage healthy</div>
+      </div>
+    </div>
+    <div class="kpi-row">
+      <div class="kpi">
+        <div class="kpi-title">Blocked (429)</div>
+        <div class="kpi-val">72</div>
+        <div class="kpi-foot">Last 24h · Within baseline</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-title">Fail-Closed (503)</div>
+        <div class="kpi-val">0</div>
+        <div class="kpi-foot">Store availability 100%</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-title">Est. Distinct Clients</div>
+        <div class="kpi-val">~11</div>
+        <div class="kpi-foot">HLL-64 across 4 pods</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-title">Affected Routes</div>
+        <div class="kpi-val">2</div>
+        <div class="kpi-foot">/auth/login, /api/search</div>
+      </div>
+    </div>
+    <div class="empty-card">
+      <strong>No elevated bursts or offending clients above threshold</strong>
+      Routine single-client retries stay visible in tables below; attacker fingerprints are stored exclusively as keyed HMAC hashes and masked prefixes.
+    </div>
+  </div>
+</div>
+</body>
+</html>
