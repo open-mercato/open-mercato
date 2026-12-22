@@ -3,6 +3,7 @@ import { format as formatDateFns } from 'date-fns/format'
 import { parseISO } from 'date-fns/parseISO'
 import type { Locale } from 'date-fns/locale'
 import { normalizeDateFormatPattern } from '@open-mercato/shared/lib/date-locale/validation'
+import { canonicalizeTimeZone } from '@open-mercato/shared/lib/date/timezone'
 import type { ResolvedDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/types'
 import { getActiveDateLocaleSettings } from './date-locale-store'
 import { enUS } from 'date-fns/locale/en-US'
@@ -706,10 +707,11 @@ export function toDateInputValue(
   const parsed = parseDisplayValue(value)
   if (!parsed) return null
   if (timeZone && !isFloatingValue(value)) {
-    try {
-      const zoned = formatWithPublicDateFormat(new TZDate(parsed.getTime(), timeZone), 'yyyy-MM-dd')
+    const resolvedZone = canonicalizeTimeZone(timeZone)
+    if (resolvedZone) {
+      const zoned = formatWithPublicDateFormat(new TZDate(parsed.getTime(), resolvedZone), 'yyyy-MM-dd')
       if (zoned) return zoned
-    } catch {}
+    }
   }
   return formatWithPublicDateFormat(parsed, 'yyyy-MM-dd')
 }

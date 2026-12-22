@@ -22,6 +22,7 @@ test.describe('TC-CONF-017: Date & time settings and profile time zone consisten
     test.setTimeout(120_000)
     const token = await getAuthToken(request, 'admin')
     const originalResponse = await apiRequest(request, 'GET', SETTINGS_PATH, { token })
+    expect(originalResponse.status()).toBe(200)
     const original = (await originalResponse.json()) as {
       settings: Record<string, unknown>
       envDefaults?: { timeZone?: string | null }
@@ -61,14 +62,17 @@ test.describe('TC-CONF-017: Date & time settings and profile time zone consisten
       expect(putResponse.status()).toBe(200)
       expect((await putResponse.json()).settings.timeZone).toBe('America/New_York')
     } finally {
-      await apiRequest(request, 'PUT', SETTINGS_PATH, { token, data: original.settings }).catch(() => {})
+      const restored = await apiRequest(request, 'PUT', SETTINGS_PATH, { token, data: original.settings })
+      expect(restored.status()).toBe(200)
     }
   })
 
   test('Profile > Time zone covers space search and Ctrl+Enter save', async ({ page, request }) => {
     test.setTimeout(120_000)
     const token = await getAuthToken(request, 'admin')
-    const originalProfile = (await (await apiRequest(request, 'GET', PROFILE_PATH, { token })).json()) as {
+    const originalProfileResponse = await apiRequest(request, 'GET', PROFILE_PATH, { token })
+    expect(originalProfileResponse.status()).toBe(200)
+    const originalProfile = (await originalProfileResponse.json()) as {
       timezone?: string | null
     }
 
@@ -90,10 +94,11 @@ test.describe('TC-CONF-017: Date & time settings and profile time zone consisten
       expect(putResponse.status()).toBe(200)
       expect((await putResponse.json()).timezone).toBe('America/New_York')
     } finally {
-      await apiRequest(request, 'PUT', PROFILE_PATH, {
+      const restoredProfile = await apiRequest(request, 'PUT', PROFILE_PATH, {
         token,
         data: { timezone: originalProfile.timezone ?? null },
-      }).catch(() => {})
+      })
+      expect(restoredProfile.status()).toBe(200)
     }
   })
 })
