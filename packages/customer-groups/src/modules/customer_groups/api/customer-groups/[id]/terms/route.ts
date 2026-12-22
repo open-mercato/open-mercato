@@ -16,6 +16,8 @@ import { CustomerGroup, CustomerGroupTerms } from '../../../../data/entities'
 import type { CustomerGroupApprovalPolicy } from '../../../../data/entities'
 import { isPriceKindInTenant } from '../../../../lib/priceKindScope'
 import { announceCustomerGroupTermsUpdated } from '../../../../lib/groupEvents'
+import { organizationIdsFromScope } from '../../../../lib/customerScope'
+import { countPersonMembersWithoutCompany } from '../../../../lib/personBuyerApprovalWarning'
 import {
   assortmentScopeSchema,
   customerGroupApprovalPolicySchema,
@@ -174,15 +176,12 @@ type InheritedTermsValue = {
 }
 
 async function resolveInheritedTerms(
-  req: Request,
-  auth: RouteAuth,
   container: Awaited<ReturnType<typeof createRequestContainer>>,
   em: EntityManager,
   group: CustomerGroup,
   scope: Scope,
+  organizationId: string | null,
 ): Promise<Record<InheritedTermsField, InheritedTermsValue>> {
-  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req }).catch(() => null)
-  const organizationId = organizationScope?.selectedId ?? scope.organizationId
   const service = container.resolve<CustomerGroupsService>('customerGroupsService')
   const resolved = normalizeResolvedTerms(
     await service.resolveTerms({
@@ -230,8 +229,34 @@ export async function GET(req: Request, context: RouteContext) {
     // 404, since the sub-resource's *absence* is itself meaningful data for the caller
     // to render, not an error.
     const terms = await em.findOne(CustomerGroupTerms, { groupId, tenantId: scope.tenantId, deletedAt: null })
-    const inherited = await resolveInheritedTerms(req, auth, container, em, group, scope)
-    return NextResponse.json({ terms: terms ? serializeTerms(terms) : null, inherited })
+    let organizationScope: Awaited<ReturnType<typeof resolveOrganizationScopeForRequest>> | null = null
+    let organizationScopeResolutionFailed = false
+    try {
+      organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    } catch {
+      organizationScopeResolutionFailed = true
+    }
+    const organizationId = organizationScope?.selectedId ?? scope.organizationId
+    const inherited = await resolveInheritedTerms(container, em, group, scope, organizationId)
+    // A failed scope lookup must never turn into an unrestricted count.
+    // Fall back to the authenticated organization, or to no organizations.
+    const personCountOrganizationIds = organizationScopeResolutionFailed
+      ? (scope.organizationId ? [scope.organizationId] : [])
+      : organizationIdsFromScope(organizationScope, scope.organizationId)
+    // Always load the read-only count: the user may enter a new threshold
+    // in the form without having saved it yet. The UI only displays the warning
+    // once an effective threshold exists.
+    const personMembersWithoutCompanyCount = await countPersonMembersWithoutCompany({
+      em,
+      tenantId: scope.tenantId,
+      groupId,
+      organizationIds: personCountOrganizationIds,
+    })
+    return NextResponse.json({
+      terms: terms ? serializeTerms(terms) : null,
+      inherited,
+      personMembersWithoutCompanyCount,
+    })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
     logger.error('customer_groups.terms.get failed', { err })

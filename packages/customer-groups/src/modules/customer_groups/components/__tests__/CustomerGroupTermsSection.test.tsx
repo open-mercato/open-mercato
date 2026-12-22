@@ -90,6 +90,7 @@ function renderSection(
   canManage: boolean,
   isDefaultGroup = false,
   inherited: CustomerGroupInheritedTermsDTO | null = null,
+  personMembersWithoutCompanyCount = 0,
 ) {
   return render(
     <CustomerGroupTermsSection
@@ -99,6 +100,7 @@ function renderSection(
       canManage={canManage}
       isDefaultGroup={isDefaultGroup}
       inherited={inherited}
+      personMembersWithoutCompanyCount={personMembersWithoutCompanyCount}
       onSaved={() => {}}
     />,
   )
@@ -414,6 +416,30 @@ describe('CustomerGroupTermsSection inherited terms on a child group', () => {
     expect(screen.getByTestId('customer-group-terms-inherited-termsCurrencyCode').textContent).toBe(
       'Inherited: PLN (organization base currency)',
     )
+  })
+
+  it('warns about person members without a company on non-default groups when a threshold is inherited', () => {
+    renderSection(null, true, false, parentInherited, 3)
+    fireEvent.click(screen.getByRole('button', { name: 'Set terms for this group' }))
+    renderWarnings({ termsCurrencyCode: 'EUR' })
+    const warning = screen.getByTestId('customer-group-terms-person-buyers-warning')
+    expect(warning.textContent).toContain('3')
+    expect(warning.textContent).toContain('above the approval threshold are refused')
+  })
+
+  it('extends the default-group warning to people without a live primary company', () => {
+    renderSection(storedTerms, true, true, null, 1)
+    renderWarnings({ approvalRequiredAbove: '500', termsCurrencyCode: 'EUR' })
+    expect(screen.getByTestId('customer-group-terms-default-group-warning').textContent)
+      .toContain('people without a live primary company')
+    expect(screen.getByTestId('customer-group-terms-person-buyers-warning').textContent)
+      .toContain('1')
+  })
+
+  it('does not show the person buyer warning until an approval threshold resolves', () => {
+    renderSection(storedTerms, true, false, null, 2)
+    renderWarnings({ termsCurrencyCode: 'EUR' })
+    expect(screen.queryByTestId('customer-group-terms-person-buyers-warning')).toBeNull()
   })
 
   it('does not warn about a missing currency when the parent supplies one', () => {

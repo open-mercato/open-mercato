@@ -19,6 +19,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 const announceTermsUpdatedMock = jest.fn(async (..._args: unknown[]) => {})
+const countPersonMembersWithoutCompanyMock = jest.fn(async (..._args: unknown[]) => 0)
+jest.mock('../../../../../lib/personBuyerApprovalWarning', () => ({
+  countPersonMembersWithoutCompany: (...args: unknown[]) => countPersonMembersWithoutCompanyMock(...args),
+}))
 jest.mock('../../../../../lib/groupEvents', () => ({
   announceCustomerGroupTermsUpdated: (...args: unknown[]) => announceTermsUpdatedMock(...args),
 }))
@@ -26,8 +30,9 @@ const isPriceKindInTenantMock = jest.fn(async (..._args: unknown[]) => true)
 jest.mock('../../../../../lib/priceKindScope', () => ({
   isPriceKindInTenant: (...args: unknown[]) => isPriceKindInTenantMock(...args),
 }))
+const resolveOrganizationScopeForRequestMock = jest.fn()
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => null,
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeForRequestMock(...args),
 }))
 const resolveTermsMock = jest.fn()
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
@@ -152,6 +157,9 @@ function tenantDefaultResolvedTerms(): ResolvedTerms {
 beforeEach(() => {
   jest.clearAllMocks()
   resolveTermsMock.mockResolvedValue(tenantDefaultResolvedTerms())
+  countPersonMembersWithoutCompanyMock.mockResolvedValue(0)
+  resolveOrganizationScopeForRequestMock.mockReset()
+  resolveOrganizationScopeForRequestMock.mockResolvedValue(null)
   process.env.OM_OPTIMISTIC_LOCK = 'all'
   mockAuth.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID } as never)
   runRouteMutationGuardsMock.mockResolvedValue({
@@ -166,6 +174,39 @@ afterAll(() => {
 })
 
 describe('GET /api/customer-groups/[id]/terms', () => {
+  it('falls back to the authenticated organization if organization scope resolution fails', async () => {
+    const em = createFakeEm({ group: existingGroup, terms: null })
+    resolveOrganizationScopeForRequestMock.mockRejectedValueOnce(new Error('rbac down'))
+    setupContainer(em)
+
+    const res = await GET(new Request('http://localhost/api/customer-groups/x/terms'), routeCtx())
+
+    expect(res.status).toBe(200)
+    expect(countPersonMembersWithoutCompanyMock).toHaveBeenCalledWith(expect.objectContaining({
+      em,
+      tenantId: TENANT_ID,
+      groupId: GROUP_ID,
+      organizationIds: [ORG_ID],
+    }))
+  })
+
+  it('uses an empty organization scope if resolution fails without an authenticated organization', async () => {
+    const em = createFakeEm({ group: existingGroup, terms: null })
+    mockAuth.mockResolvedValueOnce({ sub: USER_ID, tenantId: TENANT_ID, orgId: null } as never)
+    resolveOrganizationScopeForRequestMock.mockRejectedValueOnce(new Error('rbac down'))
+    setupContainer(em)
+
+    const res = await GET(new Request('http://localhost/api/customer-groups/x/terms'), routeCtx())
+
+    expect(res.status).toBe(200)
+    expect(countPersonMembersWithoutCompanyMock).toHaveBeenCalledWith(expect.objectContaining({
+      em,
+      tenantId: TENANT_ID,
+      groupId: GROUP_ID,
+      organizationIds: [],
+    }))
+  })
+
   it('returns 404 when the group does not exist', async () => {
     setupContainer(createFakeEm({ group: null }))
 
@@ -187,6 +228,51 @@ describe('GET /api/customer-groups/[id]/terms', () => {
       groupIds: [],
       organizationId: ORG_ID,
     })
+  })
+
+  it('returns a read-only person-without-company count when an approval threshold is inherited', async () => {
+    const em = createFakeEm({ group: existingGroup, terms: null })
+    resolveTermsMock.mockResolvedValue({
+      ...tenantDefaultResolvedTerms(),
+      approvalRequiredAbove: 500,
+    })
+    countPersonMembersWithoutCompanyMock.mockResolvedValue(2)
+    setupContainer(em)
+
+    const res = await GET(new Request('http://localhost/api/customer-groups/x/terms'), routeCtx())
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.personMembersWithoutCompanyCount).toBe(2)
+    expect(countPersonMembersWithoutCompanyMock).toHaveBeenCalledWith(expect.objectContaining({
+      em,
+      tenantId: TENANT_ID,
+      groupId: GROUP_ID,
+      organizationIds: [ORG_ID],
+    }))
+  })
+
+  it('returns the person count even before an approval threshold is configured', async () => {
+    const em = createFakeEm({ group: existingGroup, terms: null })
+    resolveTermsMock.mockResolvedValue({
+      ...tenantDefaultResolvedTerms(),
+      approvalRequiredAbove: null,
+    })
+    countPersonMembersWithoutCompanyMock.mockResolvedValue(2)
+    setupContainer(em)
+
+    const res = await GET(new Request('http://localhost/api/customer-groups/x/terms'), routeCtx())
+    expect(res.status).toBe(200)
+
+    const body = await res.json()
+    expect(body.terms).toBeNull()
+    expect(body.inherited.approvalRequiredAbove.value).toBeNull()
+    expect(body.personMembersWithoutCompanyCount).toBe(2)
+    expect(countPersonMembersWithoutCompanyMock).toHaveBeenCalledWith(expect.objectContaining({
+      em,
+      tenantId: TENANT_ID,
+      groupId: GROUP_ID,
+      organizationIds: [ORG_ID],
+    }))
   })
 
   it('returns the values a child group inherits from its parent chain and the base currency', async () => {

@@ -36,6 +36,7 @@ type CustomerGroupListResponse = {
 type CustomerGroupTermsResponse = {
   terms?: CustomerGroupTermsDTO | null
   inherited?: CustomerGroupInheritedTermsDTO | null
+  personMembersWithoutCompanyCount?: number
 }
 
 type CustomerGroupFormValues = {
@@ -117,6 +118,7 @@ export default function EditCustomerGroupPage({ params }: { params?: { id?: stri
   // `undefined` = not fetched yet, `null` = confirmed no terms row for this group.
   const [terms, setTerms] = React.useState<CustomerGroupTermsDTO | null | undefined>(undefined)
   const [inheritedTerms, setInheritedTerms] = React.useState<CustomerGroupInheritedTermsDTO | null>(null)
+  const [personMembersWithoutCompanyCount, setPersonMembersWithoutCompanyCount] = React.useState(0)
   // A failed terms GET must never read as "no terms": saving from the empty state
   // would then skip the optimistic-lock header and overwrite the existing row.
   const [termsAccess, setTermsAccess] = React.useState<'ok' | 'forbidden' | 'error'>('ok')
@@ -128,6 +130,7 @@ export default function EditCustomerGroupPage({ params }: { params?: { id?: stri
       setLoading(true)
       setError(null)
       setIsNotFound(false)
+      setPersonMembersWithoutCompanyCount(0)
       try {
         const [recordCall, defaultsCall, termsCall] = await Promise.all([
           apiCall<CustomerGroupListResponse>(`/api/customer_groups/customer-groups?id=${encodeURIComponent(groupId)}`),
@@ -168,10 +171,17 @@ export default function EditCustomerGroupPage({ params }: { params?: { id?: stri
           setTermsAccess('ok')
           setTerms(termsCall.result?.terms ?? null)
           setInheritedTerms(termsCall.result?.inherited ?? null)
+          const personCount = termsCall.result?.personMembersWithoutCompanyCount
+          setPersonMembersWithoutCompanyCount(
+            typeof personCount === 'number' && Number.isSafeInteger(personCount) && personCount > 0
+              ? personCount
+              : 0,
+          )
         } else {
           setTermsAccess(termsCall.status === 403 ? 'forbidden' : 'error')
           setTerms(undefined)
           setInheritedTerms(null)
+          setPersonMembersWithoutCompanyCount(0)
         }
       } catch (err) {
         if (!cancelled) {
@@ -390,6 +400,7 @@ export default function EditCustomerGroupPage({ params }: { params?: { id?: stri
             canManage={canManageTerms}
             isDefaultGroup={initialValues?.isDefault === true}
             inherited={inheritedTerms}
+            personMembersWithoutCompanyCount={personMembersWithoutCompanyCount}
             onSaved={setTerms}
           />
         )}
