@@ -96,7 +96,7 @@ for (const [kind, taskGrant] of [
       if (legacy) {
         const interactionReads: string[] = []
         page.on('request', (request) => {
-          if (new URL(request.url()).pathname === '/api/customers/interactions') interactionReads.push(request.url())
+          if (new URL(request.url()).pathname.startsWith('/api/customers/interactions')) interactionReads.push(request.url())
         })
         const history = page.waitForResponse((response) => {
           const url = new URL(response.url())

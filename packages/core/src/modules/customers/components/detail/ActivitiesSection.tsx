@@ -522,6 +522,7 @@ export function ActivitiesSection({
 
       <ActivityTimelineFilters
         entityId={entityId}
+        canViewInteractions={canViewInteractions}
         activeTypes={filterTypes}
         dateFrom={filterDateFrom}
         dateTo={filterDateTo}

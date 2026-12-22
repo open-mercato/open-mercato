@@ -130,6 +130,7 @@ describe('Customer ActivitiesSection wrapper', () => {
       expect(readApiResultOrThrowMock).toHaveBeenCalledWith(expect.stringContaining('/api/customers/activities?'))
     })
     expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(expect.stringContaining('/api/customers/interactions?'))
+    expect(activityTimelineFiltersMock.mock.calls.at(-1)?.[0].canViewInteractions).toBe(false)
     const calls = activityTimelineMock.mock.calls as unknown as Array<[{ onMarkDone?: unknown }]>
     expect(calls.length).toBeGreaterThan(0)
     expect(calls.at(-1)?.[0].onMarkDone).toBeUndefined()
