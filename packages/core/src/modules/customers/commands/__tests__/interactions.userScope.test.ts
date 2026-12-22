@@ -406,6 +406,38 @@ describe('interaction user reference scope (#7531)', () => {
     expect(interaction).toMatchObject({ authorUserId: null, ownerUserId: null })
   })
 
+  it('does not invent an author for an unattributed interaction during ordinary or API-key edits', async () => {
+    for (const auth of [{}, { isApiKey: true }, { isApiKey: true, isSuperAdmin: true }]) {
+      const { interaction, ctx } = createHarness(createInteraction({ authorUserId: null }), auth)
+      await handler('interactions.update').execute({ id: INTERACTION_ID, title: 'Edited', authorUserId: VIEWER_ID }, ctx)
+      expect(interaction).toMatchObject({ title: 'Edited', authorUserId: null })
+    }
+  })
+
+  it('preserves attribution through the legacy activities.update bridge for ordinary callers while allowing non-key superadmins', async () => {
+    const ordinary = createHarness()
+    await handler('activities.update').execute({
+      id: INTERACTION_ID, subject: 'Legacy edited', authorUserId: VIEWER_ID,
+    }, ordinary.ctx)
+    expect(ordinary.interaction).toMatchObject({ title: 'Legacy edited', authorUserId: AUTHOR_ID })
+
+    const privileged = createHarness(undefined, { isSuperAdmin: true })
+    await handler('activities.update').execute({
+      id: INTERACTION_ID, subject: 'Legacy reassigned', authorUserId: VIEWER_ID,
+    }, privileged.ctx)
+    expect(privileged.interaction).toMatchObject({ title: 'Legacy reassigned', authorUserId: VIEWER_ID })
+  })
+
+  it('restores original attribution on undo after privileged reassignment', async () => {
+    const { interaction, ctx } = createHarness(undefined, { isSuperAdmin: true })
+    const update = handler('interactions.update')
+    const before = historicalSnapshot(interaction)
+    await update.execute({ id: INTERACTION_ID, title: 'Reattributed', authorUserId: VIEWER_ID }, ctx)
+    expect(interaction).toMatchObject({ title: 'Reattributed', authorUserId: VIEWER_ID })
+    await update.undo!({ input: {}, ctx, logEntry: { commandPayload: { undo: { before } } } as never })
+    expect(interaction).toMatchObject({ title: 'Private message', authorUserId: AUTHOR_ID })
+  })
+
   it.each(['create', 'update'])('protects legacy activity %s through the canonical command', async (operation) => {
     const { em, ctx } = createHarness()
     await expect(handler(`activities.${operation}`).execute({
