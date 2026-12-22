@@ -1,4 +1,8 @@
-import { PublicRequestBodyTooLargeError, readPublicRequestJson } from '@open-mercato/shared/lib/http/publicRequestBody'
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -111,8 +115,10 @@ export const openApi: OpenApiRouteDoc = {
       },
       responses: [
         { status: 200, description: 'Locale cookie set', schema: localeResponseSchema },
-        { status: 413, description: 'Request body exceeds 1 MiB' },
         { status: 400, description: 'Invalid locale or malformed request body', schema: localeErrorSchema },
+      ],
+      errors: [
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
       ],
     },
   },

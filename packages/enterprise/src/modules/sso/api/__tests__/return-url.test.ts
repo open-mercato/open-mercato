@@ -1,4 +1,6 @@
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
+import { buildOpenApiDocument } from '@open-mercato/shared/lib/openapi/generator'
+import type { Module, ModuleApiRouteFile } from '@open-mercato/shared/modules/registry'
 const mockInitiateLogin = jest.fn()
 const mockHandleOidcCallback = jest.fn()
 const mockMfaAdmission = { admit: jest.fn() }
@@ -20,7 +22,7 @@ jest.mock('../../services/ssoService', () => ({ SsoService: class {} }))
 jest.mock('../../events', () => ({ emitSsoEvent: jest.fn(async () => undefined) }))
 
 import { GET as initiate } from '../initiate/route'
-import { GET as callbackGet, POST as callbackPost } from '../callback/oidc/route'
+import { GET as callbackGet, POST as callbackPost, openApi as callbackOpenApi } from '../callback/oidc/route'
 
 const configId = '33333333-3333-4333-8333-333333333333'
 const unsafeReturnUrls = ['/.//outside.example', '/..//outside.example', '/x/..//outside.example']
@@ -71,6 +73,25 @@ describe('SSO redirect boundaries', () => {
 
     expect(response.status).toBe(413)
     expect(mockHandleOidcCallback).not.toHaveBeenCalled()
+  })
+
+  it('declares the payload_too_large schema for POST 413 responses in OpenAPI', () => {
+    const api: ModuleApiRouteFile = {
+      path: '/api/sso/callback/oidc',
+      handlers: { GET: callbackGet, POST: callbackPost },
+      docs: callbackOpenApi,
+    }
+    const mod: Module = { id: 'sso', apis: [api] }
+    const doc = buildOpenApiDocument([mod])
+    const schema = doc.paths['/api/sso/callback/oidc']?.post?.responses['413']?.content?.['application/json']?.schema as Record<string, unknown>
+
+    expect(schema).toMatchObject({
+      type: 'object',
+      required: ['error'],
+      properties: {
+        error: { enum: ['payload_too_large'] },
+      },
+    })
   })
 
   describe.each([['GET', callbackGet], ['POST', callbackPost]] as const)('%s callback', (method, callback) => {

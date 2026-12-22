@@ -1,4 +1,8 @@
-import { PublicRequestBodyTooLargeError, readPublicRequestJson } from '@open-mercato/shared/lib/http/publicRequestBody'
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -94,7 +98,7 @@ const methodDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 403, description: 'Customer portal is disabled', schema: z.object({ ok: z.literal(false), error: z.string() }) },
-    { status: 413, description: 'Request body exceeds 1 MiB' },
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
   ],
 }

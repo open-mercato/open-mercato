@@ -1,4 +1,8 @@
-import { PublicRequestBodyTooLargeError, readPublicRequestText } from '@open-mercato/shared/lib/http/publicRequestBody'
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  readPublicRequestText,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -120,7 +124,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Malformed request or unsupported grant_type', schema: oauthErrorSchema },
         { status: 401, description: 'Invalid, forged, or wrong-audience assertion', schema: oauthErrorSchema },
-        { status: 413, description: 'Request body exceeds 1 MiB' },
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
         { status: 429, description: 'Too many self-registration requests from this client IP', schema: rateLimitErrorSchema },
         { status: 503, description: 'Rate limiter unavailable — the request is refused rather than left uncounted', schema: rateLimitErrorSchema },
       ],

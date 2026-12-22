@@ -1,4 +1,8 @@
-import { PublicRequestBodyTooLargeError, readPublicRequestText } from '@open-mercato/shared/lib/http/publicRequestBody'
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  readPublicRequestText,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -651,7 +655,7 @@ export const openApi = {
   methods: {
     POST: {
       errors: [
-        { status: 413, description: 'Request body exceeds 1 MiB' },
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
         { status: 429, description: 'Too many payment attempts', schema: rateLimitErrorSchema },
         { status: 503, description: 'Rate limiting could not be enforced, so the payment was rejected', schema: rateLimitErrorSchema },
       ],

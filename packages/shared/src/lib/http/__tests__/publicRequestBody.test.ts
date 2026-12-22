@@ -1,5 +1,9 @@
+import { buildOpenApiDocument } from '../../openapi/generator'
+import type { Module, ModuleApiRouteFile } from '../../../modules/registry'
 import {
   PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  publicRequestBodyTooLargeOkErrorSchema,
   readPublicRequestJson,
   readPublicRequestText,
 } from '../publicRequestBody'
@@ -26,5 +30,53 @@ describe('public request body', () => {
   it('parses JSON with the same semantics as Request.json', async () => {
     await expect(readPublicRequestJson(textRequest('{"name":"Café"}'))).resolves.toEqual({ name: 'Café' })
     await expect(readPublicRequestJson(textRequest('{'))).rejects.toBeInstanceOf(SyntaxError)
+  })
+
+  it('emits concrete OpenAPI 413 schemas with payload_too_large and optional ok: false', () => {
+    const apiError: ModuleApiRouteFile = {
+      path: '/api/example/error-shape',
+      handlers: { POST: async () => new Response(null) },
+      docs: {
+        summary: 'Error shape',
+        methods: {
+          POST: {
+            errors: [{ status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema }],
+          },
+        },
+      },
+    }
+    const apiOkError: ModuleApiRouteFile = {
+      path: '/api/example/ok-error-shape',
+      handlers: { POST: async () => new Response(null) },
+      docs: {
+        summary: 'Ok error shape',
+        methods: {
+          POST: {
+            errors: [{ status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema }],
+          },
+        },
+      },
+    }
+    const mod: Module = { id: 'example', apis: [apiError, apiOkError] }
+    const doc = buildOpenApiDocument([mod])
+
+    const error413 = doc.paths['/api/example/error-shape']?.post?.responses['413']?.content?.['application/json']?.schema as Record<string, unknown>
+    expect(error413).toMatchObject({
+      type: 'object',
+      required: ['error'],
+      properties: {
+        error: { enum: ['payload_too_large'] },
+      },
+    })
+
+    const okError413 = doc.paths['/api/example/ok-error-shape']?.post?.responses['413']?.content?.['application/json']?.schema as Record<string, unknown>
+    expect(okError413).toMatchObject({
+      type: 'object',
+      required: expect.arrayContaining(['ok', 'error']),
+      properties: {
+        ok: { enum: [false] },
+        error: { enum: ['payload_too_large'] },
+      },
+    })
   })
 })

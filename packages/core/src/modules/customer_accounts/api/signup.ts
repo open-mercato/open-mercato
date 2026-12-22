@@ -1,4 +1,8 @@
-import { PublicRequestBodyTooLargeError, readPublicRequestJson } from '@open-mercato/shared/lib/http/publicRequestBody'
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
@@ -291,7 +295,7 @@ const methodDoc: OpenApiMethodDoc = {
   errors: [
     { status: 403, description: 'Customer portal is disabled', schema: errorSchema },
     { status: 400, description: 'Validation failed or invalid request origin', schema: errorSchema },
-    { status: 413, description: 'Request body exceeds 1 MiB' },
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 429, description: 'Too many signup attempts', schema: rateLimitErrorSchema },
     { status: 500, description: 'Signup email origin is not configured, or the tenant encryption key is unavailable', schema: errorSchema },
   ],

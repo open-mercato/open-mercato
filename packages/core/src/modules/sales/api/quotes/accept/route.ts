@@ -1,4 +1,8 @@
-import { PublicRequestBodyTooLargeError, readPublicRequestJson } from '@open-mercato/shared/lib/http/publicRequestBody'
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -290,7 +294,7 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Recurring quote has no lines or its start date has passed',
           schema: recurringQuoteConversionErrorSchema,
         },
-        { status: 413, description: 'Request body exceeds 1 MiB' },
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
         { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
         { status: 503, description: 'Rate limiter unavailable', schema: rateLimitErrorSchema },
       ],

@@ -1,4 +1,8 @@
-import { PublicRequestBodyTooLargeError, readPublicRequestJson } from '@open-mercato/shared/lib/http/publicRequestBody'
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
@@ -118,7 +122,7 @@ const feedbackPostDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Feedback sent successfully.' },
     { status: 404, description: 'Demo feedback is disabled unless demo mode is enabled.' },
   ],
-  errors: [{ status: 413, description: 'Request body exceeds 1 MiB' }],
+  errors: [{ status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema }],
 }
 
 export const openApi: OpenApiRouteDoc = {

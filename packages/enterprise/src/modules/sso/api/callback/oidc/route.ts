@@ -1,4 +1,8 @@
-import { PublicRequestBodyTooLargeError, readPublicRequestBytes } from '@open-mercato/shared/lib/http/publicRequestBody'
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  readPublicRequestBytes,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { toAbsoluteUrl } from '@open-mercato/shared/lib/url'
@@ -144,7 +148,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 302, description: 'Redirect to application with auth cookies set', mediaType: 'text/html' },
       ],
-      errors: [{ status: 413, description: 'Request body exceeds 1 MiB' }],
+      errors: [{ status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema }],
     },
   },
 }

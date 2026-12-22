@@ -1,4 +1,8 @@
-import { PublicRequestBodyTooLargeError, readPublicRequestText } from '@open-mercato/shared/lib/http/publicRequestBody'
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  readPublicRequestText,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -158,7 +162,7 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: buyerWriteErrorDocs([
-        { status: 413, description: 'Request body exceeds 1 MiB' },
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
         { status: 422, description: 'No sales channel resolves for the cart (sales_channel_unresolved)' },
         { status: 423, description: 'The cart is locked by another checkout (cart_locked)' },
       ]),

@@ -8,7 +8,12 @@ import { openApi as cancelOpenApi } from '../current/cancel/route'
 import { openApi as detailOpenApi } from '../[id]/route'
 import { openApi as deliveryOptionsOpenApi } from '../current/delivery-options/route'
 
-type Operation = { responses: Record<string, { description?: string }> }
+type Operation = {
+  responses: Record<string, {
+    description?: string
+    content?: Record<string, { schema?: Record<string, unknown> }>
+  }>
+}
 
 function operationFor(openApi: OpenApiRouteDoc, path: string, method: 'GET' | 'POST' | 'PATCH'): Operation {
   const api: ModuleApiRouteFile = {
@@ -16,14 +21,14 @@ function operationFor(openApi: OpenApiRouteDoc, path: string, method: 'GET' | 'P
     handlers: { [method]: async () => new Response(null) },
     docs: openApi,
   }
-  const module: Module = { id: 'checkout', apis: [api] }
-  const document = buildOpenApiDocument([module])
+  const checkoutModule: Module = { id: 'checkout', apis: [api] }
+  const document = buildOpenApiDocument([checkoutModule])
   return document.paths[path]?.[method.toLowerCase() as 'get' | 'post' | 'patch'] as Operation
 }
 
 describe('checkout session buyer routes document their refusals', () => {
   it.each([
-    { name: 'POST /sessions', doc: sessionsOpenApi, path: '/api/checkout/sessions', method: 'POST' as const, success: '201', extra: ['422', '423'] },
+    { name: 'POST /sessions', doc: sessionsOpenApi, path: '/api/checkout/sessions', method: 'POST' as const, success: '201', extra: ['413', '422', '423'] },
     { name: 'PATCH /current', doc: currentOpenApi, path: '/api/checkout/sessions/current', method: 'PATCH' as const, success: '200', extra: [] },
     { name: 'POST /current/step', doc: stepOpenApi, path: '/api/checkout/sessions/current/step', method: 'POST' as const, success: '200', extra: ['422'] },
     { name: 'POST /current/cancel', doc: cancelOpenApi, path: '/api/checkout/sessions/current/cancel', method: 'POST' as const, success: '200', extra: [] },
@@ -32,6 +37,17 @@ describe('checkout session buyer routes document their refusals', () => {
     for (const status of [success, '400', '404', '409', '429', '503', ...extra]) {
       expect(operation.responses[status]).toBeDefined()
     }
+  })
+
+  it('POST /sessions declares the payload_too_large schema for 413 responses', () => {
+    const operation = operationFor(sessionsOpenApi, '/api/checkout/sessions', 'POST')
+    expect(operation.responses['413']?.content?.['application/json']?.schema).toMatchObject({
+      type: 'object',
+      required: ['error'],
+      properties: {
+        error: { enum: ['payload_too_large'] },
+      },
+    })
   })
 
   it('GET /current lists 404, 429 and 503', () => {

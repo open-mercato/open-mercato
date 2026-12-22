@@ -1,4 +1,8 @@
-import { PublicRequestBodyTooLargeError, readPublicRequestJson } from '@open-mercato/shared/lib/http/publicRequestBody'
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -158,11 +162,11 @@ const methodDoc: OpenApiMethodDoc = {
     description: 'Invitation acceptance with token, password, and display name.',
   },
   responses: [
-    { status: 413, description: 'Request body exceeds 1 MiB' },
     { status: 201, description: 'Invitation accepted and user created', schema: acceptSuccessSchema },
     { status: 200, description: 'Invitation accepted, second factor required before the session is issued (enterprise security module enabled and user enrolled/enforced)', schema: mfaRequiredResponseSchema },
   ],
   errors: [
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 400, description: 'Invalid or expired invitation', schema: errorSchema },
     { status: 403, description: 'Customer portal is disabled or request was submitted cross-site', schema: errorSchema },
     { status: 409, description: 'An account with this email address already exists', schema: errorSchema },

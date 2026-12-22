@@ -1,4 +1,8 @@
-import { PublicRequestBodyTooLargeError, readPublicRequestText } from '@open-mercato/shared/lib/http/publicRequestBody'
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  readPublicRequestText,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { API_KEY_VERIFICATION_THROTTLE_HEADER, ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { z } from 'zod'
@@ -110,7 +114,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Malformed request or unsupported grant_type', schema: oauthErrorSchema },
         { status: 401, description: 'Invalid client credentials or inactive grant', schema: oauthErrorSchema },
-        { status: 413, description: 'Request body exceeds 1 MiB' },
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
         { status: 429, description: 'Client IP quota or bcrypt verification capacity exhausted', schema: rateLimitErrorSchema },
         { status: 503, description: 'Rate limiter unavailable — the request is refused rather than left uncounted', schema: rateLimitErrorSchema },
       ],
