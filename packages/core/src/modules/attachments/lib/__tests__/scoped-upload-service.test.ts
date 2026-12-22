@@ -1,3 +1,6 @@
+import { promises as fs } from 'fs'
+import os from 'os'
+import path from 'path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { StorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
@@ -15,6 +18,7 @@ jest.mock('../partitions', () => ({
 }))
 
 jest.mock('../ocrQueue', () => ({ requestOcrProcessing: jest.fn(async () => undefined) }))
+jest.mock('../textExtraction', () => ({ extractAttachmentContent: jest.fn(async () => 'extracted text') }))
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
@@ -24,6 +28,7 @@ function makeHarness(options: {
   reserveFails?: boolean
   markStoredFails?: boolean
   storedPath?: string
+  requiresOcr?: boolean
 } = {}) {
   const order: string[] = []
   const attachment = {} as Record<string, unknown>
@@ -43,7 +48,7 @@ function makeHarness(options: {
     findOne: jest.fn(async () => ({
       code: 'privateAttachments',
       storageDriver: 'local',
-      requiresOcr: false,
+      requiresOcr: options.requiresOcr ?? false,
     })),
     transactional: jest.fn(async (work: (inner: typeof tx) => Promise<void>) => work(tx)),
   } as unknown as EntityManager
@@ -56,6 +61,12 @@ function makeHarness(options: {
     }),
     deleteStrict: jest.fn(async () => {
       order.push('delete')
+    }),
+    toLocalPath: jest.fn(async () => ({ filePath: '/tmp/upload.csv', cleanup: async () => undefined })),
+    storeStream: jest.fn(async (payload: { stream: AsyncIterable<unknown> }) => {
+      order.push('storeStream')
+      for await (const _chunk of payload.stream) { /* drain like a real driver */ }
+      return { storagePath: options.storedPath ?? 'tenant/org/upload.pdf' }
     }),
   }
   const storageDriverFactory = {
@@ -130,6 +141,49 @@ describe('ScopedAttachmentUploadService', () => {
         { tenantId, organizationId },
       ],
     }, expect.anything())
+  })
+
+  it('extracts text on an OCR partition unless the caller skips it for a generated file', async () => {
+    const csv = { ...input, fileName: 'export.csv', declaredMimeType: 'text/csv', buffer: Buffer.from('a,b\n1,2') }
+    const extracting = makeHarness({ requiresOcr: true })
+    await extracting.service.upload(csv)
+    expect(extracting.driver.toLocalPath).toHaveBeenCalledTimes(1)
+    expect(extracting.attachment.content).toBe('extracted text')
+
+    const skipping = makeHarness({ requiresOcr: true })
+    await skipping.service.upload({ ...csv, skipTextExtraction: true })
+    expect(skipping.driver.toLocalPath).not.toHaveBeenCalled()
+    expect(skipping.attachment.content ?? null).toBeNull()
+  })
+
+  it('streams a file source to the driver, sized and sniffed from disk', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'scoped-upload-'))
+    try {
+      const sourcePath = path.join(dir, 'export.csv')
+      await fs.writeFile(sourcePath, 'Title,Status\nA,open\n')
+      const { service, order, attachment, driver, quota } = makeHarness()
+      const { buffer: _buffer, ...fileInput } = input
+      await service.upload({ ...fileInput, fileName: 'export.csv', declaredMimeType: 'text/csv', sourcePath, maxBytes: 1024 })
+      expect(order).toEqual(['reserve', 'begin', 'storeStream', 'stored', 'persist', 'complete'])
+      expect(driver.store).not.toHaveBeenCalled()
+      expect(driver.storeStream).toHaveBeenCalledWith(expect.objectContaining({ storagePath: 'tenant/org/upload.pdf' }))
+      expect(quota.reserve).toHaveBeenCalledWith(expect.objectContaining({ bytes: 20 }))
+      expect(attachment).toMatchObject({ fileSize: 20, mimeType: 'text/csv' })
+      // The source stays with the caller.
+      await expect(fs.stat(sourcePath)).resolves.toBeTruthy()
+
+      // Size cap and active-content sniffing work from disk too.
+      await expect(makeHarness().service.upload({ ...fileInput, fileName: 'export.csv', sourcePath, maxBytes: 10 }))
+        .rejects.toMatchObject({ code: 'max_upload_size' })
+      const html = path.join(dir, 'export.txt')
+      await fs.writeFile(html, '<!doctype html><script>alert(1)</script>')
+      await expect(makeHarness().service.upload({ ...fileInput, fileName: 'export.txt', sourcePath: html }))
+        .rejects.toMatchObject({ code: 'active_content' })
+      await expect(makeHarness().service.upload({ ...fileInput, sourcePath: path.join(dir, 'missing.csv') }))
+        .rejects.toMatchObject({ code: 'storage_failed' })
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('stores with the ASCII name but keeps the readable name on the record (#8727)', async () => {

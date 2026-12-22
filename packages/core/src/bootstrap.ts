@@ -547,7 +547,7 @@ export async function bootstrap(container: AwilixContainer) {
         const { registerSyncSubscribers } = await import('@open-mercato/shared/lib/crud/sync-subscriber-store')
         registerSyncSubscribers(
           syncSubs.map((s: any) => ({
-            metadata: { event: s.event, sync: true as const, priority: s.priority, id: s.id },
+            metadata: { event: s.event, sync: true as const, priority: s.priority, id: s.id, aggregateSafe: s.aggregateSafe },
             handler: s.handler,
           })),
         )
@@ -789,7 +789,7 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
 
   return () => {
     registerSyncSubscribers(subscribers.filter((subscriber) => subscriber.sync === true).map((subscriber) => ({
-      metadata: { event: subscriber.event, sync: true, priority: subscriber.priority, id: subscriber.id },
+      metadata: { event: subscriber.event, sync: true, priority: subscriber.priority, id: subscriber.id, aggregateSafe: subscriber.aggregateSafe },
       handler: async (payload, context) => subscriber.handler(payload, context),
     })))
     setGlobalEventBus({

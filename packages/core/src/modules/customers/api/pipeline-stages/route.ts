@@ -23,13 +23,16 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { PIPELINE_READ_FEATURE_ALTERNATIVES, requireAnyFeatureSet } from '../../lib/featureAccess'
 
 const logger = createLogger('customers')
 
 const PIPELINE_STAGE_RESOURCE_KIND = 'customers.pipelineStage'
 
+// GET accepts `customers.pipelines.view` OR `customers.deals.view` (deal forms read pipelines and stages).
+// `requireFeatures` is AND-only, so the handler runs the any-of check. Writes are unchanged.
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['customers.pipelines.view'] },
+  GET: { requireAuth: true },
   POST: { requireAuth: true, requireFeatures: ['customers.pipelines.manage'] },
   PUT: { requireAuth: true, requireFeatures: ['customers.pipelines.manage'] },
   DELETE: { requireAuth: true, requireFeatures: ['customers.pipelines.manage'] },
@@ -58,6 +61,8 @@ async function buildContext(
 
 export async function GET(req: Request) {
   try {
+    const denied = await requireAnyFeatureSet(req, PIPELINE_READ_FEATURE_ALTERNATIVES)
+    if (denied) return denied
     const { ctx, tenantId, translate } = await buildContext(req)
     if (!tenantId) {
       return NextResponse.json({ error: translate('customers.errors.context_required', 'Organization and tenant context required') }, { status: 400 })
@@ -330,7 +335,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List pipeline stages',
-      description: 'Returns pipeline stages for the authenticated organization, optionally filtered by pipelineId.',
+      description: 'Returns pipeline stages for the authenticated organization, optionally filtered by pipelineId. Requires `customers.pipelines.view` or `customers.deals.view`.',
       query: z.object({ pipelineId: z.string().uuid().optional() }),
       responses: [
         { status: 200, description: 'Stage list', schema: stageListResponseSchema },
@@ -338,6 +343,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 401, description: 'Unauthorized', schema: stageErrorSchema },
         { status: 400, description: 'Invalid request', schema: stageErrorSchema },
+        { status: 403, description: 'Missing both `customers.pipelines.view` and `customers.deals.view`', schema: stageErrorSchema },
       ],
     },
     POST: {

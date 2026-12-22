@@ -1666,7 +1666,7 @@ export class HybridQueryEngine implements QueryEngine {
 
       const applyQueryShape = async (q: AnyBuilder): Promise<AnyBuilder> => {
         let next = applyBaseScope(q)
-        next = applyEntityIndexesJoin(next)
+        if (needsPrimaryIndexJoin) next = applyEntityIndexesJoin(next)
         next = applyCustomFieldSourceJoins(next)
         next = applyCfFilters(next)
         next = applyRegularBaseFilters(next)
@@ -1802,6 +1802,18 @@ export class HybridQueryEngine implements QueryEngine {
         opts.includeCustomFields.map((key) => String(key)).forEach((key) => selectFieldSet.add(`cf:${key}`))
       }
       const selectFields = Array.from(selectFieldSet)
+
+      // The primary index doc (`ei`) is read only by custom-field projections,
+      // sorts and filters, by filters on fields that are not base columns, and
+      // through attached custom-field sources. A base-only list skips the left
+      // join: it matches no more rows, and on a large table it otherwise hashes
+      // every scoped row against `entity_indexes` before the sort and limit.
+      const needsPrimaryIndexJoin =
+        selectFields.some((field) => field.startsWith('cf:')) ||
+        (!requiresPlaintextSort && resolvedSorts.some((sort) => String(sort.field).startsWith('cf:'))) ||
+        cfFilters.length > 0 ||
+        baseFilters.some((filter) => !resolveBaseColumn(String(filter.field))) ||
+        preparedCfSources.length > 0
 
       const applySelection = (q: AnyBuilder, fieldsOverride?: string[]): AnyBuilder => {
         let next = q

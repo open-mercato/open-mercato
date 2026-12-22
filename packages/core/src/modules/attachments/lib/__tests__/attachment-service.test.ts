@@ -1,3 +1,4 @@
+import { Readable } from 'stream'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -506,6 +507,19 @@ describe('DefaultAttachmentService', () => {
     expect(persistLink).toHaveBeenCalledTimes(1)
   })
 
+  it('a system-generated file uses its own size cap in place of the upload cap', async () => {
+    process.env.OM_ATTACHMENT_MAX_UPLOAD_MB = '0.000001'
+    const { service, scopedUpload } = createHarness()
+
+    await expectStatus(service.createScoped(createInput({ buffer: Buffer.from('file') })), 413)
+    expect(scopedUpload.upload).not.toHaveBeenCalled()
+
+    await service.createScoped(createInput({ buffer: Buffer.from('file'), maxBytes: 1024 }))
+    expect(scopedUpload.upload).toHaveBeenCalledWith(expect.objectContaining({ maxBytes: 1024 }))
+
+    await expectStatus(service.createScoped(createInput({ buffer: Buffer.from('file'), maxBytes: 2 })), 413)
+  })
+
   it.each([
     ['quota_exceeded', 413],
     ['quota_target_exists', 409],
@@ -818,6 +832,99 @@ describe('DefaultAttachmentService', () => {
       expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
       expectedAssignment: { type: 'documents:document', id: 'document-1' },
     }), 404)
+  })
+
+  describe('readScopedStream', () => {
+    const streamInput = {
+      attachmentId: 'attachment-1',
+      auth: scopedAuth,
+      expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+      expectedAssignment: { type: 'documents:document', id: 'document-1' },
+      forceDownload: true,
+    }
+    const collect = async (stream: NodeJS.ReadableStream) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of stream) chunks.push(Buffer.from(chunk as Buffer))
+      return Buffer.concat(chunks)
+    }
+
+    it('streams through the driver readStream without a buffered read', async () => {
+      const { service, driver } = createHarness()
+      const readStream = jest.fn(async () => Readable.from([Buffer.from('streamed')]))
+      Object.assign(driver, { readStream })
+
+      const result = await service.readScopedStream(streamInput)
+
+      expect(readStream).toHaveBeenCalledWith('privateAttachments', 'tenant-1/org-1/file.txt')
+      expect(driver.read).not.toHaveBeenCalled()
+      // The driver stream carries no size: it comes from the attachment row.
+      expect(result).toMatchObject({ size: 4, contentType: 'application/octet-stream' })
+      expect(result.contentDisposition).toContain('attachment')
+      await expect(collect(result.stream)).resolves.toEqual(Buffer.from('streamed'))
+    })
+
+    it('falls back to a buffered read for a driver without readStream', async () => {
+      const { service, driver } = createHarness()
+
+      const result = await service.readScopedStream(streamInput)
+
+      expect(driver.read).toHaveBeenCalledTimes(1)
+      expect(result.size).toBe(4)
+      await expect(collect(result.stream)).resolves.toEqual(Buffer.from('file'))
+    })
+
+    it('maps a storage failure to 404 and checks access before storage', async () => {
+      const failing = createHarness({ readError: new Error('provider unavailable') })
+      await expectStatus(failing.service.readScopedStream(streamInput), 404)
+
+      const foreign = createHarness({ attachment: attachment({ tenantId: 'tenant-2', organizationId: 'org-2' }) })
+      await expectStatus(foreign.service.readScopedStream(streamInput), 404)
+      expect(foreign.factory.resolveForPartition).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('resolveScopedDownloadUrl', () => {
+    const urlInput = {
+      attachmentId: 'attachment-1',
+      auth: scopedAuth,
+      expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+      expectedAssignment: { type: 'documents:document', id: 'document-1' },
+      forceDownload: true,
+    }
+
+    it('returns null when the storage driver cannot sign URLs', async () => {
+      const { service, driver } = createHarness()
+      await expect(service.resolveScopedDownloadUrl(urlInput)).resolves.toBeNull()
+      expect(driver.read).not.toHaveBeenCalled()
+    })
+
+    it('signs a short-lived URL with the download headers readScoped would send', async () => {
+      const { service, driver } = createHarness()
+      const getDownloadUrl = jest.fn(async () => 'https://bucket.example/file?sig=1')
+      Object.assign(driver, { getDownloadUrl })
+      const before = Date.now()
+
+      const result = await service.resolveScopedDownloadUrl(urlInput)
+
+      expect(result?.url).toBe('https://bucket.example/file?sig=1')
+      expect(result!.expiresAt.getTime()).toBeGreaterThanOrEqual(before + 60_000)
+      expect(getDownloadUrl).toHaveBeenCalledWith('privateAttachments', 'tenant-1/org-1/file.txt', {
+        contentType: 'application/octet-stream',
+        contentDisposition: expect.stringContaining('attachment'),
+        expiresInSeconds: 60,
+      })
+      expect(driver.read).not.toHaveBeenCalled()
+    })
+
+    it('checks access before signing and maps a signing failure to 404', async () => {
+      const foreign = createHarness({ attachment: attachment({ tenantId: 'tenant-2', organizationId: 'org-2' }) })
+      await expectStatus(foreign.service.resolveScopedDownloadUrl(urlInput), 404)
+      expect(foreign.factory.resolveForPartition).not.toHaveBeenCalled()
+
+      const failing = createHarness()
+      Object.assign(failing.driver, { getDownloadUrl: jest.fn(async () => { throw new Error('endpoint unsafe') }) })
+      await expectStatus(failing.service.resolveScopedDownloadUrl(urlInput), 404)
+    })
   })
 
   it('rejects a chunked multipart body once the bounded stream exceeds the cap', async () => {

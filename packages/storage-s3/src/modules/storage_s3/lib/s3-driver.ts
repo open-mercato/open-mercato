@@ -27,6 +27,7 @@ import {
   type StorageDriverInstance,
 } from '@open-mercato/shared/lib/storage/storage-driver'
 import type {
+  DownloadUrlOptions,
   PrepareFilePayload,
   StorageDriver,
   StoreFilePayload,
@@ -448,6 +449,20 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
     }
     const buffer = await streamToBuffer(response.Body as NodeJS.ReadableStream)
     return { buffer, contentType: response.ContentType }
+  }
+
+  async getDownloadUrl(partitionCode: string, storagePath: string, options: DownloadUrlOptions): Promise<string> {
+    this.assertPartitionScoped(partitionCode, storagePath)
+    this.assertKeyAddressable(storagePath)
+    await this.assertEndpointSafe()
+    const command = new GetObjectCommand({
+      Bucket: this.bucket,
+      Key: storagePath,
+      ResponseContentType: options.contentType,
+      ResponseContentDisposition: options.contentDisposition,
+      ResponseCacheControl: 'no-store',
+    })
+    return getSignedUrl(this.client, command, { expiresIn: options.expiresInSeconds })
   }
 
   async delete(partitionCode: string, storagePath: string): Promise<void> {

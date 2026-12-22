@@ -1,6 +1,7 @@
 "use client"
 
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { type QueryClient, useQueryClient, useQuery } from '@tanstack/react-query'
@@ -31,12 +32,22 @@ function currencyQueryOptions(scopeVersion: number) {
   }
 }
 
-async function fetchCurrencyDictionary(): Promise<CurrencyDictionaryPayload> {
-  const payload = await readApiResultOrThrow<Record<string, unknown>>(
-    '/api/customers/dictionaries/currency',
-    undefined,
-    { errorMessage: 'Failed to load currency dictionary.' },
-  )
+/** What a caller without read access to the currency dictionary gets: no options, and no error. */
+export const FORBIDDEN_CURRENCY_DICTIONARY: CurrencyDictionaryPayload = { id: '', entries: [] }
+
+export async function fetchCurrencyDictionary(): Promise<CurrencyDictionaryPayload> {
+  let payload: Record<string, unknown>
+  try {
+    payload = await readApiResultOrThrow<Record<string, unknown>>(
+      '/api/customers/dictionaries/currency',
+      undefined,
+      { errorMessage: 'Failed to load currency dictionary.' },
+    )
+  } catch (err) {
+    // A role without access to this auxiliary lookup still opens the page: degrade to no options.
+    if (err instanceof ForbiddenError) return FORBIDDEN_CURRENCY_DICTIONARY
+    throw err
+  }
   const id = typeof payload?.id === 'string' ? payload.id : ''
   if (!id) {
     throw new Error('Currency dictionary is not configured yet.')

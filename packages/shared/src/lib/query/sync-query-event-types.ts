@@ -12,6 +12,11 @@ export interface SyncQueryEventPayload {
   entity: string
   timing: 'before' | 'after'
   engine: 'basic' | 'hybrid'
+  /**
+   * `aggregate` when the query feeds a SQL aggregate (reports) instead of a
+   * row list. Subscribers that only narrow filters behave the same either way.
+   */
+  mode?: 'list' | 'aggregate'
   query: QueryOptions
   result?: QueryResult<Record<string, unknown>>
   userId?: string

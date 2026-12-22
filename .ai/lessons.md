@@ -275,6 +275,7 @@ This catalog indexes 219 focused lessons. Route the task first, then read only r
 
 ### framework-context
 
+- [Run generate before build:packages after a rebase](lessons/run-generate-before-build-packages-after-a-rebase.md) — area:debugging,framework-context; module:cli,core,shared; topic:generated-files,build-output,package-runtime
 - [Check pending compatibility disclosures as a union](lessons/check-pending-compatibility-disclosures-as-a-union.md) — area:framework-context,spec-pr,testing; module:create_app,attachments,search,notifications,agent_orchestrator; topic:backward-compatibility,instruction-budget,testing,merge-conflicts
 - [Docker entrypoints must verify required binaries, not just non-empty node_modules](lessons/docker-entrypoints-must-verify-required-binaries-not.md) — area:framework-context,module-data,architecture; module:cli,create_app; topic:build-output,command-pattern,package-runtime
 - [Standalone agent context must follow the installed package, not the checkout layout](lessons/standalone-agent-context-must-follow-the-installed.md) — area:framework-context,architecture; module:checkout,create_app; topic:generated-files,database-migrations,package-runtime

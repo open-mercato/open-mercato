@@ -1451,6 +1451,48 @@ describe('HybridQueryEngine', () => {
     })
   })
 
+  // The display query joins the primary index doc (`ei`) only when something
+  // reads it; a base-only list must not hash every scoped row against
+  // entity_indexes before the sort and limit.
+  describe('primary entity_indexes join on the display query', () => {
+    function run(opts: Record<string, unknown>) {
+      const db = createFakeKysely({
+        baseTable: 'todos',
+        hasIndexAny: true,
+        baseCount: 5,
+        indexCount: 5,
+        rows: { todos: [{ id: '1', tenant_id: 't1', organization_id: 'org1' }] },
+      })
+      const engine = new HybridQueryEngine(buildEm(db), { query: jest.fn() } as any, () => ({ emitEvent: jest.fn().mockResolvedValue(undefined) }))
+      return engine
+        .query('example:todo', { tenantId: 't1', organizationId: 'org1', page: { page: 1, pageSize: 20 }, ...opts })
+        .then(() => db._chains.find((chain: ChainLog) => chain.table === 'todos' && chain.limit === 20 && chain.offset === 0))
+    }
+    const joinsIndex = (chain: ChainLog | undefined) => Boolean(chain?.joins.some((join) => join.table === 'ei'))
+
+    test('base fields, base filter and base sort: no index join', async () => {
+      const chain = await run({ fields: ['id'], filters: { id: { $eq: '1' } }, sort: [{ field: 'id', dir: 'desc' }] })
+      expect(chain).toBeTruthy()
+      expect(joinsIndex(chain)).toBe(false)
+    })
+
+    test('a custom-field projection keeps the join', async () => {
+      expect(joinsIndex(await run({ fields: ['id', 'cf:priority'] }))).toBe(true)
+    })
+
+    test('a custom-field filter keeps the join', async () => {
+      expect(joinsIndex(await run({ fields: ['id'], filters: { cf_priority: { $eq: 'high' } } }))).toBe(true)
+    })
+
+    test('a custom-field sort keeps the join', async () => {
+      expect(joinsIndex(await run({ fields: ['id'], sort: [{ field: 'cf:priority', dir: 'asc' }] }))).toBe(true)
+    })
+
+    test('a filter on a field that is not a base column keeps the join', async () => {
+      expect(joinsIndex(await run({ fields: ['id'], filters: { doc_only_field: { $eq: 'x' } } }))).toBe(true)
+    })
+  })
+
   describe('phase-1 encrypted sort join pruning (#11486)', () => {
     const personProfileSource = {
       entityId: 'customers:customer_person_profile' as const,
