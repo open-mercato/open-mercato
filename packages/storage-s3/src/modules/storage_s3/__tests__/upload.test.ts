@@ -9,6 +9,11 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
 }))
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     t: (key: string) => `translated:${key}`,
@@ -261,8 +266,13 @@ describe('storage_s3 direct upload route', () => {
       await expect(missingToken.json()).resolves.toEqual({
         error: 'translated:storage_s3.errors.quotaUnavailable',
       })
+      expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), {
+        module: 'storage_s3',
+        code: 'storage_s3.upload_quota_scan_failed',
+      })
       expect(mockPutObject).not.toHaveBeenCalled()
 
+      mockReportError.mockClear()
       mockListObjects.mockReset()
       mockListObjects.mockResolvedValue({
         files: [],
@@ -275,7 +285,30 @@ describe('storage_s3 direct upload route', () => {
       await expect(repeatedToken.json()).resolves.toEqual({
         error: 'translated:storage_s3.errors.quotaUnavailable',
       })
+      expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), {
+        module: 'storage_s3',
+        code: 'storage_s3.upload_quota_scan_failed',
+      })
       expect(mockListObjects).toHaveBeenCalledTimes(2)
+      expect(mockPutObject).not.toHaveBeenCalled()
+    })
+
+    it('reports quota scan provider errors and preserves the 500 response when telemetry throws', async () => {
+      const scanError = new Error('s3 listObjects failed')
+      mockListObjects.mockRejectedValueOnce(scanError)
+      mockReportError.mockImplementationOnce(() => {
+        throw new Error('telemetry sink down')
+      })
+
+      const response = await POST(uploadRequest({ bytes: 4 }))
+      expect(response.status).toBe(500)
+      await expect(response.json()).resolves.toEqual({
+        error: 'translated:storage_s3.errors.quotaUnavailable',
+      })
+      expect(mockReportError).toHaveBeenCalledWith(scanError, {
+        module: 'storage_s3',
+        code: 'storage_s3.upload_quota_scan_failed',
+      })
       expect(mockPutObject).not.toHaveBeenCalled()
     })
 
@@ -378,20 +411,30 @@ describe('storage_s3 direct upload route', () => {
       configuredPathPrefix = '../bad'
       mockListObjects.mockClear()
       mockPutObject.mockClear()
+      mockReportError.mockClear()
       const badPrefix = await POST(uploadRequest())
       expect(badPrefix.status).toBe(400)
       await expect(badPrefix.json()).resolves.toEqual({
         error: 'translated:storage_s3.errors.integrationNotConfigured',
       })
+      expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), {
+        module: 'storage_s3',
+        code: 'storage_s3.upload_path_prefix_invalid',
+      })
       expect(mockListObjects).not.toHaveBeenCalled()
       expect(mockPutObject).not.toHaveBeenCalled()
 
       configuredPathPrefix = ''
+      mockReportError.mockClear()
       mockGetAuthFromRequest.mockResolvedValueOnce({ tenantId: 'tenant-1/evil', orgId: 'org-1', sub: 'user-1' })
       const badScope = await POST(uploadRequest())
       expect(badScope.status).toBe(403)
       await expect(badScope.json()).resolves.toEqual({
         error: 'translated:storage_s3.errors.keyAccessDenied',
+      })
+      expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), {
+        module: 'storage_s3',
+        code: 'storage_s3.upload_prefix_scope_invalid',
       })
       expect(mockListObjects).not.toHaveBeenCalled()
       expect(mockPutObject).not.toHaveBeenCalled()

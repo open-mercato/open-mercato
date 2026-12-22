@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveStorageProviderRequest } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
 import {
   detectAttachmentMimeType,
@@ -43,6 +44,14 @@ const responseSchema = z.object({
 
 function sanitizeFileName(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, '_') || 'upload'
+}
+
+function reportUploadError(error: unknown, code: string): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'storage_s3', code })
+  } catch {
+    // Telemetry outages must not mask the upload response.
+  }
 }
 
 // Scans only this tenant's uploads prefix and legacy unnamespaced org/tenant
@@ -161,14 +170,16 @@ export async function POST(req: Request) {
   try {
     // Optional call preserves compatibility with minimal test mocks; real S3StorageDriver exposes getPathPrefix().
     pathPrefix = normalizeS3PathPrefix(driver.getPathPrefix?.())
-  } catch {
+  } catch (error) {
+    reportUploadError(error, 'storage_s3.upload_path_prefix_invalid')
     return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
   }
 
   let uploadPrefix: string
   try {
     uploadPrefix = buildTenantS3UploadPrefix(scope.organizationId, scope.tenantId, pathPrefix)
-  } catch {
+  } catch (error) {
+    reportUploadError(error, 'storage_s3.upload_prefix_scope_invalid')
     const errorKey = keyOverride !== null
       ? t('storage_s3.errors.keyOverrideAccessDenied', 'Access denied: key override is not scoped to this tenant.')
       : t('storage_s3.errors.keyAccessDenied', 'Access denied: key is not scoped to this tenant.')
@@ -255,7 +266,8 @@ export async function POST(req: Request) {
     let tenantUsageBytes: number
     try {
       tenantUsageBytes = await readTenantStorageUsageBytes(driver, scope.tenantId, scope.organizationId, pathPrefix)
-    } catch {
+    } catch (error) {
+      reportUploadError(error, 'storage_s3.upload_quota_scan_failed')
       return NextResponse.json({ error: t('storage_s3.errors.quotaUnavailable', 'Storage quota accounting is unavailable.') }, { status: 500 })
     }
     if (willExceedAttachmentTenantQuota(tenantUsageBytes, buffer.length)) {
