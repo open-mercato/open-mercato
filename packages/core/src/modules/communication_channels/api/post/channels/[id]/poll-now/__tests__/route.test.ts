@@ -24,7 +24,10 @@ const translateMock = jest.fn((key: string, fallback?: string) => fallback ?? ke
 
 class ChannelAccessDeniedErrorMock extends Error {}
 
-const em = { fork: () => em }
+const em = {
+  fork: () => em,
+  find: async () => [{ id: organizationId, descendantIds: [] }],
+}
 
 /** In-memory fake matching the `has`/`set` subset of `CacheStrategy` used by the poll lease. */
 let cacheEntries = new Map<string, number>()
@@ -83,6 +86,12 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 jest.mock('../../../../../../lib/access-control', () => ({
   ChannelAccessDeniedError: ChannelAccessDeniedErrorMock,
   assertCanManageChannel: (...args: unknown[]) => assertCanManageChannelMock(...args),
+  channelOrgScopeWhereFromFilter: (filter?: { organizationIds?: string[] }) =>
+    filter?.organizationIds === undefined
+      ? {}
+      : filter.organizationIds.length === 0
+        ? { organizationId: { $in: [] } }
+        : { $or: [{ organizationId: { $in: filter.organizationIds } }, { organizationId: null }] },
 }))
 
 jest.mock('../../../../../../lib/queue', () => ({
@@ -110,6 +119,7 @@ function channel(capabilities: Record<string, unknown> | null) {
   return {
     id: channelId,
     userId,
+    organizationId,
     providerKey: capabilities?.realtimePush === false ? 'imap' : 'discord',
     isActive: true,
     status: 'connected',

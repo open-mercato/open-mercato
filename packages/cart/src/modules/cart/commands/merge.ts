@@ -14,6 +14,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E } from '#generated/entities.ids.generated'
 
@@ -393,8 +394,10 @@ function buildMergeOutcome(
         // §6a.2 whole-cart pass (trigger 2) to resolve, same as any other line's.
         flagState: sourceLine.flagState ?? null,
         configuration: sourceLine.configuration ?? null,
-        addedByActorType: 'merge' as const,
-        addedByActorId: null,
+        // Preserved rather than reset so line attribution survives a merge unchanged
+        // (assisted-selling §6.7: a rep/ai_agent/buyer line keeps its original actor).
+        addedByActorType: sourceLine.addedByActorType,
+        addedByActorId: sourceLine.addedByActorId ?? null,
         metadata: sourceLine.metadata ?? null,
       })
       nextLineNumber += 1
@@ -746,7 +749,7 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
       proposalCartId: null,
       customerId: survivorCart.customerId ?? null,
       customerUserId: survivorCart.customerUserId ?? null,
-    })
+    }, { persistent: true, ...organizationEventScope(survivorCart) })
     if (strategy === 'replace') {
       await emitCartEvent('cart.cart.adopted', {
         cartId: survivorCart.id,
@@ -754,7 +757,7 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
         organizationId: survivorCart.organizationId,
         customerId: survivorCart.customerId ?? null,
         customerUserId: survivorCart.customerUserId ?? null,
-      })
+      }, { persistent: true, ...organizationEventScope(survivorCart) })
     }
 
     await locked.reprice.emitSideEffects()

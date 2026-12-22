@@ -75,7 +75,12 @@ function makeResolvedLinePrice(overrides: Row = {}) {
   }
 }
 
-function makeContainer(opts: { resolveLinePrice?: jest.Mock; calculateLine?: jest.Mock; calculateDocumentTotals?: jest.Mock }) {
+function makeContainer(opts: {
+  resolveLinePrice?: jest.Mock
+  calculateLine?: jest.Mock
+  calculateDocumentTotals?: jest.Mock
+  customerGroupsService?: unknown
+}) {
   const resolveLinePrice = opts.resolveLinePrice ?? jest.fn(async () => makeResolvedLinePrice())
   const calculateLine = opts.calculateLine ?? jest.fn(async ({ line }: any) => ({
     line,
@@ -104,6 +109,7 @@ function makeContainer(opts: { resolveLinePrice?: jest.Mock; calculateLine?: jes
     resolve: (token: string): any => {
       if (token === 'catalogBuyerPricingService') return { resolveLinePrice }
       if (token === 'salesCalculationService') return { calculateLine, calculateDocumentTotals }
+      if (token === 'customerGroupsService') return opts.customerGroupsService
       throw new Error(`Unexpected DI token: ${token}`)
     },
     resolveLinePrice,
@@ -491,6 +497,84 @@ describe('buildRecomputeCartTotalsPhase', () => {
     expect(changedCart.lastPriceChangeAt).toBe(now)
   })
 
+  describe('requiresApproval (§9a.2)', () => {
+    function totalsWithGross(grandTotalGrossAmountExact: string) {
+      return jest.fn(async () => ({
+        totals: { grandTotalGrossAmount: Number(grandTotalGrossAmountExact), grandTotalGrossAmountExact },
+      }))
+    }
+
+    function termsService(approvalRequiredAbove: number | null, termsCurrencyCode: string | null = 'USD') {
+      return { resolveTerms: jest.fn(async () => ({ approvalRequiredAbove, termsCurrencyCode })) }
+    }
+
+    it('sets requiresApproval when the recomputed goods gross crosses the threshold', async () => {
+      const cart = makeCart({ customerId: 'customer-1', customerIds: ['customer-1'], requiresApproval: false })
+      const customerGroupsService = termsService(100)
+      const container = makeContainer({ calculateDocumentTotals: totalsWithGross('100.01'), customerGroupsService })
+
+      await buildRecomputeCartTotalsPhase(container, cart, [makeLine()], new Date(), [])()
+
+      expect(cart.requiresApproval).toBe(true)
+      expect(customerGroupsService.resolveTerms).toHaveBeenCalledWith({
+        customerId: 'customer-1',
+        customerIds: ['customer-1'],
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      })
+    })
+
+    it('clears requiresApproval when the recomputed goods gross is at or below the threshold', async () => {
+      const cart = makeCart({ requiresApproval: true })
+      const container = makeContainer({ calculateDocumentTotals: totalsWithGross('100'), customerGroupsService: termsService(100) })
+
+      await buildRecomputeCartTotalsPhase(container, cart, [makeLine()], new Date(), [])()
+
+      expect(cart.requiresApproval).toBe(false)
+    })
+
+    it('is false when no customerGroupsService is registered', async () => {
+      const cart = makeCart({ requiresApproval: true })
+      const container = makeContainer({ calculateDocumentTotals: totalsWithGross('1000000') })
+
+      await buildRecomputeCartTotalsPhase(container, cart, [makeLine()], new Date(), [])()
+
+      expect(cart.requiresApproval).toBe(false)
+    })
+
+    it("reads the terms on the caller's em through a child scope", async () => {
+      const lockEm = { name: 'lock-em' }
+      const requestEm = { name: 'request-em' }
+      const seenEms: unknown[] = []
+      const base = makeContainer({ calculateDocumentTotals: totalsWithGross('50') })
+      const buildScope = (scopeEm: unknown) => {
+        let currentEm = scopeEm
+        const scope = {
+          resolve: (token: string): any => {
+            if (token === 'customerGroupsService') {
+              seenEms.push(currentEm)
+              return termsService(10)
+            }
+            return base.resolve(token)
+          },
+          register: (registrations: Record<string, { resolve: () => unknown }>) => {
+            currentEm = registrations.em.resolve()
+          },
+          createScope: () => buildScope(currentEm),
+          dispose: jest.fn(async () => undefined),
+        }
+        return scope
+      }
+      const container = buildScope(requestEm)
+      const cart = makeCart()
+
+      await buildRecomputeCartTotalsPhase(container, cart, [makeLine()], new Date(), [], [], null, lockEm as never)()
+
+      expect(seenEms).toEqual([lockEm])
+      expect(cart.requiresApproval).toBe(true)
+    })
+  })
+
   it('matches backoffice order totals for 2 x $20.00 gross (23% VAT) without 0.0001 rounding drift (#7710)', async () => {
     const realSalesCalc = new DefaultSalesCalculationService()
     const cart = makeCart({ taxMode: 'gross', currencyCode: 'USD' })
@@ -503,6 +587,7 @@ describe('buildRecomputeCartTotalsPhase', () => {
     const container = {
       resolve: <T = unknown>(token: string): T => {
         if (token === 'salesCalculationService') return realSalesCalc as T
+        if (token === 'customerGroupsService') return undefined as T
         throw new Error(`Unexpected DI token: ${token}`)
       },
     }
@@ -600,6 +685,7 @@ describe('buildRecomputeCartTotalsPhase', () => {
       resolve: <T = unknown>(token: string): T => {
         if (token === 'salesCalculationService') return realSalesCalc as T
         if (token === 'catalogBuyerPricingService') return { resolveLinePrice } as T
+        if (token === 'customerGroupsService') return undefined as T
         throw new Error(`Unexpected DI token: ${token}`)
       },
     }

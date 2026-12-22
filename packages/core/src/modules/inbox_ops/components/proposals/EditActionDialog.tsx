@@ -14,6 +14,7 @@ import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 import { Loader2 } from 'lucide-react'
 import {
   Dialog,
@@ -49,6 +50,16 @@ function ShipmentPayloadEditor({
         <div>
           <Label>{t('inbox_ops.edit_dialog.status', 'Status')}</Label>
           <Input value={(payload.statusLabel as string) || ''} onChange={(event) => updateField('statusLabel', event.target.value)} />
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <Label htmlFor="shipment-number">{t('inbox_ops.edit_dialog.shipment_number', 'Shipment number')}</Label>
+          <Input id="shipment-number" value={String(payload.shipmentNumber ?? '')} onChange={(event) => updateField('shipmentNumber', event.target.value)} />
+        </div>
+        <div>
+          <Label htmlFor="shipment-id">{t('inbox_ops.edit_dialog.shipment_id', 'Shipment ID')}</Label>
+          <Input id="shipment-id" value={String(payload.shipmentId ?? '')} onChange={(event) => updateField('shipmentId', event.target.value)} />
         </div>
       </div>
       <div>
@@ -253,6 +264,56 @@ function DraftReplyPayloadEditor({
   )
 }
 
+function OrderReviewEditor({ payload, updateField }: {
+  payload: Record<string, unknown>
+  updateField: (key: string, value: unknown) => void
+}) {
+  const t = useT()
+  const lines: Record<string, unknown>[] = Array.isArray(payload.lineItems) ? payload.lineItems : []
+  const fields = [
+    ['customerName', t('inbox_ops.preview.customer', 'Customer')],
+    ['customerEmail', t('inbox_ops.edit_dialog.email', 'Email')],
+    ['customerReference', t('inbox_ops.edit_dialog.customer_reference', 'Customer reference')],
+    ['currencyCode', t('inbox_ops.edit_dialog.currency', 'Currency code')],
+  ]
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        {fields.map(([field, label]) => (
+          <div key={field}>
+            <Label htmlFor={`review-${field}`}>{label}</Label>
+            <Input id={`review-${field}`} value={String(payload[field] ?? '')}
+              onChange={(event) => updateField(field, event.target.value)} />
+          </div>
+        ))}
+      </div>
+      {lines.map((line, index) => (
+        <div key={index} className="grid gap-3 sm:grid-cols-3">
+          {[
+            ['productName', t('inbox_ops.preview.product', 'Product')],
+            ['sku', t('inbox_ops.preview.sku', 'SKU')],
+            ['unitPrice', t('inbox_ops.preview.price', 'Price')],
+          ].map(([field, label]) => (
+            <div key={field}>
+              <Label htmlFor={`review-${field}-${index}`}>{label} {index + 1}</Label>
+              <Input id={`review-${field}-${index}`} inputMode={field === 'unitPrice' ? 'decimal' : undefined}
+                value={String(line[field] ?? '')} onChange={(event) => {
+                const next = { ...line, [field]: event.target.value || undefined }
+                if (field !== 'unitPrice') {
+                  delete next.productId
+                  delete next.variantId
+                  delete next.catalogPrice
+                }
+                updateField('lineItems', lines.map((item, i) => i === index ? next : item))
+              }} />
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function UpdateOrderPayloadEditor({
   payload,
   updateField,
@@ -286,13 +347,14 @@ function UpdateOrderPayloadEditor({
               <div key={index} className="border rounded p-2 space-y-2">
                 <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <Label className="text-xs">{t('inbox_ops.edit_dialog.line_item', 'Line Item')}</Label>
+                    <Label className="text-xs" htmlFor={`line-item-${index}`}>{t('inbox_ops.edit_dialog.line_item', 'Line Item')}</Label>
                     <Input
+                      id={`line-item-${index}`}
                       className="h-8 text-sm"
                       value={(change.lineItemName as string) || ''}
                       onChange={(event) => {
                         const arr = [...quantityChanges]
-                        arr[index] = { ...arr[index], lineItemName: event.target.value }
+                        arr[index] = { ...arr[index], lineItemName: event.target.value, lineItemId: undefined }
                         updateField('quantityChanges', arr)
                       }}
                     />
@@ -460,6 +522,21 @@ export function EditActionDialog({
       }
     }
 
+    if ((action.actionType === 'create_order' || action.actionType === 'create_quote') && Array.isArray(finalPayload?.lineItems)) {
+      const lineItems = []
+      for (const [index, line] of finalPayload.lineItems.entries()) {
+        const raw = String(line?.unitPrice ?? '').trim()
+        const unitPrice = raw ? parseLocaleDecimal(raw) : undefined
+        if (unitPrice === null || unitPrice?.startsWith('-')) {
+          flash(t('inbox_ops.edit_dialog.invalid_price', 'Enter a valid nonnegative price for line {line}.')
+            .replace('{line}', String(index + 1)), 'error')
+          return
+        }
+        lineItems.push({ ...line, unitPrice })
+      }
+      finalPayload = { ...finalPayload, lineItems }
+    }
+
     setIsSaving(true)
     try {
       await runMutation({
@@ -519,6 +596,9 @@ export function EditActionDialog({
         <div className="space-y-4 overflow-y-auto max-h-[60vh] py-2">
           {hasTypedEditor && !jsonMode && (
             <>
+              {(action.actionType === 'create_order' || action.actionType === 'create_quote') && (
+                <OrderReviewEditor payload={payload} updateField={updateField} />
+              )}
               {action.actionType === 'update_order' && (
                 <UpdateOrderPayloadEditor payload={payload} updateField={updateField} />
               )}

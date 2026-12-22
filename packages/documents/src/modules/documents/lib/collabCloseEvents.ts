@@ -20,6 +20,28 @@ export const COLLAB_CONTENT_RESET_CLOSE_EVENT = {
   reason: COLLAB_CONTENT_RESET_CLOSE_REASON,
 } as const
 
+// Hocuspocus keeps the original WebSocket URL for the lifetime of a Y.Doc,
+// even when it refreshes the token. Pinning the generation here also protects
+// already deployed browsers that use the returned URL without modification.
+const GENERATION_PARAM = 'collaborationGeneration'
+
+export function withCollaborationGeneration(endpoint: string, generation: number): string {
+  const url = new URL(endpoint)
+  url.searchParams.set(GENERATION_PARAM, String(generation))
+  return url.toString()
+}
+
+export function readCollaborationGeneration(endpoint: string | undefined): number | null {
+  // An unversioned socket may only join a document that has never been reset.
+  if (!endpoint) return 1
+  const values = new URL(endpoint).searchParams.getAll(GENERATION_PARAM)
+  if (!values.length) return 1
+  const generation = Number(values[0])
+  return values.length === 1 && Number.isSafeInteger(generation) && generation > 0 && String(generation) === values[0]
+    ? generation
+    : null
+}
+
 export function isCollabContentResetCloseEvent(event: unknown): boolean {
   if (!event || typeof event !== 'object') return false
   return (event as { reason?: unknown }).reason === COLLAB_CONTENT_RESET_CLOSE_REASON

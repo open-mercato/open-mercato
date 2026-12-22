@@ -1,5 +1,6 @@
 "use client"
 
+import { pipelinesQueryOptions, pipelineStagesQueryOptions } from '../../../../../components/pipelineQueries'
 import * as React from 'react'
 import Link from 'next/link'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -356,38 +357,27 @@ function ScopedDealsTimelineBoard({
     return map
   }, [staffQuery.data])
 
-  const pipelinesQuery = useQuery<PipelineRecord[]>({
-    queryKey: ['customers', 'pipelines', `scope:${scopeVersion}`, 'timeline'],
+  const metadataOptions = { headers: { 'x-om-forbidden-redirect': '0' } }
+  const pipelinesQuery = useQuery({
+    ...pipelinesQueryOptions<PipelineRecord>(scopeVersion, metadataOptions),
     enabled: permissions.canViewPipelines,
-    staleTime: 60_000,
-    queryFn: async () => {
-      const call = await withScopedApiRequestHeaders({ 'x-om-forbidden-redirect': '0' }, () =>
-        apiCall<{ items?: PipelineRecord[] }>('/api/customers/pipelines'),
-      )
-      return call.ok && Array.isArray(call.result?.items) ? call.result!.items! : []
-    },
   })
-  const stagesQuery = useQuery<StageRecord[]>({
-    queryKey: ['customers', 'pipeline-stages', `scope:${scopeVersion}`, 'timeline'],
+  const stagesQuery = useQuery({
+    ...pipelineStagesQueryOptions<StageRecord>(scopeVersion, null, metadataOptions),
     enabled: permissions.canViewPipelines,
-    staleTime: 60_000,
-    queryFn: async () => {
-      const call = await withScopedApiRequestHeaders({ 'x-om-forbidden-redirect': '0' }, () =>
-        apiCall<{ items?: StageRecord[] }>('/api/customers/pipeline-stages'),
-      )
-      return call.ok && Array.isArray(call.result?.items) ? call.result!.items! : []
-    },
   })
+  // Disabled observers can still read a populated cache.
+  const visibleStages = permissions.canViewPipelines ? stagesQuery.data : undefined
   const stageToneById = React.useMemo(() => {
     const map = new Map<string, string>()
-    for (const stage of stagesQuery.data ?? []) map.set(stage.id, toneAccentClass(stage.color ?? null))
+    for (const stage of visibleStages ?? []) map.set(stage.id, toneAccentClass(stage.color ?? null))
     return map
-  }, [stagesQuery.data])
+  }, [visibleStages])
   const stageLabelById = React.useMemo(() => {
     const map = new Map<string, string>()
-    for (const stage of stagesQuery.data ?? []) map.set(stage.id, stage.label)
+    for (const stage of visibleStages ?? []) map.set(stage.id, stage.label)
     return map
-  }, [stagesQuery.data])
+  }, [visibleStages])
 
   const setFilters = React.useCallback(
     (change: DealTimelineFilters | ((current: DealTimelineFilters) => DealTimelineFilters)) =>

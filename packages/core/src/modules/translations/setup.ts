@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import type { ModuleSetupConfig, TenantSetupContext } from '@open-mercato/shared/modules/setup'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -28,11 +28,6 @@ type SchedulerServiceLike = {
 }
 
 const REINDEX_OUTBOX_TICK_INTERVAL_SECONDS = 60
-
-function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
 
 async function ensureReindexOutboxSchedule(
   container: TenantSetupContext['container'],

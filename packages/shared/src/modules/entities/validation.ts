@@ -143,6 +143,23 @@ function evalScalarRule(rule: ValidationRule, value: any, kind: string): string 
   }
 }
 
+export const INTEGER_CUSTOM_FIELD_ERROR = 'entities.customFields.validation.integer'
+export const FLOAT_CUSTOM_FIELD_ERROR = 'entities.customFields.validation.float'
+
+const IMPLICIT_KIND_RULES: Partial<Record<string, ValidationRule>> = {
+  integer: { rule: 'integer', message: INTEGER_CUSTOM_FIELD_ERROR },
+  float: { rule: 'float', message: FLOAT_CUSTOM_FIELD_ERROR },
+}
+
+// Integer/float fields must reject non-matching input even when no admin added
+// the matching rule to the definition, otherwise `22.2` is silently truncated
+// and `asd` silently dropped by the storage layer.
+function withImplicitKindRule(rules: ValidationRule[], kind: string): ValidationRule[] {
+  const implicit = IMPLICIT_KIND_RULES[kind]
+  if (!implicit || rules.some((rule) => rule?.rule === implicit.rule)) return rules
+  return [...rules, implicit]
+}
+
 function countPresentValueKeys(values: Record<string, unknown>): number {
   let count = 0
   for (const key of Object.keys(values)) {
@@ -183,7 +200,7 @@ export function validateValuesAgainstDefs(
 
   for (const def of defs) {
     const cfg = def?.configJson || {}
-    const rules: ValidationRule[] = Array.isArray(cfg.validation) ? cfg.validation : []
+    const rules = withImplicitKindRule(Array.isArray(cfg.validation) ? cfg.validation : [], def.kind)
     const value = values[def.key]
     const field = `cf_${def.key}`
     for (const rule of rules) {

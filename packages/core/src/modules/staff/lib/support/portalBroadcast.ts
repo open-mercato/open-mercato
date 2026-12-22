@@ -4,6 +4,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { StaffSupportTicket, StaffTimeTask, StaffTimeTaskComment, StaffTimeTaskStatus } from '../../data/entities'
 import { emitStaffEvent } from '../../events'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { filterPortalRecipientsByFeatureStrict, resolvePortalRecipientUserIdsStrict } from '../time-tracking/portalRecipients'
 import { derivePortalStatus } from './portalStatus'
 import { PORTAL_SUPPORT_TICKETS_VIEW_FEATURE } from './portalTickets'
@@ -61,7 +62,7 @@ async function emitPortalUpdate(
       version,
       recipientUserIds,
     },
-    { persistent: true },
+    { persistent: true, ...organizationEventScope(task) },
   )
   return true
 }
@@ -77,7 +78,7 @@ function emitActivity(task: StaffTimeTask, ticket: StaffSupportTicket, kind: 'po
       projectId: task.timeProjectId,
       kind,
     },
-    { persistent: true },
+    { persistent: true, ...organizationEventScope(task) },
   ).catch((err) => {
     logger.error('staff support activity emit failed', { err, taskId: task.id })
     getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.support_activity_emit_failed' })
