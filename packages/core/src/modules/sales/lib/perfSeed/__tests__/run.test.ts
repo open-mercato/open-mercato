@@ -82,6 +82,67 @@ describe('sales perfSeed runPerfSeed', () => {
     expect(lines.some((line) => line.includes('quotes: 8'))).toBe(true)
   })
 
+  it('reports identical --dry-run counts (including tagAssignments) as a live run without --owners-file', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const dryRunLines: string[] = []
+    const dryExit = await runPerfSeed(
+      [
+        '--tenant', TEST_SCOPE.tenantId,
+        '--org', TEST_SCOPE.organizationId,
+        '--tier', 'XS',
+        '--scale', '0.1',
+        '--anchor', TEST_ANCHOR,
+        '--dry-run',
+      ],
+      {
+        createContainer: jest.fn(),
+        writeLine: (line) => dryRunLines.push(line),
+        writeError: jest.fn(),
+      },
+    )
+    expect(dryExit).toBe(SEED_PERF_EXIT.ok)
+    const dryCounts: Record<string, number> = {}
+    for (const line of dryRunLines) {
+      const match = /^\[sales:seed-perf\]\s{3}([a-zA-Z]+): (\d+)$/.exec(line)
+      if (match) dryCounts[match[1]] = Number(match[2])
+    }
+
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'sales-perf-dry-parity-'))
+    try {
+      const { container } = makeMockContainer()
+      const ctx = makeTestContext({ tier: 'XS', scale: 0.1, owners: [] })
+      jest.spyOn(setupModule, 'validatePerfSeedScope').mockResolvedValue(null)
+      jest.spyOn(setupModule, 'ensurePerfSetup').mockResolvedValue({ refs: ctx.refs, sequenceIdsToCreate: [] })
+      jest.spyOn(setupModule, 'ensureBackingDocumentSequences').mockResolvedValue(undefined)
+      jest.spyOn(insertModule, 'withPerfSeedLock').mockImplementation(async (_db, _scope, _outDir, fn) => fn())
+      jest.spyOn(insertModule, 'loadTableSchema').mockResolvedValue({ columns: new Map(), jsonbColumns: new Map() })
+      jest.spyOn(insertModule, 'insertRows').mockImplementation(async (_db, _table, rows) => rows.length)
+      jest.spyOn(verifyModule, 'captureTableCounts').mockResolvedValue(emptyManifestCounts())
+      jest.spyOn(verifyModule, 'verifySeed').mockResolvedValue({ ok: true, failures: [], checked: { counts: 25, rows: 100 } })
+
+      const liveExit = await runPerfSeed(
+        [
+          '--tenant', TEST_SCOPE.tenantId,
+          '--org', TEST_SCOPE.organizationId,
+          '--tier', 'XS',
+          '--scale', '0.1',
+          '--anchor', TEST_ANCHOR,
+          '--out-dir', dir,
+        ],
+        {
+          createContainer: async () => container,
+          writeLine: jest.fn(),
+          writeError: jest.fn(),
+        },
+      )
+      expect(liveExit).toBe(SEED_PERF_EXIT.ok)
+      const manifest = JSON.parse(await readFile(path.join(dir, 'manifest.json'), 'utf8'))
+      expect(dryCounts).toEqual(manifest.counts)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('refuses invalid tenant/org scope and always disposes the container', async () => {
     const { container, dispose } = makeMockContainer()
     jest.spyOn(setupModule, 'validatePerfSeedScope').mockResolvedValue('The organization must be active and belong to the selected tenant.')

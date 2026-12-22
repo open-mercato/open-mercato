@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
+import { normalizeDictionaryValue } from '@open-mercato/core/modules/dictionaries/lib/utils'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import {
@@ -469,6 +470,96 @@ export async function loadStatusDictionaries(em: EntityManager, scope: SeedScope
   return { order, orderLine, shipment, payment }
 }
 
+export const PERF_UNIT_DICTIONARY_KEYS = ['unit', 'units', 'measurement_units'] as const
+
+export const PERF_UNITS = [
+  { value: 'pcs', label: 'Pieces (piece)' },
+  { value: 'box', label: 'Box (piece)' },
+] as const
+
+export async function ensurePerfUnits(
+  em: EntityManager,
+  scope: SeedScope,
+  now: Date,
+): Promise<void> {
+  let dictionary = await em.findOne(
+    Dictionary,
+    {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      key: { $in: [...PERF_UNIT_DICTIONARY_KEYS] },
+      deletedAt: null,
+      isActive: true,
+    },
+    { orderBy: { createdAt: 'asc' } },
+  )
+  if (!dictionary) {
+    const existingUnitDictionary = await em.findOne(Dictionary, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      key: 'unit',
+    })
+    if (existingUnitDictionary) {
+      existingUnitDictionary.deletedAt = null
+      existingUnitDictionary.isActive = true
+      existingUnitDictionary.updatedAt = now
+      em.persist(existingUnitDictionary)
+      dictionary = existingUnitDictionary
+    } else {
+      dictionary = em.create(Dictionary, {
+        key: 'unit',
+        name: 'Units of measure',
+        description: 'Reusable units for catalog products and pricing.',
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        isSystem: true,
+        isActive: true,
+        managerVisibility: 'default',
+        createdAt: now,
+        updatedAt: now,
+      })
+      em.persist(dictionary)
+    }
+    await em.flush()
+  }
+
+  const existingEntries = await em.find(DictionaryEntry, {
+    dictionary,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  })
+  const existingNormalized = new Set<string>()
+  for (const entry of existingEntries) {
+    if (entry.normalizedValue) existingNormalized.add(entry.normalizedValue.trim().toLowerCase())
+    if (entry.value) existingNormalized.add(normalizeDictionaryValue(entry.value))
+  }
+
+  let createdAny = false
+  for (const unit of PERF_UNITS) {
+    const normalizedValue = normalizeDictionaryValue(unit.value)
+    if (existingNormalized.has(normalizedValue)) continue
+    em.persist(
+      em.create(DictionaryEntry, {
+        dictionary,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        value: unit.value,
+        normalizedValue,
+        label: unit.label,
+        color: null,
+        icon: null,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    )
+    existingNormalized.add(normalizedValue)
+    createdAny = true
+  }
+  if (createdAny) {
+    await em.flush()
+  }
+}
+
 export async function ensurePerfSetup(
   em: EntityManager,
   scope: SeedScope,
@@ -478,6 +569,7 @@ export async function ensurePerfSetup(
 ): Promise<{ refs: SeedRefs; sequenceIdsToCreate: string[] }> {
   await seedSalesDictionaries(em, scope)
   await em.flush()
+  await ensurePerfUnits(em, scope, now)
   const sequenceIdsToCreate = await ensureSalesSettingsAndSequences(em, scope, now)
   await seedSalesChannelsToggle(em)
   const channels = await ensurePerfChannels(em, scope, profile, now)
@@ -522,9 +614,7 @@ export function defaultStatusDictionaries(namespace: string): StatusDictionaries
 
 export function buildPlaceholderRefs(namespace: string, profile: PerfProfile, owners: readonly string[]): SeedRefs {
   return {
-    owners: owners.length
-      ? [...owners]
-      : Array.from({ length: 20 }, (_, index) => uuidV5(namespace, `owner:${index}`)),
+    owners: [...owners],
     channels: profile.channels.map((spec) => ({
       id: uuidV5(namespace, `channel:${spec.code}`),
       code: spec.code,

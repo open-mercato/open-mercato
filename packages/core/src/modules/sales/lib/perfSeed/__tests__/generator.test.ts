@@ -216,4 +216,34 @@ describe('sales perfSeed generator', () => {
     expect(planOrder(ctx, 0).orderNumber).toBe('SO-PERF-0000001')
     expect(planQuote(ctx, 0).quoteNumber).toBe('SQ-PERF-0000001')
   })
+
+  it('keeps generated row counts (including tagAssignments) identical with or without owners', () => {
+    const withoutOwners = makeTestContext({ orderCount: 80, quoteCount: 32, owners: [] })
+    const withOwners = makeTestContext({
+      orderCount: 80,
+      quoteCount: 32,
+      owners: [
+        '10000000-0000-4000-8000-000000000001',
+        '10000000-0000-4000-8000-000000000002',
+      ],
+    })
+
+    const ordersWithout = buildOrderBatch(withoutOwners, 0, 80)
+    const ordersWith = buildOrderBatch(withOwners, 0, 80)
+    const quotesWithout = buildQuoteBatch(withoutOwners, 0, 32)
+    const quotesWith = buildQuoteBatch(withOwners, 0, 32)
+
+    expect(ordersWithout.rows.sales_document_tag_assignments.length).toBe(
+      ordersWith.rows.sales_document_tag_assignments.length,
+    )
+    expect(quotesWithout.rows.sales_document_tag_assignments.length).toBe(
+      quotesWith.rows.sales_document_tag_assignments.length,
+    )
+    expect(ordersWithout.rows.sales_notes.map((row) => row.body)).toEqual(
+      ordersWith.rows.sales_notes.map((row) => row.body),
+    )
+    expect(quotesWithout.rows.sales_notes.map((row) => row.body)).toEqual(
+      quotesWith.rows.sales_notes.map((row) => row.body),
+    )
+  })
 })

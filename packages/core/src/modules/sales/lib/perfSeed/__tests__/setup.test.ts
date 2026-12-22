@@ -1,7 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { PERF_PROFILES } from '../profile'
-import { ensurePerfSetup } from '../setup'
+import { buildPlaceholderRefs, ensurePerfSetup, ensurePerfUnits, PERF_UNITS } from '../setup'
 import { TEST_SCOPE } from './fixtures'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -71,5 +72,96 @@ describe('sales perfSeed setup', () => {
     for (const ref of result.refs.taxRates) expect(ref.id).toMatch(uuidPattern)
     expect(result.refs.tags).toHaveLength(PERF_PROFILES['perf-v1'].tagCount)
     for (const ref of result.refs.tags) expect(ref.id).toMatch(uuidPattern)
+
+    const createCalls = (em.create as jest.Mock).mock.calls
+    const unitDictionaryCalls = createCalls.filter(([entity, data]) => entity === Dictionary && data.key === 'unit')
+    const unitEntryCalls = createCalls.filter(([entity]) => entity === DictionaryEntry)
+    expect(unitDictionaryCalls).toHaveLength(1)
+    expect(unitEntryCalls.map(([, data]) => data.value)).toEqual(PERF_UNITS.map((unit) => unit.value))
+  })
+
+  it('reuses an existing active UoM dictionary, skips present units, and is idempotent on resume', async () => {
+    const existingDict = {
+      id: 'dict-uom-1',
+      key: 'measurement_units',
+      tenantId: TEST_SCOPE.tenantId,
+      organizationId: TEST_SCOPE.organizationId,
+      isActive: true,
+      deletedAt: null,
+    }
+    const existingEntries: Array<Record<string, unknown>> = [
+      { id: 'entry-box', dictionary: existingDict, value: 'box', normalizedValue: 'box', label: 'Box (piece)' },
+    ]
+    const created: Array<{ entity: unknown; data: Record<string, unknown> }> = []
+    const em = {
+      findOne: jest.fn(async (entity: unknown) => (entity === Dictionary ? existingDict : null)),
+      find: jest.fn(async (entity: unknown) => (entity === DictionaryEntry ? [...existingEntries] : [])),
+      create: jest.fn((entity: unknown, data: Record<string, unknown>) => {
+        const record = { ...data }
+        created.push({ entity, data: record })
+        return record
+      }),
+      persist: jest.fn((record: Record<string, unknown>) => {
+        if ('normalizedValue' in record) existingEntries.push(record)
+      }),
+      flush: jest.fn(async () => {}),
+    } as unknown as EntityManager
+
+    const now = new Date('2026-12-21T12:00:00Z')
+    await ensurePerfUnits(em, TEST_SCOPE, now)
+
+    expect(created.filter((entry) => entry.entity === Dictionary)).toHaveLength(0)
+    expect(created.filter((entry) => entry.entity === DictionaryEntry).map((entry) => entry.data.value)).toEqual(['pcs'])
+    expect(em.flush).toHaveBeenCalledTimes(1)
+
+    // Second run (--resume) must not create duplicate entries or flush unnecessarily
+    created.length = 0
+    await ensurePerfUnits(em, TEST_SCOPE, now)
+    expect(created).toHaveLength(0)
+    expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('reactivates a soft-deleted unit dictionary instead of creating a duplicate key', async () => {
+    const softDeletedDict = {
+      id: 'dict-unit-deleted',
+      key: 'unit',
+      tenantId: TEST_SCOPE.tenantId,
+      organizationId: TEST_SCOPE.organizationId,
+      isActive: false,
+      deletedAt: new Date('2026-01-01T00:00:00Z') as Date | null,
+      updatedAt: new Date('2026-01-01T00:00:00Z'),
+    }
+    const created: Array<{ entity: unknown; data: Record<string, unknown> }> = []
+    const em = {
+      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === Dictionary && where.key === 'unit') return softDeletedDict
+        return null
+      }),
+      find: jest.fn(async () => []),
+      create: jest.fn((entity: unknown, data: Record<string, unknown>) => {
+        const record = { ...data }
+        created.push({ entity, data: record })
+        return record
+      }),
+      persist: jest.fn(),
+      flush: jest.fn(async () => {}),
+    } as unknown as EntityManager
+
+    const now = new Date('2026-12-21T12:00:00Z')
+    await ensurePerfUnits(em, TEST_SCOPE, now)
+
+    expect(softDeletedDict.deletedAt).toBeNull()
+    expect(softDeletedDict.isActive).toBe(true)
+    expect(created.filter((entry) => entry.entity === Dictionary)).toHaveLength(0)
+    expect(created.filter((entry) => entry.entity === DictionaryEntry).map((entry) => entry.data.value)).toEqual(['pcs', 'box'])
+  })
+
+  it('keeps placeholder owners aligned with explicit input so dry-run matches live setup', () => {
+    const refsWithoutOwners = buildPlaceholderRefs('ns', PERF_PROFILES['perf-v1'], [])
+    expect(refsWithoutOwners.owners).toEqual([])
+
+    const explicitOwners = ['10000000-0000-4000-8000-000000000001']
+    const refsWithOwners = buildPlaceholderRefs('ns', PERF_PROFILES['perf-v1'], explicitOwners)
+    expect(refsWithOwners.owners).toEqual(explicitOwners)
   })
 })

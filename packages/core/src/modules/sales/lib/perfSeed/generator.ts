@@ -1274,7 +1274,10 @@ export function buildOrderBatch(ctx: GeneratorContext, start: number, end: numbe
     const noteCount = rng.int(bucketSpec.minNotes, bucketSpec.maxNotes)
     for (let noteIdx = 0; noteIdx < noteCount; noteIdx += 1) {
       const noteCreatedAt = clampToAnchor(daysAfter(plan.createdAt, rng.between(0.05, 5)), ctx.anchor)
-      const authorUserId = ctx.refs.owners.length ? rng.pick(ctx.refs.owners) : null
+      const ownerRoll = rng.next()
+      const authorUserId = ctx.refs.owners.length
+        ? ctx.refs.owners[Math.floor(ownerRoll * ctx.refs.owners.length)]
+        : null
       batch.rows.sales_notes.push({
         id: seedRecordId(ctx, 'order-note', orderIndex, noteIdx),
         ...scoped,
@@ -1629,7 +1632,10 @@ export function buildQuoteBatch(ctx: GeneratorContext, start: number, end: numbe
     const noteCount = rng.int(bucketSpec.minNotes, bucketSpec.maxNotes)
     for (let noteIdx = 0; noteIdx < noteCount; noteIdx += 1) {
       const noteCreatedAt = clampToAnchor(daysAfter(plan.createdAt, rng.between(0.05, 4)), ctx.anchor)
-      const authorUserId = ctx.refs.owners.length ? rng.pick(ctx.refs.owners) : null
+      const ownerRoll = rng.next()
+      const authorUserId = ctx.refs.owners.length
+        ? ctx.refs.owners[Math.floor(ownerRoll * ctx.refs.owners.length)]
+        : null
       batch.rows.sales_notes.push({
         id: seedRecordId(ctx, 'quote-note', quoteIndex, noteIdx),
         ...scoped,
