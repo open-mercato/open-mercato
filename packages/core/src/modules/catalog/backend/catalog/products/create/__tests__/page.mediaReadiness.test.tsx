@@ -27,6 +27,9 @@ jest.mock('@open-mercato/core/modules/catalog/components/useCatalogCommercialLoo
   useCatalogCommercialLookups: () => mockLookups,
 }))
 
+jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
+  useGuardedMutation: () => ({ runMutation: ({ operation }: { operation: () => unknown }) => operation() }),
+}))
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
   useSearchParams: () => ({ get: () => null }),

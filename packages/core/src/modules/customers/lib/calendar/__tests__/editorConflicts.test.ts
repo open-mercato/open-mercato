@@ -28,6 +28,32 @@ function dailySeries(): ReturnType<typeof makeCalendarItem> {
 }
 
 describe('findEditorConflictItems', () => {
+  it('reads participants once per simultaneous candidate, including matches', () => {
+    const readParticipants = jest.fn(() => [])
+    const others = Array.from({ length: 500 }, (_, index) => {
+      const item = makeCalendarItem({ id: String(index), start: at(9), end: at(10), ownerUserId: String(index) })
+      return Object.defineProperty(item, 'participants', { get: readParticipants })
+    })
+    const conflicts = findEditorConflicts({ start: at(9), end: at(10), ownerUserId: '23', participants: [] }, others, null)
+    expect(conflicts.map(({ item }) => item.id)).toEqual(['23'])
+    expect(readParticipants).toHaveBeenCalledTimes(500)
+  })
+
+  it('orders matches by start, including busy external events and excluding free ones', () => {
+    const draft = { start: at(9), end: at(10), ownerUserId: 'me', participants: [] }
+    const external = {
+      key: 'external', sourceId: 'external', id: 'external', kind: 'busy' as const, busy: true, redacted: true,
+      ownerUserId: 'me', startsAt: at(8).toISOString(), endsAt: at(10).toISOString(), allDay: false,
+    }
+    const others = [
+      makeCalendarItem({ ...draft, id: 'later', start: at(9, 15) }),
+      makeCalendarItem({ ...draft, id: 'free', external: { ...external, busy: false } }),
+      makeCalendarItem({ ...draft, id: 'busy', start: at(8), external }),
+      makeCalendarItem({ ...draft, id: 'same-time' }),
+    ]
+    expect(findEditorConflictItems(draft, others, null).map((item) => item.id)).toEqual(['busy', 'same-time', 'later'])
+  })
+
   describe.each(['all', 'mine'] as const)('cross-role editor conflicts in scope %s', (scope) => {
     it.each([true, false])('matches either editor role (draft owns shared user: %s)', (draftOwnsUser) => {
       const other = makeCalendarItem({

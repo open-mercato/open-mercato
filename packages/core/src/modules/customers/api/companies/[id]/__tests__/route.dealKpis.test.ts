@@ -34,7 +34,7 @@ let mockBaseCurrencyRegistered = false
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
-    if (token === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures }
+    if (token === 'rbacService') return { userHasAllFeatures: async () => false, getGrantedFeatures: mockGetGrantedFeatures }
     if (token === 'moduleConfigService') return { getRecord: mockGetConfigRecord }
     if (token === 'baseCurrencyService') {
       if (!mockBaseCurrencyRegistered) throw new Error('[internal] baseCurrencyService is not registered')

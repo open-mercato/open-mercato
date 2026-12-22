@@ -166,7 +166,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   const existing = await em.findOne(
     CustomerUser,
     { id: params.id, tenantId: scope.tenantId, organizationId: scope.organizationId },
-    { fields: ['id', 'anonymizedAt', 'deletedAt', 'updatedAt'] },
+    { fields: ['id', 'anonymizedAt', 'deletedAt', 'createdAt', 'updatedAt'] },
   )
   if (!existing) {
     return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
@@ -192,7 +192,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     await enforceCommandOptimisticLockWithGuards(container, {
       resourceKind: USER_RESOURCE_KIND,
       resourceId: existing.id,
-      current: existing.updatedAt ?? null,
+      current: existing.updatedAt ?? existing.createdAt ?? null,
       request: req,
     })
   } catch (err) {
