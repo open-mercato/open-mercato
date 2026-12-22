@@ -30,6 +30,7 @@
     "elevenlabs.variables.namePlaceholder": "customer_name",
     "elevenlabs.variables.pathPlaceholder": "display_name",
     "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
+    "messages.compose.toLimit": "{count} / {max}",
     "sales.recurring.totalLabel": "{label} ({interval})",
     "storage_s3.credentials.accessKeyId.placeholder": "AKIAIOSFODNN7EXAMPLE",
     "storage_s3.credentials.region.placeholder": "eu-central-1",
@@ -64,6 +65,9 @@
       "customers.audit.resources.deal.fields.status": "Status",
       "customers.audit.resources.person.fields.linked_in_url": "LinkedIn",
       "customers.audit.resources.person.fields.twitter_url": "Twitter",
+      "customers.email.compose.addBcc": "+ Bcc",
+      "customers.email.compose.bcc": "Bcc",
+      "customers.email.compose.bccPlaceholder": "bcc@example.com",
       "customers.emailSummary.sentiment.neutral": "Neutral",
       "dashboard.v2.catalog.module.eudr": "EUDR",
       "dashboard.v2.filters.add": "Filter",
@@ -161,6 +165,24 @@
       "elevenlabs.wizard.steps.variables": "Variables",
       "ui.blocks.entityHeader.count": "Total: {count}"
     },
+    "ko": {
+      "agent_orchestrator.costs.col.p50": "p50",
+      "agent_orchestrator.costs.col.p95": "p95",
+      "agent_orchestrator.costs.col.p99": "p99",
+      "agent_orchestrator.kpi.statistic.p95": "p95",
+      "customers.audit.resources.person.fields.linked_in_url": "LinkedIn",
+      "customers.audit.resources.person.fields.twitter_url": "Twitter",
+      "customers.email.compose.bccPlaceholder": "bcc@example.com",
+      "dashboard.v2.catalog.module.eudr": "EUDR",
+      "dashboard.v2.heightShort.lg": "L",
+      "dashboard.v2.heightShort.md": "M",
+      "dashboard.v2.heightShort.sm": "S",
+      "dashboard.v2.sizeShort.lg": "L",
+      "dashboard.v2.sizeShort.md": "M",
+      "dashboard.v2.sizeShort.sm": "S",
+      "dashboards.catalog.fields.sku": "SKU",
+      "dashboards.widgets.ask.enter": "Enter"
+    },
     "pl": {
       "agent_orchestrator.costs.col.p50": "p50",
       "agent_orchestrator.costs.col.p95": "p95",
@@ -219,23 +241,6 @@
       "finance_previews.screen.dashboardPlan": "Plan",
       "finance_previews.summary.bank": "Bank",
       "security.admin.portalMfa.fields.status": "Status"
-    },
-    "ko": {
-      "agent_orchestrator.costs.col.p50": "p50",
-      "agent_orchestrator.costs.col.p95": "p95",
-      "agent_orchestrator.costs.col.p99": "p99",
-      "agent_orchestrator.kpi.statistic.p95": "p95",
-      "customers.audit.resources.person.fields.linked_in_url": "LinkedIn",
-      "customers.audit.resources.person.fields.twitter_url": "Twitter",
-      "dashboard.v2.catalog.module.eudr": "EUDR",
-      "dashboard.v2.heightShort.lg": "L",
-      "dashboard.v2.heightShort.md": "M",
-      "dashboard.v2.heightShort.sm": "S",
-      "dashboard.v2.sizeShort.lg": "L",
-      "dashboard.v2.sizeShort.md": "M",
-      "dashboard.v2.sizeShort.sm": "S",
-      "dashboards.catalog.fields.sku": "SKU",
-      "dashboards.widgets.ask.enter": "Enter"
     }
   }
 }
