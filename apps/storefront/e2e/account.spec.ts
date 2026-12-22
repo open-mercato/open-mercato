@@ -158,3 +158,15 @@ test.describe('session', () => {
     expect(names).not.toContain('customer_session_token')
   })
 })
+
+test('keeps authenticated sign-in return addresses on the storefront origin', async ({ page }) => {
+  await signIn(page)
+  const origin = new URL(page.url()).origin
+  for (const control of ['\t', '\r', '\n']) {
+    const response = await page.request.get(`/login?next=${encodeURIComponent(`/${control}/elsewhere.example`)}`, { maxRedirects: 0 })
+    expect(response.status()).toBe(307)
+    const target = new URL(response.headers().location, origin)
+    expect(target.origin).toBe(origin)
+    expect(target.pathname).toBe('/account')
+  }
+})

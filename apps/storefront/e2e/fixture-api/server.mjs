@@ -10,7 +10,8 @@ import { buildPage, buildPageList } from './pages.mjs'
 
 const port = Number(process.env.FIXTURE_API_PORT ?? 3199)
 const mediaDir = join(dirname(fileURLToPath(import.meta.url)), 'media')
-const mediaAvailable = (name) => existsSync(join(mediaDir, `${name}.jpg`))
+const fallbackImage = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500" viewBox="0 0 400 500"><rect width="400" height="500" fill="#e5e0d8"/><circle cx="200" cy="250" r="80" fill="#8b7355"/></svg>'
+const mediaAvailable = (name) => typeof name === 'string' && /^[a-z0-9-]+$/i.test(name)
 
 const LIST_PARAMETERS = new Set(['page', 'pageSize', 'search', 'tagSlugs', 'priceMin', 'priceMax', 'productType', 'availability', 'sort', 'locale', 'path', 'storeSlug', 'categorySlug', 'categoryId'])
 const SORT_VALUES = new Set(['relevance', 'price_asc', 'price_desc', 'title_asc', 'title_desc', 'newest', 'featured'])
@@ -82,7 +83,10 @@ const server = createServer(async (request, response) => {
   const url = new URL(request.url, `http://127.0.0.1:${port}`)
   if (url.pathname.startsWith('/media/')) {
     const file = join(mediaDir, url.pathname.slice('/media/'.length).replace(/[^a-z0-9.-]/gi, ''))
-    if (!existsSync(file)) return sendJson(response, 404, { error: 'not_found' })
+    if (!existsSync(file)) {
+      response.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=3600' })
+      return response.end(fallbackImage)
+    }
     response.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=3600' })
     return createReadStream(file).pipe(response)
   }
