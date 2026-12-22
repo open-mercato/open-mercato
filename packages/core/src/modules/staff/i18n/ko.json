@@ -1390,6 +1390,7 @@
   "staff.time_tracking.entries.copyDay.skipped": "잠겨 있어 {count}개의 기록을 건너뛰었습니다.",
   "staff.time_tracking.entries.copyDay.success": "{count}개의 기록을 초안으로 복사했습니다 — 확인해 주세요.",
   "staff.time_tracking.entries.empty": "이 기간에는 시간 기록이 없습니다.",
+  "staff.time_tracking.entries.entityPlural": "시간 기록",
   "staff.time_tracking.entries.errors.copyDay": "하루를 복사하지 못했습니다.",
   "staff.time_tracking.entries.errors.delete": "시간 기록을 삭제하지 못했습니다.",
   "staff.time_tracking.entries.errors.duplicate": "시간 기록을 복제하지 못했습니다.",

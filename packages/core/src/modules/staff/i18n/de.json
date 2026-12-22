@@ -1390,6 +1390,7 @@
   "staff.time_tracking.entries.copyDay.skipped": "{count} Einträge wurden übersprungen, weil sie gesperrt sind.",
   "staff.time_tracking.entries.copyDay.success": "{count} Einträge als Entwürfe kopiert — bitte prüfen.",
   "staff.time_tracking.entries.empty": "Keine Zeiteinträge in diesem Zeitraum.",
+  "staff.time_tracking.entries.entityPlural": "Zeiteinträge",
   "staff.time_tracking.entries.errors.copyDay": "Der Tag konnte nicht kopiert werden.",
   "staff.time_tracking.entries.errors.delete": "Der Zeiteintrag konnte nicht gelöscht werden.",
   "staff.time_tracking.entries.errors.duplicate": "Der Zeiteintrag konnte nicht dupliziert werden.",
