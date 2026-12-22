@@ -1,8 +1,8 @@
 ---
 title: "Cart contention tests must prove transaction liveness"
-modules: ["cart", "wms"]
-areas: ["module-data", "testing"]
-topics: ["transactions", "concurrency", "pool-liveness"]
+modules: ["cart", "sales", "shared", "wms"]
+areas: ["module-data", "integration", "testing"]
+topics: ["transactions", "concurrency", "pool-liveness", "database-pool", "workers", "testing"]
 ---
 
 # Cart contention tests must prove transaction liveness

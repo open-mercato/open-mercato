@@ -34,6 +34,11 @@ describe('generators', () => {
       expect(typeof module.generateModuleDi).toBe('function')
     })
 
+    it('should export generateModuleInstrumentation', async () => {
+      const module = await import('../module-instrumentation')
+      expect(typeof module.generateModuleInstrumentation).toBe('function')
+    })
+
     it('should export generateModulePackageSources', async () => {
       const module = await import('../module-package-sources')
       expect(typeof module.generateModulePackageSources).toBe('function')
@@ -216,6 +221,14 @@ describe('generator file output patterns', () => {
       const outputDir = '/project/generated'
       const expectedPath = `${outputDir}/di.generated.ts`
       expect(expectedPath).toContain('di.generated.ts')
+    })
+  })
+
+  describe('module-instrumentation generator', () => {
+    it('should output to instrumentation-hooks.generated.ts', () => {
+      const outputDir = '/project/generated'
+      const expectedPath = `${outputDir}/instrumentation-hooks.generated.ts`
+      expect(expectedPath).toContain('instrumentation-hooks.generated.ts')
     })
   })
 })

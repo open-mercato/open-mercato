@@ -53,9 +53,11 @@ function createEm(options: { activeVariants?: Row[]; warehouseRows?: Row[] } = {
   const execute = jest.fn(async (sql: string, params: unknown[] = []) => {
     if (sql.includes('catalog_product_variants')) {
       if (!sql.includes('for key share')) return activeVariants
-      const [variantId, organizationId, tenantId] = params
+      const organizationId = params.at(-2)
+      const tenantId = params.at(-1)
       if (organizationId !== ORG || tenantId !== TENANT) return []
-      return activeVariants.filter((variant) => variant.id === variantId)
+      const variantIds = params.slice(0, -2)
+      return activeVariants.filter((variant) => variantIds.includes(variant.id))
     }
     if (sql.includes('wms_inventory_balances')) return options.warehouseRows ?? [{ warehouse_id: WAREHOUSE_A }]
     return []
@@ -124,7 +126,7 @@ function mockStore(options: { balances: Row[]; poolSafetyStock?: string; variant
   findWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Row) => {
     if (entity === Warehouse) {
       const ids = ((where.id as { $in: string[] }).$in ?? []) as string[]
-      return ids.map((id) => ({ id, tenantId: TENANT, organizationId: ORG }))
+      return ids.map((id) => ({ id, tenantId: TENANT, organizationId: ORG, isActive: true }))
     }
     if (entity === ProductInventoryProfile) {
       if (where.catalogVariantId === null) {
@@ -189,7 +191,7 @@ describe('WmsReservationService.reserveLinesForCheckout', () => {
     const lockCalls = findWithDecryption.mock.calls.filter(([, entity]) => entity === Warehouse || entity === InventoryBalance)
     expect(lockCalls[0][1]).toBe(Warehouse)
     expect(lockCalls[0][2]).toMatchObject({ id: { $in: [WAREHOUSE_A, WAREHOUSE_B] }, tenantId: TENANT, organizationId: ORG, deletedAt: null })
-    expect(lockCalls[0][3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } })
+    expect(lockCalls[0][3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true })
     expect(lockCalls[1][1]).toBe(InventoryBalance)
     expect(lockCalls[1][2]).toMatchObject({
       tenantId: TENANT,
@@ -206,15 +208,44 @@ describe('WmsReservationService.reserveLinesForCheckout', () => {
     expect(firstSql?.[1]).toEqual([TENANT, ORG, VARIANT_ID])
   })
 
-  it('rejects a missing catalog variant even when a balance remains', async () => {
-    const service = new WmsReservationService()
-    const em = createEm({ activeVariants: [] })
-    mockStore({ balances: [makeBalance()] })
+  it.each(['exact', 'up_to_sellable'] as const)(
+    'refuses a missing or deleted catalog variant with a shortfall line even when a balance remains (%s)',
+    async (mode) => {
+      const service = new WmsReservationService()
+      const em = createEm({ activeVariants: [] })
+      mockStore({ balances: [makeBalance()] })
 
-    await expect(service.reserveLinesForCheckout(em as never, createCtx(em), makeInput([
-      { key: 'a', catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID, quantity: 1, mode: 'exact' },
-    ]))).rejects.toThrow('insufficient_stock')
+      const result = await service.reserveLinesForCheckout(em as never, createCtx(em), makeInput([
+        { key: 'a', catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID, quantity: 1, mode },
+      ]))
+
+      expect(result).toEqual({ ok: false, lines: [{ key: 'a', requested: 1, sellable: 0 }] })
+      expect(em.persist).not.toHaveBeenCalled()
+    },
+  )
+
+  it('locks each line variant after the balances and names only the deleted line in the shortfall', async () => {
+    const service = new WmsReservationService()
+    const em = createEm({ activeVariants: [{ id: VARIANT_ID, product_id: PRODUCT_ID }] })
+    mockStore({ balances: [makeBalance(), makeBalance({ id: BALANCE_ID_B, catalogVariantId: VARIANT_TWO })] })
+
+    const result = await service.reserveLinesForCheckout(em as never, createCtx(em), makeInput([
+      { key: 'two', catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_TWO, quantity: 2, mode: 'exact' },
+      { key: 'one', catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID, quantity: 1, mode: 'exact' },
+    ]))
+
+    expect(result).toEqual({ ok: false, lines: [{ key: 'two', requested: 2, sellable: 0 }] })
     expect(em.persist).not.toHaveBeenCalled()
+    const execute = em.execute as jest.Mock
+    const variantLocks = execute.mock.calls
+      .map(([sql, params], index) => ({ sql: String(sql), params: params as unknown[], order: execute.mock.invocationCallOrder[index] }))
+      .filter((call) => call.sql.includes('for key share'))
+    expect(variantLocks).toHaveLength(1)
+    expect(variantLocks[0].params).toEqual([VARIANT_ID, VARIANT_TWO, ORG, TENANT])
+    expect(variantLocks[0].sql).toContain('order by id for key share')
+    expect(variantLocks[0].sql).toContain('deleted_at is null')
+    const balanceLockIndex = findWithDecryption.mock.calls.findIndex(([, entity]) => entity === InventoryBalance)
+    expect(variantLocks[0].order).toBeGreaterThan(findWithDecryption.mock.invocationCallOrder[balanceLockIndex])
   })
 
   it('narrows the candidate warehouses to warehouseIds', async () => {
@@ -321,7 +352,7 @@ describe('WmsReservationService.reserveLinesForCheckout', () => {
 
   it('holds min(quantity, sellable) for an up_to_sellable line and nothing when sellable is zero', async () => {
     const service = new WmsReservationService()
-    const em = createEm()
+    const em = createEm({ activeVariants: [{ id: VARIANT_ID, product_id: PRODUCT_ID }, { id: VARIANT_TWO, product_id: PRODUCT_ID }] })
     mockStore({ balances: [makeBalance({ quantityOnHand: '2' })] })
 
     const result = await service.reserveLinesForCheckout(em as never, createCtx(em), makeInput([

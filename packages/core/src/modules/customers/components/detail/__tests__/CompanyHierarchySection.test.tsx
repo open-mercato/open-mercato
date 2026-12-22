@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CompanyHierarchySection } from '../CompanyHierarchySection'
@@ -44,6 +44,20 @@ it('shows loading followed by the shared empty state for an isolated company', a
   expect(screen.getByText('Loading…')).toBeVisible()
   await act(async () => { finish(empty) })
   expect(await screen.findByText(emptyLabel)).toBeVisible()
+  expect(screen.getByText(/business profile determines its parent/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Set parent company' })).toBeNull()
+})
+
+it('explains both directions of the relationship and offers the parent picker when editable', async () => {
+  read.mockResolvedValueOnce(empty)
+  const onSetParent = jest.fn()
+  const { rerender } = render(<CompanyHierarchySection companyId="company" onSetParent={onSetParent} />)
+  const button = await screen.findByRole('button', { name: 'Set parent company' })
+  expect(screen.getByText(/Choose a parent in Business profile and save.*To add a child/)).toBeVisible()
+  fireEvent.click(button)
+  expect(onSetParent).toHaveBeenCalledTimes(1)
+  rerender(<CompanyHierarchySection companyId="company" onSetParent={onSetParent} isSaving />)
+  expect(button).toBeDisabled()
 })
 
 it('shows the inline error on failure and reloads after a successful form save', async () => {

@@ -79,6 +79,9 @@ const ERROR_FALLBACKS: Record<string, string> = {
   forbidden: 'You do not have permission to decide this action.',
   validation_error: 'The request was rejected as invalid.',
   execution_failed: 'The action was approved but failed while running.',
+  audit_verification_required: 'Confirm that you verified the target system audit records before reconciling.',
+  execution_not_stale: 'This action is still within the execution safety window and cannot be reconciled yet.',
+  execution_still_active: 'This action is still actively executing and cannot be reconciled until execution finishes.',
 }
 
 export function pendingActionStatusVariant(status: AiPendingActionStatus): StatusBadgeVariant {

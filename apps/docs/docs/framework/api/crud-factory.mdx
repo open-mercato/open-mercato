@@ -353,6 +353,21 @@ transformItem: (item) => {
 };
 ```
 
+On Query Engine reads, the factory passes `{ ...ctx, query }` as the second argument to
+`transformItem`. It contains the caller's auth, organization scope and validated query.
+The callback stays synchronous and can still be called with one argument.
+
+```ts
+transformItem: (item, ctx) => ({
+  ...item,
+  isMine: ctx?.auth?.sub != null && item.owner_user_id === ctx.auth.sub,
+});
+```
+
+The list cache stores transformed rows and skips `transformItem` on a cache hit. If the
+projection depends on request state outside the default cache key, partition it with
+`list.cacheScope` or opt out with `list.disableListCache`.
+
 #### Export Configuration
 
 Enable CSV/JSON/XML export:

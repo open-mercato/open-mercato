@@ -323,6 +323,8 @@ export type AgentView = {
    */
   allowedActions: string[] | null
   runtime: AgentRuntime
+  /** Registered runner key for `runtime: 'external'` agents; null otherwise. */
+  externalRunner?: string | null
   /**
    * Where the agent is authored: `file` for an agents/<id>/ directory, `code` for
    * `defineAgent`. Independent of `runtime` — file agents run natively by default.
@@ -946,6 +948,7 @@ export function mapAgent(item: Record<string, unknown>): AgentView | null {
       ? item.allowedActions.filter((action): action is string => typeof action === 'string')
       : null,
     runtime,
+    externalRunner: runtime === 'external' ? asString(item.externalRunner) : null,
     source: item.source === 'file' || (item.source === undefined && runtime === 'opencode') ? 'file' : 'code',
     icon: isAgentIconName(item.icon) ? item.icon : null,
     tags: normalizeAgentTags(item.tags),

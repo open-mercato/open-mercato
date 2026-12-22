@@ -175,7 +175,7 @@ export const acknowledgeRunReviewCommand: CommandHandler<
       })
     }
 
-    if (run.status === 'running') {
+    if (run.status === 'running' || run.status === 'waiting_external') {
       throw new CrudHttpError(409, {
         error: (await resolveTranslations()).translate('agent_orchestrator.errors.run_still_running'),
         code: 'run_still_running',
