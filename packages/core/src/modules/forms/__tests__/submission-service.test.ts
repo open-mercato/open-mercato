@@ -1370,6 +1370,76 @@ describe('SubmissionService — already-published patternProperties protection (
     })
     expect(Date.now() - startedAt).toBeLessThan(500)
   })
+
+  it('preserves x-om-pattern precedence and x-om-validation-messages overrides on save()', async () => {
+    const { service } = createTestSetup({
+      autosaveIntervalMs: 0,
+      schema: {
+        type: 'object',
+        'x-om-roles': ['admin', 'patient'],
+        'x-om-default-actor-role': 'patient',
+        properties: {
+          code: {
+            type: 'string',
+            pattern: '^[0-9]+$',
+            'x-om-pattern': '^[A-Z0-9-]+$',
+            'x-om-validation-messages': {
+              en: { pattern: 'Use uppercase letters, digits, or hyphens only.' },
+            },
+            'x-om-type': 'text',
+            'x-om-editable-by': ['patient'],
+            'x-om-visible-to': ['patient', 'admin'],
+          },
+        },
+        additionalProperties: false,
+      },
+    })
+
+    const patient = randomUUID()
+    const started = await service.start({
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      formKey: FORM_KEY,
+      subjectType: 'patient',
+      subjectId: randomUUID(),
+      startedBy: patient,
+    })
+
+    // Matches x-om-pattern even though stale JSON Schema pattern is ^[0-9]+$.
+    const saved = await service.save({
+      submissionId: started.submission.id,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      baseRevisionId: started.revision.id,
+      patch: { code: 'ABC-123' },
+      savedBy: patient,
+    })
+    expect(saved.revision.revisionNumber).toBe(2)
+
+    // Violating x-om-pattern surfaces the localized x-om-validation-messages override.
+    await expect(
+      service.save({
+        submissionId: started.submission.id,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        baseRevisionId: saved.revision.id,
+        patch: { code: 'lowercase!' },
+        savedBy: patient,
+      }),
+    ).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      httpStatus: 422,
+      details: {
+        errors: [
+          {
+            fieldKey: 'code',
+            rule: 'pattern',
+            message: 'Use uppercase letters, digits, or hyphens only.',
+          },
+        ],
+      },
+    })
+  })
 })
 
 describe('SubmissionServiceError', () => {

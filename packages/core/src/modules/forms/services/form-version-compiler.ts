@@ -736,6 +736,9 @@ function compileAjv(schema: Record<string, unknown>): ValidateFunction {
     keyword: 'pattern',
     type: 'string',
     schemaType: 'string',
+    error: {
+      message: 'must match pattern',
+    },
     compile(pattern: string) {
       if (!testLinearRegex(pattern, '').ok) {
         throw new FormCompilationError(

@@ -315,9 +315,21 @@ function sanitizeSchemaNodeForAjv(
   if (depth > MAX_FORM_SCHEMA_DEPTH) return {}
   const sanitized: Record<string, unknown> = {}
 
+  const overridePattern =
+    typeof node['x-om-pattern'] === 'string' && node['x-om-pattern'].length > 0
+      ? node['x-om-pattern']
+      : null
+
   for (const [key, value] of Object.entries(node)) {
     if (!ALLOWED_AJV_SCHEMA_KEYWORDS.has(key)) continue
     if (value === undefined) continue
+
+    if (key === 'pattern') {
+      if (!overridePattern && typeof value === 'string' && value.length > 0) {
+        sanitized.pattern = value
+      }
+      continue
+    }
 
     if (key === 'format') {
       if (typeof value === 'string' && ALLOWED_FORM_JSON_SCHEMA_FORMAT_SET.has(value)) {
@@ -371,6 +383,10 @@ function sanitizeSchemaNodeForAjv(
     }
 
     sanitized[key] = cloneJsonValue(value)
+  }
+
+  if (overridePattern) {
+    sanitized.pattern = overridePattern
   }
 
   return sanitized

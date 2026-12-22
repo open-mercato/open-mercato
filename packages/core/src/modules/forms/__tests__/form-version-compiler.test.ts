@@ -733,7 +733,24 @@ describe('FormVersionCompiler — JSON Schema keyword allowlist and ReDoS defens
     // Nested pattern runs through RE2 in linear time — no exponential backtracking.
     const startedAt = Date.now()
     expect(compiled.ajv({ full_name: 'aaa', meds: [{ code: `${'a'.repeat(30)}!` }] })).toBe(false)
+    expect(compiled.ajv.errors?.[0]?.message).toBe('must match pattern')
     expect(compiled.ajv({ full_name: 'aaa', meds: [{ code: 'a'.repeat(30) }] })).toBe(true)
     expect(Date.now() - startedAt).toBeLessThan(500)
+  })
+
+  it('gives x-om-pattern precedence over stale JSON Schema pattern in Ajv', () => {
+    const schema = baseSchema()
+    Object.assign(schema.properties.full_name as Record<string, unknown>, {
+      pattern: '^[0-9]+$',
+      'x-om-pattern': '^[A-Z0-9-]+$',
+    })
+    const compiled = compiler.compile({
+      id: 'x-om-pattern-precedence',
+      updatedAt: new Date('2026-06-02T00:00:00Z'),
+      schema,
+      uiSchema: {},
+    })
+    expect(compiled.ajv({ full_name: 'ABC-123' })).toBe(true)
+    expect(compiled.ajv({ full_name: 'abc!' })).toBe(false)
   })
 })
