@@ -8,7 +8,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
-import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminCustomerUserLookup'
+import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 
 export const metadata = {}
 

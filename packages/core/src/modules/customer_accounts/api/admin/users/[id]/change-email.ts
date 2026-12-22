@@ -14,7 +14,7 @@ import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminCustomerUserLookup'
+import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { adminChangeEmailSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import {
   CustomerUserService,

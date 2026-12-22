@@ -8,7 +8,7 @@ import { CustomerUserRole, CustomerUserSession } from '@open-mercato/core/module
 import { adminUpdateUserSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runAdminMutation } from '@open-mercato/core/modules/customer_accounts/lib/adminMutation'
-import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminCustomerUserLookup'
+import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 
 export const metadata = {}
 

@@ -12,7 +12,7 @@ The admin customer-user list already follows the organization switcher (#5574), 
 
 ## Proposed Solution and Architecture
 
-A shared helper, `lib/adminCustomerUserLookup.ts`, loads the customer user for every detail route:
+A shared helper, `findAdminScopedCustomerUser` in `lib/adminOrganizationScope.ts`, loads the customer user for every detail route:
 
 1. Resolve the request scope with `resolveOrganizationScopeForRequest` (tenant + selected organization and descendants, or every accessible organization under "All organizations").
 2. Write routes pass `mutation: true`. When the resolver flags `selectionRejected` (an explicit selection the caller may not use), a write answers 403 before any record lookup instead of running within the resolver fallback scope. Reads keep the fallback, following `.ai/lessons/organization-scoped-routes-must-resolve-request-selection.md`.
@@ -40,7 +40,7 @@ No entity changes.
 
 ## Implementation and Coverage
 
-1. `lib/adminCustomerUserLookup.ts` – shared scoped lookup, rejected-selection guard, target-organization feature re-check.
+1. `findAdminScopedCustomerUser` in `lib/adminOrganizationScope.ts` – shared scoped lookup, rejected-selection guard, target-organization feature re-check.
 2. Detail, update, delete, verify-email, send-reset-link, reset-password, change-email and session-revoke routes use the helper; writes pass `mutation: true`. `change-email` (added on `main` by #12643) also passes `includeDeleted: true`, so an anonymized user keeps answering 409 `customer_accounts.user_anonymized` and a deleted user 404.
 3. `PortalUserDetailPageClient.tsx` – role options from the target organization with loading/empty/error states and retry. Role options are requested only when the server-side `canManage` from #12695 allows management; a view-only actor sees the assigned roles without a loading state.
 4. Unit coverage: route tests for out-of-scope 404, selected/All-organizations access, missing view/manage grants (403, no writes), rejected selection (403 before lookup, no writes; reads keep the fallback); component tests for role failure, thrown request, successful-empty and organization change.
@@ -52,7 +52,7 @@ No entity changes.
 
 Out of scope: hiding write controls for view-only roles on the detail page (tracked in #10528 and delivered on `main` by #12695; this change keeps that behavior).
 
-Organization scope helpers: `lib/adminOrganizationScope.ts` (`resolveAdminTargetOrganization`, `resolveAdminRoleScope` from #12426) resolves a single organization, either the write target or the role scope. The scoped lookup must accept the same organization set as `GET /admin/users` (`filterIds`: the selected organization with its descendants, or every accessible organization), so it keeps using `resolveOrganizationScopeForRequest()` directly. Narrowing it to one organization would reintroduce #5577. The role picker calls `GET /admin/roles?organizationId=…`, which resolves through `resolveAdminRoleScope()`.
+Organization scope helpers: `resolveAdminTargetOrganization` and `resolveAdminRoleScope` in `lib/adminOrganizationScope.ts` (from #12426) resolve a single organization, either the write target or the role scope. `findAdminScopedCustomerUser` lives alongside them in `lib/adminOrganizationScope.ts`, but must accept the same organization set as `GET /admin/users` (`filterIds`: the selected organization with its descendants, or every accessible organization), so it calls `resolveOrganizationScopeForRequest()` directly instead of narrowing to one organization (which would reintroduce #5577). The role picker calls `GET /admin/roles?organizationId=…`, which resolves through `resolveAdminRoleScope()`.
 
 ## Risks & Impact Review
 
