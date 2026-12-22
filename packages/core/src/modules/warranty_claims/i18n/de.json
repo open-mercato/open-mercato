@@ -1032,6 +1032,8 @@
   "warranty_claims.timeline.creditMemoOrphaned": "Gutschrift erstellt, aber Verknüpfung fehlgeschlagen — manuelle Prüfung erforderlich",
   "warranty_claims.timeline.replacementOrderCreated": "Ersatzauftrag aus diesem Claim erstellt",
   "warranty_claims.timeline.replacementOrderOrphaned": "Ersatzauftrag erstellt, aber Verknüpfung fehlgeschlagen — manuelle Prüfung erforderlich",
+  "warranty_claims.timeline.returnDeliveryAmbiguous": "Zugestellte Rücksendung ({trackingNumber}) wurde nicht angewendet — mehrere Reklamationen teilen diese Sendungsnummer ({claimNumbers})",
+  "warranty_claims.timeline.returnDeliveryNotApplied": "Zugestellte Rücksendung ({trackingNumber}) wurde nicht angewendet — der Reklamationsstatus war {status}, als die Sendung ankam",
   "warranty_claims.timeline.salesReturnCreated": "Warenrücksendung aus dieser Reklamation erstellt",
   "warranty_claims.timeline.salesReturnOrphaned": "Warenrücksendung erstellt, aber Verknüpfung fehlgeschlagen — manuelle Prüfung erforderlich",
   "warranty_claims.timeline.slaPaused": "SLA pausiert",

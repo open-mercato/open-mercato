@@ -1701,6 +1701,7 @@
   "workflows.steps.types.WAIT_FOR_TIMER": "Auf Timer warten",
   "workflows.tasks.actions.claim": "Aufgabe übernehmen",
   "workflows.tasks.actions.complete": "Aufgabe abschließen",
+  "workflows.tasks.actions.openToComplete": "Zum Abschließen öffnen",
   "workflows.tasks.actions.reassign": "Neu zuweisen",
   "workflows.tasks.actions.unclaim": "Aufgabe freigeben",
   "workflows.tasks.actions.viewDetails": "Details anzeigen",
