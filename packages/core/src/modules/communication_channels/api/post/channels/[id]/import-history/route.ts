@@ -106,7 +106,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     return channelNotFoundResponse()
   }
   const { orgFilter, organizationId } = orgScope
-  const em = (container.resolve('em') as EntityManager).fork()
+  const em = container.resolve('em') as EntityManager
   const dscope = { tenantId: auth.tenantId as string, organizationId }
 
   // Per-user access guard — load the channel just to check ownership; the

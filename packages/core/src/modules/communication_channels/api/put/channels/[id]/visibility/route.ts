@@ -76,7 +76,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   }
   const { orgFilter, organizationId } = orgScope
 
-  const em = (container.resolve('em') as EntityManager).fork()
+  const em = container.resolve('em') as EntityManager
   const channel = await findOneWithDecryption(
     em,
     CommunicationChannel,

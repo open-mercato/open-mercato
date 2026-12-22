@@ -27,9 +27,11 @@ import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integr
  * 2. Real wrong-organization isolation: channels and a mapped thread created in
  *    organization B cannot be mutated/deleted/read by a multi-org admin whose
  *    selected org is A (all return 404, leaving org B records intact).
- * 3. Denied-organization / localized error boundaries: a principal lacking
- *    access to organization B gets 403 (`organization_outside_scope`) on
- *    `om_selected_org=B` and 404 (`Nie znaleziono kanału`) on default org A;
+ * 3. Denied-organization, feature-denied & localized error boundaries: a
+ *    principal lacking access to organization B gets 403
+ *    (`organization_outside_scope`) on `om_selected_org=B` and 404
+ *    (`Nie znaleziono kanału`) on default org A; a principal allowed in org B
+ *    without route features (`admin`, `assign`, `share_own_channel`) gets 403;
  *    malformed `om_selected_org` with `locale=pl` returns localized 400
  *    (`Nieprawidłowy zakres organizacji`).
  * 4. Allowed cross-organization write: the multi-org admin (home org A, ACL
@@ -45,10 +47,14 @@ test.describe('TC-CHANNEL-WRITE-ORG-SCOPE-001: channel write routes enforce sele
   const CHANNEL_FEATURES = [
     'communication_channels.view',
     'communication_channels.manage',
+    'communication_channels.admin',
+    'communication_channels.assign',
     'communication_channels.connect_user_channel',
+    'communication_channels.share_own_channel',
     'communication_channels.connect_tenant_channel',
     'communication_channels.channel.import_history',
     'communication_channels.channel.push.manage',
+    'communication_channels.channel.inbound_sources.manage',
   ]
 
   const routes: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [
@@ -135,12 +141,15 @@ test.describe('TC-CHANNEL-WRITE-ORG-SCOPE-001: channel write routes enforce sele
     let otherOrgRoleId: string | null = null
     let homeOnlyRoleId: string | null = null
     let multiOrgRoleId: string | null = null
+    let viewOnlyRoleId: string | null = null
     let otherOrgUserId: string | null = null
     let homeOnlyUserId: string | null = null
     let multiOrgUserId: string | null = null
+    let viewOnlyUserId: string | null = null
     let otherOrgToken: string | null = null
     let homeOnlyToken: string | null = null
     let multiOrgToken: string | null = null
+    let viewOnlyToken: string | null = null
     let otherPersonalChannelId: string | null = null
     let otherSharedChannelId: string | null = null
     let otherSharedToDeleteId: string | null = null
@@ -192,10 +201,21 @@ test.describe('TC-CHANNEL-WRITE-ORG-SCOPE-001: channel write routes enforce sele
         organizations: [homeOrgId, otherOrgId],
       })
 
+      viewOnlyRoleId = await createRoleFixture(request, superadminToken, {
+        name: `qa_ch_scope_view_only_${stamp}`,
+        tenantId,
+      })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: viewOnlyRoleId,
+        features: ['communication_channels.view'],
+        organizations: [otherOrgId],
+      })
+
       const password = `QaPass!${stamp}`
       const otherEmail = `qa-ch-scope-b-${stamp}@acme.com`
       const homeOnlyEmail = `qa-ch-scope-a-only-${stamp}@acme.com`
       const multiEmail = `qa-ch-scope-multi-${stamp}@acme.com`
+      const viewOnlyEmail = `qa-ch-scope-view-${stamp}@acme.com`
 
       otherOrgUserId = await createUserFixture(request, superadminToken, {
         email: otherEmail,
@@ -218,10 +238,18 @@ test.describe('TC-CHANNEL-WRITE-ORG-SCOPE-001: channel write routes enforce sele
         roles: [multiOrgRoleId],
         name: 'QA Channel Scope Multi Org User',
       })
+      viewOnlyUserId = await createUserFixture(request, superadminToken, {
+        email: viewOnlyEmail,
+        password,
+        organizationId: otherOrgId,
+        roles: [viewOnlyRoleId],
+        name: 'QA Channel Scope View Only User',
+      })
 
       otherOrgToken = await getAuthToken(request, otherEmail, password)
       homeOnlyToken = await getAuthToken(request, homeOnlyEmail, password)
       multiOrgToken = await getAuthToken(request, multiEmail, password)
+      viewOnlyToken = await getAuthToken(request, viewOnlyEmail, password)
 
       // Seed real channels and a mapped thread inside organization B.
       otherPersonalChannelId = await seedConnectedChannel(request, otherOrgToken, {
@@ -378,8 +406,31 @@ test.describe('TC-CHANNEL-WRITE-ORG-SCOPE-001: channel write routes enforce sele
         error: 'Nie znaleziono kanału',
       })
 
-      // 3. Allowed cross-org boundary: multi-org admin selecting org B can act on org B records.
+      // 2b. Feature-denied boundary: an actor allowed in org B but lacking route features is refused with 403.
       const orgBHeaders = { Cookie: `om_selected_org=${otherOrgId}` }
+      const featureDeniedChecks: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [
+        { method: 'DELETE', path: `/api/communication_channels/admin/channels/${otherSharedChannelId}` },
+        {
+          method: 'PUT',
+          path: `/api/communication_channels/threads/${otherThreadId}/assign`,
+          body: { assignedUserId: otherOrgUserId },
+        },
+        {
+          method: 'PUT',
+          path: `/api/communication_channels/channels/${otherSharedChannelId}/visibility`,
+          body: { visibility: 'shared' },
+        },
+      ]
+      for (const check of featureDeniedChecks) {
+        const res = await apiRequest(request, check.method, check.path, {
+          token: viewOnlyToken,
+          headers: orgBHeaders,
+          data: check.body,
+        })
+        expect(res.status(), `feature-denied ${check.method} ${check.path} should return 403`).toBe(403)
+      }
+
+      // 3. Allowed cross-org boundary: multi-org admin selecting org B can act on org B records.
       const allowedAssign = await apiRequest(
         request,
         'PUT',
@@ -387,13 +438,16 @@ test.describe('TC-CHANNEL-WRITE-ORG-SCOPE-001: channel write routes enforce sele
         {
           token: multiOrgToken,
           headers: orgBHeaders,
-          data: { assignedUserId: null },
+          data: { assignedUserId: otherOrgUserId },
         },
       )
       expect(
         allowedAssign.status(),
         'multi-org admin selecting org B should reassign org B thread (200)',
       ).toBe(200)
+      expect(await readJsonSafe<{ assignedUserId?: string | null }>(allowedAssign)).toMatchObject({
+        assignedUserId: otherOrgUserId,
+      })
 
       // Prove org B shared channel survived all wrong-org/denied attempts above, then delete it via org B selection.
       const allowedDelete = await apiRequest(
@@ -422,9 +476,11 @@ test.describe('TC-CHANNEL-WRITE-ORG-SCOPE-001: channel write routes enforce sele
       await deleteUserIfExists(request, superadminToken, otherOrgUserId)
       await deleteUserIfExists(request, superadminToken, homeOnlyUserId)
       await deleteUserIfExists(request, superadminToken, multiOrgUserId)
+      await deleteUserIfExists(request, superadminToken, viewOnlyUserId)
       await deleteRoleIfExists(request, superadminToken, otherOrgRoleId)
       await deleteRoleIfExists(request, superadminToken, homeOnlyRoleId)
       await deleteRoleIfExists(request, superadminToken, multiOrgRoleId)
+      await deleteRoleIfExists(request, superadminToken, viewOnlyRoleId)
       await deleteOrganizationIfExists(request, superadminToken, otherOrgId)
     }
   })

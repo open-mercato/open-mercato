@@ -88,7 +88,7 @@ export async function POST(req: Request): Promise<Response> {
     return channelNotFoundResponse()
   }
   const { orgFilter, organizationId } = orgScope
-  const em = (container.resolve('em') as EntityManager).fork()
+  const em = container.resolve('em') as EntityManager
   const channel = await findOneWithDecryption(
     em,
     CommunicationChannel,
