@@ -233,6 +233,10 @@ export const cartPromotionApplyRequestSchema = z
   .strict()
 export type CartPromotionApplyRequest = z.infer<typeof cartPromotionApplyRequestSchema>
 
+/** §10 `POST /current/request-approval`: no body field; the totals come from the server (G3). */
+export const cartRequestApprovalRequestSchema = z.object({}).strict()
+export type CartRequestApprovalRequest = z.infer<typeof cartRequestApprovalRequestSchema>
+
 /** `POST /current/merge` (Step 7.3, §10 "Merge a guest cart into the session's cart"). The
  * spec never states this body's exact shape (checked — only the route table's one-line
  * purpose exists) — `sourceToken` is the only thing that can possibly identify the guest
