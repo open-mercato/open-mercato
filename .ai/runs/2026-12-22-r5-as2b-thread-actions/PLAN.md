@@ -16,8 +16,8 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec rev 6.8: labels, opener assignment, join and erase rules, assign errors, AS2b proofs, changelog | inline | done | 0403a2c541 |
-| 2 | 2.1 | Staff open assigns the opener (RL-67) with the TC-ASSIST-002 fixture update | inline | done | pending |
-| 2 | 2.2 | Request schemas, staff assignee check, role labels, staff names, shared route helpers and locale keys | inline | todo | — |
+| 2 | 2.1 | Staff open assigns the opener (RL-67) with the TC-ASSIST-002 fixture update | inline | done | 16deac81b8 |
+| 2 | 2.2 | Request schemas, staff assignee check, role labels, staff names, shared route helpers and locale keys | inline | done | pending |
 | 2 | 2.3 | Join, leave and assign commands with the thread lookup, row lock and join path | inline | todo | — |
 | 2 | 2.4 | Staff message post command with the implicit join and race retry | inline | todo | — |
 | 2 | 2.5 | Join, leave, assign and messages routes with guards in the thread organization | inline | todo | — |
