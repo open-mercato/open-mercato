@@ -20,7 +20,11 @@ export const setup: ModuleSetupConfig = {
     superadmin: ['channel_ses.view', 'channel_ses.configure'],
     admin: ['channel_ses.view', 'channel_ses.configure'],
   },
-  async seedDefaults(ctx) {
+  async seedDefaults() {
+    ensureSesAdapterRegistered()
+    registerSesSystemEmailConfigResolver()
+  },
+  async applyIntegrationPresets(ctx) {
     ensureSesAdapterRegistered()
     registerSesSystemEmailConfigResolver()
     await applySesEnvPreset(ctx)

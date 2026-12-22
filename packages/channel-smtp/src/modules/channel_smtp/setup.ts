@@ -20,7 +20,11 @@ export const setup: ModuleSetupConfig = {
     superadmin: ['channel_smtp.view', 'channel_smtp.configure'],
     admin: ['channel_smtp.view', 'channel_smtp.configure'],
   },
-  async seedDefaults(ctx) {
+  async seedDefaults() {
+    ensureSmtpAdapterRegistered()
+    registerSmtpSystemEmailConfigResolver()
+  },
+  async applyIntegrationPresets(ctx) {
     ensureSmtpAdapterRegistered()
     registerSmtpSystemEmailConfigResolver()
     await applySmtpEnvPreset(ctx)

@@ -20,7 +20,11 @@ export const setup: ModuleSetupConfig = {
     superadmin: ['channel_resend.view', 'channel_resend.configure'],
     admin: ['channel_resend.view', 'channel_resend.configure'],
   },
-  async seedDefaults(ctx) {
+  async seedDefaults() {
+    ensureResendAdapterRegistered()
+    registerResendSystemEmailConfigResolver()
+  },
+  async applyIntegrationPresets(ctx) {
     ensureResendAdapterRegistered()
     registerResendSystemEmailConfigResolver()
     await applyResendEnvPreset(ctx)

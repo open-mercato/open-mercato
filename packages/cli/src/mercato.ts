@@ -30,6 +30,10 @@ import { createCliMaintenanceClient } from './lib/db/maintenance-client'
 import { isEncryptionPolicyServiceCommand, isHelpRequest, requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
 export { isHelpRequest } from './lib/cli-bootstrap-mode'
 import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
+import {
+  runModuleIntegrationPresets,
+  shouldApplyIntegrationEnvPresets,
+} from '@open-mercato/shared/modules/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled, resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { withSessionRevocationCommand } from './lib/revoke-all-sessions'
@@ -1469,7 +1473,13 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       for (const org of orgs) {
         const tenantId = String(org.tenant.id)
         const organizationId = String(org.id)
-        const seedCtx = { em: seedEm, tenantId, organizationId, container: seedContainer }
+        const seedCtx = {
+          em: seedEm,
+          tenantId,
+          organizationId,
+          container: seedContainer,
+          creationSource: 'seed-defaults' as const,
+        }
 
         console.log(`  🏢 org=${organizationId} tenant=${tenantId}`)
         for (const mod of modulesToSeed) {
@@ -1478,6 +1488,15 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             await runDatabaseTenantSetup(seedCtx, (context) => mod.setup!.seedDefaults!(context))
           }
         }
+
+        await runModuleIntegrationPresets({
+          modules: modulesToSeed,
+          context: seedCtx,
+          invoke: async (mod, hook, context) => {
+            console.log(`    🔌 ${mod.id} (integration preset)...`)
+            await runDatabaseTenantSetup(context, (dbContext) => hook(dbContext))
+          },
+        })
 
         const { ensureCustomRoleAcls } = await import('@open-mercato/core/modules/auth/lib/setup-app')
         await runDatabaseTenantSetup({ em: seedEm, tenantId, organizationId }, (context) => ensureCustomRoleAcls(context.em, tenantId, allModules))
@@ -2136,7 +2155,13 @@ async function runInit(parts: string[]): Promise<number> {
       const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
       const seedContainer = await runWithFreshDatabaseExecutionContext({ kind: 'maintenance', tenantId: null, source: 'cli', operation: 'seed-bootstrap' }, () => createRequestContainer())
       const seedEm = seedContainer.resolve('em') as any
-      const seedCtx = { em: seedEm, tenantId, organizationId: orgId, container: seedContainer }
+      const seedCtx = {
+        em: seedEm,
+        tenantId,
+        organizationId: orgId,
+        container: seedContainer,
+        creationSource: 'initialize' as const,
+      }
       for (const mod of allModules) {
         if (mod.setup?.seedDefaults) {
           console.log(`  📦 ${mod.id}...`)
@@ -2144,6 +2169,20 @@ async function runInit(parts: string[]): Promise<number> {
         }
       }
       console.log('✅ Module defaults seeded\n')
+
+      const presetModules = allModules.filter((mod) => typeof mod.setup?.applyIntegrationPresets === 'function')
+      if (presetModules.length > 0 && shouldApplyIntegrationEnvPresets(seedCtx)) {
+        console.log('🔌 Applying integration environment presets...')
+        await runModuleIntegrationPresets({
+          modules: presetModules,
+          context: seedCtx,
+          invoke: async (mod, hook, context) => {
+            console.log(`  📦 ${mod.id}...`)
+            await runDatabaseTenantSetup(context, (dbContext) => hook(dbContext))
+          },
+        })
+        console.log('✅ Integration environment presets applied\n')
+      }
 
       // Seed ACLs for custom roles created by app modules in seedDefaults.
       // ensureDefaultRoleAcls runs before seedDefaults (in setupTenantAndPrimaryUser),

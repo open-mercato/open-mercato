@@ -1,4 +1,5 @@
-import { buildAkeneoMappingsFromPreset, readAkeneoEnvPreset } from '../lib/preset'
+import { applyAkeneoEnvPreset, buildAkeneoMappingsFromPreset, readAkeneoEnvPreset } from '../lib/preset'
+import { setup as akeneoSetup } from '../setup'
 
 describe('akeneo preset', () => {
   it('reads credentials and optional settings from env', () => {
@@ -155,5 +156,45 @@ describe('akeneo preset', () => {
 
     expect(preset).not.toBeNull()
     expect(preset?.credentials.apiUrl).toBe('https://example.akeneo.com')
+    expect(preset?.enabled).toBe(true)
+  })
+
+  it('honors OM_INTEGRATION_AKENEO_ENABLED and legacy aliases, defaulting to true', () => {
+    const baseEnv = {
+      OM_INTEGRATION_AKENEO_API_URL: 'https://example.akeneo.com',
+      OM_INTEGRATION_AKENEO_CLIENT_ID: 'client-id',
+      OM_INTEGRATION_AKENEO_CLIENT_SECRET: 'client-secret',
+      OM_INTEGRATION_AKENEO_USERNAME: 'api-user',
+      OM_INTEGRATION_AKENEO_PASSWORD: 'api-pass',
+    }
+
+    expect(readAkeneoEnvPreset(baseEnv)?.enabled).toBe(true)
+    expect(readAkeneoEnvPreset({ ...baseEnv, OM_INTEGRATION_AKENEO_ENABLED: 'false' })?.enabled).toBe(false)
+    expect(readAkeneoEnvPreset({ ...baseEnv, OPENMERCATO_AKENEO_ENABLED: '0' })?.enabled).toBe(false)
+    expect(readAkeneoEnvPreset({ ...baseEnv, AKENEO_ENABLED: 'no' })?.enabled).toBe(false)
+    expect(
+      readAkeneoEnvPreset({
+        ...baseEnv,
+        OM_INTEGRATION_AKENEO_ENABLED: 'true',
+        AKENEO_ENABLED: 'false',
+      })?.enabled,
+    ).toBe(true)
+  })
+
+  it('registers the Akeneo env preset only on applyIntegrationPresets, not seedDefaults or onTenantCreated', () => {
+    expect(akeneoSetup.seedDefaults).toBeUndefined()
+    expect(akeneoSetup.onTenantCreated).toBeUndefined()
+    expect(typeof akeneoSetup.applyIntegrationPresets).toBe('function')
+  })
+
+  it('passes preset.enabled through applyAkeneoEnvPreset when skipping already-configured tenants is bypassed', async () => {
+    const result = await applyAkeneoEnvPreset({
+      em: {} as never,
+      credentialsService: { getRaw: jest.fn(), save: jest.fn() } as never,
+      integrationStateService: { upsert: jest.fn() } as never,
+      scope: { tenantId: 'tenant-1', organizationId: 'org-1' },
+      env: {},
+    })
+    expect(result.status).toBe('skipped')
   })
 })

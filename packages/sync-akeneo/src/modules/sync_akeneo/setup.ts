@@ -8,7 +8,7 @@ import { applyAkeneoEnvPreset } from './lib/preset'
 const logger = createLogger('sync_akeneo')
 
 export const setup: ModuleSetupConfig = {
-  async seedDefaults({ em, tenantId, organizationId, container }) {
+  async applyIntegrationPresets({ em, tenantId, organizationId, container }) {
     const credentialsService = container.resolve('integrationCredentialsService') as CredentialsService
     const integrationStateService = container.resolve('integrationStateService') as IntegrationStateService
     const integrationLogService = container.resolve('integrationLogService') as IntegrationLogService

@@ -15,17 +15,31 @@ export const setup: ModuleSetupConfig = {
     admin: ['gateway_tpay.view', 'gateway_tpay.configure'],
   },
 
-  async onTenantCreated({ em, organizationId, tenantId }) {
+  async applyIntegrationPresets({ em, container, organizationId, tenantId }) {
+    const scope = { tenantId, organizationId }
+    let result: Awaited<ReturnType<typeof applyTpayEnvPreset>>
     try {
-      await applyTpayEnvPreset({
+      result = await applyTpayEnvPreset({
         credentialsService: createCredentialsService(em),
         integrationStateService: createIntegrationStateService(em),
         integrationLogService: createIntegrationLogService(em),
-        scope: { tenantId, organizationId },
+        scope,
       })
     } catch (error) {
       getTelemetryRuntime()?.reportError(error, { module: 'gateway_tpay', code: 'gateway_tpay.preset_failed' })
       logger.warn('Failed to apply env preset during tenant setup', { err: error })
+      return
+    }
+    if (result.status === 'configured' && result.enabled) {
+      try {
+        await syncTpayReconciliationSchedule({ container, scope, enabled: true, onlyIfMissing: true })
+      } catch (error) {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'gateway_tpay',
+          code: 'gateway_tpay.reconciliation_schedule_failed',
+        })
+        logger.warn('Failed to register Tpay reconciliation schedule during tenant setup', { err: error })
+      }
     }
   },
 

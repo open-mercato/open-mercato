@@ -34,6 +34,7 @@ import {
   ONBOARDING_PROCESSING_LOCK_MS,
 } from '@open-mercato/onboarding/modules/onboarding/lib/provisioning-lease'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
+import { runModuleIntegrationPresets } from '@open-mercato/shared/modules/setup'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -51,7 +52,7 @@ const SEED_DEFAULTS_SLOW_AFTER_MS = 15_000
 
 async function runModuleSetupHook(args: {
   moduleId: string
-  phase: 'seedDefaults' | 'seedExamples'
+  phase: 'seedDefaults' | 'seedExamples' | 'applyIntegrationPresets'
   slowAfterMs: number
   run: () => Promise<void>
 }) {
@@ -366,10 +367,38 @@ async function handleGet(req: Request) {
               tenantId: resolvedTenantId,
               organizationId: resolvedOrganizationId,
               container: seedContainer,
+              creationSource: 'self-service',
             }),
           })),
         )
       }
+      await runModuleIntegrationPresets({
+        modules,
+        context: {
+          em,
+          tenantId: resolvedTenantId,
+          organizationId: resolvedOrganizationId,
+          container,
+          creationSource: 'self-service',
+        },
+        invoke: async (mod, hook) => {
+          activeLease.assertHeld()
+          await runBestEffortProvisioningStep(`applyIntegrationPresets:${mod.id}`, () =>
+            runOnboardingTenant(resolvedTenantId, async (seedContainer) => runModuleSetupHook({
+              moduleId: mod.id,
+              phase: 'applyIntegrationPresets',
+              slowAfterMs: SEED_DEFAULTS_SLOW_AFTER_MS,
+              run: () => hook({
+                em: seedContainer.resolve('em') as EntityManager,
+                tenantId: resolvedTenantId,
+                organizationId: resolvedOrganizationId,
+                container: seedContainer,
+                creationSource: 'self-service',
+              }),
+            })),
+          )
+        },
+      })
       const heldSince = await activeLease.release()
       if (!heldSince) throw new ProvisioningLeaseLostError()
       const completed = await service.markCompleted(request, {
