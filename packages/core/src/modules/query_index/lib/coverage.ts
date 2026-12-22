@@ -4,6 +4,7 @@ import { type Kysely, type Transaction, sql } from 'kysely'
 import { resolveEntityTableName as resolveFallbackEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import { currentDatabaseReadVisibilityKey } from '@open-mercato/shared/lib/db/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { customerProfileParentActive, isCustomerProfileEntityType } from './document'
 
 function resolveEntityTableName(em: EntityManager, entity: string): string {
   return resolveQueryIndexSourceTableMetadata(em, entity)?.table ?? resolveFallbackEntityTableName(em, entity)
@@ -690,6 +691,7 @@ async function refreshCoverageCounts(
   if (scopeOrg) baseQuery = baseQuery.where('b.organization_id' as any, '=', organizationId)
   if (scopeTenant) baseQuery = baseQuery.where('b.tenant_id' as any, '=', tenantId)
   if (!withDeleted && hasDeleted) baseQuery = baseQuery.where('b.deleted_at' as any, 'is', null as any)
+  if (!withDeleted && isCustomerProfileEntityType(entityType)) baseQuery = baseQuery.where(customerProfileParentActive('b'))
 
   let indexQuery = db
     .selectFrom('entity_indexes as ei' as any)

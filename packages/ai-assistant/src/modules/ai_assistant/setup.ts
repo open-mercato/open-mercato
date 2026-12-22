@@ -1,6 +1,6 @@
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { createHash } from 'node:crypto'
+import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { registerAiAssistantRetentionSchedule } from './lib/retention'
 
@@ -9,11 +9,6 @@ const logger = createLogger('ai_assistant')
 const PENDING_ACTION_CLEANUP_SCHEDULE_KEY = 'ai_assistant:pending-action-cleanup'
 const TOKEN_USAGE_PRUNE_SCHEDULE_KEY = 'ai_assistant:token-usage-prune'
 const AGENT_RUN_PRUNE_SCHEDULE_KEY = 'ai_assistant:agent-run-prune'
-
-function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
 
 const PENDING_ACTION_CLEANUP_SCHEDULE_ID = stableScheduleUuid(PENDING_ACTION_CLEANUP_SCHEDULE_KEY)
 const TOKEN_USAGE_PRUNE_SCHEDULE_ID = stableScheduleUuid(TOKEN_USAGE_PRUNE_SCHEDULE_KEY)

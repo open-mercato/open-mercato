@@ -9,6 +9,8 @@ import {
 } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import {
   registerTelemetryRuntime,
+  registerWorkerTelemetryStarter,
+  resetTelemetryObserversForTests,
   resetTelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -41,6 +43,7 @@ describe('runWorker', () => {
   afterEach(() => {
     jest.clearAllMocks()
     resetDeferredShutdownForTests()
+    resetTelemetryObserversForTests()
     resetTelemetryRuntime()
   })
 
@@ -307,5 +310,39 @@ describe('runWorker', () => {
     } finally {
       exitSpy.mockRestore()
     }
+  })
+
+  it('starts registered worker telemetry observers even when TELEMETRY_BACKEND is unset (APM-only mode) and single-flights concurrent workers', async () => {
+    const savedBackend = process.env.TELEMETRY_BACKEND
+    delete process.env.TELEMETRY_BACKEND
+    const starter = jest.fn(async () => {})
+    registerWorkerTelemetryStarter('apm', starter)
+    createQueueMock
+      .mockReturnValueOnce(buildFakeQueue('queue-apm-1'))
+      .mockReturnValueOnce(buildFakeQueue('queue-apm-2'))
+
+    try {
+      await Promise.all([
+        runWorker({ queueName: 'queue-apm-1', handler: async () => {}, background: true, gracefulShutdown: false }),
+        runWorker({ queueName: 'queue-apm-2', handler: async () => {}, background: true, gracefulShutdown: false }),
+      ])
+      expect(starter).toHaveBeenCalledTimes(1)
+      expect(starter).toHaveBeenCalledWith({ role: 'worker' })
+    } finally {
+      if (savedBackend === undefined) delete process.env.TELEMETRY_BACKEND
+      else process.env.TELEMETRY_BACKEND = savedBackend
+    }
+  })
+
+  it('propagates fatal worker telemetry starter errors and aborts worker startup', async () => {
+    const fatal = new Error('apm starter fatal policy error')
+    registerWorkerTelemetryStarter('apm', async () => {
+      throw fatal
+    })
+
+    await expect(
+      runWorker({ queueName: 'queue-apm-fatal', handler: async () => {}, background: true, gracefulShutdown: false }),
+    ).rejects.toBe(fatal)
+    expect(createQueueMock).not.toHaveBeenCalled()
   })
 })

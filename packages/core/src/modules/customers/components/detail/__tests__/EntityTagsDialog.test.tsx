@@ -34,9 +34,11 @@ jest.mock('@open-mercato/ui/backend/messages', () => ({
   SendObjectMessageDialog: () => null,
 }))
 
-jest.mock('../ManageTagsDialog', () => ({
-  ManageTagsDialog: ({ open }: { open: boolean }) => (open ? <div>manage-tags-dialog</div> : null),
-}))
+const mockLoadManager = jest.fn()
+jest.mock('../ManageTagsDialog', () => {
+  mockLoadManager()
+  return jest.requireActual('../ManageTagsDialog')
+})
 
 // Mirrors `REMOTE_CATEGORY_PAGE_SIZE` in the dialog. A page that comes back
 // with this many entries is the only "there may be more" signal the load-more
@@ -62,6 +64,7 @@ function makeLabelEntries(count: number) {
 
 describe('EntityTagsDialog', () => {
   beforeEach(() => {
+    mockLoadManager.mockClear()
     apiCallMock.mockReset()
     readApiResultOrThrowMock.mockReset()
     apiCallMock.mockImplementation((url: string) => {
@@ -139,25 +142,48 @@ describe('EntityTagsDialog', () => {
     readApiResultOrThrowMock.mockResolvedValue({ items: [], assignedIds: [] })
   })
 
-  it('opens tag settings from the manage-tags modal header', async () => {
+  it.each(['person', 'company'] as const)('leaves the %s editor unloaded without management access', async (entityType) => {
     await act(async () => {
       renderWithProviders(
         <EntityTagsDialog
           open
           onClose={jest.fn()}
-          entityId="person-1"
-          entityType="person"
+          entityId="record-1"
+          entityType={entityType}
+          entityOrganizationId="org-1"
+          entityData={{}}
+          canManageSettings={false}
+        />,
+      )
+    })
+    expect(screen.queryByRole('button', { name: 'Tag settings' })).not.toBeInTheDocument()
+    expect(mockLoadManager).not.toHaveBeenCalled()
+  })
+
+  it.each(['person', 'company'] as const)('opens %s settings on demand and returns focus on Escape', async (entityType) => {
+    await act(async () => {
+      renderWithProviders(
+        <EntityTagsDialog
+          open
+          onClose={jest.fn()}
+          entityId="record-1"
+          entityType={entityType}
           entityOrganizationId="org-1"
           entityData={{}}
         />,
       )
     })
 
+    expect(mockLoadManager).not.toHaveBeenCalled()
     expect(screen.getAllByRole('button', { name: 'Tag settings' })).toHaveLength(1)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Tag settings' }))
-
-    expect(screen.getByText('manage-tags-dialog')).toBeInTheDocument()
+    const opener = screen.getByRole('button', { name: 'Tag settings' })
+    opener.focus()
+    fireEvent.click(opener)
+    const editor = await screen.findByRole('button', { name: 'New category' })
+    fireEvent.keyDown(editor, { key: 'Escape' })
+    await waitFor(() => expect(opener).toHaveFocus())
+    expect(screen.queryByRole('button', { name: 'New category' })).not.toBeInTheDocument()
   })
 
   it('filters options within the active category and keeps the category model scoped', async () => {

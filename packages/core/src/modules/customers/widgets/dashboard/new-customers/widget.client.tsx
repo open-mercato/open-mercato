@@ -124,8 +124,9 @@ const CustomerNewCustomersWidget: React.FC<DashboardWidgetComponentProps<Custome
   }, [hydrated, onRefreshStateChange, t])
 
   React.useEffect(() => {
+    if (mode !== 'view') return
     refresh().catch(() => {})
-  }, [refresh, refreshToken])
+  }, [mode, refresh, refreshToken])
 
   if (mode === 'settings') {
     return (
