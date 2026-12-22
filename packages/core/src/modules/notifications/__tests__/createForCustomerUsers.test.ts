@@ -19,6 +19,10 @@ jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
   invalidateCrudCache: jest.fn().mockResolvedValue(undefined),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => `translated:${key}` }),
+}))
+
 const tenantId = '7f4c85ef-f8f7-4e53-9df1-42e95bd8d48e'
 const organizationId = '4a2f3c1e-6b7d-4e8f-9a0b-1c2d3e4f5a6b'
 const customerUserId = '9d1e2f3a-4b5c-4d6e-8f70-112233445566'
@@ -81,6 +85,7 @@ describe('notificationService.createForCustomerUsers', () => {
     )
 
     expect(notifications).toHaveLength(1)
+    expect(notifications[0]).toMatchObject({ id: `note-${customerUserId}`, recipientUserId: customerUserId })
     expect(getScopedCustomerUserRecipientIds).toHaveBeenCalledWith(expect.anything(), tenantId, organizationId, [customerUserId])
     expect(em.create).toHaveBeenCalledWith(
       expect.anything(),
@@ -110,6 +115,31 @@ describe('notificationService.createForCustomerUsers', () => {
     )
   })
 
+  it('returns and announces the refreshed row when the group key matches an active entry', async () => {
+    const em = buildEm()
+    const existing = { id: 'existing-note', recipientUserId: customerUserId, status: 'read' }
+    em.findOne.mockResolvedValue(existing)
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const service = createNotificationService({ em: em as never, eventBus })
+
+    const notifications = await service.createForCustomerUsers!(
+      { ...baseInput, recipientCustomerUserIds: [customerUserId], groupKey: 'booking-1' },
+      ctx,
+    )
+
+    expect(notifications).toEqual([existing])
+    expect(existing).toMatchObject({ status: 'unread', channels: ['in_app'] })
+    expect(em.create).not.toHaveBeenCalled()
+    expect(eventBus.emit).toHaveBeenCalledWith(
+      NOTIFICATION_SSE_EVENTS.CREATED,
+      expect.objectContaining({
+        recipientUserId: customerUserId,
+        notification: expect.objectContaining({ id: 'existing-note' }),
+      }),
+      expect.objectContaining({ tenantId, organizationId }),
+    )
+  })
+
   it('does not attempt channel delivery', async () => {
     const em = buildEm()
     const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
@@ -133,7 +163,10 @@ describe('notificationService.createForCustomerUsers', () => {
 
     await expect(
       service.createForCustomerUsers!({ ...baseInput, recipientCustomerUserIds: [customerUserId, recipientId] }, ctx),
-    ).rejects.toMatchObject({ status: 404 })
+    ).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'translated:notifications.error.recipientNotFound' },
+    })
 
     expect(em.create).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()

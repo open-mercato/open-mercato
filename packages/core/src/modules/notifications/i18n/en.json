@@ -18,6 +18,7 @@
   "notifications.error.actionForbidden": "You are not allowed to run this notification action",
   "notifications.error.load": "Failed to load notifications",
   "notifications.error.markAllRead": "Could not mark notifications as read. Please try again.",
+  "notifications.error.recipientNotFound": "Notification recipient not found",
   "notifications.filters.actionRequired": "Action Required",
   "notifications.filters.all": "All",
   "notifications.filters.unread": "Unread",

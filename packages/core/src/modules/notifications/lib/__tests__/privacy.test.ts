@@ -164,6 +164,39 @@ describe('notificationsPrivacyHandler', () => {
     expect(nativeDelete).toHaveBeenCalledWith(NotificationPreference, { id: { $in: ['pref-1'] }, tenantId })
   })
 
+  it('declares customer portal users as subjects of the notifications data class', () => {
+    expect(privacy.dataClasses?.[0]).toMatchObject({
+      subjectKinds: ['auth:user', 'customer_accounts:user'],
+      identifierKinds: ['user_id', 'portal_user_id'],
+    })
+  })
+
+  it('counts, exports and erases portal bell entries of a customer user', async () => {
+    findWithDecryptionMock.mockImplementation(async (_em, entity) =>
+      entity === Notification
+        ? [{ id: 'notif-1', recipientUserId: userId, titleVariables: { guest: 'Ada' }, tenantId, organizationId: orgId }]
+        : [],
+    )
+    const nativeDelete = jest.fn().mockResolvedValue(1)
+    const handler = createNotificationsPrivacyHandler({ nativeDelete } as any)
+    const request = {
+      scope: { tenantId, organizationId: orgId },
+      subject: { kind: 'customer_accounts:user', id: userId },
+      lookup: {},
+    }
+
+    expect(await handler.countSubject!(request)).toEqual({ sections: [{ key: 'notifications', records: 1 }], files: 0 })
+    const exported = await handler.exportSubject(request)
+    expect(exported.sections).toEqual([
+      { key: 'notifications', records: [expect.objectContaining({ id: 'notif-1', titleVariables: { guest: 'Ada' } })] },
+    ])
+    const erased = await handler.eraseSubject!(request, { dryRun: false })
+    expect(erased.deletedRefs).toEqual([
+      { entityType: 'notifications:notification', recordId: 'notif-1', organizationId: orgId },
+    ])
+    expect(nativeDelete).toHaveBeenCalledWith(Notification, { id: { $in: ['notif-1'] }, tenantId })
+  })
+
   it('ignores non-matching subject kinds without querying', async () => {
     const handler = createNotificationsPrivacyHandler({} as any)
     const res = await handler.eraseSubject!(

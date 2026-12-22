@@ -18,6 +18,7 @@
   "notifications.error.actionForbidden": "No tienes permiso para ejecutar esta acción de notificación",
   "notifications.error.load": "No se pudieron cargar las notificaciones",
   "notifications.error.markAllRead": "No se pudieron marcar las notificaciones como leídas. Inténtalo de nuevo.",
+  "notifications.error.recipientNotFound": "No se encontró el destinatario de la notificación",
   "notifications.filters.actionRequired": "Acción requerida",
   "notifications.filters.all": "Todas",
   "notifications.filters.unread": "No leídas",

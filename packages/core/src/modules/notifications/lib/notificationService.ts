@@ -115,6 +115,13 @@ async function assertNotificationRecipientsInScope(
   }
 }
 
+async function customerRecipientNotFound(): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  return new CrudHttpError(404, {
+    error: translate('notifications.error.recipientNotFound', 'Notification recipient not found'),
+  })
+}
+
 async function assertCustomerUserRecipientsInScope(
   em: EntityManager,
   recipientCustomerUserIds: string[],
@@ -122,7 +129,7 @@ async function assertCustomerUserRecipientsInScope(
 ): Promise<void> {
   const organizationId = normalizeOrgScope(ctx.organizationId)
   if (!organizationId) {
-    throw new CrudHttpError(404, { error: 'Notification recipient not found' })
+    throw await customerRecipientNotFound()
   }
   const scopedRecipientIds = await getScopedCustomerUserRecipientIds(
     getDb(em),
@@ -132,7 +139,7 @@ async function assertCustomerUserRecipientsInScope(
   )
 
   if (scopedRecipientIds.length !== recipientCustomerUserIds.length) {
-    throw new CrudHttpError(404, { error: 'Notification recipient not found' })
+    throw await customerRecipientNotFound()
   }
 }
 
@@ -608,7 +615,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       await writeEm.transactional(async (tx) => {
         await assertCustomerUserRecipientsInScope(tx, uniqueRecipientIds, ctx)
         for (const recipientId of uniqueRecipientIds) {
-          const notification = await createOrRefreshNotification(tx, content, recipientId, ctx, channels)
+          const { notification } = await createOrRefreshNotification(tx, content, recipientId, ctx, channels)
           notifications.push(notification)
         }
         await tx.flush()

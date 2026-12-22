@@ -18,6 +18,7 @@
   "notifications.error.actionForbidden": "Nie masz uprawnień do wykonania tej akcji powiadomienia",
   "notifications.error.load": "Nie udało się załadować powiadomień",
   "notifications.error.markAllRead": "Nie udało się oznaczyć powiadomień jako przeczytane. Spróbuj ponownie.",
+  "notifications.error.recipientNotFound": "Nie znaleziono odbiorcy powiadomienia",
   "notifications.filters.actionRequired": "Wymagana akcja",
   "notifications.filters.all": "Wszystkie",
   "notifications.filters.unread": "Nieprzeczytane",

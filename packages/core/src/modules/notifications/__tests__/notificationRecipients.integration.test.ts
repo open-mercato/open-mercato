@@ -4,9 +4,12 @@ import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { Notification, NotificationTypeOverride } from '../data/entities'
+import { Notification, NotificationPreference, NotificationTypeOverride } from '../data/entities'
+import { NOTIFICATION_SSE_EVENTS } from '../lib/events'
 import { createNotificationService } from '../lib/notificationService'
+import { createNotificationsPrivacyHandler } from '../lib/privacy'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -26,7 +29,9 @@ describeWithPostgres('notification recipient scope against PostgreSQL', () => {
       driver: PostgreSqlDriver,
       debug: ['query'],
       logger: (statement) => statements.push(statement),
-      entities: [Notification, NotificationTypeOverride, User, Role, UserRole, UserAcl, RoleAcl],
+      entities: [
+        Notification, NotificationPreference, NotificationTypeOverride, User, Role, UserRole, UserAcl, RoleAcl, CustomerUser,
+      ],
       host: postgres.getHost(),
       port: postgres.getMappedPort(5432),
       dbName: 'notifications',
@@ -137,4 +142,107 @@ describeWithPostgres('notification recipient scope against PostgreSQL', () => {
     const rows = await orm.em.fork().find(Notification, { tenantId, organizationId, type })
     expect(rows.map((row) => row.recipientUserId).sort()).toEqual([allowed.id, restrictedAdmin.id].sort())
   }, 30_000)
+
+  describe('portal bell entries for customer users', () => {
+    const type = 'test.portal'
+    const content = { type, titleKey: 'test.portal.title', sourceModule: 'notifications' }
+
+    async function seedCustomerUsers() {
+      if (!orm) throw new Error('[internal] PostgreSQL test ORM unavailable')
+      const em = orm.em.fork()
+      const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+      const createCustomerUser = (overrides: Partial<CustomerUser> = {}) => {
+        const id = randomUUID()
+        return em.create(CustomerUser, {
+          id, ...scope, email: `${id}@example.test`, emailHash: id, displayName: id, ...overrides,
+        } as CustomerUser)
+      }
+      const users = {
+        recipient: createCustomerUser(),
+        otherRecipient: createCustomerUser(),
+        foreignOrganization: createCustomerUser({ organizationId: randomUUID() }),
+        foreignTenant: createCustomerUser({ tenantId: randomUUID() }),
+        foreignTenantAndOrganization: createCustomerUser({ tenantId: randomUUID(), organizationId: randomUUID() }),
+        deleted: createCustomerUser({ deletedAt: new Date() }),
+        inactive: createCustomerUser({ isActive: false }),
+      }
+      const staff = em.create(User, { ...scope, email: `${randomUUID()}@example.test` })
+      await em.flush()
+      const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+      const service = createNotificationService({ em, eventBus })
+      const recipientRows = async (recipientIds: string[]) =>
+        orm!.em.fork().find(Notification, { recipientUserId: { $in: recipientIds } })
+      return { em, scope, users: { ...users, staff }, eventBus, service, recipientRows }
+    }
+
+    it.each([
+      'foreignOrganization',
+      'foreignTenant',
+      'foreignTenantAndOrganization',
+      'deleted',
+      'inactive',
+      'staff',
+    ] as const)('rejects a valid recipient mixed with a %s one before writing or announcing anything', async (kind) => {
+      const { scope, users, eventBus, service, recipientRows } = await seedCustomerUsers()
+      const recipientCustomerUserIds = [users.recipient.id, users[kind].id]
+
+      await expect(
+        service.createForCustomerUsers!({ ...content, recipientCustomerUserIds }, scope),
+      ).rejects.toMatchObject({ status: 404 })
+
+      expect(await recipientRows(recipientCustomerUserIds)).toEqual([])
+      expect(eventBus.emit).not.toHaveBeenCalled()
+    })
+
+    it('writes one row per valid recipient and addresses the live events to them', async () => {
+      const { scope, users, eventBus, service, recipientRows } = await seedCustomerUsers()
+      const recipientCustomerUserIds = [users.recipient.id, users.otherRecipient.id]
+
+      const created = await service.createForCustomerUsers!({ ...content, recipientCustomerUserIds }, scope)
+
+      const rows = await recipientRows(recipientCustomerUserIds)
+      expect(rows.map((row) => row.id).sort()).toEqual(created.map((row) => row.id).sort())
+      expect(rows).toHaveLength(2)
+      for (const row of rows) expect(row).toMatchObject({ ...scope, channels: ['in_app'], status: 'unread' })
+      expect(eventBus.emit).toHaveBeenCalledWith(
+        NOTIFICATION_SSE_EVENTS.BATCH_CREATED,
+        expect.objectContaining({ ...scope, recipientUserIds: recipientCustomerUserIds, count: 2 }),
+        expect.anything(),
+      )
+    })
+
+    it('exports and erases only the requested customer user inside the requested scope', async () => {
+      const { em, scope, users, service, recipientRows } = await seedCustomerUsers()
+      await service.createForCustomerUsers!(
+        {
+          ...content,
+          titleVariables: { guest: 'Ada' },
+          recipientCustomerUserIds: [users.recipient.id, users.otherRecipient.id],
+        },
+        scope,
+      )
+      const handler = createNotificationsPrivacyHandler(em)
+      const subject = { kind: 'customer_accounts:user', id: users.recipient.id }
+      const request = { scope, subject, lookup: {} }
+
+      const exported = await handler.exportSubject(request)
+      expect(exported.sections).toEqual([
+        { key: 'notifications', records: [expect.objectContaining({ titleVariables: { guest: 'Ada' } })] },
+      ])
+
+      for (const foreignScope of [
+        { ...scope, organizationId: randomUUID() },
+        { ...scope, tenantId: randomUUID() },
+      ]) {
+        const foreignRequest = { ...request, scope: foreignScope }
+        expect((await handler.exportSubject(foreignRequest)).sections).toEqual([])
+        expect((await handler.eraseSubject!(foreignRequest, { dryRun: false })).deleted).toBe(0)
+      }
+      expect(await recipientRows([users.recipient.id])).toHaveLength(1)
+
+      expect((await handler.eraseSubject!(request, { dryRun: false })).deleted).toBe(1)
+      expect(await recipientRows([users.recipient.id])).toEqual([])
+      expect(await recipientRows([users.otherRecipient.id])).toHaveLength(1)
+    })
+  })
 })
