@@ -111,39 +111,18 @@ export async function executeAction(
   }
 
   const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
-  const claimedFromStatus = await em.transactional(async (transaction) => {
-    if (!await lockActiveProposal(transaction, action.proposalId, scope)) return null
-    return claimActionForExecution(transaction, action, ctx)
-  })
-  if (!claimedFromStatus) {
-    return { success: false, error: 'Action already processed', statusCode: 409 }
+  let freshAction: InboxProposalAction | null
+  try {
+    freshAction = await em.transactional(async (transaction) => {
+      if (!await lockActiveProposal(transaction, action.proposalId, scope)) return null
+      return claimActionForExecution(transaction, action, checkedFeatures, ctx)
+    })
+  } catch (err) {
+    if (err instanceof ClaimRefusedError) return err.result
+    throw err
   }
-
-  const freshAction = await findOneWithDecryption(
-    em,
-    InboxProposalAction,
-    {
-      id: action.id,
-      proposalId: action.proposalId,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      status: 'processing',
-      deletedAt: null,
-    },
-    undefined,
-    { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-  )
   if (!freshAction) {
-    return { success: false, error: 'Action not found', statusCode: 404 }
-  }
-
-  if (!haveSameFeatures(checkedFeatures, getRequiredFeaturesForAction(freshAction))) {
-    try {
-      await ensureUserCanExecuteAction(freshAction, ctx)
-    } catch (err) {
-      await releaseClaim(em, action, claimedFromStatus, ctx)
-      return toPermissionFailure(err)
-    }
+    return { success: false, error: 'Action already processed', statusCode: 409 }
   }
 
   let result: TypeExecutionResult
@@ -152,16 +131,6 @@ export async function executeAction(
       // A retry after a committed action only finishes its outstanding bookkeeping.
       result = { createdEntityId: freshAction.createdEntityId, createdEntityType: freshAction.createdEntityType }
     } else {
-      const errors = await findWithDecryption(
-        em, InboxDiscrepancy,
-        { ...scope, proposalId: action.proposalId, actionId: action.id, severity: 'error', resolved: false, deletedAt: null },
-        undefined, scope,
-      )
-      const blocked = getActionBlockReason(freshAction, errors)
-      if (blocked) {
-        await releaseClaim(em, action, claimedFromStatus, ctx)
-        return { success: false, skipped: true, error: blocked, statusCode: 422 }
-      }
       result = await executeByType(freshAction, ctx)
     }
   } catch (err) {
@@ -576,9 +545,8 @@ export async function ensureUserCanExecuteAction(action: InboxProposalAction, ct
 }
 
 function toPermissionFailure(err: unknown): ExecutionResult {
-  const message = err instanceof Error ? err.message : 'Unable to verify permissions'
   if (err instanceof ExecutionError) {
-    return { success: false, error: message, statusCode: err.statusCode }
+    return { success: false, error: err.message, statusCode: err.statusCode }
   }
   getTelemetryRuntime()?.reportError(err, {
     module: 'inbox_ops', code: 'inbox_ops.action_permission_check_failed',
@@ -586,7 +554,7 @@ function toPermissionFailure(err: unknown): ExecutionResult {
   logger.error('Failed to verify permissions for an inbox action', {
     errorType: err instanceof Error ? err.name : typeof err,
   })
-  return { success: false, error: message, statusCode: 503 }
+  return { success: false, error: 'Unable to verify permissions', statusCode: 503 }
 }
 
 function haveSameFeatures(left: string[], right: string[]): boolean {
@@ -595,97 +563,89 @@ function haveSameFeatures(left: string[], right: string[]): boolean {
   return left.every((feature) => rightSet.has(feature))
 }
 
+class ClaimRefusedError extends Error {
+  constructor(readonly result: ExecutionResult) {
+    super('[internal] Action claim refused')
+  }
+}
+
 async function claimActionForExecution(
-  em: EntityManager,
+  transaction: EntityManager,
   action: InboxProposalAction,
+  checkedFeatures: string[],
   ctx: ExecutionContext,
-): Promise<InboxActionStatus | null> {
+): Promise<InboxProposalAction | null> {
+  const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
   const isDocument = action.actionType === 'create_order' || action.actionType === 'create_quote'
   const staleBefore = new Date(Date.now() - SALES_CLAIM_TIMEOUT_MS)
+  let claimed = 0
   if (action.status === 'executed' && action.executionError && action.createdEntityId) {
-    const claimed = await em.nativeUpdate(InboxProposalAction, {
-      id: action.id, proposalId: action.proposalId, tenantId: ctx.tenantId, organizationId: ctx.organizationId,
+    claimed = await transaction.nativeUpdate(InboxProposalAction, {
+      id: action.id, proposalId: action.proposalId, ...scope,
       deletedAt: null, status: 'executed', executionError: action.executionError, createdEntityId: action.createdEntityId,
       ...(action.executionError === RECONCILING && { updatedAt: { $lt: staleBefore } }),
     }, { status: 'processing', updatedAt: new Date() })
-    return claimed ? 'executed' : null
-  }
-  if (action.status === 'processing' && isDocument) {
+  } else if (action.status === 'processing' && isDocument) {
     // A linked form owns the reservation until it supplies a receipt or releases
     // after a definite refusal. Its draft timestamp is not an execution lease.
-    const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
     const current = await findOneWithDecryption(
-      em, InboxProposalAction,
+      transaction, InboxProposalAction,
       { id: action.id, proposalId: action.proposalId, ...scope, status: 'processing', deletedAt: null },
       { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE }, scope,
     )
     if (!current || current.metadata?.externalReservation) return null
-    const claimed = await em.nativeUpdate(InboxProposalAction, {
-      id: action.id, proposalId: action.proposalId, tenantId: ctx.tenantId, organizationId: ctx.organizationId,
+    claimed = await transaction.nativeUpdate(InboxProposalAction, {
+      id: action.id, proposalId: action.proposalId, ...scope,
       deletedAt: null, status: 'processing', updatedAt: { $lt: staleBefore },
     }, { updatedAt: new Date() })
-    return claimed ? 'processing' : null
-  }
-  const candidateStatuses = ACTION_EXECUTABLE_STATUSES.includes(action.status)
-    ? [action.status, ...ACTION_EXECUTABLE_STATUSES.filter((status) => status !== action.status)]
-    : ACTION_EXECUTABLE_STATUSES
-  for (const candidateStatus of candidateStatuses) {
-    const claimed = await em.nativeUpdate(
+  } else {
+    claimed = await transaction.nativeUpdate(
       InboxProposalAction,
       {
         id: action.id,
         proposalId: action.proposalId,
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-        status: candidateStatus,
+        ...scope,
+        status: { $in: ACTION_EXECUTABLE_STATUSES },
         deletedAt: null,
       },
-      { status: 'processing', updatedAt: new Date() },
+      {
+        status: 'processing',
+        executionError: null,
+        updatedAt: new Date(),
+      },
     )
-    if (claimed > 0) return candidateStatus
   }
-  return null
-}
+  if (claimed === 0) return null
 
-async function releaseClaim(
-  em: EntityManager,
-  action: InboxProposalAction,
-  claimedFromStatus: InboxActionStatus,
-  ctx: ExecutionContext,
-): Promise<void> {
-  const restoreClaimedStatus = (manager: EntityManager) => manager.nativeUpdate(
+  const claimedAction = await findOneWithDecryption(
+    transaction,
     InboxProposalAction,
-    {
-      id: action.id,
-      proposalId: action.proposalId,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      status: 'processing',
-      deletedAt: null,
-    },
-    { status: claimedFromStatus },
+    { id: action.id, proposalId: action.proposalId, ...scope, deletedAt: null },
+    undefined,
+    scope,
   )
-  try {
-    await restoreClaimedStatus(em)
-    return
-  } catch (error) {
-    reportClaimReleaseFailure(error, action.id)
+  if (!claimedAction) {
+    throw new ClaimRefusedError({ success: false, error: 'Action not found', statusCode: 404 })
   }
-  try {
-    await restoreClaimedStatus(ctx.em.fork())
-  } catch (error) {
-    reportClaimReleaseFailure(error, action.id)
+  if (!haveSameFeatures(checkedFeatures, getRequiredFeaturesForAction(claimedAction))) {
+    try {
+      await ensureUserCanExecuteAction(claimedAction, ctx)
+    } catch (err) {
+      throw new ClaimRefusedError(toPermissionFailure(err))
+    }
   }
-}
-
-function reportClaimReleaseFailure(error: unknown, actionId: string): void {
-  getTelemetryRuntime()?.reportError(error, {
-    module: 'inbox_ops', code: 'inbox_ops.action_claim_release_failed',
-  })
-  logger.error('[internal] Failed to release an action claim after a permission check', {
-    actionId,
-    errorType: error instanceof Error ? error.name : typeof error,
-  })
+  if (!(claimedAction.createdEntityId && claimedAction.createdEntityType)) {
+    const errors = await findWithDecryption(
+      transaction, InboxDiscrepancy,
+      { ...scope, proposalId: action.proposalId, actionId: action.id, severity: 'error', resolved: false, deletedAt: null },
+      undefined, scope,
+    )
+    const blocked = getActionBlockReason(claimedAction, errors)
+    if (blocked) {
+      throw new ClaimRefusedError({ success: false, skipped: true, error: blocked, statusCode: 422 })
+    }
+  }
+  return claimedAction
 }
 
 function resolveEntityClassInternal(

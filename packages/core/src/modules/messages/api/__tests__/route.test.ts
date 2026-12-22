@@ -49,6 +49,7 @@ jest.mock('@open-mercato/core/modules/messages/lib/externalEmailBudget', () => (
 }))
 
 jest.mock('@open-mercato/core/modules/messages/lib/message-types-registry', () => ({
+  getAllMessageTypes: jest.fn(() => []),
   getMessageType: jest.fn(),
 }))
 

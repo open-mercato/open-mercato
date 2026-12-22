@@ -277,6 +277,24 @@ export function createCliBundlePlugins(
   return [createClientOnlyStubPlugin(), aliasPlugin, externalNonJsonPlugin]
 }
 
+const CLI_BUNDLE_EMPTY_ASSET_EXTENSIONS = [
+  '.svg', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',
+  '.css', '.scss', '.sass', '.less',
+] as const
+
+/**
+ * esbuild loaders for every CLI/worker/scheduler bundle of app sources. Next.js
+ * accepts image, font and stylesheet imports in module components, so the same
+ * files must bundle here too (#12430). These processes never render those
+ * components, so each asset becomes an empty module; that also keeps esbuild
+ * from writing a stray `.css` file next to the compiled registry.
+ */
+export const CLI_BUNDLE_LOADERS: Record<string, 'json' | 'empty'> = {
+  '.json': 'json',
+  ...Object.fromEntries(CLI_BUNDLE_EMPTY_ASSET_EXTENSIONS.map((extension) => [extension, 'empty' as const])),
+}
+
 const DYNAMIC_LOADER_CACHE_VERSION = 6
 
 type DynamicLoaderCacheMetadata = {
@@ -622,8 +640,7 @@ async function compileAppSourceFileWithActiveEsbuild(
     plugins: createCliBundlePlugins(appRoot, {
       onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
     }),
-    // Allow JSON imports
-    loader: { '.json': 'json' },
+    loader: CLI_BUNDLE_LOADERS,
   })
   const metadata: DynamicLoaderCacheMetadata = {
     version: DYNAMIC_LOADER_CACHE_VERSION,
@@ -798,7 +815,7 @@ async function buildSharedBootstrapEntries(
       plugins: createCliBundlePlugins(appDir, {
         onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
       }),
-      loader: { '.json': 'json' },
+      loader: CLI_BUNDLE_LOADERS,
     })
 
     const chunkPaths = Object.keys(result.metafile.outputs)
@@ -991,7 +1008,7 @@ async function buildAndImportApiRoutesManifest(
         plugins: createCliBundlePlugins(appDir, {
           onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
         }),
-        loader: { '.json': 'json' },
+        loader: CLI_BUNDLE_LOADERS,
       })
       const entryOutput = path.resolve(outFile)
       const chunkPaths = Object.keys(result.metafile.outputs)
@@ -1653,6 +1670,22 @@ export async function prepareRateLimitAdmissionProviderFromAppRoot(
 }
 
 /**
+ * True when the current CLI invocation is `entities check-kms-readiness`, which inspects KMS
+ * readiness through its own strict read-only Vault reader and must not crash during bootstrap if
+ * `OM_KMS_DRIVER` is already set or unreachable.
+ */
+export function isKmsReadinessCheckCliInvocation(argv: ReadonlyArray<string> = process.argv): boolean {
+  const positional: string[] = []
+  for (const arg of argv.slice(2)) {
+    if (arg === '--') break
+    if (arg.startsWith('-')) continue
+    positional.push(arg)
+    if (positional.length === 2) break
+  }
+  return positional[0] === 'entities' && positional[1] === 'check-kms-readiness'
+}
+
+/**
  * Early KMS provider phase for processes that consume tenant keys without the full app bootstrap
  * (the encryption preflight child process, key-consuming maintenance commands). Loads the app
  * registrations when `OM_KMS_DRIVER` is set, runs any registered database binding check, then
@@ -1875,7 +1908,12 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
       await prepareRateLimitProviderSelection({ skipStartupHealthcheck: true })
     }
     await prepareRateLimitAdmissionProviderFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
-    await prepareKmsDriverFromAppRoot(resolved.appDir)
+    // Register the KMS driver manifest loader lazily even when OM_KMS_DRIVER is unset so read-only
+    // diagnostics like `entities check-kms-readiness` can resolve registered driver settings.
+    setKmsDriverManifestLoader(() => readNodeKmsManifest(resolved.appDir, { generatedDir: resolved.generatedDir }))
+    if (!isKmsReadinessCheckCliInvocation()) {
+      await prepareKmsDriverFromAppRoot(resolved.appDir)
+    }
     await prepareOcrProviderFromAppRoot(resolved.appDir)
     await prepareSearchTokenProviderFromAppRoot(resolved.appDir, {
       generatedDir: resolved.generatedDir,

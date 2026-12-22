@@ -42,6 +42,14 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
   emitCustomerAccountsEvent: jest.fn(async () => undefined),
 }))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: jest.fn(async ({ auth }: { auth: { tenantId?: string | null; orgId?: string | null } }) => ({
+    selectedId: auth.orgId ?? null,
+    filterIds: auth.orgId ? [auth.orgId] : null,
+    allowedIds: auth.orgId ? [auth.orgId] : null,
+    tenantId: auth.tenantId ?? null,
+  })),
+}))
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 const OLD_PASSWORD = 'Original8!Fixture'
