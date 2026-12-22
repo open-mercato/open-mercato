@@ -74,7 +74,7 @@
   "configs.dateLocale.preview.weekStart": "La semana empieza el",
   "configs.dateLocale.readOnly": "Puedes ver estos ajustes, pero no cambiarlos.",
   "configs.dateLocale.save": "Guardar ajustes",
-  "configs.dateLocale.source.device": "nada configurado",
+  "configs.dateLocale.source.device": "sin valor predeterminado del entorno",
   "configs.dateLocale.source.env": "del entorno de despliegue",
   "configs.dateLocale.source.fallback": "del idioma",
   "configs.dateLocale.title": "Fecha y hora",

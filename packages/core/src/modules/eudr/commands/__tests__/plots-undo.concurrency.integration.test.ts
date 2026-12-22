@@ -7,7 +7,13 @@ import type { StartedTestContainer } from 'testcontainers'
 import { CommandBus, commandRegistry } from '@open-mercato/shared/lib/commands'
 import { CustomFieldDef, CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
-import { EudrPlot } from '../../data/entities'
+import { EudrPlot, EudrDueDiligenceStatement, EudrRiskAssessment, EudrEvidenceSubmission, EudrProductMapping, EudrMitigationAction } from '../../data/entities'
+import { attachmentAccessResolvers } from '../../data/attachment-access'
+import { readPacket } from '../../lib/statement-packet'
+import { Migration20261222071000_eudr } from '../../migrations/Migration20261222071000_eudr'
+import { EUDR_RISK_CRITERIA_KEYS } from '../../lib/reference-data'
+import '../risk-assessments'
+import '../statements'
 import { importPlotsWithProgress, type PlotImportJobPayload } from '../../lib/plotImport'
 import '../plots'
 
@@ -81,6 +87,7 @@ describeWithPostgres('EUDR plot undo against later plot writes on real PostgreSQ
   let postgres: StartedTestContainer | null = null
   let orm: TestOrm | null = null
   let gate: Gate | null = null
+  let filingGate: Gate | null = null
   let customResetGate: Gate | null = null
   let failCustomReset = false
 
@@ -123,6 +130,7 @@ describeWithPostgres('EUDR plot undo against later plot writes on real PostgreSQ
       container: {
         resolve: (name: string) => {
           if (name === 'em') return root
+          if (name === 'eventBus') return null
           if (name === 'dataEngine') return dataEngine
           throw new Error(`[internal] unexpected resolve ${name}`)
         },
@@ -240,17 +248,27 @@ describeWithPostgres('EUDR plot undo against later plot writes on real PostgreSQ
       dbName: DATABASE_NAME,
       user: DATABASE_USER,
       password: DATABASE_PASSWORD,
-      entities: [EudrPlot, CustomFieldDef, CustomFieldValue],
+      entities: [EudrPlot, CustomFieldDef, CustomFieldValue, EudrDueDiligenceStatement, EudrRiskAssessment, EudrEvidenceSubmission, EudrProductMapping, EudrMitigationAction],
       debug: false,
       pool: { min: 0, max: 8 },
     })
     await orm.schema.create()
+    await rootEm().execute(`create table attachments (
+      id uuid primary key, entity_id text, record_id text, tenant_id uuid, organization_id uuid,
+      file_size integer, storage_path text, created_at timestamptz default now()
+    )`)
     const originalFindOne = CoreEntityManager.prototype.findOne
     jest.spyOn(CoreEntityManager.prototype, 'findOne').mockImplementation(async function gatedFindOne(
       this: CoreEntityManager,
       ...args: Parameters<CoreEntityManager['findOne']>
     ) {
       const result = await (originalFindOne as (...callArgs: unknown[]) => Promise<unknown>).apply(this, args)
+      const filing = filingGate
+      if (filing?.armed && args[0] === EudrDueDiligenceStatement) {
+        filing.armed = false
+        filing.reached.resolve()
+        await filing.release.promise
+      }
       const current = gate
       if (current?.armed && args[0] === EudrPlot) {
         current.armed = false
@@ -263,6 +281,8 @@ describeWithPostgres('EUDR plot undo against later plot writes on real PostgreSQ
 
   afterEach(() => {
     gate = null
+    filingGate?.release.resolve()
+    filingGate = null
     customResetGate?.release.resolve()
     customResetGate = null
     failCustomReset = false
@@ -273,6 +293,118 @@ describeWithPostgres('EUDR plot undo against later plot writes on real PostgreSQ
     await Promise.allSettled([orm?.close(true)])
     await Promise.allSettled([postgres?.stop()])
   }, 30_000)
+
+  it('upgrades existing rows without inventing evidence and preserves them on rollback', async () => {
+    const em = rootEm()
+    await em.transactional(async (tx) => {
+      // Shadow the two tables for this transaction to exercise the exact migration
+      // against a pre-upgrade schema without disturbing the other PostgreSQL cases.
+      await tx.execute('create temporary table eudr_due_diligence_statements (title text) on commit drop')
+      await tx.execute('create temporary table eudr_risk_assessments (conclusion text) on commit drop')
+      await tx.execute("insert into eudr_due_diligence_statements values ('Legacy filing')")
+      await tx.execute("insert into eudr_risk_assessments values ('negligible')")
+      const migration = new Migration20261222071000_eudr(tx.getDriver(), tx.config)
+      const run = async (direction: 'up' | 'down') => {
+        migration.reset()
+        migration[direction]()
+        for (const query of migration.getQueries()) {
+          if (typeof query !== 'string') throw new Error('Expected migration SQL')
+          await tx.execute(query)
+        }
+      }
+      await run('up')
+      expect(await tx.execute('select * from eudr_due_diligence_statements')).toEqual([
+        { title: 'Legacy filing', filed_packet: null, filed_document_ids: null, filed_risk: null },
+      ])
+      expect(await tx.execute('select * from eudr_risk_assessments')).toEqual([
+        { conclusion: 'negligible', evidence_digest: null },
+      ])
+      await run('down')
+      expect(await tx.execute('select * from eudr_due_diligence_statements')).toEqual([{ title: 'Legacy filing' }])
+      expect(await tx.execute('select * from eudr_risk_assessments')).toEqual([{ conclusion: 'negligible' }])
+    })
+  }, CASE_TIMEOUT_MS)
+
+  it('freezes only reviewed evidence and preserves versions across recall, resubmission and archival', async () => {
+    const scope = await newScope()
+    const ctx = plotCtx(scope)
+    const { organizationId, tenantId } = scope
+    const owner = { tenantId, organizationId }
+    const em = rootEm()
+    const id = randomUUID()
+    const productMappingId = randomUUID()
+    const submissionId = randomUUID()
+    const documentId = randomUUID()
+    const plotId = randomUUID()
+    const supplierEntityId = randomUUID()
+    em.create(EudrDueDiligenceStatement, {
+      ...owner, id, commodity: 'coffee', title: 'Version test', actorRole: 'operator', activityType: 'import', quantityKg: '12',
+    })
+    em.create(EudrProductMapping, { ...owner, id: productMappingId, productId: randomUUID(), commodity: 'coffee', hsCode: '0901' })
+    em.create(EudrPlot, { ...owner, id: plotId, supplierEntityId, name: 'East', originCountry: 'PL', geometry: POLYGON })
+    em.create(EudrEvidenceSubmission, {
+      ...owner, id: submissionId, statementId: id, productMappingId, supplierEntityId, status: 'verified',
+      originCountry: 'PL', commodity: 'coffee', plotIds: [plotId], producerName: 'East', quantityKg: '12',
+      harvestFrom: new Date('2025-01-01'), harvestTo: new Date('2025-01-31'), attachmentIds: [randomUUID()],
+    })
+    await em.flush()
+    const row = () => rootEm().findOneOrFail(EudrDueDiligenceStatement, { ...owner, id })
+    const packet = async () => readPacket(rootEm(), await row())
+    expect((await packet()).submissions[0].missingFields).toContain('documents')
+    await em.execute("insert into attachments(id, record_id, tenant_id, organization_id, entity_id, file_size, storage_path) values (?, ?, ?, ?, 'eudr:eudr_evidence_submission', 12, 'fixture')",
+      [documentId, submissionId, tenantId, organizationId])
+    const criteria = Object.fromEntries(EUDR_RISK_CRITERIA_KEYS.map((key) => [key, { answer: 'no_concern' }]))
+    const assess = () => handler('eudr.risk_assessments.create').execute({
+      ...owner, statementId: id, criteria, conclusion: 'negligible',
+    }, ctx)
+    const transition = (status: string, patch = {}) => handler('eudr.statements.update').execute({ id, status, ...patch }, ctx)
+    await expect(handler('eudr.risk_assessments.create').execute({
+      ...owner, statementId: id, criteria: {}, conclusion: 'negligible',
+    }, ctx)).rejects.toMatchObject({ status: 400 })
+    const decision = await assess() as { entityId: string }
+    expect((await packet()).readiness.ready).toBe(true)
+    await expect(transition('submitted', { quantityKg: 15 })).rejects.toMatchObject({ status: 400 })
+    await em.nativeUpdate(EudrPlot, { id: plotId }, { isActive: false })
+    expect((await packet()).readiness.reasons).toContain('eudr.gate.evidenceMismatch')
+    await em.nativeUpdate(EudrPlot, { id: plotId }, { isActive: true })
+    await em.nativeUpdate(EudrEvidenceSubmission, { id: submissionId }, { producerName: 'West' })
+    await handler('eudr.risk_assessments.update').execute({ id: decision.entityId, notes: 'Correction' }, ctx)
+    expect((await packet()).readiness.reasons).toContain('eudr.gate.riskAssessmentStale')
+    await expect(transition('submitted')).rejects.toMatchObject({ status: 400 })
+    await assess()
+    await transition('submitted')
+    await expect(transition('available', { actorRole: 'sme_trader', referenceNumber: 'A', verificationNumber: 'B' }))
+      .rejects.toMatchObject({ status: 409 })
+    await em.nativeUpdate(EudrDueDiligenceStatement, { id }, { submittedAt: new Date('2024-12-30') })
+    await transition('draft')
+    expect((await row()).submittedAt).toBeNull()
+    // A concurrent edit after the decision snapshot starts cannot change the
+    // version that gets filed, even before the transaction commits.
+    const pause = filingGate = createGate()
+    const pending = transition('submitted')
+    await pause.reached.promise
+    try {
+      await em.nativeUpdate(EudrEvidenceSubmission, { id: submissionId }, { producerName: 'North' })
+    } finally {
+      pause.release.resolve()
+    }
+    await pending
+    await transition('archived')
+    const filed = await row()
+    expect(JSON.parse(filed.filedPacket!).recalls).toHaveLength(1)
+    expect(filed.filedDocumentIds).toEqual([documentId])
+    expect(filed.submittedAt?.getUTCFullYear()).toBe(new Date().getUTCFullYear())
+    const resolve = attachmentAccessResolvers[0].resolve
+    const access = (action: string) => resolve({
+      action, attachment: { ...owner, id: documentId }, em: rootEm(),
+      subject: { ...owner, isSuperAdmin: false, userFeatures: ['eudr.*'] },
+    } as unknown as Parameters<typeof resolve>[0])
+    expect(await access('read')).toEqual({ ok: true })
+    expect(await access('delete')).toMatchObject({ ok: false, reason: 'eudr_document_retained' })
+    const archived = await packet()
+    expect(archived.submissions[0]).toMatchObject({ producerName: 'West', attachmentIds: [documentId] })
+    expect(archived.lifecycle.retainUntil).toBeNull()
+  }, CASE_TIMEOUT_MS)
 
   it('reuses committed plots when an import restarts before saving its checkpoint', async () => {
     const scope = await newScope()

@@ -1,10 +1,12 @@
 "use client"
 
 import * as React from 'react'
+import { useInfiniteQuery } from '@tanstack/react-query'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ArrowLeft, ArrowRight, FileText, Plus, Send, Trash2 } from 'lucide-react'
 import { replaceWithPageReload } from '@open-mercato/core/modules/portal/lib/navigation'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
@@ -142,6 +144,8 @@ type PortalOrderLinesResponse = {
     placedAt: string | null
   }
   items: PortalOrderLine[]
+  page?: number
+  hasMore?: boolean
   error?: string
 }
 
@@ -261,6 +265,48 @@ function warrantyStatusLabelKey(status: WarrantyStatus): string {
   return 'warranty_claims.portal.value.notAvailable'
 }
 
+function SerialDuplicateWarning({ serial }: { serial: string }) {
+  const t = useT()
+  const [claims, setClaims] = React.useState<string[] | null>([])
+
+  React.useEffect(() => {
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void apiCall<PortalClaimSerialLookupResponse>(
+        `/api/warranty_claims/portal/claims?serialNumber=${encodeURIComponent(serial)}&pageSize=5`,
+      ).then(({ ok, result }) => {
+        if (cancelled) return
+        if (!ok || !result) {
+          setClaims(null)
+          return
+        }
+        setClaims(result.items
+          .map((item) => item.claimNumber)
+          .filter((value): value is string => typeof value === 'string' && value.length > 0))
+      }).catch((error) => {
+        if (cancelled) return
+        reportTelemetryError(error, { module: 'warranty_claims', code: 'warranty_claims.portal_serial_lookup_failed' })
+        setClaims(null)
+      })
+    }, 300)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [serial])
+
+  if (claims?.length === 0) return null
+  return (
+    <Alert status="warning" style="lighter" className="mt-4">
+      <AlertDescription>
+        {claims === null
+          ? t('warranty_claims.portal.new.duplicateCheckFailed')
+          : t('warranty_claims.portal.new.duplicateWarning', { claimNumbers: claims.join(', ') })}
+      </AlertDescription>
+    </Alert>
+  )
+}
+
 const CREATE_MUTATION_CONTEXT_ID = 'warranty_claims.portal.claim.create'
 
 export default function WarrantyClaimPortalNewPage({ params }: Props) {
@@ -279,15 +325,9 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
   const [orderReference, setOrderReference] = React.useState('')
   const [orderSearchInput, setOrderSearchInput] = React.useState('')
   const [debouncedOrderSearch, setDebouncedOrderSearch] = React.useState('')
-  const [orders, setOrders] = React.useState<PortalOrder[]>([])
-  const [ordersLoading, setOrdersLoading] = React.useState(false)
-  const [ordersUnavailable, setOrdersUnavailable] = React.useState(false)
   const [selectedOrderId, setSelectedOrderId] = React.useState('')
   const [selectedOrderNumber, setSelectedOrderNumber] = React.useState('')
   const [selectedOrderPlacedAt, setSelectedOrderPlacedAt] = React.useState<string | null>(null)
-  const [orderLines, setOrderLines] = React.useState<PortalOrderLine[]>([])
-  const [orderLinesLoading, setOrderLinesLoading] = React.useState(false)
-  const [orderLinesUnavailable, setOrderLinesUnavailable] = React.useState(false)
   const [selectedOrderLineIds, setSelectedOrderLineIds] = React.useState<Set<string>>(() => new Set())
   const [selectedOrderLineQty, setSelectedOrderLineQty] = React.useState<Record<string, string>>({})
   const [reasonCode, setReasonCode] = React.useState('')
@@ -299,9 +339,6 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
   const [submitting, setSubmitting] = React.useState(false)
   const [stagedFiles, setStagedFiles] = React.useState<StagedAttachment[]>([])
   const [stagedFileInputKey, setStagedFileInputKey] = React.useState(0)
-  const [serialDuplicateWarnings, setSerialDuplicateWarnings] = React.useState<Record<string, string[]>>({})
-  const serialLookupTimers = React.useRef<Record<string, number>>({})
-  const isMountedRef = React.useRef(true)
 
   // Leaving an authenticated page for the login page crosses the public/authenticated
   // boundary, so it must be a full page load — see `replaceWithPageReload`.
@@ -310,53 +347,6 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
       replaceWithPageReload(`/${params.orgSlug}/portal/login`)
     }
   }, [loading, user, params.orgSlug])
-
-  React.useEffect(() => {
-    isMountedRef.current = true
-    return () => {
-      isMountedRef.current = false
-      Object.values(serialLookupTimers.current).forEach((timer) => window.clearTimeout(timer))
-    }
-  }, [])
-
-  const clearSerialLookupTimer = React.useCallback((localId: string) => {
-    const timer = serialLookupTimers.current[localId]
-    if (timer) {
-      window.clearTimeout(timer)
-      delete serialLookupTimers.current[localId]
-    }
-  }, [])
-
-  const clearSerialDuplicateWarning = React.useCallback((localId: string) => {
-    setSerialDuplicateWarnings((current) => {
-      if (!(localId in current)) return current
-      const next = { ...current }
-      delete next[localId]
-      return next
-    })
-  }, [])
-
-  const checkSerialDuplicate = React.useCallback((localId: string, serialNumber: string) => {
-    clearSerialLookupTimer(localId)
-    const trimmed = serialNumber.trim()
-    if (!trimmed) {
-      clearSerialDuplicateWarning(localId)
-      return
-    }
-    serialLookupTimers.current[localId] = window.setTimeout(() => {
-      void apiCall<PortalClaimSerialLookupResponse>(
-        `/api/warranty_claims/portal/claims?serialNumber=${encodeURIComponent(trimmed)}&pageSize=5`,
-      )
-        .then((result) => {
-          if (!isMountedRef.current || !result.ok || !result.result) return
-          const claimNumbers = result.result.items
-            .map((item) => item.claimNumber)
-            .filter((value): value is string => typeof value === 'string' && value.length > 0)
-          setSerialDuplicateWarnings((current) => ({ ...current, [localId]: claimNumbers }))
-        })
-        .catch(() => {})
-    }, 300)
-  }, [clearSerialDuplicateWarning, clearSerialLookupTimer])
 
   React.useEffect(() => {
     if (!user) return
@@ -415,84 +405,42 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
     return () => window.clearTimeout(timer)
   }, [currentStep, orderSearchInput])
 
-  React.useEffect(() => {
-    if (!user || currentStep !== 'order' || ordersUnavailable) return
-    let cancelled = false
-    setOrdersLoading(true)
-    const search = encodeURIComponent(debouncedOrderSearch)
-    apiCall<PortalOrdersResponse>(`/api/warranty_claims/portal/orders?search=${search}&page=1`)
-      .then((result) => {
-        if (cancelled) return
-        const payload = result.ok ? result.result : null
-        if (!payload?.ok) {
-          setOrders([])
-          setOrdersUnavailable(true)
-          setManualOrderEntry(true)
-          return
-        }
-        setOrders(payload.items)
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setOrders([])
-          setOrdersUnavailable(true)
-          setManualOrderEntry(true)
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setOrdersLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [currentStep, debouncedOrderSearch, ordersUnavailable, user])
+  const ordersQuery = useInfiniteQuery({
+    queryKey: ['warranty_claims.portal.orders', params.orgSlug, user?.id, user?.customerEntityId, debouncedOrderSearch],
+    enabled: !!user && currentStep === 'order',
+    initialPageParam: 1,
+    retry: false,
+    staleTime: Infinity,
+    gcTime: 0,
+    queryFn: async ({ pageParam }) => {
+      const search = encodeURIComponent(debouncedOrderSearch)
+      const { ok, result } = await apiCall<PortalOrdersResponse>(
+        `/api/warranty_claims/portal/orders?search=${search}&page=${pageParam}`,
+      )
+      if (!ok || !result?.ok) throw new Error(t('warranty_claims.errors.load_failed'))
+      return result
+    },
+    getNextPageParam: ({ page, pageSize, total }) => page * pageSize < total ? page + 1 : undefined,
+  })
+  const orders = React.useMemo(() => ordersQuery.data?.pages.flatMap((page) => page.items) ?? [], [ordersQuery.data])
 
-  React.useEffect(() => {
-    if (!user || currentStep !== 'items' || !selectedOrderId) {
-      if (!selectedOrderId) {
-        setOrderLines([])
-        setSelectedOrderLineIds(new Set())
-        setSelectedOrderLineQty({})
-      }
-      return
-    }
-    let cancelled = false
-    setOrderLinesLoading(true)
-    setOrderLinesUnavailable(false)
-    apiCall<PortalOrderLinesResponse>(
-      `/api/warranty_claims/portal/orders/lines?orderId=${encodeURIComponent(selectedOrderId)}`,
-    )
-      .then((result) => {
-        if (cancelled) return
-        const payload = result.ok ? result.result : null
-        if (!payload?.ok || payload.items.length === 0) {
-          setOrderLines([])
-          setSelectedOrderLineIds(new Set())
-          setSelectedOrderLineQty({})
-          setOrderLinesUnavailable(true)
-          return
-        }
-        setOrderLines(payload.items)
-        setSelectedOrderLineIds(new Set())
-        setSelectedOrderLineQty(Object.fromEntries(
-          payload.items.map((line) => [line.orderLineId, defaultQuantity(line.quantity)]),
-        ))
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setOrderLines([])
-          setSelectedOrderLineIds(new Set())
-          setSelectedOrderLineQty({})
-          setOrderLinesUnavailable(true)
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setOrderLinesLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [currentStep, selectedOrderId, user])
+  const linesQuery = useInfiniteQuery({
+    queryKey: ['warranty_claims.portal.orderLines', params.orgSlug, user?.id, user?.customerEntityId, selectedOrderId],
+    enabled: !!user && currentStep === 'items' && !!selectedOrderId,
+    initialPageParam: 1,
+    retry: false,
+    staleTime: Infinity,
+    gcTime: 0,
+    queryFn: async ({ pageParam }) => {
+      const { ok, result } = await apiCall<PortalOrderLinesResponse>(
+        `/api/warranty_claims/portal/orders/lines?orderId=${encodeURIComponent(selectedOrderId)}&page=${pageParam}`,
+      )
+      if (!ok || !result?.ok) throw new Error(t('warranty_claims.errors.load_failed'))
+      return result
+    },
+    getNextPageParam: ({ page, hasMore }) => page && hasMore ? page + 1 : undefined,
+  })
+  const orderLines = React.useMemo(() => linesQuery.data?.pages.flatMap((page) => page.items) ?? [], [linesQuery.data])
 
   const currentStepIndex = WIZARD_STEP_IDS.indexOf(currentStep)
 
@@ -526,9 +474,7 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
 
   const removeLine = React.useCallback((localId: string) => {
     setLines((current) => (current.length > 1 ? current.filter((line) => line.localId !== localId) : current))
-    clearSerialLookupTimer(localId)
-    clearSerialDuplicateWarning(localId)
-  }, [clearSerialDuplicateWarning, clearSerialLookupTimer])
+  }, [])
 
   const pruneImportedLineDrafts = React.useCallback(() => {
     setLines((current) => {
@@ -541,7 +487,6 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
     setSelectedOrderId('')
     setSelectedOrderNumber('')
     setSelectedOrderPlacedAt(null)
-    setOrderLines([])
     setSelectedOrderLineIds(new Set())
     setSelectedOrderLineQty({})
     pruneImportedLineDrafts()
@@ -549,18 +494,17 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
 
   const selectListedOrder = React.useCallback((orderId: string) => {
     const order = orders.find((candidate) => candidate.id === orderId)
-    if (!order) return
+    if (!order || orderId === selectedOrderId) return
     setSelectedOrderId(order.id)
     setSelectedOrderNumber(order.orderNumber)
     setSelectedOrderPlacedAt(order.placedAt)
     setManualOrderEntry(false)
     setNoOrder(false)
     setOrderReference('')
-    setOrderLines([])
     setSelectedOrderLineIds(new Set())
     setSelectedOrderLineQty({})
     pruneImportedLineDrafts()
-  }, [orders, pruneImportedLineDrafts])
+  }, [orders, pruneImportedLineDrafts, selectedOrderId])
 
   const handleManualOrderChange = React.useCallback((checked: boolean | 'indeterminate') => {
     const nextManualOrderEntry = checked === true
@@ -596,13 +540,15 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
     setSelectedOrderLineQty((current) => ({ ...current, [orderLineId]: qtyClaimed }))
   }, [])
 
-  const selectedOrderLinesReady = React.useMemo(() => {
-    if (selectedOrderLineIds.size === 0) return false
-    return Array.from(selectedOrderLineIds).every((orderLineId) => isPositiveQuantity(selectedOrderLineQty[orderLineId] ?? ''))
-  }, [selectedOrderLineIds, selectedOrderLineQty])
+  const selectedLines = React.useMemo(
+    () => orderLines.filter((line) => selectedOrderLineIds.has(line.orderLineId)),
+    [orderLines, selectedOrderLineIds],
+  )
+  const selectedOrderLinesReady = selectedLines.length > 0 && selectedLines.every((line) =>
+    isPositiveQuantity(selectedOrderLineQty[line.orderLineId] ?? defaultQuantity(line.quantity)),
+  )
 
   const addSelectedOrderLines = React.useCallback(() => {
-    const selectedLines = orderLines.filter((line) => selectedOrderLineIds.has(line.orderLineId))
     const nextDrafts = selectedLines
       .map((line): LineDraft | null => {
         const qtyClaimed = selectedOrderLineQty[line.orderLineId] ?? defaultQuantity(line.quantity)
@@ -625,7 +571,7 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
       return [...base, ...nextDrafts]
     })
     setSelectedOrderLineIds(new Set())
-  }, [orderLines, selectedOrderLineIds, selectedOrderLineQty])
+  }, [selectedLines, selectedOrderLineQty])
 
   const selectValue = React.useCallback((value: string) => value || EMPTY_SELECT_VALUE, [])
 
@@ -933,7 +879,7 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
         <ErrorMessage label={error} />
       ) : null}
 
-      <StepIndicator steps={wizardSteps} onStepClick={goToStep} />
+      <StepIndicator className="flex-wrap" steps={wizardSteps} onStepClick={goToStep} />
 
       {currentStep === 'order' ? (
         <PortalCard>
@@ -942,7 +888,7 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
             title={t('warranty_claims.portal.new.orderTitle')}
             description={t('warranty_claims.portal.new.orderDescription')}
           />
-          {ordersUnavailable ? (
+          {ordersQuery.isLoadingError ? (
             <div className="grid gap-4 md:grid-cols-2">
               <FormField
                 label={t('warranty_claims.portal.new.orderReference')}
@@ -950,7 +896,10 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
               >
                 <Input
                   value={orderReference}
-                  onChange={(event) => setOrderReference(event.target.value)}
+                  onChange={(event) => {
+                    if (!manualOrderEntry) handleManualOrderChange(true)
+                    setOrderReference(event.target.value)
+                  }}
                   disabled={submitting || noOrder}
                 />
               </FormField>
@@ -975,7 +924,7 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
                   placeholder={t('warranty_claims.portal.new.orderSearchPlaceholder')}
                 />
               </FormField>
-              {ordersLoading && orders.length === 0 ? (
+              {ordersQuery.isLoading ? (
                 <div className="flex items-center justify-center rounded-lg border border-border bg-muted/30 py-8">
                   <Spinner />
                 </div>
@@ -1011,6 +960,12 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
                     )
                   })}
                 </RadioGroup>
+              ) : null}
+              {ordersQuery.isFetchNextPageError ? <ErrorMessage label={t('warranty_claims.errors.load_failed')} /> : null}
+              {ordersQuery.hasNextPage ? (
+                <Button type="button" variant="outline" disabled={ordersQuery.isFetching || submitting} onClick={() => void ordersQuery.fetchNextPage()}>
+                  {t('warranty_claims.portal.new.loadMoreOrders')}
+                </Button>
               ) : null}
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="rounded-lg border border-border bg-muted/30 p-4">
@@ -1063,7 +1018,7 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
             }
           />
           <div className="flex flex-col gap-4">
-            {selectedOrderId && !orderLinesUnavailable ? (
+            {selectedOrderId && (linesQuery.isLoading || orderLines.length > 0) ? (
               <div className="rounded-lg border border-border bg-muted/30 p-4">
                 <div className="mb-4 flex items-start justify-between gap-4">
                   <div className="min-w-0">
@@ -1073,7 +1028,7 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
                       {selectedOrderPlacedAt ? ` - ${formatDate(selectedOrderPlacedAt, t('warranty_claims.portal.value.notAvailable'), locale)}` : ''}
                     </p>
                   </div>
-                  {orderLinesLoading ? <Spinner /> : null}
+                  {linesQuery.isFetching ? <Spinner /> : null}
                 </div>
                 {orderLines.length > 0 ? (
                   <div className="flex flex-col gap-3">
@@ -1121,6 +1076,12 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
                         </div>
                       )
                     })}
+                    {linesQuery.isFetchNextPageError ? <ErrorMessage label={t('warranty_claims.errors.load_failed')} /> : null}
+                    {linesQuery.hasNextPage ? (
+                      <Button type="button" variant="outline" disabled={linesQuery.isFetching || submitting} onClick={() => void linesQuery.fetchNextPage()}>
+                        {t('warranty_claims.portal.new.loadMoreProducts')}
+                      </Button>
+                    ) : null}
                     <div>
                       <Button
                         type="button"
@@ -1170,11 +1131,7 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
                   <FormField label={t('warranty_claims.form.serialNumber')}>
                     <Input
                       value={line.serialNumber}
-                      onChange={(event) => {
-                        const value = event.target.value
-                        updateLine(line.localId, { serialNumber: value })
-                        checkSerialDuplicate(line.localId, value)
-                      }}
+                      onChange={(event) => updateLine(line.localId, { serialNumber: event.target.value })}
                       disabled={submitting}
                     />
                   </FormField>
@@ -1201,14 +1158,8 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
                     />
                   </FormField>
                 </div>
-                {serialDuplicateWarnings[line.localId]?.length ? (
-                  <Alert status="warning" style="lighter" className="mt-4">
-                    <AlertDescription>
-                      {t('warranty_claims.portal.new.duplicateWarning', {
-                        claimNumbers: serialDuplicateWarnings[line.localId]!.join(', '),
-                      })}
-                    </AlertDescription>
-                  </Alert>
+                {line.serialNumber.trim() ? (
+                  <SerialDuplicateWarning key={line.serialNumber.trim()} serial={line.serialNumber.trim()} />
                 ) : null}
               </div>
             ))}

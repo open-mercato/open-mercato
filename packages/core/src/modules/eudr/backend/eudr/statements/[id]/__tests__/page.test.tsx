@@ -67,6 +67,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const stableTranslate = (key: string) => key
   return {
     useT: () => stableTranslate,
+    useLocale: () => 'pl',
     I18nProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   }
 })
@@ -118,9 +119,9 @@ function statementRecord(status: string) {
     activityType: null,
     actorRole: null,
     referencedStatements: [],
-    quantityKg: null,
+    quantityKg: '132.500',
     supplementaryUnit: null,
-    supplementaryQuantity: null,
+    supplementaryQuantity: '5.125',
     orderId: null,
     submittedAt: null,
     referenceIssuedAt: null,
@@ -147,6 +148,14 @@ describe('EditEudrStatementPage delete affordance', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
     crudFormPropsCapture.current = null
+  })
+
+  it('renders stored mass and supplementary quantities in the form locale', async () => {
+    await renderDetailFor('draft')
+    expect(crudFormPropsCapture.current?.initialValues).toMatchObject({
+      quantityKg: '132,5',
+      supplementaryQuantity: '5,125',
+    })
   })
 
   it('keeps Delete available for a statement that can still be deleted', async () => {

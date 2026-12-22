@@ -1,5 +1,7 @@
 /** @jest-environment node */
 import {
+  FLOAT_CUSTOM_FIELD_ERROR,
+  INTEGER_CUSTOM_FIELD_ERROR,
   MAX_CUSTOM_FIELD_KEYS_PER_RECORD,
   MAX_CUSTOM_FIELD_REGEX_PATTERN_LENGTH,
   MAX_CUSTOM_FIELD_REGEX_INPUT_LENGTH,
@@ -67,6 +69,34 @@ describe('validateValuesAgainstDefs', () => {
     r = validateValuesAgainstDefs({ a: 2, b: 9.5 }, defs as any)
     expect(r.ok).toBe(true)
     expect(Object.keys(r.fieldErrors).length).toBe(0)
+  })
+
+  it('applies the integer/float check by field kind when no rule is configured (issue #13538)', () => {
+    const defs = [
+      { key: 'qa_int', kind: 'integer', configJson: {} },
+      { key: 'qa_float', kind: 'float', configJson: { validation: [] } },
+    ]
+
+    expect(validateValuesAgainstDefs({ qa_int: 22.2 }, defs).fieldErrors).toEqual({
+      cf_qa_int: INTEGER_CUSTOM_FIELD_ERROR,
+    })
+    expect(validateValuesAgainstDefs({ qa_int: 'asd' }, defs).fieldErrors).toEqual({
+      cf_qa_int: INTEGER_CUSTOM_FIELD_ERROR,
+    })
+    expect(validateValuesAgainstDefs({ qa_float: 'asd' }, defs).fieldErrors).toEqual({
+      cf_qa_float: FLOAT_CUSTOM_FIELD_ERROR,
+    })
+    expect(validateValuesAgainstDefs({ qa_int: 22, qa_float: 22.2 }, defs).ok).toBe(true)
+    expect(validateValuesAgainstDefs({ qa_int: '22', qa_float: '2.5' }, defs).ok).toBe(true)
+    expect(validateValuesAgainstDefs({ qa_int: null, qa_float: '' }, defs).ok).toBe(true)
+    expect(validateValuesAgainstDefs({ qa_int: [1, 2.5] }, defs).ok).toBe(false)
+  })
+
+  it('keeps an explicitly configured integer rule message instead of the implicit one', () => {
+    const defs = [
+      { key: 'qa_int', kind: 'integer', configJson: { validation: [{ rule: 'integer', message: 'custom int' }] } },
+    ]
+    expect(validateValuesAgainstDefs({ qa_int: 1.5 }, defs).fieldErrors).toEqual({ cf_qa_int: 'custom int' })
   })
 
   it('validates regex and eq/ne', () => {
