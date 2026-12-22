@@ -29,7 +29,7 @@ export type UniqueCookieReadResult =
 
 export type CookieStoreLike = {
   get: (name: string) => { value: string } | undefined
-  getAll?: (name?: string) => Array<{ name?: string; value: string }>
+  getAll?: (name: string) => Array<{ name?: string; value: string }>
 }
 
 const ALL_SESSION_COOKIE_BASES: readonly SessionCookieBaseName[] = [
