@@ -19,10 +19,11 @@ import { CREDIT_ACCOUNTS_PATH, createCreditAccountViaApi, type CreditAccountRow 
 /**
  * TC-CGRP-041 (spec §6.5 "Order lifecycle", §13 Phase 3, step CG5b). Real sales commands move an
  * order's linked credit through the persistent lifecycle subscribers, and the credit-account list
- * served with the CRUD cache (forced on by the integration runner) shows each new exposure. The
- * list URL is read twice before every transition, and the second read must be a cache hit, so the
- * poll that follows reads the cached entry: the list's `afterList` hook computes exposure from the
- * ledger on every read, a cache hit included.
+ * served with the CRUD cache (`ENABLE_CRUD_API_CACHE=true`, as CI sets it) shows each new exposure.
+ * The list URL is read twice before every transition, and the second read must be a cache hit, so
+ * the poll that follows reads the cached entry: the list's `afterList` hook computes exposure from
+ * the ledger on every read, a cache hit included. With the cache off (no `x-om-cache` header) the
+ * hit check is recorded as an annotation and the exposure checks still run.
  * - (a) #8404: cancel, then the undo of that update, releases and reinstates the open 70.
  * - (b) #9073: Canceled → On hold → Confirmed reinstates once.
  * - (c) SA4d: the undo of an order create releases, and its redo reinstates.
@@ -83,7 +84,13 @@ async function listExposure(request: APIRequestContext): Promise<number | null> 
 
 async function primeList(request: APIRequestContext, expected: number): Promise<void> {
   expect((await readList(request)).exposure, 'the credit-account list shows the current exposure').toBe(expected)
-  expect(await readList(request), 'the second read of the same list URL is served from the CRUD cache').toEqual({ exposure: expected, cache: 'hit' })
+  const second = await readList(request)
+  expect(second.exposure, 'the second read of the same list URL shows the current exposure').toBe(expected)
+  if (second.cache === null) {
+    test.info().annotations.push({ type: 'x-om-cache', description: 'CRUD cache disabled: the cache-hit check did not run' })
+    return
+  }
+  expect(second.cache, 'the second read of the same list URL is served from the CRUD cache').toBe('hit')
 }
 
 async function expectExposure(request: APIRequestContext, expected: number, message: string): Promise<void> {

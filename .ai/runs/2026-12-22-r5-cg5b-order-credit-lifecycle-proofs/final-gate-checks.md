@@ -36,4 +36,4 @@ Not applicable: no UI file changed.
 
 ## Local environment note
 
-`apps/mercato/.env` (copied from `.env.example`) sets `ENABLE_CRUD_API_CACHE=false`, and the integration CLI keeps that over its own default `true`. A local run of TC-CGRP-041 without `ENABLE_CRUD_API_CACHE=true` fails on the `x-om-cache: hit` assertion. CI sets the flag to `'true'` (`.github/workflows/ci.yml`).
+`apps/mercato/.env` (copied from `.env.example`) sets `ENABLE_CRUD_API_CACHE=false`, and the integration CLI keeps that over its own default `true`. CI sets the flag to `'true'` (`.github/workflows/ci.yml`). After review fix 3.1-review-fix, TC-CGRP-041 checks the cache hit only when the response carries `x-om-cache`, and otherwise records an annotation. Run with the cache off (local default) at the fix: 3/3 pass. The strict hit path passed 5/5 with the flag exported (above).

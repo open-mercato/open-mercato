@@ -16,3 +16,6 @@
 ## 2026-12-22T13:22:11Z — negative control corrected
 - The first no-flush run was invalid: locally `apps/mercato/.env` sets ENABLE_CRUD_API_CACHE=false and the integration CLI keeps it. Re-ran head af01438a41 (no flush) with ENABLE_CRUD_API_CACHE=true exported: 5/5, primed reads are `x-om-cache: hit`, exposure fresh after every transition. Finding confirmed.
 - Final PG suite at af01438a41: 11 suites, 87 tests pass. Lint: 0 errors.
+
+## 2026-12-22T13:42:57Z — review pass
+- om-auto-review-pr: one minor (TC-CGRP-041 hard-failed locally with the cache off). Fixed in 3.1-review-fix; TC-CGRP-041 3/3 with the cache off; strict hit path 5/5 earlier with the flag on.
