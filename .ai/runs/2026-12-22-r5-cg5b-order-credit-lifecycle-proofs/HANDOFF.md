@@ -1,24 +1,26 @@
 # Handoff — 2026-12-22-r5-cg5b-order-credit-lifecycle-proofs
 
-**Last updated:** 2026-12-22T11:03:07Z
+**Last updated:** 2026-12-22T13:23:19Z
 **Branch:** fix/r5-cg5b-order-credit-lifecycle-proofs
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder)
+**PR:** https://github.com/open-mercato/open-mercato/pull/13854
+**Current phase/step:** all Steps done; final gate recorded; review pass next
+**Last commit:** f9d6d6963e — docs(specs): customer groups changelog for step CG5b
 
 ## What just happened
-- Plan written; prerequisites (#13000, CG5a, CG4, CG3a/b, SA2a/SA4c, SA4d, PR1c, shared helpers) confirmed on origin/main 2b41bedf4e.
+- All Tasks rows done. The card gate is green (final-gate-checks.md).
+- The prescribed cache flush was dropped (Step 2.3): with the cache really on, the credit-account list shows fresh exposure without it (afterList recomputes on every read).
 
 ## Next concrete action
-- Step 1.1 — spec amendment from the part file's Docs prerequisites.
+- om-auto-review-pr 13854 --autofix, then labels, summary, ready.
 
 ## Blockers / open questions
-- none (RL-68 = A answered)
+- Owner: confirm dropping the flush (restore = revert Step 2.3's code hunk, af01438a41).
 
 ## Environment caveats
-- Dev runtime runnable: unknown
-- Browser / UI checks: no UI changed; Playwright API spec only
+- Dev runtime runnable: yes (ephemeral one-shot)
+- Browser / UI checks: no UI changed
 - Database/migration state: clean (no migration)
+- Local runs need ENABLE_CRUD_API_CACHE=true exported (apps/mercato/.env sets false)
 
 ## Worktree
 - Path: /home/bernard/workspace/OpenMercatoTest/.ai/tmp/om-auto-create-pr-loop/r5-cg5b-order-credit-lifecycle-proofs-20261222-120021

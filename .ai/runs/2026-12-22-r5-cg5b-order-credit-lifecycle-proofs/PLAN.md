@@ -21,7 +21,7 @@
 | 2 | 2.1 | Real-Postgres proofs: cancel path, #9073 revivals, stale deliveries, race, two cycles, isolation | inline | done | e464aacafa |
 | 2 | 2.2 | Playwright TC-CGRP-041: real-command lifecycle with a primed credit-account list | inline | done | 790d3ad237 |
 | 2 | 2.3 | Drop the no-op cache flush: the credit-account list computes exposure on every read | inline | done | af01438a41 |
-| 3 | 3.1 | Spec §18 changelog entry for CG5b | inline | done | (this commit) |
+| 3 | 3.1 | Spec §18 changelog entry for CG5b | inline | done | f9d6d6963e |
 
 ## Goal
 
