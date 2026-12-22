@@ -334,6 +334,8 @@
   "auth.acl.features.ledger.reports.view": "Wyświetl salda kont i zestawienie obrotów i sald",
   "auth.acl.features.ledger_invoices.invoices.post": "Księguj faktury sprzedaży w księdze głównej",
   "auth.acl.features.ledger_invoices.settings.manage": "Zarządzaj kontami księgowania faktur sprzedaży",
+  "auth.acl.features.ledger_posting_rules.cost_centers.manage": "Zarządzaj MPK i domyślnymi regułami kont",
+  "auth.acl.features.ledger_posting_rules.settings.manage": "Zarządzaj ustawieniami księgowania (konto rozliczeniowe i konto kosztów nieprzypisanych)",
   "auth.acl.features.messages.actions": "Wykonuj operacje na wiadomościach",
   "auth.acl.features.messages.attach": "Dołączaj rekordy do wiadomości",
   "auth.acl.features.messages.attach_files": "Dołączaj pliki do wiadomości",

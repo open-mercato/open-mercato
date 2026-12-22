@@ -463,6 +463,15 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // yarn add @open-mercato/ledger, then uncomment the registration.
   // { id: 'ledger_dimensions', from: '@open-mercato/ledger' },`,
   },
+  ledger_posting_rules: {
+    source: `  { id: 'ledger_posting_rules', from: '@open-mercato/ledger' },`,
+    template: `  // Ledger Posting Rules — cost centres and default account rules. Requires
+  // ledger and ledger_dimensions, so it stays disabled here while they are.
+  // Tracked in TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a
+  // deliberate divergence, not drift. To enable it in an app, first run
+  // yarn add @open-mercato/ledger, then uncomment the registration.
+  // { id: 'ledger_posting_rules', from: '@open-mercato/ledger' },`,
+  },
   gateway_autopay: {
     source: `  { id: 'gateway_autopay', from: '@open-mercato/gateway-autopay' },`,
     template: `  // Autopay hosted-redirect PLN payment gateway. The package ships with the
