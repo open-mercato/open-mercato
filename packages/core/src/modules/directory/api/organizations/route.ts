@@ -29,7 +29,7 @@ import {
   organizationListResponseSchema,
 } from '../openapi'
 import { resolveIsSuperAdmin, enforceTenantSelection } from '@open-mercato/core/modules/auth/lib/tenantAccess'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTenantFromScopedIds } from '@open-mercato/shared/lib/crud/scopedIdsTenant'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
@@ -71,7 +71,7 @@ const viewSchema = z.object({
 })
 
 function parseIds(raw: string | null): string[] | null {
-  const ids = parseCommaSeparatedList(raw)
+  const ids = parseCommaSeparatedList(raw).map((id) => id.toLowerCase())
   return ids.length ? Array.from(new Set(ids)) : null
 }
 
@@ -159,7 +159,9 @@ export async function GET(req: Request) {
   const ids = parseIds(query.ids ?? null)
   const requestedTenantRaw = query.tenantId ?? null
   const normalizedRequestedTenantId = requestedTenantRaw && requestedTenantRaw.toLowerCase() === 'all' ? null : requestedTenantRaw
-  const authTenantId = auth.tenantId ?? null
+  const authTenantId = typeof auth.tenantId === 'string' && auth.tenantId.trim().length > 0
+    ? auth.tenantId.trim()
+    : null
   const container = await createRequestContainer()
   const isSuperAdmin = await resolveIsSuperAdmin({ auth, container })
   const em = (container.resolve('em') as EntityManager)
@@ -169,42 +171,32 @@ export async function GET(req: Request) {
   const includeInactive = parseBooleanToken(query.includeInactive) === true || status !== 'active'
 
   if (!allowAllTenants && !tenantId && !authTenantId && ids?.length) {
-    let scopedIds = ids
-    if (!isSuperAdmin) {
-      let allowedIds: string[] | null = null
-      try {
+    const derived = await resolveTenantFromScopedIds({
+      ids,
+      isSuperAdmin,
+      resolveAllowedIds: async () => {
         const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-        allowedIds = Array.isArray(scope.allowedIds) ? scope.allowedIds : null
-      } catch {}
-      const allowedSet = allowedIds ? new Set(allowedIds) : new Set<string>()
-      scopedIds = ids.filter((id) => allowedSet.has(id))
+        return Array.isArray(scope.allowedIds) ? scope.allowedIds : null
+      },
+      findRecords: (scopedIds) =>
+        findWithDecryption(
+          em,
+          Organization,
+          { id: { $in: scopedIds }, deletedAt: null },
+          { populate: ['tenant'] },
+          { tenantId: authTenantId, organizationId: null },
+        ),
+      extractTenantId: (org) => (org.tenant?.id ? stringId(org.tenant.id) : null),
+      enforceTenantSelection: (candidateTenantId) => enforceTenantSelection({ auth, container }, candidateTenantId),
+    })
+    if (derived.status === 'denied') {
+      return NextResponse.json(derived.body, { status: derived.httpStatus })
     }
-    if (scopedIds.length) {
-      const scopedOrgs: Organization[] = await findWithDecryption(
-        em,
-        Organization,
-        { id: { $in: scopedIds }, deletedAt: null },
-        { populate: ['tenant'] },
-        { tenantId: authTenantId, organizationId: null },
-      )
-      const tenantCandidates = new Set<string>()
-      for (const org of scopedOrgs) {
-        const orgTenantId = org.tenant?.id ? stringId(org.tenant.id) : ''
-        if (orgTenantId) tenantCandidates.add(orgTenantId)
-      }
-      if (tenantCandidates.size === 1) {
-        const candidateTenantId = Array.from(tenantCandidates)[0] ?? null
-        try {
-          tenantId = await enforceTenantSelection({ auth, container }, candidateTenantId)
-        } catch (error) {
-          if (isCrudHttpError(error)) {
-            return NextResponse.json(error.body, { status: error.status })
-          }
-          throw error
-        }
-      } else if (tenantCandidates.size > 1) {
-        return NextResponse.json({ items: [], error: 'Tenant scope required' }, { status: 400 })
-      }
+    if (derived.status === 'ambiguous') {
+      return NextResponse.json({ items: [], error: 'Tenant scope required' }, { status: 400 })
+    }
+    if (derived.status === 'resolved') {
+      tenantId = derived.tenantId
     }
   }
 
@@ -427,7 +419,7 @@ export async function GET(req: Request) {
     }
     if (ids) {
       const idSet = new Set(ids)
-      rows = rows.filter(({ node }) => idSet.has(node.id))
+      rows = rows.filter(({ node }) => idSet.has(stringId(node.id).toLowerCase()))
     }
 
     rows.sort((a, b) => {
@@ -543,7 +535,7 @@ export async function GET(req: Request) {
   }
   if (ids) {
     const idSet = new Set(ids)
-    rows = rows.filter((node) => idSet.has(node.id))
+    rows = rows.filter((node) => idSet.has(stringId(node.id).toLowerCase()))
   }
 
   const total = rows.length

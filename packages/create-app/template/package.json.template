@@ -78,6 +78,7 @@
     "@open-mercato/kms-driver-vault": "{{PACKAGE_VERSION}}",
     "@open-mercato/ocr-provider-openai": "{{PACKAGE_VERSION}}",
     "@open-mercato/onboarding": "{{PACKAGE_VERSION}}",
+    "@open-mercato/product-configurator": "{{PACKAGE_VERSION}}",
     "@open-mercato/queue": "{{PACKAGE_VERSION}}",
     "@open-mercato/queue-provider-bullmq": "{{PACKAGE_VERSION}}",
     "@open-mercato/queue-provider-local": "{{PACKAGE_VERSION}}",

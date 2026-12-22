@@ -5,11 +5,17 @@ import { Hourglass } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
+import { extensionPoints } from '@open-mercato/core/modules/workflows/extension-points'
 import { RunStatusBadge } from './RunStatusBadge'
 import { formatRunDuration } from '../../lib/run-duration'
 import { localizeStepErrorData } from '../../lib/workflow-failure-message'
 import type { RunStepInstanceInput } from '../../lib/run-execution'
 import { stepInstanceStatusToRunStatus } from '../../lib/run-execution'
+import {
+  type WorkflowDeferredAgentSpotContext,
+  type WorkflowDeferredAgentSpotPlacement,
+} from '../../lib/deferred-agent-spot'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 export type RunStepInspectorProps = {
@@ -26,29 +32,66 @@ export type RunStepInspectorProps = {
   childInstanceIds?: readonly string[]
   onOpenChildInstance?: (instanceId: string) => void
   isLoading?: boolean
+  /** The run being inspected; passed to widgets injected next to an external agent wait. */
+  instanceId?: string | null
+}
+
+/**
+ * Renders whatever the owner of an external agent runtime injects next to a
+ * waiting INVOKE_AGENT step (for example a live call status). Renders nothing
+ * when no widget is mounted on the spot.
+ */
+export function DeferredAgentStatusSpot({
+  deferredAgent,
+  stepId = null,
+  instanceId = null,
+  placement,
+}: {
+  deferredAgent: NonNullable<RunStepInstanceInput['deferredAgent']>
+  stepId?: string | null
+  instanceId?: string | null
+  placement: WorkflowDeferredAgentSpotPlacement
+}) {
+  const context = React.useMemo<WorkflowDeferredAgentSpotContext>(
+    () => ({ runId: deferredAgent.runId, state: deferredAgent.state, stepId, instanceId, placement }),
+    [deferredAgent.runId, deferredAgent.state, stepId, instanceId, placement],
+  )
+  return <InjectionSpot spotId={extensionPoints.hosts.deferredAgentStatus.spotId} context={context} />
 }
 
 export function ExternalAgentWait({
   deferredAgent,
+  stepId = null,
+  instanceId = null,
 }: {
   deferredAgent: NonNullable<RunStepInstanceInput['deferredAgent']>
+  stepId?: string | null
+  instanceId?: string | null
 }) {
   const t = useT()
   return (
-    <div
-      className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-status-info-border bg-status-info-bg px-3 py-2 text-sm text-status-info-text"
-      data-testid="workflow-step-waiting-external-agent"
-    >
-      <Hourglass className="size-4" aria-hidden="true" />
-      <span className="font-medium">
-        {t('workflows.instance.step.waitingExternalAgent', 'Waiting for external agent')}
-      </span>
-      {deferredAgent.runId ? (
-        <span className="text-xs">
-          {t('workflows.instance.step.externalAgentRunId', 'External run ID')}:{' '}
-          <span className="font-mono">{deferredAgent.runId}</span>
+    <div className="mt-3 space-y-2">
+      <div
+        className="flex flex-wrap items-center gap-2 rounded-md border border-status-info-border bg-status-info-bg px-3 py-2 text-sm text-status-info-text"
+        data-testid="workflow-step-waiting-external-agent"
+      >
+        <Hourglass className="size-4" aria-hidden="true" />
+        <span className="font-medium">
+          {t('workflows.instance.step.waitingExternalAgent', 'Waiting for external agent')}
         </span>
-      ) : null}
+        {deferredAgent.runId ? (
+          <span className="text-xs">
+            {t('workflows.instance.step.externalAgentRunId', 'External run ID')}:{' '}
+            <span className="font-mono">{deferredAgent.runId}</span>
+          </span>
+        ) : null}
+      </div>
+      <DeferredAgentStatusSpot
+        deferredAgent={deferredAgent}
+        stepId={stepId}
+        instanceId={instanceId}
+        placement="inspector"
+      />
     </div>
   )
 }
@@ -56,9 +99,11 @@ export function ExternalAgentWait({
 function ExecutionRecord({
   execution,
   attemptLabel,
+  instanceId,
 }: {
   execution: RunStepInstanceInput
   attemptLabel: string | null
+  instanceId: string | null
 }) {
   const t = useT()
   const locale = useLocale()
@@ -108,7 +153,9 @@ function ExecutionRecord({
         </div>
       </dl>
 
-      {execution.deferredAgent ? <ExternalAgentWait deferredAgent={execution.deferredAgent} /> : null}
+      {execution.deferredAgent ? (
+        <ExternalAgentWait deferredAgent={execution.deferredAgent} stepId={execution.stepId} instanceId={instanceId} />
+      ) : null}
 
       <div className="mt-4 space-y-3">
         <JsonDisplay
@@ -145,6 +192,7 @@ export function RunStepInspector({
   childInstanceIds = [],
   onOpenChildInstance,
   isLoading = false,
+  instanceId = null,
 }: RunStepInspectorProps) {
   const t = useT()
 
@@ -191,6 +239,7 @@ export function RunStepInspector({
             <ExecutionRecord
               key={execution.id ?? `${execution.stepId}-${index}`}
               execution={execution}
+              instanceId={instanceId}
               attemptLabel={
                 executions.length > 1
                   ? t('workflows.instances.run.inspector.execution', 'Execution {n}', { n: String(index + 1) })

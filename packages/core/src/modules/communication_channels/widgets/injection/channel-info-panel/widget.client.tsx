@@ -122,11 +122,7 @@ export default function ChannelInfoPanelWidget({
   }, [canReassign, usersLoaded])
 
   React.useEffect(() => {
-    if (assignedUserId) void loadUsers()
-  }, [assignedUserId, loadUsers])
-
-  React.useEffect(() => {
-    if (!canReassign || !usersLoaded || !assignedUserId) return
+    if (!canReassign || !assignedUserId) return
     if (users.some((user) => user.id === assignedUserId)) return
     if (requestedAssigneeIdsRef.current.has(assignedUserId)) return
     requestedAssigneeIdsRef.current.add(assignedUserId)
@@ -142,7 +138,7 @@ export default function ChannelInfoPanelWidget({
       setAssigneeLabels((current) => ({ ...current, [selectedId]: userLabel(user) }))
     }
     void loadSelectedAssignee()
-  }, [assignedUserId, canReassign, users, usersLoaded])
+  }, [assignedUserId, canReassign, users])
 
   const reassign = React.useCallback(
     async (nextAssignedUserId: string | null) => {

@@ -12,6 +12,7 @@ const layoutItemId = '66666666-6666-4666-8666-666666666666'
 
 const em = {
   fork: jest.fn(),
+  transactional: jest.fn(),
   find: jest.fn(),
   findOne: jest.fn(),
   create: jest.fn(),
@@ -40,6 +41,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
 }))
 
+jest.mock('@open-mercato/core/modules/dashboards/lib/layoutScope', () => ({
+  resolveDashboardOrganization: jest.fn(async () => organizationId),
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({ sub: userId, tenantId, orgId: organizationId })),
 }))
@@ -56,6 +61,7 @@ jest.mock('@open-mercato/core/modules/dashboards/lib/access', () => ({
   resolveAllowedWidgetIds: (...args: unknown[]) => resolveAllowedWidgetIdsMock(...args),
 }))
 
+import { resolveDashboardOrganization } from '@open-mercato/core/modules/dashboards/lib/layoutScope'
 import { GET } from '../route'
 import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -72,6 +78,7 @@ describe('#5041: dashboards layout GET with an empty widget registry', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     em.fork.mockReturnValue(em)
+    em.transactional.mockImplementation(async (work: (tem: unknown) => unknown) => work(em))
     em.flush.mockResolvedValue(undefined)
     em.create.mockImplementation((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'rec', ...payload }))
     rbac.getEffectiveFeatures.mockResolvedValue(['dashboards.view'])
@@ -93,6 +100,21 @@ describe('#5041: dashboards layout GET with an empty widget registry', () => {
     expect(storedLayout.layoutJson).toEqual(savedItems)
     expect(em.flush).not.toHaveBeenCalled()
     expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  it('preserves active and inactive views and offers no edits until the registry is ready', async () => {
+    const presets = [
+      { id: 'one', name: 'Sales', items: savedItems },
+      { id: 'two', name: 'Other sales', items: [{ ...savedItems[0], widgetId: 'other' }] },
+    ]
+    em.findOne.mockResolvedValue({ layoutJson: { items: savedItems, presets, activePresetId: 'one' } })
+    loadAllWidgetsMock.mockResolvedValue([])
+    rbac.getEffectiveFeatures.mockResolvedValue(['dashboards.view', 'dashboards.configure'])
+
+    const response = await GET(buildRequest())
+    expect(await response.json()).toMatchObject({ canConfigure: false, layout: { items: savedItems, presets, activePresetId: 'one' } })
+    expect(em.transactional).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
   it('does not seed a layout row for a first-time user', async () => {
@@ -166,6 +188,47 @@ describe('#5041: dashboards layout GET with an empty widget registry', () => {
     expect(body.layout.items).toEqual([])
     expect(storedLayout.layoutJson).toEqual([])
     expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('recomputes pending cleanup from the locked layout if a save completed during GET', async () => {
+    const current = { id: 'layout-1', layoutJson: savedItems, updatedAt: new Date('2026-10-12T10:00:00Z') }
+    em.findOne.mockResolvedValueOnce({ id: current.id, layoutJson: [{ ...savedItems[0], widgetId: 'revoked' }] })
+      .mockResolvedValueOnce(current)
+    loadAllWidgetsMock.mockResolvedValue([{ key: 'core:sales:widget', moduleId: 'sales', metadata: { id: 'sales-summary', title: 'Sales' } }])
+    resolveAllowedWidgetIdsMock.mockResolvedValue(['sales-summary'])
+
+    const response = await GET(buildRequest())
+    expect(await response.json()).toMatchObject({ updatedAt: current.updatedAt.toISOString(), layout: { items: savedItems } })
+    expect(em.findOne.mock.calls[1][2]).toMatchObject({ lockMode: expect.anything() })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('returns the saved row from the winning first visit after an insert race', async () => {
+    const winner = { id: 'winner', layoutJson: savedItems, updatedAt: new Date('2026-10-12T10:00:00Z') }
+    em.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(winner)
+    em.flush.mockRejectedValueOnce(Object.assign(new Error('duplicate key'), { code: '23505' }))
+    loadAllWidgetsMock.mockResolvedValue([{ key: 'core:sales:widget', moduleId: 'sales', metadata: { id: 'sales-summary', title: 'Sales' } }])
+    resolveAllowedWidgetIdsMock.mockResolvedValue(['sales-summary'])
+
+    const response = await GET(buildRequest())
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ updatedAt: winner.updatedAt.toISOString(), layout: { items: savedItems } })
+  })
+
+  it('checks again under the owner lock when a nullable scope has no layout yet', async () => {
+    jest.mocked(resolveDashboardOrganization).mockResolvedValueOnce(null)
+    const winner = { id: 'winner', layoutJson: savedItems, updatedAt: new Date('2026-10-12T10:00:00Z') }
+    em.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(winner)
+    loadAllWidgetsMock.mockResolvedValue([{ key: 'core:sales:widget', moduleId: 'sales', metadata: { id: 'sales-summary', title: 'Sales' } }])
+    resolveAllowedWidgetIdsMock.mockResolvedValue(['sales-summary'])
+
+    const response = await GET(buildRequest())
+    expect(await response.json()).toMatchObject({ updatedAt: winner.updatedAt.toISOString(), layout: { items: savedItems } })
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      em, expect.anything(), { id: userId, deletedAt: null },
+      { fields: ['id'], lockMode: expect.anything() }, { tenantId, organizationId: null },
+    )
+    expect(em.persist).not.toHaveBeenCalled()
   })
 
   it('seeds defaults for a first-time user when the registry is healthy', async () => {

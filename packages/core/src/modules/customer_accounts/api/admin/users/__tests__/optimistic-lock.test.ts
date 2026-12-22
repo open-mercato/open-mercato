@@ -5,7 +5,7 @@ import '@open-mercato/core/modules/customer_accounts/commands'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
-import { PUT, DELETE } from '../[id]'
+import { GET, PUT, DELETE } from '../[id]'
 
 const TENANT_ID = '123e4567-e89b-12d3-a456-426614174001'
 const USER_ID = '123e4567-e89b-12d3-a456-426614174070'
@@ -67,6 +67,15 @@ jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
   emitCustomerAccountsEvent: jest.fn(async () => undefined),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: jest.fn(async () => ({
+    selectedId: null,
+    filterIds: null,
+    allowedIds: null,
+    tenantId: TENANT_ID,
+  })),
+}))
+
 function request(method: string, headerVersion: string | null, body?: unknown) {
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   if (headerVersion) headers[OPTIMISTIC_LOCK_HEADER_NAME] = headerVersion
@@ -84,7 +93,7 @@ describe('customer_accounts admin user optimistic locking', () => {
     jest.clearAllMocks()
     delete process.env.OM_OPTIMISTIC_LOCK
     mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: TENANT_ID, orgId: 'org-1' })
-    mockFindOneWithDecryption.mockResolvedValue({ id: USER_ID, email: 'a@b.com', updatedAt: new Date(CURRENT_VERSION) })
+    mockFindOneWithDecryption.mockResolvedValue({ id: USER_ID, tenantId: TENANT_ID, organizationId: 'org-1', email: 'a@b.com', updatedAt: new Date(CURRENT_VERSION) })
     mockFindWithDecryption.mockResolvedValue([])
   })
 
@@ -130,11 +139,118 @@ describe('customer_accounts admin user optimistic locking', () => {
     expect(mockEm.nativeUpdate).toHaveBeenCalled()
   })
 
+  describe('never-updated record (null updated_at)', () => {
+    const CREATED_AT = '2026-05-01T08:00:00.000Z'
+
+    it('GET reports the creation time as the version so the client can send it back', async () => {
+      mockFindOneWithDecryption.mockResolvedValue({
+        id: USER_ID,
+        email: 'a@b.com',
+        organizationId: 'org-2',
+        createdAt: new Date(CREATED_AT),
+        updatedAt: null,
+      })
+      const res = await GET(request('GET', null), params)
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(new Date(body.updatedAt).toISOString()).toBe(CREATED_AT)
+      expect(body.organizationId).toBe('org-2')
+    })
+
+    it('PUT refuses a first-save form after another admin already saved the record', async () => {
+      mockFindOneWithDecryption.mockResolvedValue({
+        id: USER_ID,
+        tenantId: TENANT_ID,
+        organizationId: 'org-1',
+        email: 'a@b.com',
+        createdAt: new Date(CREATED_AT),
+        updatedAt: new Date(CURRENT_VERSION),
+      })
+      const res = await PUT(request('PUT', CREATED_AT, { displayName: 'X' }), params)
+      expect(res.status).toBe(409)
+      expect(mockEm.flush).not.toHaveBeenCalled()
+      expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+    })
+
+    it('PUT accepts the creation-time version while the record is still unchanged', async () => {
+      mockFindOneWithDecryption.mockResolvedValue({
+        id: USER_ID,
+        tenantId: TENANT_ID,
+        organizationId: 'org-1',
+        email: 'a@b.com',
+        createdAt: new Date(CREATED_AT),
+        updatedAt: null,
+      })
+      const res = await PUT(request('PUT', CREATED_AT, { isActive: false }), params)
+      expect(res.status).toBe(200)
+      expect(mockEm.nativeUpdate).toHaveBeenCalled()
+    })
+  })
+
   it('DELETE returns 409 when the expected version is stale', async () => {
     const res = await DELETE(request('DELETE', STALE_VERSION), params)
     expect(res.status).toBe(409)
     const body = await res.json()
     expect(body.code).toBe('optimistic_lock_conflict')
+  })
+
+  it('GET exposes the creation timestamp as updatedAt for a legacy unedited user', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: 'org-1',
+      email: 'legacy@example.com',
+      displayName: 'Legacy User',
+      isActive: true,
+      createdAt: new Date(CURRENT_VERSION),
+      updatedAt: null,
+    })
+
+    const res = await GET(request('GET', null), params)
+    expect(res.status).toBe(200)
+    expect((await res.json()).updatedAt).toBe(CURRENT_VERSION)
+  })
+
+  it.each([
+    ['PUT', () => PUT(request('PUT', STALE_VERSION, { displayName: 'Stale' }), params)],
+    ['DELETE', () => DELETE(request('DELETE', STALE_VERSION), params)],
+  ])('%s rejects a stale creation-time version before the first edit when updatedAt is null', async (_method, invoke) => {
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: 'org-1',
+      email: 'legacy@example.com',
+      createdAt: new Date(CURRENT_VERSION),
+      updatedAt: null,
+    })
+
+    const res = await invoke()
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body.code).toBe('optimistic_lock_conflict')
+    expect(body.currentUpdatedAt).toBe(CURRENT_VERSION)
+    expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+    expect(mockCustomerUserService.softDelete).not.toHaveBeenCalled()
+  })
+
+  it('PUT accepts a matching legacy creation version and advances updatedAt monotonically', async () => {
+    const createdAt = new Date(CURRENT_VERSION)
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: USER_ID,
+      tenantId: TENANT_ID,
+      organizationId: 'org-1',
+      email: 'legacy@example.com',
+      createdAt,
+      updatedAt: null,
+    })
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(createdAt.getTime())
+    try {
+      const res = await PUT(request('PUT', CURRENT_VERSION, { displayName: 'Fresh' }), params)
+      expect(res.status).toBe(200)
+      expect((await res.json()).updatedAt).toBe(new Date(createdAt.getTime() + 1).toISOString())
+    } finally {
+      clock.mockRestore()
+    }
   })
 })
 
@@ -161,7 +277,7 @@ describe('customer_accounts admin user CRM links', () => {
     const res = await PUT(request('PUT', CURRENT_VERSION, { ...storedLinks, displayName: 'Buyer' }), params)
 
     expect(res.status).toBe(200)
-    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockFindOneWithDecryption.mock.calls.map(([, entity]) => entity)).toEqual([CustomerUser, CustomerUser])
     expect(user).toMatchObject({ displayName: 'Buyer' })
     expect(mockEm.flush).toHaveBeenCalledTimes(1)
     expect(mockEm.nativeUpdate).toHaveBeenCalledWith(
@@ -179,7 +295,7 @@ describe('customer_accounts admin user CRM links', () => {
 
     expect(res.status).toBe(400)
     await expect(res.json()).resolves.toEqual({ ok: false, error })
-    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockFindOneWithDecryption.mock.calls.map(([, entity]) => entity)).toEqual([CustomerUser, CustomerUser])
     expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
   })
 

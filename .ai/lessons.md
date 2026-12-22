@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 217 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 219 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -17,6 +17,9 @@ This catalog indexes 217 focused lessons. Route the task first, then read only r
 - Run `yarn lessons:check` before committing.
 
 ## Catalog
+
+- [Latest-per-parent lookups use a lateral top-1 probe](lessons/latest-per-parent-lookups-use-a-lateral-top-1-probe.md) — area:module-data,architecture; module:customers,core; topic:performance,postgres-jit,query-plans,partial-indexes,read-models
+- [Client in-flight read caches key by organization scope and sign-in](lessons/client-in-flight-read-caches-key-by-organization-scope.md) — area:backend-ui,architecture; module:customers,ui,shared; topic:caching,organization-scope,tenant-isolation,react-hooks,authentication
 
 - [Keep independent integration coverage free of optional fixtures](lessons/keep-independent-integration-coverage-free-of-optional-fixtures.md) — area:testing,integration; module:customer_accounts,cli; topic:module-dependencies,integration-discovery,fixtures
 
@@ -103,7 +106,7 @@ This catalog indexes 217 focused lessons. Route the task first, then read only r
 ### module-data
 
 - [Custom fields named like native columns read only their prefixed index key](lessons/custom-fields-named-like-native-columns-read-prefixed-index-keys.md) — area:module-data,architecture; module:query_index,customers; topic:query-index,custom-fields,legacy-fallback,native-column-promotion
-- [Cart contention tests must prove transaction liveness](lessons/cart-contention-tests-must-prove-transaction-liveness.md) — area:module-data,testing; module:cart,wms; topic:transactions,concurrency,pool-liveness
+- [Cart contention tests must prove transaction liveness](lessons/cart-contention-tests-must-prove-transaction-liveness.md) — area:module-data,integration,testing; module:cart,sales,shared,wms; topic:transactions,concurrency,pool-liveness,database-pool,workers,testing
 
 - [Personal API-key data must fail closed when policy is unavailable](lessons/personal-data-api-keys-must-fail-closed-on-missing-policy.md) — area:module-data,debugging; module:auth,dashboards; topic:access-control,api-keys,failure-states
 - [Materialize locking prune batches before deleting](lessons/materialize-locking-prune-batches.md) — area:module-data,debugging,testing; module:payment_gateways; topic:concurrency,postgresql,retention,data-integrity

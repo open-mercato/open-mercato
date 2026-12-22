@@ -746,6 +746,7 @@ The catalog price editor and sales tax-rate form replace the free-text UUID inpu
 
 - **Terms form (Release 5).** Adds `terms_currency_code`, `approval_policy`, `allow_quote_requests` and `requires_po_number`, each with Inherit / explicit value, like `allow_purchase_on_account`. When `approval_required_above` is set on the tenant's **default group**, the form shows a warning that it blocks guest orders and pay-link orders by guests above that amount: a guest cart over the threshold is refused at lock with `409 approval_requires_identified_buyer` (D-R5-12), and pay-link, `api` and `agent` carts get no channel exemption (D-R5-29). When a threshold or minimum order value resolves without a `terms_currency_code`, the form warns that every cart will then require approval and no minimum will be checked (D-R5-4).
 - **Credit panel (Release 5).** A tab injected on `detail:customers.company` and `detail:customers.person` with the account, its ledger and the adjust dialog (§17 Epic E). Accounts are created on the company; a person page with a company links to the company's account instead of offering a person-level one. The panel shows `available < 0` explicitly, a warning when `available > credit_limit` (prepaid credit, D-R5-CG3), and the statement that payments are not settled automatically. The adjust dialog sends an `idempotencyKey` per dialog submit. Limit and hold edits run the `customer_groups.credit_account.update` command (D-R5-CG6). On a person page the panel reads the host's primary company; with a company it links to the company page and offers no person-level account; when the host cannot tell (no `customers.companies.view`) it offers none either. The adjust dialog mints its `idempotencyKey` when it opens, reuses it for an identical resubmit and mints a new one when the amount or note changes. A list answer of `403` renders a no-access state, distinct from the empty state (§17 cross-cutting rules). (2026-12-18, CG4)
+- **Credit panel extensions (#8421).** Register a render widget on `detail:customer_groups.credit:sections` to append a section after the settlement notice. The host supplies `{ customerId }` for the viewed company or person after a successful account read, including an empty result. Changing customers remounts the section. Loading, failed and forbidden reads expose no section. Each widget declares its own required features and obtains any additional data through scoped APIs.
 - **"No credit account" banner and pre-fill (deferred, D-R5-CG4).** The banner of D-R5-5 (customers whose resolved terms allow purchase on account and who have no live account in their resolved `terms_currency_code`) and pre-filling the create form from `default_credit_limit` and `credit_currency_code` ship in a follow-up.
 - **Approvals page (deferred, D-R5-CG4).** A staff list of approval requests with a decide dialog for the merchant slot (§17 Epic F) ships in a follow-up. Until it ships, the in-app `customer_groups.approval.requested` notification links to the company's detail page.
 
@@ -1374,6 +1375,10 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 ---
 
 ## 18) Changelog
+
+### 2026-12-21 (Credit panel extensions, #8421)
+
+- Added the credit section spot in §7. TC-CGRP-037 registers a browser-only test widget on an empty company account list. The component integration tests cover a populated list, switching to a person, loading and failed reads. No API changes.
 
 ### 2026-12-19 (Release 5 re-landing step CG5a implemented, #13351)
 
