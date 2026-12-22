@@ -262,8 +262,8 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
   const visibleTab = tabs.some((tab) => tab.id === activeTab) ? activeTab : tabs[0]?.id
 
   React.useEffect(() => {
-    if (access.isReady && visibleTab && activeTab !== visibleTab) setActiveTab(visibleTab)
-  }, [access.isReady, activeTab, visibleTab])
+    if (access.isReady && data && visibleTab && activeTab !== visibleTab) setActiveTab(visibleTab)
+  }, [access.isReady, activeTab, data, visibleTab])
 
   const personName = React.useMemo(
     () => (data?.person?.displayName ? data.person.displayName : t('customers.people.list.deleteFallbackName')),

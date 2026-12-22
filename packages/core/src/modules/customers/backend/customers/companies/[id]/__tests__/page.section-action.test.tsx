@@ -11,9 +11,11 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import CompanyDetailPage from '../page'
 
 const readApiResultOrThrowMock = jest.fn()
+let mockedGrantedFeatures: string[] = ['customers.*']
+let mockedTabParam: string | null = null
 
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
-  useBackendChrome: () => ({ isReady: true, payload: { grantedFeatures: ['customers.*'] } }),
+  useBackendChrome: () => ({ isReady: true, payload: { grantedFeatures: mockedGrantedFeatures } }),
 }))
 
 jest.mock('next/link', () => ({
@@ -25,7 +27,7 @@ jest.mock('next/link', () => ({
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
-  useSearchParams: () => ({ get: () => null }),
+  useSearchParams: () => ({ get: (key: string) => (key === 'tab' ? mockedTabParam : null) }),
   usePathname: () => '/backend/customers/companies/test',
 }))
 
@@ -134,6 +136,8 @@ jest.mock('../../../../../components/detail/InlineEditors', () => ({
 
 describe('CustomerCompanyDetailPage — tab section action (#6358)', () => {
   beforeEach(() => {
+    mockedGrantedFeatures = ['customers.*']
+    mockedTabParam = null
     readApiResultOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockResolvedValue({
       company: {
@@ -176,5 +180,40 @@ describe('CustomerCompanyDetailPage — tab section action (#6358)', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('section-action')).not.toBeInTheDocument()
     })
+  })
+
+  it('preserves ?tab=tasks in legacy compatibility mode when permissions resolve before the company payload (#12690)', async () => {
+    mockedGrantedFeatures = ['customers.companies.view', 'customers.view', 'customers.activities.view']
+    mockedTabParam = 'tasks'
+    let resolveOverview!: (value: Record<string, unknown>) => void
+    readApiResultOrThrowMock.mockReturnValueOnce(
+      new Promise<Record<string, unknown>>((resolve) => {
+        resolveOverview = resolve
+      }),
+    )
+
+    renderWithProviders(<CompanyDetailPage params={{ id: '2408107d-0000-4000-8000-000000000001' }} />)
+
+    // Allow initial effects to run while chrome permissions are ready but company payload is still pending.
+    await waitFor(() => expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(1))
+
+    resolveOverview({
+      interactionMode: 'legacy',
+      company: {
+        id: '2408107d-0000-4000-8000-000000000001',
+        displayName: 'Harborview Analytics',
+      },
+      profile: null,
+      customFields: {},
+      tags: [],
+      addresses: [],
+      comments: [],
+      activities: [],
+      deals: [],
+      todos: [],
+      people: [],
+    })
+
+    expect(await screen.findByTestId('tasks-section')).toBeInTheDocument()
   })
 })

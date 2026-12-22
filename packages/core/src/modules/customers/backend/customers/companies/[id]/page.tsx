@@ -310,8 +310,8 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
   const visibleTab = tabs.some((tab) => tab.id === activeTab) ? activeTab : tabs[0]?.id
 
   React.useEffect(() => {
-    if (access.isReady && visibleTab && activeTab !== visibleTab) setActiveTab(visibleTab)
-  }, [access.isReady, activeTab, visibleTab])
+    if (access.isReady && data && visibleTab && activeTab !== visibleTab) setActiveTab(visibleTab)
+  }, [access.isReady, activeTab, data, visibleTab])
 
   // Bumped per request and on effect cleanup so only the latest response lands.
   const loadRequestRef = React.useRef(0)
