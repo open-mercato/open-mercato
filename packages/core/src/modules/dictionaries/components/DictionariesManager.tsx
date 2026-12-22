@@ -33,6 +33,28 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('dictionaries').child({ component: 'DictionariesManager' })
 
+function createDictionaryRequestError(
+  call: { status: number; result: Record<string, unknown> | null },
+  fallbackMessage: string,
+): Error {
+  const result = call.result && typeof call.result === 'object' ? call.result : {}
+  const message =
+    typeof result.error === 'string' && result.error.trim().length > 0
+      ? result.error.trim()
+      : fallbackMessage
+  return Object.assign(new Error(message), result, { status: call.status })
+}
+
+function readDuplicateKeyConflictMessage(err: unknown, fallback: string): string | null {
+  if (!err || typeof err !== 'object') return null
+  const candidate = err as { status?: unknown; code?: unknown; error?: unknown; details?: unknown }
+  if (candidate.status !== 409) return null
+  if (typeof candidate.code === 'string' && candidate.code.trim().length > 0) return null
+  if (candidate.details !== undefined) return null
+  const serverMessage = typeof candidate.error === 'string' ? candidate.error.trim() : ''
+  return serverMessage || fallback
+}
+
 export type DictionarySummary = {
   id: string
   key: string
@@ -78,6 +100,7 @@ export function DictionariesManager() {
   const [submitting, setSubmitting] = React.useState(false)
   const [deleting, setDeleting] = React.useState<string | null>(null)
   const selectionFromQueryApplied = React.useRef(false)
+  const keyInputRef = React.useRef<HTMLInputElement | null>(null)
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
     resourceKind: string
@@ -236,6 +259,7 @@ export function DictionariesManager() {
       setErrors(nextErrors)
       return
     }
+    setErrors({})
     setSubmitting(true)
     try {
       const payload = {
@@ -253,7 +277,7 @@ export function DictionariesManager() {
               body: JSON.stringify(payload),
             })
             if (!call.ok) {
-              throw new Error(typeof call.result?.error === 'string' ? call.result.error : 'Failed to create dictionary')
+              throw createDictionaryRequestError(call, 'Failed to create dictionary')
             }
             return call
           },
@@ -279,10 +303,7 @@ export function DictionariesManager() {
                   body: JSON.stringify(payload),
                 })
                 if (!call.ok) {
-                  throw Object.assign(
-                    new Error(typeof call.result?.error === 'string' ? call.result.error : 'Failed to update dictionary'),
-                    { status: call.status, ...(call.result && typeof call.result === 'object' ? call.result : {}) },
-                  )
+                  throw createDictionaryRequestError(call, 'Failed to update dictionary')
                 }
                 return call
               },
@@ -302,6 +323,18 @@ export function DictionariesManager() {
       setErrors({})
     } catch (err) {
       if (surfaceRecordConflict(err, t)) {
+        return
+      }
+      const duplicateKeyMessage = readDuplicateKeyConflictMessage(
+        err,
+        t('dictionaries.errors.duplicate', 'A dictionary with this key already exists'),
+      )
+      if (duplicateKeyMessage) {
+        setErrors((prev) => ({ ...prev, key: duplicateKeyMessage }))
+        if (dialog.mode === 'create') {
+          keyInputRef.current?.focus()
+        }
+        flash(duplicateKeyMessage, 'error')
         return
       }
       logger.error('Failed to save dictionary', { err })
@@ -339,10 +372,7 @@ export function DictionariesManager() {
               async () => {
                 const call = await apiCall<Record<string, unknown>>(`/api/dictionaries/${dictionary.id}`, { method: 'DELETE' })
                 if (!call.ok) {
-                  throw Object.assign(
-                    new Error(typeof call.result?.error === 'string' ? call.result.error : 'Failed to delete dictionary'),
-                    { status: call.status, ...(call.result && typeof call.result === 'object' ? call.result : {}) },
-                  )
+                  throw createDictionaryRequestError(call, 'Failed to delete dictionary')
                 }
                 return call
               },
@@ -505,8 +535,10 @@ export function DictionariesManager() {
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-2">
-              <label className="text-sm font-medium">{t('dictionaries.config.dialog.keyLabel', 'Key')}</label>
+              <label htmlFor="dictionary-key" className="text-sm font-medium">{t('dictionaries.config.dialog.keyLabel', 'Key')}</label>
               <input
+                ref={keyInputRef}
+                id="dictionary-key"
                 value={form.key}
                 onChange={(event) => {
                   const next = event.target.value

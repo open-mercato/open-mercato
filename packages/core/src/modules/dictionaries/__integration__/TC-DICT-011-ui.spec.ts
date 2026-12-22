@@ -24,8 +24,11 @@ const LOCALE_TEXT = {
     createTitle: 'Create dictionary',
     namePlaceholder: 'Display name',
     save: 'Save',
+    cancel: 'Cancel',
     confirm: 'Confirm',
-    duplicateFlash: 'Failed to save dictionary.',
+    duplicateError: 'A dictionary with this key already exists',
+    genericSaveError: 'Failed to save dictionary.',
+    keyHint: 'Use lowercase letters, numbers, hyphen, underscore, or a dot between segments.',
     dismiss: 'Dismiss notification',
     successCreate: 'Dictionary created.',
     successDelete: 'Dictionary deleted.',
@@ -39,8 +42,11 @@ const LOCALE_TEXT = {
     createTitle: 'Utwórz słownik',
     namePlaceholder: 'Nazwa wyświetlana',
     save: 'Zapisz',
+    cancel: 'Anuluj',
     confirm: 'Potwierdź',
-    duplicateFlash: 'Nie udało się zapisać słownika.',
+    duplicateError: 'Słownik o tym kluczu już istnieje',
+    genericSaveError: 'Nie udało się zapisać słownika.',
+    keyHint: 'Używaj małych liter, cyfr, myślnika, podkreślenia lub kropki między segmentami.',
     dismiss: 'Zamknij powiadomienie',
     successCreate: 'Słownik został utworzony.',
     successDelete: 'Słownik został usunięty.',
@@ -233,9 +239,13 @@ test.describe('TC-DICT-011-UI: reserved-key conflict feedback in the browser', (
         // retry loop eats into the toast's fixed 3s auto-dismiss window on its own.
         const flash = page.locator('[data-slot="alert"]');
         const flashDismissButton = flash.locator('[data-slot="alert-dismiss"]');
+        const keyHint = createDialog.locator('#dictionary-key-hint');
         await Promise.all([
-          expect(flash).toContainText(text.duplicateFlash),
+          expect(flash).toContainText(text.duplicateError),
+          expect(flash).not.toContainText(text.genericSaveError),
           expect(flashDismissButton).toHaveAttribute('aria-label', text.dismiss),
+          expect(keyInput).toHaveAttribute('aria-invalid', 'true'),
+          expect(keyHint).toHaveText(text.duplicateError),
         ]);
         await expect(createDialog, 'the dialog should stay open after the refusal').toBeVisible();
         await expect(keyInput).toHaveValue(deletedKey);
@@ -262,10 +272,14 @@ test.describe('TC-DICT-011-UI: reserved-key conflict feedback in the browser', (
         const retryResponse = await retryAttempt;
         expect(retryResponse.status(), 'the Ctrl+Enter retry on the reserved key should return 409').toBe(409);
         await expect(createDialog).toBeVisible();
-        await expect(flash).toContainText(text.duplicateFlash);
+        await expect(keyInput).toHaveAttribute('aria-invalid', 'true');
+        await expect(keyHint).toHaveText(text.duplicateError);
+        await expect(flash).toContainText(text.duplicateError);
 
-        // Correct the key and retry: a clean 201 with no stale error.
+        // Editing the key clears the inline error before retrying.
         await keyInput.fill(newKey);
+        await expect(keyInput).toHaveAttribute('aria-invalid', 'false');
+        await expect(keyHint).toHaveText(text.keyHint);
         const createAttempt = page.waitForResponse((response) => response.request().method() === 'POST'
           && new URL(response.url()).pathname === '/api/dictionaries');
         await page.keyboard.press('Control+Enter');
@@ -278,7 +292,23 @@ test.describe('TC-DICT-011-UI: reserved-key conflict feedback in the browser', (
         createdDictionaryIds.push(newDictionaryId);
         await expect(createDialog).toHaveCount(0);
         await expect(flash).toContainText(text.successCreate);
-        await expect(flash).not.toContainText(text.duplicateFlash);
+        await expect(flash).not.toContainText(text.duplicateError);
+
+        // Submitting an already-active dictionary's key also surfaces the reason under the Key field.
+        await page.getByRole('button', { name: text.listAdd, exact: true }).click();
+        await expect(createDialog).toBeVisible();
+        await keyInput.fill(newKey);
+        await nameInput.fill(`${retryName} Duplicate`);
+        const activeConflictAttempt = page.waitForResponse((response) => response.request().method() === 'POST'
+          && new URL(response.url()).pathname === '/api/dictionaries');
+        await createDialog.getByRole('button', { name: text.save, exact: true }).click();
+        const activeConflictResponse = await activeConflictAttempt;
+        expect(activeConflictResponse.status(), 'active duplicate-key create should return 409').toBe(409);
+        await expect(keyInput).toHaveAttribute('aria-invalid', 'true');
+        await expect(keyHint).toHaveText(text.duplicateError);
+        await expect(flash).toContainText(text.duplicateError);
+        await createDialog.getByRole('button', { name: text.cancel, exact: true }).click();
+        await expect(createDialog).toHaveCount(0);
 
         // The entry dialog's preview heading is localized too.
         await page.locator('[aria-pressed]').filter({ hasText: retryName }).click();
