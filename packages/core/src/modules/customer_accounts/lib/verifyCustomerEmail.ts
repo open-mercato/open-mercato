@@ -13,7 +13,7 @@ export async function verifyCustomerEmail(
   identity: { userId: string; tenantId: string; organizationId?: string },
   sessions: CustomerSessionService,
   options?: { password: string; users: CustomerUserService; reset?: boolean },
-): Promise<{ user: CustomerUser; newlyVerified: boolean } | null> {
+): Promise<{ user: CustomerUser; newlyVerified: boolean; passwordSet: boolean } | null> {
   const { userId, tenantId, organizationId } = identity
   const user = await findOneWithDecryption(
     em,
@@ -26,24 +26,27 @@ export async function verifyCustomerEmail(
 
   const now = new Date()
   const newlyVerified = !user.emailVerifiedAt
-  if (newlyVerified && !user.lastLoginAt && user.createdAt <= signupExpiryCutoff(now)) return null
-  if (!newlyVerified && !options) return { user, newlyVerified }
+  const isPendingSignup = newlyVerified && !user.lastLoginAt && !user.sessionsRevokedAt
+  if (isPendingSignup && user.createdAt <= signupExpiryCutoff(now)) return null
+  if (!newlyVerified && !options) return { user, newlyVerified, passwordSet: false }
   if (!newlyVerified && !options?.reset && user.passwordHash) {
     return null
   }
 
   const scope = { id: user.id, tenantId, organizationId: user.organizationId }
-  if (options) {
+  let passwordSet = false
+  if (options && (isPendingSignup || !newlyVerified || options.reset)) {
     await options.users.updatePassword(user, options.password, em)
+    passwordSet = true
   }
   if (newlyVerified) {
     await em.nativeUpdate(CustomerUser, scope, {
       emailVerifiedAt: now,
-      ...(options ? {} : { passwordHash: null }),
+      ...(options || !isPendingSignup ? {} : { passwordHash: null }),
     })
   }
   await sessions.revokeAllUserSessions(user.id, em)
-  return { user, newlyVerified }
+  return { user, newlyVerified, passwordSet }
 }
 
 export function emitCustomerEmailVerified(user: CustomerUser, verifiedBy?: string): Promise<void> {

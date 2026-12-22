@@ -1,3 +1,5 @@
+'use client'
+
 import type { MessageObjectTypeDefinition } from '@open-mercato/shared/modules/messages/types'
 import { InboxEmailPreview } from './components/messages/InboxEmailPreview'
 
@@ -18,9 +20,6 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
         href: '/backend/inbox-ops',
       },
     ],
-    loadPreview: async (entityId) => {
-      return { title: 'Inbox Email', subtitle: entityId }
-    },
   },
 ]
 

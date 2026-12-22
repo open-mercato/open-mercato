@@ -26,10 +26,20 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { expandCreatedAtDayRules } from '../../lib/createdAtDayFilter'
 import {
+  applyRelationshipHealthFilters,
+  relationshipHealthFilterDescription,
+  relationshipHealthQuerySchema,
+} from '../../lib/relationshipHealthFilter'
+import {
   createCustomersCrudOpenApi,
   createPagedListResponseSchema,
   defaultOkResponseSchema,
+  lastContactedAtSchema,
+  lastContactedListParametersError,
+  lastContactedListUnavailableError,
+  withListGetErrors,
 } from '../openapi'
+import { applyLastContactedAtToExport, rememberLastContactContext, withListLastContactedAt } from '../../lib/interactionRecencyHttp'
 import {
   filterActivePersonCompanyLinks,
   withActiveCustomerPersonCompanyLinkFilter,
@@ -53,6 +63,7 @@ const listSchema = z
     emailContains: z.string().optional(),
     status: z.string().optional(),
     lifecycleStage: z.string().optional(),
+    relationshipHealth: relationshipHealthQuerySchema,
     source: z.string().optional(),
     hasEmail: z.string().optional(),
     hasPhone: z.string().optional(),
@@ -94,6 +105,7 @@ const personListFields = [
   'primary_phone',
   'status',
   'lifecycle_stage',
+  'relationship_health',
   'source',
   'next_interaction_at',
   'next_interaction_name',
@@ -116,6 +128,8 @@ const personAdvancedFilterFields = [
   'person_profile.timezone',
   'person_profile.linked_in_url',
   'person_profile.twitter_url',
+  'person_profile.do_not_contact',
+  'person_profile.do_not_email',
   'tag_assignments.tag_id',
 ]
 const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
@@ -340,6 +354,7 @@ const crud = makeCrudRoute({
           logger.warn('custom field filter resolution failed; falling back to base filters', { component: 'people.list', err })
         }
       }
+      await applyRelationshipHealthFilters(filters, advancedFilterTree, query.relationshipHealth)
       return ctx ? mergeAdvancedFilterTree(filters, advancedFilterTree) : filters
     },
     customFieldSources: [
@@ -434,6 +449,7 @@ const crud = makeCrudRoute({
   },
   hooks: {
     afterList: async (payload, ctx) => {
+      if (!ctx.exportFormat) rememberLastContactContext(ctx)
       const items = Array.isArray(payload?.items) ? payload.items : []
       const ids = items
         .map((item: unknown) => (
@@ -492,7 +508,7 @@ const crud = makeCrudRoute({
 
       payload.items = items.map((item: unknown) => {
         if (!item || typeof item !== 'object') return item
-        const record = item as Record<string, unknown>
+        const { relationship_health_hash: _hash, relationshipHealthHash: _entityHash, ...record } = item as Record<string, unknown>
         const entity = typeof record.id === 'string' ? entitiesById.get(record.id) : undefined
         const profile = typeof record.id === 'string' ? profilesByEntityId.get(record.id) : undefined
         if (!entity && !profile) {
@@ -503,20 +519,23 @@ const crud = makeCrudRoute({
         }
         return {
           ...record,
-          display_name: entity?.displayName ?? record.display_name ?? null,
-          description: entity?.description ?? record.description ?? null,
-          owner_user_id: entity?.ownerUserId ?? record.owner_user_id ?? null,
-          created_by_user_id: entity?.createdByUserId ?? record.created_by_user_id ?? null,
-          primary_email: entity?.primaryEmail ?? record.primary_email ?? null,
-          primary_phone: entity?.primaryPhone ?? record.primary_phone ?? null,
-          status: entity?.status ?? record.status ?? null,
-          lifecycle_stage: entity?.lifecycleStage ?? record.lifecycle_stage ?? null,
-          source: entity?.source ?? record.source ?? null,
-          next_interaction_at: entity?.nextInteractionAt ? entity.nextInteractionAt.toISOString() : record.next_interaction_at ?? null,
-          next_interaction_name: entity?.nextInteractionName ?? record.next_interaction_name ?? null,
-          next_interaction_ref_id: entity?.nextInteractionRefId ?? record.next_interaction_ref_id ?? null,
-          next_interaction_icon: entity?.nextInteractionIcon ?? record.next_interaction_icon ?? null,
-          next_interaction_color: entity?.nextInteractionColor ?? record.next_interaction_color ?? null,
+          display_name: entity ? (entity.displayName ?? null) : (record.display_name ?? null),
+          description: entity ? (entity.description ?? null) : (record.description ?? null),
+          owner_user_id: entity ? (entity.ownerUserId ?? null) : (record.owner_user_id ?? null),
+          created_by_user_id: entity ? (entity.createdByUserId ?? null) : (record.created_by_user_id ?? null),
+          primary_email: entity ? (entity.primaryEmail ?? null) : (record.primary_email ?? null),
+          primary_phone: entity ? (entity.primaryPhone ?? null) : (record.primary_phone ?? null),
+          status: entity ? (entity.status ?? null) : (record.status ?? null),
+          lifecycle_stage: entity ? (entity.lifecycleStage ?? null) : (record.lifecycle_stage ?? null),
+          relationship_health: entity ? (entity.relationshipHealth ?? null) : (record.relationship_health ?? null),
+          source: entity ? (entity.source ?? null) : (record.source ?? null),
+          next_interaction_at: entity
+            ? (entity.nextInteractionAt ? entity.nextInteractionAt.toISOString() : null)
+            : (record.next_interaction_at ?? null),
+          next_interaction_name: entity ? (entity.nextInteractionName ?? null) : (record.next_interaction_name ?? null),
+          next_interaction_ref_id: entity ? (entity.nextInteractionRefId ?? null) : (record.next_interaction_ref_id ?? null),
+          next_interaction_icon: entity ? (entity.nextInteractionIcon ?? null) : (record.next_interaction_icon ?? null),
+          next_interaction_color: entity ? (entity.nextInteractionColor ?? null) : (record.next_interaction_color ?? null),
           first_name: profile?.firstName ?? null,
           last_name: profile?.lastName ?? null,
           preferred_name: profile?.preferredName ?? null,
@@ -526,12 +545,15 @@ const crud = makeCrudRoute({
           timezone: profile?.timezone ?? null,
           linked_in_url: profile?.linkedInUrl ?? null,
           twitter_url: profile?.twitterUrl ?? null,
+          do_not_contact: profile?.doNotContact === true,
+          do_not_email: profile?.doNotEmail === true,
           company_entity_id:
             profile?.company && typeof profile.company === 'object'
               ? profile.company.id
               : profile?.company ?? null,
         }
       })
+      if (ctx.exportFormat) await applyLastContactedAtToExport(payload, ctx, { target: 'entity' })
     },
   },
 })
@@ -539,10 +561,11 @@ const crud = makeCrudRoute({
 const { POST, PUT, DELETE } = crud
 
 export { POST, PUT, DELETE }
-export const GET = crud.GET
+export const GET = withListLastContactedAt(crud.GET, { target: 'entity' })
 
 const personListItemSchema = z.object({
   id: z.string().uuid(),
+  last_contacted_at: lastContactedAtSchema,
   display_name: z.string().optional(),
   description: z.string().nullable().optional(),
   owner_user_id: z.string().uuid().nullable().optional(),
@@ -556,6 +579,7 @@ const personListItemSchema = z.object({
   primary_phone: z.string().nullable().optional(),
   status: z.string().nullable().optional(),
   lifecycle_stage: z.string().nullable().optional(),
+  relationship_health: z.string().nullable().optional(),
   source: z.string().nullable().optional(),
   next_interaction_at: z.string().nullable().optional(),
   next_interaction_name: z.string().nullable().optional(),
@@ -564,6 +588,8 @@ const personListItemSchema = z.object({
   next_interaction_color: z.string().nullable().optional(),
   organization_id: z.string().uuid().nullable().optional(),
   tenant_id: z.string().uuid().nullable().optional(),
+  do_not_contact: z.boolean().optional(),
+  do_not_email: z.boolean().optional(),
   created_at: z.string().nullable().optional(),
 })
 
@@ -572,9 +598,10 @@ const personCreateResponseSchema = z.object({
   personId: z.string().uuid().nullable(),
 })
 
-export const openApi = createCustomersCrudOpenApi({
+export const openApi = withListGetErrors(createCustomersCrudOpenApi({
   resourceName: 'Person',
   pluralName: 'People',
+  description: `Returns a paginated collection of people scoped to the authenticated organization. ${relationshipHealthFilterDescription}`,
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(personListItemSchema),
   create: {
@@ -602,4 +629,4 @@ export const openApi = createCustomersCrudOpenApi({
       },
     ],
   },
-})
+}), [lastContactedListParametersError, lastContactedListUnavailableError])

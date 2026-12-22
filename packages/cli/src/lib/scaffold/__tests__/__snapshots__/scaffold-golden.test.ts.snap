@@ -700,6 +700,15 @@ export type StockItemUpdateInput = z.infer<typeof stockItemUpdateSchema>
 "
 `;
 
+exports[`scaffold golden files emits the full DS-compliant UI slice for every field type (app target): data-exit.ts 1`] = `
+"import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/data-exit'
+
+export const dataExit: DataExitModuleDeclaration = {}
+
+export default dataExit
+"
+`;
+
 exports[`scaffold golden files emits the full DS-compliant UI slice for every field type (app target): i18n/de.json 1`] = `
 "{
   "inventory_items.create.success": "Stock item created",
@@ -948,6 +957,17 @@ export const metadata: ModuleInfo = {
 }
 
 export { features } from './acl'
+"
+`;
+
+exports[`scaffold golden files emits the full DS-compliant UI slice for every field type (app target): privacy.ts 1`] = `
+"import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
+
+export const privacy: PrivacyModuleDeclaration = {
+  dataClasses: [],
+}
+
+export default privacy
 "
 `;
 
@@ -1535,6 +1555,15 @@ export type NoteUpdateInput = z.infer<typeof noteUpdateSchema>
 "
 `;
 
+exports[`scaffold golden files omits statusMap and StatusBadge when no select field is named status: no-status data-exit.ts 1`] = `
+"import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/data-exit'
+
+export const dataExit: DataExitModuleDeclaration = {}
+
+export default dataExit
+"
+`;
+
 exports[`scaffold golden files omits statusMap and StatusBadge when no select field is named status: no-status i18n/de.json 1`] = `
 "{
   "notes.create.success": "Note created",
@@ -1723,6 +1752,17 @@ export const metadata: ModuleInfo = {
 }
 
 export { features } from './acl'
+"
+`;
+
+exports[`scaffold golden files omits statusMap and StatusBadge when no select field is named status: no-status privacy.ts 1`] = `
+"import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
+
+export const privacy: PrivacyModuleDeclaration = {
+  dataClasses: [],
+}
+
+export default privacy
 "
 `;
 

@@ -17,7 +17,7 @@ runs:
 
     - name: Restore Playwright Chromium
       id: browser
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/ms-playwright
         key: playwright-chromium-${{ runner.os }}-${{ steps.version.outputs.version }}
@@ -63,7 +63,7 @@ runs:
 
     - name: Save Playwright Chromium
       if: inputs.save-cache == 'true' && github.event_name == 'push' && steps.browser.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/ms-playwright
         key: ${{ steps.browser.outputs.cache-primary-key }}

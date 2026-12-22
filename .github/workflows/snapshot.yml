@@ -168,10 +168,10 @@ jobs:
     steps:
       # --- Monorepo setup (for test infrastructure) ---
       - name: Checkout monorepo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.19.0'
 
@@ -206,6 +206,11 @@ jobs:
       - name: Setup Playwright Chromium
         uses: ./.github/actions/setup-playwright
 
+      - name: Generate test encryption key
+        run: |
+          encryption_key=$(openssl rand -hex 32)
+          printf 'OM_STANDALONE_TEST_ENCRYPTION_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
+
       - name: Run published standalone integration suite
         id: standalone
         env:
@@ -227,7 +232,7 @@ jobs:
 
       - name: Upload test artifacts
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: standalone-integration-results
           path: |
@@ -239,7 +244,7 @@ jobs:
 
       - name: Upload standalone app log
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: standalone-app-log
           path: /tmp/standalone-app.log

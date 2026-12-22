@@ -65,7 +65,7 @@ jobs:
           - release/v0.9.x
     steps:
       - name: Check out audit tooling
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
@@ -75,7 +75,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Check out lockfile for ${{ matrix.branch }}
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ matrix.branch }}
           path: audited-branch
@@ -84,7 +84,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.19.0
 
@@ -111,7 +111,7 @@ jobs:
 
       - name: Open or refresh tracking issue
         if: steps.audit.outcome == 'failure'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const fs = require('fs')
@@ -185,7 +185,7 @@ jobs:
 
       - name: Close tracking issue
         if: steps.audit.outcome == 'success'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const branch = ${{ toJSON(matrix.branch) }}

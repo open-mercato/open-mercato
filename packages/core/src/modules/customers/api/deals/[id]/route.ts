@@ -1,4 +1,5 @@
-import { enrichCustomerDetailResponse } from '../../../lib/detailResponseEnrichment'
+import { composeCustomerDetailResponse } from '../../../lib/interactionRecencyHttp'
+import { lastContactedAtSchema, lastContactedDetailUnavailableError } from '../../openapi'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -26,6 +27,7 @@ import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { dealReopenFeatures, isDealClosedForReopen } from '../../../lib/dealReopen'
+import { resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
 import { resolveEffectivePipelineStage } from '../../../lib/effectiveDealPipelineStage'
 import { normalizeCreatorDisplayName } from '../../../lib/creatorName'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -447,12 +449,15 @@ export async function GET(request: Request, context: { params?: Record<string, u
         {},
         { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
       ),
-      isDealClosedForReopen(deal) ? Promise.resolve().then(() => (
-        container.resolve<RbacService>('rbacService').userHasAllFeatures(viewerUserId, dealReopenFeatures, decryptionScope)
-      )).catch((error: unknown) => {
-        reportTelemetryError(error, { module: 'customers', code: 'customers.deal.reopen.viewer_access_failed' })
-        return false
-      }) : undefined,
+      resolveDealStatusVocabulary(container, decryptionScope.tenantId).then(({ vocabulary }) => {
+        if (!isDealClosedForReopen(deal, vocabulary)) return undefined
+        return Promise.resolve().then(() => (
+          container.resolve<RbacService>('rbacService').userHasAllFeatures(viewerUserId, dealReopenFeatures, decryptionScope)
+        )).catch((error: unknown) => {
+          reportTelemetryError(error, { module: 'customers', code: 'customers.deal.reopen.viewer_access_failed' })
+          return false
+        })
+      }),
     ])
     return {
       userId: viewerUserId,
@@ -464,6 +469,11 @@ export async function GET(request: Request, context: { params?: Record<string, u
 
   const cacheTenantId = deal.tenantId ?? auth.tenantId ?? null
   const cacheOrganizationId = deal.organizationId ?? null
+  const respond = (payload: Record<string, unknown>) => composeCustomerDetailResponse(payload, 'deal', {
+    request, auth, container, em,
+    record: { id: deal.id, organizationId: deal.organizationId, tenantId: cacheTenantId },
+    enrichment: { auth, container, em, tenantId: cacheTenantId, organizationId: cacheOrganizationId },
+  })
   const detailCache = isCrudCacheEnabled() && !recordAccess.isActive ? resolveCrudCache(container) : null
   const includeKey = includeFlags.size ? Array.from(includeFlags).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)).join(',') : 'none'
   const detailCacheKey = detailCache
@@ -494,10 +504,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
   }
   if (cachedBody) {
     const viewer = await resolveViewer()
-    return NextResponse.json(await enrichCustomerDetailResponse({
-      ...cachedBody,
-      viewer,
-    }, 'deal', { auth, container, em, tenantId: cacheTenantId, organizationId: cacheOrganizationId }))
+    return respond({ ...cachedBody, viewer })
   }
 
   // Issue #3175: the reads below only depend on the already-resolved deal +
@@ -849,7 +856,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
-  return NextResponse.json(await enrichCustomerDetailResponse({ ...cacheableBody, viewer }, 'deal', { auth, container, em, tenantId: cacheTenantId, organizationId: cacheOrganizationId }))
+  return respond({ ...cacheableBody, viewer })
 }
 
 const dealDetailQuerySchema = z.object({
@@ -875,6 +882,7 @@ const stageTransitionInfoSchema = z.object({
 const dealDetailResponseSchema = z.object({
   deal: z.object({
     id: z.string().uuid(),
+    lastContactedAt: lastContactedAtSchema,
     title: z.string().nullable().optional(),
     description: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
@@ -959,6 +967,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: dealDetailErrorSchema },
         { status: 403, description: 'Forbidden — caller lacks the required feature', schema: dealDetailErrorSchema },
         { status: 404, description: 'Deal not found, or its organization is not in the caller’s scope', schema: dealDetailErrorSchema },
+        lastContactedDetailUnavailableError,
       ],
     },
   },

@@ -1,3 +1,5 @@
+import { DEV_SERVER_CHILD_ENV } from '@open-mercato/shared/lib/encryption/keyRequirement'
+
 export const LEGACY_NEW_RELIC_AGENT_DEPRECATION_WARNING =
   '[deprecated] NEW_RELIC_LICENSE_KEY preloads the legacy New Relic agent (-r newrelic). ' +
   'This bridge and the bundled newrelic dependency are scheduled for removal in 0.12.0. ' +
@@ -35,6 +37,8 @@ export function buildServerProcessEnvironment(
 ): NodeJS.ProcessEnv {
   const runtimeEnv = { ...environment }
   runtimeEnv.NODE_ENV = 'production'
+  runtimeEnv.OM_ALLOW_PUBLISHED_DEV_KEY = '0'
+  delete runtimeEnv[DEV_SERVER_CHILD_ENV]
   const normalizedNodeOptions = (runtimeEnv.NODE_OPTIONS ?? '')
     .replace(/(?:^|\s)--require=newrelic(?=\s|$)/g, ' ')
     .replace(/(?:^|\s)-r\s+newrelic(?=\s|$)/g, ' ')

@@ -3,6 +3,7 @@
  */
 import * as React from 'react'
 import { act, render } from '@testing-library/react'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import type { GuidedToursConfigResponse } from '../data/validators'
 
 const apiCallMock = jest.fn()
@@ -143,7 +144,34 @@ describe('GuidedToursBootstrapWidget', () => {
     expect(mountEmbeddedRuntime).not.toHaveBeenCalled()
   })
 
-  it('fetches the config once per page load across remounts', async () => {
+  it('stops the old runtime and reloads availability when the scope changes', async () => {
+    const cleanup = jest.fn()
+    mountStandaloneRuntime.mockReturnValue(cleanup)
+    apiCallMock.mockResolvedValue({ ok: true, result: makeConfig({ standalone: { enabled: true } }) })
+    const { unmount } = render(<GuidedToursBootstrapWidget {...widgetProps} />)
+    await flush()
+    expect(mountStandaloneRuntime).toHaveBeenCalledTimes(1)
+
+    apiCallMock.mockResolvedValue({ ok: true, result: makeConfig({ enabled: false }) })
+    await act(async () => {
+      emitOrganizationScopeChanged({ tenantId: 'bootstrap-tenant', organizationId: 'disabled-org' })
+    })
+    await flush()
+    expect(cleanup).toHaveBeenCalledTimes(1)
+    expect(mountStandaloneRuntime).toHaveBeenCalledTimes(1)
+
+    apiCallMock.mockResolvedValue({ ok: true, result: makeConfig({ standalone: { enabled: true } }) })
+    await act(async () => {
+      emitOrganizationScopeChanged({ tenantId: 'bootstrap-tenant', organizationId: 'enabled-org' })
+    })
+    await flush()
+    expect(apiCallMock).toHaveBeenCalledTimes(3)
+    expect(mountStandaloneRuntime).toHaveBeenCalledTimes(2)
+    unmount()
+    expect(cleanup).toHaveBeenCalledTimes(2)
+  })
+
+  it('fetches the config once per scope across remounts', async () => {
     apiCallMock.mockResolvedValue({ ok: true, result: makeConfig({ standalone: { enabled: true } }) })
     const first = render(<GuidedToursBootstrapWidget {...widgetProps} />)
     await flush()

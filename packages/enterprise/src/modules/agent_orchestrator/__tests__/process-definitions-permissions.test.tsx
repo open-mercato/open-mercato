@@ -107,7 +107,7 @@ it('loads workflow choices from the definitions data shape, deduplicates version
   let switched = false
   let resolveOrgB: ((value: Awaited<ReturnType<typeof apiCall>>) => void) | null = null
   jest.mocked(apiCall).mockImplementation(async (path) => {
-    if (path !== '/api/workflows/definitions?limit=100') return original(path)
+    if (path !== '/api/workflows/definitions?limit=100&kind=workflow&enabled=true&lifecycle=published') return original(path)
     if (switched) {
       return new Promise<Awaited<ReturnType<typeof apiCall>>>((resolve) => {
         resolveOrgB = resolve

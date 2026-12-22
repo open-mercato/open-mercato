@@ -76,6 +76,22 @@ const sidebars: SidebarsConfig = {
         "deployment/railway",
         "deployment/github-ci",
         "deployment/agent-orchestration-scaling",
+        {
+          type: "category",
+          label: "GDPR",
+          link: { type: "doc", id: "deployment/gdpr/index" },
+          items: [
+            "deployment/gdpr/sub-processors",
+            "deployment/gdpr/hardening",
+            "deployment/gdpr/data-subject-requests",
+            "deployment/gdpr/retention",
+            "deployment/gdpr/backups-and-restore",
+            "deployment/gdpr/breach-response",
+            "deployment/gdpr/records-of-processing",
+            "deployment/gdpr/impact-assessment-notes",
+            "deployment/gdpr/tenant-offboarding",
+          ],
+        },
       ],
     },
     {
@@ -167,6 +183,7 @@ const sidebars: SidebarsConfig = {
             "user-guide/customers/people",
             "user-guide/customers/companies",
             "user-guide/customers/deals",
+            "user-guide/customers/purchase-approvals",
           ],
         },
         {
@@ -398,6 +415,7 @@ const sidebars: SidebarsConfig = {
           label: "Modules",
           items: [
             "framework/modules/overview",
+            "framework/modules/privacy-and-data-exit",
             "framework/modules/reference-example-module",
             "framework/modules/publishing-custom-modules",
             {

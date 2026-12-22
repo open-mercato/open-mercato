@@ -79,8 +79,13 @@ await buildPackage(packageDir, {
     // legacy `core.<module>.md` redirect stubs (#3754) and the unreachable package-level `<pkg>.md`
     // guides are absent unless this build writes them — which it does not. The conceptual guides remain.
 
+    const isPrivateEnterprisePackage = (packageName) =>
+      packageName === '@open-mercato/enterprise'
+      || (typeof packageName === 'string' && packageName.startsWith('@open-mercato/enterprise-'))
+
     let guidesFound = 0
     for (const pkg of readdirSync(packagesDir)) {
+      if (pkg === 'enterprise' || pkg.startsWith('enterprise-')) continue
       const modulesDir = join(packagesDir, pkg, 'src', 'modules')
       if (!existsSync(modulesDir)) continue
 
@@ -164,6 +169,7 @@ await buildPackage(packageDir, {
         `Generated ${Object.keys(directoryByModule).length} module fact-sheets → dist/agentic.staging/guides/modules/`,
       )
 
+      const publicSources = sources.filter((source) => !isPrivateEnterprisePackage(source.from))
       const referenceBundle = {}
       const referenceGuidesDir = join(guidesDestDir, 'reference-modules')
       const templateRoot = join(packagesDir, 'create-app', 'template')
@@ -173,7 +179,7 @@ await buildPackage(packageDir, {
           throw new Error(`[module-facts] reference module "${moduleId}" is missing from the create-app template`)
         }
         const { entry, directory, warnings: referenceWarnings, unresolvedTargets } = extractLocalReferenceModuleFacts({
-          packageSources: sources,
+          packageSources: publicSources,
           reference,
           registryPath: existsSync(registryPath) ? registryPath : null,
           coreVersion,

@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { readAttachmentParentFeature } from './lib/attachment-parent-feature'
 import { customerAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
@@ -8,6 +9,8 @@ import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encry
 import type { OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
 import { registerPrivacyEntitySubjectLink } from '@open-mercato/shared/modules/privacy'
+import { registerOutboundPolicy } from '../messages/lib/outboundPolicy'
+import { crmOutreachOutboundPolicy } from './lib/outreachSuppression'
 import { createCalendarEventTypeRegistry } from './calendar-event-types'
 import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/calendar/eventTypeResolver'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
@@ -97,11 +100,13 @@ registerOptimisticLockReaders({
 })
 
 registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
+if (!hasEnabledModulesRegistry() || isModuleEnabled('messages')) registerOutboundPolicy(crmOutreachOutboundPolicy)
 
 const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 
 export function register(container: AppContainer) {
   registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
+  if (!hasEnabledModulesRegistry() || isModuleEnabled('messages')) registerOutboundPolicy(crmOutreachOutboundPolicy)
   container.register({
     'attachmentParentFeature.customers': asValue(readAttachmentParentFeature),
     customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),

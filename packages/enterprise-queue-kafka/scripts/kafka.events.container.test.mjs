@@ -20,6 +20,7 @@ import { createEventBus } from '../../events/dist/index.js'
 import eventsWorkerHandler from '../../events/dist/modules/events/workers/events.worker.js'
 import kafkaMetadata from '../package.json' with { type: 'json' }
 import { queueDriver } from '../dist/index.js'
+import { waitForKafkaGroupCoordinator } from './kafka-group-readiness.mjs'
 
 const KAFKA_IMAGE = process.env.OM_KAFKA_TEST_IMAGE || 'apache/kafka:3.9.1'
 const CLUSTER_ID = 'MkU3OEVBNTcwNTJENDM2Qk'
@@ -149,6 +150,7 @@ describe('Enterprise Kafka persistent events qualification (Phase 2, real KRaft 
     await createTopic(workTopic, 2)
     await createTopic(retryTopic, 2)
     await createTopic(dltTopic, 1)
+    await waitForKafkaGroupCoordinator(admin, [consumerGroup, `${consumerGroup}.retry`])
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kafka-events-local-'))
     const origCwd = process.cwd()

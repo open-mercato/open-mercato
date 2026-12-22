@@ -300,5 +300,8 @@
   "communication_channels.status.error": "Error",
   "communication_channels.status.inactive": "Inactive",
   "communication_channels.status.requiresReauth": "Needs reconnection",
+  "communication_channels.upgrades.purgeTerminalErrors.cta": "Remove diagnostics",
+  "communication_channels.upgrades.purgeTerminalErrors.message": "Remove historical terminal system email diagnostics across this tenant, including deliveries without an organization. Pending deliveries are preserved.",
+  "communication_channels.upgrades.purgeTerminalErrors.success": "Historical terminal system email diagnostics removed.",
   "notifications.categories.communication_channels": "Communication"
 }

@@ -33,6 +33,7 @@
 | `ai-agents.ts` | `aiAgents` | AI agent definitions (chat/object runtimes, tool allowlists, mutation policy) |
 | `api/interceptors.ts` | `interceptors` | API route interception hooks (before/after) |
 | `encryption.ts` | `defaultEncryptionMaps` | Field-level encryption maps per entity |
+| `data-exit.ts` | `dataExit` / default | Tenant export and explicit GDPR tenant-return policy |
 | `privacy.ts` | `privacy` / default | GDPR privacy data classes (`dataClasses`) and reasoned `exemptTables` |
 | `data/entities.ts` | — | MikroORM entities |
 | `data/validators.ts` | — | Zod validation schemas |
@@ -102,7 +103,11 @@ The codebase has two categories of generated files. Both are auto-written by too
 
 ## Privacy authoring (`privacy.ts` & DI drivers)
 
-Every module that owns database tables or derived stores MUST ship a module-root `privacy.ts` exporting `privacy: PrivacyModuleDeclaration` (default + named export) and register any declared DI handlers in `di.ts`:
+Every module, including tableless modules, MUST ship module-root `privacy.ts` and `data-exit.ts` with named and default exports typed as `PrivacyModuleDeclaration` and `DataExitModuleDeclaration`. Update both when extending a module. A tableless starter with no data or derived stores can declare `{ dataClasses: [] }` and `{}`. Classify new tables and register actual subject handlers in `di.ts` as data is added.
+
+For retention, declare a `retentionSetting` with the `retention` capability or a reasoned `retentionPolicy` on every class. Link operational policies to module-owned `operationalRetention` schedules with unique `<moduleId>:<schedule>` keys and owned tables. Declare non-standard tenant-purge scope in `tenantPurge` on the module that owns the table. Use reasoned exemptions only after verifying table content and scope. Author tenant return separately in `data-exit.ts`, with explicit `gdprReturn` field and nested-path allowlists and scoped external-object enumerators where applicable.
+
+For full authoring and verification guidance, see [the standalone module privacy guide](../../packages/create-app/agentic/guides/privacy.md).
 
 1. **Declare every table or derived store.** Put tables holding personal data into `dataClasses` (`id: '<module>.<snake>'`, `subjectKinds`, `identifierKinds`, `tables`, `handler`, `eraseMode`, `erasePhase: 'dependant' | 'root' | 'post_erase'`, `eraseOrder`, `supportedEraseModes`, `capabilities`). Put configuration, catalog, statutory-ledger, or age-bounded operational tables into `exemptTables` with an explicit non-empty `reason`.
 2. **Keep writes owner-scoped and idempotent.** Implement `countSubject`, `exportSubject`, and `eraseSubject` (or `postErase` for `post_erase` cleanup drivers) on the module's DI `PrivacyHandler`. Always read with `findWithDecryption`, filter by `scope.tenantId` (and `scope.organizationId` when set), never write on `opts.dryRun === true`, return `organizationId: row.organizationId ?? null` on every ref, and never import peer modules' ORM entities (use optional DI via `allowUnregistered: true`).

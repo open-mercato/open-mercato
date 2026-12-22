@@ -7,6 +7,8 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import plDict from '../../../i18n/pl.json'
 import { InlineActivityComposer } from '../InlineActivityComposer'
+import { buildTaskSubmitPayload } from '../TaskForm'
+import { mapInteractionRecordToTodoSummary } from '../../../lib/interactionCompatibility'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCallOrThrow: jest.fn(async () => ({})),
@@ -108,7 +110,7 @@ describe('InlineActivityComposer', () => {
         scheduledAt: null,
         [timestampField]: new Date(2026, 0, day, 9, 30).toISOString(),
       }
-      expect(runGuardedMutation).toHaveBeenCalledWith(expect.any(Function), payload)
+      expect(runGuardedMutation).toHaveBeenCalledWith(expect.any(Function), payload, expect.any(Function))
       expect(apiCallOrThrow).toHaveBeenCalledWith('/api/customers/interactions', expect.objectContaining({
         method: 'POST',
         body: JSON.stringify(payload),
@@ -139,8 +141,114 @@ describe('InlineActivityComposer', () => {
         status: 'done',
         occurredAt: submitTime.toISOString(),
         scheduledAt: null,
-      }))
+      }), expect.any(Function))
     })
+  })
+
+  it('refreshes once after a direct save even when the runner also reports success', async () => {
+    const onActivityCreated = jest.fn()
+    const runGuardedMutation = jest.fn(async <Result,>(
+      operation: () => Promise<Result>,
+      _payload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ) => {
+      const result = await operation()
+      await onSuccess?.()
+      return result
+    })
+    renderWithProviders(
+      <InlineActivityComposer entityType="person" entityId="person-1"
+        onActivityCreated={onActivityCreated} runGuardedMutation={runGuardedMutation} />,
+    )
+    fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: 'Spoke to the customer' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+
+    await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
+    await act(async () => { await Promise.resolve() })
+    expect(onActivityCreated).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['clears the submitted draft', null, null, ''],
+    ['keeps a draft typed after the failure', 'A newer note', null, 'A newer note'],
+    ['keeps a draft whose type changed after the failure', null, 'Email', 'Spoke to the customer'],
+  ])('refreshes and %s when the conflict UI later retries a rejected save successfully', async (_label, typedAfterFailure, typeAfterFailure, expectedText) => {
+    const onActivityCreated = jest.fn()
+    let replayOnSuccess: (() => void | Promise<void>) | undefined
+    const runGuardedMutation = jest.fn(async <Result,>(
+      _operation: () => Promise<Result>,
+      _payload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<Result> => {
+      replayOnSuccess = onSuccess
+      throw new Error('[internal] blocked by a mutation guard')
+    })
+    renderWithProviders(
+      <InlineActivityComposer entityType="person" entityId="person-1"
+        onActivityCreated={onActivityCreated} runGuardedMutation={runGuardedMutation} />,
+    )
+    fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: 'Spoke to the customer' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+    await waitFor(() => expect(runGuardedMutation).toHaveBeenCalledTimes(1))
+    await act(async () => { await Promise.resolve() })
+    expect(onActivityCreated).not.toHaveBeenCalled()
+    expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue('Spoke to the customer')
+    if (typedAfterFailure) {
+      fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: typedAfterFailure } })
+    }
+    if (typeAfterFailure) {
+      fireEvent.click(screen.getByRole('button', { name: typeAfterFailure, exact: true }))
+    }
+
+    await act(async () => { await replayOnSuccess?.() })
+
+    expect(onActivityCreated).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue(expectedText)
+  })
+
+  it.each([false, true])('saves a named task with its full description (canonical=%s)', async (useCanonicalInteractions) => {
+    const onActivityCreated = jest.fn()
+    renderWithProviders(<InlineActivityComposer entityType="person" entityId="person-1"
+      useCanonicalInteractions={useCanonicalInteractions} onActivityCreated={onActivityCreated} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Task', exact: true }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), {
+      target: { value: '  Call the customer about the offer\nKeep the pricing context  ' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+    await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
+    expect(apiCallOrThrow).toHaveBeenCalledWith('/api/customers/interactions', expect.objectContaining({
+      method: 'POST',
+      body: expect.any(String),
+    }))
+    const payload = JSON.parse((apiCallOrThrow as jest.Mock).mock.calls[0][1].body)
+    expect(payload).toMatchObject({
+      interactionType: 'task', title: 'Call the customer about the offer',
+      body: 'Call the customer about the offer\nKeep the pricing context', status: 'done', scheduledAt: null,
+    })
+    const task = mapInteractionRecordToTodoSummary({
+      ...payload, id: 'saved-task', createdAt: new Date().toISOString(),
+    })
+    expect(buildTaskSubmitPayload({
+      title: task.title, description: task.description,
+      ...(useCanonicalInteractions ? { status: task.status } : { is_done: task.isDone }),
+    }, (key, fallback) => fallback ?? key).base).toMatchObject({
+      title: 'Call the customer about the offer',
+      description: 'Call the customer about the offer\nKeep the pricing context', is_done: true,
+    })
+    expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue('')
+  })
+
+  it('bounds a generated task title without truncating its description', async () => {
+    const onActivityCreated = jest.fn()
+    const description = 'A'.repeat(240) + '\nAdditional context'
+    renderWithProviders(<InlineActivityComposer entityType="person" entityId="person-1" onActivityCreated={onActivityCreated} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Task', exact: true }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: description } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+    await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
+    const payload = JSON.parse((apiCallOrThrow as jest.Mock).mock.calls[0][1].body)
+    expect(payload.title).toBe('A'.repeat(200))
+    expect(payload.body).toBe(description)
   })
 
   it('shows the MiniWeekCalendar by default (hideWeekPreview=false)', () => {

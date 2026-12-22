@@ -56,11 +56,11 @@ describe('deviceCookie', () => {
     }
   })
 
-  it('builds HttpOnly SameSite=Lax Path=/api/auth 365-day cookie options', () => {
+  it('builds HttpOnly SameSite=Lax Path=/api 365-day cookie options', () => {
     const opts = buildAuthDeviceCookieOptions()
     expect(opts).toEqual({
       httpOnly: true,
-      path: '/api/auth',
+      path: '/api',
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',
       maxAge: AUTH_DEVICE_COOKIE_MAX_AGE_SECONDS,
