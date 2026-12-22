@@ -13,11 +13,18 @@ import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemet
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import CompanyDetailPage from '../page'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 
 const readApiResultOrThrowMock = jest.fn()
 const reportErrorMock = jest.fn()
 let disposeErrorReporter: (() => void) | undefined
 let latestActivitiesRefresh: (() => void | Promise<void>) | undefined
+type ActivitiesRunner = (
+  operation: () => Promise<unknown>,
+  mutationPayload?: Record<string, unknown>,
+  onSuccess?: () => void | Promise<void>,
+) => Promise<unknown>
+let latestActivitiesRunner: ActivitiesRunner | undefined
 
 
 jest.mock('next/link', () => ({
@@ -88,7 +95,14 @@ jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
-    runMutation: async <T,>({ operation }: { operation: () => Promise<T> }) => operation(),
+    runMutation: async <T,>({ operation, onSuccess }: {
+      operation: () => Promise<T>
+      onSuccess?: () => void | Promise<void>
+    }) => {
+      const result = await operation()
+      await onSuccess?.()
+      return result
+    },
     retryLastMutation: async () => true,
   }),
 }))
@@ -98,9 +112,13 @@ jest.mock('@open-mercato/ui/backend/messages', () => ({
 }))
 
 jest.mock('../../../../../components/detail/ActivitiesSection', () => ({
-  ActivitiesSection: ({ onDataRefresh }: { onDataRefresh?: () => void | Promise<void> }) => {
+  ActivitiesSection: ({ onDataRefresh, runGuardedMutation }: {
+    onDataRefresh?: () => void | Promise<void>
+    runGuardedMutation?: ActivitiesRunner
+  }) => {
     const [draft, setDraft] = React.useState('')
     latestActivitiesRefresh = onDataRefresh
+    latestActivitiesRunner = runGuardedMutation
     return (
       <div>
         <input aria-label="Activity draft" value={draft} onChange={(event) => setDraft(event.target.value)} />
@@ -178,8 +196,29 @@ function deferred<Value>() {
   return { promise, resolve, reject }
 }
 
+function undoInteractionOperation(id: string) {
+  act(() => {
+    setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
+    pushOperation({
+      id,
+      undoToken: `token-${id}`,
+      commandId: 'customers.interactions.complete',
+      actionLabel: null,
+      resourceKind: 'customers.interaction',
+      resourceId: 'interaction-1',
+      executedAt: new Date().toISOString(),
+    })
+  })
+  act(() => {
+    markUndoSuccess(`token-${id}`)
+  })
+}
+
 describe('CustomerCompanyDetailPage — refresh after activity changes (#7205)', () => {
   beforeEach(() => {
+    act(() => {
+      clearAllOperations()
+    })
     readApiResultOrThrowMock.mockReset()
     reportErrorMock.mockReset()
     disposeErrorReporter = registerTelemetryErrorReporter((...args) => reportErrorMock(...args))
@@ -304,6 +343,46 @@ describe('CustomerCompanyDetailPage — refresh after activity changes (#7205)',
     })
     expect(JSON.stringify(reportErrorMock.mock.calls)).not.toContain('healthy')
     expect(flash).toHaveBeenCalledWith('Server exploded', 'error')
+  })
+
+  describe('interaction undo', () => {
+    const companyReads = () => readApiResultOrThrowMock.mock.calls
+      .filter(([url]) => String(url).startsWith(`/api/customers/companies/${companyId}?`)).length
+
+    it('reloads the company when an activity is undone while the activities tab is closed', async () => {
+      readApiResultOrThrowMock.mockResolvedValueOnce(overview('Call A')).mockResolvedValue(overview('Call A undone'))
+      renderWithProviders(<CompanyDetailPage params={{ id: companyId }} />)
+      expect(await screen.findByTestId('next-interaction')).toHaveTextContent('Call A')
+      undoInteractionOperation('undo-company-v1-closed-tab')
+      await waitFor(() => expect(screen.getByTestId('next-interaction')).toHaveTextContent('Call A undone'))
+      expect(companyReads()).toBe(2)
+    })
+
+    it('hands the success refresh to the guarded mutation so a conflict retry replays it', async () => {
+      readApiResultOrThrowMock.mockResolvedValue(overview('Call A'))
+      renderWithProviders(<CompanyDetailPage params={{ id: companyId }} />)
+      expect(await screen.findByTestId('next-interaction')).toHaveTextContent('Call A')
+      fireEvent.click(screen.getByTestId('tab-activities'))
+      await screen.findByTestId('activities-refresh')
+      const onSuccess = jest.fn()
+
+      await act(async () => {
+        await latestActivitiesRunner?.(async () => 'saved', { operation: 'completeActivity' }, onSuccess)
+      })
+
+      expect(onSuccess).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves the undo refresh to the mounted activities tab', async () => {
+      readApiResultOrThrowMock.mockResolvedValue(overview('Call A'))
+      renderWithProviders(<CompanyDetailPage params={{ id: companyId }} />)
+      expect(await screen.findByTestId('next-interaction')).toHaveTextContent('Call A')
+      fireEvent.click(screen.getByTestId('tab-activities'))
+      await screen.findByTestId('activities-refresh')
+      undoInteractionOperation('undo-company-v1-open-tab')
+      await act(async () => { await Promise.resolve() })
+      expect(companyReads()).toBe(1)
+    })
   })
 
   it('ignores a refresh callback retained from the previous company', async () => {

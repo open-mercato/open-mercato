@@ -1,214 +1,148 @@
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import {
-  Kysely,
-  PostgresAdapter,
-  PostgresIntrospector,
-  PostgresQueryCompiler,
-  type CompiledQuery,
-  type DatabaseConnection,
-  type Driver,
-  type QueryResult,
-} from 'kysely'
-import {
-  SLA_AT_RISK_DEFAULT_THRESHOLD_PCT,
-  SLA_AT_RISK_EXCLUDED_STATUSES,
-  SLA_AT_RISK_MATCH_LIMIT,
-  applySlaAtRiskConditions,
-  buildAttentionFilter,
-  buildDateRangeFilter,
-  findSlaAtRiskClaimIds,
-  narrowFiltersToClaimIds,
-  normalizeSlaAtRiskThresholdPct,
-  type WarrantyClaimsSlaDb,
-} from '../lib/deskFilters'
+import { attachAssigneeOrganizationId } from '../lib/assigneeNames'
+import { decorateSlaRiskTimes, loadFilterSlaPolicies } from '../lib/slaPolicies'
+import { buildDateRangeFilter, buildSlaRiskFilter, SLA_EXCLUDED_STATUSES } from '../lib/deskFilters'
+import { slaAtRiskAt, slaAtRiskDueRange, slaProgressPctFromDue, type SlaPolicy } from '../lib/businessHours'
 
-const NO_MATCH_ID = '00000000-0000-0000-0000-000000000000'
-const UUID_A = '11111111-1111-4111-8111-111111111111'
-const UUID_B = '22222222-2222-4222-8222-222222222222'
-const UUID_C = '33333333-3333-4333-8333-333333333333'
-
-describe('buildAttentionFilter', () => {
-  it('combines customer replies, overdue claims, and SLA-risk ids as alternatives', () => {
-    const now = new Date('2026-08-07T12:00:00.000Z')
-    expect(buildAttentionFilter([UUID_A, UUID_B], now)).toEqual({
-      $or: [
-        { awaiting_staff_reply: { $eq: true } },
-        {
-          sla_due_at: { $lt: now },
-          sla_paused_at: { $exists: false },
-          submitted_at: { $exists: true },
-          status: { $nin: [...SLA_AT_RISK_EXCLUDED_STATUSES] },
-        },
-        { id: { $in: [UUID_A, UUID_B] } },
-      ],
-    })
-  })
-})
-
-function createRecordingDb(rows: unknown[] = []): { db: Kysely<WarrantyClaimsSlaDb>; queries: CompiledQuery[] } {
-  const queries: CompiledQuery[] = []
-  const connection: DatabaseConnection = {
-    async executeQuery<R>(compiledQuery: CompiledQuery): Promise<QueryResult<R>> {
-      queries.push(compiledQuery)
-      return { rows: rows as R[] }
-    },
-    async *streamQuery() {
-      throw new Error('[internal] streamQuery is not supported in tests')
-    },
-  }
-  const driver: Driver = {
-    async init() {},
-    async acquireConnection() {
-      return connection
-    },
-    async beginTransaction() {},
-    async commitTransaction() {},
-    async rollbackTransaction() {},
-    async releaseConnection() {},
-    async destroy() {},
-  }
-  const db = new Kysely<WarrantyClaimsSlaDb>({
-    dialect: {
-      createAdapter: () => new PostgresAdapter(),
-      createDriver: () => driver,
-      createIntrospector: (innerDb) => new PostgresIntrospector(innerDb),
-      createQueryCompiler: () => new PostgresQueryCompiler(),
-    },
-  })
-  return { db, queries }
+const shift = [{ start: '09:00', end: '17:00' }]
+const defaults = { slaHours: 8, slaAtRiskThresholdPct: 75 }
+const calendar: SlaPolicy = {
+  ...defaults,
+  businessHours: {
+    timezone: 'UTC',
+    week: { fri: shift, mon: shift, tue: shift },
+    holidays: ['2026-07-13'],
+  },
 }
+const now = new Date('2026-07-10T16:00:00Z')
+const policies = { defaults, byOrganization: new Map([['org-1', calendar]]) }
 
-function fakeEm(db: Kysely<WarrantyClaimsSlaDb>): EntityManager {
-  return { getKysely: () => db } as unknown as EntityManager
-}
-
-describe('normalizeSlaAtRiskThresholdPct', () => {
-  it('passes finite percentages through and clamps to [0, 100]', () => {
-    expect(normalizeSlaAtRiskThresholdPct(75)).toBe(75)
-    expect(normalizeSlaAtRiskThresholdPct(0)).toBe(0)
-    expect(normalizeSlaAtRiskThresholdPct(250)).toBe(100)
-    expect(normalizeSlaAtRiskThresholdPct(-5)).toBe(0)
-  })
-
-  it('falls back to the default for non-finite input', () => {
-    expect(normalizeSlaAtRiskThresholdPct(Number.NaN)).toBe(SLA_AT_RISK_DEFAULT_THRESHOLD_PCT)
-    expect(normalizeSlaAtRiskThresholdPct('not-a-number')).toBe(SLA_AT_RISK_DEFAULT_THRESHOLD_PCT)
-    expect(normalizeSlaAtRiskThresholdPct(undefined)).toBe(SLA_AT_RISK_DEFAULT_THRESHOLD_PCT)
-  })
-})
-
-describe('applySlaAtRiskConditions', () => {
-  const now = new Date('2026-07-10T12:00:00.000Z')
-
-  function compile(thresholdPct: number) {
-    const { db } = createRecordingDb()
-    return applySlaAtRiskConditions(db.selectFrom('warranty_claims').select('id'), thresholdPct, now).compile()
-  }
-
-  it('mirrors the stats-route at-risk predicate: approaching but not overdue, not paused, submitted, tracked status', () => {
-    const compiled = compile(50)
-    expect(compiled.sql).toContain('"sla_due_at" >')
-    expect(compiled.sql).toContain('"sla_paused_at" is null')
-    expect(compiled.sql).toContain('"status" not in')
-    expect(compiled.sql).toContain('"submitted_at" is not null')
-    expect(compiled.sql).toContain('sla_due_at > submitted_at')
-    expect(compiled.sql).toContain('extract(epoch from')
-    expect(compiled.sql).toContain('* 100 >= extract(epoch from (sla_due_at - submitted_at)) *')
-    expect(compiled.parameters).toContain(50)
-    for (const status of SLA_AT_RISK_EXCLUDED_STATUSES) {
-      expect(compiled.parameters).toContain(status)
+describe('SLA desk and stats predicates', () => {
+  it('uses the scoped deadline range before pagination and excludes paused and terminal claims', () => {
+    const { $or } = buildSlaRiskFilter(policies, now, false)
+    const active = {
+      sla_paused_at: { $exists: false },
+      submitted_at: { $exists: true },
+      status: { $nin: [...SLA_EXCLUDED_STATUSES] },
     }
-    expect(compiled.parameters.filter((param) => param instanceof Date && param.getTime() === now.getTime()).length)
-      .toBeGreaterThanOrEqual(2)
+    expect($or).toEqual([
+      {
+        ...active,
+        organization_id: { $eq: 'org-1' },
+        sla_due_at: { $gte: new Date('2026-07-10T16:00:00.001Z'), $lt: new Date('2026-07-14T10:00:00.001Z') },
+      },
+      {
+        ...active,
+        organization_id: { $nin: ['org-1'] },
+        sla_due_at: { $gte: new Date('2026-07-10T16:00:00.001Z'), $lt: new Date('2026-07-10T18:00:00.001Z') },
+      },
+    ])
   })
 
-  it('normalizes out-of-range thresholds before binding', () => {
-    expect(compile(250).parameters).toContain(100)
-    expect(compile(-1).parameters).toContain(0)
-    expect(compile(Number.NaN).parameters).toContain(SLA_AT_RISK_DEFAULT_THRESHOLD_PCT)
-  })
-})
-
-describe('findSlaAtRiskClaimIds', () => {
-  const now = new Date('2026-07-10T12:00:00.000Z')
-
-  it('scopes by tenant, soft-delete, selected organization, and match limit, returning the row ids', async () => {
-    const { db, queries } = createRecordingDb([{ id: UUID_A }, { id: UUID_B }])
-    const ids = await findSlaAtRiskClaimIds(
-      fakeEm(db),
-      { tenantId: 'tenant-1', selectedOrganizationId: 'org-1', visibleOrganizationIds: ['org-1', 'org-2'] },
-      75,
-      now,
-    )
-    expect(ids).toEqual([UUID_A, UUID_B])
-    expect(queries).toHaveLength(1)
-    const compiled = queries[0]
-    expect(compiled.sql).toContain('"tenant_id" =')
-    expect(compiled.sql).toContain('"deleted_at" is null')
-    expect(compiled.sql).toContain('"organization_id" =')
-    expect(compiled.sql).not.toContain('"organization_id" in')
-    expect(compiled.sql).toContain(`limit $`)
-    expect(compiled.parameters).toContain('tenant-1')
-    expect(compiled.parameters).toContain('org-1')
-    expect(compiled.parameters).toContain(SLA_AT_RISK_MATCH_LIMIT)
+  it('includes customer replies and overdue claims in the attention queue only', () => {
+    const { $or } = buildSlaRiskFilter(policies, now, true)
+    expect($or).toContainEqual({ awaiting_staff_reply: { $eq: true } })
+    expect($or).toContainEqual(expect.objectContaining({ sla_due_at: { $lte: now }, sla_paused_at: { $exists: false } }))
   })
 
-  it('falls back to visible organization ids when no single organization is selected', async () => {
-    const { db, queries } = createRecordingDb([])
-    await findSlaAtRiskClaimIds(
-      fakeEm(db),
-      { tenantId: 'tenant-1', selectedOrganizationId: null, visibleOrganizationIds: ['org-1', 'org-2'] },
-      75,
-      now,
-    )
-    const compiled = queries[0]
-    expect(compiled.sql).toContain('"organization_id" in')
-    expect(compiled.parameters).toContain('org-1')
-    expect(compiled.parameters).toContain('org-2')
+  it('agrees with the sweep and indicator across a weekend, a holiday and a shifted deadline', () => {
+    const due = new Date('2026-07-14T10:00:00Z')
+    expect(slaAtRiskAt(due, calendar)).toEqual(now)
+    for (const instant of [new Date(now.getTime() - 1), now, new Date('2026-07-12T10:00:00Z'), new Date(due.getTime() - 1), due]) {
+      const progress = slaProgressPctFromDue(instant, due, calendar.slaHours, calendar.businessHours)
+      const risk = progress >= calendar.slaAtRiskThresholdPct && progress < 100
+      const range = slaAtRiskDueRange(instant, calendar)
+      expect(due >= range.from && due < range.until).toBe(risk)
+      expect(instant >= slaAtRiskAt(due, calendar) && instant < due).toBe(risk)
+    }
   })
 
-  it('omits the organization clause when the caller scope is tenant-wide', async () => {
-    const { db, queries } = createRecordingDb([])
-    await findSlaAtRiskClaimIds(
-      fakeEm(db),
-      { tenantId: 'tenant-1', selectedOrganizationId: null, visibleOrganizationIds: null },
-      75,
-      now,
-    )
-    expect(queries[0].sql).not.toContain('"organization_id"')
+  it('keeps a Saturday deadline at risk after a switch from 24/7 to business hours', () => {
+    const friday = new Date('2026-07-10T17:00:00Z')
+    const saturday = new Date('2026-07-11T12:00:00Z')
+    const progress = slaProgressPctFromDue(friday, saturday, calendar.slaHours, calendar.businessHours)
+    expect(progress).toBeGreaterThanOrEqual(75)
+    expect(progress).toBeLessThan(100)
+    expect(slaProgressPctFromDue(saturday, saturday, calendar.slaHours, calendar.businessHours)).toBe(100)
+    const { from, until } = slaAtRiskDueRange(friday, calendar)
+    expect(saturday >= from && saturday < until).toBe(true)
+    expect(slaAtRiskAt(saturday, calendar).getTime()).toBeLessThan(friday.getTime())
+    const atBreach = { ...calendar, slaAtRiskThresholdPct: 100 }
+    expect(slaAtRiskAt(saturday, atBreach)).toEqual(saturday)
+    expect(slaAtRiskDueRange(friday, atBreach).until).toEqual(from)
+  })
+
+  it('keeps exact thresholds at the last working instant and excludes a 100% threshold', () => {
+    const due = new Date('2026-07-14T11:00:00Z')
+    expect(slaAtRiskAt(due, calendar)).toEqual(new Date('2026-07-10T17:00:00Z'))
+    const range = slaAtRiskDueRange(now, { ...calendar, slaAtRiskThresholdPct: 100 })
+    expect(range.from).toEqual(range.until)
   })
 })
 
-describe('narrowFiltersToClaimIds', () => {
-  it('installs a guaranteed-empty match when no ids are provided', () => {
-    const filters: Record<string, unknown> = { status: { $in: ['submitted'] } }
-    narrowFiltersToClaimIds(filters, [])
-    expect(filters.id).toEqual({ $eq: NO_MATCH_ID })
-    expect(filters.status).toEqual({ $in: ['submitted'] })
+describe('claim badge settings', () => {
+  const tenantId = 'tenant-1'
+  const organizationId = 'org-1'
+  const active = () => attachAssigneeOrganizationId({
+    status: 'submitted',
+    submittedAt: '2026-07-09T12:00:00Z',
+    slaDueAt: '2026-07-14T10:00:00Z',
+    slaAtRiskAt: null,
+  }, organizationId)
+
+  it('shares the filter policy for this request only and picks up settings changes on the next read', async () => {
+    const find = jest.fn().mockResolvedValueOnce([{ organizationId, ...calendar }])
+      .mockResolvedValueOnce([{ organizationId, ...defaults }])
+    const em = { find } as unknown as EntityManager
+    const context = { tenantId, organizationId, request: new Request('http://localhost'), container: { resolve: () => em } }
+    const row = active()
+    await loadFilterSlaPolicies(em, context.request, tenantId, [organizationId])
+    await decorateSlaRiskTimes([row, active()], context)
+    expect(find).toHaveBeenCalledTimes(1)
+    expect(row.slaAtRiskAt).toBe(now.toISOString())
+    await decorateSlaRiskTimes([row], { ...context, request: new Request('http://localhost') })
+    expect(find).toHaveBeenCalledTimes(2)
+    expect(row.slaAtRiskAt).toBe('2026-07-14T08:00:00.000Z')
   })
 
-  it('installs an $in filter when no id narrowing exists yet', () => {
-    const filters: Record<string, unknown> = {}
-    narrowFiltersToClaimIds(filters, [UUID_A, UUID_B])
-    expect(filters.id).toEqual({ $in: [UUID_A, UUID_B] })
+  it.each(['enabled', 'disabled', 'throwing'])('preserves the deadline after failed settings with %s reporting', async (mode) => {
+    const failure = new Error('[internal] Settings lookup failed')
+    const reporter = jest.fn(() => {
+      if (mode === 'throwing') throw new Error('[internal] Reporter unavailable')
+    })
+    const dispose = mode === 'disabled' ? undefined : registerTelemetryErrorReporter(reporter)
+    try {
+      const row = active()
+      const em = { find: jest.fn().mockRejectedValue(failure) }
+      await expect(decorateSlaRiskTimes([row], {
+        tenantId, organizationId, container: { resolve: () => em },
+      })).resolves.toBeUndefined()
+      expect(row).toMatchObject({ slaDueAt: '2026-07-14T10:00:00Z', slaAtRiskAt: null })
+      if (mode === 'disabled') expect(reporter).not.toHaveBeenCalled()
+      else {
+        expect(reporter).toHaveBeenCalledTimes(1)
+        expect(reporter).toHaveBeenCalledWith(failure, {
+          module: 'warranty_claims', code: 'warranty_claims.sla_badge_settings_load_failed',
+        })
+      }
+    } finally {
+      dispose?.()
+    }
   })
 
-  it('intersects with an existing $eq narrowing', () => {
-    const filters: Record<string, unknown> = { id: { $eq: UUID_A } }
-    narrowFiltersToClaimIds(filters, [UUID_A, UUID_B])
-    expect(filters.id).toEqual({ $in: [UUID_A] })
-  })
-
-  it('intersects with an existing $in narrowing', () => {
-    const filters: Record<string, unknown> = { id: { $in: [UUID_A, UUID_C] } }
-    narrowFiltersToClaimIds(filters, [UUID_C, UUID_B])
-    expect(filters.id).toEqual({ $in: [UUID_C] })
-  })
-
-  it('degrades a disjoint intersection to a guaranteed-empty match instead of an invalid empty $in', () => {
-    const filters: Record<string, unknown> = { id: { $in: [UUID_A] } }
-    narrowFiltersToClaimIds(filters, [UUID_B])
-    expect(filters.id).toEqual({ $eq: NO_MATCH_ID })
+  it('keeps the original deadline usable while an optional settings request stalls', async () => {
+    jest.useFakeTimers()
+    try {
+      const row = active()
+      const em = { find: () => new Promise<never>(() => undefined) }
+      const result = decorateSlaRiskTimes([row], { tenantId, organizationId, container: { resolve: () => em } })
+      await jest.advanceTimersByTimeAsync(1500)
+      await result
+      expect(row).toMatchObject({ slaDueAt: '2026-07-14T10:00:00Z', slaAtRiskAt: null })
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })
 

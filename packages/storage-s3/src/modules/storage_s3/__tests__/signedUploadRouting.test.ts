@@ -46,7 +46,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 import { matchRoutePattern } from '@open-mercato/shared/modules/registry'
-import { POST } from '../api/post/storage-providers/s3/signed-url'
+import { POST, openApi } from '../api/post/storage-providers/s3/signed-url'
 import { metadata } from '../api/put/storage-providers/s3/signed-upload/[token]'
 import { createStorageService } from '../lib/storage-service'
 
@@ -71,6 +71,7 @@ describe('storage_s3 signed upload routing (#11678)', () => {
     }))
     const { url } = (await response.json()) as { url: string }
 
+    expect(url.startsWith('http://localhost/api/storage-providers/s3/signed-upload/')).toBe(true)
     expect(matchUploadUrl(url)).toEqual({ token: url.split('/').pop() })
   })
 
@@ -88,6 +89,12 @@ describe('storage_s3 signed upload routing (#11678)', () => {
       scope: { tenantId: 'tenant-1', organizationId: 'org-1' },
     })
 
+    expect(url.startsWith('/api/storage-providers/s3/signed-upload/')).toBe(true)
     expect(matchUploadUrl(url)).toEqual({ token: url.split('/').pop() })
+  })
+
+  it('documents the one-time upload proxy route in OpenAPI metadata', () => {
+    expect(openApi.methods?.POST?.description).toContain('/api/storage-providers/s3/signed-upload/{token}')
+    expect(openApi.methods?.POST?.description).not.toContain('directly upload or download a file from S3')
   })
 })
