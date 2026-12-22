@@ -249,7 +249,8 @@ test.describe('TC-SALES-14013: sales document tabs keep lock state and updatedAt
       await page.getByRole('button', { name: 'Update addresses', exact: true }).click()
       await expect(
         page.getByRole('dialog', { name: /Conflict detected|Wykryto konflikt/i })
-          .or(page.getByText(/changed by another user|modified by another user|updated by another user|został zmieniony/i)),
+          .or(page.getByText(/changed by another user|modified by another user|updated by another user|został zmieniony/i))
+          .first(),
       ).toBeVisible({ timeout: 20_000 })
     } finally {
       await deleteSalesEntityIfExists(request, adminToken, '/api/sales/orders', orderId)
