@@ -251,15 +251,27 @@ describe('PrivacyRequestService', () => {
         ? null
         : ({ ...defaultSubjectService, ...(overrides.subjectService ?? {}) } as DataExitSubjectService)
 
+    const allowedOrganizations = overrides.organizations === undefined ? [orgId] : overrides.organizations
     const rbacService = {
       loadAcl: jest.fn(async (_userId: string, _scope: { tenantId: string | null; organizationId: string | null }) => ({
         isSuperAdmin: overrides.superAdmin ?? false,
         features: overrides.actorFeatures ?? [...staffActor.features],
-        organizations: overrides.organizations === undefined ? [orgId] : overrides.organizations,
+        organizations: allowedOrganizations,
       })),
-      ...(overrides.superAdmin ? {
-        resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: true })),
-      } : {}),
+      resolveFeatureOrganizationAccess: jest.fn(async () => {
+        if (overrides.superAdmin || allowedOrganizations === null) {
+          return {
+            unrestricted: true,
+            filterOrganizationIds: (candidates: readonly { id: string }[]) => candidates.map((c) => c.id),
+          }
+        }
+        const allowed = new Set(allowedOrganizations)
+        return {
+          unrestricted: false,
+          filterOrganizationIds: (candidates: readonly { id: string }[]) =>
+            candidates.map((c) => c.id).filter((id) => allowed.has(id)),
+        }
+      }),
     }
 
     const container = {
