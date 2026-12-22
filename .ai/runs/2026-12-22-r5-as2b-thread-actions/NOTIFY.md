@@ -9,3 +9,10 @@
 
 ## 2026-12-22T10:55:00Z — decision
 - RL-67: `openThreadCommand` never returns an existing thread on main (409 thread_already_open), so only the create path sets the assignee. Logged as difference 17 in PLAN.md.
+
+## 2026-12-22T11:45:00Z — checkpoint 1
+- Steps 1.1–2.6 verified: assisted-selling tests 395/395, package typecheck, core guard suites 520/520, `yarn generate` without drift. UI pass skipped (API-only).
+
+## 2026-12-22T11:45:00Z — decision
+- TC-ASSIST-002's private fixtures moved to `__integration__/helpers.ts` so TC-ASSIST-006/007 reuse them; `deleteConversationRows` now also deletes proposal rows.
+- The list route's customer-name lookup moved to `lib/staffRoute.ts` so the detail route reuses it.

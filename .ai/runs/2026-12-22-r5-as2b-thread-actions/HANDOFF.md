@@ -1,24 +1,25 @@
 # Handoff — 2026-12-22-r5-as2b-thread-actions
 
-**Last updated:** 2026-12-22T10:55:00Z
+**Last updated:** 2026-12-22T11:45:00Z
 **Branch:** feat/r5-as2b-thread-actions
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder commit)
+**PR:** #13853 (draft)
+**Current phase/step:** final gate (every Tasks row done)
+**Last commit:** d2eb5ac17d (3.3 upgrade note)
 
 ## What just happened
-- Run folder and plan created; worktree built (build:packages → generate → build:packages green).
+- Steps 1.1–3.3 landed: spec rev 6.8, opener assignment, schemas/helpers/locales, join/leave/assign commands, message post command, four action routes, detail route, TC-ASSIST-006/007, upgrade note.
+- Checkpoint 1 recorded (package tests, typecheck, core guard suites, generate) — all green.
 
 ## Next concrete action
-- Step 1.1: spec rev 6.8 per the part file "Docs prerequisites".
+- Record the final gate in `final-gate-checks.md`, run Playwright TC-ASSIST-00[67] in an ephemeral env, then om-auto-review-pr.
 
 ## Blockers / open questions
-- none (RL-66 = B, RL-67 = B answered by the owner)
+- none
 
 ## Environment caveats
-- Dev runtime runnable: unknown
+- Dev runtime runnable: no compose app; Docker available for the ephemeral integration runner.
 - Browser / UI checks: skipped — API-only change, no screen
-- Database/migration state: clean (no migration in this step)
+- Database/migration state: no migration in this card; never `db:migrate` the shared DB.
 
 ## Worktree
 - Path: /home/bernard/workspace/OpenMercatoTest/.ai/tmp/om-auto-create-pr-loop/r5-as2b-thread-actions-20261222-114515
