@@ -198,4 +198,18 @@ describe('Date locale settings page permissions and errors', () => {
       expect.any(Object),
     ))
   })
+
+  it('rejects an invalid time zone draft on Ctrl+Enter without saving the previous value', async () => {
+    grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
+    jest.mocked(updateCrud).mockClear()
+    renderWithProviders(<DateLocaleSettingsPage />)
+
+    const picker = await screen.findByRole('combobox', { name: 'Time zone' })
+    fireEvent.focus(picker)
+    fireEvent.change(picker, { target: { value: 'Mars/Olympus' } })
+    fireEvent.keyDown(picker, { key: 'Enter', ctrlKey: true })
+
+    expect(await screen.findByText('Choose a time zone from the list, for example Europe/Warsaw.')).toBeInTheDocument()
+    expect(updateCrud).not.toHaveBeenCalled()
+  })
 })

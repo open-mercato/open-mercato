@@ -140,6 +140,7 @@ export default function ProfileTimeZonePage() {
     const form = event.target instanceof HTMLElement ? event.target.closest('form') : null
     if (!form) return
     event.preventDefault()
+    event.stopPropagation()
     form.requestSubmit()
   }, [])
 

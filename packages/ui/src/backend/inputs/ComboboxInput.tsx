@@ -397,7 +397,7 @@ export function ComboboxInput({
       } else if (event.key === 'ArrowUp') {
         event.preventDefault()
         setSelectedIndex((prev) => Math.max(prev - 1, -1))
-      } else if (event.key === 'Enter') {
+      } else if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey) {
         event.preventDefault()
         if (selectedIndex >= 0 && filteredSuggestions[selectedIndex]) {
           selectValue(filteredSuggestions[selectedIndex].value)

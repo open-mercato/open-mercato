@@ -988,4 +988,27 @@ describe('ComboboxInput underscore and whitespace search normalization', () => {
       jest.useRealTimers()
     }
   })
+
+  it.each([
+    ['Ctrl+Enter', { ctrlKey: true }],
+    ['Cmd+Enter', { metaKey: true }],
+  ])('does not revert or confirm an invalid draft on %s so form submission can validate it', (_name, modifiers) => {
+    const onChange = jest.fn()
+    render(
+      <Harness
+        initialValue="Europe/Warsaw"
+        suggestions={[{ value: 'Europe/Warsaw', label: 'Europe/Warsaw' }]}
+        allowCustomValues={false}
+        onChange={onChange}
+      />,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'Mars/Olympus' } })
+    fireEvent.keyDown(input, { key: 'Enter', ...modifiers })
+
+    expect(input).toHaveValue('Mars/Olympus')
+    expect(onChange).not.toHaveBeenCalled()
+  })
 })

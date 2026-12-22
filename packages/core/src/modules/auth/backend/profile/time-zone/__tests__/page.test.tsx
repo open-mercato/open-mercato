@@ -122,3 +122,15 @@ test('matches time zones when typed with spaces instead of underscores', async (
   fireEvent.change(picker, { target: { value: 'New York' } })
   expect(await screen.findByRole('option', { name: 'America/New_York' })).toBeInTheDocument()
 })
+
+test('rejects an invalid time zone draft on Ctrl+Enter without saving the previous value', async () => {
+  renderWithProviders(<ProfileTimeZonePage />)
+  const picker = await screen.findByRole('combobox', { name: 'Time zone' })
+  fireEvent.focus(picker)
+  fireEvent.change(picker, { target: { value: 'Mars/Olympus' } })
+  fireEvent.keyDown(picker, { key: 'Enter', ctrlKey: true })
+
+  await waitFor(() => expect(picker).toHaveAttribute('aria-invalid', 'true'))
+  expect(picker).toHaveAccessibleDescription('Choose a time zone from the list.')
+  expect(updateCrud).not.toHaveBeenCalled()
+})
