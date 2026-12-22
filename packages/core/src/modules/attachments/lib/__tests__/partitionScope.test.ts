@@ -9,7 +9,9 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import {
+  attachmentPartitionManagementFilter,
   attachmentPartitionVisibility,
+  canManageAttachmentPartition,
   canUseAttachmentPartition,
   indexAttachmentPartitions,
   resolveAttachmentPartition,
@@ -45,6 +47,55 @@ describe('partitionScope', () => {
       expect(canUseAttachmentPartition({ tenantId: 't2', organizationId: null }, { tenantId: 't1', organizationId: 'o1' })).toBe(false)
       expect(canUseAttachmentPartition({ tenantId: 't2', organizationId: 'o2' }, { tenantId: 't1', organizationId: 'o1' })).toBe(false)
       expect(canUseAttachmentPartition({ tenantId: 't2', organizationId: 'o2' }, undefined)).toBe(false)
+    })
+  })
+
+  describe('canManageAttachmentPartition()', () => {
+    it('allows org-scoped users to manage only matching tenant and organization rows', () => {
+      expect(canManageAttachmentPartition({ tenantId: 't1', organizationId: 'o1' }, { tenantId: 't1', organizationId: 'o1' })).toBe(true)
+      expect(canManageAttachmentPartition({ tenantId: 't1', organizationId: 'o2' }, { tenantId: 't1', organizationId: 'o1' })).toBe(false)
+      expect(canManageAttachmentPartition({ tenantId: 't1', organizationId: null }, { tenantId: 't1', organizationId: 'o1' })).toBe(false)
+      expect(canManageAttachmentPartition({ tenantId: 't2', organizationId: 'o1' }, { tenantId: 't1', organizationId: 'o1' })).toBe(false)
+      expect(canManageAttachmentPartition({ tenantId: null, organizationId: null }, { tenantId: 't1', organizationId: 'o1' })).toBe(false)
+      expect(canManageAttachmentPartition({ tenantId: null, organizationId: 'o1' }, { tenantId: 't1', organizationId: 'o1' })).toBe(false)
+    })
+
+    it('never treats a missing organizationId as a wildcard for non-superadmins', () => {
+      expect(canManageAttachmentPartition({ tenantId: 't1', organizationId: 'o1' }, { tenantId: 't1', organizationId: null })).toBe(false)
+      expect(canManageAttachmentPartition({ tenantId: 't1', organizationId: null }, { tenantId: 't1', organizationId: null })).toBe(false)
+    })
+
+    it('allows superadmin to manage fully global and own-tenant rows, not foreign tenants or malformed partial-null rows', () => {
+      expect(canManageAttachmentPartition({ tenantId: null, organizationId: null }, { tenantId: 't1', organizationId: 'o1', isSuperAdmin: true })).toBe(true)
+      expect(canManageAttachmentPartition({ tenantId: 't1', organizationId: 'o2' }, { tenantId: 't1', organizationId: 'o1', isSuperAdmin: true })).toBe(true)
+      expect(canManageAttachmentPartition({ tenantId: 't1', organizationId: null }, { tenantId: 't1', organizationId: null, isSuperAdmin: true })).toBe(true)
+      expect(canManageAttachmentPartition({ tenantId: 't2', organizationId: 'o2' }, { tenantId: 't1', organizationId: 'o1', isSuperAdmin: true })).toBe(false)
+      expect(canManageAttachmentPartition({ tenantId: null, organizationId: 'o1' }, { tenantId: 't1', organizationId: 'o1', isSuperAdmin: true })).toBe(false)
+      expect(canManageAttachmentPartition({ tenantId: null, organizationId: null }, { tenantId: null, organizationId: null, isSuperAdmin: true })).toBe(false)
+    })
+  })
+
+  describe('attachmentPartitionManagementFilter()', () => {
+    it('returns null when tenantId is missing or non-superadmin lacks organizationId', () => {
+      expect(attachmentPartitionManagementFilter(undefined)).toBeNull()
+      expect(attachmentPartitionManagementFilter({ tenantId: null, organizationId: 'o1' })).toBeNull()
+      expect(attachmentPartitionManagementFilter({ tenantId: 't1', organizationId: null })).toBeNull()
+    })
+
+    it('returns exact tenant and organization predicate for ordinary callers', () => {
+      expect(attachmentPartitionManagementFilter({ tenantId: 't1', organizationId: 'o1' })).toEqual({
+        tenantId: 't1',
+        organizationId: 'o1',
+      })
+    })
+
+    it('returns fully global and own-tenant predicate for superadmins', () => {
+      expect(attachmentPartitionManagementFilter({ tenantId: 't1', organizationId: 'o1', isSuperAdmin: true })).toEqual({
+        $or: [
+          { tenantId: null, organizationId: null },
+          { tenantId: 't1' },
+        ],
+      })
     })
   })
 

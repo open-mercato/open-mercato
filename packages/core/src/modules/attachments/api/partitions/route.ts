@@ -1,12 +1,18 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Attachment, AttachmentPartition } from '../../data/entities'
 import { ensureDefaultPartitions, DEFAULT_ATTACHMENT_PARTITIONS, sanitizePartitionCode, isPartitionSettingsLocked } from '../../lib/partitions'
 import { resolvePartitionEnvKey } from '../../lib/partitionEnv'
+import {
+  attachmentPartitionManagementFilter,
+  attachmentPartitionVisibility,
+  canManageAttachmentPartition,
+} from '../../lib/partitionScope'
+import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveDefaultAttachmentOcrEnabled } from '../../lib/ocrConfig'
 import {
@@ -30,16 +36,9 @@ function isSuperAdmin(auth: AuthLike): boolean {
   return auth?.isSuperAdmin === true
 }
 
-function canManagePartition(auth: AuthLike, entry: AttachmentPartition): boolean {
-  if (!auth?.tenantId) return false
-  if (entry.tenantId && entry.tenantId === auth.tenantId) return true
-  if (entry.tenantId == null && isSuperAdmin(auth)) return true
-  return false
-}
-
-function partitionVisibilityFilter(auth: AuthLike) {
+function partitionVisibilityFilter(auth: AuthLike, organizationId: string | null) {
   if (isSuperAdmin(auth)) return {}
-  return { $or: [{ tenantId: null }, { tenantId: auth?.tenantId ?? null }] }
+  return attachmentPartitionVisibility({ tenantId: auth?.tenantId, organizationId })
 }
 
 function serializePartition(entry: AttachmentPartition) {
@@ -66,9 +65,28 @@ export const metadata = {
   DELETE: { requireAuth: true, requireFeatures: ['attachments.manage'] },
 } as const
 
-async function resolveEm() {
-  const { resolve } = await createRequestContainer()
-  return resolve('em') as EntityManager
+async function resolvePartitionContext(req: Request, auth: NonNullable<AuthLike>) {
+  const container = await createRequestContainer()
+  const em = container.resolve('em') as EntityManager
+  const featureContext = await resolveFeatureCheckContext({
+    container,
+    auth: auth as AuthContext,
+    request: req,
+    requiredFeatures: ['attachments.manage'],
+  })
+  const allowedIds = featureContext.scope.allowedIds
+  const hasEmptyScope = Array.isArray(allowedIds) && allowedIds.length === 0
+  const hasUnauthorizedCandidate =
+    Boolean(featureContext.organizationId) &&
+    Array.isArray(allowedIds) &&
+    !allowedIds.includes(featureContext.organizationId!)
+  if (hasEmptyScope || hasUnauthorizedCandidate) {
+    return { em, requestScope: { denied: true, organizationId: null as string | null } }
+  }
+  return {
+    em,
+    requestScope: { denied: false, organizationId: featureContext.organizationId ?? null },
+  }
 }
 
 export async function GET(req: Request) {
@@ -76,14 +94,18 @@ export async function GET(req: Request) {
   if (!auth?.sub || !auth.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const em = await resolveEm()
+  const { em, requestScope } = await resolvePartitionContext(req, auth)
+  if (requestScope.denied) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const organizationId = requestScope.organizationId
   await ensureDefaultPartitions(em)
   const rows = await findWithDecryption<AttachmentPartition>(
     em,
     AttachmentPartition,
-    partitionVisibilityFilter(auth),
+    partitionVisibilityFilter(auth, organizationId),
     { orderBy: { createdAt: 'asc' } },
-    { tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
+    { tenantId: auth.tenantId, organizationId },
   )
   return NextResponse.json({ items: rows.map((entry) => serializePartition(entry)) })
 }
@@ -113,14 +135,18 @@ export async function POST(req: Request) {
   if (!code) {
     return NextResponse.json({ error: 'Partition code is required.' }, { status: 400 })
   }
-  const em = await resolveEm()
+  const { em, requestScope } = await resolvePartitionContext(req, auth)
+  if (requestScope.denied || (!requestScope.organizationId && !isSuperAdmin(auth))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const organizationId = requestScope.organizationId
   await ensureDefaultPartitions(em)
   const exists = await findOneWithDecryption(
     em,
     AttachmentPartition,
     { code },
     undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
+    { tenantId: auth.tenantId, organizationId },
   )
   if (exists) {
     return NextResponse.json({ error: 'Partition code already exists.' }, { status: 409 })
@@ -138,7 +164,7 @@ export async function POST(req: Request) {
         : resolveDefaultAttachmentOcrEnabled(),
     ocrModel: parsed.data.ocrModel?.trim() || null,
     tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
+    organizationId,
   })
   await em.persist(entry).flush()
   return NextResponse.json({ item: serializePartition(entry) }, { status: 201 })
@@ -165,15 +191,27 @@ export async function PUT(req: Request) {
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid payload' }, { status: 400 })
   }
-  const em = await resolveEm()
+  const { em, requestScope } = await resolvePartitionContext(req, auth)
+  if (requestScope.denied) {
+    return NextResponse.json({ error: 'Partition not found' }, { status: 404 })
+  }
+  const manager = {
+    tenantId: auth.tenantId,
+    organizationId: requestScope.organizationId,
+    isSuperAdmin: isSuperAdmin(auth),
+  }
+  const managementFilter = attachmentPartitionManagementFilter(manager)
+  if (!managementFilter) {
+    return NextResponse.json({ error: 'Partition not found' }, { status: 404 })
+  }
   const entry = await findOneWithDecryption(
     em,
     AttachmentPartition,
-    { id: parsed.data.id },
+    { id: parsed.data.id, ...managementFilter },
     undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
+    { tenantId: auth.tenantId, organizationId: requestScope.organizationId },
   )
-  if (!entry || !canManagePartition(auth, entry)) {
+  if (!entry || !canManageAttachmentPartition(entry, manager)) {
     return NextResponse.json({ error: 'Partition not found' }, { status: 404 })
   }
   if (sanitizePartitionCode(parsed.data.code) !== entry.code) {
@@ -215,15 +253,27 @@ export async function DELETE(req: Request) {
   if (!parsed.success) {
     return NextResponse.json({ error: 'Partition id is required' }, { status: 400 })
   }
-  const em = await resolveEm()
+  const { em, requestScope } = await resolvePartitionContext(req, auth)
+  if (requestScope.denied) {
+    return NextResponse.json({ error: 'Partition not found' }, { status: 404 })
+  }
+  const manager = {
+    tenantId: auth.tenantId,
+    organizationId: requestScope.organizationId,
+    isSuperAdmin: isSuperAdmin(auth),
+  }
+  const managementFilter = attachmentPartitionManagementFilter(manager)
+  if (!managementFilter) {
+    return NextResponse.json({ error: 'Partition not found' }, { status: 404 })
+  }
   const entry = await findOneWithDecryption(
     em,
     AttachmentPartition,
-    { id: parsed.data.id },
+    { id: parsed.data.id, ...managementFilter },
     undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
+    { tenantId: auth.tenantId, organizationId: requestScope.organizationId },
   )
-  if (!entry || !canManagePartition(auth, entry)) {
+  if (!entry || !canManageAttachmentPartition(entry, manager)) {
     return NextResponse.json({ error: 'Partition not found' }, { status: 404 })
   }
   if (DEFAULT_CODES.has(entry.code)) {
