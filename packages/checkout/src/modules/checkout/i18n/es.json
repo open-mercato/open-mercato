@@ -113,6 +113,7 @@
   "checkout.common.enabled": "Habilitado",
   "checkout.common.flash.deleted": "Eliminado",
   "checkout.common.flash.saved": "Guardado",
+  "checkout.common.flash.savedWithRounding": "Guardado. Los importes se redondearon a la precisión de la moneda: {changes}",
   "checkout.common.status.active": "Activo",
   "checkout.common.status.draft": "Borrador",
   "checkout.common.status.inactive": "Inactivo",
