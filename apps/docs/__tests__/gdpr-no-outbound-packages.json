@@ -74,6 +74,9 @@
   "onboarding": {
     "reason": "Workspace onboarding module backed by local PostgreSQL/MikroORM; delegates email delivery to the registered channel transport (demo feedback goes to ADMIN_EMAIL)."
   },
+  "product-configurator": {
+    "reason": "Opt-in product configuration model engine backed strictly by local PostgreSQL/MikroORM with no outbound network calls."
+  },
   "promotions": {
     "reason": "Promotions and discount rules engine backed strictly by local PostgreSQL/MikroORM with no outbound network calls."
   },

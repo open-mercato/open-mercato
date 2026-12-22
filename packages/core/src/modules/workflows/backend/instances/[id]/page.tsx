@@ -21,7 +21,7 @@ import type { WorkflowInstance, WorkflowEvent, WorkflowDefinition } from '../../
 import { WorkflowGraphReadOnly } from '../../../components/WorkflowGraph'
 import { WorkflowLegend } from '../../../components/WorkflowLegend'
 import { MobileInstanceOverview } from '../../../components/mobile/MobileInstanceOverview'
-import { RunStepInspector } from '../../../components/run/RunStepInspector'
+import { DeferredAgentStatusSpot, RunStepInspector } from '../../../components/run/RunStepInspector'
 import { RunGantt } from '../../../components/run/RunGantt'
 import { RerunStepDialog } from '../../../components/run/RerunStepDialog'
 import { useLiveRunUpdates } from '../../../components/run/useLiveRunUpdates'
@@ -743,6 +743,12 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                   <span className="font-mono">{waitingExternalAgent.runId}</span>
                 </AlertDescription>
               ) : null}
+              <DeferredAgentStatusSpot
+                deferredAgent={waitingExternalAgent}
+                stepId={instance.currentStepId ?? null}
+                instanceId={id ?? null}
+                placement="banner"
+              />
             </Alert>
           )}
 
@@ -861,6 +867,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                     childInstanceIds={selectedStepId ? (childrenByStepId.get(selectedStepId) ?? []).map((child) => child.id) : []}
                     onOpenChildInstance={goToInstance}
                     isLoading={stepsLoading}
+                    instanceId={id ?? null}
                   />
                 </div>
               </div>

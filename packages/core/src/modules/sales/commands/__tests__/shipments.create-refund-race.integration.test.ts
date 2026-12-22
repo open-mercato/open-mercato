@@ -8,8 +8,9 @@ import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/s
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import * as salesEntities from '../../data/entities'
-import { SalesOrder, SalesOrderLine } from '../../data/entities'
+import { SalesOrder, SalesOrderLine, SalesShipment, SalesShipmentItem } from '../../data/entities'
 import type { ShipmentSnapshot } from '../shipments'
+import { resolveDictionaryEntryValue } from '../../lib/dictionaries'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -80,7 +81,7 @@ function entityClasses(): Array<new (...args: never[]) => object> {
   )
 }
 
-describeWithPostgres('sales.shipments.create refund guard against a concurrent refund on real PostgreSQL', () => {
+describeWithPostgres('sales.shipments quantity and refund guards against concurrent writes on real PostgreSQL', () => {
   let postgres: StartedTestContainer | null = null
   let orm: TestOrm | null = null
 
@@ -333,5 +334,72 @@ describeWithPostgres('sales.shipments.create refund guard against a concurrent r
 
     expect(await pending).toEqual({ ok: true })
     expect(await readState(seed)).toEqual({ shipments: 1, fulfilled: 1 })
+  })
+
+  it('refuses reactivation with echoed items after a concurrent shipment reserves the remaining quantity', async () => {
+    const seed = await seedPaidOrder()
+    const scope = { tenantId: seed.tenantId, organizationId: seed.organizationId }
+    const em = rootEm()
+    await em.nativeUpdate(SalesOrder, seed.orderId, { paidTotalAmount: '0' })
+    const canceled = em.create(SalesShipment, {
+      ...scope,
+      order: em.getReference(SalesOrder, seed.orderId),
+      status: 'canceled',
+    })
+    em.create(SalesShipmentItem, {
+      ...scope,
+      shipment: canceled,
+      orderLine: em.getReference(SalesOrderLine, seed.lineId),
+      quantity: '1',
+    })
+    await em.flush()
+    const writerHoldsLock = createDeferred()
+    const commitWriter = createDeferred()
+    const writer = rootEm().transactional(async (tx) => {
+      await tx.execute('select id from sales_orders where id = ? for update', [seed.orderId])
+      const competing = tx.create(SalesShipment, {
+        ...scope,
+        order: tx.getReference(SalesOrder, seed.orderId),
+        status: 'shipped',
+      })
+      tx.create(SalesShipmentItem, {
+        ...scope,
+        shipment: competing,
+        orderLine: tx.getReference(SalesOrderLine, seed.lineId),
+        quantity: '1',
+      })
+      await tx.flush()
+      writerHoldsLock.resolve()
+      await commitWriter.promise
+    })
+    await writerHoldsLock.promise
+    jest.mocked(resolveDictionaryEntryValue).mockResolvedValue('shipped')
+    const update = commandRegistry.get('sales.shipments.update')
+    if (!update) throw new Error('[internal] shipment update command unavailable')
+    const pending = settle(update.execute({
+      ...createInput(seed),
+      id: canceled.id,
+      statusEntryId: randomUUID(),
+    }, commandCtx(seed)))
+    try {
+      await waitForLockWaiter()
+    } finally {
+      commitWriter.resolve()
+      await writer
+    }
+    try {
+      expect(await pending).toMatchObject({ ok: false, error: { status: 400 } })
+      const persisted = await rootEm().findOneOrFail(SalesShipment, canceled.id)
+      expect(persisted.status).toBe('canceled')
+      const [active] = await rootEm().execute<Array<{ quantity: string }>>(
+        `select sum(item.quantity)::text as quantity from sales_shipment_items item
+         join sales_shipments shipment on shipment.id = item.shipment_id
+         where shipment.order_id = ? and shipment.status = 'shipped'`,
+        [seed.orderId],
+      )
+      expect(Number(active.quantity)).toBe(1)
+    } finally {
+      jest.mocked(resolveDictionaryEntryValue).mockResolvedValue(null)
+    }
   })
 })

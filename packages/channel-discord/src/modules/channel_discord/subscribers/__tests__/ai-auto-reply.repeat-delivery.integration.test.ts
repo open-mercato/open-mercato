@@ -101,7 +101,12 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
     }
   }
 
-  async function seedInbound(scope: Scope, body: string, reviewerUserId: string | null = randomUUID()) {
+  async function seedInbound(
+    scope: Scope,
+    body: string,
+    reviewerUserId: string | null = randomUUID(),
+    opts: { addRecipient?: boolean } = {},
+  ) {
     const em = orm.em.fork()
     const channel = em.create(CommunicationChannel, {
       providerKey: 'discord',
@@ -125,7 +130,16 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
     } as never)
-    await em.persist([channel, inbound]).flush()
+    const entities: unknown[] = [channel, inbound]
+    if (reviewerUserId && opts.addRecipient !== false) {
+      entities.push(em.create(MessageRecipient, {
+        messageId: inboundId,
+        recipientUserId: reviewerUserId,
+        recipientType: 'to',
+        status: 'unread',
+      } as never))
+    }
+    await em.persist(entities as never).flush()
     return {
       payload: {
         providerKey: 'discord',
@@ -253,6 +267,57 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
     expect(proposals).toHaveLength(1)
     expect(proposals[0].visibility).toBe('internal')
     expect(await repliesTo(scope, inboundId)).toHaveLength(0)
+  })
+
+  it('skips an unreadable thread assignee and delivers the proposal to the readable channel owner', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const ownerId = randomUUID()
+    const unreadableAssigneeId = randomUUID()
+    const { payload, inboundId } = await seedInbound(scope, COMPLEX_BODY, ownerId)
+    const em = orm.em.fork()
+    const conversation = em.create(ExternalConversation, {
+      channelId: payload.channelId,
+      externalConversationId: `conv-${inboundId}`,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      assignedUserId: unreadableAssigneeId,
+    } as never)
+    await em.persist(conversation).flush()
+    const mapping = em.create(ChannelThreadMapping, {
+      externalConversationId: conversation.id,
+      messageThreadId: inboundId,
+      channelId: payload.channelId,
+      providerKey: 'discord',
+      externalThreadRef: `thread-${inboundId}`,
+      assignedUserId: unreadableAssigneeId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    } as never)
+    await em.persist(mapping).flush()
+    aiMod.runAiAgentObject.mockResolvedValue(modelAnswer({ requiresHuman: true }))
+
+    await handler({ ...payload, conversationId: conversation.id }, subscriberCtx())
+
+    const proposals = await proposalsFor(scope, inboundId)
+    expect(proposals).toHaveLength(1)
+    expect(proposals[0].isDraft).toBe(false)
+    const recipients = await orm.em.fork().find(MessageRecipient, { messageId: proposals[0].id })
+    expect(recipients.map((row) => row.recipientUserId)).toEqual([ownerId])
+  })
+
+  it('stores a draft when neither assignee nor channel owner can read the inbound message', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const ownerId = randomUUID()
+    const { payload, inboundId } = await seedInbound(scope, COMPLEX_BODY, ownerId, { addRecipient: false })
+    aiMod.runAiAgentObject.mockResolvedValue(modelAnswer({ requiresHuman: true }))
+
+    await handler(payload, subscriberCtx())
+
+    const proposals = await proposalsFor(scope, inboundId)
+    expect(proposals).toHaveLength(1)
+    expect(proposals[0].isDraft).toBe(true)
+    expect(await orm.em.fork().find(MessageRecipient, { messageId: proposals[0].id })).toHaveLength(0)
+    expect(sentEventsFor(proposals.map((proposal) => proposal.id))).toHaveLength(0)
   })
 
   it.each([
