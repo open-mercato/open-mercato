@@ -686,10 +686,45 @@ export async function executeTransitionForToken(
         organizationId: instance.organizationId,
       })
 
+      // Outside an enclosing transaction (e.g. signal/task/timer/condition
+      // handlers), an async job enqueued above may finish and see the
+      // pre-flush RUNNING status before `em.flush()` commits
+      // WAITING_FOR_ACTIVITIES. Reconcile once now that the wait state is
+      // persisted; the pessimistic lock ensures only one caller resumes.
+      const hasGetContext = typeof (em as { getContext?: unknown }).getContext === 'function'
+      const inTransaction = hasGetContext && Boolean(
+        (em as { getContext: (create?: boolean) => { getTransactionContext?: () => unknown } | undefined })
+          .getContext(false)?.getTransactionContext?.(),
+      )
+      let resumedImmediately = false
+      if (hasGetContext && !inTransaction && pendingJobIds.length > 0) {
+        const { resumeWorkflowAfterActivities } = await import('./workflow-executor')
+        try {
+          await resumeWorkflowAfterActivities(em, container, instance.id, branchInstanceId)
+          resumedImmediately = !branchInstanceId
+        } catch (resumeError: unknown) {
+          const message = resumeError instanceof Error ? resumeError.message : String(resumeError)
+          if (
+            !message.includes('Activities still pending') &&
+            !message.includes('Workflow instance not waiting for activities')
+          ) {
+            logger.warn('Failed to reconcile async activities after parking transition', {
+              instanceId: instance.id,
+              branchInstanceId,
+              err: resumeError,
+            })
+            reportError(resumeError, {
+              module: 'workflows',
+              code: 'workflows.async_activity_reconcile_failed',
+            })
+          }
+        }
+      }
+
       // Return WITHOUT executing step
       return {
         success: true,
-        pausedForActivities: true,
+        pausedForActivities: !resumedImmediately,
         nextStepId: toStepId,
         conditionsEvaluated: {
           preConditions: true,

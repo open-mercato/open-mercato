@@ -1985,12 +1985,16 @@ export async function resumeWorkflowAfterActivities(
   }
 
   const runResume = async (trx: EntityManager): Promise<{ continueExecution: boolean }> => {
+    // Lock by id without filtering on status: under PostgreSQL READ COMMITTED,
+    // `WHERE id = $1 AND status = 'WAITING_FOR_ACTIVITIES' FOR UPDATE` skips
+    // waiting on a writer holding the lock on the pre-commit RUNNING row and
+    // returns null immediately, dropping the resume if the last async job
+    // finishes before the transition transaction commits.
     const instance = await trx.findOne(WorkflowInstance, {
       id: instanceId,
-      status: 'WAITING_FOR_ACTIVITIES',
-    }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
 
-    if (!instance) {
+    if (!instance || instance.status !== 'WAITING_FOR_ACTIVITIES') {
       throw new Error('Workflow instance not waiting for activities')
     }
 

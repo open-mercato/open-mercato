@@ -1813,6 +1813,24 @@ describe('Workflow Executor (Unit Tests)', () => {
         workflowExecutor.resumeWorkflowAfterActivities(mockEm, mockContainer, testInstanceId)
       ).rejects.toThrow('Workflow instance not waiting for activities')
     })
+
+    test('locks by id without status predicate and refreshes before checking WAITING_FOR_ACTIVITIES (#8693)', async () => {
+      const runningInstance = {
+        ...makeWaitingInstance([{ activityId: 'notify', jobId: 'job-1' }]),
+        status: 'RUNNING',
+      } as unknown as WorkflowInstance
+      mockEm.findOne.mockResolvedValueOnce(runningInstance)
+
+      await expect(
+        workflowExecutor.resumeWorkflowAfterActivities(mockEm, mockContainer, testInstanceId)
+      ).rejects.toThrow('Workflow instance not waiting for activities')
+
+      expect(mockEm.findOne).toHaveBeenCalledWith(
+        WorkflowInstance,
+        { id: testInstanceId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+    })
   })
 
   describe('getWorkflowInstance', () => {
