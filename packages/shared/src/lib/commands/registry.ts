@@ -1,6 +1,7 @@
 import type { ZodTypeAny } from 'zod'
 import type { CommandHandler } from './types'
 import { createLogger } from '../logger'
+import { resolveRenamedCommandId } from '../modules/renamed-modules'
 
 const logger = createLogger('shared').child({ component: 'commands' })
 
@@ -93,11 +94,13 @@ class CommandRegistry {
   }
 
   get<TInput = unknown, TResult = unknown>(id: string): CommandHandler<TInput, TResult> | null {
-    return (this.handlers.get(id) as CommandHandler<TInput, TResult> | undefined) ?? null
+    const handler = this.handlers.get(id) ?? this.handlers.get(resolveRenamedCommandId(id))
+    return (handler as CommandHandler<TInput, TResult> | undefined) ?? null
   }
 
   has(id: string): boolean {
-    return this.handlers.has(id) || this.loadersById.has(id)
+    const renamedId = resolveRenamedCommandId(id)
+    return this.handlers.has(id) || this.loadersById.has(id) || this.handlers.has(renamedId) || this.loadersById.has(renamedId)
   }
 
   /**
@@ -124,10 +127,13 @@ class CommandRegistry {
    * cached handler is returned, so an edited command module replaces its handler; a module
    * the bundler serves from cache leaves the previous handler in place (#12447).
    */
-  async load(commandId: string): Promise<CommandHandler | null> {
+  async load(requestedCommandId: string): Promise<CommandHandler | null> {
+    const commandId = this.handlers.has(requestedCommandId) || this.loadersById.has(requestedCommandId)
+      ? requestedCommandId
+      : resolveRenamedCommandId(requestedCommandId)
     const moduleId = commandId.split('.')[0]
     const exact = this.loadersById.get(commandId)
-    const existing = this.get(commandId)
+    const existing = this.get(commandId) ?? this.get(requestedCommandId)
     if (existing && !this.hasStaleLoaders(moduleId, exact ? exact.key ?? commandId : null)) return existing
 
     if (exact) {

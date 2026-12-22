@@ -105,6 +105,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'every packages/* and apps/mercato module acl.ts — localized ACL feature catalog coverage and English title drift (#5500)',
       },
       {
+        path: 'src/modules/customers/commands/__tests__/emailThreadSummaries.test.ts',
+        scans: 'packages and apps — ensures customers.email_thread_summary.create stays excluded from unattended workflow/scheduler/agent allowlists (#13163)',
+      },
+      {
         path: 'src/modules/entities/lib/__tests__/entityAcl.firstPartyCoverage.test.ts',
         scans: 'first-party entity and ACL declarations across packages and apps — relation target permissions (#9106)',
       },
@@ -508,6 +512,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/example_customers_sync/lib/__tests__/customerInteractions.contract.test.ts',
         scans: 'packages/core customers customerInteractionReader — compiles the example_customers_sync local reader shape against the owner service',
+      },
+      {
+        path: 'src/__tests__/product-configurator-opt-in.test.ts',
+        scans: 'packages/create-app/template/src/modules.ts — product_configurator is registered only behind OM_ENABLE_PRODUCT_CONFIGURATOR',
       },
     ],
   },

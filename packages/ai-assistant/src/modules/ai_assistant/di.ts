@@ -8,6 +8,8 @@ import { toolRegistry } from './lib/tool-registry'
 import { createModelFactory } from './lib/model-factory'
 import { createModerationService } from './lib/moderation'
 import { createDecisionModelService } from './lib/decision-model-service'
+import { AI_AGENT_OBJECT_RUNNER } from '@open-mercato/shared/lib/ai/agent-object-runner'
+import { createAgentObjectRunnerAdapter } from './lib/agent-object-runner-adapter'
 import { createOpenCodeClient } from './lib/opencode-client'
 import { createAgentRunReader } from './lib/agent-run-reader'
 import { createAiChatAttachmentReferencesService } from './lib/chat-attachment-references'
@@ -29,6 +31,7 @@ export function register(container: AwilixContainer): void {
     // Decision model port (typed answers with probabilities). Singleton that
     // owns the only decision model registry; consumers resolve it soft-optionally.
     decisionModelService: asFunction(() => createDecisionModelService()).scoped(),
+    [AI_AGENT_OBJECT_RUNNER]: asFunction(() => createAgentObjectRunnerAdapter()).scoped(),
     // Injectable OpenCode client so the file-agent runner (and tests, via a
     // fake client) resolve it from DI instead of constructing it inline.
     // Production wiring uses the env-configured factory.

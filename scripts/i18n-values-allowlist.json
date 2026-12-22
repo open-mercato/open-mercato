@@ -63,6 +63,7 @@
       "customers.audit.resources.person.fields.twitter_url": "Twitter",
       "customers.companyLinkTypes.columns.name": "Name",
       "customers.companyLinkTypes.form.name": "Name",
+      "customers.emailSummary.sentiment.neutral": "Neutral",
       "dashboard.v2.catalog.module.eudr": "EUDR",
       "dashboard.v2.filters.add": "Filter",
       "dashboard.v2.height.auto": "Auto",

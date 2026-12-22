@@ -156,6 +156,7 @@ type ClaimRecord = {
   totalApprovedAmount: string | null
   totalRecoveredAmount: string | null
   slaDueAt: string | null
+  slaAtRiskAt: string | null
   slaPausedAt: string | null
   submittedAt: string | null
   assigneeUserId: string | null
@@ -539,6 +540,7 @@ function normalizeClaim(value: unknown): ClaimRecord | null {
     totalApprovedAmount: toStringOrNull(value.totalApprovedAmount),
     totalRecoveredAmount: toStringOrNull(value.totalRecoveredAmount),
     slaDueAt: toStringOrNull(value.slaDueAt),
+    slaAtRiskAt: toStringOrNull(value.slaAtRiskAt),
     slaPausedAt: toStringOrNull(value.slaPausedAt),
     submittedAt: toStringOrNull(value.submittedAt),
     assigneeUserId: toStringOrNull(value.assigneeUserId),
@@ -810,6 +812,9 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
   const [claim, setClaim] = React.useState<ClaimRecord | null>(null)
   const [lines, setLines] = React.useState<ClaimLine[]>([])
   const [events, setEvents] = React.useState<ClaimEvent[]>([])
+  const [eventsCursor, setEventsCursor] = React.useState<string | null>(null)
+  const [loadingOlder, setLoadingOlder] = React.useState(false)
+  const dataRequestSequence = React.useRef(0)
   const [attachmentCount, setAttachmentCount] = React.useState(0)
   const [claimAttachments, setClaimAttachments] = React.useState<AiAssessAttachmentItem[]>([])
   const [claimAttachmentsLoading, setClaimAttachmentsLoading] = React.useState(false)
@@ -908,7 +913,6 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
   const [draftReplyLoading, setDraftReplyLoading] = React.useState(false)
   const [draftReplyHidden, setDraftReplyHidden] = React.useState(false)
   const [riskAssessment, setRiskAssessment] = React.useState<ClaimRiskAssessment>(EMPTY_RISK_ASSESSMENT)
-  const [slaAtRiskThresholdPct, setSlaAtRiskThresholdPct] = React.useState<number | undefined>(undefined)
   const [assignDialogOpen, setAssignDialogOpen] = React.useState(false)
   const [assignSearch, setAssignSearch] = React.useState('')
   const [assignOptions, setAssignOptions] = React.useState<AssignableStaffMember[]>([])
@@ -963,24 +967,53 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
       }))
   }, [t])
 
+  const loadEvents = React.useCallback(async (cursor?: string) => {
+    const suffix = cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
+    const result = await readApiResultOrThrow<{ items?: unknown[]; nextCursor?: string | null }>(
+      `/api/warranty_claims/events?claimId=${encodeURIComponent(id)}&pageSize=50${suffix}`,
+      undefined,
+      { fallback: { items: [] }, errorMessage: t('warranty_claims.detail.error.loadEvents') },
+    )
+    return {
+      items: (result.items ?? []).map(normalizeEvent).filter((item): item is ClaimEvent => item !== null),
+      nextCursor: result.nextCursor ?? null,
+    }
+  }, [id, t])
+
+  const loadOlderEvents = async () => {
+    if (!eventsCursor || loadingOlder) return
+    const sequence = dataRequestSequence.current
+    setLoadingOlder(true)
+    try {
+      const page = await loadEvents(eventsCursor)
+      if (sequence !== dataRequestSequence.current) return
+      setEvents((current) => [...page.items, ...current])
+      setEventsCursor(page.nextCursor)
+    } catch (error) {
+      if (sequence !== dataRequestSequence.current) return
+      reportTelemetryError(error, { module: 'warranty_claims', code: 'warranty_claims.older_events_load_failed' })
+      flash(t('warranty_claims.detail.error.loadEvents'), 'error')
+    } finally {
+      if (sequence === dataRequestSequence.current) setLoadingOlder(false)
+    }
+  }
+
   const loadData = React.useCallback(async () => {
     if (!id) return
+    const sequence = ++dataRequestSequence.current
+    setLoadingOlder(false)
     setLoading(true)
     setError(null)
     setNotFound(false)
     try {
-      const [claimPayload, linesPayload, eventsPayload, riskPayload, statsPayload] = await Promise.all([
+      const [claimPayload, linesPayload, eventsPayload, riskPayload] = await Promise.all([
         readApiResultOrThrow<{ items?: unknown[] }>(
           `/api/warranty_claims?ids=${encodeURIComponent(id)}&page=1&pageSize=1`,
           undefined,
           { fallback: { items: [] }, errorMessage: t('warranty_claims.detail.error.load') },
         ),
         loadClaimLines(id, t('warranty_claims.detail.error.loadLines')),
-        readApiResultOrThrow<{ items?: unknown[] }>(
-          `/api/warranty_claims/events?claimId=${encodeURIComponent(id)}`,
-          undefined,
-          { fallback: { items: [] }, errorMessage: t('warranty_claims.detail.error.loadEvents') },
-        ),
+        loadEvents(),
         readApiResultOrThrow<RiskApiResponse>(
           `/api/warranty_claims/risk?claimId=${encodeURIComponent(id)}`,
           undefined,
@@ -989,17 +1022,14 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
             errorMessage: t('warranty_claims.detail.error.loadRisk'),
           },
         ),
-        readApiResultOrThrow<{ ok?: boolean; result?: { slaAtRiskThresholdPct?: number } }>(
-          '/api/warranty_claims/stats',
-          undefined,
-          { fallback: { ok: true, result: {} } },
-        ),
       ])
+      if (sequence !== dataRequestSequence.current) return
       const nextClaim = (claimPayload.items ?? []).map(normalizeClaim).find((item): item is ClaimRecord => item !== null) ?? null
       if (!nextClaim) {
         setClaim(null)
         setLines([])
         setEvents([])
+        setEventsCursor(null)
         setAttachmentCount(0)
         setClaimAttachments([])
         setRiskAssessment(EMPTY_RISK_ASSESSMENT)
@@ -1008,16 +1038,15 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
       }
       setClaim(nextClaim)
       setLines((linesPayload.items ?? []).map(normalizeLine).filter((item): item is ClaimLine => item !== null))
-      setEvents((eventsPayload.items ?? []).map(normalizeEvent).filter((item): item is ClaimEvent => item !== null))
+      setEvents(eventsPayload.items)
+      setEventsCursor(eventsPayload.nextCursor)
       setRiskAssessment(normalizeRiskResponse(riskPayload))
-      const nextThreshold = statsPayload?.result?.slaAtRiskThresholdPct
-      setSlaAtRiskThresholdPct(typeof nextThreshold === 'number' ? nextThreshold : undefined)
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('warranty_claims.detail.error.load'))
+      if (sequence === dataRequestSequence.current) setError(err instanceof Error ? err.message : t('warranty_claims.detail.error.load'))
     } finally {
-      setLoading(false)
+      if (sequence === dataRequestSequence.current) setLoading(false)
     }
-  }, [id, scopeVersion, t])
+  }, [id, loadEvents, scopeVersion, t])
 
   React.useEffect(() => {
     void loadData()
@@ -1995,7 +2024,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
 
   const tabs: Array<{ id: TabId; label: string; count?: number }> = [
     { id: 'lines', label: t('warranty_claims.detail.tabs.lines'), count: lines.length },
-    { id: 'timeline', label: t('warranty_claims.detail.tabs.timeline'), count: events.length },
+    { id: 'timeline', label: t('warranty_claims.detail.tabs.timeline'), count: eventsCursor ? undefined : events.length },
     ...(featureAccess.attachmentsView
       ? [{ id: 'attachments' as const, label: t('warranty_claims.detail.tabs.attachments'), count: attachmentCount }]
       : []),
@@ -2115,9 +2144,8 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
                   <ClaimSlaIndicator
                     slaDueAt={claim.slaDueAt}
                     slaPausedAt={claim.slaPausedAt}
-                    submittedAt={claim.submittedAt}
+                    slaAtRiskAt={claim.slaAtRiskAt}
                     status={claim.status}
-                    atRiskThresholdPct={slaAtRiskThresholdPct}
                   />
                 </div>
               </div>
@@ -2307,6 +2335,11 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
                         </SegmentedControlItem>
                       ))}
                     </SegmentedControl>
+                  ) : null}
+                  {eventsCursor ? (
+                    <Button type="button" variant="outline" disabled={loadingOlder} onClick={loadOlderEvents}>
+                      {t('warranty_claims.detail.timeline.loadOlder')}
+                    </Button>
                   ) : null}
                   {filteredTimelineEvents.length ? filteredTimelineEvents.map((event) => {
                     const Icon = eventIcon(event.kind)

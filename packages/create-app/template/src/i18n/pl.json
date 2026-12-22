@@ -1714,6 +1714,8 @@
   "ui.splitter.handle.ariaLabel": "Zmień rozmiar paneli",
   "ui.stepIndicator.goToStep.ariaLabel": "Przejdź do kroku: {label}",
   "ui.stepIndicator.progress.ariaLabel": "Postęp kroków",
+  "ui.tagInput.maxTagsPlaceholder": "Osiągnięto limit ({max})",
+  "ui.tagInput.maxTagsReached": "Osiągnięto limit tagów ({max})",
   "ui.timePicker.applyButton": "Zastosuj",
   "ui.timePicker.cancelButton": "Anuluj",
   "ui.timePicker.clearButton": "Wyczyść",

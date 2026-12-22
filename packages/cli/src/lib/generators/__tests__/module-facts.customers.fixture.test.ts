@@ -18,7 +18,19 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
 
   it('locks the source-derived customers entity surface in colon-form ids', () => {
     expect(facts.module).toBe('customers')
-    expect(facts.entities).toHaveLength(30)
+    // +2: CRM email thread summary added `CustomerEmailThreadSummary` (the stored
+    // AI summary) and `CustomerEmailThreadSummaryEpoch` (the per-tenant erasure epoch).
+    expect(facts.entities).toHaveLength(32)
+    expect(facts.entities).toContainEqual(expect.objectContaining({
+      id: 'customers:customer_email_thread_summary',
+      class: 'CustomerEmailThreadSummary',
+      table: 'customer_email_thread_summaries',
+    }))
+    expect(facts.entities).toContainEqual(expect.objectContaining({
+      id: 'customers:customer_email_thread_summary_epoch',
+      class: 'CustomerEmailThreadSummaryEpoch',
+      table: 'customer_email_thread_summary_epochs',
+    }))
     expect(facts.entities).toContainEqual(expect.objectContaining({
       id: 'customers:customer_company_identifier',
       class: 'CustomerCompanyIdentifier',
@@ -49,10 +61,15 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'customers.company_link.updated',
       'customers.company_link.deleted',
     ]))
-    expect(facts.aclFeatures).toHaveLength(23)
+    // +1: CRM email thread summary added `customers.email.summarize` (generating a
+    // summary; reading a stored one needs only `customers.interactions.view`).
+    expect(facts.aclFeatures).toHaveLength(24)
+    expect(facts.aclFeatures).toContain('customers.email.summarize')
     expect(facts.aclFeatures).toContain('sales.reopen')
     // `customers:customer_entity` and `customers:customer_interaction` are policy-only
     // (`enabled: false`) entries added for #11831 search field policies.
+    // `customers:customer_email_thread_summary` and its `_epoch` sibling are also
+    // `enabled: false`: stored AI summaries are deliberately kept out of search.
     expect(facts.searchEntities).toEqual([
       'customers:customer_person_profile',
       'customers:customer_company_profile',
@@ -61,6 +78,8 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'customers:customer_activity',
       'customers:customer_todo_link',
       'customers:customer_company_identifier',
+      'customers:customer_email_thread_summary',
+      'customers:customer_email_thread_summary_epoch',
       'customers:customer_entity',
       'customers:customer_interaction',
     ])
