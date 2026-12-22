@@ -9,6 +9,7 @@
   "api_keys.errors.organizationOutOfScope": "Organization out of scope",
   "api_keys.errors.roleNotFound": "Role {identifier} not found",
   "api_keys.errors.roleWrongTenant": "Role {role} belongs to another tenant",
+  "api_keys.errors.tenantMustMatchCreator": "An API key must target your account’s tenant. Switch to an account in that tenant to create a usable key.",
   "api_keys.errors.tenantRequired": "Tenant context required",
   "api_keys.form.description": "Description",
   "api_keys.form.descriptionHint": "Optional note to help teammates understand where this key is used.",

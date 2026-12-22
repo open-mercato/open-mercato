@@ -15,6 +15,7 @@ import {
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { ProductMediaManager } from './ProductMediaManager'
 import { MetadataEditor } from './MetadataEditor'
+import { VariantPriceInput } from './VariantPriceInput'
 import { PriceEditorOmnibusRow } from '../PriceEditorOmnibusRow'
 import type { PriceKindSummary, TaxRateSummary } from './productForm'
 import { formatTaxRateLabel } from './productForm'
@@ -492,16 +493,14 @@ export function VariantPricesSection({
                     </p>
                   </div>
                 </div>
-                <Input
+                <VariantPriceInput
                   id={inputId}
                   className="mt-3"
-                  inputMode="decimal"
+                  amount={draft?.amount ?? ''}
+                  currencyCode={draft?.currencyCode || kind.currencyCode}
                   aria-invalid={priceError ? true : undefined}
                   aria-describedby={priceError ? `${inputId}-error` : undefined}
-                  value={draft?.amount ?? ''}
-                  onInput={(event) => updatePrice(kind.id, { amount: event.currentTarget.value })}
-                  onChange={(event) => updatePrice(kind.id, { amount: event.target.value })}
-                  placeholder="0.00"
+                  onAmountChange={(amount) => updatePrice(kind.id, { amount })}
                 />
                 {priceError ? (
                   <p id={`${inputId}-error`} role="alert" className="mt-1 text-xs text-status-error-text">{priceError}</p>

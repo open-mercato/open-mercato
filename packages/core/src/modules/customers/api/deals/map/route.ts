@@ -132,11 +132,15 @@ function readEntityId(ref: unknown): string | null {
   return null
 }
 
-function readLinkRow(link: { deal: unknown; createdAt?: Date | string | null }, linkedRef: unknown): DealMapLink | null {
+function readLinkRow(
+  link: { deal: unknown; createdAt?: Date | string | null },
+  linkedRef: unknown,
+  kind: DealsMapContactKind,
+): (DealMapLink & { kind: DealsMapContactKind }) | null {
   const dealId = readEntityId(link.deal)
   const entityId = readEntityId(linkedRef)
   if (!dealId || !entityId) return null
-  return { dealId, entityId, createdAt: link.createdAt ?? null }
+  return { dealId, entityId, kind, createdAt: link.createdAt ?? null }
 }
 
 function groupAssociations(rows: DealMapLink[], labels: Map<string, string>): Map<string, DealMapAssociation[]> {
@@ -455,55 +459,49 @@ export async function GET(req: Request) {
       ])
     : [[], []]
 
-  const companyRows = await recordAccess.filterRows(
+  const associations = await recordAccess.filterRows(
     E.customers.customer_entity,
-    companyLinks
-      .map((link) => readLinkRow(link, link.company))
-      .filter((row): row is DealMapLink => row !== null),
+    [
+      ...companyLinks.map((link) => readLinkRow(link, link.company, 'company')),
+      ...personLinks.map((link) => readLinkRow(link, link.person, 'person')),
+    ].filter((row) => row !== null),
     (row) => row.entityId,
   )
-  const personRows = await recordAccess.filterRows(
-    E.customers.customer_entity,
-    personLinks
-      .map((link) => readLinkRow(link, link.person))
-      .filter((row): row is DealMapLink => row !== null),
-    (row) => row.entityId,
-  )
-
-  const linkedEntityIds = Array.from(
-    new Set([...companyRows, ...personRows].map((row) => row.entityId)),
-  )
-  const labelRows = linkedEntityIds.length && visibleContactFilters.length
-    ? await findWithDecryption<CustomerEntity>(
-        em,
-        CustomerEntity,
-        { id: { $in: linkedEntityIds }, $or: visibleContactFilters },
-        { fields: ['id', 'kind', 'displayName', 'tenantId', 'organizationId'] },
-        decryptionScope,
-      )
-    : []
+  const companyRows = associations.filter((row) => row.kind === 'company')
+  const personRows = associations.filter((row) => row.kind === 'person')
+  const linkedEntityIds = Array.from(new Set(associations.map((row) => row.entityId)))
+  const [labelRows, addresses] = await Promise.all([
+    linkedEntityIds.length && visibleContactFilters.length
+      ? findWithDecryption<CustomerEntity>(
+          em,
+          CustomerEntity,
+          { id: { $in: linkedEntityIds }, $or: visibleContactFilters },
+          { fields: ['id', 'kind', 'displayName', 'tenantId', 'organizationId'] },
+          decryptionScope,
+        )
+      : [],
+    linkedEntityIds.length
+      ? findWithDecryption(
+          em,
+          CustomerAddress,
+          {
+            entity: { $in: linkedEntityIds },
+            latitude: { $ne: null },
+            longitude: { $ne: null },
+            tenantId: effectiveTenantId,
+            ...orgScopeFilter,
+          },
+          {},
+          decryptionScope,
+        )
+      : [],
+  ])
   const labels = { company: new Map<string, string>(), person: new Map<string, string>() }
   for (const row of labelRows) {
     if (row.kind === 'company' || row.kind === 'person') labels[row.kind].set(row.id, row.displayName)
   }
   const companiesByDeal = groupAssociations(companyRows, labels.company)
   const peopleByDeal = groupAssociations(personRows, labels.person)
-
-  const addresses = linkedEntityIds.length
-    ? await findWithDecryption(
-        em,
-        CustomerAddress,
-        {
-          entity: { $in: linkedEntityIds },
-          latitude: { $ne: null },
-          longitude: { $ne: null },
-          tenantId: effectiveTenantId,
-          ...orgScopeFilter,
-        },
-        {},
-        decryptionScope,
-      )
-    : []
 
   const addressRows: DealMapAddress[] = []
   for (const address of addresses) {

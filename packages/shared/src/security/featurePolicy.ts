@@ -7,6 +7,7 @@ import {
   hasEnabledModulesRegistry,
 } from './enabledModulesRegistry'
 import { composeAclFeatureOverrides } from '../modules/overrides'
+import { mapRenamedFeatureList } from '../lib/modules/renamed-modules'
 
 export type FeaturePolicySubject = {
   grantedFeatures: readonly string[]
@@ -44,10 +45,11 @@ function isFeatureEnabled(featureId: string): boolean {
 }
 
 export function authorizeFeatures(
-  required: readonly string[],
+  requiredFeatures: readonly string[],
   subject: FeaturePolicySubject,
 ): boolean {
-  if (required.length === 0) return true
+  if (requiredFeatures.length === 0) return true
+  const required = mapRenamedFeatureList(requiredFeatures)
   if (subject.scopeAllowed === false) return false
   if (required.some((featureId) => (
     isAclFeatureRemoved(featureId) || !isFeatureEnabled(featureId)
@@ -56,7 +58,7 @@ export function authorizeFeatures(
   }
   if (subject.unrestricted === true) return true
   return matchesAllFeatures(
-    filterGrantsByEnabledModules(subject.grantedFeatures),
+    filterGrantsByEnabledModules(mapRenamedFeatureList(subject.grantedFeatures)),
     required,
   )
 }
@@ -88,7 +90,7 @@ export function authorizeFeaturesWithLegacy(
 export function resolveEffectiveFeatures(
   grantedFeatures: readonly string[],
 ): string[] {
-  const filteredGrants = filterGrantsByEnabledModules(grantedFeatures)
+  const filteredGrants = filterGrantsByEnabledModules(mapRenamedFeatureList(grantedFeatures))
     .filter((featureId) => !isAclFeatureRemoved(featureId))
 
   if (!hasEnabledModulesRegistry()) {
