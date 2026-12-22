@@ -338,6 +338,16 @@ export class SalesTaxRate {
 @Index({ name: 'sales_orders_status_idx', properties: ['organizationId', 'tenantId', 'status'] })
 @Index({ name: 'sales_orders_fulfillment_status_idx', properties: ['organizationId', 'tenantId', 'fulfillmentStatus'] })
 @Index({ name: 'sales_orders_payment_status_idx', properties: ['organizationId', 'tenantId', 'paymentStatus'] })
+@Index({
+  name: 'sales_orders_channel_scope_idx',
+  expression:
+    'create index "sales_orders_channel_scope_idx" on "sales_orders" ("organization_id", "tenant_id", "channel_id") where "channel_id" is not null and "deleted_at" is null',
+})
+@Index({
+  name: 'sales_orders_order_number_trgm_idx',
+  expression:
+    'create index "sales_orders_order_number_trgm_idx" on "sales_orders" using gin ("order_number" gin_trgm_ops) where "deleted_at" is null',
+})
 // Staff and support read orders by (tenant_id, external_reference); checkout's idempotency is
 // the document creation key (sales_document_creation_keys), never this column. Hash, not B-tree:
 // external_reference is unbounded text and a B-tree entry has a size limit; the lookup is equality-only.

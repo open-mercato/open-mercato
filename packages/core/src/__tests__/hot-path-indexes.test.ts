@@ -305,4 +305,47 @@ describe('hot-path indexes (#2966)', () => {
       expect(readSnapshotIndexNames('catalog', 'catalog_product_variant_prices')).toContain(indexName)
     })
   })
+
+  /**
+   * sales_orders channel_id and order_number trigram lookups (#14070).
+   *
+   * Sales order list/count queries filter by (organization_id, tenant_id, channel_id)
+   * with deleted_at IS NULL and search by leading-wildcard `order_number ILIKE '%...%'`.
+   * Without these partial indexes, both queries scan the entire tenant/org partition via
+   * sales_orders_org_tenant_idx.
+   */
+  describe('sales_orders channel_id and order_number trigram lookups (#14070)', () => {
+    const channelIndexName = 'sales_orders_channel_scope_idx'
+    const orderNumberIndexName = 'sales_orders_order_number_trgm_idx'
+    const expectedChannelExpression =
+      'create index "sales_orders_channel_scope_idx" on "sales_orders" ("organization_id", "tenant_id", "channel_id") where "channel_id" is not null and "deleted_at" is null'
+    const expectedOrderNumberExpression =
+      'create index "sales_orders_order_number_trgm_idx" on "sales_orders" using gin ("order_number" gin_trgm_ops) where "deleted_at" is null'
+
+    it('declares both partial indexes on SalesOrder', () => {
+      const source = readEntities('sales')
+      expect(source).toContain(`name: '${channelIndexName}'`)
+      expect(source).toContain(expectedChannelExpression)
+      expect(source).toContain(`name: '${orderNumberIndexName}'`)
+      expect(source).toContain(expectedOrderNumberExpression)
+    })
+
+    it('creates both partial indexes concurrently in a sales migration', () => {
+      const sql = readAllMigrationSql('sales')
+      expect(sql).toContain(
+        `create index concurrently "\${SALES_ORDERS_CHANNEL_SCOPE_INDEX}" on "sales_orders" ("organization_id", "tenant_id", "channel_id") where "channel_id" is not null and "deleted_at" is null`,
+      )
+      expect(sql).toContain(
+        `create index concurrently "\${SALES_ORDERS_ORDER_NUMBER_TRGM_INDEX}" on "sales_orders" using gin ("order_number" gin_trgm_ops) where "deleted_at" is null`,
+      )
+      expect(sql).toContain(`export const SALES_ORDERS_CHANNEL_SCOPE_INDEX = '${channelIndexName}'`)
+      expect(sql).toContain(`export const SALES_ORDERS_ORDER_NUMBER_TRGM_INDEX = '${orderNumberIndexName}'`)
+    })
+
+    it('records both partial indexes in the sales schema snapshot', () => {
+      expect(readSnapshotIndexNames('sales', 'sales_orders')).toEqual(
+        expect.arrayContaining([channelIndexName, orderNumberIndexName]),
+      )
+    })
+  })
 })
