@@ -26,7 +26,7 @@
 | 2 | 2.3 | Payment methods listing and POST /sessions/current/payment | inline | done | 0c082af642 |
 | 2 | 2.4 | Guards, generate and the upgrade-notes fragment | inline | done | d7e2b5432e |
 | 3 | 3.1 | Integration specs TC-CHKT-058 and TC-CHKT-059 | inline | done | 95fe2f4075 |
-| 3 | 3.2 | Checkout spec §21 v2.4.20 and cart spec rev line | inline | todo | — |
+| 3 | 3.2 | Checkout spec §21 v2.4.20 and cart spec rev line | inline | done | e3fabf56da |
 
 Prompt Step N maps to row N in table order (prompt Step 1 = 1.1 … Step 11 = 3.2).
 
@@ -67,6 +67,12 @@ Packages: checkout (routes, command, libs, entity + one migration, i18n, openapi
 - Deviation from the part: without the cart pricing input, `costGross` is still derived by `sales` (the part says `costGross = cost`); only `deliveryDiscount = 0` and `quotedTotals = null` fall back. `sales` is always present when checkout runs, so a net cost shown as gross would be wrong for no reason. Missing `salesCalculationService` answers 503 `checkout_sessions_unavailable`.
 - `promotionsService` is resolved from `container.createScope()` with `auth: asValue({ tenantId, orgId })`; the request container never gains `auth`.
 - `runCurrentSessionWrite.buildInput` may be async and receives the container; it runs after the mutation guards, before the command.
+- `lib/sessionDeliveryOptions.ts` holds the option re-resolution shared by `GET …/delivery-options` and `POST …/delivery` (same address and cart hash, same cache).
+- The stale-computation check compares the row's `updatedAt` with the session `updatedAt` the route priced against (`resolved.session.updatedAt`); a difference is `CrudHttpError(409, buildOptimisticLockConflictBody(...))`.
+- Cart-change clear: `lib/quotedTotalsInvalidation.ts`, `em.execute(sql, params, 'run')` pinned to the stored `cartUpdatedAt`; the response is a copy with the cleared state. Proven on PostgreSQL (testcontainers, own throwaway DB).
+- A pay-link session whose link is gone or has no `gatewayProviderKey` lists no methods. The gateway code stored by `POST …/payment` is the provider key.
+- Address comparison is canonical JSON with sorted keys (key order alone is not a change).
+- TC-CHKT-058/059: the delivery promotions are gated by a product rule on a fixture product so they never reach another spec's cart; the review-entry and two-gateway cases skip with a reason when the app has no (or fewer than two) configured gateways.
 
 ## Risks
 
