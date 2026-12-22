@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { isIP } from 'node:net'
 import { z } from 'zod'
 import { Webhook } from 'svix'
 import { Resend } from 'resend'
@@ -13,6 +14,8 @@ import { parseInboundEmail } from '../../lib/emailParser'
 import { checkRateLimit } from '../../lib/rateLimiter'
 import { emitInboxOpsEvent } from '../../events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
+import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import {
   readBoundedRequestBody,
   resolveWebhookBodyLimitBytes,
@@ -83,10 +86,6 @@ function verifyHmacAgainstAny(
   return false
 }
 
-// Stable, non-reversible identifier for the pre-DB global rate-limit bucket.
-// Keying on the configured signing secret (rather than the attacker-set `to` or
-// the per-request signature) means the bucket is request-invariant for a given
-// secret, so rotating recipients or mutating the body cannot dilute the limit.
 function secretFingerprint(secret: string): string {
   return createHmac('sha256', 'inbox_ops:rate_limit:salt').update(secret).digest('hex').slice(0, 32)
 }
@@ -281,19 +280,32 @@ export async function POST(req: Request) {
     // bucket instead of waving the request through.
   }
 
-  // Pre-DB global bucket keyed on the configured signing secret (custom) or the
-  // static Resend path, NOT on the attacker-controllable `to` and NOT on the
-  // per-request signature (which mutates with timestamp/body, so it would mint a
-  // fresh bucket every request and never throttle). The per-tenant secret lives
-  // behind the encrypted-column lookup, so the only secret available here without
-  // a DB hit is the global one — keying on it caps total inbound volume for the
-  // custom path and runs BEFORE the lookup so a flood cannot amplify DB work.
-  const globalBucketKey = verified.data.kind === 'custom'
-    ? `webhook:secret:${secretFingerprint(process.env.INBOX_OPS_WEBHOOK_SECRET || '')}`
-    : 'webhook:resend'
-  const globalRateCheck = await checkRateLimit(cache, globalBucketKey)
-  if (!globalRateCheck.allowed) {
-    return rateLimitedResponse(globalRateCheck.retryAfterSeconds)
+  const globalSecret = process.env.INBOX_OPS_WEBHOOK_SECRET || ''
+  let admissionBucketKey = 'webhook:resend'
+  if (verified.data.kind === 'custom') {
+    let limiter: RateLimiterService | null = null
+    try {
+      limiter = container.resolve('rateLimiterService') as RateLimiterService | null
+    } catch {
+      // Rate limiter service not registered — fall back to non-IP admission buckets.
+    }
+    const clientIp = getClientIp(req, limiter?.trustProxyDepth)
+    if (clientIp && isIP(clientIp)) {
+      admissionBucketKey = `webhook:admission:custom:ip:${clientIp}`
+    } else if (verifyHmacSignature(
+      rawBody,
+      verified.data.signature,
+      verified.data.timestamp,
+      globalSecret,
+    )) {
+      admissionBucketKey = `webhook:admission:custom:global:${secretFingerprint(globalSecret)}`
+    } else {
+      admissionBucketKey = 'webhook:admission:custom:unverified'
+    }
+  }
+  const admissionRateCheck = await checkRateLimit(cache, admissionBucketKey)
+  if (!admissionRateCheck.allowed) {
+    return rateLimitedResponse(admissionRateCheck.retryAfterSeconds)
   }
 
   const em = (container.resolve('em') as EntityManager).fork()
@@ -316,7 +328,6 @@ export async function POST(req: Request) {
   // For an unknown `to` we still require the global secret so the endpoint never
   // behaves as an unauthenticated probe oracle.
   if (verified.data.kind === 'custom') {
-    const globalSecret = process.env.INBOX_OPS_WEBHOOK_SECRET || ''
     const inboxSecret = settings?.webhookSecret || ''
     const acceptableSecrets = inboxSecret ? [inboxSecret] : [globalSecret]
     const signatureValid = verifyHmacAgainstAny(
@@ -327,6 +338,14 @@ export async function POST(req: Request) {
     )
     if (!signatureValid) {
       return NextResponse.json({ error: 'Invalid signature' }, { status: 400 })
+    }
+
+    const verifiedBucketKey = settings
+      ? `webhook:verified:custom:inbox:${settings.id}`
+      : `webhook:verified:custom:${secretFingerprint(globalSecret)}`
+    const verifiedRateCheck = await checkRateLimit(cache, verifiedBucketKey, settings?.tenantId)
+    if (!verifiedRateCheck.allowed) {
+      return rateLimitedResponse(verifiedRateCheck.retryAfterSeconds)
     }
   }
 
