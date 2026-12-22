@@ -249,7 +249,6 @@ export function InlineActivityComposer({
           >
             <DatePicker
               withTime
-              key={agendaDraft?.getTime() ?? 'composer'}
               value={agendaDraft ?? activityDateTime}
               onChange={(value) => {
                 setClock(Date.now())

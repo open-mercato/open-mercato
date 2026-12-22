@@ -62,6 +62,7 @@ import { useAiAssistantAvailable } from './useAiAssistantAvailable'
 import { fetchAiAssistantAgents } from './fetchAiAssistantAgents'
 import { ChatPaneTabs } from './ChatPaneTabs'
 import { ConversationShareButton } from './ConversationShareButton'
+import { parseSafeConversationId } from './conversation-id'
 import { AiIcon } from './AiIcon'
 import type { AiChatContextItem, AiChatSuggestion } from './AiChat'
 
@@ -128,6 +129,8 @@ interface AgentsResponse {
     description?: string | null
     moduleId?: string | null
     mutationPolicy?: string | null
+    executionMode?: string | null
+    hasOutputSchema?: boolean | null
     keywords?: string[] | null
     suggestions?: Array<{
       label?: string | null
@@ -185,6 +188,7 @@ function normalizeAgents(payload: AgentsResponse | null | undefined): AiAssistan
   for (const raw of payload.agents) {
     if (!raw || typeof raw.id !== 'string' || raw.id.length === 0) continue
     if (typeof raw.label !== 'string' || raw.label.length === 0) continue
+    if (raw.executionMode === 'object' && raw.hasOutputSchema === true) continue
     result.push({
       id: raw.id,
       label: raw.label,
@@ -278,16 +282,27 @@ function AiAssistantLauncherContent({
   // (e.g. clicking a notification while already on the app) is also handled — a
   // mount-only useEffect would miss those transitions since AppShell never remounts.
   React.useEffect(() => {
-    if (deepLinkParam) setDeepLinkConversationId(deepLinkParam)
+    if (deepLinkParam === null) return
+    const safeId = parseSafeConversationId(deepLinkParam)
+    if (!safeId) {
+      setDeepLinkConversationId(null)
+      return
+    }
+    setDeepLinkConversationId(safeId)
   }, [deepLinkParam])
 
   React.useEffect(() => {
-    if (!deepLinkConversationId || !agentsLoaded || agents.length === 0) return
-    if (deepLinkHandledRef.current === deepLinkConversationId) return
-    deepLinkHandledRef.current = deepLinkConversationId
+    const safeConversationId = parseSafeConversationId(deepLinkConversationId)
+    if (!safeConversationId) {
+      deepLinkHandledRef.current = null
+      return
+    }
+    if (!agentsLoaded || agents.length === 0) return
+    if (deepLinkHandledRef.current === safeConversationId) return
+    deepLinkHandledRef.current = safeConversationId
     let cancelled = false
     apiCall<{ conversation: { agentId: string } }>(
-      `/api/ai_assistant/ai/conversations/${encodeURIComponent(deepLinkConversationId)}`,
+      `/api/ai_assistant/ai/conversations/${encodeURIComponent(safeConversationId)}`,
       { headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' } },
     )
       .then((res) => {

@@ -1129,3 +1129,25 @@ export const dealTimelineSavedViewSchema = z.object({
 })
 
 export type DealTimelineSavedViewPayload = z.infer<typeof dealTimelineSavedViewSchema>
+
+export const emailThreadSummarySentimentSchema = z.enum(['positive', 'neutral', 'negative'])
+
+export const emailThreadSummaryOutputSchema = z.object({
+  summary: z.string().trim().min(1).max(2000),
+  sentiment: emailThreadSummarySentimentSchema,
+})
+
+export const emailThreadSummaryCreateCommandSchema = scopedSchema.extend({
+  entityId: uuid(),
+  threadKey: z.string().min(1).max(200),
+  messageSetDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  locale: z.string().min(2).max(16),
+  summary: emailThreadSummaryOutputSchema.shape.summary,
+  sentiment: emailThreadSummarySentimentSchema,
+  messageCount: z.number().int().min(1).max(12),
+  expectedEpoch: z.number().int().min(0),
+})
+
+export type EmailThreadSummarySentiment = z.infer<typeof emailThreadSummarySentimentSchema>
+export type EmailThreadSummaryOutput = z.infer<typeof emailThreadSummaryOutputSchema>
+export type EmailThreadSummaryCreateCommandInput = z.infer<typeof emailThreadSummaryCreateCommandSchema>
