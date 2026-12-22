@@ -167,6 +167,7 @@
   "business_rules.logs.detail.ruleInfo": "Información de Regla",
   "business_rules.logs.detail.summary": "Resumen de Ejecución",
   "business_rules.logs.detail.title": "Detalles del Registro de Ejecución",
+  "business_rules.logs.errors.entryNotFound": "Entrada de registro no encontrada",
   "business_rules.logs.errors.fetchFailed": "Error al obtener el registro de ejecución",
   "business_rules.logs.errors.loadFailed": "Error al cargar el registro de ejecución",
   "business_rules.logs.errors.notFound": "Registro de ejecución no encontrado",

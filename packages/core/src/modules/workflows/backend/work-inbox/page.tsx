@@ -455,6 +455,8 @@ export default function WorkInboxPage() {
 
       // A host-owned task (issue #7179) is finished in its host's flow, which
       // `view` already links to; offering "Complete" would promise core's form.
+      // Label as navigation ("Open to complete", #7892) since this link opens
+      // the task detail page instead of completing directly from the list.
       if (
         item.detailHref &&
         (item.status === 'PENDING' || item.status === 'IN_PROGRESS') &&
@@ -462,7 +464,7 @@ export default function WorkInboxPage() {
       ) {
         items.push({
           id: 'complete',
-          label: t('workflows.tasks.actions.complete'),
+          label: t('workflows.tasks.actions.openToComplete'),
           href: item.detailHref,
         })
       }

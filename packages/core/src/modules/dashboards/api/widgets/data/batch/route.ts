@@ -119,7 +119,7 @@ export async function POST(req: Request) {
   >()
   const requestRbacService: Pick<RbacService, 'userHasAllFeatures'> & Partial<Pick<RbacService, 'resolveFeatureOrganizationAccess'>> = {
     userHasAllFeatures(subject, required, checkScope) {
-      const key = JSON.stringify([subject, checkScope.tenantId ?? null, checkScope.organizationId ?? null, [...new Set(required)].sort()])
+      const key = JSON.stringify([subject, checkScope.tenantId ?? null, checkScope.organizationId ?? null, [...new Set(required)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))])
       let pending = featureCheckCache.get(key)
       if (!pending) {
         pending = rbacService.userHasAllFeatures(subject, required, checkScope).catch((err) => {
@@ -133,7 +133,7 @@ export async function POST(req: Request) {
     ...(typeof rbacService.resolveFeatureOrganizationAccess === 'function'
       ? {
           resolveFeatureOrganizationAccess(subject, required, input) {
-            const key = JSON.stringify([subject, input.tenantId ?? null, [...new Set(required)].sort()])
+            const key = JSON.stringify([subject, input.tenantId ?? null, [...new Set(required)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))])
             let pending = orgAccessCheckCache.get(key)
             if (!pending) {
               pending = rbacService.resolveFeatureOrganizationAccess(subject, required, input).catch((err) => {

@@ -1,3 +1,4 @@
+import { dashboardRangeDays, isoDateToUtcMs, MAX_DASHBOARD_DATE_RANGE_DAYS } from '@open-mercato/shared/modules/dashboard/dateRange'
 import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import { hasRoutedReadsInScope } from '@open-mercato/shared/lib/db/read-routing'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -9,6 +10,7 @@ import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import {
+  type DateRange,
   type DateRangePreset,
   resolveDateRange,
   getPreviousPeriod,
@@ -23,6 +25,7 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import {
   type AggregateFunction,
   type DateGranularity,
+  type GroupSort,
   buildAggregationQuery,
   buildDistinctCurrencyQuery,
   buildGroupSourceRowsQuery,
@@ -37,6 +40,13 @@ import {
   exactDecimalToNumber,
   parseExactDecimal,
 } from '../lib/exactDecimal'
+import {
+  DeclaredFilterError,
+  resolveDeclaredFilters,
+  type DeclaredCondition,
+  type FieldFilterInput,
+  type ViewFilterInput,
+} from '../lib/declaredFilters'
 import {
   assertSafeIdentifier,
   hasOwnProperty,
@@ -62,6 +72,8 @@ const WIDGET_DATA_SEGMENT_KEY = 'widget-data:__segment__'
  * instead of charting a silently truncated result (#4622).
  */
 const ENCRYPTED_GROUP_SCAN_LIMIT = 20_000
+
+const GROUP_KEY_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export class WidgetDataValidationError extends Error {
   constructor(message: string) {
@@ -105,6 +117,24 @@ type EncryptedGroupSource = {
   entityId: string
   dbColumn: string
   jsonPath: string | null
+}
+
+function isPresetDateRange(dateRange: NonNullable<WidgetDataRequest['dateRange']>): dateRange is { field: string; preset: DateRangePreset } {
+  return 'preset' in dateRange
+}
+
+function daysInclusive(from: string, to: string): number | null {
+  const fromTime = isoDateToUtcMs(from)
+  const toTime = isoDateToUtcMs(to)
+  if (fromTime === null || toTime === null || fromTime > toTime) return null
+  return dashboardRangeDays(fromTime, toTime)
+}
+
+function resolveCustomDateRange(from: string, to: string): DateRange {
+  return {
+    start: new Date(`${from}T00:00:00.000Z`),
+    end: new Date(`${to}T23:59:59.999Z`),
+  }
 }
 
 /**
@@ -190,6 +220,26 @@ function compareWidgetDataItemsByValueDesc(
   return right.value - left.value
 }
 
+function compareWidgetDataItemsByValueAsc(
+  left: { value: number | null },
+  right: { value: number | null },
+): number {
+  if (left.value === null && right.value === null) return 0
+  if (left.value === null) return 1
+  if (right.value === null) return -1
+  return left.value - right.value
+}
+
+function groupItemLabel(item: WidgetDataItem): string {
+  if (item.groupLabel) return item.groupLabel
+  return item.groupKey === null || item.groupKey === undefined ? '' : String(item.groupKey)
+}
+
+function sortGroupsByLabel(data: WidgetDataItem[], direction: GroupSort['direction']): WidgetDataItem[] {
+  const factor = direction === 'asc' ? 1 : -1
+  return [...data].sort((left, right) => factor * groupItemLabel(left).localeCompare(groupItemLabel(right)))
+}
+
 export type WidgetDataRequest = {
   entityType: string
   authorizationPredicate?: { sql: string; params: unknown[] }
@@ -202,15 +252,24 @@ export type WidgetDataRequest = {
     granularity?: DateGranularity
     limit?: number
     resolveLabels?: boolean
+    sort?: GroupSort
   }
   filters?: Array<{
     field: string
     operator: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'not_in' | 'is_null' | 'is_not_null'
     value?: unknown
   }>
+  /** Dashboard view filters, matched to the entity's declared filter fields by dimension. */
+  viewFilters?: ViewFilterInput[]
+  /** Dashboard block filters on the entity's declared filter fields. */
+  fieldFilters?: FieldFilterInput[]
   dateRange?: {
     field: string
     preset: DateRangePreset
+  } | {
+    field: string
+    from: string
+    to: string
   }
   comparison?: {
     type: 'previous_period' | 'previous_year'
@@ -239,6 +298,8 @@ export type WidgetDataResponse = {
     truncated?: boolean
     currency?: string | null
   }
+  /** Dimensions of view filters the entity has no filter field for; the result is not narrowed by them. */
+  skippedViewFilters?: string[]
 }
 
 export type WidgetDataScope = {
@@ -444,6 +505,18 @@ export class WidgetDataService {
     return ['widget-data', `widget-data:${entityType}`]
   }
 
+  private resolveDeclared(request: WidgetDataRequest): { conditions: DeclaredCondition[]; skippedViewFilters: string[] } {
+    try {
+      return resolveDeclaredFilters(this.registry, request.entityType, {
+        viewFilters: request.viewFilters,
+        fieldFilters: request.fieldFilters,
+      })
+    } catch (err) {
+      if (err instanceof DeclaredFilterError) throw new WidgetDataValidationError(err.message)
+      throw err
+    }
+  }
+
   async fetchWidgetData(requested: WidgetDataRequest): Promise<WidgetDataResponse> {
     if (!this.registry.isValidEntityType(requested.entityType)) {
       throw new WidgetDataValidationError(`Invalid entity type: ${requested.entityType}`)
@@ -461,6 +534,7 @@ export class WidgetDataService {
         metadata: { fetchedAt: new Date().toISOString(), recordCount: 0, currency: null },
       }
     }
+    const declared = this.resolveDeclared(request)
 
     const cache = this.resolveCache()
     if (cache) {
@@ -479,9 +553,17 @@ export class WidgetDataService {
     let comparisonRange: { start: Date; end: Date } | undefined
 
     if (request.dateRange) {
-      dateRangeResolved = resolveDateRange(request.dateRange.preset, now, { weekStartsOn: scope.weekStartsOn })
+      dateRangeResolved = isPresetDateRange(request.dateRange)
+        ? resolveDateRange(request.dateRange.preset, now, { weekStartsOn: scope.weekStartsOn })
+        : resolveCustomDateRange(request.dateRange.from, request.dateRange.to)
       if (request.comparison) {
-        comparisonRange = getPreviousPeriod(dateRangeResolved, request.dateRange.preset)
+        if (request.comparison.type === 'previous_year') {
+          comparisonRange = getPreviousPeriod(dateRangeResolved, 'previous_year')
+        } else {
+          comparisonRange = isPresetDateRange(request.dateRange)
+            ? getPreviousPeriod(dateRangeResolved, request.dateRange.preset)
+            : getPreviousPeriod(dateRangeResolved, 'previous_period')
+        }
       }
     }
 
@@ -491,11 +573,11 @@ export class WidgetDataService {
       shouldFetchComparison && comparisonRange ? [dateRangeResolved, comparisonRange] : [dateRangeResolved]
 
     const [mainResult, comparisonResult, currency] = await Promise.all([
-      this.executeQuery(request, dateRangeResolved, scope),
+      this.executeQuery(request, declared.conditions, dateRangeResolved, scope),
       shouldFetchComparison && comparisonRange
-        ? this.executeQuery(request, comparisonRange, scope)
+        ? this.executeQuery(request, declared.conditions, comparisonRange, scope)
         : Promise.resolve(undefined),
-      this.resolveCurrencyLabel(request, aggregatedRanges, scope),
+      this.resolveCurrencyLabel(request, declared.conditions, aggregatedRanges, scope),
     ])
 
     const response: WidgetDataResponse = {
@@ -507,6 +589,10 @@ export class WidgetDataService {
         ...(mainResult.truncated ? { truncated: true } : {}),
         currency,
       },
+    }
+
+    if (declared.skippedViewFilters.length > 0) {
+      response.skippedViewFilters = declared.skippedViewFilters
     }
 
     if (comparisonResult && mainResult.value !== null && comparisonResult.value !== null) {
@@ -547,6 +633,7 @@ export class WidgetDataService {
    */
   private async resolveCurrencyLabel(
     request: WidgetDataRequest,
+    declaredConditions: DeclaredCondition[],
     aggregatedRanges: Array<{ start: Date; end: Date } | undefined>,
     scope: WidgetDataScope = this.scope,
   ): Promise<string | null> {
@@ -555,7 +642,7 @@ export class WidgetDataService {
 
     try {
       for (const range of aggregatedRanges) {
-        const uniform = await this.rowsShareCurrency(request, range, baseCurrency, scope)
+        const uniform = await this.rowsShareCurrency(request, declaredConditions, range, baseCurrency, scope)
         if (!uniform) return null
       }
       return baseCurrency
@@ -578,6 +665,7 @@ export class WidgetDataService {
    */
   private async rowsShareCurrency(
     request: WidgetDataRequest,
+    declaredConditions: DeclaredCondition[],
     dateRange: { start: Date; end: Date } | undefined,
     expectedCode: string,
     scope: WidgetDataScope = this.scope,
@@ -586,6 +674,7 @@ export class WidgetDataService {
       entityType: request.entityType,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
+      declaredConditions,
       authorizationPredicate: request.authorizationPredicate,
       scope,
       registry: this.registry,
@@ -672,8 +761,18 @@ export class WidgetDataService {
     }
 
     if (request.dateRange) {
-      if (!isValidDateRangePreset(request.dateRange.preset)) {
-        throw new WidgetDataValidationError(`Invalid date range preset: ${request.dateRange.preset}`)
+      if (isPresetDateRange(request.dateRange)) {
+        if (!isValidDateRangePreset(request.dateRange.preset)) {
+          throw new WidgetDataValidationError(`Invalid date range preset: ${request.dateRange.preset}`)
+        }
+      } else {
+        const rangeDays = daysInclusive(request.dateRange.from, request.dateRange.to)
+        if (rangeDays === null) {
+          throw new WidgetDataValidationError('Invalid custom date range')
+        }
+        if (rangeDays > MAX_DASHBOARD_DATE_RANGE_DAYS) {
+          throw new WidgetDataValidationError('Custom date range must not exceed 366 days')
+        }
       }
       const dateMapping = this.registry.getFieldMapping(request.entityType, request.dateRange.field)
       if (dateMapping) {
@@ -705,6 +804,9 @@ export class WidgetDataService {
         }
         assertSafeIdentifier(readOwnProperty(baseMapping, 'dbColumn'), 'column name')
       } else {
+        if (groupMapping.encrypted) {
+          throw new WidgetDataValidationError(`Cannot group by encrypted field: ${request.groupBy.field}`)
+        }
         assertSafeIdentifier(readOwnProperty(groupMapping, 'dbColumn'), 'column name')
       }
 
@@ -721,13 +823,14 @@ export class WidgetDataService {
 
   private async executeQuery(
     request: WidgetDataRequest,
+    declaredConditions: DeclaredCondition[],
     dateRange?: { start: Date; end: Date },
     scope: WidgetDataScope = this.scope,
   ): Promise<WidgetQueryResult> {
     if (request.groupBy) {
       const encryptedSource = await this.resolveEncryptedGroupSource(request.entityType, request.groupBy, scope)
       if (encryptedSource) {
-        return this.executeEncryptedGroupQuery(request, request.groupBy, encryptedSource, dateRange, scope)
+        return this.executeEncryptedGroupQuery(request, declaredConditions, request.groupBy, encryptedSource, dateRange, scope)
       }
     }
 
@@ -738,6 +841,7 @@ export class WidgetDataService {
       weekStartsOn: scope.weekStartsOn,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
+      declaredConditions,
       authorizationPredicate: request.authorizationPredicate,
       scope,
       registry: this.registry,
@@ -756,7 +860,7 @@ export class WidgetDataService {
         value: row.value !== null ? Number(row.value) : null,
       }))
 
-      return this.finishGroupedQuery(request, request.groupBy, data, dateRange, scope)
+      return this.finishGroupedQuery(request, declaredConditions, request.groupBy, data, dateRange, scope)
     }
 
     const singleValue = results[0]?.value !== undefined ? Number(results[0].value) : null
@@ -824,6 +928,11 @@ export class WidgetDataService {
     return { entityId, dbColumn: resolved.dbColumn, jsonPath: resolved.jsonPath }
   }
 
+  private isTimeSeriesGroup(request: WidgetDataRequest): boolean {
+    if (!request.groupBy?.granularity) return false
+    return this.registry.getFieldMapping(request.entityType, request.groupBy.field)?.type === 'timestamp'
+  }
+
   /**
    * Aggregates an encrypted group source in application code: rows are scanned, the group column is
    * decrypted, and only the resulting plaintext keys are grouped. Values that cannot be decrypted
@@ -831,6 +940,7 @@ export class WidgetDataService {
    */
   private async executeEncryptedGroupQuery(
     request: WidgetDataRequest,
+    declaredConditions: DeclaredCondition[],
     groupBy: NonNullable<WidgetDataRequest['groupBy']>,
     source: EncryptedGroupSource,
     dateRange?: { start: Date; end: Date },
@@ -841,6 +951,7 @@ export class WidgetDataService {
       metric: request.metric,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
+      declaredConditions,
       authorizationPredicate: request.authorizationPredicate,
       scope,
       registry: this.registry,
@@ -910,13 +1021,18 @@ export class WidgetDataService {
 
     const data: WidgetDataItem[] = Array.from(buckets.entries())
       .map(([groupKey, bucket]) => ({ groupKey, value: aggregateBucket(request.metric.aggregate, bucket) }))
-      .sort(compareWidgetDataItemsByValueDesc)
+      .sort(
+        request.groupBy?.sort?.by === 'value' && request.groupBy.sort.direction === 'asc'
+          ? compareWidgetDataItemsByValueAsc
+          : compareWidgetDataItemsByValueDesc,
+      )
 
-    return this.finishGroupedQuery(request, groupBy, data, dateRange, scope)
+    return this.finishGroupedQuery(request, declaredConditions, groupBy, data, dateRange, scope)
   }
 
   private async finishGroupedQuery(
     request: WidgetDataRequest,
+    declaredConditions: DeclaredCondition[],
     groupBy: NonNullable<WidgetDataRequest['groupBy']>,
     buckets: WidgetDataItem[],
     dateRange?: { start: Date; end: Date },
@@ -926,11 +1042,14 @@ export class WidgetDataService {
     const limit = resolveWidgetGroupLimit(groupBy.limit, calendarRange)
     const truncated = groupBy.limit === undefined && buckets.length > limit
     const visible = buckets.slice(0, limit)
-    const data = groupBy.resolveLabels
+    const labelled = groupBy.resolveLabels
       ? await this.resolveGroupLabels(visible, request.entityType, groupBy.field, scope)
       : visible
+    const data = groupBy.sort?.by === 'label' && !this.isTimeSeriesGroup(request)
+      ? sortGroupsByLabel(labelled, groupBy.sort.direction)
+      : labelled
     const value = truncated
-      ? (await this.executeQuery({ ...request, groupBy: undefined }, dateRange, scope)).value
+      ? (await this.executeQuery({ ...request, groupBy: undefined }, declaredConditions, dateRange, scope)).value
       : visible.reduce((sum, item) => sum + (item.value ?? 0), 0)
     return { value, data, ...(truncated ? { truncated } : {}) }
   }
@@ -976,10 +1095,11 @@ export class WidgetDataService {
     if (!config) {
       return data.map((item) => {
         if (item.groupKey == null || item.groupKey === '') return { ...item, groupLabel: undefined }
-        const label = String(item.groupKey)
+        const key = String(item.groupKey)
         // A ciphertext group key has no meaningful label; echoing it would render encrypted data
-        // into the chart legend (#4622).
-        return { ...item, groupLabel: this.isEncryptedPayload(label) ? undefined : label }
+        // into the chart legend (#4622). Raw UUID keys are resolved to labels further down.
+        const opaque = GROUP_KEY_UUID_PATTERN.test(key) || this.isEncryptedPayload(key)
+        return { ...item, groupLabel: opaque ? undefined : key }
       })
     }
 
@@ -987,7 +1107,7 @@ export class WidgetDataService {
       .map((item) => item.groupKey)
       .filter((id): id is string => {
         if (typeof id !== 'string' || id.length === 0) return false
-        return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+        return GROUP_KEY_UUID_PATTERN.test(id)
       })
 
     if (ids.length === 0) {
@@ -1001,10 +1121,17 @@ export class WidgetDataService {
     }
     const idColumn = assertSafeIdentifier(readOwnProperty(config, 'idColumn'), 'id column')
     const labelColumn = assertSafeIdentifier(readOwnProperty(config, 'labelColumn'), 'label column')
+    const fallbackColumnRaw = readOwnProperty(config, 'fallbackLabelColumn')
+    const fallbackColumn = fallbackColumnRaw === undefined
+      ? null
+      : assertSafeIdentifier(fallbackColumnRaw, 'fallback label column')
+    const scopeToOrganizations = readOwnProperty(config, 'tenantScoped') !== true
+      && Boolean(scope.organizationIds && scope.organizationIds.length > 0)
 
     const meta = this.resolveEntityMetadata(table)
     const idProp = meta ? this.resolveEntityPropertyName(meta, idColumn) : null
     const labelProp = meta ? this.resolveEntityPropertyName(meta, labelColumn) : null
+    const fallbackProp = meta && fallbackColumn ? this.resolveEntityPropertyName(meta, fallbackColumn) : null
     const tenantProp = meta
       ? (this.resolveEntityPropertyName(meta, 'tenant_id') ?? this.resolveEntityPropertyName(meta, 'tenantId'))
       : null
@@ -1018,7 +1145,7 @@ export class WidgetDataService {
         [idProp]: { $in: uniqueIds },
         [tenantProp]: scope.tenantId,
       }
-      if (organizationProp && scope.organizationIds && scope.organizationIds.length > 0) {
+      if (organizationProp && scopeToOrganizations) {
         where[organizationProp] = { $in: scope.organizationIds }
       }
 
@@ -1027,7 +1154,7 @@ export class WidgetDataService {
           this.em,
           entityName,
           where,
-          { fields: [idProp, labelProp, tenantProp, organizationProp].filter(Boolean) },
+          { fields: [idProp, labelProp, fallbackProp, tenantProp, organizationProp].filter(Boolean) },
           { tenantId: scope.tenantId, organizationId: this.resolveOrganizationId(scope) },
         )
 
@@ -1036,21 +1163,25 @@ export class WidgetDataService {
         let hasEncryptedLabels = false
         let hasDecryptedLabels = false
 
+        const readLabel = (raw: unknown): unknown => {
+          if (typeof raw === 'string' && this.isEncryptedPayload(raw)) {
+            hasEncryptedLabels = true
+            if (!deks.length) return null
+            const decrypted = this.decryptWithDeks(raw, deks)
+            if (decrypted === null) return null
+            hasDecryptedLabels = true
+            return decrypted
+          }
+          if (raw != null && raw !== '') hasDecryptedLabels = true
+          return raw
+        }
+
         const labelMap = new Map<string, string>()
         for (const record of records as Array<Record<string, unknown>>) {
           const id = record[idProp]
-          let labelValue = record[labelProp]
-          if (typeof labelValue === 'string' && this.isEncryptedPayload(labelValue)) {
-            hasEncryptedLabels = true
-            if (deks.length) {
-              const decrypted = this.decryptWithDeks(labelValue, deks)
-              if (decrypted !== null) {
-                labelValue = decrypted
-                hasDecryptedLabels = true
-              }
-            }
-          } else if (labelValue != null && labelValue !== '') {
-            hasDecryptedLabels = true
+          let labelValue = readLabel(record[labelProp])
+          if ((labelValue == null || labelValue === '') && fallbackProp) {
+            labelValue = readLabel(record[fallbackProp])
           }
 
           if (typeof id === 'string' && labelValue != null && labelValue !== '') {
@@ -1074,12 +1205,13 @@ export class WidgetDataService {
     const clauses = [`"${idColumn}" = ANY(?::uuid[])`, 'tenant_id = ?']
     const params: unknown[] = [`{${uniqueIds.join(',')}}`, scope.tenantId]
 
-    if (scope.organizationIds && scope.organizationIds.length > 0) {
+    if (scopeToOrganizations) {
       clauses.push('organization_id = ANY(?::uuid[])')
-      params.push(`{${scope.organizationIds.join(',')}}`)
+      params.push(`{${(scope.organizationIds ?? []).join(',')}}`)
     }
 
-    const sql = `SELECT "${idColumn}" as id, "${labelColumn}" as label, tenant_id, organization_id FROM "${table}" WHERE ${clauses.join(
+    const fallbackSelect = fallbackColumn ? `, "${fallbackColumn}" as fallback_label` : ''
+    const sql = `SELECT "${idColumn}" as id, "${labelColumn}" as label${fallbackSelect}, tenant_id, organization_id FROM "${table}" WHERE ${clauses.join(
       ' AND ',
     )}`
 
@@ -1090,28 +1222,34 @@ export class WidgetDataService {
       const organizationId = this.resolveOrganizationId(scope)
       const deks = isEncryptedReadEnabled(encryptionService) ? await encryptionService.getReadDeks(scope.tenantId) : []
 
-      const labelMap = new Map<string, string>()
-      for (const row of labelRows as Array<{ id: string; label: string | null; tenant_id?: string | null; organization_id?: string | null }>) {
-        let labelValue = row.label
-        if (entityId && isEncryptedReadEnabled(encryptionService) && labelValue != null) {
-          const rowOrgId = row.organization_id ?? organizationId ?? null
+      const readColumn = async (column: string, raw: string | null | undefined, rowOrgId: string | null): Promise<string | null> => {
+        let value = raw ?? null
+        if (entityId && isEncryptedReadEnabled(encryptionService) && value != null) {
           const decrypted = await encryptionService.decryptEntityPayload(
             entityId,
-            { [labelColumn]: labelValue },
+            { [column]: value },
             scope.tenantId,
             rowOrgId,
           )
-          const resolved = decrypted[labelColumn]
+          const resolved = decrypted[column]
           if (typeof resolved === 'string' || typeof resolved === 'number') {
-            labelValue = String(resolved)
+            value = String(resolved)
           }
         }
+        if (value && deks.length && this.isEncryptedPayload(value)) {
+          const decrypted = this.decryptWithDeks(value, deks)
+          if (decrypted !== null) value = decrypted
+        }
+        if (value && this.isEncryptedPayload(value)) return null
+        return value
+      }
 
-        if (labelValue && deks.length && this.isEncryptedPayload(labelValue)) {
-          const decrypted = this.decryptWithDeks(labelValue, deks)
-          if (decrypted !== null) {
-            labelValue = decrypted
-          }
+      const labelMap = new Map<string, string>()
+      for (const row of labelRows as Array<{ id: string; label: string | null; fallback_label?: string | null; tenant_id?: string | null; organization_id?: string | null }>) {
+        const rowOrgId = row.organization_id ?? organizationId ?? null
+        let labelValue = await readColumn(labelColumn, row.label, rowOrgId)
+        if ((labelValue == null || labelValue === '') && fallbackColumn) {
+          labelValue = await readColumn(fallbackColumn, row.fallback_label, rowOrgId)
         }
 
         if (row.id && labelValue != null && labelValue !== '') {

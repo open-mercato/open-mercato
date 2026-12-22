@@ -26,7 +26,7 @@ async function openDateTimePicker(page: Page, trigger: Locator, viaKeyboard = fa
   return picker
 }
 
-async function selectActivityTime(page: Page, dateTime: Locator, offsetDays: number): Promise<string> {
+async function selectActivityTime(page: Page, dateTime: Locator, offsetDays: number, viaAgenda = false): Promise<string> {
   const selection = await page.evaluate((offset) => {
     const current = new Date()
     const date = new Date(current)
@@ -40,13 +40,25 @@ async function selectActivityTime(page: Page, dateTime: Locator, offsetDays: num
     }
   }, offsetDays)
 
-  const picker = await openDateTimePicker(page, dateTime)
-  if (selection.changeMonth) {
-    await picker.getByRole('button', { name: offsetDays < 0 ? /previous month/i : /next month/i }).click()
+  const picker = page.getByRole('dialog').filter({ has: page.getByRole('grid') })
+  if (viaAgenda) {
+    const agenda = page.getByRole('region', { name: 'Agenda', exact: true })
+    const showPreview = agenda.getByRole('button', { name: 'Show week preview' })
+    if (await showPreview.isVisible()) await showPreview.click()
+    await agenda.getByRole('button', { name: 'Next week' }).click()
+    await agenda.getByRole('button', { name: String(selection.day), exact: true }).click()
+    await expect(dateTime).toHaveText('Now')
+    await agenda.getByRole('button', { name: /^Use .+ for call$/ }).click()
+    await expect(picker).toBeVisible()
+  } else {
+    await openDateTimePicker(page, dateTime)
+    if (selection.changeMonth) {
+      await picker.getByRole('button', { name: offsetDays < 0 ? /previous month/i : /next month/i }).click()
+    }
+    const dayButton = picker.getByRole('button', { name: new RegExp(`${selection.month} ${selection.day}(?!\\d)`) })
+    await expect(dayButton).toBeVisible({ timeout: 5_000 })
+    await dayButton.click()
   }
-  const dayButton = picker.getByRole('button', { name: new RegExp(`${selection.month} ${selection.day}(?!\\d)`) })
-  await expect(dayButton).toBeVisible({ timeout: 5_000 })
-  await dayButton.click()
   await picker.getByLabel('Hour').fill('09')
   await picker.getByLabel('Minute').fill('30')
   await picker.getByRole('button', { name: 'Apply', exact: true }).click()
@@ -90,7 +102,7 @@ test('logs a past meeting and plans future work from the same deal composer (#51
 
     const scenarios = [
       { label: 'Meeting', body: historyText, offset: -2, status: 'done', timestampField: 'occurredAt' },
-      { label: 'Call', body: plannedText, offset: 2, status: 'planned', timestampField: 'scheduledAt' },
+      { label: 'Call', body: plannedText, offset: 7, status: 'planned', timestampField: 'scheduledAt' },
       { label: 'Task', body: taskText, offset: 2, status: 'planned', timestampField: 'scheduledAt' },
     ] as const
 
@@ -101,8 +113,9 @@ test('logs a past meeting and plans future work from the same deal composer (#51
       }
       await expect(typeButton).toHaveAttribute('aria-pressed', 'true', { timeout: 5_000 })
       await fillControlledInput(description, scenario.body)
-      const timestamp = await selectActivityTime(page, dateTime, scenario.offset)
-      const saveButton = composer.getByRole('button', { name: 'Save activity', exact: true })
+      const timestamp = await selectActivityTime(page, dateTime, scenario.offset, scenario.label === 'Call')
+      const action = scenario.status === 'planned' ? 'Schedule' : 'Log'
+      const saveButton = composer.getByRole('button', { name: action + ' ' + scenario.label.toLowerCase(), exact: true })
       await expect(saveButton).toBeEnabled({ timeout: 5_000 })
       const createResponse = page.waitForResponse((response) =>
         new URL(response.url()).pathname === '/api/customers/interactions' && response.request().method() === 'POST',

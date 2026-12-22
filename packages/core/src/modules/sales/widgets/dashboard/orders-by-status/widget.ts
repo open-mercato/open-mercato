@@ -7,6 +7,15 @@ export const dashboardWidgetKey = 'dashboards:orders-by-status:widget'
 const widget: DashboardWidgetModule<OrdersByStatusSettings> = {
   metadata: {
     id: 'dashboards.analytics.ordersByStatus',
+    visualization: 'donut',
+    intent: {
+      answers: ['Where are orders in their lifecycle?', 'How many orders are pending, paid, shipped or cancelled?'],
+      whenToUse: 'Operations and fulfillment goals; spotting bottlenecks between statuses.',
+      whenNotToUse: 'Pure revenue or marketing goals.',
+      pairsWith: ['dashboards.analytics.ordersKpi', 'sales.dashboard.newOrders'],
+      maxPerView: 1,
+      placement: 'middle',
+    },
     title: 'Orders by Status',
     description: 'Distribution of orders by status',
     features: ['analytics.view', 'sales.orders.view'],
@@ -17,10 +26,11 @@ const widget: DashboardWidgetModule<OrdersByStatusSettings> = {
     category: 'analytics',
     icon: 'pie-chart',
     supportsRefresh: true,
+    respectsDashboardDateRange: true,
   },
   Widget: OrdersByStatusWidget,
   hydrateSettings,
-  dehydrateSettings: (s) => ({ dateRange: s.dateRange, variant: s.variant }),
+  dehydrateSettings: (s) => ({ dateRangeMode: s.dateRangeMode, dateRange: s.dateRange, variant: s.variant }),
 }
 
 export default widget
