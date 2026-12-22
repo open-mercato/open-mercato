@@ -2003,7 +2003,13 @@ export function LineItemDialog({
               "Currency is required.",
             ),
           },
+
         );
+      }
+
+      if (resolvedCurrency !== normalizeCurrencyCode(currencyCode)) {
+        const message = t('sales.documents.currencyMismatch', 'Item and adjustment currencies must match the document currency. Enter a price in the document currency.')
+        throw createCrudFormError(message, { currencyCode: message })
       }
 
       const resolvedNameRaw = (values.name ?? "").toString().trim();
@@ -3845,6 +3851,7 @@ export function LineItemDialog({
         className="sm:max-w-5xl"
         ref={dialogContentRef}
         onKeyDown={handleKeyDown}
+        onSubmit={(event) => event.stopPropagation()}
       >
         <DialogHeader>
           <DialogTitle>

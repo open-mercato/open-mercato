@@ -12,10 +12,13 @@ import {
 } from '../CustomerGroupTermsSection'
 import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
+let mockLocale: string | undefined = undefined
+
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/i18n/context'),
   useT: () => (_key: string, fallback?: string, params?: Record<string, string>) =>
     (fallback ?? _key).replace(/\{(\w+)\}/g, (match, name: string) => params?.[name] ?? match),
+  useOptionalLocale: () => mockLocale,
 }))
 
 type MockCrudFormProps = {
@@ -368,6 +371,11 @@ describe('CustomerGroupTermsSection inherited terms on a child group', () => {
 
   beforeEach(() => {
     lastFormProps = null
+    mockLocale = undefined
+  })
+
+  afterEach(() => {
+    mockLocale = undefined
   })
 
   function renderFieldDescription(fieldId: string) {
@@ -422,6 +430,89 @@ describe('CustomerGroupTermsSection inherited terms on a child group', () => {
     renderWarnings({ termsCurrencyCode: '' })
     expect(screen.getByTestId('customer-group-terms-missing-currency-warning').textContent).toContain(
       'No terms currency resolves for this group',
+    )
+  })
+
+  it.each([
+    ['pl', '1234,5', '99,9'],
+    ['de', '1234,5', '99,9'],
+    ['es', '1234,5', '99,9'],
+    ['en', '1234.5', '99.9'],
+    ['ko', '1234.5', '99.9'],
+  ] as const)(
+    'formats inherited approval threshold and minimum order value for locale %s',
+    (locale, expectedApproval, expectedMinOrder) => {
+      mockLocale = locale
+      renderSection(null, true, false, {
+        ...parentInherited,
+        approvalRequiredAbove: { value: 1234.5, source: 'group', sourceGroup: parentGroup },
+        minOrderValue: { value: 99.9, source: 'group', sourceGroup: parentGroup },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Set terms for this group' }))
+      renderFieldDescription('approvalRequiredAbove')
+      expect(screen.getByTestId('customer-group-terms-inherited-approvalRequiredAbove').textContent).toBe(
+        `Inherited: ${expectedApproval} (from Parent group)`,
+      )
+      renderFieldDescription('minOrderValue')
+      expect(screen.getByTestId('customer-group-terms-inherited-minOrderValue').textContent).toBe(
+        `Inherited: ${expectedMinOrder} (from Parent group)`,
+      )
+    },
+  )
+
+  it('preserves exact decimal strings and strips trailing zeros using the active locale separator', () => {
+    mockLocale = 'pl'
+    renderSection(storedTerms, true, false, {
+      ...parentInherited,
+      approvalRequiredAbove: { value: '1234.50', source: 'group', sourceGroup: parentGroup },
+      minOrderValue: { value: '1000.000000000000000001', source: 'group', sourceGroup: parentGroup },
+    })
+    renderFieldDescription('approvalRequiredAbove')
+    expect(screen.getByTestId('customer-group-terms-inherited-approvalRequiredAbove').textContent).toBe(
+      'Inherited: 1234,5 (from Parent group)',
+    )
+    renderFieldDescription('minOrderValue')
+    expect(screen.getByTestId('customer-group-terms-inherited-minOrderValue').textContent).toBe(
+      'Inherited: 1000,000000000000000001 (from Parent group)',
+    )
+  })
+
+  it('falls back safely to dot decimals without a locale provider and leaves non-decimal hints unchanged', () => {
+    mockLocale = undefined
+    renderSection(storedTerms, true, false, {
+      ...parentInherited,
+      paymentTermsDays: { value: 30, source: 'group', sourceGroup: parentGroup },
+      approvalRequiredAbove: { value: 1234.5, source: 'group', sourceGroup: parentGroup },
+      minOrderValue: { value: 'not-a-decimal', source: 'group', sourceGroup: parentGroup },
+    })
+    renderFieldDescription('approvalRequiredAbove')
+    expect(screen.getByTestId('customer-group-terms-inherited-approvalRequiredAbove').textContent).toBe(
+      'Inherited: 1234.5 (from Parent group)',
+    )
+    renderFieldDescription('minOrderValue')
+    expect(screen.getByTestId('customer-group-terms-inherited-minOrderValue').textContent).toBe(
+      'Inherited: not-a-decimal (from Parent group)',
+    )
+    renderFieldDescription('paymentTermsDays')
+    expect(screen.getByTestId('customer-group-terms-inherited-paymentTermsDays').textContent).toBe(
+      'Inherited: 30 (from Parent group)',
+    )
+  })
+
+  it('formats zero and whole inherited amounts without unnecessary separators', () => {
+    mockLocale = 'de'
+    renderSection(storedTerms, true, false, {
+      ...parentInherited,
+      approvalRequiredAbove: { value: 500, source: 'group', sourceGroup: parentGroup },
+      minOrderValue: { value: 0, source: 'group', sourceGroup: parentGroup },
+    })
+    renderFieldDescription('approvalRequiredAbove')
+    expect(screen.getByTestId('customer-group-terms-inherited-approvalRequiredAbove').textContent).toBe(
+      'Inherited: 500 (from Parent group)',
+    )
+    renderFieldDescription('minOrderValue')
+    expect(screen.getByTestId('customer-group-terms-inherited-minOrderValue').textContent).toBe(
+      'Inherited: 0 (from Parent group)',
     )
   })
 })

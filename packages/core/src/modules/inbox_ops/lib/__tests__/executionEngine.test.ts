@@ -7,17 +7,27 @@ import {
   recalculateProposalStatus,
   acceptAllActions,
   getRequiredFeature,
+  reconcileCompletedAction,
   tryRejectAction,
+  tryRejectProposal,
 } from '../executionEngine'
 import type { InboxActionType, InboxProposalAction } from '../../data/entities'
 import { REQUIRED_FEATURES_MAP } from '../constants'
 
+const mockRevalidateOrder = jest.fn()
+jest.mock('../revalidateOrder', () => ({
+  revalidateDependencies: (...args: unknown[]) => mockRevalidateOrder(...args),
+  revalidateOrder: (...args: unknown[]) => mockRevalidateOrder(...args),
+}))
+
+const mockLockProposal = jest.fn()
+const mockEligibilityErrors = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
-  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
+  findOneWithDecryption: (...args: unknown[]) => (args[3] as { lockMode?: unknown })?.lockMode ? mockLockProposal(...args) : mockFindOneWithDecryption(...args),
+  findWithDecryption: (...args: unknown[]) => (args[2] as { severity?: string })?.severity === 'error' ? mockEligibilityErrors(...args) : mockFindWithDecryption(...args),
 }))
 
 const mockReportError = jest.fn()
@@ -49,6 +59,7 @@ jest.mock('@/.mercato/generated/inbox-actions.generated', () => {
 function createMockEm() {
   const em: Record<string, jest.Mock> = {
     fork: jest.fn(),
+    transactional: jest.fn((run) => run(em)),
     findOne: jest.fn(),
     find: jest.fn(),
     nativeUpdate: jest.fn(),
@@ -134,6 +145,8 @@ function makeAction(overrides?: Partial<InboxProposalAction>): InboxProposalActi
 describe('executionEngine', () => {
   beforeEach(() => {
     jest.resetAllMocks()
+    mockLockProposal.mockResolvedValue({ id: 'proposal-1', status: 'pending' })
+    mockEligibilityErrors.mockResolvedValue([])
     mockRbacService.userHasAllFeatures.mockResolvedValue(true)
     mockEventBus.emit.mockResolvedValue(undefined)
     mockCommandBus.execute.mockResolvedValue({ result: {} })
@@ -147,6 +160,118 @@ describe('executionEngine', () => {
   })
 
   describe('executeAction', () => {
+    it('links all matching lines after external product creation, preserves other issues and rechecks pricing', async () => {
+      const em = createMockEm()
+      const ctx = makeCtx(em)
+      const Product = class {}
+      mockContainer.resolve.mockImplementation((name: string) => name === 'CatalogProduct' ? Product : null)
+      const product = makeAction({
+        actionType: 'create_product', status: 'executed', createdEntityId: VALID_UUID,
+        payload: { title: 'Coffee', sku: 'A' },
+      })
+      const order = makeAction({
+        id: 'order',
+        payload: { lineItems: [
+          ...['A', 'A', 'B'].map((sku) => ({ productName: 'Coffee', sku })),
+          { productName: 'Coffee', kind: 'service' },
+        ] },
+      })
+      const issue = { actionId: order.id, foundValue: 'Coffee', expectedValue: 'A', resolved: false }
+      const unrelated = { ...issue, expectedValue: 'B' }
+      mockFindWithDecryption.mockImplementation(async (_manager, entity, where) => {
+        if (entity === Product) return [{ id: VALID_UUID, title: 'Coffee beans', sku: 'CORRECTED' }]
+        if (where.type === 'product_not_found') return [issue, unrelated]
+        if (where.actionType) return [order]
+        return []
+      })
+      await reconcileCompletedAction(product, ctx)
+      expect(order.payload.lineItems).toEqual([
+        { productName: 'Coffee beans', sku: 'CORRECTED', productId: VALID_UUID },
+        { productName: 'Coffee beans', sku: 'CORRECTED', productId: VALID_UUID },
+        { productName: 'Coffee', sku: 'B' },
+        { productName: 'Coffee', kind: 'service' },
+      ])
+      expect(issue.resolved).toBe(true)
+      expect(unrelated.resolved).toBe(false)
+      expect(mockRevalidateOrder).toHaveBeenCalledWith(em, [order], expect.anything(), mockContainer)
+    })
+
+    it('does not execute after retirement wins the proposal row lock', async () => {
+      const em = createMockEm()
+      mockLockProposal.mockResolvedValueOnce(null)
+      expect(await executeAction(makeAction(), makeCtx(em))).toMatchObject({ statusCode: 409 })
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    })
+
+    it('skips blocked actions in bulk and checks the next action against fresh errors', async () => {
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      const actions = [
+        makeAction({ id: 'blocked' }),
+        makeAction({ id: 'incomplete', actionType: 'create_contact', payload: { name: 'Jo', type: 'Person' } }),
+        makeAction({ id: 'approved' }),
+      ]
+      mockFindWithDecryption.mockResolvedValueOnce(actions)
+      mockFindOneWithDecryption.mockImplementation(async (_em, _entity, where) =>
+        actions.find((action) => action.id === where.id) ?? null)
+      mockEligibilityErrors.mockResolvedValueOnce([{ actionId: 'blocked', severity: 'error', resolved: false }])
+      mockCommandBus.execute.mockResolvedValue({ result: { orderId: 'order-1' } })
+      const result = await acceptAllActions('proposal-1', makeCtx(em))
+      expect(result.skipped.map((item) => item.actionId)).toEqual(['blocked', 'incomplete'])
+      expect(result.untouched).toBe(2)
+      expect(result.stoppedOnFailure).toBe(false)
+      expect(mockCommandBus.execute).toHaveBeenCalledTimes(1)
+      expect(mockCommandBus.execute).toHaveBeenCalledWith('sales.orders.create', expect.objectContaining({
+        input: expect.objectContaining({ creationKey: 'inbox-ops:approved' }),
+      }))
+    })
+
+    it('retains the Sales document after an event error and retries bookkeeping only', async () => {
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      const action = makeAction()
+      mockFindOneWithDecryption.mockImplementation(async (_em, _entity, where) =>
+        where.id === action.id ? action : null)
+      mockCommandBus.execute.mockResolvedValue({ result: { orderId: 'order-1' } })
+      mockEventBus.emit.mockRejectedValueOnce(new Error('Queue unavailable'))
+      const ctx = makeCtx(em)
+      expect(await executeAction(action, ctx)).toMatchObject({ success: true, createdEntityId: 'order-1', statusCode: 200, warning: expect.any(String) })
+      expect(action.status).toBe('executed')
+      expect(action.executionError).toBeTruthy()
+      expect(await executeAction(action, ctx)).toMatchObject({ success: true, createdEntityId: 'order-1' })
+      expect(action.executionError).toBeNull()
+      expect(mockCommandBus.execute).toHaveBeenCalledTimes(1)
+      expect(mockEventBus.emit).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not steal a stale linked-form reservation or reject the proposal', async () => {
+      const em = createMockEm()
+      const action = makeAction({ status: 'processing', actionType: 'create_quote', updatedAt: new Date(0) })
+      const reserved = { ...action, metadata: { externalReservation: { userId: 'reviewer' } } }
+      mockLockProposal.mockResolvedValueOnce({ id: action.proposalId }).mockResolvedValueOnce(reserved)
+      expect(await executeAction(action, makeCtx(em))).toMatchObject({ statusCode: 409 })
+      mockFindWithDecryption.mockResolvedValueOnce([reserved])
+      expect(await tryRejectProposal(action.proposalId, makeCtx(em))).toBe(false)
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    })
+
+    it('replays a stale Sales claim with the original creation key', async () => {
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      const action = makeAction({ status: 'processing', actionType: 'create_quote' })
+      mockFindOneWithDecryption.mockResolvedValueOnce(action)
+      mockCommandBus.execute.mockResolvedValue({ result: { quoteId: 'existing', duplicate: true } })
+      expect(await executeAction(action, makeCtx(em))).toMatchObject({ createdEntityId: 'existing' })
+      expect(em.nativeUpdate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        status: 'processing', updatedAt: { $lt: expect.any(Date) },
+      }), expect.anything())
+      expect(mockCommandBus.execute).toHaveBeenCalledWith('sales.quotes.create', expect.objectContaining({
+        input: expect.objectContaining({ creationKey: 'inbox-ops:action-1' }),
+      }))
+    })
+
     it('returns 403 when user lacks required feature', async () => {
       mockRbacService.userHasAllFeatures.mockResolvedValue(false)
       const em = createMockEm()
@@ -322,10 +447,30 @@ describe('executionEngine', () => {
   })
 
   describe('recalculateProposalStatus', () => {
+    it('closes mixed outcomes and starts the email retention clock at review completion', async () => {
+      const em = createMockEm()
+      const proposal = { id: 'p-1', status: 'partial', inboxEmailId: 'mail' }
+      mockLockProposal.mockResolvedValueOnce(proposal)
+      mockFindWithDecryption.mockResolvedValueOnce([{ status: 'executed' }, { status: 'rejected' }])
+      await recalculateProposalStatus(em as any, 'p-1', { tenantId: 'tenant', organizationId: 'org' }, 'reviewer')
+      expect(proposal).toMatchObject({ status: 'partial', reviewedAt: expect.any(Date), reviewedByUserId: 'reviewer' })
+      expect(em.nativeUpdate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        id: 'mail', status: { $in: ['needs_review', 'processed'] },
+      }), { status: 'processed', updatedAt: expect.any(Date) })
+    })
+
+    it('honors explicit dismissal even when extraction suggested no actions', async () => {
+      const em = createMockEm()
+      const proposal = { id: 'p-1', status: 'pending' }
+      mockLockProposal.mockResolvedValue(proposal)
+      await rejectProposal(proposal.id, makeCtx(em))
+      expect(proposal).toMatchObject({ status: 'rejected', reviewedAt: expect.any(Date) })
+    })
+
     it('sets status to accepted when all actions are accepted/executed', async () => {
       const em = createMockEm()
       const proposal = { id: 'p-1', status: 'pending' }
-      mockFindOneWithDecryption.mockResolvedValueOnce(proposal)
+      mockLockProposal.mockResolvedValueOnce(proposal)
       mockFindWithDecryption.mockResolvedValueOnce([
         { status: 'executed' },
         { status: 'accepted' },
@@ -340,7 +485,7 @@ describe('executionEngine', () => {
     it('sets status to rejected when all actions are rejected', async () => {
       const em = createMockEm()
       const proposal = { id: 'p-1', status: 'pending' }
-      mockFindOneWithDecryption.mockResolvedValueOnce(proposal)
+      mockLockProposal.mockResolvedValueOnce(proposal)
       mockFindWithDecryption.mockResolvedValueOnce([
         { status: 'rejected' },
         { status: 'rejected' },
@@ -354,7 +499,7 @@ describe('executionEngine', () => {
     it('sets status to partial when actions have mixed statuses', async () => {
       const em = createMockEm()
       const proposal = { id: 'p-1', status: 'pending' }
-      mockFindOneWithDecryption.mockResolvedValueOnce(proposal)
+      mockLockProposal.mockResolvedValueOnce(proposal)
       mockFindWithDecryption.mockResolvedValueOnce([
         { status: 'executed' },
         { status: 'pending' },
@@ -368,7 +513,7 @@ describe('executionEngine', () => {
     it('keeps status as pending when all actions are pending', async () => {
       const em = createMockEm()
       const proposal = { id: 'p-1', status: 'pending' }
-      mockFindOneWithDecryption.mockResolvedValueOnce(proposal)
+      mockLockProposal.mockResolvedValueOnce(proposal)
       mockFindWithDecryption.mockResolvedValueOnce([
         { status: 'pending' },
         { status: 'pending' },
@@ -383,7 +528,7 @@ describe('executionEngine', () => {
     it('sets status to pending when no actions exist', async () => {
       const em = createMockEm()
       const proposal = { id: 'p-1', status: 'partial' }
-      mockFindOneWithDecryption.mockResolvedValueOnce(proposal)
+      mockLockProposal.mockResolvedValueOnce(proposal)
       mockFindWithDecryption.mockResolvedValueOnce([])
 
       await recalculateProposalStatus(em as any, 'p-1')
@@ -591,7 +736,7 @@ describe('executionEngine', () => {
       expect(em.nativeUpdate).toHaveBeenCalledWith(
         expect.anything(),
         CLAIM_FILTER,
-        { status: 'processing', executionError: null },
+        { status: 'processing', executionError: null, updatedAt: expect.any(Date) },
       )
       expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
         em,
@@ -779,7 +924,6 @@ describe('executionEngine', () => {
       mockFindOneWithDecryption
         .mockResolvedValueOnce(fresh1)   // fresh action 1
         .mockResolvedValueOnce(null)     // SalesChannel lookup (resolveEffectiveDocumentKind)
-        .mockResolvedValueOnce(null)     // recalculateProposalStatus proposal (after action 1)
       mockCommandBus.execute.mockResolvedValueOnce({ result: { orderId: 'o-1' } })
 
       // Action 2: fails execution
@@ -936,6 +1080,44 @@ describe('executionEngine', () => {
   })
 
   describe('executeAction — update_order', () => {
+    it('refuses a stale line ID that no longer names the reviewed item', async () => {
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      const action = makeAction({ actionType: 'update_order', payload: {
+        orderNumber: 'O1', quantityChanges: [{ lineItemId: VALID_UUID, lineItemName: 'Second', newQuantity: '4' }],
+      } })
+      const ctx = makeCtx(em)
+      ctx.entities.SalesOrderLine = class {}
+      mockFindOneWithDecryption.mockResolvedValueOnce(action).mockResolvedValueOnce({ id: VALID_UUID, currencyCode: 'EUR' })
+      mockFindWithDecryption.mockResolvedValueOnce([{ id: VALID_UUID, name: 'First' }, { id: 'two', name: 'Second' }])
+      const result = await executeAction(action, ctx)
+      expect(result.error).toContain('Cannot resolve line item')
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    })
+
+    it.each([true, false])('resolves every named line before a combined update (ambiguous %s)', async (ambiguous) => {
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      const action = makeAction({ actionType: 'update_order', payload: {
+        orderNumber: 'O1', noteAdditions: ['New note'],
+        quantityChanges: [{ lineItemName: 'First', newQuantity: '4' }, { lineItemName: 'Second', newQuantity: '2' }],
+      } })
+      const ctx = makeCtx(em)
+      ctx.entities.SalesOrderLine = class {}
+      mockFindOneWithDecryption.mockResolvedValueOnce(action).mockResolvedValueOnce({ id: VALID_UUID, currencyCode: 'EUR' })
+      mockFindWithDecryption.mockResolvedValueOnce([
+        { id: 'one', name: 'First' }, { id: 'two', name: 'Second' }, ...(ambiguous ? [{ id: 'three', name: 'Second' }] : []),
+      ])
+      const result = await executeAction(action, ctx)
+      expect(result.success).toBe(!ambiguous)
+      if (ambiguous) expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      else expect(mockCommandBus.execute).toHaveBeenCalledWith('sales.orders.lines.upsert_many', expect.objectContaining({
+        input: { orderChanges: { noteAdditions: ['New note'] }, body: expect.objectContaining({ lines: [
+          { id: 'one', quantity: 4, currencyCode: 'EUR' }, { id: 'two', quantity: 2, currencyCode: 'EUR' },
+        ] }) },
+      }))
+    })
+
     it('updates order delivery date and notes via command', async () => {
       const em = createMockEm()
       em.nativeUpdate.mockResolvedValue(1)
@@ -989,6 +1171,22 @@ describe('executionEngine', () => {
   })
 
   describe('executeAction — update_shipment', () => {
+    it.each([['TRACK-OLD', true], ['UNKNOWN', false]] as const)('targets the referenced shipment for %s or refuses an ambiguous update', async (tracking, success) => {
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      const action = makeAction({ actionType: 'update_shipment', payload: {
+        orderId: VALID_UUID, statusLabel: 'Shipped', trackingNumbers: [tracking],
+      } })
+      mockFindOneWithDecryption.mockResolvedValueOnce(action)
+        .mockResolvedValueOnce({ id: VALID_UUID }).mockResolvedValueOnce({ id: 'dict-1' })
+      mockFindWithDecryption.mockResolvedValueOnce([
+        { id: 'new', trackingNumbers: ['TRACK-NEW'] }, { id: 'old', trackingNumbers: ['TRACK-OLD'] },
+      ]).mockResolvedValueOnce([{ id: 'shipped', label: 'Shipped', value: 'shipped' }])
+      const result = await executeAction(action, makeCtx(em))
+      expect(result.success).toBe(success)
+      expect(mockCommandBus.execute.mock.calls.map(([, options]) => options.input.id)).toEqual(success ? ['old'] : [])
+    })
+
     it('updates shipment status via dictionary lookup and command', async () => {
       const em = createMockEm()
       em.nativeUpdate.mockResolvedValue(1)
@@ -1007,10 +1205,10 @@ describe('executionEngine', () => {
       mockFindOneWithDecryption
         .mockResolvedValueOnce(freshAction)
         .mockResolvedValueOnce({ id: VALID_UUID, orderNumber: 'ORD-001', currencyCode: 'EUR' })
-        .mockResolvedValueOnce({ id: 'ship-1', order: VALID_UUID })
+
         .mockResolvedValueOnce({ id: 'dict-1', key: 'sales.shipment_status' })
 
-      mockFindWithDecryption.mockResolvedValueOnce([
+      mockFindWithDecryption.mockResolvedValueOnce([{ id: 'ship-1', order: VALID_UUID }]).mockResolvedValueOnce([
         { id: 'entry-1', label: 'Pending', value: 'pending', normalizedValue: 'pending' },
         { id: 'entry-2', label: 'Shipped', value: 'shipped', normalizedValue: 'shipped' },
         { id: 'entry-3', label: 'Delivered', value: 'delivered', normalizedValue: 'delivered' },
@@ -1336,6 +1534,7 @@ describe('executionEngine', () => {
           type: 'company',
           name: 'Acme Corp',
           email: 'info@acme.com',
+          phone: '+12025550123',
           source: 'inbox_ops',
         },
       })
@@ -1351,6 +1550,7 @@ describe('executionEngine', () => {
           type: 'company',
           name: 'Acme Corp',
           email: 'info@acme.com',
+          phone: '+12025550123',
           source: 'inbox_ops',
         },
       })
@@ -1365,6 +1565,8 @@ describe('executionEngine', () => {
         expect.objectContaining({
           input: expect.objectContaining({
             displayName: 'Acme Corp',
+            primaryEmail: 'info@acme.com',
+            primaryPhone: '+12025550123',
           }),
         }),
       )
@@ -1382,6 +1584,7 @@ describe('executionEngine', () => {
           type: 'company',
           name: 'Acme Corp',
           email: 'info@acme.com',
+          phone: '+12025550123',
           source: 'inbox_ops',
         },
       })
@@ -1401,6 +1604,7 @@ describe('executionEngine', () => {
           type: 'company',
           name: 'Acme Corp',
           email: 'info@acme.com',
+          phone: '+12025550123',
           source: 'inbox_ops',
         },
       })
@@ -1458,6 +1662,48 @@ describe('executionEngine', () => {
   })
 
   describe('executeAction — create_contact person with company (#898)', () => {
+    it('links people to the approved company ID without creating a second name-only company', async () => {
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      const person = makeAction({
+        id: 'person', actionType: 'create_contact', payload: { type: 'person', name: 'Ann Lee', companyName: 'ACME' },
+      })
+      const company = makeAction({
+        id: 'company', actionType: 'create_contact', status: 'processing',
+        payload: { type: 'company', name: 'Acme', email: 'sales@acme.com', phone: '12345' },
+      })
+      mockFindOneWithDecryption.mockImplementation(async (_manager, entity, where) => {
+        if (entity.name !== 'InboxProposalAction') return null
+        return where.id === company.id ? company : { ...person, status: 'processing' }
+      })
+      mockFindWithDecryption.mockImplementation(async (_manager, _entity, where) => {
+        if (where.actionType === 'create_contact') return [company, person]
+        return []
+      })
+      mockCommandBus.execute.mockImplementation(async (id) => ({
+        result: { entityId: id === 'customers.companies.create' ? 'approved-company' : 'person-id' },
+      }))
+      expect(await executeAction({ ...company, status: 'pending' }, makeCtx(em))).toMatchObject({ success: true })
+      expect(await executeAction(person, makeCtx(em))).toMatchObject({ success: true })
+      expect(mockCommandBus.execute.mock.calls.map(([id]) => id)).toEqual(['customers.companies.create', 'customers.people.create'])
+      expect(mockCommandBus.execute.mock.calls[0][1].input).toMatchObject({ primaryEmail: 'sales@acme.com', primaryPhone: '12345' })
+      expect(mockCommandBus.execute.mock.calls[1][1].input.companyEntityId).toBe('approved-company')
+    })
+
+    it('does not silently create a name-only company if its explicit action is pending', async () => {
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      const person = makeAction({
+        id: 'person', actionType: 'create_contact', payload: { type: 'person', name: 'Ann Lee', companyName: 'Acme' },
+      })
+      mockFindOneWithDecryption.mockResolvedValueOnce({ ...person, status: 'processing' })
+      mockFindWithDecryption.mockResolvedValueOnce([makeAction({
+        id: 'company', actionType: 'create_contact', payload: { type: 'company', name: 'Acme', phone: '12345' },
+      })])
+      expect(await executeAction(person, makeCtx(em))).toMatchObject({ success: false, statusCode: 409 })
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    })
+
     it('creates company and person with companyEntityId when companyName is provided', async () => {
       const em = createMockEm()
       em.nativeUpdate.mockResolvedValue(1)
@@ -1544,6 +1790,7 @@ describe('executionEngine', () => {
       // resolveOrCreateCompany finds existing company via findWithDecryption
       mockFindWithDecryption
         .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]) // no explicit company action
         .mockResolvedValueOnce([{ id: 'existing-company', displayName: 'VitaMed Sp. z o.o.', kind: 'company' }])
 
       mockCommandBus.execute
@@ -1766,11 +2013,11 @@ describe('executionEngine', () => {
       // 5. findWithDecryption: unknown_contact discrepancies in the proposal
       const draftReplyDiscrepancy = { id: 'disc-draft', proposalId: 'proposal-cross', type: 'unknown_contact', resolved: false, foundValue: 'arjun@example.com' }
       const otherDiscrepancy = { id: 'disc-other', proposalId: 'proposal-cross', type: 'unknown_contact', resolved: false, foundValue: 'other@example.com' }
-      mockFindWithDecryption.mockResolvedValueOnce([draftReplyDiscrepancy, otherDiscrepancy])
+      const general = { ...draftReplyDiscrepancy, foundValue: 'Arjun Patel (ARJUN@example.com)' }
+      mockFindWithDecryption.mockResolvedValueOnce([draftReplyDiscrepancy, otherDiscrepancy, general])
 
       // recalculateProposalStatus
-      // 6. findOneWithDecryption: proposal (for recalculate)
-      mockFindOneWithDecryption.mockResolvedValueOnce(null)
+      mockFindOneWithDecryption.mockResolvedValueOnce({ id: 'new-contact-1', primaryEmail: 'arjun@example.com' })
 
       const action = makeAction({
         id: 'a-create-contact',
@@ -1789,6 +2036,7 @@ describe('executionEngine', () => {
       expect(result.success).toBe(true)
       // The matching discrepancy should be resolved
       expect(draftReplyDiscrepancy.resolved).toBe(true)
+      expect(general.resolved).toBe(true)
       // The non-matching discrepancy should NOT be resolved
       expect(otherDiscrepancy.resolved).toBe(false)
     })
@@ -1819,8 +2067,7 @@ describe('executionEngine', () => {
       const discrepancy = { id: 'disc-link', proposalId: 'proposal-link-cross', type: 'unknown_contact', resolved: false, foundValue: 'linked@example.com' }
       mockFindWithDecryption.mockResolvedValueOnce([discrepancy])
 
-      // recalculateProposalStatus
-      mockFindOneWithDecryption.mockResolvedValueOnce(null)
+      mockFindOneWithDecryption.mockResolvedValueOnce({ id: VALID_UUID, primaryEmail: 'linked@example.com' })
 
       const action = makeAction({
         id: 'a-link-cross',

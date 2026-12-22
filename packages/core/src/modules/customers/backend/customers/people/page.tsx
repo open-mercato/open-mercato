@@ -37,6 +37,10 @@ import {
   type CustomerDictionaryKind,
   type CustomerDictionaryMap,
 } from '../../../lib/dictionaries'
+import { normalizeRelationshipHealth, RELATIONSHIP_HEALTH_ROUTE_KIND } from '../../../lib/relationshipHealthConstants'
+import { findRelationshipHealthEntry } from '../../../components/detail/relationshipHealthDisplay'
+import { ensureCustomerDictionary } from '../../../components/detail/hooks/useCustomerDictionary'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { useCustomFieldDefinitionsPayload, type CustomFieldDefDto } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import {
   mapCustomFieldKindToFilterType,
@@ -122,6 +126,7 @@ type PersonRow = {
   companyEntityId?: string | null
   status?: string | null
   lifecycleStage?: string | null
+  relationshipHealth: string | null
   nextInteractionAt?: string | null
   nextInteractionName?: string | null
   nextInteractionIcon?: string | null
@@ -129,6 +134,7 @@ type PersonRow = {
   organizationId?: string | null
   source?: string | null
   ownerUserId?: string | null
+  last_contacted_at?: string | null
   createdAt?: string | null
 } & Record<string, unknown>
 
@@ -200,12 +206,16 @@ function mapApiItem(item: Record<string, unknown>): PersonRow | null {
     companyEntityId,
     status,
     lifecycleStage,
+    relationshipHealth: normalizeRelationshipHealth(item.relationship_health),
     nextInteractionAt,
     nextInteractionName,
     nextInteractionIcon,
     nextInteractionColor,
     organizationId,
     source,
+    ...(typeof item.last_contacted_at === 'string' || item.last_contacted_at === null
+      ? { last_contacted_at: item.last_contacted_at }
+      : {}),
     createdAt,
     ...customFields,
   }, item)
@@ -271,7 +281,22 @@ export default function CustomersPeoplePage() {
   const [cacheStatus, setCacheStatus] = React.useState<'hit' | 'miss' | null>(null)
   const scopeVersion = useOrganizationScopeVersion()
   const queryClient = useQueryClient()
-  const dictionaryMaps = usePeopleDictionaryMaps(queryClient, scopeVersion, reloadToken)
+  const peopleDictionaries = usePeopleDictionaryMaps(queryClient, scopeVersion, reloadToken)
+  const [healthDictionary, setHealthDictionary] = React.useState<{ scopeVersion: number; map: DictionaryMap } | null>(null)
+  React.useEffect(() => {
+    let cancelled = false
+    void ensureCustomerDictionary(queryClient, RELATIONSHIP_HEALTH_ROUTE_KIND, scopeVersion).then(({ map }) => {
+      if (!cancelled) setHealthDictionary({ scopeVersion, map })
+    }).catch((err) => {
+      if (cancelled) return
+      setHealthDictionary((previous) => previous?.scopeVersion === scopeVersion ? previous : null)
+      reportTelemetryError(err, { module: 'customers', code: 'customers.people_list_dictionary_lookup_failed' })
+    })
+    return () => { cancelled = true }
+  }, [queryClient, scopeVersion, reloadToken])
+  const dictionaryMaps = React.useMemo(() => healthDictionary?.scopeVersion === scopeVersion
+    ? { ...peopleDictionaries, [RELATIONSHIP_HEALTH_ROUTE_KIND]: healthDictionary.map }
+    : peopleDictionaries, [peopleDictionaries, healthDictionary, scopeVersion])
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
@@ -330,6 +355,7 @@ export default function CustomersPeoplePage() {
       statuses: toOptions(dictionaryMaps.statuses),
       sources: toOptions(dictionaryMaps.sources),
       lifecycleStages: toOptions(dictionaryMaps['lifecycle-stages']),
+      relationshipHealth: toOptions(dictionaryMaps[RELATIONSHIP_HEALTH_ROUTE_KIND]),
     }
   }, [dictionaryMaps])
 
@@ -422,15 +448,16 @@ export default function CustomersPeoplePage() {
   }), [currentParams])
 
   React.useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     async function load() {
       setIsLoading(true)
       setCacheStatus(null)
       try {
         const fallback: PeopleResponse = { items: [], total: 0, totalPages: 1 }
-        const call = await apiCall<PeopleResponse>(`/api/customers/people?${queryParams}`, undefined, { fallback })
+        const call = await apiCall<PeopleResponse>(`/api/customers/people?${queryParams}`, { signal }, { fallback })
         if (!call.ok) {
-          if (cancelled) return
+          if (signal.aborted) return
           const payload = call.result as { error?: string } | undefined
           const message = typeof payload?.error === 'string' && payload.error.trim() ? payload.error : t('customers.people.list.error.load')
           setCacheStatus(null)
@@ -439,7 +466,7 @@ export default function CustomersPeoplePage() {
           return
         }
         const payload = call.result ?? fallback
-        if (cancelled) return
+        if (signal.aborted) return
         setLoadError(null)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
@@ -459,18 +486,18 @@ export default function CustomersPeoplePage() {
         setTotalPages(resolvedTotalPages)
         setTotalIsCapped(resolvedIsCapped)
       } catch (err) {
-        if (!cancelled) {
+        if (!signal.aborted) {
           setCacheStatus(null)
           const message = err instanceof Error && !(err instanceof TypeError) && err.message.trim() ? err.message : t('customers.people.list.error.load')
           setLoadError(message)
           flash(message, 'error')
         }
       } finally {
-        if (!cancelled) setIsLoading(false)
+        if (!signal.aborted) setIsLoading(false)
       }
     }
     load()
-    return () => { cancelled = true }
+    return () => { controller.abort() }
   }, [queryParams, reloadToken, scopeVersion, t])
 
   const handleRefresh = React.useCallback(() => {
@@ -702,6 +729,24 @@ export default function CustomersPeoplePage() {
         cell: ({ row }) => renderDictionaryCell('lifecycle-stages', row.original.lifecycleStage),
       },
       {
+        accessorKey: 'relationshipHealth',
+        header: t('customers.relationshipHealth.label'),
+        enableSorting: false,
+        meta: {
+          filterType: 'select',
+          filterOptions: dictionaryOptions.relationshipHealth,
+          columnChooserGroup: t('customers.columnGroups.basicInfo'),
+          filterKey: 'relationship_health',
+          filterGroup: t('customers.columnGroups.crm'),
+        },
+        cell: ({ row }) => {
+          const value = row.original.relationshipHealth
+          if (!value) return noValue
+          const entry = findRelationshipHealthEntry(dictionaryMaps[RELATIONSHIP_HEALTH_ROUTE_KIND], value)
+          return entry ? renderDictionaryCell(RELATIONSHIP_HEALTH_ROUTE_KIND, entry.value) : value
+        },
+      },
+      {
         accessorKey: 'nextInteractionAt',
         header: t('customers.people.list.columns.nextInteraction'),
         meta: {
@@ -729,6 +774,20 @@ export default function CustomersPeoplePage() {
               </div>
             )
             : <span className="text-muted-foreground text-sm">{t('customers.people.list.noValue')}</span>,
+      },
+      {
+        accessorKey: 'last_contacted_at',
+        header: t('customers.lastContacted.label', 'Last contacted'),
+        enableSorting: false,
+        meta: {
+          hidden: true,
+          filterable: false,
+          columnChooserGroup: t('customers.columnGroups.dates', 'Dates'),
+        },
+        cell: ({ row }) => {
+          const value = row.original.last_contacted_at
+          return value === undefined ? null : formatDate(value, '—', locale)
+        },
       },
       {
         accessorKey: 'createdAt',

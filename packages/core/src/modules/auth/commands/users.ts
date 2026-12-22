@@ -57,6 +57,9 @@ import { getSecurityEmailBaseUrl } from '@open-mercato/shared/lib/url'
 import { generateAuthToken, hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { normalizeDisplayNameInput } from '@open-mercato/core/modules/auth/lib/displayName'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { MessagesClearChannelInboxStatesService } from '../../messages/lib/channelInboxRecipient'
 import {
   assertActorCanAssignUserDestination,
   assertActorCanAccessUserTarget,
@@ -547,7 +550,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
       indexer: userCrudIndexer,
     })
 
-    await invalidateUserCache(ctx, userId)
+    await invalidateUserCache(ctx, userId, snapshot?.tenantId ?? null)
   },
   // Restores the original stable id (#2506). The after-snapshot deliberately
   // carries no `passwordHash` (see buildLog), so a redone account comes back
@@ -639,7 +642,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
       indexer: userCrudIndexer,
     })
 
-    await invalidateUserCache(ctx, after.id)
+    await invalidateUserCache(ctx, after.id, after.tenantId ?? null)
 
     return { user }
   },
@@ -983,7 +986,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
       }
     }
 
-    await invalidateUserCache(ctx, parsed.id)
+    await invalidateUserCache(ctx, parsed.id, user.tenantId ? String(user.tenantId) : null)
 
     return user
   },
@@ -1152,7 +1155,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
       indexer: userCrudIndexer,
     })
 
-    await invalidateUserCache(ctx, userId)
+    await invalidateUserCache(ctx, userId, before.tenantId ?? null)
   },
   redo: ({ input, ctx, logEntry }) => updateUserCommand.execute(
     input,
@@ -1260,7 +1263,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       indexer: userCrudIndexer,
     })
 
-    await invalidateUserCache(ctx, id)
+    await invalidateUserCache(ctx, id, user.tenantId ? String(user.tenantId) : null)
 
     return user
   },
@@ -1300,12 +1303,14 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           ctx,
           logEntry,
         })
+        const emailHash = computeEmailHash(before.email)
         user = await findOneWithDecryption(em, User, { id: before.id }, {}, { tenantId: null, organizationId: null })
         if (user) {
           if (user.deletedAt) {
             user.deletedAt = null
           }
           user.email = before.email
+          user.emailHash = emailHash
           user.organizationId = before.organizationId ?? null
           user.tenantId = before.tenantId ?? null
           user.passwordHash = before.passwordHash ?? null
@@ -1319,6 +1324,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
             data: {
               id: before.id,
               email: before.email,
+              emailHash,
               organizationId: before.organizationId ?? null,
               tenantId: before.tenantId ?? null,
               passwordHash: before.passwordHash ?? null,
@@ -1352,7 +1358,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       },
     ], { transaction: true })
 
-    await invalidateUserCache(ctx, before.id)
+    await invalidateUserCache(ctx, before.id, before.tenantId ?? null)
   },
   redo: ({ input, ctx, logEntry }) => deleteUserCommand.execute(
     input,
@@ -1963,7 +1969,11 @@ async function loadUserCustomSnapshot(
   })
 }
 
-async function invalidateUserCache(ctx: CommandRuntimeContext, userId: string) {
+async function invalidateUserCache(
+  ctx: CommandRuntimeContext,
+  userId: string,
+  tenantId?: string | null,
+) {
   try {
     const rbacService = ctx.container.resolve('rbacService') as { invalidateUserCache: (uid: string) => Promise<void> }
     await rbacService.invalidateUserCache(userId)
@@ -1976,6 +1986,37 @@ async function invalidateUserCache(ctx: CommandRuntimeContext, userId: string) {
     if (cache?.deleteByTags) await cache.deleteByTags([`rbac:user:${userId}`])
   } catch {
     // cache not available
+  }
+
+  const effectiveTenantId = tenantId ?? ctx.auth?.tenantId ?? null
+  if (!effectiveTenantId) return
+  try {
+    const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
+      ctx.container,
+      'messagesClearChannelInboxStates',
+    )
+    if (!clearChannelInboxStates) return
+    // Fork a clean EM so post-commit cross-module pruning stays isolated from user command mutations.
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await clearChannelInboxStates.pruneForTenant(em, ctx.container, effectiveTenantId, userId)
+  } catch (err) {
+    logger.warn('Failed to prune channel inbox states after user change', {
+      tenantId: effectiveTenantId,
+      userId,
+      err,
+    })
+    try {
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'auth',
+        code: 'auth.user_channel_inbox_state_prune_failed',
+        attributes: {
+          tenantId: effectiveTenantId,
+          userId,
+        },
+      })
+    } catch (reportErr) {
+      logger.warn('Failed to report user channel inbox state prune error', { err: reportErr })
+    }
   }
 }
 

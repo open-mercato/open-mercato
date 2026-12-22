@@ -8,8 +8,14 @@ import { invalidateCountsCache } from '@open-mercato/core/modules/inbox_ops/lib/
 import { z } from 'zod'
 
 const mockFindOneWithDecryption = jest.fn()
+const mockFindWithDecryption = jest.fn()
+const mockRevalidateOrder = jest.fn()
+jest.mock('@open-mercato/core/modules/inbox_ops/lib/revalidateOrder', () => ({
+  revalidateOrder: (...args: unknown[]) => mockRevalidateOrder(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
 }))
 
@@ -33,6 +39,7 @@ const mockGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn()
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
+    if (token === 'CustomerEntity') return class Customer {}
     if (token === 'crudMutationGuardService') return mockGuard
     return null
   }),
@@ -94,6 +101,35 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
     )
   })
 
+  it('resolves the old draft warning when the new recipient is known', async () => {
+    const action = {
+      id: 'action-1', proposalId: 'proposal-1', actionType: 'draft_reply', status: 'pending',
+      payload: { to: 'old@example.com', subject: 'Meeting', body: 'Hello' },
+    }
+    const error = { foundValue: action.payload.to, resolved: false }
+    mockFindOneWithDecryption.mockResolvedValueOnce(action).mockResolvedValueOnce({ id: action.proposalId })
+    mockFindWithDecryption.mockResolvedValueOnce([{ id: 'person', primaryEmail: 'new@example.com', kind: 'person' }])
+      .mockResolvedValueOnce([error])
+    const response = await PATCH(makeRequest({ payload: { to: 'new@example.com' } }))
+    expect(response.status).toBe(200)
+    expect(error.resolved).toBe(true)
+    expect(mockFindWithDecryption).toHaveBeenLastCalledWith(
+      mockTransactionEm, expect.anything(), expect.objectContaining({ type: 'unknown_contact', actionId: action.id }),
+      undefined, expect.anything(),
+    )
+  })
+
+  it('clears stale shipment selectors without dropping the order or the replacement tracking number', async () => {
+    const action = {
+      id: 'action-1', proposalId: 'proposal-1', actionType: 'update_shipment', status: 'pending',
+      payload: { orderNumber: 'O1', statusLabel: 'Shipped', shipmentId: '11111111-1111-4111-8111-111111111111', shipmentNumber: 'S1' },
+    }
+    mockFindOneWithDecryption.mockResolvedValueOnce(action).mockResolvedValueOnce({ id: action.proposalId })
+    const response = await PATCH(makeRequest({ payload: { shipmentId: '', shipmentNumber: '', trackingNumbers: ['NEW'] } }))
+    expect(response.status).toBe(200)
+    expect(action.payload).toEqual({ orderNumber: 'O1', statusLabel: 'Shipped', trackingNumbers: ['NEW'] })
+  })
+
   it('merges payload and saves the action', async () => {
     const action = {
       id: 'action-1',
@@ -102,6 +138,10 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
       status: 'pending',
       payload: {
         customerName: 'Old Name',
+        customerEmail: 'old@example.test',
+        customerEntityId: '11111111-1111-4111-8111-111111111111',
+        shippingAddressId: '22222222-2222-4222-8222-222222222222',
+        billingAddressId: '33333333-3333-4333-8333-333333333333',
         currencyCode: 'USD',
         channelId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d',
         lineItems: [{ productName: 'Widget', quantity: '10' }],
@@ -117,11 +157,15 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
       .mockResolvedValueOnce(action)
       .mockResolvedValueOnce(proposal)
 
-    const response = await PATCH(makeRequest({ payload: { customerName: 'New Name' } }))
+    const response = await PATCH(makeRequest({ payload: { customerName: 'New Name', customerEmail: '' } }))
     const payload = await response.json()
 
     expect(response.status).toBe(200)
     expect(payload.ok).toBe(true)
+    expect(mockRevalidateOrder).toHaveBeenCalledWith(mockTransactionEm, action, expect.anything(), mockContainer, { edited: true })
+    for (const key of ['customerEmail', 'customerEntityId', 'shippingAddressId', 'billingAddressId']) {
+      expect(action.payload).not.toHaveProperty(key)
+    }
     expect(action.payload).toEqual(
       expect.objectContaining({ customerName: 'New Name', currencyCode: 'USD' }),
     )
