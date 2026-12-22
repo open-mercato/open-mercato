@@ -86,6 +86,7 @@ COPY tsconfig.base.json tsconfig.json ./
 COPY apps/design/package.json ./apps/design/
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
+COPY apps/storefront/package.json ./apps/storefront/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY packages/assisted-selling/package.json ./packages/assisted-selling/
 COPY packages/availability/package.json ./packages/availability/
@@ -314,6 +315,7 @@ COPY tsconfig.base.json tsconfig.json ./
 COPY apps/design/package.json ./apps/design/
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
+COPY apps/storefront/package.json ./apps/storefront/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY packages/assisted-selling/package.json ./packages/assisted-selling/
 COPY packages/availability/package.json ./packages/availability/
