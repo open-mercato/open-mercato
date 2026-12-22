@@ -4,17 +4,17 @@ import { login } from '@open-mercato/core/helpers/integration/auth'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 /**
- * TC-CAT-056: the category edit form clears a description (#10461)
+ * TC-CAT-057: the category edit form clears a description (#10461)
  *
  * The form dropped a blank description from the update payload, so the save
  * reported success while the stored text came back after reload.
  */
-test.describe('TC-CAT-056: category edit form clears a description', () => {
+test.describe('TC-CAT-057: category edit form clears a description', () => {
   test('a description cleared in the form stays empty after reload', async ({ page, request }) => {
     const token = await getAuthToken(request, 'admin')
     const stamp = Date.now()
-    const name = `QA TC-CAT-056 Category ${stamp}`
-    const description = `QA TC-CAT-056 description ${stamp}`
+    const name = `QA TC-CAT-057 Category ${stamp}`
+    const description = `QA TC-CAT-057 description ${stamp}`
     let categoryId: string | null = null
 
     try {
