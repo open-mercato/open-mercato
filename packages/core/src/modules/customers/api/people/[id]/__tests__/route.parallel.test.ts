@@ -38,7 +38,7 @@ const mockContainer = {
     if (token === 'em') return mockEm
     if (token === 'rbacService') return {
       getGrantedFeatures: async () => ['customers.*'],
-      userHasAllFeatures: async () => true,
+      userHasAllFeatures: async (_userId: string, [feature]: string[]) => feature !== 'customers.interactions.view',
     }
     if (token === 'queryEngine') return { query: jest.fn(async () => ({ items: [] })) }
     return null

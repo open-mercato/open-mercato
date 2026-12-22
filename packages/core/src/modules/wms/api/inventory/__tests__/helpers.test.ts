@@ -12,11 +12,13 @@ const runRouteMutationGuardsMock = jest.fn()
 const runCustomRouteAfterInterceptorsMock = jest.fn()
 const resolveOrganizationScopeForRequestMock = jest.fn()
 const getAuthFromRequestMock = jest.fn()
+const userHasAllFeaturesMock = jest.fn()
 
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'commandBus') return { execute: (...args: unknown[]) => commandBusExecuteMock(...args) }
     if (name === 'em') return { fork: jest.fn() }
+    if (name === 'rbacService') return { userHasAllFeatures: (...args: unknown[]) => userHasAllFeaturesMock(...args) }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -110,12 +112,16 @@ function postRequest(body: Record<string, unknown>, route = 'inventory/receive')
   })
 }
 
-async function runRoute(body: Record<string, unknown>) {
+async function runRoute(
+  body: Record<string, unknown>,
+  options?: { requiredFeatureSets?: readonly (readonly string[])[] },
+) {
   return executeWmsCustomPostRoute({
     request: postRequest(body),
     routePath: 'wms/inventory/receive',
     inputSchema,
     commandId: 'wms.inventory.receive',
+    requiredFeatureSets: options?.requiredFeatureSets,
     describeResource: (input) => ({
       resourceKind: 'wms.inventory',
       resourceId: input.warehouseId,
@@ -142,6 +148,7 @@ describe('WMS custom POST routes', () => {
       ok: true,
       runAfterSuccess: jest.fn(async () => undefined),
     })
+    userHasAllFeaturesMock.mockResolvedValue(true)
     commandBusExecuteMock.mockResolvedValue({ result: { movementId: warehouseId }, logEntry: null })
     runCustomRouteAfterInterceptorsMock.mockImplementation(
       async ({ response }: { response: { statusCode: number; body: unknown } }) => ({
@@ -291,5 +298,92 @@ describe('WMS custom POST routes', () => {
     expect(response.status).toBe(400)
     expect(runRouteMutationGuardsMock).not.toHaveBeenCalled()
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('enforces requiredFeatureSets with OR semantics before schema parsing, guards, or command execution', async () => {
+    const featureSets = [['wms.manage_putaway'], ['wms.adjust_inventory']] as const
+
+    // Missing all required feature sets -> 403 even with invalid body (no 400 or DB lookup)
+    userHasAllFeaturesMock.mockResolvedValue(false)
+    const denied = await runRoute({}, { requiredFeatureSets: featureSets })
+    expect(denied.status).toBe(403)
+    expect(runRouteMutationGuardsMock).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+
+    // Holding only the first set (`wms.manage_putaway`) -> allowed
+    userHasAllFeaturesMock.mockImplementation(async (_sub: string, features: string[]) =>
+      features.every((feature) => feature === 'wms.manage_putaway'),
+    )
+    const leadAllowed = await runRoute(
+      { warehouseId, tenantId, organizationId: allowedOrganizationId },
+      { requiredFeatureSets: featureSets },
+    )
+    expect(leadAllowed.status).toBe(200)
+    expect(userHasAllFeaturesMock).toHaveBeenCalledWith(userId, ['wms.manage_putaway'], {
+      tenantId,
+      organizationId: allowedOrganizationId,
+    })
+
+    // Holding only the second set (`wms.adjust_inventory`) -> allowed
+    userHasAllFeaturesMock.mockImplementation(async (_sub: string, features: string[]) =>
+      features.every((feature) => feature === 'wms.adjust_inventory'),
+    )
+    const operatorAllowed = await runRoute({ warehouseId, tenantId }, { requiredFeatureSets: featureSets })
+    expect(operatorAllowed.status).toBe(200)
+
+    // Foreign organizationId in body still rejected with 403 before RBAC
+    userHasAllFeaturesMock.mockClear()
+    const foreignOrg = await runRoute(
+      { warehouseId, tenantId, organizationId: disallowedOrganizationId },
+      { requiredFeatureSets: featureSets },
+    )
+    expect(foreignOrg.status).toBe(403)
+    expect(userHasAllFeaturesMock).not.toHaveBeenCalled()
+  })
+
+  it('reuses resolvedContext without creating a second request container or re-checking session-scoped features', async () => {
+    const { createRequestContainer } = jest.requireMock('@open-mercato/shared/lib/di/container') as {
+      createRequestContainer: jest.Mock
+    }
+    const auth = { sub: userId, tenantId, orgId: selectedOrganizationId }
+    const organizationScope = {
+      tenantId,
+      selectedId: selectedOrganizationId,
+      filterIds: [selectedOrganizationId],
+      allowedIds: [selectedOrganizationId],
+    }
+    const request = postRequest({ warehouseId, tenantId, organizationId: selectedOrganizationId })
+    const preResolvedCtx = {
+      container,
+      auth,
+      organizationScope,
+      selectedOrganizationId,
+      organizationIds: [selectedOrganizationId],
+      request,
+    }
+    const response = await executeWmsCustomPostRoute({
+      request,
+      routePath: 'wms/scan/putaway',
+      inputSchema,
+      commandId: 'wms.putaway-tasks.complete',
+      requiredFeatureSets: [['wms.manage_putaway'], ['wms.adjust_inventory']],
+      resolvedContext: {
+        container: container as never,
+        auth: auth as never,
+        ctx: preResolvedCtx as never,
+        featureCheckDone: true,
+      },
+      describeResource: (input) => ({
+        resourceKind: 'wms.inventory',
+        resourceId: input.warehouseId,
+      }),
+      mapSuccess: () => ({ ok: true }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(getAuthFromRequestMock).not.toHaveBeenCalled()
+    expect(resolveOrganizationScopeForRequestMock).not.toHaveBeenCalled()
+    expect(userHasAllFeaturesMock).not.toHaveBeenCalled()
   })
 })

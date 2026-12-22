@@ -6,17 +6,24 @@ jest.mock('../../events', () => {
 import { randomUUID } from 'node:crypto'
 import { createContainer } from 'awilix'
 import { PromotionCodeService } from '@open-mercato/promotions/modules/promotions/lib/code-service'
-import { Cart } from '../../data/entities'
+import { Cart, CartMergeLog } from '../../data/entities'
 import { emitCartEvent } from '../../events'
 import { hashCartToken } from '../../lib/token'
-import { sweepAbandonedCarts, sweepExpiredCarts } from '../sweepers'
+import { purgeExpiredCarts, sweepAbandonedCarts, sweepExpiredCarts, sweepExpiredProposals } from '../sweepers'
 import type { CartCodeServiceLike } from '../sweepers'
 import type { CartLockInput, CartLockResult } from '../../commands/lock'
 import type { CartMergeInput, CartMergeResult } from '../../commands/merge'
 import type { CartPromotionsApplyInput } from '../../commands/promotions'
+import type {
+  CartProposalCreateInput,
+  CartProposalCreateResult,
+  CartProposalRejectInput,
+  CartProposalRejectResult,
+} from '../../commands/proposal'
 import '../../commands/merge'
 import {
   cartRacesRunAgainstPostgres,
+  createFeatureSetRbacService,
   startCartRaceHarness,
   type CartRaceHarness,
   type SeededCart,
@@ -50,6 +57,9 @@ const ABANDONED_PAYLOAD_KEYS = [
  * `TC-CART-SWP-01` (K9 payload and release on abandon), `TC-CART-SWP-02` (release on expiry),
  * `TC-CART-PROM-04` (a returning basket drops its released code, D-R5-CA5) and the cart half of
  * `TC-CART-SWP-05` (scope on `cart.cart.merged` / `.adopted`) with the merge-absorbed release.
+ * Slice CA8 adds the proposal branches: `TC-CART-SWP-03` (proposal expiry), `TC-CART-SWP-04`
+ * (proposal purge), the purge's `proposed_to_cart_id` exclusion and the proposal half of
+ * `TC-CART-SWP-05`.
  */
 describeWithPostgres('cart sweeps and merge release code reservations (real commands, PostgreSQL)', () => {
   let harness: CartRaceHarness | undefined
@@ -304,4 +314,167 @@ describeWithPostgres('cart sweeps and merge release code reservations (real comm
     expect((await h().readCart(fixture.source.cartId)).status).toBe('merged')
     expect(await h().countReservations(fixture.source.cartId)).toBe(1)
   })
+
+  const DAY_MS = 24 * HOUR_MS
+  const PROPOSAL_AUTHOR_ID = '00000000-0000-4000-8000-00000000ca08'
+
+  type ProposalFixture = { scope: TenantScope; target: SeededCart; proposalCartId: string }
+
+  async function seedProposal(scope: TenantScope = h().newTenant(), target?: SeededCart): Promise<ProposalFixture> {
+    const product = await h().seedPricedProduct(scope)
+    const basket = target ?? (await h().seedBasketCart(scope, [product]))
+    const rbac = createFeatureSetRbacService(['cart.proposals.author'])
+    const trusted = h().userContext(scope, PROPOSAL_AUTHOR_ID, { rbacService: rbac.service })
+    const created = await h().runInContext<CartProposalCreateInput, CartProposalCreateResult>(
+      'cart.proposal.create',
+      {
+        targetCartId: basket.cartId,
+        lines: [{ productId: product.productId, quantity: '1' }],
+        buyerContext: {
+          customerId: null,
+          customerIds: [],
+          customerGroupIds: [],
+          priceKindId: null,
+          taxMode: 'gross',
+          buyerDigest: 'cart-race-digest',
+          assortmentScope: null,
+        },
+      },
+      trusted.ctx,
+      trusted.metadata,
+    )
+    return { scope, target: basket, proposalCartId: created.proposalCartId }
+  }
+
+  function proposalPayload(fixture: ProposalFixture): Record<string, unknown> {
+    return {
+      proposalCartId: fixture.proposalCartId,
+      targetCartId: fixture.target.cartId,
+      tenantId: fixture.scope.tenantId,
+      organizationId: fixture.scope.organizationId,
+      authoredByActorType: 'rep',
+      authoredByActorId: PROPOSAL_AUTHOR_ID,
+      lineCount: 1,
+    }
+  }
+
+  function emittedWithOptions(eventId: string): Array<{ payload: Record<string, unknown>; options: unknown }> {
+    return emitCartEventMock.mock.calls
+      .filter(([id]) => id === eventId)
+      .map(([, payload, options]) => ({ payload: payload as Record<string, unknown>, options }))
+  }
+
+  async function resolveAt(cartId: string, status: Cart['status'], resolvedAt: Date): Promise<void> {
+    await h().orm.em.fork().nativeUpdate(Cart, { id: cartId }, { status, resolvedAt })
+  }
+
+  it('TC-CART-SWP-03: a live proposal is never abandoned by inactivity; past expiresAt it expires with the full scoped payload and stays readable', async () => {
+    const fixture = await seedProposal()
+    await backdate(fixture.proposalCartId, { lastActivityAt: new Date(Date.now() - 48 * HOUR_MS) })
+    emitCartEventMock.mockClear()
+
+    await sweepAbandonedCarts(h().orm.em.fork(), { tenantId: fixture.scope.tenantId }, new Date(), { codeService })
+    expect((await h().readCart(fixture.proposalCartId)).status).toBe('active')
+
+    await backdate(fixture.proposalCartId, { expiresAt: new Date(Date.now() - 1000) })
+    const result = await sweepExpiredProposals(h().orm.em.fork(), { tenantId: fixture.scope.tenantId }, new Date(), { codeService })
+
+    expect(result).toEqual({ transitioned: 1 })
+    const expired = await h().readCart(fixture.proposalCartId)
+    expect(expired.status).toBe('expired')
+    expect(expired.resolvedAt).toBeInstanceOf(Date)
+    expect(await h().readActiveLines(fixture.proposalCartId)).toHaveLength(1)
+    expect(emittedWithOptions('cart.proposal.expired')).toEqual([
+      { payload: proposalPayload(fixture), options: { persistent: true, ...fixture.scope } },
+    ])
+  })
+
+  it('TC-CART-SWP-04: rejected and expired proposals purge 90 days after resolvedAt; an accepted one CartMergeLog references stays', async () => {
+    const scope = h().newTenant()
+    const rejected = await seedProposal(scope)
+    const expired = await seedProposal(scope)
+    const accepted = await seedProposal(scope)
+    const longAgo = new Date(Date.now() - 91 * DAY_MS)
+    await resolveAt(rejected.proposalCartId, 'abandoned', longAgo)
+    await resolveAt(expired.proposalCartId, 'expired', longAgo)
+    await resolveAt(accepted.proposalCartId, 'merged', longAgo)
+    const em = h().orm.em.fork()
+    em.persist(
+      em.create(CartMergeLog, {
+        ...scope,
+        sourceCartId: accepted.proposalCartId,
+        targetCartId: accepted.target.cartId,
+        proposalCartId: accepted.proposalCartId,
+        strategy: 'sum',
+        sourceSnapshot: [],
+        outcome: [],
+        mergedByActorType: 'buyer',
+        mergedByActorId: null,
+      }),
+    )
+    await em.flush()
+    emitCartEventMock.mockClear()
+
+    const result = await purgeExpiredCarts(h().orm.em.fork(), { tenantId: scope.tenantId })
+
+    expect(result).toEqual({ transitioned: 2 })
+    expect(await readRaw(rejected.proposalCartId)).toBeUndefined()
+    expect(await readRaw(expired.proposalCartId)).toBeUndefined()
+    expect(await readRaw(accepted.proposalCartId)).toBeDefined()
+    expect(emittedWithOptions('cart.cart.purged').map(({ payload }) => payload.cartId).sort()).toEqual(
+      [rejected.proposalCartId, expired.proposalCartId].sort(),
+    )
+    for (const { payload, options } of emittedWithOptions('cart.cart.purged')) {
+      expect(payload).toMatchObject({ ...scope, kind: 'proposal' })
+      expect(options).toEqual({ persistent: true, ...scope })
+    }
+  })
+
+  it('skips a basket a proposal still references without failing the tick, and purges it once the proposal is gone', async () => {
+    const fixture = await seedProposal()
+    await resolveAt(fixture.target.cartId, 'expired', new Date(Date.now() - 91 * DAY_MS))
+    await resolveAt(fixture.proposalCartId, 'expired', new Date(Date.now() - 10 * DAY_MS))
+
+    const first = await purgeExpiredCarts(h().orm.em.fork(), { tenantId: fixture.scope.tenantId })
+
+    expect(first).toEqual({ transitioned: 0 })
+    expect(await readRaw(fixture.target.cartId)).toBeDefined()
+
+    await h().orm.em.fork().nativeDelete(Cart, { id: fixture.proposalCartId })
+    const second = await purgeExpiredCarts(h().orm.em.fork(), { tenantId: fixture.scope.tenantId })
+
+    expect(second).toEqual({ transitioned: 1 })
+    expect(await readRaw(fixture.target.cartId)).toBeUndefined()
+  })
+
+  it('TC-CART-SWP-05 (proposal half): created, rejected and expired carry tenantId and organizationId, persistent and scoped', async () => {
+    emitCartEventMock.mockClear()
+    const rejectedFixture = await seedProposal()
+    await h().runInContext<CartProposalRejectInput, CartProposalRejectResult>(
+      'cart.proposal.reject',
+      { proposalCartId: rejectedFixture.proposalCartId, ...rejectedFixture.scope, rejectedBy: 'buyer' },
+      { ...h().requestContext(rejectedFixture.scope), auth: null },
+    )
+    const expiredFixture = await seedProposal()
+    await backdate(expiredFixture.proposalCartId, { expiresAt: new Date(Date.now() - 1000) })
+    await sweepExpiredProposals(h().orm.em.fork(), { tenantId: expiredFixture.scope.tenantId }, new Date(), { codeService })
+
+    const created = emittedWithOptions('cart.proposal.created')
+    expect(created.map(({ payload }) => payload)).toEqual([proposalPayload(rejectedFixture), proposalPayload(expiredFixture)])
+    expect(created.map(({ options }) => options)).toEqual([
+      { persistent: true, ...rejectedFixture.scope },
+      { persistent: true, ...expiredFixture.scope },
+    ])
+    expect(emittedWithOptions('cart.proposal.rejected')).toEqual([
+      { payload: { ...proposalPayload(rejectedFixture), rejectedBy: 'buyer' }, options: { persistent: true, ...rejectedFixture.scope } },
+    ])
+    expect(emittedWithOptions('cart.proposal.expired')).toEqual([
+      { payload: proposalPayload(expiredFixture), options: { persistent: true, ...expiredFixture.scope } },
+    ])
+  })
+
+  async function readRaw(cartId: string): Promise<Record<string, unknown> | undefined> {
+    const rows = await h().orm.em.fork().execute<Array<Record<string, unknown>>>('select id from carts where id = ?', [cartId])
+    return rows[0]
+  }
 })

@@ -82,6 +82,21 @@ function withGatedClaim(em: EntityManager, beforeClaim: () => Promise<void>): En
   })
 }
 
+function withGatedTransaction(em: EntityManager, beforeTransaction: () => Promise<void>): EntityManager {
+  return new Proxy(em, {
+    get(target, property, receiver) {
+      if (property === 'transactional') {
+        return async (...args: Parameters<EntityManager['transactional']>) => {
+          await beforeTransaction()
+          return target.transactional(...args)
+        }
+      }
+      const value = Reflect.get(target, property, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
 maybe('WAIT_FOR_SIGNAL occurrence identity against PostgreSQL (#7185)', () => {
   jest.setTimeout(120_000)
   let orm: MikroORM
@@ -435,5 +450,236 @@ maybe('WAIT_FOR_SIGNAL occurrence identity against PostgreSQL (#7185)', () => {
     const refused = await deliver(orm.em.fork(), instanceId).then(() => null, (error: unknown) => error)
     expect(refused).toBeInstanceOf(SignalError)
     expect(await countSignalReceived(instanceId)).toBe(0)
+  })
+
+  describe('FORKED parallel branch signals (#13222)', () => {
+    const BRANCH_A_SIGNAL = 'branch_a_approved'
+    const BRANCH_B_SIGNAL = 'branch_b_approved'
+
+    async function seedForkedSignalInstance(): Promise<{
+      instanceId: string
+      branchAId: string
+      branchBId: string
+      stepAId: string
+    }> {
+      const em = orm.em.fork()
+      const definition = em.create(WorkflowDefinition, {
+        workflowId: `wf_branch_signal_${randomUUID().slice(0, 8)}`,
+        workflowName: 'Parallel branch signal persistence',
+        version: 1,
+        definition: {
+          steps: [
+            { stepId: 'start', stepName: 'Start', stepType: 'START' },
+            { stepId: 'fork', stepName: 'Fork', stepType: 'PARALLEL_FORK', config: { joinStepId: 'join' } },
+            { stepId: 'wait_a', stepName: 'Wait A', stepType: 'WAIT_FOR_SIGNAL', signalConfig: { signalName: BRANCH_A_SIGNAL } },
+            { stepId: 'wait_b', stepName: 'Wait B', stepType: 'WAIT_FOR_SIGNAL', signalConfig: { signalName: BRANCH_B_SIGNAL } },
+            { stepId: 'join', stepName: 'Join', stepType: 'PARALLEL_JOIN', config: { forkStepId: 'fork' } },
+            { stepId: 'end', stepName: 'End', stepType: 'END' },
+          ],
+          transitions: [
+            { transitionId: 'start-fork', fromStepId: 'start', toStepId: 'fork', trigger: 'auto' },
+            { transitionId: 'fork-a', fromStepId: 'fork', toStepId: 'wait_a', trigger: 'auto' },
+            { transitionId: 'fork-b', fromStepId: 'fork', toStepId: 'wait_b', trigger: 'auto' },
+            { transitionId: 'a-join', fromStepId: 'wait_a', toStepId: 'join', trigger: 'auto' },
+            { transitionId: 'b-join', fromStepId: 'wait_b', toStepId: 'join', trigger: 'auto' },
+            { transitionId: 'join-end', fromStepId: 'join', toStepId: 'end', trigger: 'auto' },
+          ],
+        },
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      } as never)
+      await em.persist(definition).flush()
+
+      const now = new Date()
+      const instance = em.create(WorkflowInstance, {
+        definitionId: definition.id,
+        workflowId: definition.workflowId,
+        version: 1,
+        status: 'FORKED',
+        currentStepId: 'fork',
+        activeForkStepId: 'fork',
+        context: {},
+        startedAt: now,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      } as never)
+      await em.persist(instance).flush()
+
+      const branchA = em.create(WorkflowBranchInstance, {
+        workflowInstanceId: instance.id,
+        forkStepId: 'fork',
+        joinStepId: 'join',
+        branchKey: 'fork-a',
+        parentBranchId: null,
+        currentStepId: 'wait_a',
+        status: 'PAUSED',
+        contextNamespace: {},
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        startedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      } as never)
+      const branchB = em.create(WorkflowBranchInstance, {
+        workflowInstanceId: instance.id,
+        forkStepId: 'fork',
+        joinStepId: 'join',
+        branchKey: 'fork-b',
+        parentBranchId: null,
+        currentStepId: 'wait_b',
+        status: 'PAUSED',
+        contextNamespace: {},
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        startedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      } as never)
+      await em.persist([branchA, branchB]).flush()
+
+      const stepA = em.create(StepInstance, {
+        workflowInstanceId: instance.id,
+        branchInstanceId: branchA.id,
+        stepId: 'wait_a',
+        stepName: 'Wait A',
+        stepType: 'WAIT_FOR_SIGNAL',
+        status: 'ACTIVE',
+        enteredAt: now,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      } as never)
+      const stepB = em.create(StepInstance, {
+        workflowInstanceId: instance.id,
+        branchInstanceId: branchB.id,
+        stepId: 'wait_b',
+        stepName: 'Wait B',
+        stepType: 'WAIT_FOR_SIGNAL',
+        status: 'ACTIVE',
+        enteredAt: now,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      } as never)
+      await em.persist([stepA, stepB]).flush()
+
+      return {
+        instanceId: instance.id,
+        branchAId: branchA.id,
+        branchBId: branchB.id,
+        stepAId: stepA.id,
+      }
+    }
+
+    it('commits the resumed branch and exactly one receipt, then declines a stale delivery with WORKFLOW_NOT_PAUSED and no extra receipt', async () => {
+      const { instanceId, branchAId, branchBId, stepAId } = await seedForkedSignalInstance()
+
+      const loserReachedTx = deferred()
+      const releaseLoser = deferred()
+      const loserEm = withGatedTransaction(orm.em.fork(), async () => {
+        loserReachedTx.resolve()
+        await releaseLoser.promise
+      })
+
+      const loserDelivery = sendSignal(loserEm, container as never, {
+        instanceId,
+        signalName: BRANCH_A_SIGNAL,
+        payload: { approvedBy: 'loser' },
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      }).then(
+        () => null,
+        (error: unknown) => error,
+      )
+      await loserReachedTx.promise
+
+      // Winner runs and commits branch A resume + SIGNAL_RECEIVED while loser is held before its transaction.
+      await sendSignal(orm.em.fork(), container as never, {
+        instanceId,
+        signalName: BRANCH_A_SIGNAL,
+        payload: { approvedBy: 'winner' },
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      })
+      expect(executeWorkflow).toHaveBeenCalledTimes(1)
+
+      releaseLoser.resolve()
+      const loserError = await loserDelivery
+      expect(loserError).toBeInstanceOf(SignalError)
+      expect((loserError as SignalError).code).toBe('WORKFLOW_NOT_PAUSED')
+      expect((loserError as SignalError).message).toBe('This run was already resumed by another request.')
+      expect(executeWorkflow).toHaveBeenCalledTimes(1)
+
+      const verify = orm.em.fork()
+      const branchA = await verify.findOneOrFail(WorkflowBranchInstance, { id: branchAId })
+      const branchB = await verify.findOneOrFail(WorkflowBranchInstance, { id: branchBId })
+      const stepA = await verify.findOneOrFail(StepInstance, { id: stepAId })
+      expect(branchA.status).toBe('ACTIVE')
+      expect(branchA.contextNamespace).toMatchObject({ approvedBy: 'winner' })
+      expect(branchB.status).toBe('PAUSED')
+      expect(stepA.status).toBe('COMPLETED')
+
+      const receipts = await verify.find(WorkflowEvent, {
+        workflowInstanceId: instanceId,
+        eventType: 'SIGNAL_RECEIVED',
+      })
+      expect(receipts).toHaveLength(1)
+      expect(receipts[0]).toMatchObject({
+        branchInstanceId: branchAId,
+        stepInstanceId: stepAId,
+        eventData: { signalName: BRANCH_A_SIGNAL, branch: true },
+      })
+    })
+
+    it('rolls back persisted branch and step state in PostgreSQL when receipt logging fails inside the transaction', async () => {
+      const { instanceId, branchAId, stepAId } = await seedForkedSignalInstance()
+      const receiptError = new Error('simulated receipt write failure')
+      const failingContainer = {
+        resolve: (name: string) => {
+          if (name === 'eventLogger') {
+            return {
+              ...eventLogger,
+              logWorkflowEvent: jest.fn().mockRejectedValueOnce(receiptError),
+            }
+          }
+          return container.resolve(name)
+        },
+      }
+
+      await expect(
+        sendSignal(orm.em.fork(), failingContainer as never, {
+          instanceId,
+          signalName: BRANCH_A_SIGNAL,
+          payload: { approvedBy: 'rolled-back' },
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+        }),
+      ).rejects.toBe(receiptError)
+      expect(executeWorkflow).not.toHaveBeenCalled()
+
+      const afterRollback = orm.em.fork()
+      const rolledBackBranch = await afterRollback.findOneOrFail(WorkflowBranchInstance, { id: branchAId })
+      const rolledBackStep = await afterRollback.findOneOrFail(StepInstance, { id: stepAId })
+      expect(rolledBackBranch.status).toBe('PAUSED')
+      expect(rolledBackBranch.contextNamespace).toEqual({})
+      expect(rolledBackStep.status).toBe('ACTIVE')
+      expect(await countSignalReceived(instanceId)).toBe(0)
+
+      // A subsequent retry succeeds cleanly because the failed transaction rolled back.
+      await sendSignal(orm.em.fork(), container as never, {
+        instanceId,
+        signalName: BRANCH_A_SIGNAL,
+        payload: { approvedBy: 'retried' },
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      })
+      expect(executeWorkflow).toHaveBeenCalledTimes(1)
+
+      const afterRetry = orm.em.fork()
+      const resumedBranch = await afterRetry.findOneOrFail(WorkflowBranchInstance, { id: branchAId })
+      const exitedStep = await afterRetry.findOneOrFail(StepInstance, { id: stepAId })
+      expect(resumedBranch.status).toBe('ACTIVE')
+      expect(resumedBranch.contextNamespace).toMatchObject({ approvedBy: 'retried' })
+      expect(exitedStep.status).toBe('COMPLETED')
+      expect(await countSignalReceived(instanceId)).toBe(1)
+    })
   })
 })

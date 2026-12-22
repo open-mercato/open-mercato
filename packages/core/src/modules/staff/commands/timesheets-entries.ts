@@ -18,6 +18,7 @@ import {
   type StaffTimeEntrySource,
 } from '../data/entities'
 import { emitStaffEvent } from '../events'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { deriveInterval, formatClock, parseClock } from '../lib/time-tracking/interval'
 import { roundMinutes } from '../lib/time-tracking/rounding'
 import { resolveBillability } from '../lib/time-tracking/billability'
@@ -868,8 +869,11 @@ type TimeEntryUndoPayload = {
   /**
    * The instant `deleteTimeEntryCommand.execute` stamped on the entry AND every
    * segment it cascaded, which `undo` uses to restore exactly that set. Absent on
-   * logs written before the cascade existed — those deletes never touched
-   * segments, so their undo correctly restores none.
+   * logs written before the cascade existed; when absent, `undo` falls back to
+   * the soft-deleted entry's own `deletedAt` so segments stamped by
+   * `Migration20260826193000_staff_segment_orphan_backfill` are restored with it
+   * (while earlier individually-deleted segments stay deleted and un-backfilled
+   * live segments are untouched).
    */
   segmentsDeletedAt?: string
 }
@@ -1334,7 +1338,7 @@ const startTimerCommand: CommandHandler<StaffTimeEntryStartTimerInput, { timeEnt
       tenantId: parsed.tenantId,
       organizationId: parsed.organizationId,
       startedAt: startedAt.toISOString(),
-    }, { persistent: true }).catch((err) => {
+    }, { persistent: true, ...organizationEventScope(entry) }).catch((err) => {
       logger.error('staff.timesheets emit timer_started failed', { err })
     })
 
@@ -1575,7 +1579,7 @@ const stopTimerCommand: CommandHandler<StaffTimeEntryStopTimerInput, StopTimerRe
       organizationId: entry.organizationId,
       stoppedAt: stoppedAt.toISOString(),
       durationMinutes,
-    }, { persistent: true }).catch((err) => {
+    }, { persistent: true, ...organizationEventScope(entry) }).catch((err) => {
       logger.error('staff.timesheets emit timer_stopped failed', { err })
     })
 
@@ -1887,7 +1891,7 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
       tenantId: entry.tenantId,
       organizationId: entry.organizationId,
       startedAt: startedAt.toISOString(),
-    }, { persistent: true }).catch((err) => {
+    }, { persistent: true, ...organizationEventScope(entry) }).catch((err) => {
       logger.error('staff.timesheets emit timer_started failed', { err })
     })
 
@@ -2433,16 +2437,23 @@ const deleteTimeEntryCommand: CommandHandler<{ id?: string }, { timeEntryId: str
 
       let entry = await trx.findOne(StaffTimeEntry, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)))
 
-      // Absent on logs written before the cascade existed. Those deletes never
-      // touched segments, so restoring none is the correct outcome, not a fallback.
+      // When a pre-cascade delete log carries no `segmentsDeletedAt`, any segment
+      // that was live at delete time may later have been stamped with the entry's
+      // `deletedAt` by Migration20260826193000_staff_segment_orphan_backfill.
+      // Falling back to `entry.deletedAt` restores those backfilled segments (and
+      // is a no-op before the backfill, when segments still have deleted_at = NULL)
+      // while leaving segments deleted earlier untouched.
       // Runs before the entry is re-created or restored below, because the restore
       // queries and no query may follow a pending scalar change on this manager.
-      if (payload?.segmentsDeletedAt) {
+      const restoreDeletedAt = payload?.segmentsDeletedAt
+        ? new Date(payload.segmentsDeletedAt)
+        : entry?.deletedAt ?? null
+      if (restoreDeletedAt) {
         await restoreSegmentsForEntry(
           trx,
           before.id,
           { tenantId: before.tenantId, organizationId: before.organizationId },
-          new Date(payload.segmentsDeletedAt),
+          restoreDeletedAt,
         )
       }
 

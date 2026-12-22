@@ -1,3 +1,4 @@
+import { calculateDocumentTotalsInCurrency } from '../lib/documentCurrency'
 import { randomUUID } from 'crypto'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -159,6 +160,15 @@ function resolveOrderCalculationMode(order: SalesOrder) {
   }
 }
 
+function calculateReturnOrderTotals(
+  service: SalesCalculationService,
+  options: Parameters<SalesCalculationService['calculateDocumentTotals']>[0],
+) {
+  return isExternalAmountsMode(options.totalsMode ?? 'computed')
+    ? service.calculateDocumentTotals(options)
+    : calculateDocumentTotalsInCurrency(service, options)
+}
+
 function mapOrderAdjustmentToDraft(adjustment: SalesOrderAdjustment): SalesAdjustmentDraft {
   return {
     id: adjustment.id,
@@ -226,7 +236,7 @@ export async function recalculateOrderTotalsForDisplay(
   const lineSnapshots: SalesLineSnapshot[] = orderLines.map(mapOrderLineEntityToSnapshot)
   const adjustmentDrafts: SalesAdjustmentDraft[] = adjustments.map(mapOrderAdjustmentToDraft)
   const salesCalculationService = container.resolve('salesCalculationService') as SalesCalculationService
-  const calculation = await salesCalculationService.calculateDocumentTotals({
+  const calculation = await calculateReturnOrderTotals(salesCalculationService, {
     documentKind: 'order',
     lines: lineSnapshots,
     adjustments: adjustmentDrafts,
@@ -430,7 +440,7 @@ async function reverseReturnEffects(
         )
         const lineSnapshots: SalesLineSnapshot[] = lines.map(mapOrderLineEntityToSnapshot)
         const adjustmentDrafts: SalesAdjustmentDraft[] = existingAdjustments.map(mapOrderAdjustmentToDraft)
-        const calculation = await salesCalculationService.calculateDocumentTotals({
+        const calculation = await calculateReturnOrderTotals(salesCalculationService, {
           documentKind: 'order',
           lines: lineSnapshots,
           adjustments: adjustmentDrafts,
@@ -625,7 +635,7 @@ async function restoreReturnEffects(
         const adjustmentDrafts: SalesAdjustmentDraft[] = [...existingAdjustments, ...createdAdjustments].map(
           mapOrderAdjustmentToDraft,
         )
-        const calculation = await salesCalculationService.calculateDocumentTotals({
+        const calculation = await calculateReturnOrderTotals(salesCalculationService, {
           documentKind: 'order',
           lines: lineSnapshots,
           adjustments: adjustmentDrafts,
@@ -829,7 +839,7 @@ const createReturnCommand: CommandHandler<ReturnCreateInput, { returnId: string 
 
       const lineSnapshots: SalesLineSnapshot[] = orderLines.map(mapOrderLineEntityToSnapshot)
       const adjustmentDrafts: SalesAdjustmentDraft[] = [...existingAdjustments, ...createdAdjustments].map(mapOrderAdjustmentToDraft)
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateReturnOrderTotals(salesCalculationService, {
         documentKind: 'order',
         lines: lineSnapshots,
         adjustments: adjustmentDrafts,

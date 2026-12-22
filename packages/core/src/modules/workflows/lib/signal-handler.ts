@@ -17,6 +17,7 @@ import type * as transitionHandlerModule from './transition-handler'
 import type * as workflowExecutorModule from './workflow-executor'
 import { resolveCodeDefinitionForInstance } from './find-definition'
 import { emitInstanceParkTransition } from './instance-lifecycle-events'
+import { resolveInstanceNotPausedBody } from './instance-resume-claim'
 import {
   WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY,
   buildAgentOutcomeContextEntry,
@@ -205,32 +206,45 @@ export async function sendSignal(
       branchInstanceId: targetBranch.id,
       stepId: targetBranch.currentStepId,
       status: 'ACTIVE',
-    })
-
-    await eventLogger.logWorkflowEvent(em, {
-      workflowInstanceId: instanceId,
-      stepInstanceId: branchStepInstance?.id,
-      branchInstanceId: targetBranch.id,
-      eventType: 'SIGNAL_RECEIVED',
-      eventData: { signalName, branch: true },
-      userId,
       tenantId,
       organizationId,
     })
 
     const { resumeBranch } = await import('./parallel-handler')
-    const resumed = await resumeBranch(em, {
-      instanceId,
-      branchInstanceId: targetBranch.id,
-      tenantId,
-      organizationId,
-      contextMerge: payload,
-      exitStepInstanceId: branchStepInstance?.id ?? null,
-      exitOutput: { signalName, payload },
+    const branchInstanceId = targetBranch.id
+    const resumed = await em.transactional(async (transactionEm) => {
+      const didResume = await resumeBranch(transactionEm, {
+        instanceId,
+        branchInstanceId,
+        tenantId,
+        organizationId,
+        contextMerge: payload,
+        exitStepInstanceId: branchStepInstance?.id ?? null,
+        exitOutput: { signalName, payload },
+      })
+      if (!didResume) return false
+
+      await eventLogger.logWorkflowEvent(transactionEm, {
+        workflowInstanceId: instanceId,
+        stepInstanceId: branchStepInstance?.id,
+        branchInstanceId,
+        eventType: 'SIGNAL_RECEIVED',
+        eventData: { signalName, branch: true },
+        userId,
+        tenantId,
+        organizationId,
+      })
+      return true
     })
-    if (resumed) {
-      await workflowExecutor.executeWorkflow(em, container, instanceId, { userId })
+    if (!resumed) {
+      const notPaused = await resolveInstanceNotPausedBody()
+      throw new SignalError(
+        notPaused.error,
+        notPaused.code,
+        { instanceId, branchInstanceId },
+      )
     }
+    await workflowExecutor.executeWorkflow(em, container, instanceId, { userId })
     return
   }
 
