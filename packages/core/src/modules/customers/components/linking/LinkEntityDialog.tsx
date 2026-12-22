@@ -180,7 +180,12 @@ function selectFooterPluralCategory(locale: string, count: number): FooterPlural
       return category
     }
     return 'other'
-  } catch {
+  } catch (error: unknown) {
+    reportTelemetryError(new Error('[internal] Linking selection pluralization failed'), {
+      module: 'customers',
+      code: 'customers.link_count_pluralization_failed',
+      attributes: { failure: error instanceof Error ? error.name : typeof error },
+    })
     return count === 1 ? 'one' : 'other'
   }
 }

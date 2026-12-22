@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   LinkEntityDialog,
   type LinkEntityAdapter,
@@ -47,6 +48,40 @@ function getSearchResultRow(label: string): HTMLElement {
 }
 
 describe('LinkEntityDialog', () => {
+  it.each([1, 2])('reports pluralization failures without exposing locale input and preserves the fallback for %i selections', async (count) => {
+    const reporter = jest.fn()
+    const unregisterReporter = registerTelemetryErrorReporter(reporter)
+    const pluralRules = jest.spyOn(Intl, 'PluralRules').mockImplementation(() => {
+      throw new RangeError('private-locale-input')
+    })
+
+    try {
+      renderWithProviders(
+        <LinkEntityDialog
+          open
+          onOpenChange={() => undefined}
+          adapter={buildAdapter()}
+          initialSelectedIds={Array.from({ length: count }, (_, index) => `id-${index}`)}
+          onConfirm={async () => undefined}
+        />,
+      )
+
+      expect(await screen.findByText(`${count} ${count === 1 ? 'company' : 'companies'} selected`)).toBeInTheDocument()
+      expect(reporter).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '[internal] Linking selection pluralization failed' }),
+        {
+          module: 'customers',
+          code: 'customers.link_count_pluralization_failed',
+          attributes: { failure: 'RangeError' },
+        },
+      )
+      expect(JSON.stringify(reporter.mock.calls)).not.toContain('private-locale-input')
+    } finally {
+      pluralRules.mockRestore()
+      unregisterReporter()
+    }
+  })
+
   it('renders dialog title and subtitle', async () => {
     const adapter = buildAdapter()
     renderWithProviders(
