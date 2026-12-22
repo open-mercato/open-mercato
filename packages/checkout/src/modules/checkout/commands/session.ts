@@ -20,7 +20,7 @@ import { assertCartReadyForCheckout } from '../lib/cartSessionConsistency'
 import { emitAfterCommit, writeSessionEvent, type PendingCheckoutEvent } from '../lib/sessionEvents'
 import { assertValidCheckoutSessionTransition } from '../lib/session-status-machine'
 import type { StoredQuotedTotals, StoredShippingMethod } from '../lib/sessionView'
-import { validateStepMove } from '../lib/sessionSteps'
+import { CHECKOUT_SESSION_STEPS, validateStepMove } from '../lib/sessionSteps'
 import { generateCheckoutSessionToken } from '../lib/sessionToken'
 
 /** Optimistic-lock resource kind every mutating session command pairs with the session id (C20). */
@@ -318,6 +318,8 @@ export type CheckoutSessionUpdateCommandInput = SessionScope & {
   step?: CheckoutSessionStep
   /** `POST /sessions/current/delivery`: the selected method and its quoted totals. */
   delivery?: CheckoutSessionDeliverySelection
+  /** `POST /sessions/current/step` to `review`: totals re-priced from the stored method (§5.2). */
+  quotedTotals?: { value: StoredQuotedTotals; pricedAgainstUpdatedAt: string }
 }
 
 export type CheckoutSessionUpdateResult = { session: CheckoutSession }
@@ -374,6 +376,39 @@ function assertPricedAgainstCurrent(row: CheckoutSession, pricedAgainstUpdatedAt
   throw new CrudHttpError(409, buildOptimisticLockConflictBody(current, expected ?? pricedAgainstUpdatedAt))
 }
 
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right))
+    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(',')}}`
+  }
+  return JSON.stringify(value ?? null)
+}
+
+/**
+ * §5.2 address change: a different shipping address drops the method and the totals priced for
+ * the old one, and a session past `delivery` goes back to it. Billing changes do not count.
+ */
+function invalidateDeliveryOnAddressChange(
+  row: CheckoutSession,
+  patch: CheckoutSessionUpdateInput,
+  previousShippingAddress: unknown,
+): string[] {
+  if (patch.shippingAddress === undefined || !row.shippingMethod) return []
+  if (canonicalJson(previousShippingAddress) === canonicalJson(row.shippingAddress)) return []
+  row.shippingMethod = null
+  row.quotedTotals = null
+  row.invalidationReason = 'address_changed'
+  return ['shippingMethod', 'quotedTotals']
+}
+
+function stepAfterAddressChange(row: CheckoutSession): CheckoutSessionStep | undefined {
+  const deliveryIndex = CHECKOUT_SESSION_STEPS.indexOf('delivery')
+  return CHECKOUT_SESSION_STEPS.indexOf(row.step) > deliveryIndex ? 'delivery' : undefined
+}
+
 function applyDeliverySelection(row: CheckoutSession, delivery: CheckoutSessionDeliverySelection): void {
   row.shippingMethod = delivery.shippingMethod
   row.quotedTotals = delivery.quotedTotals
@@ -419,18 +454,36 @@ const updateSessionCommand: CommandHandler<CheckoutSessionUpdateCommandInput, Ch
         request: ctx.request ?? null,
       })
       assertPricedAgainstCurrent(row, input.delivery?.pricedAgainstUpdatedAt)
+      assertPricedAgainstCurrent(row, input.quotedTotals?.pricedAgainstUpdatedAt)
+      const previousShippingAddress = row.shippingAddress ?? null
       const changedKeys = applySessionPatch(row, input.patch)
+      const invalidatedKeys = invalidateDeliveryOnAddressChange(row, input.patch, previousShippingAddress)
+      changedKeys.push(...invalidatedKeys)
       if (input.delivery) applyDeliverySelection(row, input.delivery)
       const fromStep = row.step
-      const toStep = input.step
+      const toStep = input.step ?? (invalidatedKeys.length > 0 ? stepAfterAddressChange(row) : undefined)
       if (toStep !== undefined) {
         const { incomplete } = validateStepMove(row, toStep)
         if (incomplete.length > 0) throw stepsIncompleteError(incomplete)
       }
       const stepChanged = toStep !== undefined && toStep !== fromStep
       if (stepChanged) row.step = toStep
-      if (changedKeys.length === 0 && !stepChanged && !input.delivery) return row
+      if (input.quotedTotals) {
+        row.quotedTotals = input.quotedTotals.value
+        row.invalidationReason = null
+      }
+      if (changedKeys.length === 0 && !stepChanged && !input.delivery && !input.quotedTotals) return row
       await tx.flush()
+      const repricedPromotionIds = input.quotedTotals?.value.appliedPromotionIds ?? []
+      if (repricedPromotionIds.length > 0) {
+        await writeSessionEvent(tx, {
+          ...scope,
+          sessionId: row.id,
+          kind: 'promotions_evaluated',
+          actor: 'system',
+          payload: { promotionIds: repricedPromotionIds },
+        })
+      }
       if (input.delivery) {
         await writeSessionEvent(tx, {
           ...scope,

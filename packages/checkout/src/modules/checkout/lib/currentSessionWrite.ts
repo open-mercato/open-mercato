@@ -26,7 +26,7 @@ import { toCheckoutSessionView } from './sessionView'
 const MUTATE_SESSION_NAMESPACE = 'checkout-session-mutate'
 const MUTATE_IP_NAMESPACE = 'checkout-session-mutate-ip'
 
-type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
+export type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
 
 /** Buyer routes carry no staff auth; the command context is scoped to the session's organization. */
 export function buildBuyerCommandContext(

@@ -636,6 +636,111 @@ describe('checkout.session.update — delivery selection (§5.3, §5.4)', () => 
   })
 })
 
+describe('checkout.session.update — §5.2 invalidation and review entry', () => {
+  const address = { addressLine1: 'Main St 1', city: 'Warsaw', postalCode: '00-001', country: 'PL' }
+  const moved = { ...address, postalCode: '00-002' }
+  const eur = (amount: string) => ({ amount, currencyCode: 'EUR', currencyDecimalPlaces: 2 })
+  const shippingMethod = {
+    deliveryMethodCode: 'flat_rate', providerKey: null, serviceCode: null, label: 'Standard delivery',
+    cost: eur('10'), estimatedDays: null, quotedAt: '2026-12-22T10:00:00.000Z', source: 'flat_rate', taxRate: null,
+  }
+  const quotedTotals = {
+    goodsGross: eur('123'), deliveryCost: eur('10'), deliveryDiscount: eur('0'), payableGross: eur('133'),
+    currencyCode: 'EUR', appliedPromotionIds: [] as string[], cartUpdatedAt: '2026-12-22T09:00:00.000Z', evaluatedAt: '2026-12-22T10:00:00.000Z',
+  }
+  const ready = { email: 'buyer@example.com', shippingAddress: address, billingSameAsShipping: true, shippingMethod, quotedTotals, paymentMethodCode: 'stripe' }
+
+  it.each(['payment', 'review'])('a new shipping address at %s clears the method and totals and moves back to delivery', async (step) => {
+    const row = seedSession({ status: 'open', step, ...ready })
+
+    const { session } = await updateSessionCommand.execute(
+      { sessionId: row.id, ...scope, patch: { shippingAddress: moved } },
+      makeCtx(makeEm()),
+    )
+
+    expect(session).toEqual(expect.objectContaining({
+      shippingAddress: moved, shippingMethod: null, quotedTotals: null, invalidationReason: 'address_changed', step: 'delivery',
+    }))
+    expect(events).toEqual([
+      expect.objectContaining({ kind: 'field_updated', payload: { changedKeys: ['shippingAddress', 'shippingMethod', 'quotedTotals'] } }),
+      expect.objectContaining({ kind: 'step_entered', payload: { fromStep: step, toStep: 'delivery' } }),
+    ])
+    expect(mockEmitCheckoutEvent).toHaveBeenCalledWith('checkout.session.stepChanged', expect.objectContaining({ fromStep: step, toStep: 'delivery' }))
+  })
+
+  it('keeps the step of a session at addresses or delivery', async () => {
+    for (const step of ['addresses', 'delivery']) {
+      const row = seedSession({ status: 'open', step, ...ready })
+      const { session } = await updateSessionCommand.execute({ sessionId: row.id, ...scope, patch: { shippingAddress: moved } }, makeCtx(makeEm()))
+      expect(session.step).toBe(step)
+      expect(session.invalidationReason).toBe('address_changed')
+    }
+    expect(mockEmitCheckoutEvent).not.toHaveBeenCalled()
+  })
+
+  it('keeps the method for the same address in another key order, a billing-only change, or no method selected', async () => {
+    const reordered = { country: 'PL', postalCode: '00-001', city: 'Warsaw', addressLine1: 'Main St 1' }
+    const same = seedSession({ status: 'open', step: 'review', ...ready })
+    await updateSessionCommand.execute({ sessionId: same.id, ...scope, patch: { shippingAddress: reordered } }, makeCtx(makeEm()))
+    expect(same.shippingMethod).toEqual(shippingMethod)
+    expect(same.step).toBe('review')
+
+    const billing = seedSession({ status: 'open', step: 'review', ...ready })
+    await updateSessionCommand.execute({ sessionId: billing.id, ...scope, patch: { billingAddress: moved, billingSameAsShipping: false } }, makeCtx(makeEm()))
+    expect(billing.shippingMethod).toEqual(shippingMethod)
+    expect(billing.quotedTotals).toEqual(quotedTotals)
+
+    const none = seedSession({ status: 'open', step: 'delivery', email: 'buyer@example.com', shippingAddress: address })
+    await updateSessionCommand.execute({ sessionId: none.id, ...scope, patch: { shippingAddress: moved } }, makeCtx(makeEm()))
+    expect(none.invalidationReason).toBeUndefined()
+  })
+
+  it('review entry stores the re-priced totals, clears the reason and moves to review', async () => {
+    const row = seedSession({ status: 'open', step: 'payment', ...ready, quotedTotals: null, invalidationReason: 'cart_changed' })
+    const repriced = { ...quotedTotals, appliedPromotionIds: ['promo-free'] }
+
+    const { session } = await updateSessionCommand.execute(
+      { sessionId: row.id, ...scope, patch: {}, step: 'review', quotedTotals: { value: repriced, pricedAgainstUpdatedAt: '2026-12-14T09:00:00.000Z' } },
+      makeCtx(makeEm()),
+    )
+
+    expect(session).toEqual(expect.objectContaining({ step: 'review', quotedTotals: repriced, invalidationReason: null }))
+    expect(events.map((event) => event.kind)).toEqual(['promotions_evaluated', 'step_entered'])
+  })
+
+  it('review entry while already at review still stores the totals', async () => {
+    const row = seedSession({ status: 'open', step: 'review', ...ready, quotedTotals: null, invalidationReason: 'cart_changed' })
+    const em = makeEm()
+
+    await updateSessionCommand.execute(
+      { sessionId: row.id, ...scope, patch: {}, step: 'review', quotedTotals: { value: quotedTotals, pricedAgainstUpdatedAt: '2026-12-14T09:00:00.000Z' } },
+      makeCtx(em),
+    )
+
+    expect(row.quotedTotals).toEqual(quotedTotals)
+    expect(row.invalidationReason).toBeNull()
+    expect(em.flush).toHaveBeenCalled()
+  })
+
+  it('review entry without a method still answers 422 steps_incomplete', async () => {
+    const row = seedSession({ status: 'open', step: 'delivery', email: 'buyer@example.com', shippingAddress: address, billingSameAsShipping: true })
+
+    await expect(updateSessionCommand.execute({ sessionId: row.id, ...scope, patch: {}, step: 'review' }, makeCtx(makeEm())))
+      .rejects.toEqual(expect.objectContaining({ status: 422, body: expect.objectContaining({ details: { steps: ['delivery', 'payment'] } }) }))
+  })
+
+  it('refuses re-priced totals computed against an older session version', async () => {
+    const row = seedSession({ status: 'open', step: 'payment', ...ready, quotedTotals: null, updatedAt: new Date('2026-12-14T09:01:00.000Z') })
+
+    await expect(updateSessionCommand.execute(
+      { sessionId: row.id, ...scope, patch: {}, step: 'review', quotedTotals: { value: quotedTotals, pricedAgainstUpdatedAt: '2026-12-14T09:00:00.000Z' } },
+      makeCtx(makeEm()),
+    )).rejects.toEqual(expect.objectContaining({ status: 409, body: expect.objectContaining({ code: 'optimistic_lock_conflict' }) }))
+    expect(row.step).toBe('payment')
+    expect(row.quotedTotals).toBeNull()
+  })
+})
+
 describe('checkout.session.cancel', () => {
   it.each(['open', 'awaiting_approval'])('cancels a %s session and emits checkout.session.cancelled once', async (status) => {
     const row = seedSession({ status })

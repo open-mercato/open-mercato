@@ -67,6 +67,7 @@ let cartView: Row | null
 let runAfterSuccess: jest.Mock
 let trustProxyDepth: number
 let storeContextService: Record<string, unknown> | undefined
+let sqlExecute: jest.Mock
 
 function sessionRow(overrides: Row = {}): Row {
   return {
@@ -100,6 +101,7 @@ function sessionRow(overrides: Row = {}): Row {
 function makeContainer() {
   const em = {
     fork: (): unknown => em,
+    execute: sqlExecute,
     findOne: jest.fn(async (_entity: unknown, where: Row) => {
       const row = sessions.find((entry) => entry.tokenHash === where.tokenHash && entry.deletedAt == null)
       return row ? { id: row.id, tenantId: row.tenantId, organizationId: row.organizationId, cartId: row.cartId } : null
@@ -150,7 +152,8 @@ beforeEach(() => {
   limiterRegistered = true
   trustProxyDepth = 1
   storeContextService = undefined
-  cartView = { customerUserId: null, status: 'active' }
+  sqlExecute = jest.fn(async () => ({ affectedRows: 1 }))
+  cartView = { customerUserId: null, status: 'active', updatedAt: '2026-12-18T09:00:00.000Z' }
   cartService = {
     getCheckoutView: jest.fn(async () => cartView),
     resolveCheckoutCartByToken: jest.fn(async ({ token }: { token: string }) =>
@@ -323,6 +326,39 @@ describe('GET /api/checkout/sessions/current', () => {
     expect((await get()).status).toBe(503)
   })
 
+  const eur = (amount: string) => ({ amount, currencyCode: 'EUR', currencyDecimalPlaces: 2 })
+  const storedTotals = (cartUpdatedAt: string) => ({
+    goodsGross: eur('123'), deliveryCost: eur('10'), deliveryDiscount: eur('0'), payableGross: eur('133'),
+    currencyCode: 'EUR', appliedPromotionIds: [], cartUpdatedAt, evaluatedAt: '2026-12-18T09:10:00.000Z',
+  })
+
+  it('clears totals priced against an older cart version in one conditional update and shows the cleared state', async () => {
+    sessions = [sessionRow({ quotedTotals: storedTotals('2026-12-18T08:00:00.000Z') })]
+
+    const body = await (await get()).json()
+
+    expect(body.session.quotedTotals).toBeNull()
+    expect(body.session.invalidation).toEqual({ reason: 'cart_changed' })
+    expect(body.session.updatedAt).toBe('2026-12-18T09:30:00.000Z')
+    expect(sqlExecute).toHaveBeenCalledTimes(1)
+    const [sql, params, method] = sqlExecute.mock.calls[0] as [string, unknown[], string]
+    expect(sql).toMatch(/set quoted_totals = null, invalidation_reason = 'cart_changed'/)
+    expect(sql).toMatch(/quoted_totals->>'cartUpdatedAt' = \?/)
+    expect(sql).not.toMatch(/updated_at/)
+    expect(params).toEqual([SESSION_ID, TENANT_ID, ORG_ID, '2026-12-18T08:00:00.000Z'])
+    expect(method).toBe('run')
+  })
+
+  it('leaves totals of the live cart version alone', async () => {
+    sessions = [sessionRow({ quotedTotals: storedTotals('2026-12-18T09:00:00.000Z') })]
+
+    const body = await (await get()).json()
+
+    expect(body.session.quotedTotals).toEqual(expect.objectContaining({ payableGross: { amount: '133', currencyCode: 'EUR' } }))
+    expect(body.session.invalidation).toBeNull()
+    expect(sqlExecute).not.toHaveBeenCalled()
+  })
+
   it('is limited at 120/min per session by the token hash, and fails open without a limiter', async () => {
     await get()
     expect(consume.mock.calls[0][0]).toBe(`checkout-session-other-get:session:${hashCheckoutSessionToken(TOKEN)}`)
@@ -471,6 +507,51 @@ describe('POST /api/checkout/sessions/current/step', () => {
       message: 't(checkout.sessions.errors.steps_incomplete)',
       details: { steps: ['contact', 'addresses'] },
     })
+  })
+})
+
+describe('POST /api/checkout/sessions/current/step to review (§5.2 review entry)', () => {
+  const address = { addressLine1: 'Main St 1', city: 'Warsaw', postalCode: '00-001', country: 'PL' }
+  const shippingMethod = {
+    deliveryMethodCode: 'flat_rate', providerKey: null, serviceCode: null, label: 'Standard delivery',
+    cost: { amount: '10', currencyCode: 'EUR', currencyDecimalPlaces: 2 }, estimatedDays: null,
+    quotedAt: '2026-12-18T09:10:00.000Z', source: 'flat_rate', taxRate: null,
+  }
+  const pricingInput = {
+    lines: [{ cartLineId: 'line-1', snapshot: { kind: 'product', productId: 'product-1', productVariantId: null, name: 'Widget', quantity: 1, currencyCode: 'EUR', unitPriceNet: 100, unitPriceGross: 123, taxRate: 23 } }],
+    adjustments: [],
+    totals: { grandTotalGrossAmount: 123, grandTotalGrossAmountExact: '123.00' },
+    currencyCode: 'EUR',
+    updatedAt: '2026-12-18T09:00:00.000Z',
+    promotion: { items: [], buyer: { customerId: null, customerIds: [], customerGroupIds: [] }, codes: [] },
+  }
+  const toReview = () => stepCurrent(request('/current/step', { method: 'POST', headers: withToken(), body: { to: 'review' } }))
+
+  it('re-prices from the stored method and sends the totals with the session version', async () => {
+    sessions = [sessionRow({ step: 'payment', shippingAddress: address, billingSameAsShipping: true, shippingMethod, paymentMethodCode: 'stripe' })]
+    cartService = { ...cartService, getCheckoutPricingInput: jest.fn(async () => pricingInput) }
+
+    expect((await toReview()).status).toBe(200)
+
+    const input = (execute.mock.calls[0][1] as { input: Record<string, unknown> }).input
+    expect(input).toMatchObject({ step: 'review', patch: {} })
+    expect(input.quotedTotals).toEqual({
+      value: expect.objectContaining({
+        goodsGross: { amount: '123', currencyCode: 'EUR', currencyDecimalPlaces: 2 },
+        deliveryCost: { amount: '10', currencyCode: 'EUR', currencyDecimalPlaces: 2 },
+        payableGross: { amount: '133', currencyCode: 'EUR', currencyDecimalPlaces: 2 },
+        cartUpdatedAt: '2026-12-18T09:00:00.000Z',
+      }),
+      pricedAgainstUpdatedAt: '2026-12-18T09:30:00.000Z',
+    })
+  })
+
+  it('sends no totals without a stored method, so the command answers 422', async () => {
+    sessions = [sessionRow({ step: 'delivery', shippingAddress: address, billingSameAsShipping: true })]
+
+    await toReview()
+
+    expect((execute.mock.calls[0][1] as { input: Record<string, unknown> }).input).not.toHaveProperty('quotedTotals')
   })
 })
 
