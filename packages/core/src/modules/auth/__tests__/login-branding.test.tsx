@@ -24,7 +24,9 @@ jest.mock('next/image', () => ({
 
 jest.mock('next/link', () => ({
   __esModule: true,
-  default: ({ href, children, ...rest }: any) => <a href={typeof href === 'string' ? href : '#'} {...rest}>{children}</a>,
+  default: ({ prefetch, ...props }: React.ComponentProps<'a'> & { prefetch?: boolean }) => (
+    <a {...props} data-prefetch={String(prefetch)} />
+  ),
 }))
 
 jest.mock('@open-mercato/ui/frontend/LanguageSwitcher', () => ({
@@ -72,6 +74,14 @@ describe('LoginPage branding prop', () => {
     const logo = screen.getByAltText('Open Mercato logo')
     expect(logo).toHaveAttribute('src', '/open-mercato.svg')
     expect(screen.getByText('Open Mercato')).toBeInTheDocument()
+  })
+
+  it('loads recovery and legal pages only when a visitor follows their links', async () => {
+    await act(async () => { render(<LoginPage />) })
+    for (const href of ['/reset', '/terms', '/privacy']) {
+      const link = screen.getAllByRole('link').find(anchor => anchor.getAttribute('href') === href)
+      expect(link).toHaveAttribute('data-prefetch', 'false')
+    }
   })
 
   it('renders tenant productName and light/dark logos with unoptimized when branding is supplied', async () => {

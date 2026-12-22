@@ -94,6 +94,7 @@ export function GlobalNoticeBars() {
                 <Link
                   className="flex items-center justify-between gap-2 rounded-b-md border-t border-border px-4 py-3 text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:shadow-focus"
                   href="/privacy"
+                  prefetch={false}
                 >
                   {t('common.privacy')}
                   <ChevronRight className="size-4" aria-hidden />
