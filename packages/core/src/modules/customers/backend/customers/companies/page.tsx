@@ -217,15 +217,33 @@ function mapApiItem(item: Record<string, unknown>): CompanyRow | null {
   }, item)
 }
 
+type CompaniesListState = {
+  scopeVersion: number | null
+  rows: CompanyRow[]
+  total: number
+  totalPages: number
+  totalIsCapped: boolean
+  cacheStatus: 'hit' | 'miss' | null
+  loadError: string | null
+  isLoading: boolean
+}
+
+const EMPTY_COMPANIES_LIST: CompaniesListState = {
+  scopeVersion: null,
+  rows: [],
+  total: 0,
+  totalPages: 1,
+  totalIsCapped: false,
+  cacheStatus: null,
+  loadError: null,
+  isLoading: true,
+}
+
 export default function CustomersCompaniesPage() {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
-  const [rows, setRows] = React.useState<CompanyRow[]>([])
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(20)
   const [sorting, setSorting] = React.useState<SortingState>([])
-  const [total, setTotal] = React.useState(0)
-  const [totalPages, setTotalPages] = React.useState(1)
-  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const [search, setSearch] = React.useState(() => searchParams?.get('search')?.trim() ?? '')
@@ -266,12 +284,12 @@ export default function CustomersCompaniesPage() {
     filterPanel.clear()
     setPage(1)
   }, [filterPanel])
-  const [isLoading, setIsLoading] = React.useState(true)
-  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
-  const [cacheStatus, setCacheStatus] = React.useState<'hit' | 'miss' | null>(null)
   const [dictionaryMaps, setDictionaryMaps] = React.useState<Record<DictionaryKindKey, DictionaryMap>>(createEmptyCustomerDictionaryMaps())
   const scopeVersion = useOrganizationScopeVersion()
+  const [list, setList] = React.useState(EMPTY_COMPANIES_LIST)
+  const { rows, total, totalPages, totalIsCapped, cacheStatus, isLoading, loadError } =
+    list.scopeVersion === scopeVersion ? list : EMPTY_COMPANIES_LIST
   const queryClient = useQueryClient()
   const t = useT()
   const router = useRouter()
@@ -358,7 +376,7 @@ export default function CustomersCompaniesPage() {
     }
   }, [queryClient, scopeVersion, reloadToken, dictionaryAttempt])
 
-  const { data: fieldDefinitions, isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefinitionsPayload(
+  const { data: fieldDefinitions, refetch: refetchCustomFieldDefs } = useCustomFieldDefinitionsPayload(
     FIELD_DEFINITION_ENTITY_IDS,
   )
   const customFieldDefs = fieldDefinitions?.items ?? EMPTY_CUSTOM_FIELD_DEFINITIONS
@@ -444,40 +462,39 @@ export default function CustomersCompaniesPage() {
   React.useEffect(() => {
     let cancelled = false
     async function load() {
-      setIsLoading(true)
-      setCacheStatus(null)
+      setList((previous) => ({
+        ...(previous.scopeVersion === scopeVersion ? previous : EMPTY_COMPANIES_LIST),
+        scopeVersion,
+        isLoading: true,
+        cacheStatus: null,
+      }))
+      function showLoadError(message: string) {
+        flash(message, 'error')
+        setList((previous) => ({ ...previous, isLoading: false, loadError: message }))
+      }
       try {
         const call = await apiCall<CompaniesResponse>(`/api/customers/companies?${queryParams}`)
+        if (cancelled) return
         if (!call.ok) {
           const errorPayload = call.result as { error?: string } | undefined
-          const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('customers.companies.list.error.load')
-          flash(message, 'error')
-          if (!cancelled) {
-            setCacheStatus(null)
-            setLoadError(message)
-          }
+          showLoadError(typeof errorPayload?.error === 'string' ? errorPayload.error : t('customers.companies.list.error.load'))
           return
         }
         const payload = call.result ?? {}
-        if (cancelled) return
-        setLoadError(null)
-        setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
-        setRows(items.map((item) => mapApiItem(item as Record<string, unknown>)).filter((row): row is CompanyRow => !!row))
-        setTotal(typeof payload.total === 'number' ? payload.total : items.length)
-        setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : 1)
-        setTotalIsCapped(payload?.totalIsCapped === true)
+        setList({
+          scopeVersion,
+          isLoading: false,
+          loadError: null,
+          cacheStatus: call.cacheStatus ?? null,
+          rows: items.map((item) => mapApiItem(item as Record<string, unknown>)).filter((row): row is CompanyRow => !!row),
+          total: typeof payload.total === 'number' ? payload.total : items.length,
+          totalPages: typeof payload.totalPages === 'number' ? payload.totalPages : 1,
+          totalIsCapped: payload?.totalIsCapped === true,
+        })
       } catch (err) {
-        if (!cancelled) {
-          setCacheStatus(null)
-          const message = err instanceof Error && !(err instanceof TypeError)
-            ? err.message
-            : t('customers.companies.list.error.load')
-          flash(message, 'error')
-          setLoadError(message)
-        }
-      } finally {
-        if (!cancelled) setIsLoading(false)
+        if (cancelled) return
+        showLoadError(err instanceof Error && !(err instanceof TypeError) ? err.message : t('customers.companies.list.error.load'))
       }
     }
     load()
@@ -517,15 +534,18 @@ export default function CustomersCompaniesPage() {
           retryLastMutation: retrySingleMutation,
         },
       })
-      setRows((prev) => prev.filter((row) => row.id !== company.id))
-      setTotal((prev) => Math.max(prev - 1, 0))
+      setList((previous) => previous.scopeVersion === scopeVersion ? {
+        ...previous,
+        rows: previous.rows.filter((row) => row.id !== company.id),
+        total: Math.max(0, previous.total - 1),
+      } : previous)
       handleRefresh()
       flash(t('customers.companies.list.deleteSuccess'), 'success')
     } catch (err) {
       const message = err instanceof Error ? err.message : t('customers.companies.list.deleteError')
       flash(message, 'error')
     }
-  }, [confirm, handleRefresh, retrySingleMutation, runSingleMutation, singleMutationContextId, t])
+  }, [confirm, handleRefresh, retrySingleMutation, runSingleMutation, scopeVersion, singleMutationContextId, t])
 
   const handleBulkDelete = React.useCallback(async (selectedRows: CompanyRow[]) => {
     const confirmed = await confirm({
@@ -570,8 +590,11 @@ export default function CustomersCompaniesPage() {
 
     if (succeeded.length > 0) {
       const succeededIds = new Set(succeeded.map((r) => r.id))
-      setRows((prev) => prev.filter((r) => !succeededIds.has(r.id)))
-      setTotal((prev) => Math.max(0, prev - succeeded.length))
+      setList((previous) => previous.scopeVersion === scopeVersion ? {
+        ...previous,
+        rows: previous.rows.filter((row) => !succeededIds.has(row.id)),
+        total: Math.max(0, previous.total - succeeded.length),
+      } : previous)
       setReloadToken((prev) => prev + 1)
       if (succeeded.length > 1) {
         coalesceLastOperations(succeeded.length, {
@@ -609,7 +632,7 @@ export default function CustomersCompaniesPage() {
     }
 
     return succeeded.length > 0
-  }, [bulkMutationContextId, confirm, retryBulkMutation, runBulkMutation, t])
+  }, [bulkMutationContextId, confirm, retryBulkMutation, runBulkMutation, t, scopeVersion])
 
   const columns = React.useMemo<ColumnDef<CompanyRow>[]>(() => {
     const noValue = <span className="text-muted-foreground text-sm">{t('customers.companies.list.noValue')}</span>
@@ -1072,7 +1095,7 @@ export default function CustomersCompaniesPage() {
           )}
           virtualized
           pagination={{ page, pageSize, total, totalPages, totalIsCapped, onPageChange: setPage, pageSizeOptions: [10, 25, 50, 100], onPageSizeChange: handlePageSizeChange, cacheStatus }}
-          isLoading={isLoading || customFieldDefsLoading}
+          isLoading={isLoading}
         />
         <AdvancedFilterPanel
           fields={advancedFilterFields}

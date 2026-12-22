@@ -35,6 +35,7 @@ let mockUseRealCustomFields = false
 let mockScopeVersion = 1
 let mockProductEvent: (() => void) | undefined
 const columnSnapshots: string[][] = []
+const mockTableRender = jest.fn<void, [Record<string, unknown>]>()
 
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -66,6 +67,7 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 
 jest.mock('@open-mercato/ui/backend/DataTable', () => {
   const DataTable = (props: Record<string, unknown>) => {
+    mockTableRender(props)
     dataTablePropsCapture.current = props
     columnSnapshots.push((props.columns as Array<{ accessorKey?: string; id?: string }>).map((column) => column.accessorKey ?? column.id ?? ''))
     return <div data-testid="data-table" />
@@ -266,6 +268,7 @@ describe('customer list URL search state', () => {
     mockScopeVersion = 1
     mockProductEvent = undefined
     columnSnapshots.length = 0
+    mockTableRender.mockClear()
     readDefinitionsMock.mockReset()
     apiCallMock.mockReset()
     replaceMock.mockReset()
@@ -361,6 +364,33 @@ describe('customer list URL search state', () => {
     ])))
   })
 
+  it('hides previous rows immediately on scope changes and ignores late responses', async () => {
+    mockCustomFieldDefsLoading = true
+    let finishPreviousRequest!: (response: unknown) => void
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (!url.startsWith('/api/customers/companies?')) return { ok: true, result: {} }
+      if (mockScopeVersion === 1) return { ok: true, result: { items: [{ id: 'previous-company' }], total: 17 } }
+      if (mockScopeVersion === 2) return new Promise((resolve) => { finishPreviousRequest = resolve })
+      return { ok: false, result: { error: 'Current list unavailable' } }
+    })
+    const view = renderWithProviders(<CustomersCompaniesPage />)
+    await waitFor(() => expect(dataTablePropsCapture.current?.data).toEqual([expect.objectContaining({ id: 'previous-company' })]))
+    mockTableRender.mockClear()
+    mockScopeVersion = 2
+    view.rerender(<CustomersCompaniesPage />)
+    expect(mockTableRender.mock.calls[0]?.[0]).toMatchObject({ isLoading: true, data: [], error: null, pagination: { total: 0 } })
+    mockScopeVersion = 3
+    view.rerender(<CustomersCompaniesPage />)
+    await waitFor(() => expect(dataTablePropsCapture.current).toMatchObject({ isLoading: false, data: [], error: 'Current list unavailable' }))
+    await act(async () => finishPreviousRequest({ ok: true, result: { items: [{ id: 'outdated-company' }] } }))
+    expect(dataTablePropsCapture.current).toMatchObject({ data: [], error: 'Current list unavailable' })
+    mockTableRender.mockClear()
+    mockScopeVersion = 4
+    view.rerender(<CustomersCompaniesPage />)
+    expect(mockTableRender.mock.calls[0]?.[0]).toMatchObject({ isLoading: true, data: [], error: null })
+    await waitFor(() => expect(dataTablePropsCapture.current?.isLoading).toBe(false))
+  })
+
   it('does not reuse the previous scope definitions while a different scope loads', async () => {
     mockUseRealCustomFields = true
     readDefinitionsMock.mockResolvedValueOnce({ items: [{ key: 'private_scope_one', kind: 'text', label: 'Scope one' }] })
@@ -373,7 +403,7 @@ describe('customer list URL search state', () => {
     rerender(<CustomersCompaniesPage />)
     await waitFor(() => expect(readDefinitionsMock).toHaveBeenCalledTimes(2))
     expect(columnSnapshots.at(-1)).not.toContain('cf_private_scope_one')
-    expect(dataTablePropsCapture.current?.isLoading).toBe(true)
+    expect(dataTablePropsCapture.current?.isLoading).toBe(false)
     await act(async () => { finishScopeChange({ items: [{ key: 'scope_two', kind: 'text', label: 'Scope two' }] }) })
     await waitFor(() => expect(columnSnapshots.at(-1)).toContain('cf_scope_two'))
   })
@@ -462,11 +492,11 @@ describe('customer list URL search state', () => {
   })
 
   it.each([
-    ['people', CustomersPeoplePage],
-    ['companies', CustomersCompaniesPage],
-    ['deals', CustomersDealsPage],
-    ['products', ProductsDataTable],
-  ] as const)('keeps the %s list loading until custom-field columns resolve', async (listName, CustomersListPage) => {
+    ['people', CustomersPeoplePage, true],
+    ['companies', CustomersCompaniesPage, false],
+    ['deals', CustomersDealsPage, true],
+    ['products', ProductsDataTable, true],
+  ] as const)('hydrates %s custom columns with the expected initial loading state', async (listName, CustomersListPage, loadingUntilDefinitions) => {
     activePathname = `/backend/customers/${listName}`
     activeQuery = ''
     mockCustomFieldDefsLoading = true
@@ -484,7 +514,7 @@ describe('customer list URL search state', () => {
     await waitFor(() => expect(dataTablePropsCapture.current?.data).toEqual([
       expect.objectContaining({ id: 'customer-1' }),
     ]))
-    expect(dataTablePropsCapture.current?.isLoading).toBe(true)
+    expect(dataTablePropsCapture.current?.isLoading).toBe(loadingUntilDefinitions)
 
     mockCustomFieldDefs = [{ key: 'priority', kind: 'text', label: 'Priority' }]
     mockCustomFieldDefsLoading = false

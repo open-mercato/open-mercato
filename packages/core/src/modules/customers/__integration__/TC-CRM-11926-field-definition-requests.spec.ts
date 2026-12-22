@@ -70,6 +70,34 @@ test.describe('TC-CRM-11926: list custom-field definition requests', () => {
     })
   }
 
+  test('Companies shows the matching row while custom-field definitions are pending', async ({ page, request }) => {
+    const token = await authenticateCrm(page, request)
+    const marker = `CrmPendingFields${randomUUID().replaceAll('-', '')}`
+    const id = await createCompanyFixture(request, token, marker)
+    const releaseDefinitions = Promise.withResolvers<void>()
+    const matchesDefinitions = (url: URL) => isDefinitionRead(url, 'customers:customer_company_profile')
+
+    try {
+      await page.route(matchesDefinitions, async (route) => {
+        await releaseDefinitions.promise
+        await route.continue()
+      })
+      const definitionsRequested = page.waitForRequest((req) => matchesDefinitions(new URL(req.url())))
+      await page.goto(`/backend/customers/companies?search=${encodeURIComponent(marker)}`, { waitUntil: 'domcontentloaded' })
+      await definitionsRequested
+      const row = page.getByRole('row').filter({ hasText: marker })
+      await expect(row).toBeVisible()
+
+      const definitionsLoaded = page.waitForResponse((response) => matchesDefinitions(new URL(response.url())) && response.ok())
+      releaseDefinitions.resolve()
+      await (await definitionsLoaded).finished()
+      await expect(row).toBeVisible()
+    } finally {
+      releaseDefinitions.resolve()
+      await deleteEntityIfExists(request, token, '/api/customers/companies', id)
+    }
+  })
+
   test('Companies displays a failed list read and recovers after refresh', async ({ page, request }) => {
     const token = await authenticateCrm(page, request)
     const marker = `CrmError${randomUUID().replaceAll('-', '')}`
