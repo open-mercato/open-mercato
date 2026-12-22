@@ -410,6 +410,7 @@ export function SalesShipmentsSection({
         variant: 'default',
       })
       if (!confirmed) return
+      let deletedOk = false
       try {
         const deletePayload = {
           id: shipment.id,
@@ -417,24 +418,31 @@ export function SalesShipmentsSection({
           organizationId: resolvedOrganizationId,
           tenantId: resolvedTenantId,
         }
-        const result = await runDocumentMutation(
-          () => withScopedApiRequestHeaders(
-            // The server guards the PARENT order's aggregate version (Gap B), so
-            // send the order's `updated_at`, not the shipment row's.
-            buildOptimisticLockHeader(salesDocumentMutationVersion({ kind: 'order', id: orderId, updatedAt: documentUpdatedAt }, t)),
-            () =>
-              deleteCrud('sales/shipments', {
-                body: deletePayload,
-                errorMessage: t('sales.documents.shipments.errorDelete', 'Failed to delete shipment.'),
-              })
-          ),
+        await runDocumentMutation(
+          async () => {
+            const result = await withScopedApiRequestHeaders(
+              // The server guards the PARENT order's aggregate version (Gap B), so
+              // send the order's `updated_at`, not the shipment row's.
+              buildOptimisticLockHeader(salesDocumentMutationVersion({ kind: 'order', id: orderId, updatedAt: documentUpdatedAt }, t)),
+              () =>
+                deleteCrud('sales/shipments', {
+                  body: deletePayload,
+                  errorMessage: t('sales.documents.shipments.errorDelete', 'Failed to delete shipment.'),
+                })
+            )
+            deletedOk = Boolean(result.ok)
+            return result
+          },
           deletePayload,
+          {
+            onSuccess: async () => {
+              if (!deletedOk) return
+              await loadShipments()
+              if (onDocumentChanged) await onDocumentChanged()
+              emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
+            },
+          },
         )
-        if (result.ok) {
-          await loadShipments()
-          if (onDocumentChanged) await onDocumentChanged()
-          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
-        }
       } catch (err) {
         if (handleSectionMutationError(err, t, () => {
           void loadShipments()

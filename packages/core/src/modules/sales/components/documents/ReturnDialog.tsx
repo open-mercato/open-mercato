@@ -130,10 +130,14 @@ export function ReturnDialog({ open, orderId, lines, documentUpdatedAt, recurren
           return response.result?.id ?? null
         },
         { orderId, lines: linesForRequest, reason, notes },
+        {
+          onSuccess: async () => {
+            flash(t('sales.returns.created', 'Return created.'), 'success')
+            await onSaved()
+            onClose()
+          },
+        },
       )
-      flash(t('sales.returns.created', 'Return created.'), 'success')
-      await onSaved()
-      onClose()
     } catch (err) {
       if (handleSectionMutationError(err, t, () => void onSaved())) {
         onClose()

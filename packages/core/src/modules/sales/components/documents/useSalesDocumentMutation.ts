@@ -17,10 +17,15 @@ export function useSalesDocumentMutation(
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
   })
   const runDocumentMutation = React.useCallback(
-    <TResult,>(operation: () => Promise<TResult>, mutationPayload: Record<string, unknown>) =>
+    <TResult,>(
+      operation: () => Promise<TResult>,
+      mutationPayload: Record<string, unknown>,
+      mutationOptions?: { onSuccess?: () => void | Promise<void> },
+    ) =>
       runMutation({
         operation,
         mutationPayload,
+        ...(mutationOptions?.onSuccess ? { onSuccess: mutationOptions.onSuccess } : {}),
         context: {
           formId: contextId,
           resourceKind: `sales.${kind}`,

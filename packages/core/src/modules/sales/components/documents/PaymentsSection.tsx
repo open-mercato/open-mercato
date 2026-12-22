@@ -247,23 +247,31 @@ export function SalesDocumentPaymentsSection({
         organizationId: resolvedOrganizationId ?? undefined,
         tenantId: resolvedTenantId ?? undefined,
       }
+      let deletedOk = false
       try {
-        const result = await runDocumentMutation(
-          () => withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(salesDocumentMutationVersion({ kind: 'order', id: orderId, updatedAt: documentUpdatedAt }, t)),
-            () => deleteCrud<{ orderTotals?: PaymentTotals | null }>('sales/payments', {
-              body,
-              errorMessage: t('sales.documents.payments.errorDelete', 'Failed to delete payment.'),
-            }),
-          ),
+        await runDocumentMutation(
+          async () => {
+            const result = await withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(salesDocumentMutationVersion({ kind: 'order', id: orderId, updatedAt: documentUpdatedAt }, t)),
+              () => deleteCrud<{ orderTotals?: PaymentTotals | null }>('sales/payments', {
+                body,
+                errorMessage: t('sales.documents.payments.errorDelete', 'Failed to delete payment.'),
+              }),
+            )
+            deletedOk = Boolean(result.ok)
+            return result
+          },
           body,
+          {
+            onSuccess: async () => {
+              if (!deletedOk) return
+              await onTotalsChange?.()
+              flash(t('sales.documents.payments.deleted', 'Payment deleted.'), 'success')
+              await loadPayments()
+              emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
+            },
+          },
         )
-        if (result.ok) {
-          await onTotalsChange?.()
-          flash(t('sales.documents.payments.deleted', 'Payment deleted.'), 'success')
-          await loadPayments()
-          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
-        }
       } catch (err) {
         if (handleSectionMutationError(err, t, () => {
           void loadPayments()

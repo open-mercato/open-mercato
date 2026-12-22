@@ -111,7 +111,11 @@ describe('ReturnDialog error surfacing', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockHandleSectionMutationError.mockReturnValue(false)
-    mockRunMutation.mockImplementation(async (config: any) => config.operation())
+    mockRunMutation.mockImplementation(async (config: any) => {
+      const result = await config.operation()
+      await config.onSuccess?.()
+      return result
+    })
   })
 
   it('surfaces the server error reason instead of the generic fallback', async () => {

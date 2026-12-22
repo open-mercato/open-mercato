@@ -647,29 +647,40 @@ export function SalesDocumentItemsSection({
         variant: "destructive",
       });
       if (!confirmed) return;
+      let deletedOk = false;
       try {
-        const result = await runDocumentMutation(() => withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt }, t)),
-          () =>
-            deleteCrud(resourcePath, {
-              body: {
-                id: line.id,
-                [documentKey]: documentId,
-                organizationId: resolvedOrganizationId ?? undefined,
-                tenantId: resolvedTenantId ?? undefined,
-              },
-              errorMessage: t(
-                "sales.documents.items.errorDelete",
-                "Failed to delete line.",
-              ),
-            }),
-        ), { id: line.id, [documentKey]: documentId });
-        if (result.ok) {
-          flash(t("sales.documents.items.deleted", "Line removed."), "success");
-          await loadItems();
-          if (onDocumentChanged) await onDocumentChanged();
-          emitSalesDocumentTotalsRefresh({ documentId, kind });
-        }
+        await runDocumentMutation(
+          async () => {
+            const result = await withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt }, t)),
+              () =>
+                deleteCrud(resourcePath, {
+                  body: {
+                    id: line.id,
+                    [documentKey]: documentId,
+                    organizationId: resolvedOrganizationId ?? undefined,
+                    tenantId: resolvedTenantId ?? undefined,
+                  },
+                  errorMessage: t(
+                    "sales.documents.items.errorDelete",
+                    "Failed to delete line.",
+                  ),
+                }),
+            );
+            deletedOk = Boolean(result.ok);
+            return result;
+          },
+          { id: line.id, [documentKey]: documentId },
+          {
+            onSuccess: async () => {
+              if (!deletedOk) return;
+              flash(t("sales.documents.items.deleted", "Line removed."), "success");
+              await loadItems();
+              if (onDocumentChanged) await onDocumentChanged();
+              emitSalesDocumentTotalsRefresh({ documentId, kind });
+            },
+          },
+        );
       } catch (err) {
         if (handleSectionMutationError(err, t, () => {
           void loadItems();

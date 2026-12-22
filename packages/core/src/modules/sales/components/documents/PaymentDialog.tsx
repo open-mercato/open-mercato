@@ -561,6 +561,7 @@ export function PaymentDialog({
       if (Object.keys(customFields).length) payload.customFields = customFields
 
       const action = payment?.id ? updateCrud : createCrud
+      lastSavedTotalsRef.current = null
       const result = await withScopedApiRequestHeaders(
         // The server guards the PARENT order's aggregate version (Gap A) for
         // both create and update, so send the order's `updated_at`.
@@ -619,10 +620,11 @@ export function PaymentDialog({
           submitLabel={shortcutLabel}
           onSubmit={handleSubmit}
           onSubmitSuccess={async () => {
-            if (onSaved) {
-              await onSaved(lastSavedTotalsRef.current)
-            }
+            const totals = lastSavedTotalsRef.current
             lastSavedTotalsRef.current = null
+            if (onSaved) {
+              await onSaved(totals)
+            }
             onOpenChange(false)
           }}
           loadingMessage={t('sales.documents.payments.loading', 'Loading payments…')}

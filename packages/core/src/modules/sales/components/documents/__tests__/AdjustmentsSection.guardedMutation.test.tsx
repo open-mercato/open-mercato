@@ -4,7 +4,15 @@ import { act, render, waitFor } from '@testing-library/react'
 import { SalesDocumentAdjustmentsSection } from '../AdjustmentsSection'
 import type { AdjustmentSubmitPayload } from '../AdjustmentDialog'
 
-const mockRunDocumentMutation = jest.fn(async (operation: () => Promise<unknown>) => operation())
+const mockRunDocumentMutation = jest.fn(async (
+  operation: () => Promise<unknown>,
+  _payload?: Record<string, unknown>,
+  options?: { onSuccess?: () => Promise<void> | void },
+) => {
+  const result = await operation()
+  await options?.onSuccess?.()
+  return result
+})
 const mockCreateCrud = jest.fn(async () => ({ ok: true }))
 const mockUpdateCrud = jest.fn(async () => ({ ok: true }))
 const mockTranslate = (_key: string, fallback?: string) => fallback ?? _key
@@ -56,9 +64,13 @@ describe('quote adjustment aggregate session', () => {
       await submitAdjustment?.({ id, kind: 'shipping', label: 'Shipping', amountNet: 15, amountGross: 18.45 })
     })
     expect(mockRunDocumentMutation).toHaveBeenCalledTimes(1)
-    expect(mockRunDocumentMutation).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
-      quoteId: 'quote-id', kind: 'shipping', amountNet: 15,
-    }))
+    expect(mockRunDocumentMutation).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({
+        quoteId: 'quote-id', kind: 'shipping', amountNet: 15,
+      }),
+      expect.objectContaining({ onSuccess: expect.any(Function) }),
+    )
     const action = id ? mockUpdateCrud : mockCreateCrud
     expect(action).toHaveBeenCalledWith('sales/quote-adjustments', expect.objectContaining({
       quoteId: 'quote-id', ...(id ? { id } : {}),

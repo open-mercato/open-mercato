@@ -48,15 +48,41 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
   buildCrudExportUrl: () => '/export.csv',
 }))
 
+let nextMutationBlockError: Error | null = null
+let capturedRetryMutation: (() => Promise<boolean>) | null = null
+
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: (options: unknown) => {
     mockUseGuardedMutation(options)
     return {
-      runMutation: (args: { operation: () => Promise<unknown>; context?: Record<string, unknown>; mutationPayload?: Record<string, unknown> }) => {
-        mockRunMutation(options, args)
-        return args.operation()
+      runMutation: async (args: {
+        operation: () => Promise<unknown>
+        context?: Record<string, unknown>
+        mutationPayload?: Record<string, unknown>
+        onSuccess?: () => Promise<void> | void
+      }) => {
+        const execute = async () => {
+          mockRunMutation(options, args)
+          const result = await args.operation()
+          await args.onSuccess?.()
+          return result
+        }
+        capturedRetryMutation = async () => {
+          try {
+            await execute()
+            return true
+          } catch {
+            return false
+          }
+        }
+        if (nextMutationBlockError) {
+          const error = nextMutationBlockError
+          nextMutationBlockError = null
+          throw error
+        }
+        return execute()
       },
-      retryLastMutation: jest.fn(),
+      retryLastMutation: async () => (await capturedRetryMutation?.()) ?? false,
     }
   },
 }))
@@ -353,6 +379,8 @@ describe('sales document tab lock & version synchronization (#14013)', () => {
     capturedCrudFormProps = null
     capturedAdjustmentSubmit = null
     capturedLineSaved = null
+    nextMutationBlockError = null
+    capturedRetryMutation = null
     mockConfirm.mockResolvedValue(true)
     mockApiCall.mockResolvedValue({ ok: true, result: { items: [] } })
     mockApiCallOrThrow.mockResolvedValue({ ok: true, result: { updatedAt: V2 } })
@@ -398,6 +426,42 @@ describe('sales document tab lock & version synchronization (#14013)', () => {
 
     await act(async () => { finishReload() })
     await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('Document updated.', 'success'))
+  })
+
+  it('AddressesSection still runs onUpdated and onReload after a Keep my changes conflict retry', async () => {
+    const onUpdated = jest.fn()
+    const onReload = jest.fn().mockResolvedValue(undefined)
+    nextMutationBlockError = new Error('Record conflict detected')
+
+    render(
+      <SalesDocumentAddressesSection
+        documentId={ORDER_ID}
+        kind="order"
+        customerId="cust-1"
+        documentUpdatedAt={V1}
+        shippingAddressSnapshot={{ addressLine1: 'Old Street 1', city: 'Warsaw' }}
+        onUpdated={onUpdated}
+        onReload={onReload}
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText('Address line 1'), { target: { value: 'Retried Street 3' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Update addresses' }))
+
+    await waitFor(() => expect(capturedRetryMutation).not.toBeNull())
+    expect(mockApiCallOrThrow).not.toHaveBeenCalled()
+    expect(onUpdated).not.toHaveBeenCalled()
+    expect(onReload).not.toHaveBeenCalled()
+
+    await act(async () => {
+      const ok = await capturedRetryMutation?.()
+      expect(ok).toBe(true)
+    })
+
+    expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1)
+    expect(onUpdated).toHaveBeenCalledWith(expect.objectContaining({ updatedAt: V2 }))
+    expect(onReload).toHaveBeenCalledTimes(1)
+    expect(mockFlash).toHaveBeenCalledWith('Document updated.', 'success')
   })
 
   it('AdjustmentsSection awaits onDocumentChanged before closing dialog and honors reviewed conflict version', async () => {

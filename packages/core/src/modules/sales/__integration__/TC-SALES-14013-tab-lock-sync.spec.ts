@@ -247,11 +247,39 @@ test.describe('TC-SALES-14013: sales document tabs keep lock state and updatedAt
 
       await page.getByPlaceholder(/Address line 2|Additional address details/i).first().fill(`Stale-${suffix}`)
       await page.getByRole('button', { name: 'Update addresses', exact: true }).click()
+      const conflictDialog = page.getByRole('dialog', { name: /Conflict detected|Wykryto konflikt/i })
       await expect(
-        page.getByRole('dialog', { name: /Conflict detected|Wykryto konflikt/i })
+        conflictDialog
           .or(page.getByText(/changed by another user|modified by another user|updated by another user|został zmieniony/i))
           .first(),
       ).toBeVisible({ timeout: 20_000 })
+
+      // Step 6: When Enterprise conflict resolution is active, clicking "Keep my changes"
+      // must refresh parent `updatedAt` via `onSuccess` so a subsequent save across tabs succeeds cleanly.
+      const keepMineButton = conflictDialog.getByRole('button', { name: /Keep my changes|Zachowaj moje zmiany/i })
+      if (await keepMineButton.isVisible().catch(() => false)) {
+        const retriedSave = page.waitForResponse(
+          (response) => new URL(response.url()).pathname === '/api/sales/orders' && response.request().method() === 'PUT',
+          { timeout: 30_000 },
+        )
+        await keepMineButton.click()
+        expect((await retriedSave).status()).toBe(200)
+        await expect(conflictDialog).toBeHidden({ timeout: 20_000 })
+
+        await page.getByRole('button', { name: 'Adjustments', exact: true }).click()
+        await page.getByRole('button', { name: 'Add adjustment', exact: true }).first().click()
+        const postRetryAdjDialog = page.getByRole('dialog', { name: 'Add adjustment' })
+        await postRetryAdjDialog.locator('[data-crud-field-id="label"] input').fill(`PostRetry-${suffix}`)
+        await postRetryAdjDialog.locator('[data-crud-field-id="amountNet"] input').fill('7')
+        const postRetryAdjSaved = page.waitForResponse(
+          (response) => new URL(response.url()).pathname === '/api/sales/order-adjustments' && response.request().method() === 'POST',
+          { timeout: 30_000 },
+        )
+        await postRetryAdjDialog.getByRole('button', { name: 'Add adjustment', exact: true }).click()
+        expect((await postRetryAdjSaved).status()).toBe(201)
+        await expect(conflictDialog).toBeHidden()
+        await expect(postRetryAdjDialog).toBeHidden()
+      }
     } finally {
       await deleteSalesEntityIfExists(request, adminToken, '/api/sales/orders', orderId)
     }

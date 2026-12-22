@@ -353,29 +353,40 @@ export function SalesDocumentAdjustmentsSection({
       }
 
       const action = values.id ? updateCrud : createCrud
+      let savedOk = false
       try {
-        const result = await runDocumentMutation(() => withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt }, t)),
-          () =>
-            action(
-              crudResourcePath,
-              values.id ? { id: values.id, ...payload } : payload,
-              {
-                successMessage: values.id
-                  ? t('sales.documents.adjustments.updated', 'Adjustment updated.')
-                  : t('sales.documents.adjustments.created', 'Adjustment added.'),
-                errorMessage: t('sales.documents.adjustments.errorSave', 'Failed to save adjustment.'),
-              }
+        await runDocumentMutation(
+          async () => {
+            const result = await withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt }, t)),
+              () =>
+                action(
+                  crudResourcePath,
+                  values.id ? { id: values.id, ...payload } : payload,
+                  {
+                    successMessage: values.id
+                      ? t('sales.documents.adjustments.updated', 'Adjustment updated.')
+                      : t('sales.documents.adjustments.created', 'Adjustment added.'),
+                    errorMessage: t('sales.documents.adjustments.errorSave', 'Failed to save adjustment.'),
+                  }
+                )
             )
-        ), values.id ? { id: values.id, ...payload } : payload)
-        if (result.ok) {
-          await loadAdjustments()
-          if (onDocumentChanged) await onDocumentChanged()
-          skipNextSelfRefreshRef.current = true
-          emitSalesDocumentTotalsRefresh({ documentId, kind })
-          setDialogOpen(false)
-          setActiveAdjustment(null)
-        }
+            savedOk = Boolean(result.ok)
+            return result
+          },
+          values.id ? { id: values.id, ...payload } : payload,
+          {
+            onSuccess: async () => {
+              if (!savedOk) return
+              await loadAdjustments()
+              if (onDocumentChanged) await onDocumentChanged()
+              skipNextSelfRefreshRef.current = true
+              emitSalesDocumentTotalsRefresh({ documentId, kind })
+              setDialogOpen(false)
+              setActiveAdjustment(null)
+            },
+          },
+        )
       } catch (err) {
         handleSectionMutationError(err, t, () => {
           void loadAdjustments()
@@ -402,26 +413,37 @@ export function SalesDocumentAdjustmentsSection({
 
   const handleDelete = React.useCallback(
     async (row: AdjustmentRow) => {
+      let deletedOk = false
       try {
-        const result = await runDocumentMutation(() => withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt }, t)),
-          () =>
-            deleteCrud(crudResourcePath, {
-              body: {
-                id: row.id,
-                [documentKey]: documentId,
-                organizationId: resolvedOrganizationId ?? undefined,
-                tenantId: resolvedTenantId ?? undefined,
-              },
-              errorMessage: t('sales.documents.adjustments.errorDelete', 'Failed to delete adjustment.'),
-            })
-        ), { id: row.id, [documentKey]: documentId })
-        if (result.ok) {
-          await loadAdjustments()
-          if (onDocumentChanged) await onDocumentChanged()
-          skipNextSelfRefreshRef.current = true
-          emitSalesDocumentTotalsRefresh({ documentId, kind })
-        }
+        await runDocumentMutation(
+          async () => {
+            const result = await withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt }, t)),
+              () =>
+                deleteCrud(crudResourcePath, {
+                  body: {
+                    id: row.id,
+                    [documentKey]: documentId,
+                    organizationId: resolvedOrganizationId ?? undefined,
+                    tenantId: resolvedTenantId ?? undefined,
+                  },
+                  errorMessage: t('sales.documents.adjustments.errorDelete', 'Failed to delete adjustment.'),
+                })
+            )
+            deletedOk = Boolean(result.ok)
+            return result
+          },
+          { id: row.id, [documentKey]: documentId },
+          {
+            onSuccess: async () => {
+              if (!deletedOk) return
+              await loadAdjustments()
+              if (onDocumentChanged) await onDocumentChanged()
+              skipNextSelfRefreshRef.current = true
+              emitSalesDocumentTotalsRefresh({ documentId, kind })
+            },
+          },
+        )
       } catch (err) {
         if (handleSectionMutationError(err, t, () => {
           void loadAdjustments()

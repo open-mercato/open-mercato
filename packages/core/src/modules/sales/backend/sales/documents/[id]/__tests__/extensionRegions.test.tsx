@@ -28,7 +28,11 @@ const mockDocument = {
   contactEmail: 'recipient@example.test',
 }
 const mockReadApiResult = jest.fn()
-const mockRunMutation = jest.fn(async ({ operation }: { operation: () => Promise<unknown> }) => operation())
+const mockRunMutation = jest.fn(async ({ operation, onSuccess }: { operation: () => Promise<unknown>; onSuccess?: () => Promise<void> | void }) => {
+  const result = await operation()
+  await onSuccess?.()
+  return result
+})
 
 jest.mock('next/navigation', () => ({
   useSearchParams: () => mockSearchParams,

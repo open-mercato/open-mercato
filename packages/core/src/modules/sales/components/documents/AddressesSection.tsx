@@ -1257,40 +1257,49 @@ export function SalesDocumentAddressesSection({
       payload.billingAddressId = billingSnapshot ? null : billingId
 
       const endpoint = kind === 'order' ? '/api/sales/orders' : '/api/sales/quotes'
-      const call = await runDocumentMutation(
-        () =>
-          withScopedApiRequestHeaders(buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt ?? updatedAt }, t)), () =>
-            apiCallOrThrow<Record<string, unknown>>(
-              endpoint,
-              {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload),
-              },
-              { errorMessage: t('sales.documents.detail.updateError', 'Failed to update document.') },
-            ),
-          ),
+      let savedResult: Record<string, unknown> = {}
+      await runDocumentMutation(
+        async () => {
+          const call = await withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt ?? updatedAt }, t)),
+            () =>
+              apiCallOrThrow<Record<string, unknown>>(
+                endpoint,
+                {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(payload),
+                },
+                { errorMessage: t('sales.documents.detail.updateError', 'Failed to update document.') },
+              ),
+          )
+          savedResult = call.result ?? {}
+          return call
+        },
         payload,
+        {
+          onSuccess: async () => {
+            onUpdated?.({
+              shippingAddressId: (savedResult.shippingAddressId as string | null | undefined) ?? (payload.shippingAddressId as string | null | undefined) ?? null,
+              billingAddressId: (savedResult.billingAddressId as string | null | undefined) ?? (payload.billingAddressId as string | null | undefined) ?? null,
+              shippingAddressSnapshot:
+                (savedResult.shippingAddressSnapshot as Record<string, unknown> | null | undefined) ??
+                (payload.shippingAddressSnapshot as Record<string, unknown> | null | undefined) ??
+                null,
+              billingAddressSnapshot:
+                (savedResult.billingAddressSnapshot as Record<string, unknown> | null | undefined) ??
+                (payload.billingAddressSnapshot as Record<string, unknown> | null | undefined) ??
+                null,
+              ...(typeof savedResult.updatedAt === 'string' && savedResult.updatedAt.length > 0 ? { updatedAt: savedResult.updatedAt } : {}),
+            })
+            if (onReload) await onReload()
+            if (customerId) {
+              loadAddresses(customerId).catch(() => {})
+            }
+            flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
+          },
+        },
       )
-      const result = call.result ?? {}
-      onUpdated?.({
-        shippingAddressId: (result.shippingAddressId as string | null | undefined) ?? (payload.shippingAddressId as string | null | undefined) ?? null,
-        billingAddressId: (result.billingAddressId as string | null | undefined) ?? (payload.billingAddressId as string | null | undefined) ?? null,
-        shippingAddressSnapshot:
-          (result.shippingAddressSnapshot as Record<string, unknown> | null | undefined) ??
-          (payload.shippingAddressSnapshot as Record<string, unknown> | null | undefined) ??
-          null,
-        billingAddressSnapshot:
-          (result.billingAddressSnapshot as Record<string, unknown> | null | undefined) ??
-          (payload.billingAddressSnapshot as Record<string, unknown> | null | undefined) ??
-          null,
-        ...(typeof result.updatedAt === 'string' && result.updatedAt.length > 0 ? { updatedAt: result.updatedAt } : {}),
-      })
-      if (onReload) await onReload()
-      if (customerId) {
-        loadAddresses(customerId).catch(() => {})
-      }
-      flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
     } catch (err) {
       if (handleSectionMutationError(err, t, () => {
         void Promise.resolve(onReload?.()).catch((reloadError) => {
