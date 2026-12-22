@@ -16,6 +16,7 @@ const oldRoot = 'rotation-test-old-root'
 const mockKey = Buffer.alloc(32, 23).toString('base64')
 let mockManager: unknown
 let mockCurrentDekAvailable = true
+const mockCreatedDekTenants: string[] = []
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({ resolve: () => mockManager }),
@@ -25,6 +26,11 @@ jest.mock('@open-mercato/shared/lib/encryption/kms', () => ({
     isHealthy: () => true,
     getTenantDek: async (requestedTenantId: string) =>
       mockCurrentDekAvailable ? { tenantId: requestedTenantId, key: mockKey, fetchedAt: 0 } : null,
+    createTenantDek: async (requestedTenantId: string) => {
+      mockCreatedDekTenants.push(requestedTenantId)
+      mockCurrentDekAvailable = true
+      return { tenantId: requestedTenantId, key: mockKey, fetchedAt: 0 }
+    },
   }),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/toggles', () => ({
@@ -103,6 +109,7 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
   beforeEach(async () => {
     afterRowRead = undefined
     mockCurrentDekAvailable = true
+    mockCreatedDekTenants.length = 0
     await pool.query('DELETE FROM access_logs')
   })
 
@@ -383,6 +390,7 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
       try {
         await run('rotate-encryption-key', [...flags, '--dry-run'])
         expect(await snapshot()).toEqual(beforeNoDek)
+        expect(mockCreatedDekTenants).toEqual([])
         expect(logSpy.mock.calls.flat().join('\n')).toContain('[dry-run] Encrypted 2 record(s)')
       } finally {
         logSpy.mockRestore()
@@ -482,6 +490,27 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
       await expect(run('rotate-encryption-key', ['--allow-unsafe-old-key', '--old-key', oldRoot])).rejects.toThrow('could not be rotated')
       const stored = (await pool.query('SELECT credentials::text AS raw FROM integration_credentials WHERE id = $1', ['malformed-outer-utf8'])).rows[0].raw
       expect(stored).toBe(malformedOuter)
+    })
+
+    test('provisions a missing target DEK during real credential rotation for a tenant without an existing DEK', async () => {
+      const freshVaultTenantId = 'rotation-test-fresh-vault-tenant'
+      const oldKey = deriveOldKey(freshVaultTenantId)
+      const sealed = sealRow(oldKey, oldKey, '{"secret":"fresh-vault"}')
+      await pool.query('INSERT INTO encryption_maps VALUES ($1, $2, $3, $4, $5, true, NULL, now())', [
+        'credential-map', 'integrations:integration_credentials', freshVaultTenantId, organizationId, JSON.stringify([{ field: 'credentials' }]),
+      ])
+      await pool.query('INSERT INTO integration_credentials VALUES ($1, $2, $3, $4, $5)', ['fresh-vault-row', 'stripe', freshVaultTenantId, organizationId, sealed])
+      mockCurrentDekAvailable = false
+
+      const commands = (await import('../cli')).default
+      const rotate = commands.find((candidate) => candidate.command === 'rotate-encryption-key')!
+      await rotate.run(['--allow-unsafe-old-key', '--old-key', oldRoot, '--tenant', freshVaultTenantId, '--org', organizationId])
+
+      expect(mockCreatedDekTenants).toEqual([freshVaultTenantId])
+      const stored = JSON.parse((await pool.query('SELECT credentials::text AS raw FROM integration_credentials WHERE id = $1', ['fresh-vault-row'])).rows[0].raw)
+      const wrapper = JSON.parse(decryptWithAesGcm(stored, mockKey)!)
+      expect(decryptWithAesGcm(wrapper[ENCRYPTED_CREDENTIALS_BLOB_KEY], mockKey)).toBe('{"secret":"fresh-vault"}')
+      expect(decryptWithAesGcm(wrapper[ENCRYPTED_CREDENTIALS_BLOB_KEY], oldKey)).toBeNull()
     })
 
     test('preserves v0.10.x tenant rotation exclusion for tenantless system maps alongside credential rotation', async () => {

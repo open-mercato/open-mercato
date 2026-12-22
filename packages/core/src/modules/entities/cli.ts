@@ -823,7 +823,7 @@ const rotateEncryptionKey: ModuleCli = {
       if (!list.length) return 0
       const dekAvailable = dryRun ? await hasExistingDek(scope.tenantId) : true
       // The scope pins one tenant, so the current DEK is the same for every row here.
-      const currentDek = rotate && oldKms && dekAvailable ? await encryptionService.getDek(scope.tenantId) : null
+      let currentDek = rotate && oldKms && dekAvailable ? await encryptionService.getDek(scope.tenantId) : null
       if (rotate && oldKms && !oldDekCache.has(scope.tenantId)) {
         oldDekCache.set(scope.tenantId, await oldKms.getTenantDek(scope.tenantId))
       }
@@ -852,10 +852,14 @@ const rotateEncryptionKey: ModuleCli = {
               currentDek?.key,
               oldDek?.key,
               dryRun ? undefined : async () => {
-                const targetDek = await encryptionService.getDek(scope.tenantId)
+                const targetDek = (await encryptionService.getDek(scope.tenantId))
+                  ?? (typeof encryptionService.createDek === 'function'
+                    ? await encryptionService.createDek(scope.tenantId)
+                    : null)
                 if (!targetDek?.key) {
                   failCli(`No target data-encryption key available for tenant ${scope.tenantId}. No integration credentials were rotated.`)
                 }
+                if (!currentDek?.key) currentDek = targetDek
                 return targetDek.key
               },
             )
