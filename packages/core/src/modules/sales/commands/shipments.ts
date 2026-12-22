@@ -1018,6 +1018,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
             order,
             items: input.items,
             excludeShipmentId: shipmentEntity.id,
+            lockOrderLines: true,
             checkCapacity: nextShipmentIsActive,
           })
         : null
@@ -1061,7 +1062,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
             const orderLineId =
               typeof item.orderLine === 'string'
                 ? item.orderLine
-                : item.orderLine?.id ?? (item as any).orderLineId ?? null
+                : item.orderLine?.id ?? null
             return orderLineId ? { orderLineId, quantity: toNumber(item.quantity) } : null
           })
           .filter((entry): entry is { orderLineId: string; quantity: number } => Boolean(entry))
