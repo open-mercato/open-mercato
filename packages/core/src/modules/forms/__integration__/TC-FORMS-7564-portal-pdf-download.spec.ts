@@ -10,7 +10,6 @@ import {
 } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
-  AUTOSAVE_MIN_INTERVAL_MS,
   createPublishedFormFixture,
   deleteFormIfExists,
   portalCall,
@@ -44,13 +43,19 @@ function pdfContains(bytes: Buffer, text: string): boolean {
     }
     cursor = end + 9
   }
-  const hex = Buffer.from(text, 'latin1').toString('hex').toUpperCase()
-  return decoded.some((chunk) => chunk.includes(text) || chunk.toUpperCase().includes(hex))
+  const haystack = decoded.join('\n')
+  const hex = Buffer.from(text, 'latin1').toString('hex')
+  return haystack.includes(`(${text})`) || haystack.toLowerCase().includes(`<${hex}>`)
 }
 
-function buildRoleSplitSchema() {
+function buildRoleSplitSchema(): Record<string, unknown> {
   return {
     type: 'object',
+    'x-om-roles': ['admin', 'participant', 'reviewer'],
+    'x-om-default-actor-role': 'participant',
+    'x-om-sections': [
+      { key: 'answers', title: { en: 'Answers' }, fieldKeys: ['full_name', 'reviewer_note'] },
+    ],
     properties: {
       full_name: {
         type: 'string',
@@ -190,7 +195,6 @@ test.describe('TC-FORMS-7564: portal completion PDF download', () => {
       await expect(page.getByRole('textbox', { name: 'Full name', exact: true })).toHaveValue(participantMarker, {
         timeout: 60_000,
       })
-      await page.waitForTimeout(AUTOSAVE_MIN_INTERVAL_MS + 800)
       await page.getByRole('button', { name: 'Review answers' }).click()
       const submitButton = page.getByRole('button', { name: 'Submit', exact: true })
       await expect(submitButton).toBeVisible({ timeout: 15_000 })
@@ -202,6 +206,7 @@ test.describe('TC-FORMS-7564: portal completion PDF download', () => {
       const staffRes = await apiRequest(request, 'GET', `/api/forms/submissions/${submissionId}/pdf`, { token: adminToken! })
       expect(staffRes.status()).toBe(200)
       const staffBytes = Buffer.from(await staffRes.arrayBuffer())
+      expect(staffBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-')
       expect(pdfContains(staffBytes, participantMarker)).toBe(true)
       expect(pdfContains(staffBytes, reviewerMarker)).toBe(true)
 
@@ -213,6 +218,7 @@ test.describe('TC-FORMS-7564: portal completion PDF download', () => {
       expect(portalRes.status()).toBe(200)
       expect(portalRes.headers()['content-type'] ?? '').toContain('application/pdf')
       const portalBytes = Buffer.from(await portalRes.arrayBuffer())
+      expect(portalBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-')
       expect(pdfContains(portalBytes, participantMarker)).toBe(true)
       expect(pdfContains(portalBytes, reviewerMarker)).toBe(false)
 
@@ -227,6 +233,7 @@ test.describe('TC-FORMS-7564: portal completion PDF download', () => {
       expect(dualRes.status()).toBe(200)
       expect(dualRes.headers()['content-type'] ?? '').toContain('application/pdf')
       const dualBytes = Buffer.from(await dualRes.arrayBuffer())
+      expect(dualBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-')
       expect(pdfContains(dualBytes, participantMarker)).toBe(true)
       expect(pdfContains(dualBytes, reviewerMarker)).toBe(false)
       expect(requestedPdfPaths.every((p) => p === `/api/forms/public/submissions/${submissionId}/pdf`)).toBe(true)

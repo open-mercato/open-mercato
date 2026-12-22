@@ -70,7 +70,7 @@ function buildRunnerResult(client: RuntimeClient): UseFormRunnerResult {
   return {
     stage: 'completed',
     loadError: null,
-    saveState: 'idle',
+    saveState: { status: 'idle' },
     schemaResponse: {
       form: { id: 'form-1', key: 'intake', name: 'Intake', defaultLocale: 'pl', supportedLocales: ['pl'] },
       formVersion: { id: 'ver-1', versionNumber: 1, schemaHash: 'h', registryVersion: '1', roles: [] },
