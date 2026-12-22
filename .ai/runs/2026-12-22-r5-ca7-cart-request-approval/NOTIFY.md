@@ -20,3 +20,7 @@
 - Every Tasks row done (3.3 at `94b6cedd7e`). Full `validation.commands` gate run in local mode; see `final-gate-checks.md`. Only pre-existing / environmental test failures (Polish locale, bwrap, CPU-time caps); locale ones pass under en_US.
 - Skipped: Playwright locally (no running app; CI first run); design-system pass (no UI).
 - Deviations recorded in PLAN Differences rows 17–19.
+
+## 2026-12-22T13:16:00Z — run complete
+- Review pass done (1 autofix iteration, 2d8a8851e7). PR #13852 marked ready: https://github.com/open-mercato/open-mercato/pull/13852
+- Lock released after this entry; pipeline label stays `review` (needs an independent approval).
