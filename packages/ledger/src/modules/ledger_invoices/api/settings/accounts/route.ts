@@ -3,10 +3,22 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { listSettingsAccountOptions } from '../../../lib/settingsAccounts'
-import { resolveSettingsContext, settingsErrorResponse } from '../../../lib/settingsContext'
+import { resolveScopedRouteContext, routeErrorResponse } from '../../../lib/routeContext'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['ledger_invoices.settings.manage'] },
+}
+
+const ACCOUNT_OPTIONS_ERRORS = {
+  busy: {
+    key: 'ledger_invoices.errors.settingsBusy',
+    fallback: 'The settings are being saved by someone else. Try again.',
+  },
+  invalid: {
+    key: 'ledger_invoices.errors.invalidRequest',
+    fallback: 'The settings request is invalid.',
+  },
+  failureCode: 'ledger_invoices.settings_route_failed',
 }
 
 const accountOptionsQuerySchema = z.object({
@@ -26,7 +38,7 @@ const accountOptionsResponseSchema = z.object({
 
 async function GET(req: Request) {
   try {
-    const context = await resolveSettingsContext(req)
+    const context = await resolveScopedRouteContext(req)
     const url = new URL(req.url)
     const { search, id } = accountOptionsQuerySchema.parse({
       search: url.searchParams.get('search') ?? undefined,
@@ -36,7 +48,7 @@ async function GET(req: Request) {
     const items = await listSettingsAccountOptions(em, context.scope, search, id)
     return NextResponse.json({ items })
   } catch (err) {
-    return settingsErrorResponse(err, 'ledger_invoices.settings.accounts.GET')
+    return routeErrorResponse(err, 'ledger_invoices.settings.accounts.GET', ACCOUNT_OPTIONS_ERRORS)
   }
 }
 
