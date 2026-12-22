@@ -73,7 +73,21 @@ test.describe('TC-CRM-11926: list custom-field definition requests', () => {
   test('Companies shows the matching row while custom-field definitions are pending', async ({ page, request }) => {
     const token = await authenticateCrm(page, request)
     const marker = `CrmPendingFields${randomUUID().replaceAll('-', '')}`
-    const id = await createCompanyFixture(request, token, marker)
+    const switcher = await apiRequest(request, 'GET', '/api/directory/organization-switcher', { token })
+    expect(switcher.ok()).toBeTruthy()
+    const { items, selectedId, tenantId } = await switcher.json() as {
+      items: Array<{ id: string; selectable: boolean }>
+      selectedId: string | null
+      tenantId: string
+    }
+    const organizationId = selectedId ?? items.find((item) => item.selectable)?.id
+    expect(organizationId).toBeTruthy()
+    const create = await apiRequest(request, 'POST', '/api/customers/companies', {
+      token,
+      data: { displayName: marker, organizationId, tenantId },
+    })
+    expect(create.status()).toBe(201)
+    const { id } = await create.json() as { id: string }
     const releaseDefinitions = Promise.withResolvers<void>()
     const matchesDefinitions = (url: URL) => isDefinitionRead(url, 'customers:customer_company_profile')
 
