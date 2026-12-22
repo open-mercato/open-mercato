@@ -9,6 +9,9 @@ registerEntityIds({
   audit_logs: {
     access_log: 'audit_logs:access_log',
   },
+  integrations: {
+    integration_credentials: 'integrations:integration_credentials',
+  },
 } as any)
 
 const execute = jest.fn()
@@ -38,6 +41,7 @@ const shapeValidCiphertext = (value: string) => {
 }
 
 const getDek = jest.fn()
+const createDek = jest.fn()
 const encryptEntityPayload = jest.fn()
 
 const defaultGetDek = async (tenantId: string) => ({ tenantId, key: 'new-key', fetchedAt: 0 })
@@ -57,6 +61,7 @@ jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () 
   TenantDataEncryptionService: jest.fn().mockImplementation(() => ({
     isEnabled: () => true,
     getDek: (...args: unknown[]) => getDek(...args),
+    createDek: (...args: unknown[]) => createDek(...args),
     encryptEntityPayload: (...args: unknown[]) => encryptEntityPayload(...args),
   })),
   resolveEncryptionKeyId: (entityId: string, keyScope: string | undefined, tenantId: string | null | undefined) =>
@@ -105,6 +110,7 @@ describe('entities rotate-encryption-key CLI', () => {
     execute.mockImplementation(async (sql: string) => sql.includes('RETURNING') ? [{ id: 'row-1' }] : [])
     getAllMetadata.mockReturnValue([accessLogMetadata])
     getDek.mockImplementation(defaultGetDek)
+    createDek.mockImplementation(async () => null)
     encryptEntityPayload.mockImplementation(defaultEncryptEntityPayload)
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     delete process.env.TENANT_DATA_ENCRYPTION_OLD_KEY
@@ -220,7 +226,7 @@ describe('entities rotate-encryption-key CLI', () => {
     ).rejects.toThrow('could not be rotated')
 
     // The unopenable field must not reach the encrypt path at all.
-    expect(encryptEntityPayload.mock.calls[0][1]).not.toHaveProperty('resource_id')
+    expect(encryptEntityPayload).not.toHaveBeenCalled()
     // Only the select ran — no UPDATE re-wrapped the ciphertext.
     expect(execute).toHaveBeenCalledTimes(1)
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('opens under neither the previous nor the current tenant key'))
@@ -590,6 +596,250 @@ describe('entities rotate-encryption-key CLI', () => {
     await expect(rotate.run(['--tenant', 'tenant-1', '--org', 'org-1'])).rejects.toThrow('changed concurrently')
     expect(execute.mock.calls[1][0]).toContain('IS NOT DISTINCT FROM ?')
     expect(execute.mock.calls[1][1]).toContain('plain-value')
+  })
+
+  it('refuses rotation before custom document or row writes when encrypted integration credentials lack an active scoped map', async () => {
+    const rotate = cli.find((entry) => entry.command === 'rotate-encryption-key')!
+    getAllMetadata.mockReturnValue([
+      accessLogMetadata,
+      {
+        className: 'IntegrationCredentials',
+        name: 'IntegrationCredentials',
+        tableName: 'integration_credentials',
+        primaryKeys: ['id'],
+        properties: {
+          id: { name: 'id', fieldNames: ['id'], columnTypes: ['uuid'], type: 'uuid' },
+          tenantId: { name: 'tenantId', fieldNames: ['tenant_id'], columnTypes: ['uuid'], type: 'uuid' },
+          organizationId: { name: 'organizationId', fieldNames: ['organization_id'], columnTypes: ['uuid'], type: 'uuid' },
+          credentials: { name: 'credentials', fieldNames: ['credentials'], columnTypes: ['json'], type: 'json' },
+        },
+      },
+    ])
+    find.mockImplementation(async (entity: unknown) => entity === EncryptionMap ? [] : [])
+    execute.mockResolvedValueOnce([{ '?column?': 1 }])
+
+    await expect(
+      rotate.run(['--allow-unsafe-old-key', '--old-key', 'old-secret', '--tenant', 'tenant-1', '--org', 'org-1']),
+    ).rejects.toThrow('lack an active, scoped encryption map')
+
+    expect(find.mock.calls.map((call) => call[0])).not.toContain(CustomFieldDef)
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute.mock.calls[0][0]).toContain('integration_credentials')
+    expect(execute.mock.calls[0][0]).toContain('map.is_active = true')
+    expect(execute.mock.calls[0][0]).toContain('map.deleted_at IS NULL')
+  })
+
+  it('ignores inactive encryption maps and scopes tenant-wide maps to --org', async () => {
+    const rotate = cli.find((entry) => entry.command === 'rotate-encryption-key')!
+    find.mockImplementation(async (entity: unknown) => {
+      if (entity === EncryptionMap) {
+        return [
+          {
+            id: 'map-inactive',
+            entityId: 'audit_logs:access_log',
+            tenantId: 'tenant-1',
+            organizationId: 'org-1',
+            fieldsJson: [{ field: 'resource_id' }],
+            isActive: false,
+            deletedAt: null,
+          },
+          {
+            id: 'map-tenant-wide',
+            entityId: 'audit_logs:access_log',
+            tenantId: 'tenant-1',
+            organizationId: null,
+            fieldsJson: [{ field: 'resource_id' }],
+            isActive: true,
+            deletedAt: null,
+          },
+        ]
+      }
+      if (entity === Organization) {
+        return [
+          { id: 'org-1', tenantId: 'tenant-1' },
+          { id: 'org-2', tenantId: 'tenant-1' },
+        ]
+      }
+      return []
+    })
+    execute.mockResolvedValueOnce([])
+
+    await rotate.run(['--tenant', 'tenant-1', '--org', 'org-1'])
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute.mock.calls[0][1]).toEqual(['tenant-1', 'org-1'])
+  })
+
+  it('rejects malformed outer UTF-8 in integration credentials without falling back to lossy rotation', async () => {
+    const crypto = await import('node:crypto')
+    const actualAes = jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/aes')>(
+      '@open-mercato/shared/lib/encryption/aes',
+    )
+    const { ENCRYPTED_CREDENTIALS_BLOB_KEY } = await import('../../integrations/lib/credentials-envelope')
+    const rotate = cli.find((entry) => entry.command === 'rotate-encryption-key')!
+
+    const oldKey = crypto.pbkdf2Sync(
+      crypto.createHash('sha256').update('old-secret').digest(),
+      'tenant-1',
+      310_000,
+      32,
+      'sha512',
+    ).toString('base64')
+    const inner = actualAes.encryptWithAesGcm('{"apiKey":"keep-me"}', oldKey).raw
+    const malformedOuterBytes = Buffer.concat([
+      Buffer.from(`{"${ENCRYPTED_CREDENTIALS_BLOB_KEY}":${JSON.stringify(inner)},"meta":"`),
+      Buffer.from([0xff]),
+      Buffer.from('"}'),
+    ])
+    const iv = crypto.randomBytes(12)
+    const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(oldKey, 'base64'), iv)
+    const ct = Buffer.concat([cipher.update(malformedOuterBytes), cipher.final()])
+    const malformedOuterCiphertext = [
+      iv.toString('base64'),
+      ct.toString('base64'),
+      cipher.getAuthTag().toString('base64'),
+      'v1',
+    ].join(':')
+
+    ;(decryptWithAesGcm as jest.Mock).mockImplementation(actualAes.decryptWithAesGcm)
+    getAllMetadata.mockReturnValue([
+      {
+        className: 'IntegrationCredentials',
+        name: 'IntegrationCredentials',
+        tableName: 'integration_credentials',
+        primaryKeys: ['id'],
+        properties: {
+          id: { name: 'id', fieldNames: ['id'], columnTypes: ['uuid'], type: 'uuid' },
+          tenantId: { name: 'tenantId', fieldNames: ['tenant_id'], columnTypes: ['uuid'], type: 'uuid' },
+          organizationId: { name: 'organizationId', fieldNames: ['organization_id'], columnTypes: ['uuid'], type: 'uuid' },
+          credentials: { name: 'credentials', fieldNames: ['credentials'], columnTypes: ['json'], type: 'json' },
+        },
+      },
+    ])
+    find.mockImplementation(async (entity: unknown) => {
+      if (entity === EncryptionMap) {
+        return [{
+          id: 'map-creds',
+          entityId: 'integrations:integration_credentials',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          fieldsJson: [{ field: 'credentials' }],
+          isActive: true,
+          deletedAt: null,
+        }]
+      }
+      if (entity === Organization) return [{ id: 'org-1', tenantId: 'tenant-1' }]
+      return []
+    })
+    execute
+      .mockResolvedValueOnce([]) // preflight check: no unmapped integration_credentials rows
+      .mockResolvedValueOnce([{ id: 'cred-bad-utf8', credentials: JSON.stringify(malformedOuterCiphertext) }])
+      .mockResolvedValueOnce([])
+
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await expect(
+        rotate.run(['--allow-unsafe-old-key', '--old-key', 'old-secret', '--tenant', 'tenant-1', '--org', 'org-1']),
+      ).rejects.toThrow('could not be rotated')
+
+      expect(encryptEntityPayload).not.toHaveBeenCalled()
+      expect(execute.mock.calls.some(([sql]) => typeof sql === 'string' && sql.toLowerCase().includes('update '))).toBe(false)
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('cred-bad-utf8'))
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('provisions a missing target DEK via createDek during real credential rotation and fails closed when unavailable', async () => {
+    const crypto = await import('node:crypto')
+    const actualAes = jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/aes')>(
+      '@open-mercato/shared/lib/encryption/aes',
+    )
+    const { ENCRYPTED_CREDENTIALS_BLOB_KEY } = await import('../../integrations/lib/credentials-envelope')
+    const rotate = cli.find((entry) => entry.command === 'rotate-encryption-key')!
+
+    const oldKey = crypto.pbkdf2Sync(
+      crypto.createHash('sha256').update('old-secret').digest(),
+      'tenant-1',
+      310_000,
+      32,
+      'sha512',
+    ).toString('base64')
+    const provisionedKey = Buffer.alloc(32, 42).toString('base64')
+    const inner = actualAes.encryptWithAesGcm('{"apiKey":"provisioned"}', oldKey).raw
+    const outer = actualAes.encryptWithAesGcm(JSON.stringify({ [ENCRYPTED_CREDENTIALS_BLOB_KEY]: inner }), oldKey).raw
+
+    ;(decryptWithAesGcm as jest.Mock).mockImplementation(actualAes.decryptWithAesGcm)
+    getAllMetadata.mockReturnValue([
+      {
+        className: 'IntegrationCredentials',
+        name: 'IntegrationCredentials',
+        tableName: 'integration_credentials',
+        primaryKeys: ['id'],
+        properties: {
+          id: { name: 'id', fieldNames: ['id'], columnTypes: ['uuid'], type: 'uuid' },
+          tenantId: { name: 'tenantId', fieldNames: ['tenant_id'], columnTypes: ['uuid'], type: 'uuid' },
+          organizationId: { name: 'organizationId', fieldNames: ['organization_id'], columnTypes: ['uuid'], type: 'uuid' },
+          credentials: { name: 'credentials', fieldNames: ['credentials'], columnTypes: ['json'], type: 'json' },
+        },
+      },
+    ])
+    find.mockImplementation(async (entity: unknown) => {
+      if (entity === EncryptionMap) {
+        return [{
+          id: 'map-creds',
+          entityId: 'integrations:integration_credentials',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          fieldsJson: [{ field: 'credentials' }],
+          isActive: true,
+          deletedAt: null,
+        }]
+      }
+      if (entity === Organization) return [{ id: 'org-1', tenantId: 'tenant-1' }]
+      return []
+    })
+
+    // Dry-run must not call createDek when no DEK exists yet.
+    getDek.mockResolvedValue(null)
+    execute
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'cred-1', credentials: JSON.stringify(outer) }])
+    await rotate.run(['--allow-unsafe-old-key', '--old-key', 'old-secret', '--tenant', 'tenant-1', '--org', 'org-1', '--dry-run'])
+    expect(createDek).not.toHaveBeenCalled()
+
+    // Real run provisions the missing target DEK via createDek and rotates both layers.
+    let storedDek: { tenantId: string; key: string; fetchedAt: number } | null = null
+    getDek.mockImplementation(async () => storedDek)
+    createDek.mockImplementation(async (requestedTenantId: string) => {
+      storedDek = { tenantId: requestedTenantId, key: provisionedKey, fetchedAt: 0 }
+      return storedDek
+    })
+    execute.mockReset()
+    execute
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'cred-1', credentials: JSON.stringify(outer) }])
+      .mockResolvedValueOnce([{ id: 'cred-1' }])
+    await rotate.run(['--allow-unsafe-old-key', '--old-key', 'old-secret', '--tenant', 'tenant-1', '--org', 'org-1'])
+    expect(createDek).toHaveBeenCalledTimes(1)
+    expect(createDek).toHaveBeenCalledWith('tenant-1')
+    const updateCall = execute.mock.calls.find(([sql]) => typeof sql === 'string' && sql.includes('UPDATE '))
+    expect(updateCall).toBeDefined()
+    const writtenOuter = JSON.parse(updateCall![1][0] as string)
+    const wrapper = JSON.parse(actualAes.decryptWithAesGcm(writtenOuter, provisionedKey)!)
+    expect(actualAes.decryptWithAesGcm(wrapper[ENCRYPTED_CREDENTIALS_BLOB_KEY], provisionedKey)).toBe('{"apiKey":"provisioned"}')
+
+    // Real run fails closed without writes when neither getDek nor createDek can supply a key.
+    getDek.mockResolvedValue(null)
+    createDek.mockResolvedValue(null)
+    execute.mockReset()
+    execute
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'cred-1', credentials: JSON.stringify(outer) }])
+    await expect(
+      rotate.run(['--allow-unsafe-old-key', '--old-key', 'old-secret', '--tenant', 'tenant-1', '--org', 'org-1']),
+    ).rejects.toThrow('No target data-encryption key available for tenant tenant-1')
+    expect(execute.mock.calls.some(([sql]) => typeof sql === 'string' && sql.includes('UPDATE '))).toBe(false)
   })
 
 })
