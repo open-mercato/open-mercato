@@ -21,8 +21,8 @@
 | 1 | 1.2 | `carts.awaiting_approval_since`: entity, migration, snapshot, data-exit, CartSummary | inline | done | 7c03e02519 |
 | 1 | 1.3 | `lib/approvalGate.ts` request-root reader, error shape, `approvalCovers`; `lib/approvalLifecycle.ts` | inline | done | f05077ca62 |
 | 1 | 1.4 | customer_groups: optional read-only `checkRequestEligibility` | inline | done | e1761252e9 |
-| 1 | 1.5 | `cart.approval.request` command in two locked steps | inline | done | (this) |
-| 1 | 1.6 | `POST /api/cart/current/request-approval` route and coverage rows | inline | todo | — |
+| 1 | 1.5 | `cart.approval.request` command in two locked steps | inline | done | b1d2ffa94c |
+| 1 | 1.6 | `POST /api/cart/current/request-approval` route and coverage rows | inline | done | (this) |
 | 2 | 2.1 | Four persistent approval subscribers on one shared handler | inline | todo | — |
 | 2 | 2.2 | Post-commit withdrawals: merge source and quote conversion (RL-37 policy) | inline | todo | — |
 | 2 | 2.3 | Sweeps: stale-flag bound in abandonment, expiry and purge withdrawals, workers | inline | todo | — |
