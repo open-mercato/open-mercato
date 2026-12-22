@@ -112,7 +112,7 @@ function QueueCard({ title, href, emptyLabel, children }: {
   children: React.ReactNode[]
 }) {
   return (
-    <Card>
+    <Card className="min-w-0 [overflow-wrap:anywhere]">
       <CardHeader>
         <CardTitle>
           <Link href={href} className="hover:underline">{title}</Link>
@@ -402,7 +402,7 @@ export default function EudrOverviewPage() {
             </Link>
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
             {queues.incompleteSubmissions ? (
               <QueueCard
                 title={translate('eudr.overview.queues.incompleteSubmissions.title')}

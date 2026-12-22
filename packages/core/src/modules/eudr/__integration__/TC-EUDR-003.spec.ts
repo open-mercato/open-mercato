@@ -187,7 +187,26 @@ test.describe('TC-EUDR-003: Statements + export packet', () => {
         statementId,
       })
 
+      // Reuse the edit form's exact URL. A different query string would miss
+      // the cached version and hide a stale optimistic lock after upload.
+      const readEvidence = async () => {
+        const detail = await apiRequest(request, 'GET', `${EVIDENCE_SUBMISSIONS_PATH}?id=${submissionAId}`, { token })
+        expect(detail.status()).toBe(200)
+        const { items } = await detail.json() as { items: Array<{ completenessScore: number; updatedAt: string }> }
+        return items[0]
+      }
+      const beforeUpload = await readEvidence()
+      expect(beforeUpload.completenessScore).toBeLessThan(100)
       const documentId = await uploadEvidence(request, token, submissionAId)
+      const afterUpload = await readEvidence()
+      expect(afterUpload.completenessScore).toBe(100)
+      expect(afterUpload.updatedAt).not.toBe(beforeUpload.updatedAt)
+      const edit = await apiRequest(request, 'PUT', EVIDENCE_SUBMISSIONS_PATH, {
+        token,
+        headers: { 'x-om-ext-optimistic-lock-expected-updated-at': afterUpload.updatedAt },
+        data: { id: submissionAId, batchNumber: `after-upload-${stamp}` },
+      })
+      expect(edit.status()).toBe(200)
       const firstExport = await exportStatement(request, token, statementId)
       expect(firstExport.status, `initial export failed: ${firstExport.status}`).toBe(200)
       expect(typeof firstExport.body?.generatedAt).toBe('string')

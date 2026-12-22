@@ -15,7 +15,8 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatLocaleDecimalInput, parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import {
   OrderSelectField,
@@ -117,22 +118,22 @@ function optionalText(value: unknown): string | null {
   return trimmed.length ? trimmed : null
 }
 
-function optionalNumber(value: unknown, translate: ReturnType<typeof useT>): number | null {
+function optionalNumber(value: unknown, translate: ReturnType<typeof useT>, locale: string): number | null {
   const text = optionalText(value)
   if (!text) return null
-  const parsedNumber = Number(text)
-  if (!Number.isFinite(parsedNumber)) {
+  const parsedNumber = parseLocaleNumber(text, locale)
+  if (parsedNumber === null) {
     const message = translate('eudr.statements.form.quantityKgInvalid')
     throw createCrudFormError(message, { quantityKg: message })
   }
   return parsedNumber
 }
 
-function optionalSupplementaryNumber(value: unknown, translate: ReturnType<typeof useT>): number | null {
+function optionalSupplementaryNumber(value: unknown, translate: ReturnType<typeof useT>, locale: string): number | null {
   const text = optionalText(value)
   if (!text) return null
-  const parsedNumber = Number(text)
-  if (!Number.isFinite(parsedNumber)) {
+  const parsedNumber = parseLocaleNumber(text, locale)
+  if (parsedNumber === null) {
     const message = translate('eudr.statements.form.supplementaryQuantityInvalid')
     throw createCrudFormError(message, { supplementaryQuantity: message })
   }
@@ -162,22 +163,13 @@ function getRouteId(params?: { id?: string }): string | null {
   return typeof rawId === 'string' && rawId.trim().length ? rawId : null
 }
 
-function formatQuantityKg(value: number | string | null): string {
-  if (value === null || value === undefined) return ''
-  return String(value)
-}
-
-function formatOptionalNumber(value: number | string | null): string {
-  if (value === null || value === undefined) return ''
-  return String(value)
-}
-
 function supplierLabel(row: LinkedSubmissionRow, unavailableLabel: string): string {
   return row.supplierSnapshot?.displayName || unavailableLabel
 }
 
 export default function EditEudrStatementPage({ params }: { params?: { id?: string } }) {
   const translate = useT()
+  const locale = useLocale()
   const router = useRouter()
   const statementId = React.useMemo(() => getRouteId(params), [params])
   const [record, setRecord] = React.useState<StatementRecord | null>(null)
@@ -501,15 +493,15 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
       activityType: record.activityType ?? '',
       actorRole: record.actorRole ?? '',
       referencedStatements: Array.isArray(record.referencedStatements) ? record.referencedStatements : [],
-      quantityKg: formatQuantityKg(record.quantityKg),
+      quantityKg: record.quantityKg == null ? '' : formatLocaleDecimalInput(record.quantityKg, locale),
       supplementaryUnit: record.supplementaryUnit ?? '',
-      supplementaryQuantity: formatOptionalNumber(record.supplementaryQuantity),
+      supplementaryQuantity: record.supplementaryQuantity == null ? '' : formatLocaleDecimalInput(record.supplementaryQuantity, locale),
       orderId: record.orderId ?? '',
       orderSnapshot: record.orderSnapshot,
       notes: record.notes ?? '',
       updatedAt: record.updatedAt,
     }
-  }, [record])
+  }, [locale, record])
 
   const handleExport = React.useCallback(async (format: 'json' | 'geojson') => {
     if (!statementId) return
@@ -638,9 +630,9 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
               activityType: optionalText(values.activityType),
               actorRole: optionalText(values.actorRole),
               referencedStatements: normalizeReferencedStatements(values.referencedStatements),
-              quantityKg: optionalNumber(values.quantityKg, translate),
+              quantityKg: optionalNumber(values.quantityKg, translate, locale),
               supplementaryUnit: optionalText(values.supplementaryUnit),
-              supplementaryQuantity: optionalSupplementaryNumber(values.supplementaryQuantity, translate),
+              supplementaryQuantity: optionalSupplementaryNumber(values.supplementaryQuantity, translate, locale),
               orderId: optionalText(values.orderId),
               orderSnapshot: isOrderSnapshot(values.orderSnapshot) ? values.orderSnapshot : null,
               notes: optionalText(values.notes),

@@ -179,6 +179,9 @@ const crud = makeCrudRoute({
   indexer: { entityType: E.eudr.eudr_evidence_submission },
   list: {
     schema: listSchema,
+    // Plot and document subscribers update completeness and the edit version
+    // outside this CRUD route. Both the form and lists need that fresh version.
+    disableListCache: true,
     entityId: E.eudr.eudr_evidence_submission,
     fields: (query) => (typeof query.id === 'string' && query.id.length ? allFields : gridFields),
     sortFieldMap: {
