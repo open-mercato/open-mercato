@@ -420,6 +420,11 @@ describe('communication_channels mutating/action routes follow selected organiza
     })
 
     it('rejects a tenant mismatch from scope resolution with 400', async () => {
+      mockLoadAcl.mockResolvedValueOnce({
+        isSuperAdmin: true,
+        features: ['*'],
+        organizations: null,
+      })
       const result = await resolveChannelRequestOrgScope({
         container: mockContainer as never,
         auth: { ...DEFAULT_AUTH, isSuperAdmin: true, tenantId: TENANT_ID },
