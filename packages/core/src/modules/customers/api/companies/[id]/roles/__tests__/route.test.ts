@@ -270,4 +270,26 @@ describe('/api/customers/companies/[id]/roles', () => {
       mockContext.commandContext.request = originalRequest
     }
   })
+
+  it('denies non-super-admin principals with null tenantId before querying entity roles (#2825)', async () => {
+    const originalAuth = mockContext.auth
+    mockContext.auth = {
+      sub: '66666666-6666-4666-8666-666666666666',
+      tenantId: null as unknown as string,
+      orgId: null,
+      isSuperAdmin: false,
+    }
+    findOneWithDecryptionMock.mockReset()
+    try {
+      const { GET } = await import('../route')
+      const response = await GET(
+        new Request(`http://localhost/api/customers/companies/${companyId}/roles`),
+        { params: { id: companyId } },
+      )
+      expect(response.status).toBe(404)
+      expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+    } finally {
+      mockContext.auth = originalAuth
+    }
+  })
 })

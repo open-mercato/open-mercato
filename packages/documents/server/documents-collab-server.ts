@@ -152,8 +152,9 @@ function resolveDocumentsCollabRedisPrefix(environment: NodeJS.ProcessEnv): stri
 export function resolveDocumentsCollabRedisConfiguration(
   environment: NodeJS.ProcessEnv = process.env,
 ): DocumentsCollabRedisConfiguration | null {
+  const managedDevelopment = environment.OM_MANAGED_DOCUMENTS_COLLAB === '1' && environment.NODE_ENV === 'development'
   const configured = environment.DOCUMENTS_COLLAB_REDIS_URL?.trim()
-    || environment.REDIS_URL?.trim()
+    || (!managedDevelopment && environment.REDIS_URL?.trim())
     || ''
   if (!configured) return null
 
@@ -3156,6 +3157,12 @@ function isMainModule(): boolean {
 }
 
 export async function main(): Promise<void> {
+  const managed = process.env.OM_MANAGED_DOCUMENTS_COLLAB === '1'
+  const abortStartup = () => process.exit(1)
+  if (managed) {
+    if (!process.connected) return abortStartup()
+    process.once('disconnect', abortStartup)
+  }
   const { assertEncryptionKeyPolicy } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
   assertEncryptionKeyPolicy()
   const [
@@ -3264,6 +3271,7 @@ export async function main(): Promise<void> {
 
   const runningServer: HocuspocusServer<CollabContext> = new Server<CollabContext>({
     port,
+    ...(managed ? { address: '127.0.0.1', stopOnSignals: false, quiet: true } : {}),
     ...COLLAB_SERVER_RUNTIME_CONFIGURATION,
     extensions: resolveDocumentsCollabRedisExtensions(
       process.env,
@@ -3427,6 +3435,12 @@ export async function main(): Promise<void> {
   })
   server = runningServer
 
+  if (managed) {
+    runningServer.httpServer.once('error', (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EADDRINUSE' || !process.connected) process.exit(1)
+      process.send?.('documents-collab:port-in-use', () => process.exit(1))
+    })
+  }
   await runningServer.listen()
 
   registerCrossProcessEventListener((envelope: DocumentsCrossProcessEventEnvelope) => {
@@ -3491,14 +3505,24 @@ export async function main(): Promise<void> {
         process.exit(process.exitCode ?? 0)
       })
   }
-  process.once('SIGTERM', shutdown)
-  process.once('SIGINT', shutdown)
+  if (managed) {
+    process.on('SIGTERM', shutdown)
+    process.on('SIGINT', shutdown)
+    process.off('disconnect', abortStartup)
+    process.once('disconnect', () => shutdown('SIGTERM'))
+    if (!process.connected || !isCollabTokenV2Ready()) return shutdown('SIGTERM')
+    process.send?.({ service: 'documents-collab', port: runningServer.address.port })
+  } else {
+    process.once('SIGTERM', shutdown)
+    process.once('SIGINT', shutdown)
+  }
 
-  logger.info(`listening on :${port}`)
+  logger.info(`listening on :${runningServer.address.port}`)
 }
 
 if (process.env.DOCUMENTS_COLLAB_START !== 'off' && isMainModule()) {
   void main().catch((error: unknown) => {
+    if (process.env.OM_MANAGED_DOCUMENTS_COLLAB === '1') process.exit(1)
     logger.error('failed to start', {
       error: error instanceof Error ? (error.stack ?? error.message) : String(error),
     })

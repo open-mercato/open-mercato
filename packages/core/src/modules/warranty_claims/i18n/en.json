@@ -1026,6 +1026,8 @@
   "warranty_claims.timeline.creditMemoOrphaned": "Credit memo created but linking failed — manual review required",
   "warranty_claims.timeline.replacementOrderCreated": "Replacement order created from this claim",
   "warranty_claims.timeline.replacementOrderOrphaned": "Replacement order created but linking failed — manual review required",
+  "warranty_claims.timeline.returnDeliveryAmbiguous": "Delivered return shipment ({trackingNumber}) was not applied — multiple claims share this tracking number ({claimNumbers})",
+  "warranty_claims.timeline.returnDeliveryNotApplied": "Delivered return shipment ({trackingNumber}) was not applied — claim status was {status} when the shipment arrived",
   "warranty_claims.timeline.salesReturnCreated": "Sales return created from this claim",
   "warranty_claims.timeline.salesReturnOrphaned": "Sales return created but linking failed — manual review required",
   "warranty_claims.timeline.slaPaused": "SLA paused",
