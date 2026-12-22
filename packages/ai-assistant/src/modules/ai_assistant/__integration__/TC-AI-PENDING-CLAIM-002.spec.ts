@@ -44,11 +44,11 @@ test('cleanup and competing approvals cannot replay a slow or interrupted mutati
   }
   const confirm = (action: AiPendingAction) => executePendingActionConfirm({
     action, agent: null, repo: repo(), now,
-    ctx: { ...scope, container, isSuperAdmin: false, userFeatures: ['fixture.write'] },
+    ctx: { ...scope, container, isSuperAdmin: false, userFeatures: ['ai_assistant.pending_actions.approve'] },
     emitEvent: async () => {},
     tool: {
       name: input.toolName, description: 'Persist a test effect', isMutation: true,
-      inputSchema: z.object({}), requiredFeatures: ['fixture.write'],
+      inputSchema: z.object({}), requiredFeatures: ['ai_assistant.pending_actions.approve'],
       handler: async () => {
         handlerCalls += 1
         await writeEffect()
@@ -72,7 +72,12 @@ test('cleanup and competing approvals cannot replay a slow or interrupted mutati
     expect(expiryCandidate.id).toBe(row.id)
     const execution = confirm(row)
     try {
-      await Promise.race([started.promise, execution.then(() => { throw new Error('Handler did not start') })])
+      await Promise.race([
+        started.promise,
+        execution.then((result) => {
+          throw new Error(`Handler did not start (ok=${result.ok}, error=${JSON.stringify(result.executionResult?.error ?? null)})`)
+        }),
+      ])
       const [cleanup, duplicate] = await Promise.all([sweep(afterCutoff), confirm(staleCard)])
       expect(cleanup.rowsExpired).toBe(0)
       expect(duplicate.action.status).toBe('executing')

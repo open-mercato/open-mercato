@@ -118,7 +118,7 @@ function mockApi(overrides: ApiOverrides = {}) {
         },
       ])
     }
-    if (url.startsWith('/api/catalog/variants')) {
+    if (url.startsWith('/api/wms/catalog-variant-labels')) {
       if (overrides.variant) return overrides.variant(params.get('id'))
       return pagedResult(params.get('id') === VARIANT_ID ? [{ id: VARIANT_ID, sku: 'LO-SENS-IND-5M' }] : [])
     }
@@ -175,14 +175,14 @@ describe('WMS ASN detail labels', () => {
     await waitFor(() => expect(cell('line-1', 'staging').textContent).toBe('DOCK-01'))
     expect(screen.getByText('Main Warehouse')).toBeTruthy()
     expect(cell('line-1', 'variant').textContent).toBe(VARIANT_ID.slice(0, 8))
-    expect(calledUrls('/api/catalog/variants')).toHaveLength(1)
+    expect(calledUrls('/api/wms/catalog-variant-labels')).toHaveLength(1)
 
     const headerCallsBefore = calledUrls('/api/wms/asns').length
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ['wms-asn-detail', ASN_ID] })
     })
     await waitFor(() => expect(calledUrls('/api/wms/asns').length).toBeGreaterThan(headerCallsBefore))
-    expect(calledUrls('/api/catalog/variants')).toHaveLength(1)
+    expect(calledUrls('/api/wms/catalog-variant-labels')).toHaveLength(1)
     expect(cell('line-1', 'staging').textContent).toBe('DOCK-01')
     expect(screen.getByText('Main Warehouse')).toBeTruthy()
   })
@@ -196,7 +196,7 @@ describe('WMS ASN detail labels', () => {
     await waitFor(() => expect(cell('line-1', 'staging').textContent).toBe('DOCK-01'))
     expect(screen.getByText('Main Warehouse')).toBeTruthy()
 
-    const catalogUrls = calledUrls('/api/catalog/variants')
+    const catalogUrls = calledUrls('/api/wms/catalog-variant-labels')
     const warehouseUrls = calledUrls('/api/wms/warehouses')
     const locationUrls = calledUrls('/api/wms/locations')
     expect(catalogUrls).toHaveLength(1)
@@ -210,7 +210,7 @@ describe('WMS ASN detail labels', () => {
       await queryClient.invalidateQueries({ queryKey: ['wms-asn-detail', ASN_ID] })
     })
     await waitFor(() => expect(calledUrls('/api/wms/asns').length).toBeGreaterThan(1))
-    expect(calledUrls('/api/catalog/variants')).toHaveLength(1)
+    expect(calledUrls('/api/wms/catalog-variant-labels')).toHaveLength(1)
     expect(calledUrls('/api/wms/warehouses')).toHaveLength(1)
     expect(calledUrls('/api/wms/locations')).toHaveLength(1)
   })

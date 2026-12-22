@@ -1054,20 +1054,21 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
           <nav className="flex flex-col gap-2">
           {sortedSections.map((section, sectionIndex) => {
             const sectionNavQueryActive = hideSearch ? false : navQueryActive
+            const sectionLabel = section.labelKey ? t(section.labelKey, section.label) : section.label
+            const sectionMatches = sectionNavQueryActive && matchesQuery(sectionLabel)
             const matchesItemQuery = (item: typeof section.items[number]): boolean => {
               if (!sectionNavQueryActive) return true
               const label = item.labelKey ? t(item.labelKey, item.label) : item.label
               if (matchesQuery(label)) return true
               return Array.isArray(item.children) && item.children.some(matchesItemQuery)
             }
-            const visibleItems = sectionNavQueryActive
+            const visibleItems = sectionNavQueryActive && !sectionMatches
               ? section.items.filter(matchesItemQuery)
               : section.items
             if (visibleItems.length === 0) return null
             const sortedItems = [...visibleItems].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-            const sectionLabel = section.labelKey ? t(section.labelKey, section.label) : section.label
             const sectionKey = `settings:${section.id}`
-            const open = openGroups[sectionKey] !== false
+            const open = sectionNavQueryActive ? true : openGroups[sectionKey] !== false
             const sortSectionItems = (items: typeof section.items = []) =>
               [...items].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
             const filterChildren = (children: typeof section.items | undefined) => {
@@ -1315,10 +1316,11 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
                     ) : null}
                     {mainGroups.map((g, gi) => {
                       const groupId = resolveGroupKey(g)
+                      const groupMatches = navQueryActive && matchesQuery(g.name)
                       const open = navQueryActive ? true : openGroups[groupId] !== false
                       const visibleItems = g.items.filter((item) => {
                         if (item.hidden === true) return false
-                        if (!navQueryActive) return true
+                        if (!navQueryActive || groupMatches) return true
                         if (matchesQuery(item.title)) return true
                         const itemChildren = (item.children ?? []).filter((c) => c.hidden !== true)
                         return itemChildren.some((c) => matchesQuery(c.title))
@@ -1634,7 +1636,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
 
       <div className="flex min-h-svh flex-col min-w-0">
         <div className="sticky top-0 z-sticky flex max-h-svh flex-col" data-testid="appshell-sticky-top">
-          <header className="shrink-0 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-3 sm:px-4 lg:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
+          <header className="relative z-10 shrink-0 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-3 sm:px-4 lg:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
           <div
             data-testid="backend-chrome-ready"
             data-ready={isChromeReady ? 'true' : 'false'}

@@ -219,6 +219,20 @@ export async function getArtifactBytes(
   }
 }
 
+function isMissingObjectError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as {
+    name?: unknown
+    code?: unknown
+    message?: unknown
+    $metadata?: { httpStatusCode?: unknown }
+  }
+  const tokens = [candidate.name, candidate.code].filter((token): token is string => typeof token === 'string')
+  if (tokens.some((token) => token === 'NoSuchKey' || token === 'NotFound')) return true
+  if (candidate.$metadata?.httpStatusCode === 404) return true
+  return typeof candidate.message === 'string' && candidate.message.includes('NoSuchKey')
+}
+
 export async function deleteArtifactBytes(
   container: MinimalContainer,
   scope: ArtifactFileScope,
@@ -229,5 +243,10 @@ export async function deleteArtifactBytes(
     throw new Error('[internal] agent_artifact_storage_unavailable')
   }
   const service = await proxy._resolveService(scope)
-  await service.delete({ key: storageKey, scope })
+  try {
+    await service.delete({ key: storageKey, scope })
+  } catch (error) {
+    if (isMissingObjectError(error)) return
+    throw error
+  }
 }

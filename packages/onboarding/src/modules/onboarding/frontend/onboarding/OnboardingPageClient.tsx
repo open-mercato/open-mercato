@@ -15,6 +15,7 @@ import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { EmailInput } from '@open-mercato/ui/primitives/email-input'
 import { PasswordInput } from '@open-mercato/ui/primitives/password-input'
+import { renderOnboardingMarketingLabel } from '../../lib/marketing-label'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 
@@ -38,7 +39,7 @@ type Props = {
 
 export default function OnboardingPageClient({ onboardingEnabled, legalEntity = null }: Props) {
   const t = useT()
-  const translate = (key: string, fallback: string, params?: Record<string, string | number>) =>
+  const translate = (key: string, fallback?: string, params?: Record<string, string | number>) =>
     translateWithFallback(t, key, fallback, params)
   const locale = useLocale()
   const searchParams = useSearchParams()
@@ -46,6 +47,7 @@ export default function OnboardingPageClient({ onboardingEnabled, legalEntity = 
   const [globalError, setGlobalError] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [termsAccepted, setTermsAccepted] = useState(false)
+  const marketingLabel = renderOnboardingMarketingLabel(translate, legalEntity)
   const [marketingConsent, setMarketingConsent] = useState(false)
   const [emailSubmitted, setEmailSubmitted] = useState<string | null>(null)
   const passwordPolicy = getPasswordPolicy()
@@ -129,7 +131,12 @@ export default function OnboardingPageClient({ onboardingEnabled, legalEntity = 
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ ...parsed.data, termsAccepted: true, marketingConsent }),
+          body: JSON.stringify({
+            ...parsed.data,
+            termsAccepted: true,
+            marketingConsent,
+            marketingLabelText: marketingConsent ? marketingLabel.text : undefined,
+          }),
         },
       )
       const data = call.result ?? {}
@@ -191,8 +198,6 @@ export default function OnboardingPageClient({ onboardingEnabled, legalEntity = 
   }
   const verifyStatus = searchParams.get('status') ?? ''
   const verifyStatusError = verifyStatusMessages[verifyStatus] ?? null
-  const controllerName = legalEntity?.name?.trim()
-    || translate('onboarding.form.controllerFallback', 'the operator of this service')
   const legalEntityDetails = legalEntity?.name?.trim()
     ? [legalEntity.name.trim(), legalEntity.address?.trim(), legalEntity.registration?.trim()]
         .filter((part): part is string => Boolean(part))
@@ -395,28 +400,15 @@ export default function OnboardingPageClient({ onboardingEnabled, legalEntity = 
                 }}
               />
               <span>
-                {translate(
-                  'onboarding.form.marketingLabel',
-                  "I consent to receiving direct marketing from {controllerName} by email at the address I provide. I'm aware that I can withdraw my consent at any time (e.g., via the unsubscribe link), and that {controllerName} may also process my email address under its legitimate interests to manage its mailing list, keep proof of my consent, and record opt-outs. See our {termsLink} and {privacyLink}.",
-                  { controllerName },
-                )
-                  .split(/{termsLink}|{privacyLink}/)
-                  .map((part, index, parts) => (
-                    <span key={index}>
-                      {part}
-                      {index < parts.length - 1 && (
-                        index === 0 ? (
-                          <a className="underline hover:text-foreground" href="/terms" target="_blank" rel="noreferrer">
-                            {translate('onboarding.form.termsLink', 'Terms of Service')}
-                          </a>
-                        ) : (
-                          <a className="underline hover:text-foreground" href="/privacy" target="_blank" rel="noreferrer">
-                            {translate('onboarding.form.privacyLink', 'Privacy Policy')}
-                          </a>
-                        )
-                      )}
-                    </span>
-                  ))}
+                {marketingLabel.parts.map((part, index) => (
+                  <span key={index}>
+                    {part.href ? (
+                      <a className="underline hover:text-foreground" href={part.href} target="_blank" rel="noreferrer">
+                        {part.text}
+                      </a>
+                    ) : part.text}
+                  </span>
+                ))}
               </span>
             </label>
             {legalEntityDetails ? (

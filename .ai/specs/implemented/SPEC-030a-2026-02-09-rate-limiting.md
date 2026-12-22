@@ -1106,7 +1106,9 @@ stream cancellation before exhaustion and authentication, accepted forms at
 
 ### Auth fallback isolation
 
-Staff login and password reset, and customer login, signup, password reset, and magic-link requests, scope both configured quotas to the hashed identifier when no trusted client address is available. Invalid requests without a usable identifier and endpoints that do not opt in retain their endpoint-wide fallback quota. Configure the exact trusted proxy depth to enforce a per-client quota across identifiers. The proxy trust policy and HTTP 429 response contract are unchanged.
+Staff login and password reset, and customer login, signup, password reset, and magic-link requests enforce both a hashed-identifier quota and an endpoint-wide fallback quota for anonymous requests without a trusted client address. Requests rejected by the identifier quota do not consume the shared quota. An exhausted shared quota can reject before allocating a new identifier bucket. Requests without an identifier and endpoints that do not opt in continue to use their existing fallback checks. Trusted addresses and verified returning staff clients keep their isolated quotas. The configured quota values and HTTP 429 response format stay the same. The real-memory regression covers both quotas, and TC-AUTH-016 covers the shared ceiling for staff and portal login.
+
+The dedicated TC-AUTH-016 fixture checks `/login` and `/api/healthz` for readiness. Login requests are reserved for the staff and portal quota assertions, so startup probes leave the fixture's quota available. Other integration runs retain their authenticated readiness checks.
 
 ### 2026-07-10 (Direct and Proxy Rate-Limit Hardening — #4041)
 - Defaulted proxy trust depth to safe direct mode (`0`) and made invalid values warn and fall back to direct mode.

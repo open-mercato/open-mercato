@@ -70,7 +70,10 @@ export class CustomerUser {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date(), nullable: true })
+  // `onCreate` initializes the optimistic-lock version on insert (#13618) — without it
+  // a freshly created portal user persists `updated_at = NULL`, so the first concurrent
+  // edit or delete skips the optimistic lock.
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date(), nullable: true })
   updatedAt?: Date
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
@@ -201,6 +204,12 @@ export class CustomerUserAcl {
 
 @Entity({ tableName: 'customer_user_sessions' })
 @Index({ properties: ['tokenHash'], name: 'customer_user_sessions_token_hash_idx' })
+@Index({ properties: ['expiresAt'], name: 'customer_user_sessions_expires_at_idx' })
+@Index({
+  name: 'customer_user_sessions_deleted_at_idx',
+  expression:
+    'create index "customer_user_sessions_deleted_at_idx" on "customer_user_sessions" ("deleted_at") where "deleted_at" is not null',
+})
 export class CustomerUserSession {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -232,6 +241,16 @@ export class CustomerUserSession {
 
 @Entity({ tableName: 'customer_user_email_verifications' })
 @Index({ properties: ['token'], name: 'customer_user_email_verifications_token_idx' })
+@Index({
+  name: 'customer_user_email_verifications_expires_at_idx',
+  expression:
+    'create index "customer_user_email_verifications_expires_at_idx" on "customer_user_email_verifications" ("expires_at") where "used_at" is null',
+})
+@Index({
+  name: 'customer_user_email_verifications_used_at_idx',
+  expression:
+    'create index "customer_user_email_verifications_used_at_idx" on "customer_user_email_verifications" ("used_at") where "used_at" is not null',
+})
 export class CustomerUserEmailVerification {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -257,6 +276,16 @@ export class CustomerUserEmailVerification {
 
 @Entity({ tableName: 'customer_user_password_resets' })
 @Index({ properties: ['token'], name: 'customer_user_password_resets_token_idx' })
+@Index({
+  name: 'customer_user_password_resets_expires_at_idx',
+  expression:
+    'create index "customer_user_password_resets_expires_at_idx" on "customer_user_password_resets" ("expires_at") where "used_at" is null',
+})
+@Index({
+  name: 'customer_user_password_resets_used_at_idx',
+  expression:
+    'create index "customer_user_password_resets_used_at_idx" on "customer_user_password_resets" ("used_at") where "used_at" is not null',
+})
 export class CustomerUserPasswordReset {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -280,6 +309,21 @@ export class CustomerUserPasswordReset {
 @Entity({ tableName: 'customer_user_invitations' })
 @Index({ properties: ['token'], name: 'customer_user_invitations_token_idx' })
 @Index({ properties: ['tenantId', 'emailHash'], name: 'customer_user_invitations_tenant_email_hash_idx' })
+@Index({
+  name: 'customer_user_invitations_expires_at_idx',
+  expression:
+    'create index "customer_user_invitations_expires_at_idx" on "customer_user_invitations" ("expires_at") where "accepted_at" is null and "cancelled_at" is null',
+})
+@Index({
+  name: 'customer_user_invitations_accepted_at_idx',
+  expression:
+    'create index "customer_user_invitations_accepted_at_idx" on "customer_user_invitations" ("accepted_at") where "accepted_at" is not null',
+})
+@Index({
+  name: 'customer_user_invitations_cancelled_at_idx',
+  expression:
+    'create index "customer_user_invitations_cancelled_at_idx" on "customer_user_invitations" ("cancelled_at") where "cancelled_at" is not null',
+})
 export class CustomerUserInvitation {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -395,4 +439,10 @@ export class DomainMapping {
 
   @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date(), nullable: true })
   updatedAt?: Date | null
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
+
+  @Property({ name: 'reserved_until', type: Date, nullable: true })
+  reservedUntil?: Date | null
 }

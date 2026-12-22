@@ -70,7 +70,7 @@ type Translate = (key: string, fallback?: string) => string
 
 const uuidSchema = z.string().uuid()
 
-function actorUserIdFromContext(ctx: CommandRuntimeContext): string | null {
+export function actorUserIdFromContext(ctx: CommandRuntimeContext): string | null {
   const auth = ctx.auth
   if (!auth || auth.isApiKey) return null
   return uuidSchema.safeParse(auth.sub).success ? auth.sub : null
@@ -84,7 +84,7 @@ export function invalidAmountError(translate: Translate): CrudHttpError {
   return new CrudHttpError(400, {
     error: translate(
       'customer_groups.errors.invalid_amount',
-      'Enter the amount as a non-negative decimal in the account\'s currency, with no more decimal places than the currency allows.',
+      'Enter a valid amount in the account\'s currency, with no more decimal places than the currency allows. A credit limit cannot be negative and an adjustment cannot be zero.',
     ),
     code: INVALID_AMOUNT_CODE,
   })

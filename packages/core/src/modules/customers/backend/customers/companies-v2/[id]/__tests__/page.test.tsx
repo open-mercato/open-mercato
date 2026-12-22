@@ -6,6 +6,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import CompanyDetailV2Page from '../page'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 
 const readApiResultOrThrowMock = jest.fn()
 const mockBuildCompanyEditPayload = jest.fn()
@@ -18,7 +19,11 @@ let mockSelectedOrganization: string | null = 'org-1'
 let mockScopeVersion = 0
 const scopedDeleteHeaderCalls: Array<Record<string, string>> = []
 const companyDetailTabsPropsCapture: {
-  current: { injectedTabs?: Array<{ id: string; label: string; priority?: number }> } | null
+  current: {
+    activeTab?: string
+    onTabChange?: (tab: string) => void
+    injectedTabs?: Array<{ id: string; label: string; priority?: number }>
+  } | null
 } = { current: null }
 let activeTabParam: string | null = 'activity-log'
 let injectedTabWidgets: Array<Record<string, unknown>> = []
@@ -29,9 +34,14 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
 }))
 
+const mockRouterReplace = jest.fn()
+
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn() }),
-  useSearchParams: () => ({ get: (key: string) => (key === 'tab' ? activeTabParam : null) }),
+  useRouter: () => ({ push: jest.fn(), replace: mockRouterReplace }),
+  useSearchParams: () => ({
+    get: (key: string) => (key === 'tab' ? activeTabParam : null),
+    toString: () => (activeTabParam ? `tab=${activeTabParam}` : ''),
+  }),
   usePathname: () => '/backend/customers/companies-v2/test',
 }))
 
@@ -171,14 +181,18 @@ jest.mock('../../../../../components/detail/CompanyDetailTabs', () => ({
   },
   CompanyDetailTabs: ({
     children,
+    activeTab,
+    onTabChange,
     injectedTabs,
     peopleCount,
   }: {
     children: React.ReactNode
+    activeTab?: string
+    onTabChange?: (tab: string) => void
     injectedTabs?: Array<{ id: string; label: string; priority?: number }>
     peopleCount?: number
   }) => {
-    companyDetailTabsPropsCapture.current = { injectedTabs }
+    companyDetailTabsPropsCapture.current = { activeTab, onTabChange, injectedTabs }
     return <div><span data-testid="company-people-count">{peopleCount}</span>{children}</div>
   },
 }))
@@ -274,8 +288,29 @@ jest.mock('../../../../../components/detail/ChangelogTab', () => ({
   ChangelogTab: () => <div>changelog</div>,
 }))
 
+function undoInteractionOperation(id: string) {
+  act(() => {
+    setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
+    pushOperation({
+      id,
+      undoToken: `token-${id}`,
+      commandId: 'customers.interactions.complete',
+      actionLabel: null,
+      resourceKind: 'customers.interaction',
+      resourceId: 'interaction-1',
+      executedAt: new Date().toISOString(),
+    })
+  })
+  act(() => {
+    markUndoSuccess(`token-${id}`)
+  })
+}
+
 describe('CompanyDetailV2Page', () => {
   beforeEach(() => {
+    act(() => {
+      clearAllOperations()
+    })
     activeTabParam = 'activity-log'
     mockSelectedOrganization = 'org-1'
     mockScopeVersion = 0
@@ -308,6 +343,29 @@ describe('CompanyDetailV2Page', () => {
           scheduledAt: '2026-04-20T09:00:00.000Z',
         },
       ],
+    })
+  })
+
+  describe('interaction undo', () => {
+    const companyReads = () => readApiResultOrThrowMock.mock.calls
+      .filter(([url]) => url === '/api/customers/companies/company-123').length
+
+    it('reloads the company when an activity is undone while the activity log is closed', async () => {
+      activeTabParam = 'hierarchy'
+      renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+      await waitFor(() => expect(companyReads()).toBe(1))
+      expect(companyDetailTabsPropsCapture.current?.activeTab).toBe('hierarchy')
+      undoInteractionOperation('undo-company-closed-tab')
+      await waitFor(() => expect(companyReads()).toBe(2))
+    })
+
+    it('leaves the undo refresh to the mounted activity log', async () => {
+      renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+      await waitFor(() => expect(companyReads()).toBe(1))
+      expect(companyDetailTabsPropsCapture.current?.activeTab).toBe('activity-log')
+      undoInteractionOperation('undo-company-open-tab')
+      await act(async () => { await Promise.resolve() })
+      expect(companyReads()).toBe(1)
     })
   })
 
@@ -663,5 +721,41 @@ describe('CompanyDetailV2Page', () => {
       expect(screen.getByText('people')).toBeInTheDocument()
       expect(mockEndEmployment).toHaveBeenCalledTimes(1)
     })
+  })
+
+  it('keeps a newly selected tab mounted when injected tabs load before searchParams catch up', async () => {
+    activeTabParam = null
+    mockGrantedFeatures = ['customers.companies.manage', 'customers.deals.view']
+    mockRouterReplace.mockReset()
+    const { rerender } = renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+
+    await waitFor(() => {
+      expect(companyDetailTabsPropsCapture.current?.activeTab).toBe('people')
+    })
+
+    act(() => {
+      companyDetailTabsPropsCapture.current?.onTabChange?.('activity-log')
+    })
+    expect(await screen.findByTestId('activity-log-scope')).toBeInTheDocument()
+    expect(mockRouterReplace).toHaveBeenCalledWith(
+      '/backend/customers/companies-v2/test?tab=activity-log',
+      { scroll: false },
+    )
+
+    // Simulate injected tabs arriving asynchronously while router.replace has not updated searchParams yet.
+    injectedTabWidgets = [
+      {
+        widgetId: 'custom-injected-tab',
+        placement: { groupId: 'custom-injected-tab', groupLabel: 'Custom Tab', priority: 10 },
+        module: {
+          metadata: { id: 'custom-injected-tab', title: 'Custom Tab', priority: 10 },
+          Widget: () => <div>custom-tab-body</div>,
+        },
+      },
+    ]
+    rerender(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+
+    expect(companyDetailTabsPropsCapture.current?.activeTab).toBe('activity-log')
+    expect(screen.getByTestId('activity-log-scope')).toBeInTheDocument()
   })
 })

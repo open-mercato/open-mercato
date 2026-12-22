@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { resolveTaskTitle } from './taskTitle'
 import Link from 'next/link'
 import { Loader2, Pencil, Trash2 } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -38,7 +39,7 @@ type GuardedMutationRunner = <T>(
 
 type TasksSectionProps = {
   entityId: string | null
-  initialTasks: TodoLinkSummary[]
+  initialTasks?: TodoLinkSummary[]
   emptyLabel: string
   addActionLabel: string
   emptyState: TabEmptyStateConfig
@@ -118,7 +119,7 @@ function buildInitialFormValues(
 ): Record<string, unknown> | undefined {
   if (!task) return undefined
   const values: Record<string, unknown> = {
-    title: task.title ?? '',
+    title: resolveTaskTitle(task.title, task.description),
     is_done: task.isDone ?? false,
     description: task.description ?? '',
     priority: task.priority ?? '',
@@ -251,7 +252,6 @@ export function TasksSection({
   const isMutating = useCanonicalInteractions ? canonicalResult.isMutating : legacyResult.isMutating
   const hasMore = useCanonicalInteractions ? canonicalResult.hasMore : legacyResult.hasMore
   const loadMore = useCanonicalInteractions ? canonicalResult.loadMore : legacyResult.loadMore
-  const refresh = useCanonicalInteractions ? canonicalResult.refresh : legacyResult.refresh
   const createTask = useCanonicalInteractions ? canonicalCreateTask : legacyResult.createTask
   const updateTask = useCanonicalInteractions ? canonicalUpdateTask : legacyResult.updateTask
   const toggleTask = useCanonicalInteractions ? canonicalToggleTask : legacyResult.toggleTask
@@ -436,12 +436,13 @@ export function TasksSection({
         dismissRecordConflict()
         flash(t('customers.people.detail.tasks.deleteSuccess', 'Task removed'), 'success')
         await Promise.resolve(onDataRefresh?.())
-        await refresh()
+        // deleteInteraction already refreshes its first page, including conflict recovery.
+        if (!useCanonicalInteractions) await legacyResult.refresh()
       } catch (err) {
         reportTaskMutationError(err, t('customers.people.detail.tasks.deleteError', 'Failed to remove task'), t)
       }
     },
-    [confirm, onDataRefresh, refresh, runWriteMutation, t, unlinkTask],
+    [confirm, legacyResult, onDataRefresh, runWriteMutation, t, unlinkTask, useCanonicalInteractions],
   )
 
   const handleCancel = React.useCallback(

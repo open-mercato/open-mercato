@@ -46,6 +46,7 @@ import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../
 import { resolveActivityStartOnDay } from '../../../../components/detail/schedule/useScheduleFormState'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
 import { usePlannedActivities } from '../../../../components/detail/hooks/usePlannedActivities'
+import { useInteractionUndoRefresh } from '../../../../components/detail/hooks/useInteractionUndoRefresh'
 import {
   buildCompanyEditPayload,
   createCompanyEditFields,
@@ -272,10 +273,15 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     [currentCompanyId, data, isDirty, isSaving, id, mutationContextId, retryLastMutation],
   )
   const runMutationWithContext = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
       return runMutation({
         operation,
         mutationPayload,
+        onSuccess,
         context: injectionContext,
       })
     },
@@ -303,6 +309,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     if (!isActivityTabActive) return
     void loadPlannedActivities({ cache: true })
   }, [isActivityTabActive, loadPlannedActivities])
+  useInteractionUndoRefresh(isActivityTabActive ? undefined : refreshCompany, 'customers.companies-v2')
 
   // Publish page-load record context to the AppShell-owned `backend:record:current`
   // mount so the enterprise record_locks widget resolves `customers.company` + id
@@ -378,10 +385,13 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   })
 
   const injectedTabIds = React.useMemo(() => injectedTabs.map((tab) => tab.id), [injectedTabs])
+  const resolvedUrlTab = React.useMemo<CompanyTabId>(
+    () => resolveLegacyTab(searchParams?.get('tab'), injectedTabIds),
+    [searchParams, injectedTabIds],
+  )
   React.useEffect(() => {
-    const requested = resolveLegacyTab(searchParams?.get('tab'), injectedTabIds)
-    setActiveTab(requested === 'deals' && isDealsAccessReady && !canViewDeals ? 'people' : requested)
-  }, [searchParams, injectedTabIds, isDealsAccessReady, canViewDeals])
+    setActiveTab(resolvedUrlTab)
+  }, [resolvedUrlTab])
 
   // Tags
   const handleTagsChange = React.useCallback((nextTags: TagSummary[]) => {
@@ -407,9 +417,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   // on a tab that no longer exists for them. Wait for the granted features to load
   // so a permitted user is never bounced off the tab mid-fetch.
   React.useEffect(() => {
-    if (!isDealsAccessReady || canViewDeals) return
-    setActiveTab((current) => (current === 'deals' ? 'people' : current))
-  }, [isDealsAccessReady, canViewDeals])
+    if (!isDealsAccessReady || canViewDeals || activeTab !== 'deals') return
+    setActiveTab('people')
+  }, [activeTab, isDealsAccessReady, canViewDeals])
 
   // Deals scope
   const dealsScope = React.useMemo(
@@ -750,6 +760,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             open={scheduleDialogOpen}
             onClose={() => { setScheduleDialogOpen(false); setScheduleEditData(null) }}
             entityId={companyId}
+            organizationId={data.company.organizationId ?? null}
             entityName={companyName}
             entityType="company"
             onActivityCreated={() => { void handleActivityCreated() }}

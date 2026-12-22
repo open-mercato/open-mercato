@@ -5,8 +5,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Lane } from '../components/Lane'
 import type { SortOption } from '../components/SortByPopover'
 import { metadata } from '../page.meta'
+import { DEFAULT_DEAL_STATUS_VOCABULARY } from '@open-mercato/core/modules/customers/lib/dealStatus'
 import DealsKanbanPage from '../page'
 
+const mockLaneCards = new Map<string, React.ComponentProps<typeof Lane>['deals']>()
 const mockApiCall = jest.fn()
 const mockPush = jest.fn()
 let mockScopeVersion = 0
@@ -107,6 +109,7 @@ jest.mock('../components/Lane', () => ({
       return <ActualLane {...props} />
     }
     const { deals, isLoadingMore, onLoadMore, stage, aggregate } = props
+    mockLaneCards.set(stage.id, deals)
     return (
       <section aria-label="Deal lane" data-tone={stage.tone} data-hex-color={stage.hexColor}>
         <output data-testid="deal-ids">{deals.map((deal) => deal.id).join(',')}</output>
@@ -177,9 +180,13 @@ describe('Deals Kanban', () => {
     mockCurrencyDictionary.mockClear()
     mockFetchAssignableStaff.mockClear()
     mockPush.mockClear()
+    mockLaneCards.clear()
     mockApiCall.mockReset()
     mockApiCall.mockImplementation(async (url: string) => {
       const pathname = new URL(url, 'http://localhost').pathname
+      if (pathname === '/api/customers/settings/deal-status-vocabulary') return {
+        ok: true, result: { vocabulary: DEFAULT_DEAL_STATUS_VOCABULARY, source: 'default', updatedAt: null },
+      }
       if (pathname === '/api/customers/pipelines') return { ok: true, result: { items: [{ id: 'pipeline-1', name: 'Sales', isDefault: true }] } }
       if (pathname === '/api/customers/pipeline-stages') return { ok: true, result: { items: [{ id: 'stage-1', label: 'Qualified', order: 0, pipelineId: 'pipeline-1', color: mockStageColor }] } }
       if (pathname === '/api/customers/deals/aggregate') return { ok: true, result: {
@@ -332,14 +339,75 @@ describe('Deals Kanban', () => {
 
   it('shows a permission denial when the pipeline data request is forbidden', async () => {
     const defaultApi = mockApiCall.getMockImplementation()!
-    mockApiCall.mockImplementation((url: string) => {
-      if (url === '/api/customers/pipelines') return Promise.reject(Object.assign(new Error('Forbidden'), { status: 403 }))
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (new URL(url, 'http://localhost').pathname === '/api/customers/pipelines') {
+        throw Object.assign(new Error('Forbidden'), { status: 403 })
+      }
       return defaultApi(url)
     })
     renderBoard()
 
     expect(await screen.findByRole('alert')).toHaveTextContent('you do not have permission')
     expect(screen.queryByText('No pipeline selected. Create a pipeline in settings.')).not.toBeInTheDocument()
+  })
+
+  function respondWithLanes(count: number) {
+    const previous = mockApiCall.getMockImplementation()!
+    mockApiCall.mockImplementation(async (url: string) => {
+      const parsed = new URL(url, 'http://localhost')
+      if (parsed.pathname === '/api/customers/pipeline-stages') {
+        const items = Array.from({ length: count }, (_, index) => ({
+          id: `stage-${index + 1}`, label: `Lane ${index + 1}`, order: index, pipelineId: 'pipeline-1',
+        }))
+        return { ok: true, result: { items } }
+      }
+      return previous(url)
+    })
+  }
+
+  it('commits five keystrokes to one aggregate and six lane reads and reuses the clear cache', async () => {
+    respondWithLanes(6)
+    renderBoard(Infinity)
+    await waitFor(() => expect(mockLaneCards.get('stage-6')).toHaveLength(25))
+    const input = screen.getByRole('searchbox')
+    mockApiCall.mockClear()
+    jest.useFakeTimers()
+    try {
+      for (const value of ['d', 'de', 'dea', 'deal', 'deals']) {
+        fireEvent.change(input, { target: { value } })
+        expect(input).toHaveValue(value)
+      }
+      const reads = () => mockApiCall.mock.calls.filter(([url]) => url.startsWith('/api/customers/deals'))
+      act(() => { jest.advanceTimersByTime(299) })
+      expect(reads()).toHaveLength(0)
+      await act(async () => { jest.advanceTimersByTime(1) })
+      const calls = reads()
+      expect(calls).toHaveLength(7)
+      expect(calls.filter(([url]) => url.includes('/aggregate?'))).toHaveLength(1)
+      for (const [url, options] of calls) {
+        expect(new URL(url, 'http://localhost').searchParams.get('search')).toBe('deals')
+        expect(options.signal).toBeInstanceOf(AbortSignal)
+      }
+      fireEvent.change(input, { target: { value: '' } })
+      await act(async () => { jest.advanceTimersByTime(300) })
+      expect(reads()).toHaveLength(7)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('retains card arrays across an unrelated dialog and remaps only the appended lane', async () => {
+    respondWithLanes(2)
+    renderBoard()
+    await waitFor(() => expect(mockLaneCards.get('stage-2')).toHaveLength(25))
+    const before = new Map(mockLaneCards)
+    fireEvent.click(screen.getByRole('button', { name: 'Customize view' }))
+    expect(mockLaneCards.get('stage-1')).toBe(before.get('stage-1'))
+    expect(mockLaneCards.get('stage-2')).toBe(before.get('stage-2'))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }))
+    await waitFor(() => expect(mockLaneCards.get('stage-1')).toHaveLength(50))
+    expect(mockLaneCards.get('stage-2')).toBe(before.get('stage-2'))
   })
 
   it('restarts at page 2 after reversing sort and keeps all 60 unique deals reachable', async () => {

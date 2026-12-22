@@ -272,7 +272,7 @@ test.describe('TC-UNDO-001 directory organizations', () => {
     expect(redoneLifecycle?.deletedAt).not.toBeNull()
   })
 
-  test('tenant create/update/delete expose no undo operation (§4)', async ({ request, directory }) => {
+  test('tenant create/update expose no undo operation while soft-delete exposes restore undo (§4)', async ({ request, directory }) => {
     let tenantId: string | null = null
     try {
       const created = await apiRequest(request, 'POST', TENANTS, {
@@ -288,7 +288,12 @@ test.describe('TC-UNDO-001 directory organizations', () => {
       expect(extractOperation(updated), 'tenant update has no undo affordance').toBeNull()
       const deleted = await apiRequest(request, 'DELETE', `${TENANTS}?id=${tenantId}`, { token: directory.token })
       expect(deleted.status()).toBe(200)
-      expect(extractOperation(deleted), 'tenant delete has no undo affordance').toBeNull()
+      const deleteOp = extractOperation(deleted)
+      expect(deleteOp, 'tenant soft-delete exposes an undo affordance').toMatchObject({
+        commandId: 'directory.tenants.delete',
+        resourceKind: 'directory.tenant',
+        resourceId: tenantId,
+      })
     } finally {
       await deleteGeneralEntityIfExists(request, directory.token, TENANTS, tenantId)
     }

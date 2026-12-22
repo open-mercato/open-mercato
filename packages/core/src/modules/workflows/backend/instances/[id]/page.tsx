@@ -50,7 +50,7 @@ import {
 } from '../../../lib/step-presentation'
 import { useAgentLabels } from '../../../components/run/useAgentLabels'
 import { formatElapsedSince, formatRunDuration } from '../../../lib/run-duration'
-import { resolveWorkflowFailureMessage } from '../../../lib/workflow-failure-message'
+import { localizeRuntimeErrorMessage, resolveWorkflowFailureMessage } from '../../../lib/workflow-failure-message'
 import { isRunMilestoneEvent } from '../../../lib/run-event-tone'
 import type { Node } from '@xyflow/react'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
@@ -603,7 +603,11 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
     )
   }
 
-  const failureMessage = resolveWorkflowFailureMessage(instance.errorMessage, instance.errorDetails, t)
+  const failureMessage = resolveWorkflowFailureMessage(
+    instance.errorMessage ? localizeRuntimeErrorMessage(instance.errorMessage, instance.errorDetails, t) : instance.errorMessage,
+    instance.errorDetails,
+    t,
+  )
   const compensationEvents = events.filter(
     (event) => event.eventType.includes('COMPENSATION') || event.eventType.includes('Compensation')
   )

@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { SubscriberContext } from '@open-mercato/events'
 import { sql, type Kysely, type Transaction } from 'kysely'
@@ -12,6 +11,7 @@ import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/
 import { isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
 import {
   acquireQueryIndexRefreshLock,
+  projectionWriteIdSelection,
   requiresQueryIndexRefreshLock,
   upsertIndexRow,
   reindexSearchTokensForRecord,
@@ -32,7 +32,6 @@ type EntityIndexesDocTable = {
   entity_id: string
   organization_id: string | null
   tenant_id: string | null
-  doc: Record<string, unknown> | null
   deleted_at: Date | null
 }
 
@@ -125,7 +124,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
           await acquireQueryIndexRefreshLock(trx, { entityType, recordId, tenantId, organizationId })
         }
         if (translationRefresh && !await lockLiveTranslationOwner(trx, source, recordId, { tenantId, organizationId })) {
-          return false
+          return null
         }
         const result = await upsertIndexRow(em, {
           entityType,
@@ -154,6 +153,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
 
           if (indexDelta === undefined) {
             if (isActive && (result.created || result.revived)) indexDelta = 1
+            else if (!doc && result.existed && !result.wasDeleted) indexDelta = -1
             else indexDelta = 0
           }
 
@@ -177,14 +177,18 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
             await applyCoverageAdjustments(em, adjustments, { trx })
           }
         }
-        return true
+        return { doc: result.doc }
       })
       if (!projected) return
 
       const bus = ctx.resolve<any>('eventBus')
       const eventScope = { entityType, recordId, organizationId, tenantId }
-      await bus.emitEvent('query_index.vectorize_one', eventScope, { rethrowHandlerErrors: true })
-      await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true, ...searchEventScope })
+      if (projected.doc) {
+        await bus.emitEvent('query_index.vectorize_one', eventScope, { rethrowHandlerErrors: true })
+        await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true, ...searchEventScope })
+      } else {
+        await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true, ...searchEventScope })
+      }
       if (!suppressCoverage && coverageDelayMs !== undefined && coverageDelayMs >= 0) {
         await bus.emitEvent('query_index.coverage.refresh', {
           entityType,
@@ -222,6 +226,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
 
       if (indexDelta === undefined) {
         if (isActive && (result.created || result.revived)) indexDelta = 1
+        else if (!doc && result.existed && !result.wasDeleted) indexDelta = -1
         else indexDelta = 0
       }
 
@@ -264,7 +269,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
           await acquireQueryIndexRefreshLock(trx, eventScope)
           let freshDocQuery = trx
             .selectFrom('entity_indexes')
-            .select(['doc', 'deleted_at'])
+            .select(['deleted_at', projectionWriteIdSelection])
             .where('entity_type', '=', entityType)
             .where('entity_id', '=', String(recordId))
             .where(sql<boolean>`tenant_id is not distinct from ${tenantId ?? null}`)
@@ -272,24 +277,21 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
             ? freshDocQuery.where('organization_id', 'is', null)
             : freshDocQuery.where('organization_id', '=', organizationId)
           const freshRow = await freshDocQuery.executeTakeFirst()
-          const freshDoc = freshRow && freshRow.deleted_at == null ? freshRow.doc : null
-          const currentTokenDoc = searchTokenDoc && freshDoc && resolvedDoc && isDeepStrictEqual(
-            JSON.parse(JSON.stringify(freshDoc)),
-            JSON.parse(JSON.stringify(resolvedDoc)),
-          ) ? searchTokenDoc : null
-          await reindexSearchTokensForRecord(em, {
-            ...eventScope,
-            doc: freshDoc,
-            searchTokenDoc: currentTokenDoc,
-            trx,
-          })
+          const currentWriteId = freshRow?.deleted_at === null ? freshRow.projectionWriteId : null
+          const expectedWriteId = resolvedDoc === null ? null : result.projectionWriteId
+          if (expectedWriteId === undefined || currentWriteId !== expectedWriteId) return
+          await reindexSearchTokensForRecord(em, { ...eventScope, doc: resolvedDoc, searchTokenDoc, trx })
         })
       } else {
         await reindexSearchTokensForRecord(em, { ...eventScope, doc: resolvedDoc, searchTokenDoc })
       }
       const bus = ctx.resolve<any>('eventBus')
-      await bus.emitEvent('query_index.vectorize_one', eventScope)
-      await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, searchEventScope)
+      if (resolvedDoc) {
+        await bus.emitEvent('query_index.vectorize_one', eventScope)
+        await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, searchEventScope)
+      } else {
+        await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId }, searchEventScope)
+      }
     } catch (error) {
       await recordIndexerError(
         { em },

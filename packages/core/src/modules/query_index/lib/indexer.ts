@@ -31,7 +31,18 @@ import {
   resolveCiphertextGuard,
   resolveEncryptedFieldsForTokenPolicy,
 } from './search-tokens'
-import { attachAggregateSearchField, omitCustomerLookupHashes, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
+import {
+  attachAggregateSearchField,
+  doesCustomerProfileParentMatchScope,
+  filterIndexDocumentForStorage,
+  isCustomerProfileEntityType,
+  isCustomerProfileParentVerifiedActive,
+  markCustomerProfileParentVerifiedActive,
+  omitCustomerLookupHashes,
+  omitCustomerPhoneLookupField,
+  readCustomerProfileScope,
+  rebuildAggregateSearchField,
+} from './document'
 import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { applyIndexDocEnrichers } from './doc-enrichers'
 import {
@@ -108,19 +119,20 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
 
   // Attach the core customer entity when indexing customer profiles so search tokens see the combined row
   let parentEntityRow: Record<string, any> | null = null
-  if (params.entityType === 'customers:customer_person_profile' || params.entityType === 'customers:customer_company_profile') {
+  if (isCustomerProfileEntityType(params.entityType)) {
     const entityId = (baseRow as any).entity_id ?? (baseRow as any).entityId
-    if (entityId) {
-      const entityRow = await db
-        .selectFrom('customer_entities' as any)
-        .selectAll()
-        .where('id' as any, '=', entityId)
-        .executeTakeFirst() as Record<string, any> | undefined
-      if (entityRow) {
-        docSources.push(entityRow)
-        parentEntityRow = entityRow
-      }
-    }
+    const profileScope = readCustomerProfileScope(baseRow)
+    if (!entityId || !profileScope.tenantId || !profileScope.organizationId) return null
+    const entityRow = await db
+      .selectFrom('customer_entities' as any)
+      .selectAll()
+      .where('id' as any, '=', entityId)
+      .where('tenant_id' as any, '=', profileScope.tenantId)
+      .where('organization_id' as any, '=', profileScope.organizationId)
+      .executeTakeFirst() as Record<string, any> | undefined
+    if (!entityRow || entityRow.deleted_at != null || !doesCustomerProfileParentMatchScope(baseRow, entityRow)) return null
+    docSources.push(entityRow)
+    parentEntityRow = entityRow
   }
   void parentEntityRow
 
@@ -346,7 +358,11 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     throw error
   }
 
-  return omitCustomerLookupHashes(doc, params.entityType)
+  const finalDoc = omitCustomerLookupHashes(doc, params.entityType)
+  if (parentEntityRow) {
+    markCustomerProfileParentVerifiedActive(finalDoc)
+  }
+  return finalDoc
 }
 
 export type UpsertIndexResult = {
@@ -355,7 +371,12 @@ export type UpsertIndexResult = {
   wasDeleted: boolean
   created: boolean
   revived: boolean
+  projectionWriteId?: string
 }
+
+// A projection writer and its deferred token pass use separate transactions.
+// Compare the tuple's writing transaction, since newer documents can serialize identically.
+export const projectionWriteIdSelection = sql<string>`xmin::text`.as('projectionWriteId')
 
 export type QueryIndexRefreshLockScope = {
   entityType: string
@@ -469,44 +490,51 @@ async function upsertIndexRowProjection(
     return { doc: null, existed, wasDeleted, created: false, revived: false }
   }
 
+  const storedDoc = sql`${JSON.stringify(filterIndexDocumentForStorage(doc))}::jsonb`
   const payload = {
     entity_type: args.entityType,
     entity_id: String(args.recordId),
     organization_id: args.organizationId ?? null,
     tenant_id: args.tenantId ?? null,
-    doc: sql`${JSON.stringify(doc)}::jsonb`,
+    doc: storedDoc,
     index_version: 1,
     updated_at: sql`now()`,
     deleted_at: null,
   }
 
   // Prefer modern upsert keyed by coalesced org id when available; fallback to update-then-insert
+  let projectionWriteId: string | undefined
   try {
-    await executor
+    const inserted = await executor
       .insertInto('entity_indexes' as any)
       .values({ ...payload, created_at: sql`now()` } as any)
       .onConflict((oc: any) => oc
         .columns(['entity_type', 'entity_id', 'organization_id_coalesced'])
         .doUpdateSet({
           tenant_id: args.tenantId ?? null,
-          doc: sql`${JSON.stringify(doc)}::jsonb`,
+          doc: storedDoc,
           index_version: 1,
           updated_at: sql`now()`,
           deleted_at: null,
         } as any))
-      .execute()
+      .returning(projectionWriteIdSelection)
+      .executeTakeFirst()
+    projectionWriteId = inserted?.projectionWriteId
   } catch {
     // Fallback for schemas without organization_id_coalesced column/index
     const updated = await scopeEntityIndexes(
       executor.updateTable('entity_indexes' as any).set(payload as any) as any,
       args,
-    ).executeTakeFirst() as { numUpdatedRows?: bigint | number } | undefined
-    if (!updated || Number(updated.numUpdatedRows ?? 0) === 0) {
+    ).returning(projectionWriteIdSelection).executeTakeFirst() as { projectionWriteId: string } | undefined
+    projectionWriteId = updated?.projectionWriteId
+    if (!updated) {
       try {
-        await executor
+        const inserted = await executor
           .insertInto('entity_indexes' as any)
           .values({ ...payload, created_at: sql`now()` } as any)
-          .execute()
+          .returning(projectionWriteIdSelection)
+          .executeTakeFirst()
+        projectionWriteId = inserted?.projectionWriteId
       } catch (error) {
         if (callerProvidedTrx || (executor as { isTransaction?: boolean }).isTransaction === true) throw error
       }
@@ -531,7 +559,14 @@ async function upsertIndexRowProjection(
       await recordTokenMaintenanceFailure(em, args, error)
     }
   }
-  return { doc, existed, wasDeleted, created, revived }
+  return {
+    doc,
+    existed,
+    wasDeleted,
+    created,
+    revived,
+    ...(projectionWriteId === undefined ? {} : { projectionWriteId }),
+  }
 }
 
 export async function upsertIndexRow(
@@ -629,6 +664,9 @@ export async function reindexSearchTokensForRecord(
     decryptStatus,
   )
   const guardCiphertext = resolveCiphertextGuard(encryption, decryptStatus)
+  if (isCustomerProfileEntityType(args.entityType) && isCustomerProfileParentVerifiedActive(args.doc)) {
+    markCustomerProfileParentVerifiedActive(tokenDoc)
+  }
   const gates = resolveSearchTokenIndexGates(args.entityType)
   if (gates.length) {
     const allowed = await passesSearchTokenIndexGates(args.entityType, gates, {

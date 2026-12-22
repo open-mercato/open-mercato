@@ -1676,6 +1676,23 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "datetime"
+        },
+        "verified_device": {
+          "name": "verified_device",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
         }
       },
       "indexes": [

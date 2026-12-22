@@ -12,7 +12,7 @@ runs:
   steps:
     - name: Setup Node.js
       if: inputs.setup-node == 'true'
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: 24.19.0
         package-manager-cache: false
@@ -23,7 +23,7 @@ runs:
 
     - name: Restore node_modules
       id: node-modules
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           node_modules
@@ -34,7 +34,7 @@ runs:
     - name: Restore Yarn packages
       if: steps.node-modules.outputs.cache-hit != 'true'
       id: yarn
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .yarn/cache
         key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
@@ -49,7 +49,7 @@ runs:
 
     - name: Save node_modules
       if: inputs.save-cache == 'true' && github.event_name == 'push' && steps.node-modules.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           node_modules
@@ -59,7 +59,7 @@ runs:
 
     - name: Save Yarn packages
       if: inputs.save-cache == 'true' && github.event_name == 'push' && steps.node-modules.outputs.cache-hit != 'true' && steps.yarn.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .yarn/cache
         key: ${{ steps.yarn.outputs.cache-primary-key }}

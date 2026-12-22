@@ -51,8 +51,8 @@ jobs:
       matrix:
         preset: [empty, crm, wms]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.19.0'
       - run: corepack enable
@@ -70,7 +70,7 @@ jobs:
           yarn test:create-app:integration --preset "$PRESET" "${flags[@]}"
       - name: Upload Playwright report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preset-playwright-${{ matrix.preset }}
           path: .ai/qa/test-results
@@ -86,8 +86,8 @@ jobs:
       matrix:
         scenario: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.wms_scenario != 'all' && format('["{0}"]', inputs.wms_scenario) || '["inventory", "fulfillment", "legacy"]') }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.19.0'
       - run: corepack enable
@@ -99,7 +99,7 @@ jobs:
         run: yarn test:create-app:wms-presets "$SCENARIO"
       - name: Upload Playwright report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wms-playwright-${{ matrix.scenario }}
           path: .ai/qa/test-results
@@ -115,7 +115,7 @@ jobs:
     runs-on: ubuntu-latest
     concurrency: preset-boot-nightly-issues
     steps:
-      - uses: actions/github-script@v9
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
