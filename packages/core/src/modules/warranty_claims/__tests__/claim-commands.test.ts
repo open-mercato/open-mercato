@@ -314,7 +314,7 @@ function makeUsersKysely() {
           const requestedIds = idWhere?.[1] === 'in' ? idWhere[2] : [idWhere?.[2]]
           return Array.isArray(requestedIds)
             ? requestedIds.filter((id) => id === ORDER_ID || id === OTHER_ORDER_ID)
-              .map((id) => ({ id, order_number: 'SO-1042', customer_entity_id: mockSalesOrderCustomerId }))
+              .map((id) => ({ id, order_number: 'SO-1042', currency_code: 'USD', customer_entity_id: mockSalesOrderCustomerId }))
             : []
         }
         if (table === 'sales_order_lines') {
@@ -664,6 +664,28 @@ describe('warranty claim commands', () => {
     expect(mockClaims).toHaveLength(0)
   })
 
+  test.each(['return', 'core_return', 'warranty'] as const)('inline and standalone repair validation agree for %s', async (claimType) => {
+    const { ctx } = makeContext()
+    const create = createClaimCommand.execute({
+      tenantId: TENANT_ID, organizationId: ORG_ID, claimType, lines: [{ qtyClaimed: 1 }, { qtyClaimed: 1, disposition: 'repair' }],
+    }, ctx)
+    if (claimType === 'warranty') {
+      await create
+      expect(mockLines[1]?.disposition).toBe('repair')
+    } else {
+      await expect(create).rejects.toMatchObject({
+        status: 400, body: { error: 'warranty_claims.errors.dispositionTypeConflict', lineIndex: 1 },
+      })
+      expect(mockClaims).toHaveLength(0)
+    }
+    mockClaims.push(makeClaim('draft', { claimType }))
+    const add = createClaimLineCommand.execute({
+      tenantId: TENANT_ID, organizationId: ORG_ID, claimId: CLAIM_ID, qtyClaimed: 1, disposition: 'repair',
+    }, ctx)
+    if (claimType === 'warranty') await add
+    else await expect(add).rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.dispositionTypeConflict' } })
+  })
+
   test('update rejects status, claimType, and fields outside the current status whitelist', async () => {
     const { ctx } = makeContext()
     const draftClaim = makeClaim('draft')
@@ -779,6 +801,26 @@ describe('warranty claim commands', () => {
     )
   })
 
+  test('generic submission keeps actor and system note but never offers a partial undo', async () => {
+    const { ctx } = makeContext()
+    const claim = makeClaim('draft')
+    mockClaims.push(claim)
+    const input = {
+      id: CLAIM_ID, toStatus: 'submitted' as const, actorCustomerId: CUSTOMER_ID, systemNote: 'warranty_claims.test.submission',
+    }
+    const before = (await transitionClaimCommand.prepare!(input, ctx))?.before
+    const result = await transitionClaimCommand.execute(input, ctx)
+    const after = await transitionClaimCommand.captureAfter!(input, result, ctx)
+    const logEntry = await transitionClaimCommand.buildLog!({ input, ctx, result, snapshots: { before, after } })
+    expect(logEntry?.replayable).toBe(false)
+    expect(mockEvents.filter((event) => event.kind === 'status_changed')).toMatchObject([{
+      actorCustomerId: CUSTOMER_ID, actorUserId: null, payload: { from: 'draft', to: 'submitted', systemNote: input.systemNote },
+    }])
+    await expect(transitionClaimCommand.undo!({ input, ctx, logEntry: logEntry as CommandUndoLogEntry }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(claim.status).toBe('submitted')
+  })
+
   test('submit with a customer actor attributes the timeline event to the customer, not the auth user', async () => {
     const { ctx } = makeContext()
     const claim = makeClaim('draft')
@@ -805,7 +847,7 @@ describe('warranty claim commands', () => {
     expect(statusEvent?.actorUserId).toBeNull()
   })
 
-  test('auto-adjudication stays inactive for incomplete or ineligible settings and approves eligible claims atomically', async () => {
+  test.each(['submit', 'transition'])('%s initializes SLA and auto-approves only eligible claims atomically', async (route) => {
     const cases: Array<{
       name: string
       settings: WarrantyClaimEffectiveSettings
@@ -863,8 +905,11 @@ describe('warranty claim commands', () => {
       mockClaims.push(claim)
       mockLines.push(makeLine(claim, { creditAmount: '50', warrantyStatus: 'in_warranty', ...testCase.lineFields }))
 
-      await submitClaimCommand.execute({ id: CLAIM_ID }, ctx)
-
+      if (route === 'submit') await submitClaimCommand.execute({ id: CLAIM_ID }, ctx)
+      else await transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'submitted' }, ctx)
+      expect(claim.submittedAt).toBeInstanceOf(Date)
+      expect(claim.slaDueAt).toBeInstanceOf(Date)
+      expect(emitWarrantyClaimsEventMock.mock.calls.filter(([id]) => id === 'warranty_claims.claim.submitted')).toHaveLength(1)
       expect(claim.status).toBe(testCase.expectedStatus)
       if (testCase.name === 'eligible') {
         expect(mockEvents.filter((event) => event.kind === 'status_changed').map((event) => event.payload)).toEqual([
@@ -1008,6 +1053,26 @@ describe('warranty claim commands', () => {
     }, ctx)).rejects.toMatchObject({ status: 400 })
   })
 
+  test('automatic recovery rechecks a reopened source after preflight without changing manual recovery', async () => {
+    const { ctx, numberGenerator } = makeContext()
+    const claim = makeClaim('closed', { resolvedAt: new Date() })
+    const line = makeLine(claim, { lineStatus: 'resolved', qtyApproved: '1' })
+    mockClaims.push(claim)
+    mockLines.push(line)
+    numberGenerator.generate.mockImplementationOnce(async () => {
+      claim.status = 'in_review'
+      claim.resolvedAt = null
+      return { prefix: 'VEN', sequence: 1, number: 'VEN-1' }
+    })
+    const input = { claimId: CLAIM_ID, lineIds: [LINE_ID], vendorName: 'Vendor' }
+    await expect(createVendorRecoveryCommand.execute({ ...input, automatic: true }, ctx))
+      .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.vendorRecoveryNeedsResolvedLines' } })
+    expect(mockClaims).toHaveLength(1)
+    expect(line.vendorClaimLineId).toBeFalsy()
+    await createVendorRecoveryCommand.execute(input, ctx)
+    expect(line.vendorClaimLineId).toEqual(expect.any(String))
+  })
+
   test('vendor recovery emits an updated index side effect for each linked source line', async () => {
     const { ctx, dataEngine } = makeContext()
     const claim = makeClaim('resolved')
@@ -1096,10 +1161,10 @@ describe('warranty claim commands', () => {
     expect(claim.totalApprovedAmount).toBe('45')
   })
 
-  test('warranty claim rollups ignore restocking fee and core credit', async () => {
+  test.each(['warranty', 'vendor_recovery'] as const)('%s rejects new adjustments and ignores legacy fees and core credits', async (claimType) => {
     const { ctx } = makeContext()
     // Warranty claims settle on the credit amount alone — restock/core must not move the total.
-    const claim = makeClaim('approved', { claimType: 'warranty' })
+    const claim = makeClaim('approved', { claimType })
     const line = makeLine(claim, { lineStatus: 'pending', creditAmount: '10' })
     const secondLine = makeLine(claim, {
       id: LINE_TWO_ID,
@@ -1112,16 +1177,14 @@ describe('warranty claim commands', () => {
     mockClaims.push(claim)
     mockLines.push(line, secondLine)
 
-    await updateClaimLineCommand.execute({
-      id: LINE_ID,
-      lineStatus: 'approved',
-      creditAmount: 30,
-      restockingFee: 5,
-      coreCreditAmount: 2,
-    }, ctx)
-
+    for (const adjustment of [{ restockingFee: 5 }, { coreCreditAmount: 2 }, { coreChargeAmount: 1 }]) {
+      await expect(updateClaimLineCommand.execute({ id: LINE_ID, ...adjustment }, ctx))
+        .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.adjustmentTypeConflict' } })
+      await expect(createClaimLineCommand.execute({ tenantId: TENANT_ID, organizationId: ORG_ID, claimId: CLAIM_ID, qtyClaimed: 1, ...adjustment }, ctx))
+        .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.adjustmentTypeConflict' } })
+    }
+    await updateClaimLineCommand.execute({ id: LINE_ID, lineStatus: 'approved', creditAmount: 30 }, ctx)
     expect(claim.totalClaimedAmount).toBe('50')
-    // Credit only: 30 + 20 = 50 (restock/core ignored for warranty claims).
     expect(claim.totalApprovedAmount).toBe('50')
   })
 
@@ -1796,7 +1859,23 @@ describe('warranty claim commands', () => {
     }, ctx)
 
     expect(mockClaims).toHaveLength(1)
-    expect(mockClaims[0]).toMatchObject({ orderId: ORDER_ID, orderNumber: 'SO-1042' })
+    expect(mockClaims[0]).toMatchObject({ orderId: ORDER_ID, orderNumber: 'SO-1042', currencyCode: 'USD' })
+  })
+
+  test('explicit currency cannot be relabelled on create or when changing an order, but legacy nulls are derived', async () => {
+    const { ctx } = makeContext()
+    const error = { status: 400, body: { error: 'warranty_claims.errors.orderCurrencyMismatch' } }
+    await expect(createClaimCommand.execute({
+      tenantId: TENANT_ID, organizationId: ORG_ID, claimType: 'warranty', orderId: ORDER_ID, currencyCode: 'EUR',
+    }, ctx)).rejects.toMatchObject(error)
+    expect(mockClaims).toHaveLength(0)
+    const claim = makeClaim('draft', { currencyCode: 'EUR', orderId: OTHER_ORDER_ID })
+    mockClaims.push(claim)
+    await expect(updateClaimCommand.execute({ id: CLAIM_ID, orderId: ORDER_ID }, ctx)).rejects.toMatchObject(error)
+    expect(claim.orderId).toBe(OTHER_ORDER_ID)
+    claim.currencyCode = null
+    await updateClaimCommand.execute({ id: CLAIM_ID, orderId: ORDER_ID }, ctx)
+    expect(claim.currencyCode).toBe('USD')
   })
 
   test('update refreshes and clears the order number snapshot with the order reference', async () => {

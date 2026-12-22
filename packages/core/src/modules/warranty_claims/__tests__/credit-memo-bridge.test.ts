@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { WarrantyClaim, WarrantyClaimLine } from '../data/entities'
+import { computeHeaderRollups } from '../lib/stateMachine'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -389,9 +390,50 @@ beforeEach(() => {
 })
 
 describe('warranty_claims.claim.create_credit_memo exact amounts', () => {
+  it.each([
+    ['warranty', 10], ['vendor_recovery', 10], ['return', 12], ['core_return', 12],
+  ] as const)('settles exactly the approved %s amount including only allowed adjustments', async (claimType, amount) => {
+    seedClaim({ claimType, currencyCode: 'USD' })
+    const line = seedLine({ creditAmount: '10', coreCreditAmount: '2' })
+    seedSourceLine()
+    const header = computeHeaderRollups([line], { claimType })
+    await createCreditMemoCommand.execute(executeInput(), makeCtx())
+    expect(header.totalApprovedAmount).toBe(amount)
+    expect(Number(dispatchedLines()[0].totalGrossAmount)).toBe(header.totalApprovedAmount)
+  })
+
+  it('refuses to dispatch an explicit claim amount in a different order currency', async () => {
+    seedClaim({ currencyCode: 'EUR' })
+    seedLine({ creditAmount: '80' })
+    seedSourceLine()
+    await expect(createCreditMemoCommand.execute(executeInput(), makeCtx()))
+      .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.orderCurrencyMismatch' } })
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['line', 'header'])('compensates a stale %s once and uses current values on retry', async (edit) => {
+    const claim = seedClaim({ currencyCode: null })
+    const line = seedLine({ creditAmount: '80' })
+    seedSourceLine()
+    commandBusExecuteMock.mockImplementationOnce(async () => {
+      if (edit === 'line') line.creditAmount = '20'
+      else claim.updatedAt = new Date('2026-07-18T12:00:00Z')
+      return { result: { creditMemoId: CREDIT_MEMO_ID } }
+    })
+    await expect(createCreditMemoCommand.execute(executeInput(), makeCtx())).rejects.toMatchObject({ status: 409 })
+    expect(claim.creditMemoId).toBeNull()
+    expect(commandBusExecuteMock.mock.calls.map(([id]) => id)).toEqual(['sales.credit_memos.create', 'sales.credit_memos.delete'])
+    commandBusExecuteMock.mockClear()
+    await createCreditMemoCommand.execute(executeInput(), makeCtx())
+    expect(Number(dispatchedLines()[0].totalGrossAmount)).toBe(edit === 'line' ? 20 : 80)
+    expect(claim.creditMemoId).toBe(CREDIT_MEMO_ID)
+    await expect(createCreditMemoCommand.execute(executeInput(), makeCtx())).rejects.toMatchObject({ status: 400 })
+    expect(commandBusExecuteMock).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps claim line amounts beyond 4 decimals when the currency precision allows them', async () => {
     mockCurrencyDecimalPlaces = 18
-    seedClaim()
+    seedClaim({ claimType: 'return' })
     seedLine({
       creditAmount: '1.123456789012345678',
       restockingFee: '0.000000000000000002',
@@ -472,8 +514,8 @@ describe('warranty_claims.claim.create_credit_memo exact amounts', () => {
     })
   })
 
-  it('rounds the restocking fee and core credit before adjusting the gross', async () => {
-    seedClaim()
+  it('rounds the gross after applying restocking and core credit', async () => {
+    seedClaim({ claimType: 'core_return' })
     seedLine({ creditAmount: '61.50004', restockingFee: '1.00004', coreCreditAmount: '0.50004' })
     seedSourceLine()
 
@@ -601,7 +643,7 @@ describe('warranty_claims.claim.create_credit_memo amount contract', () => {
     ['adds a core credit', { creditAmount: '10.0000', restockingFee: null, coreCreditAmount: '2.0000' }, '12.0000'],
     ['treats null fee and core credit as zero', { creditAmount: '10.0000', restockingFee: null, coreCreditAmount: null }, '10.0000'],
   ])('%s', async (_label, lineOverrides, expectedGross) => {
-    seedClaim()
+    seedClaim({ claimType: 'return' })
     seedLine(lineOverrides)
     seedSourceLine(ORDER_LINE_ID, {
       total_net_amount: '10.0000',
@@ -842,7 +884,7 @@ describe('warranty_claims.claim.create_credit_memo guards and failure boundary',
     })
 
     await expect(createCreditMemoCommand.execute(executeInput(), makeCtx()))
-      .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.creditMemoAlreadyLinked' } })
+      .rejects.toMatchObject({ status: 409, body: { error: 'warranty_claims.errors.creditMemoAlreadyLinked' } })
     const deleteCall = commandBusExecuteMock.mock.calls.find(([commandId]) => commandId === 'sales.credit_memos.delete')
     expect(deleteCall?.[1].input).toEqual({ id: CREDIT_MEMO_ID, organizationId: ORG_ID, tenantId: TENANT_ID })
     expect(deleteCall?.[1].ctx.request).toBeUndefined()
@@ -999,7 +1041,7 @@ describe('warranty_claims.claim.create_credit_memo undo and surfaces', () => {
   })
 
   it('emits money strings that survive a 4-decimal float round-trip', async () => {
-    seedClaim()
+    seedClaim({ claimType: 'return' })
     seedLine({ qtyClaimed: '3.0000', qtyApproved: '3.0000', qtyReceived: '2.0000', restockingFee: '10.0000' })
     seedSourceLine(ORDER_LINE_ID, {
       quantity: '4.0000',
