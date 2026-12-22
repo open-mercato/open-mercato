@@ -15,7 +15,7 @@ import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { ActionLogDetailsDialog } from './ActionLogDetailsDialog'
 import { Undo2, RotateCcw } from 'lucide-react'
-import { getOperationStorageKey, markRedoConsumed, markUndoSuccess, markUndoRefused, useRefusedUndoTokens } from '@open-mercato/ui/backend/operations/store'
+import { getOperationStorageKey, markRedoConsumed, markUndoSuccess, markUndoRefused, useOperationStorageKey, useRefusedUndoTokens } from '@open-mercato/ui/backend/operations/store'
 import { useAuditPermissions, canUndoEntry, canRedoEntry } from '@open-mercato/ui/backend/version-history'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -86,6 +86,7 @@ export function AuditLogsActions({
 }) {
   const t = useT()
   const locale = useLocale()
+  const operationStorageKey = useOperationStorageKey()
   const refusedUndoTokens = useRefusedUndoTokens()
   const permissions = useAuditPermissions(true)
   const [undoingToken, setUndoingToken] = React.useState<string | null>(null)
@@ -130,9 +131,10 @@ export function AuditLogsActions({
 
   const canUndoItem = React.useCallback((item: ActionLogItem) => Boolean(
     item.undoToken && !item.strippedAt && item.executionState === 'done'
+    && (!item.tenantId || operationStorageKey)
     && !refusedUndoTokens.includes(item.undoToken) && isLatestUndoableForItem(item)
     && canUndoEntry(permissions, item.actorUserId),
-  ), [isLatestUndoableForItem, permissions, refusedUndoTokens])
+  ), [isLatestUndoableForItem, operationStorageKey, permissions, refusedUndoTokens])
   const latestUndoable = actionItems.find(canUndoItem)
 
   const isRedoCandidate = React.useCallback((item: ActionLogItem) => item.executionState === 'undone' && latestUndoneId === item.id, [latestUndoneId])
@@ -141,6 +143,7 @@ export function AuditLogsActions({
     const token = item.undoToken
     if (!token) return
     const operationOwner = getOperationStorageKey()
+    if (item.tenantId && !operationOwner) return
     setUndoingToken(token)
     try {
       await apiCallOrThrow('/api/audit_logs/audit-logs/actions/undo', {

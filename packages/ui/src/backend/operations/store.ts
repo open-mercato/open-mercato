@@ -53,6 +53,10 @@ export function getOperationStorageKey() {
   return scope ? workspaceStorageKey(STORAGE_NAMESPACE, operationUserId, scope) : null
 }
 
+export function useOperationStorageKey() {
+  return React.useSyncExternalStore(subscribe, getOperationStorageKey, () => null)
+}
+
 export function setOperationOwner(userId: string | null, scope = getCurrentOrganizationScope()) {
   if (typeof window === 'undefined') return
   const nextKey = workspaceStorageKey(STORAGE_NAMESPACE, userId, scope)

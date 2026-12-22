@@ -485,6 +485,22 @@ describe('AuditLogsActions row controls', () => {
     expect(await screen.findByTestId('action-log-details-dialog')).toHaveTextContent('log-done-stripped')
   })
 
+  it('waits for the workspace before offering Undo on a tenant audit row', async () => {
+    setOperationOwner('user-1', { tenantId: null, organizationId: null })
+    renderWithProviders(<AuditLogsActions items={[baseItem]} onRefresh={jest.fn()} />, {
+      dict: { 'audit_logs.actions.undo_record': 'Undo row', 'audit_logs.actions.undo': 'Undo header' },
+    })
+
+    await screen.findByText('Delete product')
+    expect(screen.queryByRole('button', { name: 'Undo row' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Undo header' })).not.toBeInTheDocument()
+
+    act(() => setOperationOwner('user-1', { tenantId: 'tenant-1', organizationId: 'org-1' }))
+
+    expect(await findRowButton('Undo row')).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Undo header' })).toBeEnabled()
+  })
+
   it('renders translated key-valued actionLabel in the action cell and undo tooltip (#11909)', async () => {
     renderWithProviders(
       <AuditLogsActions
