@@ -41,6 +41,7 @@
   "directory.organizations.errors.replayCycle": "Hierarchia organizacji zmieniła się od czasu tej akcji, więc nie można jej cofnąć bez uczynienia organizacji własnym przodkiem.",
   "directory.organizations.errors.slugUnavailable": "Ten identyfikator URL organizacji jest już używany.",
   "directory.organizations.errors.tenantRequired": "Wybór najemcy jest wymagany dla superadministratorów",
+  "directory.organizations.errors.tenantScopeRequired": "Wymagany zakres najemcy",
   "directory.organizations.flash.created": "Organizacja utworzona",
   "directory.organizations.flash.deleted": "Organizacja usunięta",
   "directory.organizations.flash.updated": "Organizacja zaktualizowana",
