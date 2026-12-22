@@ -239,6 +239,8 @@ export type TimeEntryRecord = {
   isLocked: boolean
   lockedReportId: string | null
   updatedAt: string | null
+  staffMemberId?: string | null
+  staffMemberName?: string | null
 }
 
 export type ApiRow = Record<string, unknown>
@@ -307,6 +309,8 @@ export function toTimeEntryRecord(row: ApiRow): TimeEntryRecord | null {
     isLocked: readRowBoolean(row, false, 'isLocked', 'is_locked'),
     lockedReportId: readRowString(row, 'lockedReportId', 'locked_report_id'),
     updatedAt: readRowString(row, 'updated_at', 'updatedAt'),
+    staffMemberId: readRowString(row, 'staff_member_id', 'staffMemberId'),
+    staffMemberName: readRowString(row, 'staff_member_name', 'staffMemberName'),
   }
 }
 

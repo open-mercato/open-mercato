@@ -27,6 +27,7 @@ import {
   CustomerPersonCompanyLink,
   CustomerPersonProfile,
 } from '../../data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 
 // Real UUIDs: the delete command validates its input with zod before executing, so the
 // profile-only cases below cannot run against readable placeholder ids.
@@ -141,6 +142,7 @@ function makeFixtures(linkStates: Array<{ id: string; companyId: string } & Link
       if (found) rebaseline(found)
       return found
     }
+    if (ctor === Organization) return { id: rawWhere.id }
     if (ctor === CustomerEntity) {
       if (rawWhere.kind === 'person') return rawWhere.id === person.id ? person : null
       if (rawWhere.kind === 'company') {
