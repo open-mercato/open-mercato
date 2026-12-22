@@ -3,7 +3,7 @@
 - **Status:** Proposed
 - **Extends:** [`2026-06-03-pluggable-email-providers.md`](./2026-06-03-pluggable-email-providers.md) (who delivers a system email) and [`2026-10-29-queued-system-email-delivery.md`](./2026-10-29-queued-system-email-delivery.md) (when it is delivered)
 - **Scope:** OSS. `packages/shared` (email façade types), `packages/core/src/modules/communication_channels` (the hook), and the modules that send system emails
-- **Code references:** checked against `1feaf250bf780c62ee4dad1be32bba4f6185800a`
+- **Code references:** checked against `1feaf250bf780c62ee4dad1be32bba4f6185800a` and again against `cd20585870`
 
 ## TLDR
 
@@ -15,10 +15,11 @@
 **Scope:**
 - Phase 1: the contract, the hook, and opt-outs for hand-written messages and the onboarding email that carries a tenant.
 - Phase 2: type and fields for 21 email types in seven modules.
-- Phase 3, a separate PR: form invitations start passing their tenant and organization. This is the only step that changes behavior without a renderer.
+- Not here: form invitations carry no tenant today, so a renderer can't see them until a follow-up changes that (see Out of Scope).
 
 **Concerns:**
 - A renderer sees one-time links and personal data, and its HTML is sent as is. It's trusted server code, on the same footing as an email transport.
+- Emails whose sender passes no `template` reach the renderer too, as finished HTML. Some carry a one-time sign-in code, so a renderer must keep all of their content.
 
 ## Overview
 
@@ -45,14 +46,21 @@ The audience is module developers: someone who wants a company layout around eve
 A module registers a renderer in its `di.ts`, like any other service:
 
 ```ts
-export function register(container: AppContainer) {
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
+import { createMyEmailRenderer } from './lib/renderer'
+
+export const register = defineProcessDiRegistrar((container: AppContainer) => {
   container.register({
     systemEmailRenderer: asScopedService((scope) =>
       createMyEmailRenderer(scope.resolve<EntityManager>('em')),
     ),
   })
-}
+})
 ```
+
+A plain `register(container)` export works too, but a single unmarked registrar switches the whole app to legacy containers (`packages/shared/src/lib/di/container.ts:391`).
 
 ### Design Decisions
 
@@ -63,7 +71,7 @@ export function register(container: AppContainer) {
 | Build today's body before calling the renderer | The fallback is ready before anything can fail, and a renderer gets finished HTML it can wrap when an email has no fields |
 | 2,000 ms limit | Same value as response enrichers (`packages/shared/src/lib/crud/enricher-runner.ts:27`). Some senders hold a transaction while sending, such as `approvalEmails.ts:146-161` in `customer_groups`, so the wait needs a ceiling |
 | The renderer returns only `html` | Adapters receive one body and derive the plain-text part from it, as the IMAP/SMTP one does (`packages/channel-imap/src/modules/channel_imap/lib/convert-outbound.ts:50`). A separate `text` result would be silently lost |
-| No call without `tenantId` | A renderer picks templates by tenant. Staff credential emails for super administrators drop the tenant on purpose (`auth/lib/sendStaffCredentialEmail.ts:11`), so tenant-controlled templates never touch them |
+| No call without `tenantId` | A renderer picks templates by tenant. Staff credential emails for super administrators drop the tenant on purpose (`auth/lib/sendStaffCredentialEmail.ts:11`), so tenant-controlled templates never touch those |
 
 ### Alternatives Considered
 
@@ -117,9 +125,11 @@ sender ──► sendEmail({ react, template }) ──► transport ──► se
 
 **Scope.** A renderer must use `tenantId` and `organizationId` from its input, never from the container's request context: a transport can run on a container that belongs to another request, and background workers have no signed-in user. A renderer that reads the database forks its `EntityManager`.
 
-**Failures.** Failing to construct the service, throwing, exceeding the limit and returning blank or non-string HTML all lead to today's body plus one report. The log entry and `reportTelemetryError` receive a fixed `[internal]` error, the module `communication_channels`, the code `communication_channels.system_email.render_failed` or `.render_timeout`, the tenant, the organization and the template type. The original error is not forwarded, because its text can contain a recipient or a one-time link (the rule set by the queued delivery spec). A renderer logs its own diagnostics with that in mind.
+**Failures.** Failing to construct the service, throwing, exceeding the limit and returning blank or non-string HTML all lead to today's body plus one report. The log entry and `reportTelemetryError` receive a fixed `[internal]` error, the module `communication_channels`, the code `communication_channels.system_email_render_failed` or `communication_channels.system_email_render_timeout` (telemetry drops codes with more than one dot, see `packages/shared/src/lib/telemetry/error-code.ts:12`), the tenant, the organization and the template type. The original error is not forwarded, because its text can contain a recipient or a one-time link (the rule set by the queued delivery spec). A renderer logs its own diagnostics with that in mind.
 
-**Not covered.** Emails sent from a user's own mailbox (`lib/send-as-user.ts`) never call `prepareSystemEmailBody` and stay outside the hook. So do channel test sends and replies that `inbox_ops` sends directly. Emails from callers that don't pass `template` do reach the renderer, with `html` and no type; this includes third-party modules. Workflow emails would join them if [#12783](https://github.com/open-mercato/open-mercato/pull/12783), open at the time of writing, moves `SEND_EMAIL` to the system transport.
+**Emails without `template`.** A caller that passes a tenant but no `template` does reach the renderer, with `html` and no type. That holds for third-party modules and for the enterprise `security` module, whose emails include one-time sign-in codes (`packages/enterprise/src/modules/security/lib/providers/OtpEmailProvider.ts:109`, `:203`). This spec doesn't change those callers. Workflow emails would join them if [#12783](https://github.com/open-mercato/open-mercato/pull/12783), open at the time of writing, moves `SEND_EMAIL` to the system transport.
+
+**Not covered.** Emails sent from a user's own mailbox (`lib/send-as-user.ts`) never call `prepareSystemEmailBody` and stay outside the hook. So do channel test sends and replies that `inbox_ops` sends directly.
 
 ### Commands & Events
 
@@ -146,7 +156,7 @@ export type SystemEmailTemplate = {
 export type SystemEmailRenderInput = {
   to: string
   subject: string
-  /** Body the email has today. At least one of `html` and `text` is set. */
+  /** Body the email has today, usually a complete document. At least one of `html` and `text` is set. */
   html?: string
   text?: string
   tenantId: string
@@ -155,7 +165,7 @@ export type SystemEmailRenderInput = {
 }
 
 export interface SystemEmailRenderer {
-  /** Resolve to `null` to keep the email as it is. */
+  /** `html` is a complete document. Resolve to `null` to keep the email as it is. */
   render(input: SystemEmailRenderInput): Promise<{ html: string } | null>
 }
 ```
@@ -164,23 +174,24 @@ export interface SystemEmailRenderer {
 
 ### DI key
 
-`systemEmailRenderer`: optional, with no default registration. An app can replace or remove a module's renderer through the existing `entry.overrides.di`.
+`systemEmailRenderer`: optional, with no default registration. An app can replace or remove a module's renderer through the existing `entry.overrides.di`, which also switches that app to legacy containers (`container.ts:405`).
 
 ### Rules for senders
 
-1. `type` never changes once released. A new meaning gets a new type.
+1. A released `type` keeps its meaning. A new meaning gets a new type.
 2. `fields` holds display text. Amounts are formatted strings with their currency, for printing only; nothing may parse or calculate from them.
 3. Omit empty values instead of sending an empty string.
-4. Don't add text typed by an anonymous visitor unless today's email already prints it. Otherwise a public form becomes a way to send a stranger's words under the company's design. The portal sign-up name stays out for this reason.
+4. Don't add text typed by an anonymous visitor, unless today's email already prints it or a staff member sends the email from a record they can review. Otherwise a public form becomes a way to send a stranger's words under the company's design. The portal sign-up name stays out for this reason; the customer name on a quote is allowed, because staff sends the quote.
 5. `react`, `html` or `text` stays required. Without one, `EMAIL_BODY_NOT_CONFIGURED` is thrown as today, whether or not a renderer exists.
 6. Pass `template: false` for text written by a person, and for emails whose body carries content that must not disappear.
 
 ### Rules for renderers
 
 1. Escape every field, `subject` and `to` before putting them into HTML. Core does not sanitize the result.
-2. Treat unknown types and missing fields as normal: wrap `html`, or return `null`.
-3. Keep the action link. When `actionUrl` is set, an email without it is useless to its recipient.
-4. Load templates by the `tenantId` and `organizationId` given in the input.
+2. Treat unknown types and missing fields as normal: put the whole content of `html` into the new design, or return `null`. Never drop part of an email you don't recognize; it may be a sign-in code.
+3. Return one complete document. The standard `html` usually has its own `<html>`, `<head>` and background, so take its body content instead of nesting it.
+4. Keep the action link. When `actionUrl` is set, an email without it is useless to its recipient.
+5. Load templates by the `tenantId` and `organizationId` given in the input.
 
 ### Common field keys
 
@@ -225,11 +236,12 @@ Notes on single emails:
 - **Quote.** `total` is the bare amount with currency and, for recurring quotes, the period; today's copy is the sentence "Total: …". Net, tax and discount come from the quote the route has already loaded, and the two names from its customer snapshot. CC copies omit `actionUrl` and `actionLabel`, because the acceptance link belongs to the main recipient only, and carry the CC notice in `hint`.
 - **Payment link with its own text.** That text is already HTML, so `body` is absent and the renderer finds it in `html`.
 - **Notification.** The standard email can list several actions. The fields carry only the link to the notification center.
-- **Form invitation.** A resent invitation has no link, since the raw token is no longer known.
+- **Failed payment.** Today's email supports `errorMessage`, but nothing in the repository passes one to the worker yet.
+- **Form invitation.** The sender passes the type and fields, but the renderer isn't called until the email carries a tenant (see Out of Scope). A resent invitation has no link, since the raw token is no longer known.
 
 ## Internationalization (i18n)
 
-No new keys. Senders pass the strings they already translate, except for quote amounts, which reuse the existing number formatting.
+No new keys. Senders pass the strings they already translate, except for two kinds of value they don't print today. Quote amounts reuse the formatter and locale the quote route already uses. `expiresOn` uses the shared date formatting with the locale the invitation text was translated to.
 
 ## UI/UX
 
@@ -279,11 +291,19 @@ The hub SHALL NOT call the renderer for an email that has `template: false` or n
 ## Migration & Backward Compatibility
 
 - **Types** (`BACKWARD_COMPATIBILITY.md` §2): new types and one optional field. Existing callers and third-party transports compile and behave as before; a custom transport that ignores `template` loses nothing.
-- **DI** (§9): one new key, which becomes STABLE on release. Phase 1 adds one line for it to that section.
+- **DI** (§9): one new key, which becomes STABLE on release.
 - **Function signature:** `prepareSystemEmailBody` gets an optional parameter.
-- **Type ids and field keys** become a contract on release. Adding is allowed; renaming or removing follows the deprecation protocol.
-- **Nothing to migrate.** Without a renderer, Phases 1 and 2 leave every outgoing email unchanged. To roll back, remove the renderer's registration.
-- **Phase 3 is different.** Form invitations currently pass no tenant, so they go out through the instance-wide credentials. Once they pass it, they use the tenant's own email channel when it has one, and fail when that channel's credentials are missing (the rule documented in `system-email.ts:205-206`). That needs its own PR and a note in `upgrade-notes/unreleased/`.
+- **Type ids and field keys** are STABLE on release. Adding is allowed; renaming or removing follows the deprecation protocol.
+- **Records.** Phase 1 adds the types to `BACKWARD_COMPATIBILITY.md` §2 and the key to §9, with a fragment in `upgrade-notes/unreleased/` that introduces the extension point and says no action is needed. Phase 2 adds the type ids and field keys to §2.
+- **Nothing to migrate.** Without a renderer, every outgoing email stays unchanged. To roll back, remove the renderer's registration.
+
+## Out of Scope
+
+**Tenant on form invitations.** `forms/subscribers/invitation-email.ts:145` passes neither tenant nor organization, although the invitation has both. Passing them is what lets a renderer see these emails, but it changes delivery even without one, so it needs its own spec or issue. That work has to settle at least this:
+
+- The email moves to the tenant's own channel when there is one, and fails when that channel is disconnected or has no credentials (`system-email.ts:166`, `:205-206`).
+- `OM_SYSTEM_EMAIL_DELIVERY=queued` starts to apply. The invitation would be marked as sent once the email is queued, and a later failure wouldn't reach its `lastError`.
+- One request can create 1,000 invitations (`forms/data/validators.ts:451`) and sends them one by one, so a slow renderer would add up.
 
 ## Implementation Plan
 
@@ -293,22 +313,17 @@ The hub SHALL NOT call the renderer for an email that has `template: false` or n
 2. Add the container parameter, the renderer call, the time limit and the failure report to `system-email.ts`; pass the container at the three call sites.
 3. Pass `template: false` in `messages/lib/email-sender.ts:182` and `:222`, and in `packages/onboarding/src/modules/onboarding/lib/ready-email.ts:64`. The other onboarding emails carry no tenant.
 4. Register a test renderer in `communication_channels` when `OM_ENABLE_TEST_CHANNEL_SEEDING` is on (see Testing Strategy).
-5. Document the contract in `communication-channels.mdx`, with a renderer example, and add the DI line to `BACKWARD_COMPATIBILITY.md` §9.
+5. Document the contract in `communication-channels.mdx`, with a renderer that escapes fields and moves the standard body content into its own document. Add the `BACKWARD_COMPATIBILITY.md` entries and the upgrade note.
 
-Phase 1 is usable alone: a renderer can already wrap every email that has a tenant.
+Phase 1 is usable alone: a renderer can already restyle every email that has a tenant, by moving its content into a new document. Separate fields come with Phase 2.
 
 ### Phase 2: Types and fields
 
 1. Add `template` in `sales`, `customer_accounts`, `auth`, `notifications`, `checkout` and `customer_groups`, one module at a time.
-2. Add it in `forms`. The renderer isn't called for form invitations until Phase 3.
-3. Publish the type and field tables in the documentation page.
+2. Add it in `forms`, ready for the follow-up described above.
+3. Publish the type and field tables in the documentation page and in `BACKWARD_COMPATIBILITY.md` §2.
 
-### Phase 3: Tenant on form invitations (separate PR)
-
-1. Pass `tenantId` and `organizationId` from the invitation in `forms/subscribers/invitation-email.ts:145`.
-2. Add the upgrade note.
-
-After the last phase, archive the Delta to `.ai/specs/capabilities/system-email-rendering.md`.
+After Phase 2, archive the Delta to `.ai/specs/capabilities/system-email-rendering.md`.
 
 ### File Manifest
 
@@ -318,14 +333,14 @@ No phase adds a non-test file under `packages/core/src/modules/`; everything the
 |---|---|---|
 | `packages/shared/src/lib/email/send.ts` | 1 | Types, forwarding |
 | `packages/core/src/modules/communication_channels/lib/system-email.ts` | 1 | Hook, limit, report |
-| `packages/core/src/modules/communication_channels/api/post/test-seed/route.ts` | 1 | Pass the container |
+| `packages/core/src/modules/communication_channels/api/post/test-seed/route.ts` | 1 | Pass the container; accept an optional `template` in `queue-system-email` |
+| `packages/core/src/helpers/integration/communicationChannelsFixtures.ts` | 1 | Optional `template` in `queueSystemEmail` |
 | `packages/core/src/modules/communication_channels/lib/test-seed.ts`, `di.ts` | 1 | Test renderer behind the existing flag |
 | `packages/core/src/modules/messages/lib/email-sender.ts` | 1 | Opt out |
 | `packages/onboarding/src/modules/onboarding/lib/ready-email.ts` | 1 | Opt out |
 | `apps/docs/docs/framework/modules/communication-channels.mdx`, `BACKWARD_COMPATIBILITY.md` | 1, 2 | Documentation |
 | The senders in the type table | 2 | `template` |
-| `packages/core/src/modules/forms/subscribers/invitation-email.ts` | 3 | Tenant and organization |
-| `upgrade-notes/unreleased/<date>-form-invitation-email-tenant.md` | 3 | Upgrade note |
+| `upgrade-notes/unreleased/<date>-system-email-renderer.md` | 1 | Upgrade note |
 
 ### Testing Strategy
 
@@ -339,11 +354,11 @@ No phase adds a non-test file under `packages/core/src/modules/`; everything the
 - Each sender in the table passes its type and its fields. CC copies carry no `actionUrl`; the sign-up emails don't contain the submitted name.
 - The type and fields of the quote-accepted email and the `ready-email.ts` opt-out are covered only here: the first goes to the address in `ADMIN_EMAIL`, which can't carry the test marker described below, and the second needs a finished workspace.
 
-**Integration.** The test renderer acts only when the recipient's local part contains `test-seed-render`, so other suites keep seeing standard emails. It returns HTML with the type, tenant, organization and escaped fields. An address containing `test-seed-render-fail` makes it throw. Tests create their own records and channel and remove them afterwards.
+**Integration.** The test renderer acts only when the recipient's local part contains `test-seed-render`, so other suites keep seeing standard emails. It returns HTML with the type, tenant, organization and escaped fields. It also includes the body it was given, so a second render of the same email would show the marker twice. An address containing `test-seed-render-fail` makes it throw. It registers only when `systemEmailRenderer` is still free, so it never hides a real renderer. Tests create their own records and channel and remove them afterwards.
 
 | Path | Coverage |
 |---|---|
-| Queued and synchronous delivery | New `TC-CHANNEL-SYSEMAIL-003`: replaced, untouched, failing with fallback, retried with the same body and one render |
+| Queued and synchronous delivery | New `TC-CHANNEL-SYSEMAIL-003`: replaced, untouched, failing with fallback, and retried after a transient failure with the marker present once |
 | Isolation | Same file: two organizations, each email rendered with its own tenant and organization ids |
 | `POST /api/sales/quotes/send` | Extend `TC-SALES-EMAIL-001`; CC copies in `TC-SALES-8460-quote-cc-recipients` |
 | Portal invitation, reset, sign-in link, sign-up, address change | Extend `TC-CUSTOMER-EMAIL-001` |
@@ -352,7 +367,6 @@ No phase adds a non-test file under `packages/core/src/modules/`; everything the
 | Payment emails | Extend `TC-CHKT-EMAIL-001` |
 | Purchase approval emails | Extend `TC-CGRP-038-approval-emails`. It reads the capture written by `sendEmail()`, which runs before the hook, so the new assertions need the hub's own capture (`waitForCapturedSystemEmail`) |
 | Message email stays standard | Extend `TC-MSG-EMAIL-001` |
-| Form invitation, created and resent (Phase 3) | New test in the `TC-FORMS-INV` series: uses the tenant channel and reaches the renderer |
 
 There is no UI path to cover.
 
@@ -401,6 +415,13 @@ Fallbacks are quiet for recipients, so operators find them through the two telem
 - **Mitigation**: The contract requires the link; the renderer can check its templates before they go live or return `null`.
 - **Residual risk**: Core doesn't inspect the result, because a link may be legitimately rewritten, for example by click tracking.
 
+#### Sign-in code is lost
+- **Scenario**: A renderer keeps only the parts it knows, and drops the code from a one-time sign-in email that arrived without a type. Users with email codes can't sign in.
+- **Severity**: High
+- **Affected area**: Emails without `template`, above all sign-in codes
+- **Mitigation**: The renderer rules require keeping the whole content or returning `null`. The documented example moves the full body. A sender can opt out with `template: false`.
+- **Residual risk**: Core can't tell that a code is missing. Whether the sign-in code emails should opt out is a question for the maintainers of that module.
+
 #### Slow renderer delays the caller
 - **Scenario**: A renderer waits for a remote service while `customer_groups` holds a transaction and an advisory lock around each email, or while a quote with ten CC recipients is sent one by one.
 - **Severity**: Medium
@@ -422,13 +443,6 @@ Fallbacks are quiet for recipients, so operators find them through the two telem
 - **Mitigation**: The documentation states the rule; `entry.overrides.di` lets an app choose.
 - **Residual risk**: No warning is logged, as with any other DI key.
 
-#### Form invitations stop arriving after Phase 3
-- **Scenario**: A tenant has a system email channel with missing credentials. Its form invitations go through the instance-wide account today and start failing once they carry the tenant.
-- **Severity**: Medium
-- **Affected area**: Form invitations of tenants with a misconfigured channel
-- **Mitigation**: Separate PR, upgrade note and integration test. The failure is recorded on the invitation (`lastError`).
-- **Residual risk**: Such tenants have to fix the channel, which already breaks their other emails.
-
 ## Final Compliance Report — 2026-12-22
 
 ### AGENTS.md Files Reviewed
@@ -437,6 +451,9 @@ Fallbacks are quiet for recipients, so operators find them through the two telem
 - `packages/core/AGENTS.md`
 - `packages/shared/AGENTS.md`
 - `packages/onboarding/AGENTS.md`
+- `packages/checkout/AGENTS.md`
+- `packages/customer-groups/AGENTS.md`
+- `AGENTS.md` of `sales`, `auth`, `customer_accounts` and `notifications` in `packages/core/src/modules/`
 
 ### Compliance Matrix
 
@@ -461,7 +478,7 @@ Fallbacks are quiet for recipients, so operators find them through the two telem
 |---|---|---|
 | Data models match API contracts | N/A | No data model changes |
 | API contracts match UI/UX section | N/A | No UI |
-| Risks cover all write operations | Pass | The hook writes nothing; the channel change of Phase 3 is covered |
+| Risks cover all write operations | Pass | The hook writes nothing |
 | Commands defined for all mutations | N/A | No mutations |
 | Cache strategy covers all read APIs | N/A | No read APIs; caching templates is up to the renderer |
 
@@ -477,12 +494,14 @@ Ready for maintainer review. Implementation starts after approval.
 
 ### 2026-12-22
 - Initial specification
+- After an independent review: moved the tenant on form invitations out of scope; described emails without `template`, including sign-in codes; corrected the telemetry codes; made the DI example process-safe; made the queued test observable; planned the compatibility entries and the upgrade note
 
 ### Review — 2026-12-22
-- **Reviewer**: Agent (the author's own pass; no independent reviewer)
-- **Security**: Passed. Renderer trust, escaping and error text are documented
+- **Reviewer**: Agent (separate session that saw only the spec and the code)
+- **Scope**: Split. Form invitations moved out; the hook and the email types stay together
+- **Security**: Three High findings (sign-in codes, telemetry codes, form delivery), all addressed above
 - **Performance**: Passed. 2,000 ms per email; sequential CC copies are a documented residual risk
 - **Cache**: N/A
 - **Commands**: N/A
-- **Risks**: Passed
-- **Verdict**: Ready for maintainer review
+- **Risks**: Two missing cases (sign-in codes, bulk form invitations), both added or moved out of scope
+- **Verdict**: Changes requested. The author applied them on the same day; the reviewer has not checked the result
