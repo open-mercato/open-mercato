@@ -1,5 +1,6 @@
 {
   "assisted_selling.audit.settings.save": "Einstellungen für die unterstützte Verkaufsberatung speichern",
+  "assisted_selling.customerMerge.participantLabel": "Verkaufsgespräche",
   "assisted_selling.errors.assisted_selling_unavailable": "Die unterstützte Verkaufsberatung ist für diesen Shop nicht verfügbar.",
   "assisted_selling.errors.cart_not_active": "Dieser Warenkorb ist nicht mehr aktiv.",
   "assisted_selling.errors.cart_not_found": "Warenkorb nicht gefunden.",

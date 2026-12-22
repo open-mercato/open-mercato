@@ -62,6 +62,7 @@ function makeFakeEm(seed: Partial<Record<StoreKey, Row[]>> = {}, flushError?: un
     commit: jest.fn(async () => undefined),
     rollback: jest.fn(async () => undefined),
     isInTransaction: jest.fn(() => false),
+    execute: jest.fn(async () => []),
     fork: jest.fn(),
   }
   em.fork.mockImplementation(() => em)
@@ -160,6 +161,23 @@ describe('assisted_selling.thread.open', () => {
     expect(stores.participants).toEqual([expect.objectContaining({ actorType: 'rep', actorId: REP_USER_ID, displayName: 'Rep One', organizationId: CART_ORG_ID })])
     expect(stores.messages).toEqual([expect.objectContaining({ body: 'Four more units get the tier price', participantId: result.participantId })])
     expect(resolveSettingsMock).toHaveBeenCalledWith(expect.anything(), { tenantId: TENANT_ID, organizationId: CART_ORG_ID, storeId: STORE_ID })
+  })
+
+  it('locks the cart customer before writing the thread', async () => {
+    const { em, stores } = makeFakeEm({ users: [repUser] })
+    await openThreadCommand.execute(baseInput, makeCtx({ em, cartService: makeCartService({ ...activeCart, customerId: OTHER_ORG_ID }) }))
+    expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), [expect.stringContaining(`customers:customer_entity:${TENANT_ID}:${CART_ORG_ID}:${OTHER_ORG_ID}`)])
+    expect(em.execute.mock.invocationCallOrder[0]).toBeLessThan(em.persist.mock.invocationCallOrder[0])
+    expect(stores.threads).toEqual([expect.objectContaining({ customerId: OTHER_ORG_ID })])
+  })
+
+  it('rejects a thread whose cart customer was merged while waiting for the lock', async () => {
+    const { em, stores } = makeFakeEm({ users: [repUser] })
+    const cartService = makeCartService({ ...activeCart, customerId: OTHER_ORG_ID })
+    cartService.getForOrganizations.mockResolvedValueOnce({ ...activeCart, customerId: REP_USER_ID })
+    const error = await rejection(openThreadCommand.execute(baseInput, makeCtx({ em, cartService })))
+    expect(error.status).toBe(409)
+    expect(stores.threads).toHaveLength(0)
   })
 
   it.each([undefined, '', '   '])('writes no message row and emits no message.posted for message %p', async (message) => {

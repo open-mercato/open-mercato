@@ -16,7 +16,9 @@ import { registerWarrantyCustomerMergeParticipant } from '../../../warranty_clai
 import { registerWorkflowCustomerMergeParticipant } from '../../../workflows/lib/customer-merge-participant'
 
 const SPEC_PARTICIPANT_IDS = [
+  'assisted_selling.threads',
   'attachments.customer-records',
+  'calendar_sync.event-links',
   'cart.customer',
   'catalog.customer-prices',
   'communication_channels.contact-person',
@@ -50,9 +52,19 @@ describe('customer merge participant inventory', () => {
     registerCustomerTranslationMergeParticipant()
     registerWarrantyCustomerMergeParticipant()
     registerWorkflowCustomerMergeParticipant()
-    const documentsSource = readFileSync(join(__dirname, '../../../../../../documents/src/modules/documents/lib/customer-merge-participant.ts'), 'utf8')
-    expect(documentsSource).toContain("'documents.customer-links'")
-    const registered = [...listEntityMergeParticipants('customers:customer_entity').map((participant) => participant.id), 'documents.customer-links']
+    const packagedParticipants = [
+      ['documents', 'documents', 'documents.customer-links'],
+      ['assisted-selling', 'assisted_selling', 'assisted_selling.threads'],
+      ['calendar-sync', 'calendar_sync', 'calendar_sync.event-links'],
+    ]
+    for (const [packageName, moduleId, participantId] of packagedParticipants) {
+      const source = readFileSync(join(__dirname, '../../../../../..', packageName, 'src/modules', moduleId, 'lib/customer-merge-participant.ts'), 'utf8')
+      expect(source).toContain(`'${participantId}'`)
+    }
+    const registered = [
+      ...listEntityMergeParticipants('customers:customer_entity').map((participant) => participant.id),
+      ...packagedParticipants.map(([, , participantId]) => participantId),
+    ]
     expect(registered.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))).toEqual(SPEC_PARTICIPANT_IDS)
   })
 })

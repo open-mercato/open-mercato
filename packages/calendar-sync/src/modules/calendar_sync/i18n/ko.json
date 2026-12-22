@@ -43,6 +43,7 @@
   "calendar_sync.connections.syncNow": "지금 동기화",
   "calendar_sync.connections.syncQueued": "캘린더 동기화가 대기열에 등록되었습니다",
   "calendar_sync.connections.viewIntegrationLogs": "로그 보기",
+  "calendar_sync.customerMerge.participantLabel": "캘린더 일정 연결",
   "calendar_sync.editor.connectionLabel": "캘린더 연결",
   "calendar_sync.editor.createConference": "화상 회의 링크 만들기",
   "calendar_sync.editor.creatingConference": "화상 회의 링크 생성 중…",

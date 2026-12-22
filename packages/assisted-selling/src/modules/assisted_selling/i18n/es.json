@@ -1,5 +1,6 @@
 {
   "assisted_selling.audit.settings.save": "Guardar la configuración de venta asistida",
+  "assisted_selling.customerMerge.participantLabel": "Conversaciones de venta",
   "assisted_selling.errors.assisted_selling_unavailable": "La venta asistida no está disponible para esta tienda.",
   "assisted_selling.errors.cart_not_active": "Este carrito ya no está activo.",
   "assisted_selling.errors.cart_not_found": "No se encontró el carrito.",

@@ -6,7 +6,7 @@
 
 ## 📝 TLDR
 
-**Proposed (future behavior).** CRM users who find the same person or the same company entered twice will be able to select both rows on the People or Companies list, compare them side by side, pick a value per field, and merge. Every reference held by `customers` and by 14 other modules moves to the surviving record. The merged record is soft-deleted. Today the only remedy is deleting one record, which orphans its deals, orders, documents, portal account and history. Two flows (persons, companies) share one mechanism: the deal-merge command/page pattern and the `registerEntityMergeParticipant` registry, extended with an additive preflight hook for merge blockers.
+**Proposed (future behavior).** CRM users who find the same person or the same company entered twice will be able to select both rows on the People or Companies list, compare them side by side, pick a value per field, and merge. Every reference held by `customers` and by 16 other modules moves to the surviving record. The merged record is soft-deleted. Today the only remedy is deleting one record, which orphans its deals, orders, documents, portal account and history. Two flows (persons, companies) share one mechanism: the deal-merge command/page pattern and the `registerEntityMergeParticipant` registry, extended with an additive preflight hook for merge blockers.
 
 ## Confirmed readiness decisions
 
@@ -20,7 +20,7 @@ These decisions supersede the earlier soft-delete proposal.
 
 ## Overview
 
-Duplicates come from manual entry, CSV/integration imports and portal sign-ups. Deal merge (open-mercato/open-mercato#10680) provides (`customers.deals.merge`, `/backend/customers/deals/merge`, `@open-mercato/shared/lib/entities/merge-participants`). This spec reuses that design for the two other CRM record types, which are much more widely referenced: persons and companies are both `customer_entities` rows (`kind = 'person' | 'company'`), and 14 other modules store their IDs by value.
+Duplicates come from manual entry, CSV/integration imports and portal sign-ups. Deal merge (open-mercato/open-mercato#10680) provides (`customers.deals.merge`, `/backend/customers/deals/merge`, `@open-mercato/shared/lib/entities/merge-participants`). This spec reuses that design for the two other CRM record types, which are much more widely referenced: persons and companies are both `customer_entities` rows (`kind = 'person' | 'company'`), and 16 other modules store their IDs by value.
 
 Primary user: a sales-operations user or CRM admin responsible for data quality.
 
@@ -91,7 +91,7 @@ flowchart LR
   Cmd -->|after commit| FX[CRUD/index effects, reindex survivor, drop source from index,<br/>customers.person.merged / customers.company.merged, audit entry]
 ```
 
-Existing: list pages, deal-merge route/command/page, registry, reference locks, `customers-deal-merge-effects` worker, deal participants. New: two routes, two commands sharing one `lib/entityMerge.ts`, two pages sharing one form component, 14 `customer_entity` participants, the optional `preflight` hook on the registry.
+Existing: list pages, deal-merge route/command/page, registry, reference locks, `customers-deal-merge-effects` worker, deal participants. New: two routes, two commands sharing one `lib/entityMerge.ts`, two pages sharing one form component, 16 `customer_entity` participants, the optional `preflight` hook on the registry.
 
 ### Shared mechanism
 
@@ -193,6 +193,7 @@ Build and test a writer inventory alongside the participant inventory. The imple
 | Table | Column(s) | Rule |
 |---|---|---|
 | `customer_entities`, `customer_people` / `customer_companies` | scalars | field choice; source entity soft-deleted, historical profile retained |
+| `customer_company_identifiers` | `company_entity_id`, `is_primary` | company merge: move + dedupe per identifier; the row matching the chosen tax ID becomes the primary |
 | `customer_company_billing` | `entity_id` (unique) | field choice; re-point or retain source row under deleted parent |
 | `customer_activities`, `customer_comments`, `customer_todo_links` | `entity_id` | move |
 | `customer_interactions` | `entity_id`, `linked_entities` person/company chips | move; email dedupe on `external_message_id`; chip rewrite |
@@ -212,7 +213,7 @@ Build and test a writer inventory alongside the participant inventory. The imple
 
 | Participant id | Module | Table.column(s) | Rule | Preflight |
 |---|---|---|---|---|
-| `sales.customer-documents` | sales | `sales_orders`, `sales_quotes`: `customer_entity_id`, `customer_contact_id` | move IDs only; `customer_snapshot`, `customer_reference` untouched | — |
+| `sales.customer-documents` | sales | `sales_orders`, `sales_quotes`: `customer_entity_id`, `customer_contact_id`; `sales_quotes.approval_requirement` customer IDs | move IDs only; `customer_snapshot`, `customer_reference` untouched | — |
 | `documents.customer-links` | documents | `document_entity_links.customer_entity_id` | move; dedupe per document (`document_entity_links_customer_active_uq`) | — |
 | `attachments.customer-records` | attachments | `attachments.record_id` where `entity_id` ∈ {`customers:customer_entity`, `customers:customer_person_profile`, `customers:customer_company_profile`}; `storage_metadata.assignments` | move | — |
 | `messages.customer-objects` | messages | `message_objects` (`entity_module = 'customers'`, person/company types) | move; dedupe per message | — |
@@ -222,10 +223,12 @@ Build and test a writer inventory alongside the participant inventory. The imple
 | `staff.customer-refs` | staff | `staff_time_entries`, `staff_time_projects`, `staff_time_reports`, `staff_time_tasks`: `customer_id` | move | — |
 | `warranty_claims.customer` | warranty_claims | `warranty_claims`, `warranty_claim_registrations`: `customer_id` | move | — |
 | `catalog.customer-prices` | catalog | `catalog_product_variant_prices.customer_id` | move; on conflict (same `variant_id`, `product_id`, `offer_id`, `price_kind_id`, `currency_code`, `min_quantity`, `channel_id`, live) the user chooses per conflict which complete price group to keep (no default); every row in the other group is hard-deleted atomically | choice per conflict |
-| `customer_groups.memberships` | customer_groups | `customer_group_memberships.customer_id` | move; dedupe per group (active unique) | — |
+| `customer_groups.memberships` | customer_groups | `customer_group_memberships.customer_id`, `customer_purchase_approvals.customer_id` | move; dedupe memberships per group (active unique) | — |
 | `translations.entity` | translations | `entity_translations` (`entity_type` = customers entity ids, `entity_id`) | copy locale keys missing on the survivor; delete the source row | — |
 | `customer_accounts.portal-users` | customer_accounts | `customer_users`, `customer_user_invitations`: `customer_entity_id`, `person_entity_id` | move when only one record has them | **blocker** if both records have a live portal user or pending invitation; **confirmation** if only the source has one |
 | `integrations.external-mappings` | integrations | `sync_external_id_mappings.internal_entity_id` (`internal_entity_type` = customers person/company types) | move | **blocker** if both records have a mapping with the same `integration_id` |
+| `assisted_selling.threads` | assisted_selling | `assisted_selling_threads.customer_id` | move | — |
+| `calendar_sync.event-links` | calendar_sync | `calendar_sync_event_links.managed_person_ids` (JSONB) | rewrite; dedupe IDs | — |
 
 ### Intentionally not moved
 
@@ -318,7 +321,7 @@ Prototype: none accepted. The deal merge page is the visual reference.
 
 | Risk | Severity | Affected area | Mitigation | Residual |
 |---|---|---|---|---|
-| Registry API changes when upstream #10680 merges (rename, signature, preflight conflicts) | Medium | All 14 participants, both commands | Build on #10680's branch; keep `preflight` additive and optional; propose it upstream on #10680 or a follow-up PR; participants are thin adapters | Rework of participant signatures if upstream diverges |
+| Registry API changes when upstream #10680 merges (rename, signature, preflight conflicts) | Medium | All 16 participants, both commands | Build on #10680's branch; keep `preflight` additive and optional; propose it upstream on #10680 or a follow-up PR; participants are thin adapters | Rework of participant signatures if upstream diverges |
 | A module stores a person/company ID without a participant | High | Data integrity after soft-delete | Reference inventory verified against every `data/entities.ts` (Data Models); unit test asserts the registered participant ids for `customers:customer_entity` match the inventory | Third-party modules and future columns stay outside the merge boundary until they register |
 | Writer bypasses the common lock protocol | High | Every customer reference and catalog price writer | Inventory all write entry points; shared transaction locks, live checks and real PostgreSQL race tests; release gate requires full coverage | Third-party or direct SQL writers remain unsafe unless they adopt the documented protocol |
 | Wrong survivor / wrong merge | High | All moved data | Side-by-side comparison, confirmation dialog, dedicated `merge` feature, audit entry with source ID and chosen values, encrypted merge snapshot note on the survivor listing discarded values and hard-deleted participant records | No undo; recovery is manual (guided by the snapshot note) or from backup |
@@ -337,7 +340,7 @@ No database migration. Catalog losing-group prices are hard-deleted as explicitl
 ## 📋 Phasing
 
 1. **Shared mechanism + person merge (customers-internal references only)** — development phase only; do not release or expose an incomplete merge route. Withholding default grants is insufficient because wildcard feature holders could still call it. Integration/release waits for Phase 2 coverage.
-2. **Participants and safety** — all 14 participants with preflight blockers and version-bound choices, plus the shared transaction lock protocol across all internal and cross-module writers. Only at the end of this phase is `customers.people.merge` granted, so person merge is never released with a known orphaning race.
+2. **Participants and safety** — all 16 participants with preflight blockers and version-bound choices, plus the shared transaction lock protocol across all internal and cross-module writers. Only at the end of this phase is `customers.people.merge` granted, so person merge is never released with a known orphaning race.
 3. **Company merge** — company-specific fields, billing, `customer_people.company_entity_id`, company page and bulk action, then grant `customers.companies.merge`.
 
 ## 📋 Implementation Plan
@@ -448,3 +451,4 @@ All scenarios create and clean up their own fixtures through the API (no seeded 
 - 2026-12-11: Implemented. Person and company merge routes, commands, events, ACL features, participants for all listed modules, shared reference locks in the customer-reference and price writers, and the integration tests listed above. The enterprise record-lock test stays an out-of-scope follow-up. Participants that move rows (sales, customer_accounts) move only live rows, the same set their preview counts. Deleting an integration id mapping takes only the reference lock, so cleanup after a customer deletion does not fail.
 - 2026-12-12: Company merge handles the company hierarchy (`parent_company_id`: lock, child re-pointing, `hierarchy_cycle` and `hierarchy_too_deep` blockers) and the `relationshipType` list (`customer_company_relationship_types`) introduced by upstream. No migration.
 - 2026-12-15: QA fixes (#12460–#12464, #12466): merge snapshot note now writes a `customer_interactions` (`interactionType: 'note'`, `status: 'done'`, `bodyFormat: 'text'`) row visible on `/backend/customers/{people,companies}-v2/[id]` with consistent `-v2` redirects; `GET` preflight accepts optional `survivorId` and refreshes directionally on survivor switch; `EntityMergePage` separates `optimistic_lock_conflict`/`record_lock_conflict`, `merge_prices_changed`, and `merge_blocked` 409s; identical-record empty state, conditional `requirementsHint`, `aria-describedby` forwarding on submit, and per-field ARIA/focus validation added.
+- 2026-12-22: Merged upstream. Company merge also moves `customer_company_identifiers`. Purchase approvals, quote approval requirements, assisted-selling threads and calendar event links move to the survivor. A person merge keeps `do_not_contact` and `do_not_email` when either record has them. No migration.
