@@ -1,3 +1,4 @@
+import { dispatchExtraction } from '../../lib/extractionDispatch'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { createHmac, timingSafeEqual } from 'node:crypto'
@@ -10,11 +11,12 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { CacheStrategy } from '@open-mercato/cache'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { UniqueConstraintViolationException } from '@mikro-orm/core'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { InboxSettings, InboxEmail } from '../../data/entities'
 import type { ResendInboundAttachment } from '../../data/validators'
-import { parseInboundEmail, type ParsedEmail } from '../../lib/emailParser'
+import { emailContentHash, legacyContentHash, parseAddressListField, parseInboundEmail, type ParsedEmail } from '../../lib/emailParser'
 import { createInboundResendClient } from '../../lib/resendClient'
 import {
   reportInboundAttachmentError,
@@ -224,7 +226,7 @@ async function verifyAndParse(req: Request, rawBody: string): Promise<
       return { ok: false, response: NextResponse.json({ error: 'Missing email_id in Resend payload' }, { status: 400 }) }
     }
     const emailFields = await fetchResendEmail(emailId)
-    const to = emailFields.to || envelope.data?.to || []
+    const to = [...(envelope.data?.to ?? []), ...(emailFields.to ?? [])]
     return { ok: true, data: { kind: 'resend', emailFields, to, providerEmailId: emailId } }
   }
 
@@ -254,12 +256,10 @@ export async function POST(req: Request) {
     return verified.response
   }
 
-  let toAddress: string | null
   let emailInput: Parameters<typeof parseInboundEmail>[0]
 
   if (verified.data.kind === 'custom') {
     const payload = verified.data.payload
-    toAddress = extractToAddress(payload)
     emailInput = {
       from: payload.from as string | undefined,
       to: payload.to as string | string[] | undefined,
@@ -273,10 +273,9 @@ export async function POST(req: Request) {
     }
   } else {
     const { emailFields, to } = verified.data
-    toAddress = to.length > 0 ? to[0].toLowerCase() : null
     emailInput = {
       from: emailFields.from,
-      to: emailFields.to,
+      to,
       subject: emailFields.subject,
       text: emailFields.text,
       html: emailFields.html,
@@ -287,8 +286,13 @@ export async function POST(req: Request) {
     }
   }
 
-  if (!toAddress) {
+  const recipients = [...new Set(parseAddressListField(emailInput.to).map(({ email }) => email))]
+  if (recipients.length === 0) {
     return NextResponse.json({ error: 'Missing recipient address' }, { status: 400 })
+  }
+
+  if (recipients.length > 1000) {
+    return NextResponse.json({ error: 'Too many recipients' }, { status: 400 })
   }
 
   const container = await createRequestContainer()
@@ -329,15 +333,11 @@ export async function POST(req: Request) {
 
   // No explicit scope: decryptEntitiesWithFallbackScope reads tenant/org off the
   // resolved row, which is exactly what binds webhook_secret to its own tenant.
-  const settings = await findOneWithDecryption(
-    em,
-    InboxSettings,
-    {
-      inboxAddress: toAddress.toLowerCase(),
-      isActive: true,
-      deletedAt: null,
-    },
-  )
+  const active = { isActive: true, deletedAt: null }
+  const matches = recipients.length === 1
+    ? [await findOneWithDecryption(em, InboxSettings, { ...active, inboxAddress: recipients[0] })]
+    : await findWithDecryption(em, InboxSettings, { ...active, inboxAddress: { $in: recipients } }, { limit: 2 })
+  const settings = matches[0]
 
   // Final HMAC verification for the custom provider path: bind the signature to
   // the resolved tenant. When the inbox declares its own secret, ONLY that
@@ -366,6 +366,9 @@ export async function POST(req: Request) {
     }
   }
 
+  if (matches.length > 1) {
+    return NextResponse.json({ error: 'Multiple destination inboxes' }, { status: 400 })
+  }
   if (!settings) {
     return NextResponse.json({ ok: true })
   }
@@ -380,6 +383,8 @@ export async function POST(req: Request) {
   if (!tenantRateCheck.allowed) {
     return rateLimitedResponse(tenantRateCheck.retryAfterSeconds)
   }
+
+  const toAddress = settings.inboxAddress
 
   let attachmentIntake: InboundAttachmentIntake = NO_INBOUND_ATTACHMENTS
   if (verified.data.kind === 'resend') {
@@ -432,7 +437,7 @@ type InboundEmailContext = {
 
 async function receiveInboundEmail(inbound: InboundEmailContext): Promise<NextResponse> {
   const { em, settings, parsed, attachmentIntake } = inbound
-  const duplicate = await checkDuplicate(em, settings, parsed.messageId, parsed.contentHash)
+  const duplicate = await checkDuplicate(em, settings, parsed, attachmentIntake.attachmentIds)
   if (duplicate) {
     return answerDuplicate(inbound, em, duplicate)
   }
@@ -477,9 +482,15 @@ async function receiveInboundEmail(inbound: InboundEmailContext): Promise<NextRe
       await em.flush()
     }
   } catch (error) {
-    if (!isUniqueViolation(error)) throw error
+    // Another delivery may have won the unique index race. Confirm the
+    // scoped winner on a clean manager before acknowledging the loser.
+    const isCollision = isUniqueViolation(error)
+      || error instanceof UniqueConstraintViolationException
+      || (error instanceof Error && 'code' in error && error.code === '23505')
+    if (!isCollision) throw error
     const collisionEm = inbound.rootEm.fork()
     const collided = await findCollidingInboundEmail(collisionEm, inbound.scope, parsed)
+    if (!collided) throw error
     return answerDuplicate(inbound, collisionEm, collided)
   }
 
@@ -489,21 +500,7 @@ async function receiveInboundEmail(inbound: InboundEmailContext): Promise<NextRe
     return enqueued.ok ? NextResponse.json({ ok: true }) : attachmentIngestEnqueueFailedResponse()
   }
 
-  try {
-    await emitInboxOpsEvent('inbox_ops.email.received', {
-      emailId: email.id,
-      tenantId: settings.tenantId,
-      organizationId: settings.organizationId,
-      forwardedByAddress: parsed.from.email,
-      subject: parsed.subject,
-    }, {
-      persistent: true,
-      tenantId: settings.tenantId,
-      organizationId: settings.organizationId,
-    })
-  } catch (eventError) {
-    logger.error('Failed to emit email.received event', { err: eventError })
-  }
+  await dispatchExtraction(email)
 
   if (attachmentIntake.kind === 'blocked') {
     await warnAboutStoredAttachmentsSafely(inbound.rootEm.fork(), attachmentIntake.readers)
@@ -561,48 +558,36 @@ function rateLimitedResponse(retryAfterSeconds?: number): NextResponse {
   )
 }
 
-function extractToAddress(payload: Record<string, unknown>): string | null {
-  const to = payload.to
-  if (typeof to === 'string') {
-    const match = to.match(/<([^>]+)>/)
-    return match ? match[1].toLowerCase() : to.trim().toLowerCase()
-  }
-  if (Array.isArray(to) && to.length > 0) {
-    const first = to[0]
-    if (typeof first === 'string') {
-      const match = first.match(/<([^>]+)>/)
-      return match ? match[1].toLowerCase() : first.trim().toLowerCase()
-    }
-  }
-  return null
-}
-
 async function checkDuplicate(
   em: EntityManager,
   settings: InboxSettings,
-  messageId: string | null | undefined,
-  contentHash: string | null | undefined,
+  parsed: ParsedEmail,
+  attachmentIds: readonly string[] = [],
 ): Promise<InboxEmail | null> {
-  const encScope = {
-    tenantId: settings.tenantId,
-    organizationId: settings.organizationId,
-  }
-  const whereBase = {
-    organizationId: settings.organizationId,
-    tenantId: settings.tenantId,
-    deletedAt: null,
-  }
-
-  if (messageId) {
-    const byMessageId = await findOneWithDecryption(em, InboxEmail, { ...whereBase, messageId }, undefined, encScope)
+  const scope = { tenantId: settings.tenantId, organizationId: settings.organizationId }
+  // Soft deletion intentionally suppresses replay, matching both unique indexes.
+  if (parsed.messageId) {
+    const byMessageId = await findOneWithDecryption(
+      em, InboxEmail, { ...scope, messageId: parsed.messageId }, undefined, scope,
+    )
     if (byMessageId) return byMessageId
   }
 
-  if (contentHash) {
-    const byHash = await findOneWithDecryption(em, InboxEmail, { ...whereBase, contentHash }, undefined, encScope)
-    if (byHash) return byHash
-  }
+  const byHash = await findOneWithDecryption(
+    em, InboxEmail, { ...scope, contentHash: parsed.contentHash }, undefined, scope,
+  )
+  if (byHash) return byHash
 
+  if (attachmentIds.length > 0) return null
+
+  const legacy = await findOneWithDecryption(
+    em, InboxEmail, { ...scope, contentHash: legacyContentHash(parsed) }, undefined, scope,
+  )
+  // Retention may have removed the body. A prefix alone cannot prove a replay.
+  if (legacy && (legacy.rawText || legacy.rawHtml) &&
+    emailContentHash(legacy.subject, legacy.forwardedByAddress, legacy.rawText ?? null, legacy.rawHtml ?? null) === parsed.contentHash) {
+    return legacy
+  }
   return null
 }
 

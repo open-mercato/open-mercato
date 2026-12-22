@@ -41,7 +41,7 @@ jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/eventBus', () => ({
 }))
 
 jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/executionEngine', () => ({
-  rejectProposal: jest.fn((...args: unknown[]) => mockRejectProposal(...args)),
+  tryRejectProposal: jest.fn((...args: unknown[]) => mockRejectProposal(...args)),
 }))
 
 function makeRequest(proposalId = 'proposal-1') {
@@ -54,7 +54,7 @@ describe('POST /api/inbox_ops/proposals/[id]/reject', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockEm.fork.mockReturnValue(mockEm)
-    mockRejectProposal.mockResolvedValue(undefined)
+    mockRejectProposal.mockResolvedValue(true)
   })
 
   it('rejects proposal and returns ok', async () => {

@@ -1,3 +1,5 @@
+import { LockMode } from '@mikro-orm/core'
+import { dispatchExtraction } from '../../../../lib/extractionDispatch'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -78,108 +80,132 @@ async function reenqueueIngestForRetry(
 
 type RequestContext = Awaited<ReturnType<typeof resolveRequestContext>>
 
-async function reprocessEmail(ctx: RequestContext, id: string, translate: Translate): Promise<NextResponse> {
-  const email = await findOneWithDecryption(
-    ctx.em,
-    InboxEmail,
-    {
-      id,
-      organizationId: ctx.organizationId,
-      tenantId: ctx.tenantId,
-      deletedAt: null,
-    },
-    undefined,
-    ctx.scope,
-  )
+type ReprocessOutcome = 'not_found' | 'live_lease' | 'requeue_ingest' | 'already_queued' | 'retry_failed_parts' | 'dispatch'
 
-  if (!email) {
+async function reprocessEmail(ctx: RequestContext, id: string, translate: Translate): Promise<NextResponse> {
+  const state: {
+    email: InboxEmail | null
+    retiredCounts: { retiredProposalCount: number; retiredActionCount: number }
+    outcome: ReprocessOutcome
+  } = {
+    email: null,
+    retiredCounts: { retiredProposalCount: 0, retiredActionCount: 0 },
+    outcome: 'dispatch',
+  }
+
+  try {
+    await withAtomicFlush(ctx.em, [async () => {
+      const email = await findOneWithDecryption(
+        ctx.em,
+        InboxEmail,
+        {
+          id,
+          ...ctx.scope,
+          deletedAt: null,
+        },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        ctx.scope,
+      )
+      state.email = email
+      if (!email) {
+        state.outcome = 'not_found'
+        return
+      }
+
+      const attachmentPlan = await planInboundAttachmentReprocess(ctx.em, email)
+      if (attachmentPlan === 'live_lease') {
+        state.outcome = 'live_lease'
+        return
+      }
+      if (attachmentPlan === 'requeue_ingest') {
+        state.outcome = 'requeue_ingest'
+        return
+      }
+
+      if (email.status === 'processing' || (attachmentPlan === 'retry_failed_parts' && email.status === 'received')) {
+        state.outcome = 'already_queued'
+        return
+      }
+
+      if (attachmentPlan === 'retry_failed_parts') {
+        const ref = { id: email.id, tenantId: email.tenantId, organizationId: email.organizationId }
+        if (!(await resetFinalizedInboundAttachmentIngest(ctx.em, ref, new Date()))) {
+          throw new AttachmentIngestResetMissedError()
+        }
+        state.retiredCounts = await retireActiveProposalsForEmail(ctx.em, email.id, ctx.userId, ctx.scope)
+        state.outcome = 'retry_failed_parts'
+        return
+      }
+
+      // A dispatch retry must never retire another set of proposals.
+      if (email.status !== 'received') {
+        state.retiredCounts = await retireActiveProposalsForEmail(ctx.em, id, ctx.userId, ctx.scope)
+        email.status = 'received'
+        email.processingError = null
+      }
+      state.outcome = 'dispatch'
+    }], { transaction: true, label: 'inbox_ops.email.reprocess' })
+  } catch (resetError) {
+    if (!(resetError instanceof AttachmentIngestResetMissedError)) throw resetError
+    const ref = { id, tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+    if (!(await isLiveInboxEmail(ctx.em, ref))) return notFound(translate)
+    return NextResponse.json({
+      error: translate('inbox_ops.errors.reprocessAlreadyRequested', 'This email was already reset for reprocessing.'),
+    }, { status: 409 })
+  }
+
+  const { email, outcome, retiredCounts } = state
+  if (outcome === 'not_found' || !email) {
     return notFound(translate)
   }
 
-  const ref = { id: email.id, tenantId: email.tenantId, organizationId: email.organizationId }
-  const attachmentPlan = await planInboundAttachmentReprocess(ctx.em, email)
+  const lockedEmail: InboxEmail = email
+  const ref = { id: lockedEmail.id, tenantId: lockedEmail.tenantId, organizationId: lockedEmail.organizationId }
 
-  if (attachmentPlan === 'live_lease') {
+  if (outcome === 'live_lease') {
     return NextResponse.json({
       error: translate('inbox_ops.errors.attachmentIngestInProgress', 'The attachments of this email are being processed. Try again later.'),
     }, { status: 409 })
   }
 
-  if (attachmentPlan === 'requeue_ingest') {
+  if (outcome === 'requeue_ingest') {
     if (!(await clearInboundAttachmentFirstFailure(ctx.em, ref))) {
       return notFound(translate)
     }
     return reenqueueIngestForRetry(ctx.em, ref, translate, { ok: true, retiredProposalCount: 0, retiredActionCount: 0 })
   }
 
-  if (email.status === 'received' || email.status === 'processing') {
+  if (outcome === 'already_queued') {
     return NextResponse.json({
       error: translate('inbox_ops.errors.alreadyQueued', 'Email is already queued for processing'),
     }, { status: 409 })
   }
 
-  let retiredCounts = { retiredProposalCount: 0, retiredActionCount: 0 }
-
-  if (attachmentPlan === 'retry_failed_parts') {
-    try {
-      await withAtomicFlush(ctx.em, [
-        async () => {
-          if (!(await resetFinalizedInboundAttachmentIngest(ctx.em, ref, new Date()))) {
-            throw new AttachmentIngestResetMissedError()
-          }
-        },
-        async () => {
-          retiredCounts = await retireActiveProposalsForEmail(ctx.em, email.id, ctx.userId, ctx.scope)
-        },
-      ], { transaction: true, label: 'inbox_ops.email.reprocessAttachments' })
-    } catch (resetError) {
-      if (!(resetError instanceof AttachmentIngestResetMissedError)) throw resetError
-      if (!(await isLiveInboxEmail(ctx.em, ref))) return notFound(translate)
-      return NextResponse.json({
-        error: translate('inbox_ops.errors.reprocessAlreadyRequested', 'This email was already reset for reprocessing.'),
-      }, { status: 409 })
-    }
-
+  if (outcome === 'retry_failed_parts') {
     try {
       await emitInboxOpsEvent('inbox_ops.email.reprocessed', {
-        emailId: email.id,
-        tenantId: email.tenantId,
-        organizationId: email.organizationId,
-      }, organizationEventScope(email))
+        emailId: lockedEmail.id,
+        tenantId: lockedEmail.tenantId,
+        organizationId: lockedEmail.organizationId,
+      }, organizationEventScope(lockedEmail))
     } catch (eventError) {
       logger.error('Failed to emit events', { err: eventError })
     }
-
     return reenqueueIngestForRetry(ctx.em, ref, translate, { ok: true, ...retiredCounts })
   }
 
-  await withAtomicFlush(ctx.em, [
-    async () => {
-      retiredCounts = await retireActiveProposalsForEmail(ctx.em, email.id, ctx.userId, ctx.scope)
-    },
-    () => {
-      email.status = 'received'
-      email.processingError = null
-    },
-  ], { transaction: true })
+  if (!(await dispatchExtraction(lockedEmail))) {
+    return NextResponse.json({
+      error: translate('inbox_ops.errors.extractionDispatchUnavailable', 'Extraction dispatch unavailable. Retry the queued email.'),
+    }, { status: 503 })
+  }
 
   try {
     await emitInboxOpsEvent('inbox_ops.email.reprocessed', {
-      emailId: email.id,
-      tenantId: email.tenantId,
-      organizationId: email.organizationId,
-    }, organizationEventScope(email))
-    await emitInboxOpsEvent('inbox_ops.email.received', {
-      emailId: email.id,
-      tenantId: email.tenantId,
-      organizationId: email.organizationId,
-      forwardedByAddress: email.forwardedByAddress,
-      subject: email.subject,
-    }, {
-      persistent: true,
-      tenantId: email.tenantId,
-      organizationId: email.organizationId,
-    })
+      emailId: lockedEmail.id,
+      tenantId: lockedEmail.tenantId,
+      organizationId: lockedEmail.organizationId,
+    }, organizationEventScope(lockedEmail))
   } catch (eventError) {
     logger.error('Failed to emit events', { err: eventError })
   }
@@ -255,11 +281,12 @@ async function retireActiveProposalsForEmail(
     em,
     InboxProposal,
     {
+      ...scope,
       inboxEmailId: emailId,
       isActive: true,
       deletedAt: null,
     },
-    undefined,
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
     scope,
   )
 
@@ -272,6 +299,7 @@ async function retireActiveProposalsForEmail(
     em,
     InboxProposalAction,
     {
+      ...scope,
       proposalId: { $in: proposalIds },
       deletedAt: null,
     },
@@ -279,7 +307,8 @@ async function retireActiveProposalsForEmail(
     scope,
   )
 
-  if (actions.some((action) => action.status === 'accepted' || action.status === 'executed' || action.status === 'processing')) {
+  // A failed execution may already have committed its ERP command.
+  if (actions.some((action) => action.createdEntityId || !['pending', 'rejected'].includes(action.status))) {
     throw new ReprocessConflictError('Cannot reprocess after actions were already executed. Open the latest proposal instead.')
   }
 
@@ -290,6 +319,7 @@ async function retireActiveProposalsForEmail(
     em,
     InboxDiscrepancy,
     {
+      ...scope,
       proposalId: { $in: proposalIds },
       resolved: false,
       deletedAt: null,
@@ -318,7 +348,7 @@ async function retireActiveProposalsForEmail(
 
   let retiredActionCount = 0
   for (const action of actions) {
-    if (action.status !== 'pending' && action.status !== 'failed') {
+    if (action.status !== 'pending') {
       continue
     }
     action.status = 'rejected'
@@ -350,6 +380,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 404, description: 'Email not found' },
         { status: 409, description: 'Email is already processing, its attachments are being processed, or proposal cannot be superseded safely' },
         { status: 500, description: 'The attachment ingest could not be queued' },
+        { status: 503, description: 'Queued for recovery after a failed dispatch' },
       ],
     },
   },

@@ -35,7 +35,7 @@ const mockContainer = {
 const mockEventBus = { emit: jest.fn() }
 
 const mockExecuteAction = jest.fn<
-  Promise<{ success: boolean; createdEntityId?: string | null; createdEntityType?: string | null; operationLogEntry?: Record<string, unknown> | null; error?: string; statusCode?: number }>,
+  Promise<{ success: boolean; createdEntityId?: string | null; createdEntityType?: string | null; operationLogEntry?: Record<string, unknown> | null; error?: string; warning?: string; statusCode?: number }>,
   [InboxProposalAction, { em: typeof mockEm; userId: string; tenantId: string; organizationId: string; eventBus: typeof mockEventBus | null; container: typeof mockContainer; auth: AuthContext }]
 >()
 
@@ -94,6 +94,13 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/accept', () => {
       .mockResolvedValueOnce(freshActionFixture)
       .mockResolvedValueOnce(freshProposalFixture)
   }
+
+  it('surfaces a publication warning after successful execution', async () => {
+    setupActionAndProposal({ id: 'action-1', status: 'pending' }, { id: 'proposal-1' })
+    const warning = 'Action committed. Retry to finish reconciliation.'
+    mockExecuteAction.mockResolvedValueOnce({ success: true, warning })
+    expect(await (await POST(makeRequest())).json()).toMatchObject({ ok: true, warning })
+  })
 
   it('accepts a pending action and returns enriched response', async () => {
     const pendingAction = {

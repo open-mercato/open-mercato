@@ -96,39 +96,68 @@ function normalizeText(text: string): string {
     .trim()
 }
 
-const ATTACHMENT_FINGERPRINT_HASH_PREFIX = 'inbox_ops.content_hash.v2\n'
-
 /**
- * Without attachment ids the hash is exactly the original one, so deduplication of existing mail
- * and of mail whose only parts are inline logos is unchanged. With them, the sorted, distinct
- * provider attachment ids are hashed together with the normalized envelope (spec D13). The
- * normalized envelope never contains a newline, so the prefixed form cannot collide with it.
+ * Without attachment ids the hash matches the inbox-v2 envelope hash, so deduplication of existing
+ * mail and of mail whose only parts are inline logos is unchanged. With them, the sorted, distinct
+ * provider attachment ids are framed alongside the normalized envelope (spec D13).
  */
-function generateContentHash(subject: string, from: string, text: string, attachmentIds?: readonly string[]): string {
-  const input = `${subject}|${from}|${text.slice(0, 500)}`
-  const normalized = input.toLowerCase().replace(/\s+/g, ' ').trim()
-  const fingerprints = Array.from(new Set((attachmentIds ?? []).filter((id) => id.length > 0))).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
-  if (fingerprints.length === 0) {
-    return createHash('sha256').update(normalized).digest('hex')
+export function emailContentHash(
+  subject: string,
+  from: string,
+  text: string | null,
+  html: string | null,
+  attachmentIds?: readonly string[],
+): string {
+  const fingerprints = Array.from(new Set((attachmentIds ?? []).filter((id) => id.length > 0)))
+    .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  const fields: unknown[] = ['inbox-v2', subject, from, normalizeText(text ?? ''), normalizeText(html ?? '')]
+  if (fingerprints.length > 0) {
+    fields.push(fingerprints)
   }
+  // Include both MIME alternatives, before extraction truncation or quote removal.
+  // Frame the fields so punctuation in a subject cannot change their boundaries.
   return createHash('sha256')
-    .update(ATTACHMENT_FINGERPRINT_HASH_PREFIX)
-    .update(JSON.stringify([normalized, fingerprints]))
+    .update(JSON.stringify(fields))
     .digest('hex')
+}
+
+// Only use a historical key to locate a candidate for full comparison.
+export function legacyContentHash(email: ParsedEmail): string {
+  const text = email.rawText || stripHtml(email.rawHtml ?? '')
+  const input = `${email.subject}|${email.from.email}|${text.slice(0, 500)}`
+  return createHash('sha256').update(input.toLowerCase().replace(/\s+/g, ' ').trim()).digest('hex')
 }
 
 function parseAddressField(value: string | undefined | null): { name?: string; email: string } {
   if (!value) return { email: '' }
-  const match = value.match(/^(.+?)\s*<([^>]+)>$/)
+  const match = value.match(/^(.*?)\s*<([^>]+)>$/)
   if (match) {
     return { name: match[1].trim().replace(/(?:^["']|["']$)/g, ''), email: match[2].trim().toLowerCase() }
   }
   return { email: value.trim().toLowerCase() }
 }
 
-function parseAddressListField(value: string | string[] | undefined | null): { name?: string; email: string }[] {
+export function parseAddressListField(value: string | string[] | undefined | null): { name?: string; email: string }[] {
   if (!value) return []
-  const list = Array.isArray(value) ? value : value.split(',')
+  const list: string[] = []
+  for (const entry of Array.isArray(value) ? value : [value]) {
+    if (typeof entry !== 'string') continue
+    // A quoted display name may contain a comma, even in a single To field.
+    let quoted = false
+    let start = 0
+    for (let i = 0; i < entry.length; i++) {
+      if (quoted && entry[i] === '\\') {
+        i++
+        continue
+      }
+      if (entry[i] === '"') quoted = !quoted
+      if (entry[i] === ',' && !quoted) {
+        list.push(entry.slice(start, i))
+        start = i + 1
+      }
+    }
+    list.push(entry.slice(start))
+  }
   return list.map((v) => parseAddressField(v.trim())).filter((a) => a.email)
 }
 
@@ -267,10 +296,11 @@ export function parseInboundEmail(payload: {
     threadMessages[0].subject = subject
   }
 
-  const contentHash = generateContentHash(
+  const contentHash = emailContentHash(
     subject,
     fromParsed.email,
-    textContent,
+    rawText,
+    rawHtml,
     options?.attachmentIds,
   )
 

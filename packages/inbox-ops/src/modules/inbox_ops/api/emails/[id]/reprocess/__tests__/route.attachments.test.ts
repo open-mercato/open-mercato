@@ -314,7 +314,7 @@ describe('reprocess without a retryable ingest', () => {
     const response = await POST(request(email.id))
 
     expect(response.status).toBe(200)
-    expect(emittedEvents()).toEqual(['inbox_ops.email.reprocessed', 'inbox_ops.email.received'])
+    expect(emittedEvents()).toEqual(['inbox_ops.email.received', 'inbox_ops.email.reprocessed'])
     expect(mockEnqueue).not.toHaveBeenCalled()
     expect(db.email(email.id).attachmentsStatus).toBe(values.attachmentsStatus)
   })

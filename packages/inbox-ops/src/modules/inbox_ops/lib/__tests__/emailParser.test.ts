@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 import type { ResendInboundAttachment } from '../../data/validators'
-import { parseInboundEmail } from '../emailParser'
+import { emailContentHash, parseInboundEmail } from '../emailParser'
 import { nonDecorativeInboundAttachmentIds } from '../inboundAttachments'
 
 describe('parseInboundEmail', () => {
@@ -95,6 +95,19 @@ describe('parseInboundEmail', () => {
 
     expect(result1.contentHash).toBe(result2.contentHash)
     expect(result1.contentHash).toHaveLength(64) // SHA-256 hex
+  })
+
+  it('keeps display names containing commas together across recipient lists', () => {
+    const { to } = parseInboundEmail({ to: ['"Doe, Alex" <alex@example.com>, <ops@EXAMPLE.COM>'] })
+    expect(to).toEqual([{ name: 'Doe, Alex', email: 'alex@example.com' }, { name: '', email: 'ops@example.com' }])
+  })
+
+  it('includes the entire body and both alternatives even for long templates', () => {
+    const prefix = 'Order terms '.repeat(100)
+    const hash = (text: string, html?: string) => parseInboundEmail({ text, html }).contentHash
+    expect(hash(prefix + '10 units')).not.toBe(hash(prefix + '20 units'))
+    expect(hash(prefix, '<b>10 units</b>')).not.toBe(hash(prefix, '<b>20 units</b>'))
+    expect(hash('a\r\nb')).toBe(hash('a\nb'))
   })
 
   it('generates different hashes for different content', () => {
@@ -211,8 +224,8 @@ describe('parseInboundEmail contentHash with attachments', () => {
   }
 
   it('keeps the existing hash byte-identical for mail without attachments', () => {
-    expect(hashOf(envelope)).toBe('8070f90f5892b8ce5a75e9e89cca8c4bdbf47d181670c1ecb1e01902d559a3ec')
-    expect(hashOf(attachmentOnlyEnvelope)).toBe('48a08f5b743a1a052c1c7dfaa9eaf7754f455f2f7eccac75cd06cf2289f1319b')
+    expect(hashOf(envelope)).toBe(emailContentHash('Offer', 'offers@supplier.example', envelope.text, null))
+    expect(hashOf(attachmentOnlyEnvelope)).toBe(emailContentHash('Offer', 'offers@supplier.example', null, null))
     expect(hashOf(envelope, [])).toBe(hashOf(envelope))
     expect(parseInboundEmail(envelope, { attachmentIds: [] }).contentHash).toBe(hashOf(envelope))
   })

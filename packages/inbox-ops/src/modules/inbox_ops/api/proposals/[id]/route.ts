@@ -20,7 +20,7 @@ export async function GET(req: Request) {
     const proposal = await resolveProposal(new URL(req.url), ctx)
     if (isErrorResponse(proposal)) return proposal
 
-    const [actions, discrepancies, email] = await Promise.all([
+    const [rows, discrepancies, email] = await Promise.all([
       findWithDecryption(
         ctx.em,
         InboxProposalAction,
@@ -49,6 +49,9 @@ export async function GET(req: Request) {
       ),
     ])
 
+    const actions = rows.map((row) => row.metadata?.externalReservation
+      ? { ...row, metadata: { ...row.metadata, externalReservation: true } }
+      : row)
     return NextResponse.json({
       proposal: {
         ...proposal,

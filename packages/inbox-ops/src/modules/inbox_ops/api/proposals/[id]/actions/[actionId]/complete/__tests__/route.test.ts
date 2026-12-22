@@ -24,7 +24,8 @@ type ActionWhere = {
   proposalId?: string
   tenantId?: string
   organizationId?: string
-  status?: { $in: string[] }
+  status?: string | { $in: string[] }
+  executionError?: string | null
   deletedAt?: null
 }
 
@@ -69,7 +70,9 @@ const mockFindOneWithDecryption = jest.fn(async (_em: unknown, entity: unknown) 
   return null
 })
 
+const mockFindWithDecryption = jest.fn()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
   findOneWithDecryption: (...args: [unknown, unknown]) => mockFindOneWithDecryption(...args),
 }))
 
@@ -84,7 +87,8 @@ const mockNativeUpdate = jest.fn(async (entity: unknown, where: ActionWhere, dat
   if (where.proposalId !== undefined && where.proposalId !== row.proposalId) return 0
   if (where.tenantId !== undefined && where.tenantId !== row.tenantId) return 0
   if (where.organizationId !== undefined && where.organizationId !== row.organizationId) return 0
-  if (where.status && !where.status.$in.includes(row.status)) return 0
+  if (where.status && !(typeof where.status === 'string' ? where.status === row.status : where.status.$in.includes(row.status))) return 0
+  if ('executionError' in where && where.executionError !== row.executionError) return 0
   if ('deletedAt' in where && row.deletedAt !== null) return 0
   Object.assign(row, data)
   return 1
@@ -144,22 +148,32 @@ const mockRecalculateProposalStatus = jest.fn(async () => {})
 
 jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/executionEngine', () => ({
   ACTION_EXECUTABLE_STATUSES: ['pending', 'failed'],
-  recalculateProposalStatus: (...args: unknown[]) => mockRecalculateProposalStatus(...args),
+  ensureUserCanExecuteAction: jest.fn(async () => ['sales.orders.manage']),
+  RETRY_RECONCILIATION: 'Retry linking',
+  lockActiveProposal: jest.fn(async () => ({ id: 'proposal-1' })),
+  reconcileCompletedAction: (...args: unknown[]) => mockRecalculateProposalStatus(...args),
 }))
 
 const SALES_ORDER_ID = 'd290f1ee-6c54-4b01-90e6-d701748f0851'
 const OTHER_ORDER_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
 
-function makeRequest(createdEntityId: string = SALES_ORDER_ID) {
+function requestBody(body: Record<string, unknown>) {
+  return new Request('http://localhost/api/inbox_ops/proposals/proposal-1/actions/action-1/complete', {
+    method: 'PATCH', body: JSON.stringify(body),
+  })
+}
+
+function makeRequest(createdEntityId: string = SALES_ORDER_ID, expectedUpdatedAt?: string) {
   return new Request('http://localhost/api/inbox_ops/proposals/proposal-1/actions/action-1/complete', {
     method: 'PATCH',
-    body: JSON.stringify({ createdEntityId, createdEntityType: 'sales_order' }),
+    body: JSON.stringify({ createdEntityId, createdEntityType: 'sales_order', expectedUpdatedAt }),
   })
 }
 
 describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockFindWithDecryption.mockResolvedValue([])
     store.action = buildAction('pending')
     store.afterFirstActionRead = null
     store.actionReads = 0
@@ -188,7 +202,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     }))
     expect(store.action.executedAt).toBeInstanceOf(Date)
     expect(store.action.updatedAt.getTime()).toBeGreaterThan(new Date('2026-01-01T00:00:00.000Z').getTime())
-    expect(mockRecalculateProposalStatus).toHaveBeenCalledWith(mockForkedEm, 'proposal-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(mockRecalculateProposalStatus).toHaveBeenCalledWith(expect.objectContaining({ createdEntityId: SALES_ORDER_ID }), expect.objectContaining({ userId: 'user-1' }))
     expect(mockInvalidateCountsCache).toHaveBeenCalled()
     expect(mockLog).toHaveBeenCalledWith({
       tenantId: 'tenant-1',
@@ -231,13 +245,65 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     })
   })
 
-  it('publishes the committed completion even if the proposal status refresh fails', async () => {
-    mockRecalculateProposalStatus.mockRejectedValueOnce(new Error('[internal] Proposal status refresh failed'))
+  it('keeps the receipt after failed product linking and publishes only after a successful retry', async () => {
+    store.action.actionType = 'create_product'
+    const reservation = { expectedUpdatedAt: store.action.updatedAt.toISOString(), reservationId: OTHER_ORDER_ID }
+    expect((await PATCH(requestBody({ operation: 'reserve', ...reservation }))).status).toBe(200)
+    const receipt = { ...reservation, createdEntityId: SALES_ORDER_ID, createdEntityType: 'catalog_product' }
+    mockRecalculateProposalStatus.mockRejectedValueOnce(new Error('[internal] Product linking transaction aborted'))
+    expect((await PATCH(requestBody(receipt))).status).toBe(500)
+    expect(store.action).toMatchObject({ status: 'executed', createdEntityId: SALES_ORDER_ID, executionError: 'Retry linking' })
+    expect(mockEmit).not.toHaveBeenCalled()
+    expect((await PATCH(requestBody(receipt))).status).toBe(200)
+    expect(store.action.executionError).toBeNull()
+    expect((await PATCH(requestBody(receipt))).status).toBe(200)
+    expect(mockRecalculateProposalStatus).toHaveBeenCalledTimes(2)
+    expect(mockLog).toHaveBeenCalledTimes(1)
+    expect(mockEmit).toHaveBeenCalledTimes(1)
+  })
 
-    const response = await PATCH(makeRequest())
+  it('reserves the reviewed version for one owner and releases back to the original status', async () => {
+    store.action.status = 'failed'
+    const expectedUpdatedAt = store.action.updatedAt.toISOString()
+    const reserve = { operation: 'reserve', reservationId: OTHER_ORDER_ID, expectedUpdatedAt }
+    const release = { ...reserve, operation: 'release' }
+    expect((await PATCH(requestBody({ ...reserve, expectedUpdatedAt: new Date(0).toISOString() }))).status).toBe(409)
+    const first = await PATCH(requestBody(reserve))
+    expect(await first.json()).toMatchObject({ ok: true, resumed: false, action: { status: 'processing', updatedAt: expectedUpdatedAt } })
+    expect(await (await PATCH(requestBody(reserve))).json()).toMatchObject({ ok: true, resumed: true })
+    expect((await PATCH(requestBody({ ...reserve, reservationId: SALES_ORDER_ID }))).status).toBe(409)
+    expect((await PATCH(requestBody({ ...release, reservationId: SALES_ORDER_ID }))).status).toBe(409)
+    expect((await PATCH(makeRequest())).status).toBe(409)
+    expect(store.action.status).toBe('processing')
+    expect((await PATCH(requestBody(release))).status).toBe(200)
+    expect(store.action.status).toBe('failed')
+    expect(mockLog).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
 
-    expect(response.status).toBe(500)
-    expect(store.action.status).toBe('executed')
+  it('blocks an external creation when the reviewed action has an unresolved error', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { actionId: store.action.id, resolved: false, type: 'duplicate_order', severity: 'error' },
+    ])
+    const response = await PATCH(requestBody({
+      operation: 'reserve', reservationId: OTHER_ORDER_ID, expectedUpdatedAt: store.action.updatedAt.toISOString(),
+    }))
+    expect(response.status).toBe(422)
+    expect(mockNativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('checks the version again under the action lock', async () => {
+    const expected = store.action.updatedAt.toISOString()
+    store.afterFirstActionRead = (row) => { row.updatedAt = new Date('2026-03-02T00:00:00Z') }
+    expect((await PATCH(makeRequest(SALES_ORDER_ID, expected))).status).toBe(409)
+    expect(store.action.status).toBe('pending')
+    expect(mockLog).not.toHaveBeenCalled()
+  })
+
+  it('replays a matching saved entity without publishing a second completion', async () => {
+    const version = store.action.updatedAt.toISOString()
+    expect((await PATCH(makeRequest(SALES_ORDER_ID, version))).status).toBe(200)
+    expect((await PATCH(makeRequest(SALES_ORDER_ID, version))).status).toBe(200)
     expect(mockLog).toHaveBeenCalledTimes(1)
     expect(mockEmit).toHaveBeenCalledTimes(1)
   })

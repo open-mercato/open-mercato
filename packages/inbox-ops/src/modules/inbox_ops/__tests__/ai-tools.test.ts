@@ -95,6 +95,27 @@ describe('inbox_ops aiTools', () => {
     expect(mockInvalidateCountsCache).toHaveBeenCalledWith(cache, 'tenant-1')
   })
 
+  it.each(['pending', 'processing'])('reports a conflict when a %s action loses its claim', async (status) => {
+    const em = { fork: jest.fn() }
+    em.fork.mockReturnValue(em)
+    const container = { resolve: jest.fn((name: string) => name === 'em' ? em : null) }
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: 'action-1', actionType: 'create_order', proposalId: 'proposal-1', status, payload: {},
+    })
+    mockExecuteAction.mockResolvedValueOnce({ success: false, statusCode: 409 })
+    const tool = aiTools.find((candidate) => candidate.name === 'inbox_ops_accept_action')
+    if (!tool) throw new Error('Accept action tool not found')
+    const result = await tool.handler(
+      { proposalId: 'proposal-1', actionId: 'action-1' } as never,
+      {
+        tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1', container: container as never,
+        userFeatures: ['inbox_ops.proposals.manage'], isSuperAdmin: false,
+      },
+    )
+    expect(result).toMatchObject({ status: 'conflict' })
+    expect(mockInvalidateCountsCache).not.toHaveBeenCalled()
+  })
+
   it('accepts action-required features granted via wildcard ACL', async () => {
     const em = {
       fork: jest.fn(),

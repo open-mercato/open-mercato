@@ -71,6 +71,8 @@ export const updateOrderPayloadSchema = z
 
 export const updateShipmentPayloadSchema = z
   .object({
+    shipmentId: uuid().optional(),
+    shipmentNumber: z.string().trim().min(1).max(100).optional(),
     orderId: uuid().optional(),
     orderNumber: z.string().trim().max(100).optional(),
     trackingNumbers: z.array(z.string().trim().max(200)).optional(),

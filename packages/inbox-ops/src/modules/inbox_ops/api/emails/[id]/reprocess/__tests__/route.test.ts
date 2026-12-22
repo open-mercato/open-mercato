@@ -71,7 +71,16 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
     })
   })
 
-  it('returns 409 when an active proposal already has execution started', async () => {
+  it('returns 409 when an active proposal has a recorded ERP result', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce({ id: 'email-1', status: 'needs_review' })
+    mockFindWithDecryption
+      .mockResolvedValueOnce([{ id: 'proposal-1' }])
+      .mockResolvedValueOnce([{ status: 'pending', createdEntityId: 'order-1' }])
+    expect((await POST(makeRequest())).status).toBe(409)
+    expect(mockEmitInboxOpsEvent).not.toHaveBeenCalled()
+  })
+
+  it.each(['processing', 'accepted', 'executed', 'failed'])('blocks retirement for an action with status %s', async (status) => {
     const email = {
       id: '0b5f2c1e-3d4a-4b6c-8d7e-9f0a1b2c3d4e',
       status: 'failed',
@@ -93,7 +102,7 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
     const startedAction = {
       id: 'action-1',
       proposalId: 'proposal-1',
-      status: 'executed',
+      status,
     } as unknown as InboxProposalAction
 
     mockFindOneWithDecryption.mockResolvedValueOnce(email)
@@ -109,6 +118,20 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
     expect(email.status).toBe('failed')
     expect(email.processingError).toBe('previous error')
     expect(mockEmitInboxOpsEvent).not.toHaveBeenCalled()
+  })
+
+  it('retries a failed dispatch without a second retirement', async () => {
+    const email = { id: 'email-1', tenantId: 'tenant-1', organizationId: 'org-1', status: 'failed' }
+    mockFindOneWithDecryption.mockResolvedValue(email)
+    mockFindWithDecryption.mockResolvedValue([])
+    mockEmitInboxOpsEvent.mockRejectedValueOnce(new Error('queue unavailable'))
+    expect((await POST(makeRequest())).status).toBe(503)
+    expect(email.status).toBe('received')
+    expect((await POST(makeRequest())).status).toBe(200)
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockEmitInboxOpsEvent.mock.calls.map(([event]) => event)).toEqual([
+      'inbox_ops.email.received', 'inbox_ops.email.received', 'inbox_ops.email.reprocessed',
+    ])
   })
 
   it('supersedes active proposals and requeues email for processing', async () => {
@@ -141,15 +164,6 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
       executedByUserId: null,
     } as unknown as InboxProposalAction
 
-    const failedAction = {
-      id: 'action-2',
-      proposalId: 'proposal-1',
-      status: 'failed',
-      executionError: 'Failed in previous attempt',
-      executedAt: null,
-      executedByUserId: null,
-    } as unknown as InboxProposalAction
-
     const discrepancy = {
       id: 'disc-1',
       proposalId: 'proposal-1',
@@ -159,7 +173,7 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
     mockFindOneWithDecryption.mockResolvedValueOnce(email)
     mockFindWithDecryption
       .mockResolvedValueOnce([proposal])
-      .mockResolvedValueOnce([pendingAction, failedAction])
+      .mockResolvedValueOnce([pendingAction])
       .mockResolvedValueOnce([discrepancy])
 
     const response = await POST(makeRequest())
@@ -169,7 +183,7 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
     expect(payload).toMatchObject({
       ok: true,
       retiredProposalCount: 1,
-      retiredActionCount: 2,
+      retiredActionCount: 1,
     })
 
     expect(proposal.isActive).toBe(false)
@@ -179,21 +193,19 @@ describe('POST /api/inbox_ops/emails/[id]/reprocess', () => {
     expect((proposal.metadata as Record<string, unknown>).supersededReason).toBe('email_reprocessed')
 
     expect(pendingAction.status).toBe('rejected')
-    expect(failedAction.status).toBe('rejected')
-    expect(failedAction.executionError).toBe('Failed in previous attempt')
     expect(discrepancy.resolved).toBe(true)
 
     expect(email.status).toBe('received')
     expect(email.processingError).toBeNull()
 
     expect(mockEmitInboxOpsEvent).toHaveBeenNthCalledWith(
-      1,
+      2,
       'inbox_ops.email.reprocessed',
       expect.objectContaining({ emailId: '0b5f2c1e-3d4a-4b6c-8d7e-9f0a1b2c3d4e' }),
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
     expect(mockEmitInboxOpsEvent).toHaveBeenNthCalledWith(
-      2,
+      1,
       'inbox_ops.email.received',
       expect.objectContaining({ emailId: '0b5f2c1e-3d4a-4b6c-8d7e-9f0a1b2c3d4e' }),
       { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },

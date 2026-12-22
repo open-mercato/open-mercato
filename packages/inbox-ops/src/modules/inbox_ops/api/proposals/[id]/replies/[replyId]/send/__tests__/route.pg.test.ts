@@ -34,7 +34,7 @@ jest.mock('resend', () => ({
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
 describeWithPostgres('Inbox reply send with persisted Messages quotas', () => {
-  it('releases the claim after quota refusal and delivers a permitted retry once', async () => {
+  it('releases quota refusals and reconciles uncertain delivery with the original provider key', async () => {
     mockAuthenticatedActor.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
     const postgres = await new GenericContainer('postgres:16-alpine')
       .withEnvironment({ POSTGRES_HOST_AUTH_METHOD: 'trust' })
@@ -103,6 +103,12 @@ describeWithPostgres('Inbox reply send with persisted Messages quotas', () => {
       installServices(10)
       const keyId = randomUUID()
       mockAuthenticatedActor.mockResolvedValue({ sub: `api_key:${keyId}`, keyId, isApiKey: true, tenantId, orgId: organizationId })
+      mockSend.mockRejectedValueOnce(new Error('interrupted response'))
+      expect((await POST(request())).status).toBe(502)
+      const uncertain = await loadReply()
+      expect(uncertain.metadata).toMatchObject({
+        fixture: true, replySendUncertainAt: expect.any(String), replySendKey: expect.any(String),
+      })
       const sent = await POST(request())
       expect(sent.status).toBe(200)
       expect(await em.fork().count(MessageExternalEmailWindow, { tenantId, subjectId: keyId })).toBeGreaterThan(0)
@@ -110,7 +116,9 @@ describeWithPostgres('Inbox reply send with persisted Messages quotas', () => {
         fixture: true, replySentAt: expect.any(String), sentMessageId: 'fixture-delivery',
       })
       expect((await POST(request())).status).toBe(409)
-      expect(mockSend).toHaveBeenCalledTimes(1)
+      expect(mockSend).toHaveBeenCalledTimes(2)
+      expect(mockSend.mock.calls[0][1].idempotencyKey).toBe(uncertain.metadata?.replySendKey)
+      expect(mockSend.mock.calls[1][1].idempotencyKey).toBe(uncertain.metadata?.replySendKey)
     } finally {
       process.env = originalEnv
       try {

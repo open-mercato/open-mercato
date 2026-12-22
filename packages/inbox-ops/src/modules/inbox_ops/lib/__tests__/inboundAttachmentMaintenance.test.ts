@@ -362,7 +362,7 @@ describe('maintenance schedule', () => {
     })
     const service = { register, exists: jest.fn(async () => false) }
     await expect(setup.seedDefaults?.({ container: container(service) } as never)).resolves.toBeUndefined()
-    expect(register).toHaveBeenCalledTimes(2)
+    expect(register).toHaveBeenCalledTimes(3)
     expect(mockReportError.mock.calls.map((call) => (call[1] as { code: string }).code)).toEqual(['inbox_ops.attachment_schedule_failed'])
   })
 

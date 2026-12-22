@@ -211,5 +211,20 @@ describe('Business Rules API - Individual Log Operations', () => {
         expect.anything()
       )
     })
+
+    test('should return 404 before querying for non-super-admin with null tenantId (#2825)', async () => {
+      mockGetAuthFromRequest.mockResolvedValue({
+        sub: 'api-key-1',
+        tenantId: null,
+        orgId: null,
+        isSuperAdmin: false,
+      })
+
+      const request = new Request(`http://localhost:3000/api/business_rules/logs/${validLogId}`)
+      const response = await detailGET(request, { params: { id: validLogId } })
+
+      expect(response.status).toBe(404)
+      expect(mockEm.findOne).not.toHaveBeenCalled()
+    })
   })
 })
