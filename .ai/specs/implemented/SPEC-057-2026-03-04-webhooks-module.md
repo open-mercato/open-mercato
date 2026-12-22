@@ -895,6 +895,8 @@ Checkout Pay Links is the reference use case for this rule set:
 
 Outbound delivery uses the scope on the event-bus envelope. An organization-scoped producer supplies both identifiers from its persisted record, authorized operation, or a parent subscriber's matching trusted context. The webhook payload and event ID remain the event's public data. Senders that already explicitly publish a tenant-wide event retain their existing contract. A newly migrated producer with only one identifier does not opt into tenant-wide delivery. The event bus preserves the database invocation tenant for other subscribers and queue isolation. Outbound dispatch skips inline and queued events whose tenant came only from the database invocation.
 
+A nonempty `organizationIds` list in the trusted emit options limits the audience. Without a trusted single `organizationId`, outbound webhooks are withheld on both inline and queued delivery. Organization-scoped webhook routing requires the single identifier.
+
 New producers stamp scope provenance on the queue envelope. For upgrades and rollbacks, stop producers, drain the `events` queue with the outgoing workers, then switch all app and worker processes together. Older workers drop the scope marker. When a new worker encounters an unmarked legacy tenant-only job, other subscribers receive its original tenant and outbound webhooks are withheld. The worker logs the event ID and job ID so the owning module can reconcile and re-emit with verified scope if needed. [Queue upgrade procedure](../../../upgrade-notes/unreleased/2026-12-11-outbound-webhook-scope.md#queued-events-during-upgrade)
 
 | Shipped producer families | Source of the routing decision |
@@ -1521,7 +1523,15 @@ No existing spec contracts are broken. The updates are additive cross-references
 
 ---
 
+### Custom header visibility and updates
+
+Treat every outbound custom header value, including legacy values, as a secret. The string map has no visibility metadata. Detail and update responses preserve names and return `••••••••` for every value unless the caller has `webhooks.secrets` for the webhook organization. An ordinary edit can omit the map or echo the markers. When changing the URL without that permission, replace or remove every retained value. Delivery still uses the stored values.
+
+TC-WEBHOOK-013 covers detail, update, editor round trips and destination changes. TC-WEBHOOK-017 covers organization-specific access.
+
 ## 15. Changelog
+
+2026-12-20 — Protect all outbound custom header values, including legacy headers (#13443).
 
 | Date | Change |
 |------|--------|
@@ -1534,6 +1544,7 @@ No existing spec contracts are broken. The updates are additive cross-references
 | 2026-12-08 | Restrict destination/diagnostic responses by record-scoped secrets permission, preserve all-organizations detail/action scope, and translate integration delivery inspection; add scope and consumer regressions. |
 | 2026-12-09 | Documented queue scope provenance, coordinated worker upgrades and reconciliation of withheld legacy webhook deliveries. |
 | 2026-12-13 | Applied the delivery timeout through response body reads, capped stored diagnostics at 4096 UTF-8 bytes, and kept delayed retries on the existing worker. |
+| 2026-12-17 | Withheld outbound delivery when a trusted organization list is the event's only organization scope. |
 
 ---
 

@@ -56,6 +56,8 @@ describe('customersPrivacyHandler', () => {
       primaryEmailHash: 'v2:secret-email-hash',
       primaryPhone: '+48600123456',
       primaryPhoneDigitsHash: 'v2:secret-phone-hash',
+      relationshipHealth: 'monitor',
+      relationshipHealthHash: 'v2:secret-health-hash',
       isActive: true,
       createdAt: new Date('2026-12-01T10:00:00.000Z'),
       updatedAt: new Date('2026-12-01T10:00:00.000Z'),
@@ -112,9 +114,11 @@ describe('customersPrivacyHandler', () => {
     const serialized = JSON.stringify(exported)
     expect(serialized).not.toContain('v2:secret-email-hash')
     expect(serialized).not.toContain('v2:secret-phone-hash')
-    expect(exported.sections.find((s) => s.key === 'person')?.records[0]).toMatchObject({
+    expect(serialized).not.toContain('v2:secret-health-hash')
+    expect(exported.sections.find((section) => section.key === 'person')?.records[0]).toMatchObject({
       displayName: 'Jane Doe',
       primaryEmail: 'jane@example.com',
+      relationshipHealth: 'monitor',
     })
   })
 

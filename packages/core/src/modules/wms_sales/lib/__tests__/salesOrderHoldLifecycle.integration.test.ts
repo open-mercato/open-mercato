@@ -18,6 +18,7 @@ import {
 } from '@open-mercato/core/modules/wms/data/validators'
 import { WmsReservationService } from '@open-mercato/core/modules/wms/lib/wmsReservationService'
 import {
+  reconcileInventoryForUpdatedOrder,
   releaseInventoryForCancelledOrder,
   releaseInventoryForDeletedOrder,
   reholdInventoryForRevivedOrder,
@@ -156,11 +157,11 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     }
   }
 
-  async function seedFixture(quantityOnHand: string, base?: { tenantId: string; catalogVariantId: string }): Promise<Fixture> {
+  async function seedFixture(quantityOnHand: string, base?: { tenantId: string }): Promise<Fixture> {
     const em = activeOrm().em.fork()
     const tenantId = base?.tenantId ?? randomUUID()
     const organizationId = randomUUID()
-    const catalogVariantId = base?.catalogVariantId ?? randomUUID()
+    const catalogVariantId = randomUUID()
     const warehouse = em.create(Warehouse, {
       tenantId,
       organizationId,
@@ -180,6 +181,10 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
       quantityAllocated: '0',
     })
     await em.flush()
+    await em.execute(
+      'insert into catalog_product_variants (id, tenant_id, organization_id) values (?, ?, ?)',
+      [catalogVariantId, tenantId, organizationId],
+    )
     return { tenantId, organizationId, warehouseId: warehouse.id, balanceId: balance.id, catalogVariantId }
   }
 
@@ -255,14 +260,14 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     return rows[0]?.total ?? 0
   }
 
-  async function waitUntilAdvisoryLockIsAwaited(unlessSettled: () => boolean): Promise<void> {
+  async function waitUntilAdvisoryLockIsAwaited(unlessSettled: () => boolean, expectedWaiters = 1): Promise<void> {
     const deadline = Date.now() + LOCK_WAIT_TIMEOUT_MS
     while (Date.now() < deadline) {
       if (unlessSettled()) return
       const rows = await activeOrm().em.fork().execute<Array<{ waiting: number }>>(
         "select count(*)::int as waiting from pg_locks where locktype = 'advisory' and not granted",
       )
-      if ((rows[0]?.waiting ?? 0) >= 1) return
+      if ((rows[0]?.waiting ?? 0) >= expectedWaiters) return
       await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_INTERVAL_MS))
     }
     throw new Error('[internal] timed out waiting for a session blocked on the order hold lock')
@@ -286,6 +291,9 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     }) as TestOrm
     await orm.schema.create()
     const em = orm.em.fork()
+    await em.execute(
+      'create table catalog_product_variants (id uuid primary key, product_id uuid, organization_id uuid not null, tenant_id uuid not null, deleted_at timestamptz)',
+    )
     await em.execute(
       'create table sales_orders (id uuid primary key, tenant_id uuid not null, organization_id uuid not null, order_number text, status text, fulfillment_status text)',
     )
@@ -330,6 +338,35 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     const state = await readOrderHolds(fixture, orderId)
     expect(state.active).toHaveLength(0)
     expect(state.quantityReserved).toBe(0)
+  })
+
+  it('queues duplicate totals deliveries on the order hold lock and trims the excess only once', async () => {
+    const fixture = await seedFixture('10')
+    const orderId = await seedOrder(fixture, 'confirmed', 5)
+    await holdOrder(fixture, orderId, 10)
+    const scope = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+    const payload = { documentKind: 'order', documentId: orderId, ...scope }
+    const lockHolder = activeOrm().em.fork()
+    await lockHolder.begin()
+    await lockHolder.execute(ORDER_HOLD_LOCK_SQL, [`wms_sales_order_hold_lifecycle:${orderId}`])
+
+    const deliveries = [
+      trackSettlement(reconcileInventoryForUpdatedOrder(payload, buildEventContext(scope))),
+      trackSettlement(reconcileInventoryForUpdatedOrder(payload, buildEventContext(scope))),
+    ]
+    const anySettled = () => deliveries.some((delivery) => delivery.settled())
+    try {
+      await waitUntilAdvisoryLockIsAwaited(anySettled, deliveries.length)
+      expect(anySettled()).toBe(false)
+    } finally {
+      await lockHolder.commit()
+      await Promise.all(deliveries.map((delivery) => delivery.promise))
+    }
+
+    const state = await readOrderHolds(fixture, orderId)
+    expect(state.active).toHaveLength(1)
+    expect(state.activeQuantity).toBe(5)
+    expect(state.quantityReserved).toBe(5)
   })
 
   it('keeps a racing cancel waiting until the re-hold finishes, and ends with no active row and nothing reserved', async () => {
@@ -443,7 +480,6 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     const fixture = await seedFixture('10')
     const otherOrganization = await seedFixture('10', {
       tenantId: fixture.tenantId,
-      catalogVariantId: fixture.catalogVariantId,
     })
     const orderId = randomUUID()
     await holdOrder(fixture, orderId, 3)

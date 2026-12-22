@@ -555,7 +555,7 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
       })
       await fillCombobox(page, 'Szukaj wariantu lub SKU', variantSku, {
         scope: createDialog,
-        suggestionsApiPath: '/api/catalog/variants',
+        suggestionsApiPath: '/api/wms/catalog-variant-labels',
       })
       const expectedQtyInput = createDialog.locator('input[type="number"]').first()
       await expectedQtyInput.fill('0')

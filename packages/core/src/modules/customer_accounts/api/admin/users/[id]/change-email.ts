@@ -196,7 +196,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     await enforceCommandOptimisticLockWithGuards(container, {
       resourceKind: USER_RESOURCE_KIND,
       resourceId: existing.id,
-      current: existing.updatedAt ?? null,
+      current: existing.updatedAt ?? existing.createdAt ?? null,
       request: req,
     })
   } catch (err) {

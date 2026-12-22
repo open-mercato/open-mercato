@@ -43,8 +43,8 @@ jest.mock('../lib/crudCache', () => ({
 }))
 
 jest.mock('../lib/identity/userDisplayNames', () => ({
+  ...jest.requireActual('../lib/identity/userDisplayNames'),
   loadUserDisplayNames: (...args: unknown[]) => loadUserDisplayNamesMock(...args),
-  displayNameOf: (map: Map<string, string>, id: string | null | undefined) => (id ? map.get(id) ?? null : null),
 }))
 
 jest.mock('../lib/guardrails/integrity/reviewAcknowledgement', () => {
@@ -80,10 +80,24 @@ function makeEm(runRecord: Record<string, unknown> | null, flushImpl?: () => Pro
   return em
 }
 
-function makeCtx(em: ReturnType<typeof makeEm>, headers?: Record<string, string>) {
+function makeCtx(
+  em: ReturnType<typeof makeEm>,
+  headers?: Record<string, string>,
+  options: { features?: string[]; isSuperAdmin?: boolean } = {},
+) {
+  const grantedFeatures = options.features ?? ['auth.users.list']
+  const isSuperAdmin = options.isSuperAdmin ?? false
+  const rbacService = {
+    loadAcl: jest.fn(async () => ({
+      isSuperAdmin,
+      features: grantedFeatures,
+      organizations: [ORG_ID],
+    })),
+  }
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
+      if (name === 'rbacService') return rbacService
       throw new Error(`Unexpected resolve: ${name}`)
     }),
   }
@@ -120,7 +134,7 @@ describe('acknowledgeRunReviewCommand', () => {
     findOneWithDecryptionMock.mockResolvedValue(null)
     emitAgentOrchestratorEventMock.mockResolvedValue(undefined)
     invalidateAgentRunCacheMock.mockResolvedValue(undefined)
-    loadUserDisplayNamesMock.mockResolvedValue(new Map([[USER_ID, 'Alice Reviewer']]))
+    loadUserDisplayNamesMock.mockResolvedValue({ [USER_ID]: 'Alice Reviewer' })
   })
 
   it('persists a review, invalidates run cache, emits persistent event, and builds non-PII audit log', async () => {
@@ -235,6 +249,43 @@ describe('acknowledgeRunReviewCommand', () => {
 
     const log = await acknowledgeRunReviewCommand.buildLog!({ input, result, ctx: makeCtx(em) })
     expect(log).toEqual({ skipLog: true })
+  })
+
+  it('omits reviewedByName without querying users when caller lacks auth.users.list and api_keys.view', async () => {
+    const otherAdminId = '66666666-6666-4666-8666-666666666666'
+    const em = makeEm({
+      id: RUN_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      agentId: 'support.policy_check',
+      status: 'ok',
+      updatedAt: new Date('2026-12-15T10:00:00.000Z'),
+    })
+    findOneWithDecryptionMock.mockResolvedValue({
+      id: REVIEW_ID,
+      agentRunId: RUN_ID,
+      disposition: 'acknowledged',
+      note: 'Same note',
+      reviewedBy: otherAdminId,
+      reviewedAt: new Date('2026-12-15T10:05:00.000Z'),
+    })
+
+    const result = await acknowledgeRunReviewCommand.execute(
+      {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        agentRunId: RUN_ID,
+        userId: USER_ID,
+        disposition: 'acknowledged',
+        note: 'Same note',
+      },
+      makeCtx(em, undefined, { features: ['agent_orchestrator.guardrail.manage'] }),
+    )
+
+    expect(result.created).toBe(false)
+    expect(result.review.reviewedByUserId).toBe(otherAdminId)
+    expect(result.review.reviewedByName).toBeNull()
+    expect(loadUserDisplayNamesMock).not.toHaveBeenCalled()
   })
 
   it('throws 409 when existing review has a different disposition or note', async () => {

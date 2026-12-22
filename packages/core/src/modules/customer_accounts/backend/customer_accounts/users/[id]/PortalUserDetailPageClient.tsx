@@ -367,6 +367,8 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
   const canManage = serverCanManage === undefined
     ? hasChromeManageGrant
     : serverCanManage && (!chromeHasGrants || hasChromeManageGrant)
+  const canViewPeople = chromeHasGrants && hasFeature(backendChromePayload?.grantedFeatures, 'customers.people.view')
+  const canViewCompanies = chromeHasGrants && hasFeature(backendChromePayload?.grantedFeatures, 'customers.companies.view')
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [data, setData] = React.useState<UserDetail | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -490,30 +492,48 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
     roleOptionsState.organizationId === userOrganizationId ? roleOptionsState.status : 'loading'
   const availableRoles = roleOptionsStatus === 'ready' ? roleOptionsState.items : []
 
+  const personEntityId = data?.personEntityId ?? null
+  const customerEntityId = data?.customerEntityId ?? null
+
   React.useEffect(() => {
-    if (!data) return
+    if (!personEntityId || !canViewPeople) {
+      setPersonName(null)
+      return
+    }
     let cancelled = false
     async function loadPersonName() {
-      if (!data!.personEntityId) return
       try {
-        const call = await apiCall<{ person?: { id?: string; displayName?: string | null } }>(`/api/customers/people/${encodeURIComponent(data!.personEntityId)}`)
+        const call = await apiCall<{ person?: { id?: string; displayName?: string | null } }>(
+          `/api/customers/people/${encodeURIComponent(personEntityId!)}`,
+        )
         if (!cancelled && call.ok && call.result?.person) {
           setPersonName(call.result.person.displayName || call.result.person.id || null)
         }
       } catch { /* ignore */ }
     }
+    void loadPersonName()
+    return () => { cancelled = true }
+  }, [canViewPeople, personEntityId])
+
+  React.useEffect(() => {
+    if (!customerEntityId || !canViewCompanies) {
+      setCompanyName(null)
+      return
+    }
+    let cancelled = false
     async function loadCompanyName() {
-      if (!data!.customerEntityId) return
       try {
-        const call = await apiCall<{ company?: { id?: string; displayName?: string | null } }>(`/api/customers/companies/${encodeURIComponent(data!.customerEntityId)}`)
+        const call = await apiCall<{ company?: { id?: string; displayName?: string | null } }>(
+          `/api/customers/companies/${encodeURIComponent(customerEntityId!)}`,
+        )
         if (!cancelled && call.ok && call.result?.company) {
           setCompanyName(call.result.company.displayName || call.result.company.id || null)
         }
       } catch { /* ignore */ }
     }
-    void Promise.all([loadPersonName(), loadCompanyName()])
+    void loadCompanyName()
     return () => { cancelled = true }
-  }, [data])
+  }, [canViewCompanies, customerEntityId])
 
   const handleSearchPeople = React.useCallback(async (query: string) => {
     setPersonSearchQuery(query)

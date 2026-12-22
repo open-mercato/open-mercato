@@ -70,7 +70,10 @@ export class CustomerUser {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date(), nullable: true })
+  // `onCreate` initializes the optimistic-lock version on insert (#13618) — without it
+  // a freshly created portal user persists `updated_at = NULL`, so the first concurrent
+  // edit or delete skips the optimistic lock.
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date(), nullable: true })
   updatedAt?: Date
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
@@ -436,4 +439,10 @@ export class DomainMapping {
 
   @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date(), nullable: true })
   updatedAt?: Date | null
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
+
+  @Property({ name: 'reserved_until', type: Date, nullable: true })
+  reservedUntil?: Date | null
 }

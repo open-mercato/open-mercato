@@ -262,6 +262,47 @@ describe('POST /api/customer_accounts/admin/users/[id]/change-email', () => {
     expect(mockEmit).not.toHaveBeenCalled()
   })
 
+  it('falls back to createdAt for optimistic locking when updatedAt is null', async () => {
+    const createdAt = '2026-06-01T00:00:00.000Z'
+    mockEmFindOne.mockResolvedValueOnce({
+      id: userId,
+      anonymizedAt: null,
+      deletedAt: null,
+      createdAt: new Date(createdAt),
+      updatedAt: null,
+    })
+
+    const staleRes = await POST(
+      makeRequest({ email: 'new@example.com' }, { [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-01-01T00:00:00.000Z' }),
+      { params: { id: userId } },
+    )
+    expect(staleRes.status).toBe(409)
+    expect(await staleRes.json()).toMatchObject({
+      code: 'optimistic_lock_conflict',
+      currentUpdatedAt: createdAt,
+    })
+    expect(mockEmFindOne).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: userId, tenantId, organizationId: orgId },
+      { fields: expect.arrayContaining(['createdAt', 'updatedAt']) },
+    )
+    expect(mockChangeEmail).not.toHaveBeenCalled()
+
+    mockEmFindOne.mockResolvedValueOnce({
+      id: userId,
+      anonymizedAt: null,
+      deletedAt: null,
+      createdAt: new Date(createdAt),
+      updatedAt: null,
+    })
+    const freshRes = await POST(
+      makeRequest({ email: 'new@example.com' }, { [OPTIMISTIC_LOCK_HEADER_NAME]: createdAt }),
+      { params: { id: userId } },
+    )
+    expect(freshRes.status).toBe(200)
+    expect(mockChangeEmail).toHaveBeenCalledTimes(1)
+  })
+
   it('honors mutation guard rejections and passes no email in the guard payload', async () => {
     mockRunRouteMutationGuards.mockResolvedValueOnce({
       ok: false,

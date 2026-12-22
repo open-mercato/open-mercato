@@ -1,4 +1,6 @@
 /** @jest-environment node */
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import '@open-mercato/core/modules/customer_accounts/commands'
 import { LockMode } from '@mikro-orm/core'
 import {
   CustomerRole,
@@ -16,7 +18,6 @@ const mockEmNativeUpdate = jest.fn()
 const mockEmNativeDelete = jest.fn()
 const mockInvalidateUserCache = jest.fn()
 const mockSoftDelete = jest.fn()
-const mockUpdateProfile = jest.fn()
 const mockRevokeAllUserSessions = jest.fn()
 const mockEmit = jest.fn(async () => undefined)
 
@@ -34,10 +35,11 @@ const mockEm: Record<string, unknown> = {
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
+    if (token === 'commandBus') return new CommandBus()
     if (token === 'rbacService') return mockRbac
     if (token === 'em') return mockEm
     if (token === 'customerRbacService') return { invalidateUserCache: mockInvalidateUserCache }
-    if (token === 'customerUserService') return { softDelete: mockSoftDelete, updateProfile: mockUpdateProfile }
+    if (token === 'customerUserService') return { softDelete: mockSoftDelete }
     if (token === 'customerSessionService') return { revokeAllUserSessions: mockRevokeAllUserSessions }
     return null
   }),
@@ -403,7 +405,7 @@ describe('admin PUT /api/customer_accounts/admin/users/[id] — scoped role + co
     expect(res.status).toBe(400)
     expect(body.ok).toBe(false)
     expect(body.error).toContain(roleId)
-    expect(mockUpdateProfile).not.toHaveBeenCalled()
+    expect(mockEmFlush).not.toHaveBeenCalled()
     expect(mockEmNativeUpdate).not.toHaveBeenCalled()
     expect(mockEmNativeDelete).not.toHaveBeenCalled()
     expect(mockInvalidateUserCache).not.toHaveBeenCalled()

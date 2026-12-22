@@ -14,6 +14,8 @@ import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optim
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { getSelectedOrganizationFromRequest, resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
 import {
   PRIVACY_RESOURCE_KIND,
   PRIVACY_RETENTION_MANAGE_FEATURE,
@@ -686,6 +688,7 @@ export async function resolvePrivacyOperationActorRequest(
 export async function resolvePrivacyStaffRequest(
   req: Request,
   requiredFeatures: readonly string[],
+  options?: { useInboxOrganization?: boolean },
 ): Promise<{ ok: true; ctx: PrivacyStaffRequestContext } | { ok: false; response: Response }> {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.sub) {
@@ -693,9 +696,17 @@ export async function resolvePrivacyStaffRequest(
   }
   const container = (getRequestScopeContainer() ?? (await createRequestContainer())) as AwilixContainer
   const rbac = container.resolve('rbacService') as RbacLike
+  let organizationId = auth.orgId ?? null
+  if (options?.useInboxOrganization && !auth.isApiKey) {
+    const inboxScope = await resolvePrivacyInboxOrganization(container, auth, req, requiredFeatures)
+    if (!inboxScope) {
+      return { ok: false, response: await privacyApiError('scope_forbidden', 403) }
+    }
+    organizationId = inboxScope.organizationId
+  }
   const acl = await rbac.loadAcl(auth.sub, {
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    organizationId,
   })
   const isSuperAdmin = acl.isSuperAdmin && !auth.isApiKey
   if (!auth.tenantId && !isSuperAdmin) {
@@ -713,7 +724,7 @@ export async function resolvePrivacyStaffRequest(
   const actor: DataExitSubjectActor = {
     userId: auth.sub,
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    organizationId,
     isSuperAdmin,
     features: acl.features,
     allowedOrganizationIds,
@@ -729,6 +740,25 @@ export async function resolvePrivacyStaffRequest(
     ok: true,
     ctx: { auth, container, em, rbac, actor },
   }
+}
+
+export async function resolvePrivacyInboxOrganization(
+  container: AwilixContainer,
+  auth: NonNullable<AuthContext>,
+  request: Parameters<typeof getSelectedOrganizationFromRequest>[0],
+  requiredFeatures: readonly string[] = ['privacy.requests.view'],
+): Promise<{ organizationId: string | null } | null> {
+  const { organizationId, scope, outsideScope, allowedOrganizationIds } = await resolveFeatureCheckContext({
+    container,
+    auth,
+    request,
+    requiredFeatures,
+  })
+  if (outsideScope || scope.selectionRejected || scope.filterIds?.length === 0 || allowedOrganizationIds?.length === 0) {
+    return null
+  }
+  const allOrganizations = isAllOrganizationsSelection(getSelectedOrganizationFromRequest(request))
+  return { organizationId: allOrganizations ? null : organizationId }
 }
 
 export function actorHasFeature(actor: DataExitSubjectActor, feature: string): boolean {
@@ -1050,7 +1080,7 @@ export async function executePrivacyCommand<TInput, TResult>(
       container: ctx.container,
       auth: ctx.auth,
       organizationScope: null,
-      selectedOrganizationId: ctx.auth.orgId ?? null,
+      selectedOrganizationId: ctx.actor.organizationId ?? null,
       organizationIds: ctx.actor.allowedOrganizationIds ? [...ctx.actor.allowedOrganizationIds] : null,
     },
   })

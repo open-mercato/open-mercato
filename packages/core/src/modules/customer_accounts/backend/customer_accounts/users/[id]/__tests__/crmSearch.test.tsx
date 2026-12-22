@@ -34,6 +34,15 @@ const userDetail = {
   sessions: [],
 }
 
+let mockChrome: { isReady: boolean; payload?: { grantedFeatures?: string[] } } = {
+  isReady: true,
+  payload: { grantedFeatures: ['customer_accounts.manage', 'customers.people.view', 'customers.companies.view'] },
+}
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => mockChrome,
+}))
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), refresh: jest.fn() }),
 }))
@@ -134,6 +143,10 @@ describe('PortalUserDetailPageClient management permission', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
     readApiResultOrThrowMock.mockReset()
+    mockChrome = {
+      isReady: true,
+      payload: { grantedFeatures: ['customer_accounts.manage', 'customers.people.view', 'customers.companies.view'] },
+    }
     readApiResultOrThrowMock.mockResolvedValue({
       ...userDetail,
       personEntityId: 'person-1',
@@ -150,6 +163,10 @@ describe('PortalUserDetailPageClient management permission', () => {
   })
 
   it('shows assigned roles, existing CRM links and sessions without exposing write controls', async () => {
+    mockChrome = {
+      isReady: true,
+      payload: { grantedFeatures: ['customer_accounts.view', 'customers.people.view'] },
+    }
     render(<PortalUserDetailPageClient params={{ id: 'user-1' }} portalOrigin="http://localhost:3000" canManage={false} />)
 
     const displayName = await screen.findByRole('textbox', { name: 'Display Name' })
@@ -188,6 +205,10 @@ describe('PortalUserDetailPageClient CRM link search', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
     readApiResultOrThrowMock.mockReset()
+    mockChrome = {
+      isReady: true,
+      payload: { grantedFeatures: ['customer_accounts.manage', 'customers.people.view', 'customers.companies.view'] },
+    }
     readApiResultOrThrowMock.mockResolvedValue(userDetail)
     apiCallMock.mockResolvedValue({ ok: true, status: 200, result: { items: [] } })
   })

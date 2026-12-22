@@ -1,5 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CustomerKysely } from './kysely'
+import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
+import { readDealFilterIds } from './dealFilterIds'
 
 /**
  * Default number of days a deal can sit in a stage before it counts as "stuck".
@@ -101,6 +103,7 @@ export async function fetchScopedTimingDealIds(
   scope: DealTimingScope,
   mode: 'stuck' | 'attention',
   candidates: DealTimingCandidates,
+  readScopedIds?: ScopedIdRead,
 ): Promise<string[]> {
   const { tenantId, organizationIds } = scope
   if (organizationIds?.length === 0) return []
@@ -136,11 +139,12 @@ export async function fetchScopedTimingDealIds(
     mode,
     groupedHistoryScope: mode === 'stuck' && where.length === scopeConditions ? scope : undefined,
   })
-  const rows = await em.getConnection().execute<Array<{ id: string }>>(
+  return readDealFilterIds(
+    em,
     `SELECT customer_deals.id FROM customer_deals
       ${timing.joins}
       WHERE ${where.join(' AND ')} AND (${timing.predicate})`,
     [...timing.joinValues, ...values, ...timing.predicateValues],
+    readScopedIds,
   )
-  return rows.map((row) => row.id)
 }

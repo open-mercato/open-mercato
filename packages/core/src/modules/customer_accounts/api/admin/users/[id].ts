@@ -1,23 +1,14 @@
-import { LockMode } from '@mikro-orm/core'
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { CustomerUser, CustomerUserRole, CustomerRole, CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
-import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
-import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
-import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
+import { CustomerUserRole, CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { adminUpdateUserSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
-import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runAdminMutation } from '@open-mercato/core/modules/customer_accounts/lib/adminMutation'
 import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminCustomerUserLookup'
-import { isCustomerEntityRegistered, isOwnedCompanyEntity, isOwnedPersonEntity } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { resolveCustomerUserVersion } from '@open-mercato/core/modules/customer_accounts/lib/customerUserVersion'
 
 export const metadata = {}
 
@@ -102,7 +93,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     customerEntityId: user.customerEntityId || null,
     personEntityId: user.personEntityId || null,
     createdAt: user.createdAt,
-    updatedAt: resolveCustomerUserVersion(user),
+    updatedAt: user.updatedAt ?? user.createdAt ?? null,
     roles,
     sessions,
   })
@@ -145,111 +136,12 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     mutation: true,
   })
   if (!lookup.ok) return lookup.response
-  const user = lookup.user
-  const userScope = { tenantId: user.tenantId, organizationId: user.organizationId }
 
-  // Optimistic lock: refuse a stale overwrite so two admins editing the same
-  // customer user in parallel cannot silently clobber each other (#2055). The
-  // check is strictly additive — a no-op when the client sends no expected-version header.
-  try {
-    await enforceCommandOptimisticLockWithGuards(container, {
-      resourceKind: 'customer_accounts.user',
-      resourceId: user.id,
-      current: resolveCustomerUserVersion(user),
-      request: req,
-    })
-  } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-    throw err
-  }
-
-  // Reject a customerEntityId the caller does not own before persisting it.
-  // Without this check a mislinked company FK cross-links the user into another
-  // org/company's portal context and persists indefinitely (#2693). A null value
-  // (unlink) needs no ownership check.
-  const { customerEntityId, personEntityId } = parsed.data
-  if (customerEntityId) {
-    const owned = await isOwnedCompanyEntity(em, customerEntityId, userScope)
-    if (!owned && (customerEntityId !== user.customerEntityId || await isCustomerEntityRegistered(em))) {
-      return NextResponse.json({ ok: false, error: 'Company not found' }, { status: 400 })
-    }
-  }
-
-  // Same guard for the person FK. Without it the invite-side check is trivially
-  // bypassable: create the user normally, then PUT an unowned personEntityId.
-  // It persists (autoLinkCrm short-circuits on any non-null value) and leaks
-  // account status into the other org's people list via the account-status
-  // enricher. A null value (unlink) needs no ownership check.
-  if (personEntityId) {
-    const owned = await isOwnedPersonEntity(em, personEntityId, userScope)
-    if (!owned && (personEntityId !== user.personEntityId || await isCustomerEntityRegistered(em))) {
-      return NextResponse.json({ ok: false, error: 'Person not found' }, { status: 400 })
-    }
-  }
-
-  const requestedRoleIds = parsed.data.roleIds
-  const result = await em.transactional(async (tx) => {
-    const scope = { tenantId: user.tenantId, organizationId: user.organizationId }
-    const validRoles = requestedRoleIds?.length
-      ? await findWithDecryption(
-          tx,
-          CustomerRole,
-          { ...scope, id: { $in: requestedRoleIds }, deletedAt: null },
-          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
-          scope,
-        )
-      : []
-    if (requestedRoleIds && validRoles.length !== requestedRoleIds.length) {
-      const foundIds = new Set(validRoles.map((role) => role.id))
-      const missingId = requestedRoleIds.find((roleId) => !foundIds.has(roleId))
-      return NextResponse.json({ ok: false, error: `Role ${missingId} not found` }, { status: 400 })
-    }
-
-    // Display name writes use the managed entity so the encryption subscriber runs (#3837).
-    if (parsed.data.displayName !== undefined) {
-      const customerUserService = container.resolve('customerUserService') as CustomerUserService
-      await customerUserService.updateProfile(user, { displayName: parsed.data.displayName })
-    }
-
-    const nextUpdatedAt = new Date()
-    const updates: Record<string, unknown> = { updatedAt: nextUpdatedAt }
-    if (parsed.data.isActive !== undefined) updates.isActive = parsed.data.isActive
-    if (parsed.data.lockedUntil !== undefined) updates.lockedUntil = parsed.data.lockedUntil ? new Date(parsed.data.lockedUntil) : null
-    if (personEntityId !== undefined && personEntityId !== user.personEntityId) updates.personEntityId = personEntityId
-    if (customerEntityId !== undefined && customerEntityId !== user.customerEntityId) updates.customerEntityId = customerEntityId
-
-    await tx.nativeUpdate(CustomerUser, { ...scope, id: user.id }, updates)
-
-    if (requestedRoleIds !== undefined) {
-      await tx.nativeDelete(CustomerUserRole, { user: user.id })
-      for (const role of validRoles) {
-        tx.persist(tx.create(CustomerUserRole, {
-          user,
-          role,
-          createdAt: new Date(),
-        }))
-      }
-      await tx.flush()
-    }
-    return nextUpdatedAt
+  return runAdminMutation({
+    req, container, auth, organizationId: lookup.user.organizationId,
+    resourceKind: 'customer_accounts.user', operation: 'update', id: params.id,
+    data: parsed.data, schema: adminUpdateUserSchema,
   })
-  if (result instanceof Response) return result
-
-  if (requestedRoleIds !== undefined) {
-    const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
-    await customerRbacService.invalidateUserCache(user.id, user.tenantId)
-  }
-
-  void emitCustomerAccountsEvent('customer_accounts.user.updated', {
-    id: user.id,
-    recipientUserId: user.id,
-    email: user.email,
-    tenantId: user.tenantId,
-    organizationId: user.organizationId,
-    updatedBy: auth.sub,
-  }, organizationEventScope(user)).catch(() => undefined)
-
-  return NextResponse.json({ ok: true, updatedAt: result.toISOString() })
 }
 
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
@@ -277,42 +169,11 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     mutation: true,
   })
   if (!lookup.ok) return lookup.response
-  const user = lookup.user
-  const userScope = { tenantId: user.tenantId, organizationId: user.organizationId }
 
-  // Optimistic lock: refuse a stale delete (e.g. deleting a record another admin
-  // already modified). Strictly additive — a no-op without the expected-version header.
-  try {
-    await enforceCommandOptimisticLockWithGuards(container, {
-      resourceKind: 'customer_accounts.user',
-      resourceId: user.id,
-      current: resolveCustomerUserVersion(user),
-      request: req,
-    })
-  } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-    throw err
-  }
-
-  const customerUserService = container.resolve('customerUserService') as CustomerUserService
-  const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
-  const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService | null | undefined
-
-  await customerUserService.softDelete(user.id, userScope)
-  await customerSessionService.revokeAllUserSessions(user.id)
-  if (customerRbacService && typeof customerRbacService.invalidateUserCache === 'function') {
-    await customerRbacService.invalidateUserCache(user.id)
-  }
-
-  void emitCustomerAccountsEvent('customer_accounts.user.deleted', {
-    id: user.id,
-    email: user.email,
-    tenantId: user.tenantId,
-    organizationId: user.organizationId,
-    deletedBy: auth.sub,
-  }, organizationEventScope(user)).catch(() => undefined)
-
-  return NextResponse.json({ ok: true })
+  return runAdminMutation({
+    req, container, auth, organizationId: lookup.user.organizationId,
+    resourceKind: 'customer_accounts.user', operation: 'delete', id: params.id,
+  })
 }
 
 const roleSchema = z.object({ id: z.string().uuid(), name: z.string(), slug: z.string() })

@@ -19,7 +19,11 @@ import { SalesOrder, SalesQuote } from '../../../data/entities'
 import { quoteAcceptSchema } from '../../../data/validators'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { resolveStatusEntryIdByValue } from '../../../lib/statusHelpers'
-import { resolveEffectiveTenantId } from '../../../lib/publicQuoteTenantScope'
+import {
+  createQuoteApprovalLookup,
+  evaluateQuoteApprovalGate,
+  resolveEffectiveTenantId,
+} from '../../../lib/publicQuoteTenantScope'
 import { QuoteAcceptedAdminEmail } from '../../../emails/QuoteAcceptedAdminEmail'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -133,6 +137,28 @@ export async function POST(req: Request) {
         })
       }
 
+      const rawRequirement = quote.approvalRequirement ?? null
+      const gate = rawRequirement
+        ? await evaluateQuoteApprovalGate({
+            rawRequirement,
+            quote,
+            lookupApproval: createQuoteApprovalLookup(
+              container,
+              { tenantId: quote.tenantId, organizationId: quote.organizationId },
+              trx,
+            ),
+          })
+        : 'not_required'
+      if (gate === 'unsatisfied') {
+        throw new CrudHttpError(409, {
+          error: translate(
+            'sales.quotes.accept.requiresApproval',
+            'This quote needs approval for its current total before it can be accepted. Please contact the seller.',
+          ),
+          code: 'quote_requires_approval',
+        })
+      }
+
       quote.status = 'confirmed'
       quote.statusEntryId = await resolveStatusEntryIdByValue(trx, {
         tenantId: quote.tenantId,
@@ -232,6 +258,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid or expired quote', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Cross-site request rejected', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Quote not found', schema: z.object({ error: z.string() }) },
+        {
+          status: 409,
+          description: 'The quote requires an approval that no longer covers it',
+          schema: z.object({ error: z.string(), code: z.literal('quote_requires_approval') }),
+        },
         {
           status: 422,
           description: 'Recurring quote has no lines or its start date has passed',
