@@ -9,7 +9,7 @@
     "build": "node build.mjs",
     "watch": "node watch.mjs",
     "test": "jest --config jest.config.cjs",
-    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/(modules/((catalog|communication_channels|configs|currencies|customer_accounts|data_sync|directory|eudr|integrations|notifications|progress|sales|staff|translations|wms|wms_sales)/.+\\.integration|auth/api/__tests__/logout\\.refresh-session\\.pg\\.integration|auth/migrations/.+\\.integration|communication_channels/lib/__tests__/channel-inbox-predicate|(forms|phone_calls|messages|inbox_ops|shipping_carriers|workflows|query_index|warranty_claims)/.+\\.pg|customers/(api/companies/\\[id\\]/people/__tests__/employment-history\\.pg|data/__tests__/attachment-access\\.postgres|commands/__tests__/(personCompanyLinks\\.delete\\.concurrency|deals\\.atomic)\\.integration|lib/__tests__/(dealTiming|relationshipHealthLegacyEncryption)\\.integration|migrations/.+\\.integration|api/people/__tests__/(encrypted-custom-fields|fallback-key-recovery|kms-outage|vault-refused-cold-read)\\.pg)|sales/migrations/.+\\.integration|entities/__tests__/cli-rehash-lookups\\.integration|payment_gateways/lib/__tests__/gateway-service\\.status-race\\.pg|payment_gateways/lib/__tests__/reconciliation\\.integration|devices/.+\\.pg|auth/api/__tests__/login-kms-outage\\.pg|auth/lib/__tests__/setup-app\\.kms-outage\\.pg|customer_accounts/api/__tests__/(portal-login|signup)-kms-outage\\.pg|directory/commands/__tests__/tenant-create-kms-outage\\.pg)|__tests__/(bulk-session-revocation|money-numeric-widening-migrations)\\.integration)\\.test\\.ts$|src/modules/auth/services/__tests__/rehashPassword\\.integration\\.test\\.ts$|src/modules/auth/lib/__tests__/privacy\\.erase\\.integration\\.test\\.ts$'",
+    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/(modules/((catalog|communication_channels|configs|currencies|customer_accounts|data_sync|directory|eudr|integrations|notifications|progress|sales|staff|translations|wms|wms_sales)/.+\\.integration|auth/api/__tests__/logout\\.refresh-session\\.pg\\.integration|auth/migrations/.+\\.integration|communication_channels/lib/__tests__/channel-inbox-predicate|(forms|phone_calls|messages|inbox_ops|shipping_carriers|workflows|query_index|warranty_claims)/.+\\.pg|customers/(api/companies/\\[id\\]/people/__tests__/employment-history\\.pg|data/__tests__/attachment-access\\.postgres|commands/__tests__/emailThreadSummaries\\.pg|commands/__tests__/(personCompanyLinks\\.delete\\.concurrency|deals\\.atomic|addresses\\.update\\.expected-owner)\\.integration|lib/__tests__/(dealTiming|relationshipHealthLegacyEncryption)\\.integration|lib/__tests__/interactionRecency\\.equivalence\\.pg|migrations/.+\\.integration|api/people/__tests__/(encrypted-custom-fields|fallback-key-recovery|kms-outage|vault-refused-cold-read)\\.pg)|sales/migrations/.+\\.integration|entities/__tests__/cli-rehash-lookups\\.integration|payment_gateways/lib/__tests__/gateway-service\\.status-race\\.pg|payment_gateways/lib/__tests__/reconciliation\\.integration|devices/.+\\.pg|auth/api/__tests__/login-kms-outage\\.pg|auth/lib/__tests__/setup-app\\.kms-outage\\.pg|customer_accounts/api/__tests__/(portal-login|signup)-kms-outage\\.pg|directory/commands/__tests__/tenant-create-kms-outage\\.pg)|__tests__/(bulk-session-revocation|money-numeric-widening-migrations)\\.integration)\\.test\\.ts$|src/modules/auth/services/__tests__/rehashPassword\\.integration\\.test\\.ts$|src/modules/auth/lib/__tests__/privacy\\.erase\\.integration\\.test\\.ts$'",
     "test:tz": "cross-env TZ=Pacific/Auckland jest --config jest.config.cjs",
     "typecheck": "tsc --noEmit"
   },
@@ -117,6 +117,10 @@
       "types": "./src/modules/query_index/index.ts",
       "default": "./dist/modules/query_index/index.js"
     },
+    "./modules/query_index/lib/purge-indexed-records": {
+      "types": "./src/modules/query_index/lib/purge-indexed-records.ts",
+      "default": "./dist/modules/query_index/lib/purge-indexed-records.js"
+    },
     "./modules/audit_logs": {
       "types": "./src/modules/audit_logs/index.ts",
       "default": "./dist/modules/audit_logs/index.js"
@@ -182,6 +186,96 @@
         "./src/modules/customers/widgets/dashboard/pipeline-summary/*.tsx"
       ],
       "default": "./dist/modules/customers/widgets/dashboard/pipeline-summary/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/ai-insights/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/ai-insights/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/ai-insights/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/ai-insights/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/ai-insights/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/ai-insights/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/ai-insights/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/ai-insights/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/ai-insights/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/ai-insights/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/custom-metric/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/custom-metric/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/custom-metric/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/custom-metric/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/custom-metric/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/custom-metric/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/custom-metric/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/custom-metric/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/custom-metric/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/custom-metric/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/brief/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/brief/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/brief/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/brief/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/brief/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/brief/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/brief/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/brief/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/brief/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/brief/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/attention/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/attention/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/attention/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/attention/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/attention/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/attention/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/attention/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/attention/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/attention/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/attention/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/generated-view/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/generated-view/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/generated-view/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/generated-view/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/generated-view/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/generated-view/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/generated-view/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/generated-view/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/generated-view/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/generated-view/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/section-header/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/section-header/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/section-header/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/section-header/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/section-header/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/section-header/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/section-header/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/section-header/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/section-header/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/section-header/*.js"
     },
     "./modules/dashboards/widgets/dashboard/*.ts": {
       "types": "./src/modules/sales/widgets/dashboard/*.ts",
@@ -459,6 +553,8 @@
     "@dagrejs/dagre": "^3.0.0",
     "@date-fns/tz": "^1.4.1",
     "@dnd-kit/core": "^6.3.1",
+    "@json-render/core": "0.21.4",
+    "@json-render/react": "0.21.4",
     "@mikro-orm/core": "^7.1.14",
     "@mikro-orm/decorators": "^7.1.14",
     "@mikro-orm/postgresql": "^7.1.14",
@@ -476,7 +572,7 @@
     "hucre": "1.2.0",
     "leaflet": "^1.9.4",
     "leaflet.markercluster": "^1.5.3",
-    "mammoth": "^1.9.0",
+    "mammoth": "1.12.3",
     "nodemailer": "^10.1.4",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.2.108",

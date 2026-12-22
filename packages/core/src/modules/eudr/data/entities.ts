@@ -197,6 +197,15 @@ export class EudrEvidenceSubmission {
   expression: 'create index "eudr_dds_tenant_org_submitted_idx" on "eudr_due_diligence_statements" ("tenant_id", "organization_id", "submitted_at") where "deleted_at" is null',
 })
 export class EudrDueDiligenceStatement {
+  @Property({ name: 'filed_document_ids', type: 'json', nullable: true, hidden: true })
+  filedDocumentIds?: string[] | null
+
+  @Property({ name: 'filed_packet', type: 'text', nullable: true, hidden: true })
+  filedPacket?: string | null
+
+  @Property({ name: 'filed_risk', type: 'json', nullable: true, hidden: true })
+  filedRisk?: Record<string, unknown> | null
+
   [OptionalProps]?: 'status' | 'referencedStatements' | 'createdAt' | 'updatedAt' | 'deletedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
@@ -269,6 +278,9 @@ export class EudrDueDiligenceStatement {
 @Entity({ tableName: 'eudr_risk_assessments' })
 @Index({ name: 'idx_eudr_risk_assessments_statement', properties: ['statementId'] })
 export class EudrRiskAssessment {
+  @Property({ name: 'evidence_digest', type: 'text', nullable: true })
+  evidenceDigest?: string | null
+
   [OptionalProps]?: 'countryRisks' | 'overallTier' | 'criteria' | 'conclusion' | 'isSimplified' | 'assessedAt' | 'createdAt' | 'updatedAt' | 'deletedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })

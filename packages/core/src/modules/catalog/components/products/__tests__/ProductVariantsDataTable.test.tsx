@@ -84,7 +84,7 @@ function renderVariantsTable(props?: Partial<React.ComponentProps<typeof Product
   return { ...view, onDeleteVariant, cleanup: () => queryClient.clear() }
 }
 
-describe('ProductVariantsDataTable (#11562)', () => {
+describe('ProductVariantsDataTable (#11562, #11670)', () => {
   beforeEach(() => {
     registerComponentOverrides([])
     ;(globalThis as typeof globalThis & { ResizeObserver?: typeof ResizeObserverMock }).ResizeObserver = ResizeObserverMock
@@ -165,6 +165,26 @@ describe('ProductVariantsDataTable (#11562)', () => {
       expect(screen.getByText('No variants defined yet.')).toBeTruthy()
     } finally {
       cleanup()
+    }
+  })
+
+  it('shows the Prices column by default and hides it when showPricesColumn is false', () => {
+    const withPrices = renderVariantsTable()
+    try {
+      expect(screen.getByRole('columnheader', { name: 'Prices' })).toBeTruthy()
+      expect(screen.getByText(/29\.00/)).toBeTruthy()
+    } finally {
+      withPrices.unmount()
+      withPrices.cleanup()
+    }
+
+    const withoutPrices = renderVariantsTable({ showPricesColumn: false })
+    try {
+      expect(screen.queryByRole('columnheader', { name: 'Prices' })).toBeNull()
+      expect(screen.queryByText(/29\.00/)).toBeNull()
+      expect(screen.getByText('Red / M')).toBeTruthy()
+    } finally {
+      withoutPrices.cleanup()
     }
   })
 })

@@ -65,6 +65,7 @@ import { resolveDealStatusVocabulary } from '@open-mercato/core/modules/customer
 import {
   buildWidgetDataCachePartitionKey,
   WidgetDataEncryptionUnavailableError,
+  WidgetDataForbiddenError,
   WidgetDataScanLimitError,
   WidgetDataValidationError,
 } from '../../../../../services/widgetDataService'
@@ -245,6 +246,13 @@ describe('widget data batch route error mapping', () => {
       cache,
       undefined,
       expect.objectContaining({ isActive: false }),
+      {
+        rbacService: expect.objectContaining({
+          userHasAllFeatures: expect.any(Function),
+        }),
+        subject: userId,
+        rbacOrganizationId: null,
+      },
     )
   })
 
@@ -289,6 +297,13 @@ describe('widget data batch route error mapping', () => {
       cache,
       undefined,
       expect.objectContaining({ isActive: false }),
+      {
+        rbacService: expect.objectContaining({
+          userHasAllFeatures: expect.any(Function),
+        }),
+        subject: userId,
+        rbacOrganizationId: organizationId,
+      },
     )
     expect(fetchWidgetData).toHaveBeenCalledTimes(2)
     expect(fetchWidgetData).toHaveBeenNthCalledWith(1, expect.objectContaining({
@@ -479,5 +494,46 @@ describe('widget data batch route error mapping', () => {
       { id: 'allowed', ok: true, data: { value: 1 } },
     ])
     expect(fetchWidgetData).toHaveBeenCalledTimes(1)
+  })
+
+  test('maps WidgetDataForbiddenError from the service to a per-widget Forbidden error', async () => {
+    fetchWidgetData
+      .mockRejectedValueOnce(new WidgetDataForbiddenError('Forbidden'))
+      .mockResolvedValueOnce({ value: 7 })
+
+    expect(await readResults(await POST(buildRequest(['denied', 'allowed'])))).toEqual([
+      { id: 'denied', ok: false, error: 'Forbidden' },
+      { id: 'allowed', ok: true, data: { value: 7 } },
+    ])
+  })
+
+  test('memoizes repeated RBAC feature checks across widgets in one batch request', async () => {
+    const { createWidgetDataService } = jest.requireMock(
+      '../../../../../services/widgetDataService',
+    ) as { createWidgetDataService: jest.Mock }
+    rbacService.userHasAllFeatures.mockClear()
+    analyticsRegistry.getRequiredFeatures.mockImplementation((entityType: string) => {
+      if (entityType === 'sales:orders') return ['sales.orders.view']
+      if (entityType === 'hr:payroll') return ['hr.payroll.view']
+      return null
+    })
+    rbacService.userHasAllFeatures.mockImplementation(async (_sub: string, features: string[]) => (
+      features.includes('sales.orders.view')
+    ))
+    fetchWidgetData.mockResolvedValue({ value: 1 })
+
+    const response = await POST(buildRequest(['a', 'b', 'c']))
+    expect(response.status).toBe(200)
+
+    const featureAccess = createWidgetDataService.mock.calls[0][6] as {
+      rbacService: { userHasAllFeatures: (sub: string, features: string[], scope: { tenantId: string | null; organizationId: string | null }) => Promise<boolean> }
+    }
+    const callsBefore = rbacService.userHasAllFeatures.mock.calls.length
+    expect(await featureAccess.rbacService.userHasAllFeatures(userId, ['sales.orders.view'], { tenantId, organizationId })).toBe(true)
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledTimes(callsBefore)
+
+    // Different required feature misses the per-request cache and is checked fresh.
+    expect(await featureAccess.rbacService.userHasAllFeatures(userId, ['hr.payroll.view'], { tenantId, organizationId })).toBe(false)
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledTimes(callsBefore + 1)
   })
 })

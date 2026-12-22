@@ -30,6 +30,7 @@ import {
   INBOX_OPS_RETENTION_INDEXES,
   Migration20261214234500_inbox_ops_retention_indexes,
 } from '../../migrations/Migration20261214234500_inbox_ops_retention_indexes'
+import { recalculateProposalStatus } from '../../lib/executionEngine'
 import { setup as inboxOpsSetup } from '../../setup'
 import inboxOpsRetentionHandle, { handleInboxOpsRetentionPruneJob } from '../retention-prune'
 
@@ -337,6 +338,43 @@ describeWithPostgres('TC-INBOX-OPS-RET-001 against disposable real PostgreSQL', 
 
     if (orm) await orm.close(true)
     if (postgres) await postgres.stop()
+  })
+
+  it('starts retention at review closure for dismissed, mixed and low-confidence mail', async () => {
+    const { tenantId, organizationId } = await seedTenantSettings('review')
+    const scope = { tenantId, organizationId }
+    const old = new Date(Date.now() - EMAIL_WINDOW_MS - HOUR_MS)
+    const emailIds: string[] = []
+    for (const outcome of ['dismissed', 'mixed', 'accepted'] as const) {
+      const email = await insertEmail({ ...scope, status: 'needs_review', updatedAt: old })
+      const { proposalId } = await insertProposal({
+        ...scope, inboxEmailId: email.id, status: 'pending', withActionAndDiscrepancy: outcome !== 'dismissed',
+      })
+      if (outcome === 'mixed') {
+        await fork().execute(
+          `insert into inbox_proposal_actions
+            (id, proposal_id, sort_order, action_type, description, payload, status, confidence,
+             is_active, organization_id, tenant_id, created_at, updated_at)
+           values (?, ?, 1, 'draft_reply', 'Reply', '{}'::jsonb, 'rejected', '0.5', true, ?, ?, now(), now())`,
+          [randomUUID(), proposalId, organizationId, tenantId],
+        )
+      }
+      await recalculateProposalStatus(fork(), proposalId, scope, randomUUID(), outcome === 'dismissed')
+      const proposal = await fork().findOneOrFail(InboxProposal, { id: proposalId })
+      expect(proposal.status).toBe(outcome === 'dismissed' ? 'rejected' : outcome === 'mixed' ? 'partial' : 'accepted')
+      expect(proposal.reviewedAt).toBeInstanceOf(Date)
+      emailIds.push(email.id)
+    }
+    const prune = () => handleInboxOpsRetentionPruneJob(makeJob({ module: INBOX_OPS_MODULE_ID }), makeContext(), { logReport: false })
+    await prune()
+    for (const id of emailIds) {
+      const row = await readEmailRow(id)
+      expect(row.status).toBe('processed')
+      expect(row.raw_text).not.toBeNull()
+      await fork().execute('update inbox_emails set updated_at = ? where id = ?', [old, id])
+    }
+    await prune()
+    for (const id of emailIds) expect((await readEmailRow(id)).raw_text).toBeNull()
   })
 
   it('clears raw payloads on eligible aged terminal emails across two tenants, preserves active/open/young rows and metadata, and is idempotent', async () => {

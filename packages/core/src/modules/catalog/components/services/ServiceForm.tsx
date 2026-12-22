@@ -7,8 +7,11 @@ import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customF
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { AMOUNT_CURRENCIES } from '@open-mercato/ui/primitives/amount-input'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { parseLocaleDecimal, parseLocaleNumber, resolveLocaleNumberSeparators } from '@open-mercato/shared/lib/number'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { E } from '#generated/entities.ids.generated'
 import {
   CatalogMediaManager,
@@ -16,10 +19,13 @@ import {
 } from '@open-mercato/core/modules/catalog/components/products/ProductMediaManager'
 import { buildAttachmentImageUrl, slugifyAttachmentFileName } from '@open-mercato/core/modules/attachments/lib/imageUrls'
 import { DictionaryEntrySelect, type DictionaryOption } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
+import type { CategoryTreeNode } from '../../lib/categoryTree'
 import { loadCurrencyOptions } from '../../lib/currencyOptions'
 import { validateCatalogPriceAmountInput } from '../../lib/priceValidation'
 import { CategorySelect } from '../categories/CategorySelect'
 import { ServiceWorkRequirements, type ServiceWorkRequirementDraft } from './ServiceWorkRequirements'
+
+const CATEGORIES_VIEW_FEATURE = 'catalog.categories.view'
 
 export type ServiceFormValues = {
   id?: string
@@ -27,6 +33,7 @@ export type ServiceFormValues = {
   description?: string | null
   scope?: string | null
   categoryId?: string | null
+  categoryName?: string | null
   defaultPriceAmount?: string | number | null
   defaultPriceCurrencyCode?: string | null
   defaultMediaId?: string | null
@@ -50,6 +57,7 @@ type Props = {
   successRedirect?: string
   deleteRedirect?: string
   readOnly?: boolean
+  canViewCategories?: boolean | null
 }
 
 export function createServiceInitialValues(overrides: Partial<ServiceFormValues> = {}): ServiceFormValues {
@@ -58,6 +66,7 @@ export function createServiceInitialValues(overrides: Partial<ServiceFormValues>
     description: '',
     scope: '',
     categoryId: '',
+    categoryName: '',
     defaultPriceAmount: '',
     defaultPriceCurrencyCode: '',
     defaultMediaId: null,
@@ -133,7 +142,15 @@ export function normalizeServiceMediaItem(input: Record<string, unknown>): Catal
   }
 }
 
-export function buildServicePayload(values: ServiceFormValues, t: ReturnType<typeof useT>): Record<string, unknown> {
+export type BuildServicePayloadOptions = {
+  initialCategoryId?: string | null
+}
+
+export function buildServicePayload(
+  values: ServiceFormValues,
+  t: ReturnType<typeof useT>,
+  options?: BuildServicePayloadOptions,
+): Record<string, unknown> {
   const title = trimOptional(values.title)
   if (!title) {
     const message = t('catalog.services.form.errors.title', 'Provide the service title.')
@@ -176,12 +193,17 @@ export function buildServicePayload(values: ServiceFormValues, t: ReturnType<typ
     }
   }) : []
 
+  const categoryId = trimOptional(values.categoryId)
+  const shouldOmitCategoryId = options !== undefined
+    && 'initialCategoryId' in options
+    && categoryId === trimOptional(options.initialCategoryId)
+
   return {
     ...(trimOptional(values.id) ? { id: trimOptional(values.id) } : {}),
     title,
     description: trimOptional(values.description),
     scope: trimOptional(values.scope),
-    categoryId: trimOptional(values.categoryId),
+    ...(shouldOmitCategoryId ? {} : { categoryId }),
     defaultPriceAmount: price,
     defaultPriceCurrencyCode: price ? currency : null,
     defaultMediaId,
@@ -345,9 +367,48 @@ export function ServiceForm({
   successRedirect,
   deleteRedirect,
   readOnly = false,
+  canViewCategories,
 }: Props) {
   const t = useT()
   const locale = useLocale()
+  const [fetchedCanViewCategories, setFetchedCanViewCategories] = React.useState<boolean | null>(null)
+  const scopeVersion = useOrganizationScopeVersion()
+
+  React.useEffect(() => {
+    if (canViewCategories !== undefined) return
+    let cancelled = false
+    setFetchedCanViewCategories(null)
+    apiCall<{ granted?: string[] }>('/api/auth/feature-check', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ features: [CATEGORIES_VIEW_FEATURE] }),
+    })
+      .then((call) => {
+        const granted = call.ok && Array.isArray(call.result?.granted) ? call.result.granted : []
+        if (!cancelled) setFetchedCanViewCategories(hasFeature(granted, CATEGORIES_VIEW_FEATURE))
+      })
+      .catch(() => {
+        if (!cancelled) setFetchedCanViewCategories(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [canViewCategories, scopeVersion])
+
+  const resolvedCanViewCategories = canViewCategories === undefined
+    ? fetchedCanViewCategories
+    : canViewCategories
+  const initialCategoryId = trimOptional(initialValues.categoryId)
+  const initialCategoryName = trimOptional(initialValues.categoryName)
+  const fallbackCategoryNodes = React.useMemo<CategoryTreeNode[]>(() => {
+    if (!initialCategoryId) return []
+    return [{
+      id: initialCategoryId,
+      name: initialCategoryName ?? initialCategoryId,
+      isActive: true,
+    }]
+  }, [initialCategoryId, initialCategoryName])
+
   const normalizedInitialValues = React.useMemo<ServiceFormValues>(() => ({
     ...initialValues,
     defaultPriceAmount: localizeServiceDefaultPriceAmount(initialValues.defaultPriceAmount, locale),
@@ -377,16 +438,43 @@ export function ServiceForm({
       id: 'categoryId',
       label: t('catalog.services.form.field.category', 'Category'),
       type: 'custom',
-      component: ({ id, value, setValue }) => (
-        <CategorySelect
-          id={id}
-          value={typeof value === 'string' ? value : null}
-          onChange={(next) => setValue(next ?? '')}
-          includeEmptyOption
-          emptyOptionLabel={t('catalog.services.form.field.categoryEmpty', 'No category')}
-          className="w-full h-9 rounded border px-2 text-sm"
-        />
-      ),
+      component: ({ id, value, setValue, disabled }) => {
+        const canFetchCategories = resolvedCanViewCategories === true
+        const isCategoryRestricted = resolvedCanViewCategories === false
+        const hasFallbackCategory = fallbackCategoryNodes.length > 0
+        const disableSelect = Boolean(disabled)
+          || readOnly
+          || resolvedCanViewCategories === null
+          || (isCategoryRestricted && !hasFallbackCategory)
+        return (
+          <div className="space-y-1">
+            <CategorySelect
+              id={id}
+              value={typeof value === 'string' ? value : null}
+              onChange={(next) => setValue(next ?? '')}
+              nodes={canFetchCategories ? undefined : fallbackCategoryNodes}
+              fetchOnMount={canFetchCategories}
+              disabled={disableSelect}
+              includeEmptyOption
+              emptyOptionLabel={t('catalog.services.form.field.categoryEmpty', 'No category')}
+              className="w-full h-9 rounded border px-2 text-sm"
+            />
+            {isCategoryRestricted && !readOnly ? (
+              <p className="text-xs text-muted-foreground">
+                {hasFallbackCategory
+                  ? t(
+                    'catalog.services.form.field.categoryPermissionEditHint',
+                    'You can keep or clear the current category. Choosing a different category requires the catalog.categories.view permission.',
+                  )
+                  : t(
+                    'catalog.services.form.field.categoryPermissionHint',
+                    'Assigning a category requires the catalog.categories.view permission.',
+                  )}
+              </p>
+            ) : null}
+          </div>
+        )
+      },
     },
     {
       id: 'defaultPriceAmount',
@@ -434,7 +522,7 @@ export function ServiceForm({
       label: t('catalog.services.form.field.isActive', 'Active'),
       type: 'checkbox',
     },
-  ], [normalizedInitialValues.defaultPriceCurrencyCode, t])
+  ], [fallbackCategoryNodes, normalizedInitialValues.defaultPriceCurrencyCode, readOnly, resolvedCanViewCategories, t])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => [
     {

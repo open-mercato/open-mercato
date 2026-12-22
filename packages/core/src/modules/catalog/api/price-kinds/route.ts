@@ -20,6 +20,7 @@ import {
 const PRICE_KINDS_READ_FEATURES = [
   'catalog.products.view',
   'catalog.variants.manage',
+  'catalog.pricing.view',
   'catalog.pricing.manage',
   'catalog.settings.view',
   'catalog.settings.manage',
