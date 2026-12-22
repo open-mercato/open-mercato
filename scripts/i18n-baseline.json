@@ -2290,7 +2290,7 @@
         "empty": []
       },
       "customers": {
-        "count": 711,
+        "count": 705,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -2309,8 +2309,6 @@
           "customers.activityComposer.schedule",
           "customers.activityComposer.scheduledLabel",
           "customers.activityComposer.today",
-          "customers.activityComposer.types.email",
-          "customers.activityComposer.types.meeting",
           "customers.activityComposer.validation.descriptionRequired",
           "customers.activityComposer.validation.typeRequired",
           "customers.activityLog.emptyDescription",
@@ -2922,7 +2920,6 @@
           "customers.timeline.history.filtered",
           "customers.timeline.history.seeAll",
           "customers.timeline.history.title",
-          "customers.timeline.history.titleGeneric",
           "customers.timeline.pinned",
           "customers.timeline.planned.cancel",
           "customers.timeline.planned.completed",
@@ -2935,14 +2932,11 @@
           "customers.timeline.planned.overdueToday",
           "customers.timeline.planned.reschedule",
           "customers.timeline.planned.schedule",
-          "customers.timeline.planned.title",
           "customers.timeline.planned.upcoming",
           "customers.timeline.unpin"
         ],
         "short": [
           "customers.activityComposer.dateLabel",
-          "customers.activityComposer.types.call",
-          "customers.activityComposer.types.note",
           "customers.activityLog.direction.to",
           "customers.activityLog.direction.with",
           "customers.calendar.editor.repeat.days.sat",
@@ -6477,7 +6471,7 @@
         "empty": []
       },
       "customers": {
-        "count": 773,
+        "count": 767,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -6497,8 +6491,6 @@
           "customers.activityComposer.schedule",
           "customers.activityComposer.scheduledLabel",
           "customers.activityComposer.today",
-          "customers.activityComposer.types.email",
-          "customers.activityComposer.types.meeting",
           "customers.activityComposer.validation.descriptionRequired",
           "customers.activityComposer.validation.typeRequired",
           "customers.activityLog.emptyDescription",
@@ -7159,7 +7151,6 @@
           "customers.timeline.history.filtered",
           "customers.timeline.history.seeAll",
           "customers.timeline.history.title",
-          "customers.timeline.history.titleGeneric",
           "customers.timeline.pinned",
           "customers.timeline.planned.cancel",
           "customers.timeline.planned.completed",
@@ -7172,15 +7163,12 @@
           "customers.timeline.planned.overdueToday",
           "customers.timeline.planned.reschedule",
           "customers.timeline.planned.schedule",
-          "customers.timeline.planned.title",
           "customers.timeline.planned.upcoming",
           "customers.timeline.unpin",
           "customers.widgets.newCustomers.kind.person"
         ],
         "short": [
           "customers.activityComposer.dateLabel",
-          "customers.activityComposer.types.call",
-          "customers.activityComposer.types.note",
           "customers.activityLog.direction.to",
           "customers.activityLog.direction.with",
           "customers.calendar.editor.repeat.days.fri",

@@ -82,8 +82,8 @@ const OPT_IN_MOVED_CORE_PACKAGES: Record<string, string> = {
   inbox_ops: '@open-mercato/inbox-ops',
   assisted_selling: '@open-mercato/assisted-selling',
   ledger: '@open-mercato/ledger',
-  sales_invoices_gl_posting: '@open-mercato/ledger',
-  journal_entry_line_dimensions: '@open-mercato/ledger',
+  ledger_invoices: '@open-mercato/ledger',
+  ledger_dimensions: '@open-mercato/ledger',
 }
 
 test('opt-in module registrations do not install their inactive packages', () => {

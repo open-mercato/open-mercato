@@ -1178,3 +1178,95 @@ describe('warranty_claims claim reference tenant scoping', () => {
     expect(mockSalesOrderLineBatchQueries).toBe(1)
   })
 })
+
+describe('warranty_claims.claim.create_credit_memo redo version handling', () => {
+  const actualLockModule = jest.requireActual<typeof import('@open-mercato/shared/lib/crud/optimistic-lock-command')>(
+    '@open-mercato/shared/lib/crud/optimistic-lock-command',
+  )
+  const staleUpdatedAt = '2026-07-01T00:00:00.000Z'
+
+  beforeEach(() => {
+    ;(enforceWithGuardsMock as jest.Mock).mockImplementation(async (_container: unknown, input: Record<string, unknown>) => {
+      actualLockModule.enforceCommandOptimisticLock({
+        ...input,
+        envValue: 'all',
+      } as Parameters<typeof actualLockModule.enforceCommandOptimisticLock>[0])
+    })
+  })
+
+  it('reapplies stored input after undo without replaying its expired body updatedAt', async () => {
+    const ctx = makeCtx()
+    const claim = seedClaim({ updatedAt: new Date(staleUpdatedAt) })
+    seedLine({ updatedAt: new Date(staleUpdatedAt) })
+    seedSourceLine()
+    const input = { id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: staleUpdatedAt }
+
+    const prepared = await createCreditMemoCommand.prepare?.(input, ctx)
+    const result = await createCreditMemoCommand.execute(input, ctx)
+    const after = await createCreditMemoCommand.captureAfter?.(input, result, ctx)
+    const logEntry = {
+      payload: {
+        undo: {
+          before: prepared?.before ?? null,
+          after,
+          creditMemo: { id: result.creditMemoId, updatedAt: result.creditMemoUpdatedAt },
+        },
+      },
+    }
+
+    await createCreditMemoCommand.undo?.({ input, ctx, logEntry } as never)
+    expect(claim.creditMemoId).toBeNull()
+    expect((claim.updatedAt as Date).toISOString()).not.toBe(staleUpdatedAt)
+    await expect(createCreditMemoCommand.execute(input, ctx)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict' },
+    })
+
+    const redoCtx = makeCtx()
+    redoCtx.request = new Request('http://localhost/api/audit_logs/audit-logs/actions/redo', { method: 'POST' })
+    const redone = await createCreditMemoCommand.redo?.({ input, ctx: redoCtx, logEntry } as never)
+    expect(redone).toMatchObject({ claimId: CLAIM_ID, creditMemoId: CREDIT_MEMO_ID })
+    expect(claim.creditMemoId).toBe(CREDIT_MEMO_ID)
+  })
+
+  it('honors a current version header and rejects a stale header on redo', async () => {
+    const currentUpdatedAt = '2026-10-13T10:00:00.000Z'
+    const claim = seedClaim({ updatedAt: new Date(currentUpdatedAt) })
+    seedLine()
+    seedSourceLine()
+    const input = { id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: staleUpdatedAt }
+
+    const staleCtx = makeCtx()
+    staleCtx.request = new Request('http://localhost/api/audit_logs/audit-logs/actions/redo', {
+      method: 'POST',
+      headers: { 'x-om-ext-optimistic-lock-expected-updated-at': staleUpdatedAt },
+    })
+    await expect(createCreditMemoCommand.redo?.({ input, ctx: staleCtx, logEntry: {} } as never)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict' },
+    })
+    expect(claim.creditMemoId).toBeNull()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+
+    const currentCtx = makeCtx()
+    currentCtx.request = new Request('http://localhost/api/audit_logs/audit-logs/actions/redo', {
+      method: 'POST',
+      headers: { 'x-om-ext-optimistic-lock-expected-updated-at': currentUpdatedAt },
+    })
+    await createCreditMemoCommand.redo?.({ input, ctx: currentCtx, logEntry: {} } as never)
+    expect(claim.creditMemoId).toBe(CREDIT_MEMO_ID)
+  })
+
+  it('does not replay a claim outside the caller organization', async () => {
+    const claim = seedClaim({ organizationId: FOREIGN_ORG_ID })
+    seedLine()
+    seedSourceLine()
+    const input = { id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: staleUpdatedAt }
+
+    await expect(createCreditMemoCommand.redo?.({ input, ctx: makeCtx(), logEntry: {} } as never)).rejects.toMatchObject({
+      status: 404,
+    })
+    expect(claim.creditMemoId).toBeNull()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+})

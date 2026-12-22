@@ -55,6 +55,12 @@ import { readMaintenanceBatches, writeMaintenanceRow, verifyMaintenanceBatch, qu
 import { accessLogRotationEntityId, isStaleSalesRotationField, resolveAccessLogOrganizationAggregate, rotationMapExclusion } from './lib/rotation-stock-maps'
 import { rotateIntegrationCredentialEnvelope } from './lib/rotate-integration-credentials'
 import { rotateUnmappedStores } from './lib/rotate-unmapped-stores'
+import {
+  discoverKmsReadinessSourcesFromContainer,
+  formatKmsReadinessReport,
+  runKmsReadinessCheck,
+  type EntityTableMetadata,
+} from './lib/kmsReadiness'
 
 function parseArgs(rest: string[]) {
   return parseModuleCliOptions(rest)
@@ -2099,5 +2105,93 @@ const backfillSystemEncryption: ModuleCli = {
   },
 }
 
+const checkKmsReadiness: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
+  command: 'check-kms-readiness',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const tenantIdRaw = (args.tenant as string) || (args.tenantId as string) || null
+    const tenantId = tenantIdRaw ? tenantIdRaw.trim() : null
+    if (tenantId && !z.uuid().safeParse(tenantId).success) {
+      failCli(`--tenant "${tenantId}" is not a valid UUID.`)
+    }
+    const batchSizeRaw = args['batch-size'] ?? args.batchSize
+    const batchSize = batchSizeRaw !== undefined
+      ? Math.max(1, Number.parseInt(String(batchSizeRaw), 10) || 500)
+      : 500
+
+    const container = await createRequestContainer()
+    try {
+      const { resolve } = container
+      const em = resolve('em') as EntityManager
+      const conn = em?.getConnection?.() as { execute?: (sql: string, params?: unknown[]) => Promise<unknown> } | undefined
+      if (!conn || typeof conn.execute !== 'function') {
+        failCli('Unable to access raw database connection; aborting.')
+      }
+
+      const modules = getCliModules()
+      const loadedModuleIds = modules.map((mod) => mod.id)
+      const declaredMaps = getDefaultEncryptionMaps(await resolveEncryptionMapModules())
+      const systemScopedEntityIds = new Set(
+        declaredMaps.filter((map) => map.keyScope === 'system').map((map) => map.entityId),
+      )
+      const declaredFieldsByEntityId = new Map<string, Set<string>>()
+      for (const map of declaredMaps) {
+        const set = declaredFieldsByEntityId.get(map.entityId) ?? new Set<string>()
+        for (const f of map.fields) set.add(f.field)
+        declaredFieldsByEntityId.set(map.entityId, set)
+      }
+
+      const entityMetadata: EntityTableMetadata[] = []
+      for (const meta of listEntityMetadata(em)) {
+        if (!meta.tableName) continue
+        const entityId = resolveEntityIdFromMetadata(meta)
+        if (!entityId) continue
+        const declaredFields = declaredFieldsByEntityId.get(entityId)
+        const encryptedColumns = new Set<string>()
+        if (declaredFields) {
+          for (const field of declaredFields) {
+            const prop = meta.properties?.[field]
+            if (prop?.fieldNames?.[0]) encryptedColumns.add(prop.fieldNames[0])
+            else encryptedColumns.add(field)
+          }
+        }
+        entityMetadata.push({
+          schemaName: meta.schema ?? 'public',
+          tableName: meta.tableName,
+          entityId,
+          encryptedColumns,
+        })
+      }
+
+      const sources = discoverKmsReadinessSourcesFromContainer(container as unknown as {
+        registrations?: Record<string, unknown>
+        resolve?: (name: string, opts?: { allowUnregistered?: boolean }) => unknown
+      })
+
+      const result = await runKmsReadinessCheck({
+        query: async (sql, params) => {
+          const rows = await conn.execute!(sql, params ? [...params] : [])
+          return Array.isArray(rows) ? rows as ReadonlyArray<Record<string, unknown>> : []
+        },
+        tenantId,
+        batchSize,
+        loadedModuleIds,
+        entityMetadata,
+        systemScopedEntityIds,
+        sources,
+        onProgress: (msg) => console.log(msg),
+      })
+
+      console.log(formatKmsReadinessReport(result))
+      if (result.exitCode !== 0) {
+        process.exitCode = result.exitCode
+      }
+    } finally {
+      await (container as { dispose?: () => Promise<void> }).dispose?.()
+    }
+  },
+}
+
 // Keep default export stable (install first for help listing)
-export default [seedDefs, reinstallDefs, addField, seedEncryptionMaps, rotateEncryptionKey, decryptDatabase, backfillSystemEncryption, rehashLookups]
+export default [seedDefs, reinstallDefs, addField, seedEncryptionMaps, rotateEncryptionKey, decryptDatabase, backfillSystemEncryption, rehashLookups, checkKmsReadiness]

@@ -179,13 +179,13 @@ export const enabledModules: ModuleEntry[] = [
   // disabled in the scaffold while ledger is. Tracked in TEMPLATE_COMMENTED_MODULES
   // (scripts/template-sync.ts) as a deliberate divergence, not drift. To enable it
   // in an app, first run yarn add @open-mercato/ledger, then uncomment the registration.
-  // { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },
+  // { id: 'ledger_invoices', from: '@open-mercato/ledger' },
   // Journal Entry Line Dimensions — tags on posted ledger lines. Requires
   // ledger, so it stays disabled here while ledger is. Tracked in
   // TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a deliberate
   // divergence, not drift. To enable it in an app, first run
   // yarn add @open-mercato/ledger, then uncomment the registration.
-  // { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },
+  // { id: 'ledger_dimensions', from: '@open-mercato/ledger' },
   { id: 'planner', from: '@open-mercato/core' },
   { id: 'resources', from: '@open-mercato/core' },
   { id: 'staff', from: '@open-mercato/core' },
@@ -313,6 +313,10 @@ if (parseBooleanWithDefault(process.env.OM_ENABLE_STORAGE_S3, false)) {
   enabledModules.push({ id: 'storage_s3', from: '@open-mercato/storage-s3' })
 }
 
+if (parseBooleanWithDefault(process.env.OM_ENABLE_PRODUCT_CONFIGURATOR, false)) {
+  enabledModules.push({ id: 'product_configurator', from: '@open-mercato/product-configurator' })
+}
+
 const enterpriseModulesEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES, false)
 const enterpriseSsoEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO, false)
 const enterpriseSecurityEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY, false)
@@ -347,6 +351,10 @@ if (enterpriseModulesEnabled && enterpriseAgentsEnabled) {
   // brand-new module (see apps/mercato/src/modules/agent_examples/README.md).
   // It imports the orchestrator SDK, so it is only enabled alongside it.
   enabledModules.push({ id: 'agent_examples', from: '@app' })
+}
+
+if (enterpriseModulesEnabled && enterpriseAgentsEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_ELEVENLABS, false)) {
+  enabledModules.push({ id: 'elevenlabs', from: '@open-mercato/enterprise-elevenlabs' })
 }
 
 if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_BACKUPS, false)) {
