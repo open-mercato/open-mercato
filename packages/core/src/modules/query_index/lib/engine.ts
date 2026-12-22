@@ -57,7 +57,7 @@ import { resolveSearchConfig, type SearchConfig } from '@open-mercato/shared/lib
 import { isEncryptedLikeField, resolveEncryptedLikeFieldSet } from '@open-mercato/shared/lib/query/engine'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
-import { buildArrayBoundListPredicate } from '@open-mercato/shared/lib/query/array-bound-list'
+import { buildArrayBoundListPredicate, normalizeMembership } from '@open-mercato/shared/lib/query/array-bound-list'
 import {
   buildSearchTokensSubquery,
   prepareCompactSearchTokenReadContext,
@@ -101,7 +101,7 @@ import {
   selectSortedPage,
   sortRowsInMemory,
 } from '@open-mercato/shared/lib/query/encrypted-sort'
-import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
+import { LIST_COUNT_ALIAS, resolveListCountCap, takeListCount } from '@open-mercato/shared/lib/query/count-cap'
 import { queryExportContinuation, registerExportContinuation, type ExportPage } from '@open-mercato/shared/lib/query/export-continuation'
 import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 import { getSortFields, resolveBaseSortExpression } from '@open-mercato/shared/lib/query/sort-fields'
@@ -1877,7 +1877,7 @@ export class HybridQueryEngine implements QueryEngine {
       // timing so operators can keep telling the two shapes apart.
       // TODO(2026-08-12): remove `canOptimizeCount` once the shape convergence
       // has soaked (tracked in the #4552 spec as the Phase 2 follow-up).
-      const runBoundedCount = async (wasOptimizable: boolean): Promise<{ total: number; warning?: ListCountCapWarning }> => {
+      const prepareCount = async () => {
         const countCap = resolveListCountCap()
         const countRoot = db.selectFrom(`${baseTable} as b` as any)
         const shape = await applyCountShape(countRoot)
@@ -1886,25 +1886,31 @@ export class HybridQueryEngine implements QueryEngine {
               .selectFrom(shape.select(sql<number>`1`.as('one')).limit(countCap + 1).as('om_count_probe') as any)
               .select(sql<string>`count(*)`.as('count'))
           : shape.select(sql<string>`count(*)`.as('count'))
-        if (debugEnabled && sqlDebugEnabled) {
-          const compiled = countQuery.compile()
-          this.debug('query:sql:count', { entity, sql: compiled.sql, bindings: compiled.parameters })
+        const run = async () => {
+          if (debugEnabled && sqlDebugEnabled) {
+            const compiled = countQuery.compile()
+            this.debug('query:sql:count', { entity, sql: compiled.sql, bindings: compiled.parameters })
+          }
+          const countRow = await this.captureSqlTiming(
+            'query:sql:count', entity,
+            () => countQuery.executeTakeFirst(),
+            { optimized: canOptimizeCount }, profiler,
+          )
+          return this.parseCount(countRow)
         }
-        const countRow = await this.captureSqlTiming(
-          'query:sql:count', entity,
-          () => countQuery.executeTakeFirst(),
-          { optimized: wasOptimizable }, profiler,
-        )
-        const probed = this.parseCount(countRow)
-        if (countCap !== null && probed > countCap) {
-          return { total: countCap, warning: { entity, cap: countCap } }
+        const result = (probed: number): { total: number; warning?: ListCountCapWarning } => {
+          if (countCap !== null && probed > countCap) {
+            return { total: countCap, warning: { entity, cap: countCap } }
+          }
+          return { total: probed }
         }
-        return { total: probed }
+        return { countQuery, run, result }
       }
-
-      const counted = rowsOnly && !requiresPlaintextSort && !partialIndexWarning
-        ? null
-        : await runBoundedCount(canOptimizeCount)
+      const count = rowsOnly && !requiresPlaintextSort && !partialIndexWarning ? null : await prepareCount()
+      // An uncorrelated scalar retains the independent capped probe and its row-access
+      // predicates. An empty page has no scalar to read, so execute the same probe alone.
+      const inlineCount = count && opts.inlineListCount && !requiresPlaintextSort && !rowsOnly ? count : null
+      let counted = count && !inlineCount ? count.result(await count.run()) : null
 
       const dekKeyCache = new Map<string | null, string | null>()
       // Resolved lazily and only once per query, then memoized per scope: rows of one
@@ -2061,6 +2067,7 @@ export class HybridQueryEngine implements QueryEngine {
         const dataRoot = db.selectFrom(`${baseTable} as b` as any)
         let dataBuilder = await applyQueryShape(dataRoot)
         dataBuilder = applySelection(dataBuilder)
+        if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
         dataBuilder = applySort(dataBuilder)
         dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
 
@@ -2081,6 +2088,7 @@ export class HybridQueryEngine implements QueryEngine {
           },
           { page, pageSize }, profiler,
         ) as Record<string, unknown>[]
+        if (inlineCount) counted = inlineCount.result(takeListCount(itemsRaw) ?? await inlineCount.run())
         items = await mapWithConcurrency(itemsRaw, DECRYPT_CONCURRENCY, decryptRow)
       }
       reportDecryptRefusals()
@@ -2951,19 +2959,11 @@ export class HybridQueryEngine implements QueryEngine {
       case 'gte': return eb(column, '>=', value)
       case 'lt': return eb(column, '<', value)
       case 'lte': return eb(column, '<=', value)
-      case 'in': {
-        // An empty list ("no id survived validation", #7502) compiles to invalid
-        // SQL (`in ()`) under Kysely/Postgres — short-circuit to a predicate that
-        // never matches instead of letting the driver reject the query.
-        const inValues = this.toArray(value)
-        if (inValues.length === 0) return sql<boolean>`false`
-        return buildArrayBoundListPredicate(column, 'in', inValues) ?? eb(column, 'in', inValues)
-      }
+      case 'in':
       case 'nin': {
-        // Mirrors 'in' above: empty means "exclude nothing".
-        const ninValues = this.toArray(value)
-        if (ninValues.length === 0) return sql<boolean>`true`
-        return buildArrayBoundListPredicate(column, 'nin', ninValues) ?? eb(column, 'not in', ninValues)
+        const { values, operator, constant } = normalizeMembership(op, value === undefined ? [] : value)
+        if (constant !== undefined) return constant ? sql<boolean>`true` : sql<boolean>`false`
+        return buildArrayBoundListPredicate(column, op, values) ?? eb(column, operator, values)
       }
       case 'like': return eb(column, 'like', value)
       case 'ilike': return eb(column, 'ilike', value)
@@ -4217,19 +4217,12 @@ export class HybridQueryEngine implements QueryEngine {
         const operator = filter.op === 'gt' ? '>' : filter.op === 'gte' ? '>=' : filter.op === 'lt' ? '<' : '<='
         return q.where(col, operator, filter.value as any)
       }
-      case 'in': {
-        // Mirrors the guard in applyColumnFilter above (#7502).
-        const inValues = this.toArray(filter.value)
-        if (inValues.length === 0) return q.where(sql<boolean>`false`)
-        const arrayPredicate = buildArrayBoundListPredicate(column, 'in', inValues)
-        return arrayPredicate ? q.where(arrayPredicate) : q.where(col, 'in', inValues)
-      }
+      case 'in':
       case 'nin': {
-        // Mirrors 'in' above: empty means "exclude nothing".
-        const ninValues = this.toArray(filter.value)
-        if (ninValues.length === 0) return q.where(sql<boolean>`true`)
-        const arrayPredicate = buildArrayBoundListPredicate(column, 'nin', ninValues)
-        return arrayPredicate ? q.where(arrayPredicate) : q.where(col, 'not in', ninValues)
+        const { values, operator, constant } = normalizeMembership(filter.op, filter.value === undefined ? [] : filter.value)
+        if (constant !== undefined) return q.where(constant ? sql<boolean>`true` : sql<boolean>`false`)
+        const predicate = buildArrayBoundListPredicate(column, filter.op, values)
+        return predicate ? q.where(predicate) : q.where(col, operator, values)
       }
       case 'like':
         return q.where(col, 'like', filter.value as any)

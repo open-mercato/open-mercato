@@ -361,4 +361,5 @@ export function clearAllOperations() {
 export const operationStackConstants = {
   LAST_OPERATION_TTL_MS,
   LAST_OPERATION_AUTO_DISMISS_MS,
+  STACK_RETENTION_MS,
 }

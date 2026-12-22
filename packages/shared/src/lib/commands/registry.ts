@@ -19,6 +19,7 @@ class CommandRegistry {
   private fallbackLoadersByModule = new Map<string, Map<string, CommandLoader>>()
   private loadedLoaderKeys = new Set<string>()
   private loadingLoaderKeys = new Map<string, Promise<void>>()
+  private staleLoaderKeys = new Set<string>()
   private didWarnAboutDevelopmentReregistration = false
   private didWarnAboutDevelopmentLoaderReregistration = false
   private warnedDuplicateIds = new Set<string>()
@@ -66,6 +67,7 @@ class CommandRegistry {
           logger.debug('Command loaders re-registered (this may occur during HMR)')
           this.didWarnAboutDevelopmentLoaderReregistration = true
         }
+        if (this.loadersById.has(loader.id)) this.markLoaderStale(loader.key ?? loader.id)
         this.loadersById.set(loader.id, loader)
         continue
       }
@@ -80,6 +82,7 @@ class CommandRegistry {
         logger.debug('Command loaders re-registered (this may occur during HMR)')
         this.didWarnAboutDevelopmentLoaderReregistration = true
       }
+      if (existing.has(key)) this.markLoaderStale(key)
       existing.set(key, loader)
       this.fallbackLoadersByModule.set(loader.moduleId, existing)
     }
@@ -115,12 +118,18 @@ class CommandRegistry {
     return Array.from(new Set([...this.handlers.keys(), ...this.loadersById.keys()]))
   }
 
+  /**
+   * Returns the registered handler, importing it through its lazy loader when needed. In
+   * development a loader re-registered by HMR is marked stale and runs again before the
+   * cached handler is returned, so an edited command module replaces its handler; a module
+   * the bundler serves from cache leaves the previous handler in place (#12447).
+   */
   async load(commandId: string): Promise<CommandHandler | null> {
-    const existing = this.get(commandId)
-    if (existing) return existing
-
     const moduleId = commandId.split('.')[0]
     const exact = this.loadersById.get(commandId)
+    const existing = this.get(commandId)
+    if (existing && !this.hasStaleLoaders(moduleId, exact ? exact.key ?? commandId : null)) return existing
+
     if (exact) {
       await this.loadOnce(exact.key ?? commandId, exact)
       const loaded = this.get(commandId)
@@ -148,6 +157,7 @@ class CommandRegistry {
     this.fallbackLoadersByModule.clear()
     this.loadedLoaderKeys.clear()
     this.loadingLoaderKeys.clear()
+    this.staleLoaderKeys.clear()
     this.didWarnAboutDevelopmentReregistration = false
     this.didWarnAboutDevelopmentLoaderReregistration = false
     this.warnedDuplicateIds.clear()
@@ -159,6 +169,22 @@ class CommandRegistry {
     logger.warn(message, fields)
   }
 
+  private markLoaderStale(key: string) {
+    if (!this.loadedLoaderKeys.delete(key)) return
+    this.staleLoaderKeys.add(key)
+  }
+
+  private hasStaleLoaders(moduleId: string, exactKey: string | null): boolean {
+    if (this.staleLoaderKeys.size === 0) return false
+    if (exactKey && this.staleLoaderKeys.has(exactKey)) return true
+    const fallbacks = this.fallbackLoadersByModule.get(moduleId)
+    if (!fallbacks) return false
+    for (const key of fallbacks.keys()) {
+      if (this.staleLoaderKeys.has(key)) return true
+    }
+    return false
+  }
+
   private async loadOnce(key: string, loader: CommandLoader): Promise<void> {
     if (this.loadedLoaderKeys.has(key)) return
     const pending = this.loadingLoaderKeys.get(key)
@@ -168,6 +194,7 @@ class CommandRegistry {
       .then(() => loader.load())
       .then(() => {
         this.loadedLoaderKeys.add(key)
+        this.staleLoaderKeys.delete(key)
       })
       .finally(() => {
         this.loadingLoaderKeys.delete(key)

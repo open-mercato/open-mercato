@@ -795,7 +795,12 @@ export default function TimesheetProjectDetailPage({ params }: { params?: { id?:
   const projectColor = readString('color')
   const costCenter = readString('costCenter', 'cost_center')
   const currencyCode = readString('currencyCode', 'currency_code')
-  const hourlyRate = readNumber('hourlyRate', 'hourly_rate')
+  const hourlyRateExact =
+    readString('hourlyRateExact', 'hourly_rate_exact')
+    ?? (typeof enrichment.hourlyRateExact === 'string' && enrichment.hourlyRateExact.trim().length > 0
+      ? enrichment.hourlyRateExact.trim()
+      : null)
+    ?? readString('hourlyRate', 'hourly_rate')
   const billableByDefault = readBool('billableByDefault', 'billable_by_default')
   const createdAt = readString('createdAt', 'created_at')
   const updatedAt = readString('updatedAt', 'updated_at')
@@ -1015,11 +1020,11 @@ export default function TimesheetProjectDetailPage({ params }: { params?: { id?:
                 value={cost}
                 formatValue={(value) => formatCurrency(value, currencyCode ?? undefined) ?? String(value)}
                 footer={
-                  hourlyRate !== null ? (
+                  hourlyRateExact !== null ? (
                     <span className="text-xs text-muted-foreground">
                       {t('staff.timesheets.projects.detail.costBasis', '{hours} × {rate}', {
                         hours: formatHours(billableMinutes),
-                        rate: `${formatCurrency(hourlyRate, currencyCode ?? undefined) ?? hourlyRate}/h`,
+                        rate: `${formatCurrency(hourlyRateExact, currencyCode ?? undefined) ?? hourlyRateExact}/h`,
                       })}
                     </span>
                   ) : undefined
@@ -1324,9 +1329,9 @@ export default function TimesheetProjectDetailPage({ params }: { params?: { id?:
                     <RailFact
                       label={t('staff.timesheets.projects.form.hourlyRate', 'Hourly rate')}
                       value={
-                        hourlyRate === null
+                        hourlyRateExact === null
                           ? '—'
-                          : `${formatCurrency(hourlyRate, currencyCode ?? undefined) ?? hourlyRate} / h`
+                          : `${formatCurrency(hourlyRateExact, currencyCode ?? undefined) ?? hourlyRateExact} / h`
                       }
                     />
                     <RailFact

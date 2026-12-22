@@ -13,6 +13,7 @@ import {
   type NextInteractionPayload,
 } from './InlineEditors'
 import { CreatedByFact } from './CreatedByFact'
+import { LastContactedFact } from './LastContactedFact'
 
 type CompanyHighlightsCompany = {
   id: string
@@ -20,6 +21,7 @@ type CompanyHighlightsCompany = {
   primaryEmail?: string | null
   primaryPhone?: string | null
   status?: string | null
+  lastContactedAt?: string | null
   nextInteractionAt?: string | null
   nextInteractionName?: string | null
   nextInteractionRefId?: string | null
@@ -161,6 +163,7 @@ export function CompanyHighlights({
           onSave={onNextInteractionSave}
           activateOnClick
         />
+        <LastContactedFact variant="highlight" value={company.lastContactedAt} />
         <CreatedByFact createdByUserId={createdByUserId} createdByName={createdByName} variant="highlight" />
       </div>
     </div>

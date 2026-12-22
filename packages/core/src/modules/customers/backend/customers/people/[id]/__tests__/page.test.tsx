@@ -7,9 +7,10 @@
 // but missing id — never the raw, untranslated server error text.
 
 import * as React from 'react'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import PersonDetailPage from '../page'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { extractOptimisticLockConflict, extractRecordLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { dismissRecordConflict, getRecordConflictForTest, surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -19,6 +20,13 @@ const readApiResultOrThrowMock = jest.fn()
 let saveDisplayName: ((value: string) => Promise<void>) | undefined
 const scopedHeaders: Array<Record<string, string>> = []
 let customFieldsSubmit: ((values: Record<string, unknown>) => Promise<void>) | undefined
+let latestActivitiesRefresh: (() => void) | undefined
+type ActivitiesRunner = (
+  operation: () => Promise<unknown>,
+  mutationPayload?: Record<string, unknown>,
+  onSuccess?: () => void | Promise<void>,
+) => Promise<unknown>
+let latestActivitiesRunner: ActivitiesRunner | undefined
 
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -84,7 +92,14 @@ jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
-    runMutation: async <T,>({ operation }: { operation: () => Promise<T> }) => operation(),
+    runMutation: async <T,>({ operation, onSuccess }: {
+      operation: () => Promise<T>
+      onSuccess?: () => void | Promise<void>
+    }) => {
+      const result = await operation()
+      await onSuccess?.()
+      return result
+    },
     retryLastMutation: async () => true,
   }),
 }))
@@ -93,7 +108,16 @@ jest.mock('@open-mercato/ui/backend/messages', () => ({
   SendObjectMessageDialog: () => null,
 }))
 
-jest.mock('../../../../../components/detail/ActivitiesSection', () => ({ ActivitiesSection: () => null }))
+jest.mock('../../../../../components/detail/ActivitiesSection', () => ({
+  ActivitiesSection: ({ onDataRefresh, runGuardedMutation }: {
+    onDataRefresh?: () => void
+    runGuardedMutation?: ActivitiesRunner
+  }) => {
+    latestActivitiesRefresh = onDataRefresh
+    latestActivitiesRunner = runGuardedMutation
+    return <div data-testid="activities-section" />
+  },
+}))
 jest.mock('../../../../../components/detail/TagsSection', () => ({ TagsSection: () => null }))
 jest.mock('../../../../../components/detail/DealsSection', () => ({ DealsSection: () => null }))
 jest.mock('../../../../../components/detail/AddressesSection', () => ({ AddressesSection: () => null }))
@@ -110,7 +134,26 @@ jest.mock('../../../../../components/detail/CustomDataSection', () => ({
     return <div data-testid="custom-data-section" />
   },
 }))
-jest.mock('../../../../../components/detail/DetailTabsLayout', () => ({ DetailTabsLayout: () => null }))
+jest.mock('../../../../../components/detail/DetailTabsLayout', () => ({
+  DetailTabsLayout: ({
+    tabs,
+    onTabChange,
+    children,
+  }: {
+    tabs: Array<{ id: string; label: string }>
+    onTabChange: (id: string) => void
+    children: React.ReactNode
+  }) => (
+    <div>
+      {tabs.map((tab) => (
+        <button key={tab.id} type="button" data-testid={`tab-${tab.id}`} onClick={() => onTabChange(tab.id)}>
+          {tab.label}
+        </button>
+      ))}
+      {children}
+    </div>
+  ),
+}))
 jest.mock('../../../../../components/detail/InlineEditors', () => ({
   renderLinkedInDisplay: () => null,
   renderTwitterDisplay: () => null,
@@ -311,5 +354,83 @@ describe('person edits under All organizations (#11000)', () => {
     await act(async () => { await expect(saveDisplayName?.('After')).rejects.toBe(error) })
     expect(apiCallOrThrow).toHaveBeenCalledTimes(1)
     expect(scopedHeaders).toEqual([{ 'x-om-ext-optimistic-lock-expected-updated-at': version }])
+  })
+})
+
+function undoInteractionOperation(id: string) {
+  act(() => {
+    setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
+    pushOperation({
+      id,
+      undoToken: `token-${id}`,
+      commandId: 'customers.interactions.complete',
+      actionLabel: null,
+      resourceKind: 'customers.interaction',
+      resourceId: 'interaction-1',
+      executedAt: new Date().toISOString(),
+    })
+  })
+  act(() => {
+    markUndoSuccess(`token-${id}`)
+  })
+}
+
+describe('CustomerPersonDetailPage — refresh after activity changes', () => {
+  const personId = '2408107d-0000-4000-8000-000000000003'
+  const personReads = () => readApiResultOrThrowMock.mock.calls
+    .filter(([url]) => String(url).startsWith(`/api/customers/people/${personId}?`)).length
+
+  beforeEach(() => {
+    latestActivitiesRefresh = undefined
+    readApiResultOrThrowMock.mockReset()
+    readApiResultOrThrowMock.mockResolvedValue({
+      person: { id: personId, displayName: 'Ada Lovelace', updatedAt: '2026-12-01T10:00:00.000Z' },
+      profile: null,
+      customFields: {},
+      tags: [], comments: [], activities: [], deals: [], todos: [],
+    })
+    act(() => {
+      clearAllOperations()
+    })
+  })
+
+  it('reloads the person after a change in the activities tab', async () => {
+    renderWithProviders(<PersonDetailPage params={{ id: personId }} />)
+    await waitFor(() => expect(personReads()).toBe(1))
+    fireEvent.click(await screen.findByTestId('tab-activities'))
+    await screen.findByTestId('activities-section')
+    await act(async () => { await latestActivitiesRefresh?.() })
+    expect(personReads()).toBe(2)
+  })
+
+  it('reloads the person when an activity is undone while the activities tab is closed', async () => {
+    renderWithProviders(<PersonDetailPage params={{ id: personId }} />)
+    await waitFor(() => expect(personReads()).toBe(1))
+    undoInteractionOperation('undo-person-v1-closed-tab')
+    await waitFor(() => expect(personReads()).toBe(2))
+  })
+
+  it('hands the success refresh to the guarded mutation so a conflict retry replays it', async () => {
+    renderWithProviders(<PersonDetailPage params={{ id: personId }} />)
+    await waitFor(() => expect(personReads()).toBe(1))
+    fireEvent.click(await screen.findByTestId('tab-activities'))
+    await screen.findByTestId('activities-section')
+    const onSuccess = jest.fn()
+
+    await act(async () => {
+      await latestActivitiesRunner?.(async () => 'saved', { operation: 'completeActivity' }, onSuccess)
+    })
+
+    expect(onSuccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the undo refresh to the mounted activities tab', async () => {
+    renderWithProviders(<PersonDetailPage params={{ id: personId }} />)
+    await waitFor(() => expect(personReads()).toBe(1))
+    fireEvent.click(await screen.findByTestId('tab-activities'))
+    await screen.findByTestId('activities-section')
+    undoInteractionOperation('undo-person-v1-open-tab')
+    await act(async () => { await Promise.resolve() })
+    expect(personReads()).toBe(1)
   })
 })

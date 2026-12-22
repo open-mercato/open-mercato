@@ -116,7 +116,7 @@ describe('auth server integrity checks', () => {
     resolveCanonicalStaffAuthContext.mockResolvedValue(auth)
 
     await expect(getAuthFromCookies()).resolves.toEqual(auth)
-    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, auth, expect.any(Function))
+    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, auth, expect.any(Function), 'jwt-token')
     const resolveAuthService = resolveCanonicalStaffAuthContext.mock.calls[0][2]
     expect(resolveAuthService()).toBe(authService)
     expect(createRequestContainer).toHaveBeenCalledTimes(1)
@@ -142,7 +142,7 @@ describe('auth server integrity checks', () => {
 
     await expect(getAuthFromRequest(request)).resolves.toBeNull()
     await expect(resolveAuthFromRequestDetailed(request)).resolves.toEqual({ auth: null, status: 'invalid' })
-    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, auth, expect.any(Function))
+    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, auth, expect.any(Function), 'jwt-token')
   })
 
   it('reports a transient DB failure as "error", never "invalid" (issue #4176 — no mass logout)', async () => {
@@ -286,7 +286,7 @@ describe('auth server integrity checks', () => {
         const resolution = await resolveAuthFromRequestDetailed(mfaPendingRequest(path, 'POST'))
         expect(resolution.status).toBe('authenticated')
         expect(resolution.auth).toEqual({ ...pendingAuth })
-        expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, pendingAuth, expect.any(Function))
+        expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, pendingAuth, expect.any(Function), 'pending-token')
       }
     })
 
@@ -309,7 +309,7 @@ describe('auth server integrity checks', () => {
       })
 
       await expect(getAuthFromRequest(request)).resolves.toEqual({ ...verifiedAuth, roles: ['employee'] })
-      expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, verifiedAuth, expect.any(Function))
+      expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, verifiedAuth, expect.any(Function), 'verified-token')
     })
 
     it('leaves tokens without MFA claims untouched', async () => {
@@ -602,7 +602,7 @@ describe('cookie auth container injection', () => {
 
     const resolved = await getAuthFromCookies(injectedContainer)
     expect(createRequestContainer).not.toHaveBeenCalled()
-    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(injectedEm, baseAuth, expect.any(Function))
+    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(injectedEm, baseAuth, expect.any(Function), 'jwt-token')
     expect(resolved).toMatchObject({
       tenantId: overrideTenant,
       orgId: overrideOrg,

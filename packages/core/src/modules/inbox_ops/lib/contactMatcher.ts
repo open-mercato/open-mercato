@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { EntityClass } from '@mikro-orm/core'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { raw, type EntityClass } from '@mikro-orm/core'
+import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { ExtractedParticipant } from '../data/entities'
 
 export interface MatchedContact {
@@ -13,6 +14,8 @@ export interface MatchedContact {
 export interface ContactMatchResult {
   participant: ExtractedParticipant
   match: MatchedContact | null
+  ambiguous?: boolean
+  nameOnly?: boolean
 }
 
 interface MatcherScope {
@@ -21,11 +24,12 @@ interface MatcherScope {
   encryptionService?: unknown
 }
 
-interface CustomerEntityLike {
+export interface CustomerEntityLike {
   id: string
   kind: string
   displayName: string
   primaryEmail?: string | null
+  primaryEmailHash?: string | null
   tenantId?: string
   organizationId?: string
   deletedAt?: Date | null
@@ -37,139 +41,84 @@ export async function matchContacts(
   participants: { name: string; email: string; role: string }[],
   scope: MatcherScope,
   deps?: { customerEntityClass: EntityClass<CustomerEntityLike> },
+  cache: { recent?: CustomerEntityLike[] } = {},
 ): Promise<ContactMatchResult[]> {
-  const results: ContactMatchResult[] = []
   const entityClass = deps?.customerEntityClass
+  const emails = [...new Set(participants.map((p) => p.email.trim().toLowerCase()).filter(Boolean))]
+  const lookupScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
+  const byEmail = new Map<string, CustomerEntityLike[]>()
+  function indexEmails(rows: CustomerEntityLike[]) {
+    for (const row of rows) {
+      const key = row.primaryEmail?.trim().toLowerCase()
+      if (!key) continue
+      const matches = byEmail.get(key) ?? []
+      if (!matches.some((m) => m.id === row.id)) matches.push(row)
+      byEmail.set(key, matches)
+    }
+  }
 
-  if (!entityClass) return participants.map((p) => ({
-    participant: {
-      name: p.name,
-      email: p.email,
-      role: p.role as ExtractedParticipant['role'],
-      matchedContactId: null,
-      matchedContactType: null,
-    },
-    match: null,
-  }))
+  if (entityClass && emails.length) {
+    const hashes = emails.flatMap((email) => lookupHashCandidates(email))
+    indexEmails(await findWithDecryption(em, entityClass, {
+      ...lookupScope, deletedAt: null,
+      $or: [
+        { primaryEmailHash: { $in: hashes } },
+        { [raw((alias) => `lower(btrim(${alias}."primary_email"))`)]: { $in: emails } },
+      ],
+    }, undefined, lookupScope))
+  }
 
-  for (const participant of participants) {
-    const match = await matchSingleContact(em, participant, scope, entityClass)
-    results.push({
+  // Older encrypted CRM records may not yet have a lookup hash. Share a bounded
+  // fallback across header and body participants for the duration of this extraction.
+  const needsFallback = emails.some((email) => !byEmail.has(email))
+    || participants.some((p) => !p.email && p.name.trim().length >= 2)
+  if (entityClass && needsFallback && !cache.recent) {
+    cache.recent = await findWithDecryption(em, entityClass, {
+      ...lookupScope, deletedAt: null,
+    }, { limit: 100, orderBy: { createdAt: 'DESC' } }, lookupScope)
+  }
+  const recent = cache.recent ?? []
+  indexEmails(recent)
+
+  return participants.map((participant) => {
+    const email = participant.email.trim().toLowerCase()
+    const exact = byEmail.get(email) ?? []
+    const candidate = exact.length === 1
+      ? { entity: exact[0], score: 1 }
+      : exact.length ? null : matchByName(participant.name, recent)
+    const match: MatchedContact | null = candidate ? {
+      contactId: candidate.entity.id,
+      contactType: candidate.entity.kind === 'company' ? 'company' : 'person',
+      contactName: candidate.entity.displayName || participant.name,
+      confidence: candidate.score,
+    } : null
+    return {
       participant: {
         name: participant.name,
-        email: participant.email,
+        email,
         role: participant.role as ExtractedParticipant['role'],
         matchedContactId: match?.contactId || null,
         matchedContactType: match?.contactType || null,
         matchConfidence: match?.confidence,
       },
       match,
-    })
-  }
-
-  return results
+      ambiguous: exact.length > 1,
+      nameOnly: Boolean(match && !exact.length),
+    }
+  })
 }
 
-async function matchSingleContact(
-  em: EntityManager,
-  participant: { name: string; email: string },
-  scope: MatcherScope,
-  entityClass: EntityClass<CustomerEntityLike>,
-): Promise<MatchedContact | null> {
-  if (!participant.email && !participant.name) return null
-
-  // 1. Try direct DB lookup by email (works when primaryEmail is not encrypted)
-  if (participant.email) {
-    const emailMatch = await findOneWithDecryption(
-      em,
-      entityClass,
-      {
-        primaryEmail: participant.email.toLowerCase(),
-        deletedAt: null,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-      },
-      { orderBy: { createdAt: 'DESC' } },
-      { tenantId: scope.tenantId, organizationId: scope.organizationId },
-    )
-
-    if (emailMatch) {
-      return {
-        contactId: emailMatch.id,
-        contactType: emailMatch.kind === 'company' ? 'company' : 'person',
-        contactName: emailMatch.displayName || participant.name,
-        confidence: 1.0,
-      }
-    }
+function matchByName(name: string, rows: CustomerEntityLike[]) {
+  const search = name.toLowerCase().trim()
+  if (search.length < 2) return null
+  let best: { entity: CustomerEntityLike; score: number } | null = null
+  for (const entity of rows) {
+    const display = entity.displayName?.toLowerCase().trim()
+    if (!display) continue
+    const score = display === search ? 1
+      : display.startsWith(search) || search.startsWith(display) ? 0.9
+        : display.includes(search) || search.includes(display) ? 0.7 : 0
+    if (score && (!best || score > best.score)) best = { entity, score }
   }
-
-  // 2. Fallback: fetch + decrypt records, then match by email and name in memory.
-  //    This handles encrypted primaryEmail fields where DB WHERE clause cannot match.
-  const hasEmail = Boolean(participant.email)
-  const hasName = participant.name && participant.name.length >= 2
-
-  if (!hasEmail && !hasName) return null
-
-  const decryptedResults = await findWithDecryption(
-    em,
-    entityClass,
-    {
-      deletedAt: null,
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-    },
-    { limit: 100, orderBy: { createdAt: 'DESC' } },
-    { tenantId: scope.tenantId, organizationId: scope.organizationId },
-  )
-
-  // 2a. Check decrypted emails in memory (handles encrypted primaryEmail)
-  if (hasEmail) {
-    const emailLower = participant.email.toLowerCase()
-    const emailMatch = decryptedResults.find(
-      (entity) => entity.primaryEmail && entity.primaryEmail.toLowerCase() === emailLower,
-    )
-    if (emailMatch) {
-      return {
-        contactId: emailMatch.id,
-        contactType: emailMatch.kind === 'company' ? 'company' : 'person',
-        contactName: emailMatch.displayName || participant.name,
-        confidence: 1.0,
-      }
-    }
-  }
-
-  // 2b. Fuzzy name matching
-  if (hasName) {
-    const normalizedSearch = participant.name.toLowerCase().trim()
-    let bestMatch: { entity: CustomerEntityLike; score: number } | null = null
-
-    for (const entity of decryptedResults) {
-      const displayName = (entity.displayName || '').toLowerCase().trim()
-      if (!displayName) continue
-
-      let score = 0
-      if (displayName === normalizedSearch) {
-        score = 1.0
-      } else if (displayName.startsWith(normalizedSearch) || normalizedSearch.startsWith(displayName)) {
-        score = 0.9
-      } else if (displayName.includes(normalizedSearch) || normalizedSearch.includes(displayName)) {
-        score = 0.7
-      }
-
-      if (score > 0 && (!bestMatch || score > bestMatch.score)) {
-        bestMatch = { entity, score }
-      }
-    }
-
-    if (bestMatch && bestMatch.score >= 0.7) {
-      return {
-        contactId: bestMatch.entity.id,
-        contactType: bestMatch.entity.kind === 'company' ? 'company' : 'person',
-        contactName: bestMatch.entity.displayName || participant.name,
-        confidence: bestMatch.score,
-      }
-    }
-  }
-
-  return null
+  return best
 }
