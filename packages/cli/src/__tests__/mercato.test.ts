@@ -442,6 +442,10 @@ describe('--help never triggers side effects (issue #5581)', () => {
   })
 
   describe('resolveEnvBootstrapOptions', () => {
+    it('does not create .env when diagnosing Documents collaboration', () => {
+      expect(resolveEnvBootstrapOptions(['documents', 'doctor'])).toEqual({ createIfMissing: false, quiet: true })
+    })
+
     it('refuses to create .env from .env.example for a help invocation', () => {
       expect(resolveEnvBootstrapOptions(['db', 'generate', '--help'])).toEqual({
         createIfMissing: false,
@@ -3367,10 +3371,18 @@ describe('server dev managed process exits', () => {
       ),
     )
 
+    const collaboration = await import('../lib/documents-collaboration')
+    const close = jest.fn(async () => {})
+    const start = jest.spyOn(collaboration, 'startDocumentsCollaboration').mockImplementation((_appDir, env) => ({
+      ready: Promise.resolve().then(() => { env.DOCUMENTS_COLLAB_PORT = '4701' }),
+      close,
+    }))
     const mercato = await import('../mercato')
     const exitCode = await mercato.run(['node', 'mercato', 'server', 'dev'])
 
     expect(exitCode).toBe(0)
+    expect(start).toHaveBeenCalledWith('/tmp/test-app', expect.objectContaining({ NODE_ENV: 'development' }))
+    expect(close).toHaveBeenCalled()
     expect(consoleErrorSpy).not.toHaveBeenCalled()
     expect(consoleLogSpy).toHaveBeenCalledWith('[server] Skipping scheduler auto-start — module not enabled')
     const { spawn } = await import('child_process')
@@ -3378,6 +3390,8 @@ describe('server dev managed process exits', () => {
       pathIncludes(call[1]?.[0] ?? '', 'next/dist/bin/next') && call[1]?.includes('dev'),
     )
     expect(nextSpawn?.[2]?.env.NODE_ENV).toBe('development')
+    expect(nextSpawn?.[2]?.env.DOCUMENTS_COLLAB_PORT).toBe('4701')
+    start.mockRestore()
 
     consoleErrorSpy.mockRestore()
     consoleLogSpy.mockRestore()
@@ -4158,9 +4172,15 @@ describe('server start managed process exits', () => {
     }))
 
     try {
+      const collaboration = await import('../lib/documents-collaboration')
+      const close = jest.fn(async () => {})
+      const start = jest.spyOn(collaboration, 'startDocumentsCollaboration').mockReturnValue({ ready: Promise.resolve(), close })
       const { run } = await import('../mercato')
       const { spawn } = await import('child_process')
       expect(await run(['node', 'mercato', 'server', 'start'])).toBe(0)
+      expect(start).toHaveBeenCalledWith('/tmp/test-app', expect.objectContaining({ NODE_ENV: 'production' }))
+      expect(close).toHaveBeenCalled()
+      start.mockRestore()
       expect(spawn).toHaveBeenCalledTimes(1)
       expect(spawn).toHaveBeenCalledWith(
         'node',
