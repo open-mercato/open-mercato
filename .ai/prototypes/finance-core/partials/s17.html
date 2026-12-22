@@ -1,0 +1,94 @@
+<!--meta
+{
+  "id": "s17", "order": 17, "label": "17 Obieg akceptacji",
+  "title": "Obieg akceptacji",
+  "task": "Kontroler finansowy ustala progi kwotowe i osoby akceptujące dokumenty finansowe oraz sprawdza, jak wygląda ścieżka akceptacji dla wybranego przypadku.",
+  "nav": "approvals", "crumb": "Obieg akceptacji", "url": "/backend/finance/approvals",
+  "refs": ["SPEC-024 §Approvals", "Figma 14:34807"],
+  "notes": [
+    "Zmiana progu lub akceptującego w wierszu reguły oznacza ekran jako niezapisany; \"Zapisz zasady\" zapisuje cały zestaw reguł naraz. Zmiany obejmują wyłącznie nowe wnioski — te w toku dokańczają ścieżkę według poprzednich zasad.",
+    "Pigułka \"Do aktualizacji\" w nagłówku odpowiada regule ze stanem \"Do aktualizacji\" (przekroczenie limitu). Ścieżka akceptacji na dole jest podglądem dla reguły \"Faktura zakupu > 10 000 PLN\"; w implementacji podgląd zmienia się po kliknięciu wiersza reguły."
+  ],
+  "height": 1024
+}
+meta-->
+<div class="fin-head">
+  <div class="fin-head-text"><div><h1>Obieg akceptacji</h1></div></div>
+  <div class="fin-head-actions">
+    <span class="fin-pill warn"><svg><use href="#ic-triangle-alert"/></svg>Do aktualizacji</span>
+    <a class="btn btn-outline" href="#s12" data-goto="s12">Historia decyzji</a>
+    <a class="btn btn-primary" href="#s01" data-goto="s01">Zapisz zasady</a>
+  </div>
+</div>
+
+<div class="fin-form-grid c3 s17-filters">
+  <div class="fin-field"><label>Organizacja *</label><button class="fin-select" type="button"><span>Acme Polska</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  <div class="fin-field"><label>Obowiązują od *</label><button class="fin-select" type="button"><span>26 września 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  <div class="fin-field"><label>Zastępstwo akceptującego</label><button class="fin-select" type="button"><span>Według ustawień organizacji</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+</div>
+
+<section class="fin-section">
+  <div class="fin-section-head"><h2 class="fin-section-title plain"><svg><use href="#ic-file-text"/></svg>Reguły akceptacji</h2></div>
+  <table class="fin-table s17-rules">
+    <colgroup><col class="c-doc"><col class="c-limit"><col class="c-who"><col class="c-state"></colgroup>
+    <thead>
+      <tr>
+        <th><span class="sort">Dokument <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+        <th><span class="sort">Próg (PLN) * <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+        <th><span class="sort">Akceptujący * <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+        <th class="right"><span class="sort">Stan <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Faktura zakupu</td>
+        <td><button class="fin-select" type="button"><span>Do 10 000</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><button class="fin-select" type="button"><span>Kierownik działu</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><button class="fin-select" type="button"><span>Włączona</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+      </tr>
+      <tr>
+        <td>Faktura zakupu</td>
+        <td><button class="fin-select" type="button"><span>Powyżej 10 000</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><button class="fin-select" type="button"><span>Kierownik + kontroler</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><button class="fin-select" type="button"><span>Włączona</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+      </tr>
+      <tr>
+        <td>Paczka płatności</td>
+        <td><button class="fin-select" type="button"><span>Każda kwota</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><button class="fin-select" type="button"><span>Skarbnik</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><button class="fin-select" type="button"><span>Włączona</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+      </tr>
+      <tr>
+        <td>Korekta księgowa</td>
+        <td><button class="fin-select" type="button"><span>Każda kwota</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><button class="fin-select" type="button"><span>Kontroler finansowy</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><button class="fin-select" type="button"><span>Włączona</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+      </tr>
+      <tr>
+        <td>Przekroczenie limitu</td>
+        <td><button class="fin-select" type="button"><span>Ponad limit</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><button class="fin-select" type="button"><span>Dyrektor finansowy</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+        <td><button class="fin-select" type="button"><span>Do aktualizacji</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+      </tr>
+    </tbody>
+  </table>
+  <div class="fin-table-foot s17-foot">
+    <span class="fin-note">4 aktywne reguły <i>/</i> 1 reguła wymaga aktualizacji</span>
+    <button class="btn btn-outline" type="button">Dodaj regułę</button>
+  </div>
+</section>
+
+<section class="fin-section">
+  <div class="fin-section-head">
+    <h2 class="fin-section-title plain"><svg><use href="#ic-file-text"/></svg>Ścieżka akceptacji</h2>
+    <span class="fin-note">Faktura zakupu &gt; 10 000 PLN</span>
+  </div>
+  <div class="fin-path s17-path">
+    <div><span class="n"><i>1</i>Zgłoszenie</span><b>Autor dokumentu</b></div>
+    <div><span class="n"><i>2</i>Akceptacja 1</span><b>Kierownik działu</b></div>
+    <div><span class="n"><i>3</i>Akceptacja 2</span><b>Kontroler finansowy</b></div>
+    <div><span class="n"><i>4</i>Wynik</span><b>Dokument zatwierdzony</b></div>
+  </div>
+  <div class="fin-between">
+  </div>
+</section>

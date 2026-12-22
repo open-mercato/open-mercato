@@ -5,7 +5,7 @@ description: Migrate downstream Open Mercato code from 0.6.7 to 0.7.0 with exact
 
 # Auto upgrade 0.6.7 to 0.7.0
 
-Apply the mechanical parts of the Open Mercato `0.6.7 → 0.7.0` upgrade to a downstream app. Treat the matching section of `UPGRADE_NOTES.md` as the source of truth and leave every intent-sensitive change as an explicit manual finding.
+Apply the mechanical parts of the Open Mercato `0.6.7 → 0.7.0` upgrade to a downstream app. Treat `upgrade-notes/versions/0.6.7-to-0.7.0.md` as the source of truth and leave every intent-sensitive change as an explicit manual finding.
 
 ## Scope
 
@@ -98,7 +98,7 @@ Report:
 - validation commands and outcomes;
 - unresolved operational work: the `JWT_SECRET` and legacy-token cutover decision, passkey credentials enrolled through the attestation shortcut, role-ACL sync for the global and hybrid search gates, stored workflow review, Redis protocol choice, webhook/proxy ceilings, design-system and i18n gate adoption, and standalone header adoption where applicable.
 
-If no code changes were required, still report that all twenty-one upgrade categories ran. Recommend reviewing the complete `0.6.7 → 0.7.0` section of `UPGRADE_NOTES.md` before deployment.
+If no code changes were required, still report that all twenty-one upgrade categories ran. Recommend reviewing `upgrade-notes/versions/0.6.7-to-0.7.0.md` before deployment.
 
 ## Rules
 

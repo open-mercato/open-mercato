@@ -120,6 +120,17 @@ test.describe('TC-WF-064: user task on a run that has ended', () => {
       const taskId = task!.id!
       await pollWorkflowInstance(request, token, instanceId, (instance) => instance.status === 'PAUSED')
 
+      const refusedAdvance = await apiRequest(
+        request,
+        'POST',
+        `/api/workflows/instances/${encodeURIComponent(instanceId)}/advance`,
+        { token, data: {} },
+      )
+      expect(refusedAdvance.status()).toBe(409)
+      await expect(readJsonSafe<{ code?: string }>(refusedAdvance)).resolves.toMatchObject({
+        code: 'WORKFLOW_STEP_NOT_MANUALLY_ADVANCEABLE',
+      })
+
       const cancelResponse = await apiRequest(
         request,
         'POST',

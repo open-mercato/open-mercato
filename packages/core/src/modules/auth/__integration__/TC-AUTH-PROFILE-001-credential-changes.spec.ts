@@ -14,6 +14,7 @@ import { getTokenContext } from '@open-mercato/core/helpers/integration/generalF
 export const integrationMeta = { optionalModules: ['security'] }
 
 const initialPassword = ' Valid3!Profile '
+const passwordLengthHint = 'Up to 72 characters with English letters, numbers, and punctuation like ! (fewer with accented letters or emoji)'
 const backendUrl = /\/backend(?:\/.*)?$/
 const loginUrl = /\/login(?:\?.*)?$/
 
@@ -35,7 +36,7 @@ async function sessionCookieNames(page: Page) {
 }
 
 const profileTest = test.extend<{ account: { email: string; suffix: string; securityEnabled: boolean } }>({
-  account: async ({ page, request }, use) => {
+  account: async ({ page, request }, provideFixture) => {
     const securityProbe = await request.get('/api/security/mfa')
     const securityEnabled = securityProbe.status() !== 404
     const adminToken = await getAuthToken(request, 'superadmin')
@@ -61,7 +62,7 @@ const profileTest = test.extend<{ account: { email: string; suffix: string; secu
         roles: roleId ? [roleId] : [],
       })
       await acknowledgeGlobalNotices(page)
-      await use({ email, suffix, securityEnabled })
+      await provideFixture({ email, suffix, securityEnabled })
     } finally {
       await deleteUserIfExists(request, adminToken, userId)
       await deleteRoleIfExists(request, adminToken, roleId)
@@ -85,6 +86,7 @@ profileTest.describe('TC-AUTH-PROFILE-001: Self-service credentials in the brows
     const email = page.getByRole('textbox', { name: 'Email *', exact: true })
     const save = page.getByRole('button', { name: 'Save changes', exact: true })
     await expect(email).toHaveValue(account.email)
+    await expect(page.getByText(passwordLengthHint, { exact: false })).toBeVisible()
     await email.fill(nextEmail)
     await save.click()
 
@@ -101,7 +103,7 @@ profileTest.describe('TC-AUTH-PROFILE-001: Self-service credentials in the brows
     await expect(email).toHaveValue(nextEmail)
   })
 
-  profileTest('shows password byte limits and requires a fresh sign-in after an OSS password change', async ({ page, account }) => {
+  profileTest('explains the password length limit and requires a fresh sign-in after an OSS password change', async ({ page, account }) => {
     profileTest.skip(account.securityEnabled, 'Enterprise delegates password changes to the Security profile')
     await signIn(page, account.email, initialPassword)
     expect(await sessionCookieNames(page)).toEqual(['auth_token', 'session_token'])
@@ -111,11 +113,11 @@ profileTest.describe('TC-AUTH-PROFILE-001: Self-service credentials in the brows
     const newPassword = page.getByLabel('New password', { exact: true })
     const confirmation = page.getByLabel('Confirm new password', { exact: true })
     const save = page.getByRole('button', { name: 'Save changes', exact: true })
-    await expect(page.getByText('At most 72 bytes (UTF-8)', { exact: false })).toBeVisible()
+    await expect(page.getByText(passwordLengthHint, { exact: false })).toBeVisible()
     await expect(currentPassword).toHaveAttribute('autocomplete', 'current-password')
     await expect(newPassword).toHaveAttribute('autocomplete', 'new-password')
     await expect(confirmation).toHaveAttribute('autocomplete', 'new-password')
-    await expect(newPassword).toHaveAccessibleDescription(/At most 72 bytes \(UTF-8\)/)
+    await expect(newPassword).toHaveAccessibleDescription(/Up to 72 characters.*fewer with accented letters or emoji/)
 
     const oversizedPassword = `Valid3!${'é'.repeat(33)}`
     await currentPassword.fill(initialPassword)

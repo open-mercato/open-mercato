@@ -15,6 +15,7 @@ import { loadDocumentFavoriteIds } from '../lib/favorites'
 import { getEntityRegistryEntry } from '../lib/entityRegistry'
 import { verifyEntityRegistryTargetAccess } from '../lib/entityRegistry.server'
 import { isDocumentEntityRegistryModuleEnabled } from '../lib/entityRegistryAvailability.server'
+import { assertTier } from '../lib/permissions'
 import {
   handleDocumentsRouteError,
   hasDocumentsFeature,
@@ -38,6 +39,8 @@ const listQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(50),
   search: z.string().trim().optional(),
   id: z.string().uuid().optional(),
+  exactOrganizationId: z.string().uuid().optional(),
+  exactTenantId: z.string().uuid().optional(),
   archived: z.enum(['exclude', 'include', 'only']).default('exclude'),
   favorite: z.string().optional().transform((value) => parseBooleanWithDefault(value, false)),
   folderId: z.string().uuid().optional().nullable(),
@@ -85,6 +88,7 @@ const documentListItemSchema = z.object({
   sharedWithCount: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  lastActivityAt: z.string().optional(),
   relationshipTier: z.enum(['owner', 'editor', 'commenter', 'viewer']).nullable(),
   capabilities: capabilitiesSchema,
 })
@@ -156,6 +160,11 @@ export async function GET(request: Request): Promise<Response> {
     const url = new URL(request.url)
     const query = listQuerySchema.parse(Object.fromEntries(url.searchParams.entries()))
 
+    const exactScopeMismatch = Boolean(
+      (query.exactOrganizationId && query.exactOrganizationId !== ctx.organizationId)
+      || (query.exactTenantId && query.exactTenantId !== ctx.tenantId)
+    )
+
     let relationFilter: { entityType: z.infer<typeof documentEntityTypeSchema>; entityId: string } | null = null
     if (query.entityType && query.entityId) {
       const registryEntry = getEntityRegistryEntry(query.entityType)
@@ -166,19 +175,25 @@ export async function GET(request: Request): Promise<Response> {
       ) {
         throw new CrudHttpError(403, { error: 'api.errors.forbidden' })
       }
-      const verifiedTarget = await verifyEntityRegistryTargetAccess(request, {
-        entityType: query.entityType,
-        entityId: query.entityId,
-      })
+      let entityId = query.entityId
+      if (query.entityType === 'document') {
+        await assertTier(ctx.em, entityId, ctx.auth, 'viewer')
+      } else {
+        const verifiedTarget = await verifyEntityRegistryTargetAccess(request, {
+          entityType: query.entityType,
+          entityId,
+        }, { scope: ctx })
+        entityId = verifiedTarget.id
+      }
       relationFilter = {
         entityType: query.entityType,
-        entityId: verifiedTarget.id,
+        entityId,
       }
     }
 
     const actorUserId = resolveActorUserId(ctx.auth)
     const managerOverride = hasDocumentsFeature(ctx.auth, 'documents.manage')
-    const visiblePage = await getVisibleDocumentPage({
+    const visiblePage = exactScopeMismatch ? { rows: [], total: 0 } : await getVisibleDocumentPage({
       em: ctx.em,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
@@ -242,6 +257,7 @@ export async function GET(request: Request): Promise<Response> {
       const visibleRow = visibleRowsById.get(id)
       const relationshipTier = visibleRow?.relationshipTier ?? null
       const archivedAt = readNullableDate(document, 'archivedAt', 'archived_at')
+      const updatedAt = readDate(document, 'updatedAt', 'updated_at')
       return {
         id,
         title: readString(document, 'title') ?? '',
@@ -254,7 +270,8 @@ export async function GET(request: Request): Promise<Response> {
         isFavorite: favoriteDocumentIds.has(id),
         sharedWithCount: shareCounts.get(id) ?? 0,
         createdAt: readDate(document, 'createdAt', 'created_at'),
-        updatedAt: readDate(document, 'updatedAt', 'updated_at'),
+        updatedAt,
+        lastActivityAt: readNullableDate(visibleRow ?? {}, 'lastActivityAt') ?? updatedAt,
         relationshipTier,
         capabilities: deriveDocumentCapabilities({
           relationshipTier,

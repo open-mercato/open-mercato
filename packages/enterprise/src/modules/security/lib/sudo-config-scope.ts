@@ -5,18 +5,29 @@ export type SudoAuthScope = {
   isSuperAdmin?: boolean
   tenantId: string | null
   organizationId?: string | null
+  allowedOrganizationIds?: readonly string[] | null
 }
 
 type ConfigAuthority =
   | { kind: 'platform' }
-  | { kind: 'tenant'; tenantId: string; organizationId: string | null }
+  | {
+    kind: 'tenant'
+    tenantId: string
+    organizationId: string | null
+    allowedOrganizationIds: readonly string[] | null
+  }
   | { kind: 'unselected' }
 
 export function configAuthority(scope?: SudoAuthScope): ConfigAuthority {
   // Internal service callers may omit the scope. Commands pass an explicit scope.
   if (!scope || scope.isSuperAdmin === true) return { kind: 'platform' }
   if (!scope.tenantId) return { kind: 'unselected' }
-  return { kind: 'tenant', tenantId: scope.tenantId, organizationId: scope.organizationId ?? null }
+  return {
+    kind: 'tenant',
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId ?? null,
+    allowedOrganizationIds: scope.allowedOrganizationIds ?? null,
+  }
 }
 
 export function sudoConfigMutationCriteria(

@@ -7,6 +7,7 @@ import {
   clearRegisteredLocaleSet,
   getSupportedLocales,
   normalizeLocaleCode,
+  setLocaleRestriction,
 } from './locale-set'
 
 // Constructed lazily rather than at module scope: a module-level factory call is
@@ -27,6 +28,7 @@ export {
   getSupportedLocales,
   isSupportedLocale,
   getRegisteredLocales,
+  getLocaleRestriction,
   normalizeLocaleCode,
 } from './locale-set'
 
@@ -68,6 +70,42 @@ export function registerLocales(codes: readonly string[]): void {
 /** Drop every app-registered locale. Intended for tests. */
 export function clearRegisteredLocales(): void {
   if (clearRegisteredLocaleSet()) invalidateDictionaryCache()
+}
+
+/**
+ * Narrow the locales this application serves to an allow-list — the shipped
+ * locales plus any registered with `registerLocales`, intersected with `codes`.
+ * Pass `null` to lift the restriction.
+ *
+ * `defaultLocale` is always kept, because `detectLocale` falls back to it, and
+ * the platform's ordering is preserved. Every consumer of `getSupportedLocales()`
+ * — `detectLocale`, the i18n context, the tenant resolver and the locale route —
+ * sees the narrowed set, so a cookie or `Accept-Language` asking for a locale
+ * outside it falls back like any other unsupported one.
+ *
+ * Each call replaces the previous allow-list. The intersection is computed on
+ * read, so this composes with `registerLocales` in either order. Codes are
+ * normalized like `registerLocales` normalizes them; a code that is not a
+ * language is ignored with a warning, and a valid code the app does not serve
+ * has no effect. Call it at server bootstrap, next to `registerLocales`.
+ */
+export function restrictLocales(codes: readonly string[] | null): void {
+  let normalizedCodes: string[] | null = null
+
+  if (codes) {
+    normalizedCodes = []
+    for (const code of codes) {
+      const normalized = normalizeLocaleCode(code)
+      if (!normalized) continue
+      if (!isValidIso639(normalized.split('-')[0] ?? normalized)) {
+        logger().warn('Ignoring unknown locale code', { code })
+        continue
+      }
+      normalizedCodes.push(normalized)
+    }
+  }
+
+  if (setLocaleRestriction(normalizedCodes)) invalidateDictionaryCache()
 }
 
 /**

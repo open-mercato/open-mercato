@@ -1,5 +1,5 @@
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
-import { Session, User } from '@open-mercato/core/modules/auth/data/entities'
+import { PasswordReset, Session, User } from '@open-mercato/core/modules/auth/data/entities'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { AuthSessionRejectedError, capturePasswordSessionProof } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { LockMode } from '@mikro-orm/core'
@@ -171,7 +171,8 @@ describe('AuthService', () => {
   it('requestPasswordReset persists hashed token and returns raw token', async () => {
     const { em, persisted } = makeEm()
     const user = { id: 'user-1', email: 'user@example.com' }
-    em.findOne.mockResolvedValueOnce(user).mockResolvedValueOnce(user)
+    mockFindWithDecryption.mockResolvedValueOnce([user])
+    em.findOne.mockResolvedValueOnce(user)
     const svc = new AuthService(em)
     const result = await svc.requestPasswordReset('user@example.com')
     expect(result).not.toBeNull()
@@ -188,11 +189,60 @@ describe('AuthService', () => {
   it('does not issue a reset link when the email changed while acquiring its user lock', async () => {
     const { em } = makeEm()
     const user = { id: 'user-1', email: 'old@example.com' }
-    em.findOne.mockResolvedValueOnce(user).mockResolvedValueOnce({ ...user, email: 'new@example.com' })
+    mockFindWithDecryption.mockResolvedValueOnce([user])
+    em.findOne.mockResolvedValueOnce({ ...user, email: 'new@example.com' })
 
     await expect(new AuthService(em).requestPasswordReset(user.email)).resolves.toBeNull()
     expect(em.transactional).toHaveBeenCalledTimes(1)
     expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  describe('password reset tenant selection', () => {
+    const email = 'staff@example.test'
+    const staff = [
+      { id: 'staff-1', email, tenantId: 'tenant-1', organizationId: 'org-1' },
+      { id: 'staff-2', email, tenantId: 'tenant-2', organizationId: 'org-2' },
+    ]
+
+    it.each(staff)('issues a reset only for $id in the selected tenant', async (selectedUser) => {
+      const { em } = makeEm()
+      const auth = new AuthService(em)
+      const unscopedLookup = jest.spyOn(auth, 'findUsersByEmail')
+      em.findOne.mockImplementation(async (_entity: typeof User, filter: { tenantId: string; id?: string }) =>
+        staff.find((user) => user.tenantId === filter.tenantId && (!filter.id || user.id === filter.id)) ?? null,
+      )
+
+      await expect(auth.requestPasswordReset(email, selectedUser.tenantId)).resolves.toMatchObject({ user: selectedUser })
+
+      expect(mockFindOneWithDecryption).toHaveBeenCalledWith(em, User,
+        expect.objectContaining({ tenantId: selectedUser.tenantId, deletedAt: null }),
+        undefined, { tenantId: selectedUser.tenantId },
+      )
+      expect(unscopedLookup).not.toHaveBeenCalled()
+      expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
+      expect(em.nativeUpdate).toHaveBeenCalledWith(PasswordReset, { user: selectedUser.id, usedAt: null }, { usedAt: expect.any(Date) })
+      expect(em.create).toHaveBeenCalledWith(PasswordReset, expect.objectContaining({ user: selectedUser }))
+    })
+
+    it('declines an unhinted request when multiple staff accounts match', async () => {
+      const { em } = makeEm()
+      mockFindWithDecryption.mockResolvedValueOnce(staff)
+
+      await expect(new AuthService(em).requestPasswordReset(email)).resolves.toBeNull()
+
+      expect(em.transactional).not.toHaveBeenCalled()
+    })
+
+    it('declines a scoped miss without searching other tenants', async () => {
+      const { em } = makeEm()
+      const auth = new AuthService(em)
+      const unscopedLookup = jest.spyOn(auth, 'findUsersByEmail')
+
+      await expect(auth.requestPasswordReset(email, 'tenant-3')).resolves.toBeNull()
+
+      expect(unscopedLookup).not.toHaveBeenCalled()
+      expect(em.transactional).not.toHaveBeenCalled()
+    })
   })
 
   it('confirmPasswordReset looks up by the hashed token only', async () => {
@@ -354,10 +404,11 @@ describe('AuthService', () => {
     const result = await svc.confirmPasswordReset('raw-token-value', 'NewSecurePass1!')
 
     expect(result).not.toBeNull()
-    expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
+    expect(em.nativeUpdate).toHaveBeenCalledTimes(2)
     const [_entity, filter, update] = em.nativeUpdate.mock.calls[0]
     expect(filter).toMatchObject({ id: 'reset-1', user: 'u1', token: resetRow.token, usedAt: null, expiresAt: { $gt: expect.any(Date) } })
     expect(update).toMatchObject({ usedAt: expect.any(Date) })
+    expect(em.nativeUpdate).toHaveBeenNthCalledWith(2, PasswordReset, { user: 'u1', usedAt: null }, update)
     expect(em.nativeDelete).toHaveBeenCalledWith(Session, { user: 'u1' })
   })
 

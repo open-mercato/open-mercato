@@ -1,6 +1,8 @@
+import { createActorPrivacyHandler } from './lib/actorPrivacy'
 import { catalogAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
-import { defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
+import { defineProcessDiRegistrar, registerProcessActivation, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction, asValue } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { EventBus } from '@open-mercato/events'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -10,13 +12,23 @@ import { DefaultCatalogPricingService, type CatalogPricingService } from './serv
 import { DefaultCatalogOmnibusService } from './services/catalogOmnibusService'
 import { DefaultCatalogBuyerPricingService } from './services/catalogBuyerPricingService'
 import { DefaultCatalogScopedProductService } from './services/catalogScopedProductService'
+import { DefaultCatalogPriceRowService } from './services/catalogPriceRowService'
 import { CatalogProduct, CatalogProductPrice, CatalogProductVariant } from './data/entities'
 import { catalogProductScopeKeysEnricher } from './lib/productScopeKeys'
 import { createCatalogCategorizationService } from './lib/aiCategorization/categorizationService'
 import { DECISION_MODEL_SERVICE } from '@open-mercato/shared/lib/ai/decision-model'
 import type { CatalogDecisionModelPort } from './lib/aiCategorization/decisionModelPort'
 import { catalogReferenceReader } from './services/catalogReferenceReader'
+import type { CatalogCommerceLookup } from './services/catalogCommerceLookup'
 import { catalogAnalyticsFixtures } from './seed/analytics-fixtures'
+import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
+import type { ReferenceResolverRbacService } from '@open-mercato/shared/lib/ai/entityReferenceResolver'
+import {
+  CATALOG_PRODUCT_REFERENCE_RESOLVER_ID,
+  CATALOG_VARIANT_REFERENCE_RESOLVER_ID,
+  createCatalogProductReferenceResolver,
+  createCatalogVariantReferenceResolver,
+} from './lib/referenceResolvers'
 
 type AppCradle = AppContainer['cradle'] & {
   eventBus?: EventBus | null
@@ -36,6 +48,9 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
     registerIndexDocEnricher(catalogProductScopeKeysEnricher)
   }, () => validateIndexDocEnricher(catalogProductScopeKeysEnricher))
   container.register({
+    catalogActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     catalogAnalyticsFixtures: asValue(catalogAnalyticsFixtures),
     catalogPricingService: asFunction(({ eventBus }: AppCradle) => {
       return new DefaultCatalogPricingService(eventBus ?? null)
@@ -55,7 +70,10 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
       if (!pricingService) {
         throw new Error('[internal] catalogBuyerPricingService requires catalogPricingService to be registered')
       }
-      return new DefaultCatalogBuyerPricingService(pricingService)
+      return new DefaultCatalogBuyerPricingService(
+        pricingService,
+        softCradle<CatalogCommerceLookup>(cradle, 'catalogCommerceLookup') ?? undefined,
+      )
     })
       .scoped()
       .proxy(),
@@ -74,9 +92,24 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
       .proxy(),
     'attachmentAssignmentLinks.catalog': asValue(catalogAttachmentAssignmentLinks),
     catalogReferenceReader: asValue(catalogReferenceReader),
+    catalogPriceRowService: asFunction(() => new DefaultCatalogPriceRowService())
+      .singleton()
+      .proxy(),
     CatalogProduct: asValue(CatalogProduct),
     CatalogProductPrice: asValue(CatalogProductPrice),
     CatalogProductVariant: asValue(CatalogProductVariant),
+    [agentReferenceResolverDiKey(CATALOG_PRODUCT_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
+      createCatalogProductReferenceResolver(
+        container.resolve<EntityManager>('em'),
+        container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
+    [agentReferenceResolverDiKey(CATALOG_VARIANT_REFERENCE_RESOLVER_ID)]: asScopedService((container) =>
+      createCatalogVariantReferenceResolver(
+        container.resolve<EntityManager>('em'),
+        container.resolve<ReferenceResolverRbacService>('rbacService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
   })
 }
 

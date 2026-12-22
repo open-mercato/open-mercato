@@ -5,7 +5,8 @@ import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { useQueryClient } from '@tanstack/react-query'
+import { pipelinesQueryOptions } from '../../../components/pipelineQueries'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
@@ -13,12 +14,14 @@ import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced
 import { createEmptyTree, makeRuleTree, makeMultiRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { mapDictionaryColorToTone, serializeTree, type FilterFieldDef, type FilterOption as AdvancedFilterOption } from '@open-mercato/shared/lib/query/advanced-filter'
 import {
+  collectDealTypeFilterTokens,
   extractDealListIdsFromParams,
   readDealListFilterTreeFromParams,
   readHasExpectedCloseAtParam,
 } from '../../../lib/dealsListHref'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
-import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -36,6 +39,8 @@ import { Tag } from '@open-mercato/ui/primitives/tag'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { Briefcase, AlertTriangle, X } from 'lucide-react'
 import { isLostDealStatus, isWonDealStatus } from '../../../lib/dealStatus'
+import { useDealStatusVocabulary } from '../../../components/hooks/useDealStatusVocabulary'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { formatRelativeTime } from '@open-mercato/shared/lib/time'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import {
@@ -46,15 +51,24 @@ import {
 import { DealsKpiStrip } from '../../../components/DealsKpiStrip'
 import { E } from '#generated/entities.ids.generated'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { format } from 'date-fns/format'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate, todayInZone, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import {
+  DictionaryValue,
+  dictionaryValueAppearance,
   type CustomerDictionaryKind,
   type CustomerDictionaryMap,
 } from '../../../lib/dictionaries'
+import { DEAL_TYPE_FILTER_FIELD, DEAL_TYPE_ROUTE_KIND } from '../../../lib/dealTypeConstants'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getDealTypeFilterOptions, isCustomerDictionaryOrganizationRequired } from '../../../components/detail/utils'
 import {
   ensureCustomerDictionary,
   invalidateCustomerDictionary,
+  type CustomerDictionaryQueryData,
 } from '../../../components/detail/hooks/useCustomerDictionary'
 import {
   useCustomFieldDefs,
@@ -83,6 +97,7 @@ import { ReassignOwnerDialog } from './components/ReassignOwnerDialog'
 import type { BulkActionExecuteResult } from '@open-mercato/ui/backend/DataTable'
 import { requestBulkOwnerReassignment, buildReassignOwnerSuccess } from '../../../lib/reassignDealOwner'
 import { buildDealDuplicatePayload, formatDealDuplicateTitle } from '../../../lib/duplicateDeal'
+import { formatCalendarDay } from '../../../lib/displayDate'
 
 const logger = createLogger('customers')
 
@@ -99,8 +114,9 @@ function makeDealsPresets(): FilterPreset[] {
       labelKey: 'customers.deals.presets.closingMonth',
       iconName: 'clock',
       build: ({ now }) => {
-        const start = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10)
-        const end = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().slice(0, 10)
+        const [year, month] = todayInZone(undefined, now).split('-').map(Number)
+        const start = format(new Date(year, month - 1, 1), 'yyyy-MM-dd')
+        const end = format(new Date(year, month, 0), 'yyyy-MM-dd')
         return makeRuleTree({ field: 'expected_close_at', operator: 'between', value: [start, end] })
       },
     },
@@ -112,8 +128,9 @@ function makeDealsPresets(): FilterPreset[] {
       id: 'won-quarter',
       labelKey: 'customers.deals.presets.wonQuarter',
       build: ({ now }) => {
-        const quarter = Math.floor(now.getMonth() / 3)
-        const start = new Date(now.getFullYear(), quarter * 3, 1).toISOString().slice(0, 10)
+        const [year, month] = todayInZone(undefined, now).split('-').map(Number)
+        const quarter = Math.floor((month - 1) / 3)
+        const start = format(new Date(year, quarter * 3, 1), 'yyyy-MM-dd')
         return makeMultiRuleTree([
           { field: 'status', operator: 'is', value: 'win' },
           { field: 'expected_close_at', operator: 'is_after', value: start },
@@ -127,6 +144,7 @@ type DealRow = {
   id: string
   title: string
   status?: string | null
+  dealType?: string | null
   pipelineStage?: string | null
   pipelineStageId?: string | null
   pipelineId?: string | null
@@ -134,6 +152,8 @@ type DealRow = {
   valueCurrency?: string | null
   probability?: number | null
   expectedCloseAt?: string | null
+  last_contacted_at?: string | null
+  createdAt?: string | null
   updatedAt?: string | null
   ownerUserId?: string | null
   companies: { id: string; label: string }[]
@@ -150,14 +170,12 @@ type DealsResponse = {
 type FilterOption = { value: string; label: string }
 type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
 
-type DictionaryKey = Extract<CustomerDictionaryKind, 'deal-statuses' | 'pipeline-stages'>
+type DictionaryKey = Extract<CustomerDictionaryKind, 'deal-statuses' | 'pipeline-stages' | typeof DEAL_TYPE_ROUTE_KIND>
 
 const PAGE_SIZE = 20
-function formatDateValue(value: string | null | undefined, fallback: string): string {
+function formatDateValue(value: string | null | undefined, fallback: string, locale?: string): string {
   if (!value) return fallback
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return fallback
-  return date.toLocaleDateString()
+  return formatDisplayDate(value, locale) ?? fallback
 }
 
 const STATUS_BADGE_VARIANTS: ReadonlySet<StatusBadgeVariant> = new Set([
@@ -186,6 +204,8 @@ function formatGroupedAmount(amount: number | null | undefined): string | null {
 
 export default function CustomersDealsPage() {
   const t = useT()
+  const { payload: chrome } = useBackendChrome()
+  const canManageDeals = hasFeature(chrome?.grantedFeatures, 'customers.deals.manage')
   // Resolved through the component registry so downstream apps can hide a view
   // (or replace the whole switcher) without forking this page.
   const DealsViewTabsRow = useRegisteredComponent<ViewTabsRowProps>(
@@ -198,6 +218,7 @@ export default function CustomersDealsPage() {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const scopeVersion = useOrganizationScopeVersion()
+  const { vocabulary: dealStatusVocabulary, isLoading: vocabularyLoading, isError: vocabularyError } = useDealStatusVocabulary()
   const { data: customFieldDefs = [], isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefs([E.customers.customer_deal], {
     keyExtras: [scopeVersion],
   })
@@ -214,7 +235,8 @@ export default function CustomersDealsPage() {
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [search, setSearch] = React.useState(() => searchParams?.get('search')?.trim() ?? '')
-  const [isLoading, setIsLoading] = React.useState(false)
+  const [isLoading, setIsLoading] = React.useState(true)
+  const [loadFailed, setLoadFailed] = React.useState(false)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [pendingDeleteId, setPendingDeleteId] = React.useState<string | null>(null)
   const [pendingDuplicateId, setPendingDuplicateId] = React.useState<string | null>(null)
@@ -263,34 +285,49 @@ export default function CustomersDealsPage() {
   const [selectedPersonIds, setSelectedPersonIds] = React.useState<string[]>(initialPersonIds)
   const [selectedCompanyIds, setSelectedCompanyIds] = React.useState<string[]>(initialCompanyIds)
 
-  const [dictionaryMaps, setDictionaryMaps] = React.useState<Record<DictionaryKey, CustomerDictionaryMap>>({
-    'deal-statuses': {},
-    'pipeline-stages': {},
-  })
-
-  const [pipelineNames, setPipelineNames] = React.useState<Record<string, string>>({})
-
-  const fetchDictionaryEntries = React.useCallback(
-    async (kind: DictionaryKey) => {
-      try {
-        const data = await ensureCustomerDictionary(queryClient, kind, scopeVersion)
-        setDictionaryMaps((prev) => ({ ...prev, [kind]: data.map }))
-      } catch {
-        setDictionaryMaps((prev) => ({ ...prev, [kind]: {} }))
-      }
-    },
-    [queryClient, scopeVersion],
-  )
-
+  const [dictionaryState, setDictionaryState] = React.useState<{
+    scopeVersion: number
+    data: Partial<Record<DictionaryKey, CustomerDictionaryQueryData>>
+  }>({ scopeVersion, data: {} })
   React.useEffect(() => {
     let cancelled = false
-    async function loadDictionaries() {
+    async function fetchDictionaryEntries(kind: DictionaryKey) {
+      const data = await ensureCustomerDictionary(queryClient, kind, scopeVersion).catch((error: unknown) => {
+        if (!isCustomerDictionaryOrganizationRequired(error)) {
+          reportTelemetryError(error, { module: 'customers', code: 'customers.deals_list_dictionary_failed' })
+        }
+        return undefined
+      })
       if (cancelled) return
-      await Promise.all([fetchDictionaryEntries('deal-statuses'), fetchDictionaryEntries('pipeline-stages')])
+      setDictionaryState((previous) => ({
+        scopeVersion,
+        data: { ...(previous.scopeVersion === scopeVersion ? previous.data : {}), [kind]: data },
+      }))
     }
-    loadDictionaries().catch(() => {})
+    void fetchDictionaryEntries('deal-statuses')
+    void fetchDictionaryEntries('pipeline-stages')
+    void fetchDictionaryEntries(DEAL_TYPE_ROUTE_KIND)
     return () => { cancelled = true }
-  }, [fetchDictionaryEntries, reloadToken])
+  }, [queryClient, reloadToken, scopeVersion])
+  const dictionaries = dictionaryState.scopeVersion === scopeVersion ? dictionaryState.data : undefined
+  const dealTypeEntries = dictionaries?.[DEAL_TYPE_ROUTE_KIND]?.entries
+  const dictionaryMaps = React.useMemo<Record<DictionaryKey, CustomerDictionaryMap>>(() => {
+    const dealTypeMap: CustomerDictionaryMap = Object.create(null)
+    for (const entry of dealTypeEntries ?? []) dealTypeMap[entry.value] = entry
+    return {
+      'deal-statuses': dictionaries?.['deal-statuses']?.map ?? {},
+      'pipeline-stages': dictionaries?.['pipeline-stages']?.map ?? {},
+      [DEAL_TYPE_ROUTE_KIND]: dealTypeMap,
+    }
+  }, [dealTypeEntries, dictionaries])
+  const dealTypeFilterOptions = React.useMemo(
+    () => getDealTypeFilterOptions(
+      dealTypeEntries ?? [],
+      [...rows.map((row) => row.dealType), ...collectDealTypeFilterTokens(advancedFilterState)],
+      t('customers.deals.dealType.notInList'),
+    ),
+    [advancedFilterState, dealTypeEntries, rows, t],
+  )
   const dictionaryOptions = React.useMemo(() => {
     const toOptions = (map?: CustomerDictionaryMap | null): DictionaryOptionWithTone[] =>
       Object.values(map ?? {})
@@ -307,25 +344,14 @@ export default function CustomersDealsPage() {
     }
   }, [dictionaryMaps])
 
-  React.useEffect(() => {
-    let cancelled = false
-    async function loadPipelines() {
-      try {
-        const call = await apiCall<{ items?: Array<{ id: string; name: string }> }>('/api/customers/pipelines')
-        if (cancelled || !call.ok) return
-        const items = Array.isArray(call.result?.items) ? call.result.items : []
-        const map: Record<string, string> = {}
-        items.forEach((p) => { if (p.id && p.name) map[p.id] = p.name })
-        setPipelineNames(map)
-      } catch (err) {
-        logger.warn('failed to load pipelines', { component: 'deals.list', err })
-      }
+  const pipelinesQuery = useQuery(pipelinesQueryOptions<{ id: string; name: string }>(scopeVersion))
+  const pipelineNames = React.useMemo(() => {
+    const map: Record<string, string> = {}
+    for (const pipeline of pipelinesQuery.data ?? []) {
+      if (pipeline.id && pipeline.name) map[pipeline.id] = pipeline.name
     }
-    loadPipelines().catch((err) => {
-      logger.warn('loadPipelines threw', { component: 'deals.list', err })
-    })
-    return () => { cancelled = true }
-  }, [reloadToken, scopeVersion])
+    return map
+  }, [pipelinesQuery.data])
 
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value.trim())
@@ -369,24 +395,24 @@ export default function CustomersDealsPage() {
   }), [currentParams])
 
   React.useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     async function load() {
       setIsLoading(true)
       setCacheStatus(null)
       try {
         const fallback: DealsResponse = { items: [], total: 0, totalPages: 1 }
-        const call = await apiCall<DealsResponse>(`/api/customers/deals?${queryParams}`, undefined, { fallback })
+        const call = await apiCall<DealsResponse>(`/api/customers/deals?${queryParams}`, { signal }, { fallback })
         if (!call.ok) {
-          const message =
-            typeof (call.result as { error?: string } | undefined)?.error === 'string'
-              ? (call.result as { error?: string }).error!
-              : t('customers.deals.list.error.load')
-          flash(message, 'error')
-          if (!cancelled) setCacheStatus(null)
+          if (signal.aborted) return
+          setLoadFailed(true)
+          const payload = call.result as { error?: string } | undefined
+          flash(typeof payload?.error === 'string' ? payload.error : t('customers.deals.list.error.load'), 'error')
           return
         }
         const payload = call.result ?? fallback
-        if (cancelled) return
+        if (signal.aborted) return
+        setLoadFailed(false)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
         const mapped = items
@@ -397,17 +423,16 @@ export default function CustomersDealsPage() {
         setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : 1)
         setTotalIsCapped(payload.totalIsCapped === true)
       } catch (err) {
-        if (!cancelled) {
-          setCacheStatus(null)
-          const message = err instanceof Error ? err.message : t('customers.deals.list.error.load')
-          flash(message, 'error')
+        if (!signal.aborted) {
+          setLoadFailed(true)
+          flash(err instanceof Error ? err.message : t('customers.deals.list.error.load'), 'error')
         }
       } finally {
-        if (!cancelled) setIsLoading(false)
+        if (!signal.aborted) setIsLoading(false)
       }
     }
     load()
-    return () => { cancelled = true }
+    return () => { controller.abort() }
   }, [queryParams, reloadToken, scopeVersion, t])
 
   React.useEffect(() => {
@@ -441,6 +466,7 @@ export default function CustomersDealsPage() {
   const handleRefresh = React.useCallback(() => {
     void Promise.all([
       invalidateCustomerDictionary(queryClient, 'deal-statuses'),
+      invalidateCustomerDictionary(queryClient, DEAL_TYPE_ROUTE_KIND),
       invalidateCustomerDictionary(queryClient, 'pipeline-stages'),
     ])
     void refetchCustomFieldDefs()
@@ -824,15 +850,14 @@ export default function CustomersDealsPage() {
     return mapAssignableStaffToFilterOptions(items)
   }, [activeOrgId, staffEnabled])
 
-  const startOfToday = React.useMemo(() => {
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
-    return today
-  }, [])
+  const { timeZone: displayTimeZone } = useDateLocaleSettings()
+  const today = React.useMemo(() => todayInZone(displayTimeZone), [displayTimeZone])
   const isDealOverdue = React.useCallback(
-    (row: DealRow): boolean =>
-      !!row.expectedCloseAt && new Date(row.expectedCloseAt) < startOfToday && row.status === 'open',
-    [startOfToday],
+    (row: DealRow): boolean => {
+      const expectedCloseDay = toUtcDateInputValue(row.expectedCloseAt)
+      return !!expectedCloseDay && expectedCloseDay < today && row.status === 'open'
+    },
+    [today],
   )
 
   const columns = React.useMemo<ColumnDef<DealRow>[]>(() => {
@@ -928,6 +953,26 @@ export default function CustomersDealsPage() {
         },
       },
       {
+        accessorKey: 'dealType',
+        header: t('customers.deals.fields.dealType'),
+        enableSorting: false,
+        meta: {
+          filterType: 'select' as const,
+          filterKey: DEAL_TYPE_FILTER_FIELD,
+          filterOptions: dealTypeFilterOptions,
+          columnChooserGroup: t('customers.columnGroups.basicInfo'),
+          filterGroup: t('customers.columnGroups.deal'),
+        },
+        cell: ({ row }) => (
+          <DictionaryValue
+            value={row.original.dealType}
+            map={dictionaryMaps[DEAL_TYPE_ROUTE_KIND]}
+            appearance={dictionaryValueAppearance(DEAL_TYPE_ROUTE_KIND)}
+            fallback={noValue}
+          />
+        ),
+      },
+      {
         accessorKey: 'pipelineStage',
         header: t('customers.deals.list.columns.pipelineStage'),
         meta: {
@@ -1013,11 +1058,11 @@ export default function CustomersDealsPage() {
             subtitle = (
               <span className="text-xs text-status-error-text">{t('customers.deals.list.close.overdue')}</span>
             )
-          } else if (isWonDealStatus(row.original.status)) {
+          } else if (!vocabularyLoading && !vocabularyError && isWonDealStatus(row.original.status, dealStatusVocabulary)) {
             subtitle = (
               <span className="text-xs text-muted-foreground">{t('customers.deals.list.close.won')}</span>
             )
-          } else if (isLostDealStatus(row.original.status)) {
+          } else if (!vocabularyLoading && !vocabularyError && isLostDealStatus(row.original.status, dealStatusVocabulary)) {
             subtitle = (
               <span className="text-xs text-muted-foreground">{t('customers.deals.list.close.lost')}</span>
             )
@@ -1030,7 +1075,7 @@ export default function CustomersDealsPage() {
           return (
             <div className="flex flex-col">
               <span className="text-foreground">
-                {formatDateValue(expectedCloseAt, t('customers.deals.list.noValue'))}
+                {formatCalendarDay(expectedCloseAt, locale) ?? t('customers.deals.list.noValue')}
               </span>
               {subtitle}
             </div>
@@ -1132,6 +1177,35 @@ export default function CustomersDealsPage() {
         },
       },
       {
+        accessorKey: 'last_contacted_at',
+        header: t('customers.lastContacted.label', 'Last contacted'),
+        enableSorting: false,
+        meta: {
+          hidden: true,
+          filterable: false,
+          columnChooserGroup: t('customers.columnGroups.dates', 'Dates'),
+        },
+        cell: ({ row }) => {
+          const value = row.original.last_contacted_at
+          return value === undefined ? null : formatDateValue(value, '—', locale)
+        },
+      },
+      {
+        accessorKey: 'createdAt',
+        header: t('customers.deals.list.columns.createdAt'),
+        meta: {
+          columnChooserGroup: t('customers.columnGroups.dates', 'Dates'),
+          filterKey: 'created_at',
+          filterGroup: t('customers.columnGroups.activity', 'Activity'),
+          filterIconName: 'calendar',
+        },
+        cell: ({ row }) => (
+          <span className="text-sm">
+            {formatDateValue(row.original.createdAt ?? null, t('customers.deals.list.noValue'), locale)}
+          </span>
+        ),
+      },
+      {
         accessorKey: 'updatedAt',
         header: t('customers.deals.list.columns.updatedAt'),
         meta: {
@@ -1142,13 +1216,13 @@ export default function CustomersDealsPage() {
         },
         cell: ({ row }) => (
           <span className="text-sm">
-            {formatDateValue(row.original.updatedAt ?? null, t('customers.deals.list.noValue'))}
+            {formatDateValue(row.original.updatedAt ?? null, t('customers.deals.list.noValue'), locale)}
           </span>
         ),
       },
       ...customColumns,
     ]
-  }, [customFieldDefs, dictionaryMaps, dictionaryOptions, isDealOverdue, loadOwnerFilterOptions, locale, ownerNames, pipelineNames, resolvedOwnerFilterOptions, t])
+  }, [customFieldDefs, dealTypeFilterOptions, dealStatusVocabulary, dictionaryMaps, dictionaryOptions, isDealOverdue, loadOwnerFilterOptions, locale, ownerNames, pipelineNames, resolvedOwnerFilterOptions, t, vocabularyError, vocabularyLoading])
 
   const { advancedFilterFields } = useAutoDiscoveredFields({ columns, customFieldDefs })
 
@@ -1222,6 +1296,9 @@ export default function CustomersDealsPage() {
     <Page>
       <PageBody>
         <DealsViewTabsRow active="list" className="mb-4" />
+        {vocabularyError ? (
+          <ErrorMessage label={t('customers.settings.dealStatusVocabulary.errorLoad', 'Failed to load deal status vocabulary.')} />
+        ) : null}
         <DealsKpiStrip
           ownerNames={ownerNames}
           stageDictionary={dictionaryMaps['pipeline-stages'] ?? {}}
@@ -1237,13 +1314,13 @@ export default function CustomersDealsPage() {
           actionsColumnAlign="center"
           title={t('customers.deals.list.title')}
           titleHeadingLevel={1}
-          actions={(
+          actions={canManageDeals ? (
             <Button asChild>
               <Link href="/backend/customers/deals/create">
                 {t('customers.deals.list.actions.new', 'New deal')}
               </Link>
             </Button>
-          )}
+          ) : undefined}
           columns={columns}
           columnChooser={{ auto: true }}
           data={rows}
@@ -1320,6 +1397,7 @@ export default function CustomersDealsPage() {
             onPageSizeChange: handlePageSizeChange,
             cacheStatus,
           }}
+          error={loadFailed ? t('customers.deals.list.error.load') : null}
           isLoading={isLoading || customFieldDefsLoading}
           refreshButton={{
             label: t('customers.deals.list.refresh'),
@@ -1439,7 +1517,7 @@ export default function CustomersDealsPage() {
           emptyState={(
             <ListEmptyState
               entityName={t('customers.deals.entityPlural', 'deals')}
-              createHref="/backend/customers/deals/create"
+              createHref={canManageDeals ? '/backend/customers/deals/create' : undefined}
               createLabel={t('customers.deals.list.actions.new', 'New deal')}
             />
           )}
@@ -1478,6 +1556,7 @@ function mapDeal(item: Record<string, unknown>): DealRow | null {
   if (!id) return null
   const title = typeof item.title === 'string' ? item.title : ''
   const status = typeof item.status === 'string' ? item.status : null
+  const dealType = typeof item.deal_type === 'string' ? item.deal_type : null
   const pipelineStage = typeof item.pipeline_stage === 'string' ? item.pipeline_stage : null
   const pipelineStageId = typeof item.pipeline_stage_id === 'string' ? item.pipeline_stage_id : null
   const pipelineId = typeof item.pipeline_id === 'string' ? item.pipeline_id : null
@@ -1500,6 +1579,7 @@ function mapDeal(item: Record<string, unknown>): DealRow | null {
         ? Number(probabilityRaw)
         : null
   const expectedCloseAt = typeof item.expected_close_at === 'string' ? item.expected_close_at : null
+  const createdAt = typeof item.created_at === 'string' ? item.created_at : null
   const updatedAt = typeof item.updated_at === 'string' ? item.updated_at : null
   const ownerUserId = typeof item.owner_user_id === 'string' ? item.owner_user_id : null
   const peopleRaw = Array.isArray(item.people) ? item.people : []
@@ -1532,6 +1612,7 @@ function mapDeal(item: Record<string, unknown>): DealRow | null {
     id,
     title,
     status,
+    dealType,
     pipelineStage,
     pipelineStageId,
     pipelineId,
@@ -1539,6 +1620,10 @@ function mapDeal(item: Record<string, unknown>): DealRow | null {
     valueCurrency,
     probability,
     expectedCloseAt,
+    ...(typeof item.last_contacted_at === 'string' || item.last_contacted_at === null
+      ? { last_contacted_at: item.last_contacted_at }
+      : {}),
+    createdAt,
     updatedAt,
     ownerUserId,
     people,

@@ -31,13 +31,15 @@ const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const OTHER_ORG_ID = '33333333-3333-4333-8333-333333333333'
 const MEMBER_ID = '44444444-4444-4444-8444-444444444444'
 const TIME_PROJECT_ID = '55555555-5555-4555-8555-555555555555'
+const RULE_SET_ID = '66666666-6666-4666-8666-666666666666'
+const OTHER_TENANT_ID = '77777777-7777-4777-8777-777777777777'
 
-async function loadTeamMemberUpdateCommand(): Promise<RegisteredCommand> {
+async function loadTeamMemberCommand(operation: 'create' | 'update'): Promise<RegisteredCommand> {
   jest.resetModules()
   const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
   commandRegistry.clear()
   await import('../team-members')
-  return commandRegistry.get('staff.team-members.update') as RegisteredCommand
+  return commandRegistry.get(`staff.team-members.${operation}`) as RegisteredCommand
 }
 
 async function loadTagAssignCommand(): Promise<RegisteredCommand> {
@@ -78,6 +80,8 @@ function buildMember(overrides: Record<string, unknown> = {}) {
 function createEm() {
   const em = {
     fork: jest.fn(),
+    create: jest.fn((_entity: unknown, values: Record<string, unknown>) => ({ ...values, id: MEMBER_ID })),
+    persist: jest.fn(),
     findOne: jest.fn().mockResolvedValue(null),
     flush: jest.fn().mockResolvedValue(undefined),
     begin: jest.fn().mockResolvedValue(undefined),
@@ -124,7 +128,7 @@ describe('staff command target scoping', () => {
   })
 
   it('loads team member update targets with the command tenant and selected organization scope', async () => {
-    const update = await loadTeamMemberUpdateCommand()
+    const update = await loadTeamMemberCommand('update')
     const em = createEm()
     const member = buildMember()
     mockFindOneWithDecryption.mockImplementation(async (_em, _entity, where: Record<string, unknown>) => {
@@ -154,7 +158,7 @@ describe('staff command target scoping', () => {
   })
 
   it('does not mutate an unscoped team member target for a null-scope non-superadmin principal', async () => {
-    const update = await loadTeamMemberUpdateCommand()
+    const update = await loadTeamMemberCommand('update')
     const em = createEm()
     const foreignMember = buildMember({ organizationId: OTHER_ORG_ID })
     mockFindOneWithDecryption.mockImplementation(async (_em, _entity, where: Record<string, unknown>) => {
@@ -173,6 +177,66 @@ describe('staff command target scoping', () => {
 
     expect(foreignMember.displayName).toBe('Before')
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  describe.each([
+    { operation: 'create', input: { tenantId: TENANT_ID, organizationId: ORG_ID, displayName: 'After' } },
+    { operation: 'update', input: { id: MEMBER_ID, displayName: 'After' } },
+  ] as const)('team member $operation availability rule sets', ({ operation, input }) => {
+    const ownRuleSet = { id: RULE_SET_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null }
+
+    it.each([
+      { scenario: 'inside the member scope', ruleSet: ownRuleSet, accepted: true },
+      { scenario: 'in another organization', ruleSet: { ...ownRuleSet, organizationId: OTHER_ORG_ID }, accepted: false },
+      { scenario: 'in another tenant', ruleSet: { ...ownRuleSet, tenantId: OTHER_TENANT_ID }, accepted: false },
+      { scenario: 'deleted', ruleSet: { ...ownRuleSet, deletedAt: new Date() }, accepted: false },
+      { scenario: 'missing', ruleSet: null, accepted: false },
+    ])('validates a rule set that is $scenario', async ({ ruleSet, accepted }) => {
+      const command = await loadTeamMemberCommand(operation)
+      const { PlannerAvailabilityRuleSet } = await import('@open-mercato/core/modules/planner/data/entities')
+      const em = createEm()
+      const member = buildMember()
+      mockFindOneWithDecryption.mockImplementation(async (_em, entity, where: Record<string, unknown>) => {
+        const record = entity === PlannerAvailabilityRuleSet ? ruleSet : member
+        if (!record) return null
+        return Object.entries(where).every(([key, value]) => Object.entries(record).some(
+          ([field, fieldValue]) => field === key && fieldValue === value,
+        )) ? record : null
+      })
+
+      const result = command.execute({ ...input, availabilityRuleSetId: RULE_SET_ID }, createCtx(em))
+      if (accepted) {
+        await expect(result).resolves.toMatchObject({ memberId: MEMBER_ID })
+        const saved = operation === 'create' ? em.persist.mock.calls[0]?.[0] : member
+        expect(saved).toMatchObject({ availabilityRuleSetId: RULE_SET_ID })
+        expect(em.flush).toHaveBeenCalled()
+      } else {
+        await expect(result).rejects.toMatchObject({ status: 400, message: 'Schedule not found.' })
+        expect(em.create).not.toHaveBeenCalled()
+        expect(em.flush).not.toHaveBeenCalled()
+        expect(member).toMatchObject({ availabilityRuleSetId: null, displayName: 'Before' })
+      }
+
+      expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+        em, PlannerAvailabilityRuleSet, ownRuleSet, { fields: ['id'] },
+        { tenantId: TENANT_ID, organizationId: ORG_ID },
+      )
+    })
+
+    it.each([undefined, null])('skips the lookup for an omitted or cleared reference (%s)', async (reference) => {
+      const command = await loadTeamMemberCommand(operation)
+      const em = createEm()
+      const member = buildMember({ availabilityRuleSetId: RULE_SET_ID })
+      mockFindOneWithDecryption.mockResolvedValue(member)
+
+      const memberInput = reference === undefined ? input : { ...input, availabilityRuleSetId: reference }
+      await expect(command.execute(memberInput, createCtx(em))).resolves.toMatchObject({ memberId: MEMBER_ID })
+
+      const saved = operation === 'create' ? em.persist.mock.calls[0]?.[0] : member
+      const expected = operation === 'update' && reference === undefined ? RULE_SET_ID : null
+      expect(saved).toMatchObject({ availabilityRuleSetId: expected })
+      expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(operation === 'update' ? 1 : 0)
+    })
   })
 
   it('does not let tag assignment choose a target scope from input under a null-scope principal', async () => {

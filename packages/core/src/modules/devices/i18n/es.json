@@ -7,6 +7,7 @@
   "devices.errors.load_failed": "No se pudo cargar el dispositivo",
   "devices.errors.not_found": "Dispositivo no encontrado",
   "devices.errors.register_failed": "No se pudo registrar el dispositivo",
+  "devices.errors.superadmin_target_forbidden": "Solo los superadministradores pueden registrar o modificar dispositivos de cuentas de superadministrador",
   "devices.errors.unauthorized": "No autorizado",
   "devices.errors.update_failed": "No se pudo actualizar el dispositivo",
   "devices.errors.user_not_found": "Usuario de destino no encontrado en este inquilino",

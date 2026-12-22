@@ -21,6 +21,20 @@ const logger = createLogger('ai_assistant').child({ component: 'opencode' })
 
 let clientInstance: OpenCodeClient | null = null
 
+// The model is instructed to echo `_sessionToken` back in every tool call's
+// arguments (see CHAT_SYSTEM_INSTRUCTIONS in api/chat/route.ts), so OpenCode's
+// own tool-call state always carries the live bearer token — independent of
+// whether the model follows the prompt's non-disclosure directive. Strip it
+// before the `tool-call` SSE event reaches the browser (rendered verbatim by
+// the command palette's debug panel and kept in client-side history).
+export function redactSessionTokenArg(input: unknown): unknown {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return input
+  const record = input as Record<string, unknown>
+  if (!('_sessionToken' in record)) return input
+  const { _sessionToken, ...rest } = record
+  return { ...rest, _sessionToken: '[redacted]' }
+}
+
 function getClient(): OpenCodeClient {
   if (!clientInstance) {
     clientInstance = createOpenCodeClient()
@@ -753,7 +767,7 @@ export async function handleOpenCodeMessageStreaming(
                       type: 'tool-call',
                       id: toolUpdate.callId,
                       toolName: toolUpdate.toolName,
-                      args: toolUpdate.input,
+                      args: redactSessionTokenArg(toolUpdate.input),
                     })
                   }
                   if (toolUpdate.phase === 'finish') {

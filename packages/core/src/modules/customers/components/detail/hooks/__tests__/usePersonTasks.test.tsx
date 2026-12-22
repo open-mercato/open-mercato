@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import { act, renderHook, waitFor } from '@testing-library/react'
+import { registerTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { usePersonTasks } from '../usePersonTasks'
 import type { TodoLinkSummary } from '../../types'
 
@@ -9,7 +10,6 @@ const readApiResultOrThrowMock = jest.fn()
 const apiCallOrThrowMock = jest.fn()
 const withScopedApiRequestHeadersMock = jest.fn()
 const buildOptimisticLockHeaderMock = jest.fn()
-const reportErrorMock = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCallOrThrow: (...args: unknown[]) => apiCallOrThrowMock(...args),
@@ -19,10 +19,6 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/optimisticLock', () => ({
   buildOptimisticLockHeader: (...args: unknown[]) => buildOptimisticLockHeaderMock(...args),
-}))
-
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportErrorMock(...args) }),
 }))
 
 const PAGE_SIZE = 3
@@ -64,6 +60,24 @@ async function renderTasks() {
 describe('usePersonTasks load-more termination', () => {
   beforeEach(() => {
     readApiResultOrThrowMock.mockReset()
+  })
+
+  it('keeps loaded legacy pages on a rerender with omitted initial tasks and resets for another person', async () => {
+    readApiResultOrThrowMock
+      .mockResolvedValueOnce({ items: makeRows(PAGE_SIZE), page: 1, pageSize: PAGE_SIZE })
+      .mockResolvedValueOnce({ items: makeRows(1, PAGE_SIZE), page: 2, pageSize: PAGE_SIZE })
+      .mockResolvedValueOnce({ items: makeRows(1, 10), page: 1, pageSize: PAGE_SIZE })
+    const { result, rerender } = renderHook((entityId) =>
+      usePersonTasks({ entityId, pageSize: PAGE_SIZE, useLegacyReadEndpoint: true }),
+    { initialProps: 'person-1' })
+    await waitFor(() => expect(result.current.hasMore).toBe(true))
+    await act(() => result.current.loadMore())
+    rerender('person-1')
+    expect(result.current.tasks).toHaveLength(4)
+    expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(2)
+    rerender('person-2')
+    await waitFor(() => expect(result.current.tasks.map((task) => task.id)).toEqual(['link-11']))
+    expect(readApiResultOrThrowMock.mock.calls[2][0]).toBe('/api/customers/todos?page=1&pageSize=3&entityId=person-2')
   })
 
   it('offers more on a full page even when totalPages reports a single page', async () => {
@@ -232,8 +246,19 @@ describe('usePersonTasks load-more termination', () => {
 })
 
 describe('usePersonTasks merged customer task reads', () => {
+  const reportError = jest.fn()
+  let disposeTelemetry: () => void
+
   beforeEach(() => {
     jest.clearAllMocks()
+    disposeTelemetry = registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, operation) => operation(),
+      recordHttpDuration: () => {},
+      reportError,
+      shutdown: async () => {},
+    })
     readApiResultOrThrowMock.mockReset()
     apiCallOrThrowMock.mockResolvedValue({ result: {} })
     buildOptimisticLockHeaderMock.mockImplementation((updatedAt: string) => ({
@@ -243,6 +268,8 @@ describe('usePersonTasks merged customer task reads', () => {
       (_headers: Record<string, string>, operation: () => Promise<unknown>) => operation(),
     )
   })
+
+  afterEach(() => disposeTelemetry())
 
   it('loads the same native tasks as the global list, scoped to the person', async () => {
     const updatedAt = '2026-10-16T10:00:00.000Z'
@@ -317,6 +344,27 @@ describe('usePersonTasks merged customer task reads', () => {
     expect(result.current.tasks).toEqual([])
   })
 
+  it('sends injected fields separately from legacy create and update metadata', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ items: makeRows(1), total: 1, page: 1, pageSize: PAGE_SIZE })
+    const { result } = await renderTasks()
+    const task = result.current.tasks[0]
+    const payload = {
+      base: { title: 'Task', priority: 2 },
+      custom: { severity: 'high' },
+      extra: { severity: 'injected', reminderOffset: 0 },
+    }
+    await act(async () => { await result.current.createTask(payload) })
+    await act(async () => { await result.current.updateTask(task, payload) })
+
+    const metadata = { severity: 'high', priority: 2 }
+    expect(JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body)).toEqual({
+      entityId: 'person-1', title: 'Task', injectedFields: payload.extra, todoCustom: metadata,
+    })
+    expect(JSON.parse(apiCallOrThrowMock.mock.calls[1][1].body)).toEqual({
+      id: task.todoId, linkId: task.id, title: 'Task', injectedFields: payload.extra, customFields: metadata,
+    })
+  })
+
   it.each(['canceled', 'in_progress', 'waiting'])('preserves native %s status during a title-only edit', async (status) => {
     const updatedAt = '2026-10-16T10:00:00.000Z'
     readApiResultOrThrowMock.mockResolvedValue({
@@ -346,10 +394,12 @@ describe('usePersonTasks merged customer task reads', () => {
     await act(async () => {
       await result.current.updateTask(result.current.tasks[0], {
         base: { title: 'Renamed', status: 'waiting' },
+        extra: { reminderOffset: null },
         custom: { shared_with_leadership: false, empty_text: null, empty_list: [], existing_flag: false },
       })
     })
     const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body)
+    expect(payload.injectedFields).toEqual({ reminderOffset: null })
     expect(payload.customValues).toEqual({ existing_flag: false })
     expect(result.current.tasks[0].customValues).toMatchObject({ existing_flag: false })
   })
@@ -373,8 +423,9 @@ describe('usePersonTasks merged customer task reads', () => {
 
   it('preserves legacy reads for roles without the interactions-view permission', async () => {
     const legacyRow = { ...makeRows(1)[0], todoSource: 'example:todo' }
+    const forbidden = Object.assign(new Error('Forbidden'), { status: 403 })
     readApiResultOrThrowMock
-      .mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
+      .mockRejectedValueOnce(forbidden)
       .mockResolvedValueOnce({ items: [legacyRow], total: 1, page: 1, pageSize: PAGE_SIZE })
 
     const { result } = await renderTasks()
@@ -391,21 +442,41 @@ describe('usePersonTasks merged customer task reads', () => {
       undefined,
       expect.any(Object),
     )
-    expect(reportErrorMock).toHaveBeenCalledWith(expect.objectContaining({ status: 403 }), {
+    expect(result.current.tasks).toEqual([expect.objectContaining({ id: legacyRow.id, todoSource: 'example:todo' })])
+    expect(result.current.error).toBeNull()
+    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledWith(forbidden, {
       module: 'customers',
       code: 'customers.person_tasks_legacy_fallback',
     })
-    expect(result.current.tasks).toEqual([expect.objectContaining({ id: legacyRow.id, todoSource: 'example:todo' })])
-    expect(result.current.error).toBeNull()
   })
 
-  it('surfaces other read failures without falling back to an incomplete task set', async () => {
-    readApiResultOrThrowMock.mockRejectedValue(Object.assign(new Error('Task service unavailable'), { status: 500 }))
+  it('preserves the legacy fallback with telemetry disabled', async () => {
+    disposeTelemetry()
+    readApiResultOrThrowMock
+      .mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
+      .mockResolvedValueOnce({ items: makeRows(1), total: 1, page: 1, pageSize: PAGE_SIZE })
+
+    const { result } = await renderTasks()
+
+    expect(result.current.tasks).toHaveLength(1)
+    expect(result.current.error).toBeNull()
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
+  it.each([401, 404, 500])('rethrows %s read failures without falling back to an incomplete task set', async (status) => {
+    const failure = Object.assign(new Error('Task service unavailable'), { status })
+    readApiResultOrThrowMock.mockRejectedValue(failure)
 
     const { result } = await renderTasks()
 
     expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(1)
     expect(result.current.error).toBe('Task service unavailable')
+    await act(async () => {
+      await expect(result.current.refresh()).rejects.toBe(failure)
+    })
+    expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(2)
+    expect(reportError).not.toHaveBeenCalled()
   })
 })
 

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { Client } from 'pg';
+import { resolveMcpExposureConfig, type McpMutationMode } from '../../lib/mcp-exposure';
 
 /**
  * Direct-Postgres fixtures for AI Assistant integration specs.
@@ -80,6 +81,9 @@ export interface SeedPendingActionInput {
   /** Minutes from now until expiry. Negative => the row is already expired. */
   expiresInMinutes?: number;
   normalizedInput?: Record<string, unknown>;
+  fieldDiff?: Array<{ field: string; before?: unknown; after?: unknown }>;
+  targetRecordId?: string;
+  recordVersion?: string;
   executionResult?: Record<string, unknown> | null;
   idempotencyKey?: string;
   /** Attachment ids the action carries into its confirmation recheck. Defaults to none. */
@@ -113,11 +117,11 @@ export async function seedPendingActionInDb(input: SeedPendingActionInput): Prom
       `insert into ai_pending_actions
          (id, tenant_id, organization_id, agent_id, tool_name, normalized_input,
           field_diff, attachment_ids, idempotency_key, created_by_user_id, status,
-          queue_mode, execution_result, created_at, expires_at, channel, api_key_id)
+          queue_mode, execution_result, created_at, expires_at, channel, api_key_id, target_record_id, record_version)
        values
          (gen_random_uuid(), $1, $2, $3, $4, $5::jsonb,
-          '[]'::jsonb, $13::jsonb, $6, $7, $8,
-          'inline', $9::jsonb, now(), now() + make_interval(mins => $10::int), $11, $12)
+          $13::jsonb, $15::jsonb, $6, $7, $8,
+          'inline', $9::jsonb, now(), now() + make_interval(mins => $10::int), $11, $12, $14, $16)
        returning id`,
       [
         input.tenantId,
@@ -132,7 +136,10 @@ export async function seedPendingActionInDb(input: SeedPendingActionInput): Prom
         expiresInMinutes,
         input.channel ?? 'agent',
         input.apiKeyId ?? null,
+        JSON.stringify(input.fieldDiff ?? []),
+        input.targetRecordId ?? null,
         JSON.stringify(input.attachmentIds ?? []),
+        input.recordVersion ?? null,
       ],
     );
     return { id: result.rows[0].id, idempotencyKey };
@@ -153,6 +160,18 @@ export async function readPendingActionStateInDb(id: string): Promise<PendingAct
     );
     const row = result.rows[0];
     return row ? { status: row.status, resolvedByUserId: row.resolved_by_user_id } : null;
+  });
+}
+
+export async function readProductApprovalSnapshot(productId: string, tenantId: string, organizationId: string | null | undefined) {
+  return withClient(async (client) => {
+    const result = await client.query<{ title: string; updated_at: Date }>(
+      'select title, updated_at from catalog_products where id = $1 and tenant_id = $2 and organization_id = $3',
+      [productId, tenantId, organizationId],
+    );
+    const product = result.rows[0];
+    if (!product) throw new Error('[internal] Missing product approval fixture');
+    return { title: product.title, recordVersion: product.updated_at.toISOString() };
   });
 }
 
@@ -277,16 +296,20 @@ export async function deleteConversationCascadeInDb(input: {
   });
 }
 
-export type IntegrationMcpMutationMode = 'direct' | 'deny' | 'approval';
+export type IntegrationMcpMutationMode = McpMutationMode;
 
 /**
  * Mirrors how the app server resolves `OM_MCP_MUTATION_MODE` (process env first,
- * then `apps/mercato/.env`). The ephemeral runner forwards the Playwright
- * process env to the app server it spawns, so a spec can gate on this value.
+ * then `apps/mercato/.env`, delegating to `resolveMcpExposureConfig` so blank,
+ * valid, and invalid values match runtime behavior). The ephemeral runner
+ * forwards the Playwright process env to the app server it spawns, so a spec
+ * can gate on this value.
  */
 export function resolveIntegrationMcpMutationMode(): IntegrationMcpMutationMode {
-  const raw = (readEnvValue('OM_MCP_MUTATION_MODE') ?? '').trim().toLowerCase();
-  return raw === 'deny' || raw === 'approval' ? raw : 'direct';
+  return resolveMcpExposureConfig({
+    OM_MCP_MUTATION_MODE: readEnvValue('OM_MCP_MUTATION_MODE'),
+    NODE_ENV: readEnvValue('NODE_ENV'),
+  }).mutationMode;
 }
 
 export type SeededAgentRunChannel = 'chat' | 'playground' | 'run-object' | 'mcp' | 'tools-api' | 'internal';
@@ -450,6 +473,20 @@ export async function deletePromptOverrideVersionInDb(input: {
     await client.query(
       'delete from ai_agent_prompt_overrides where tenant_id = $1 and agent_id = $2 and version = $3',
       [input.tenantId, input.agentId, input.version],
+    );
+  });
+}
+
+/** Sets a seeded conversation's visibility column directly for access-policy integration tests. */
+export async function setConversationVisibilityInDb(input: {
+  tenantId: string;
+  conversationId: string;
+  visibility: 'private' | 'shared' | 'organization';
+}): Promise<void> {
+  await withClient(async (client) => {
+    await client.query(
+      'update ai_chat_conversations set visibility = $1 where tenant_id = $2 and conversation_id = $3 and deleted_at is null',
+      [input.visibility, input.tenantId, input.conversationId],
     );
   });
 }

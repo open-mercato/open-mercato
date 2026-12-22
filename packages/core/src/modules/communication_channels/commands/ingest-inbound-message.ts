@@ -1,14 +1,23 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { ComposeTransactionGuard } from '@open-mercato/shared/modules/messages/compose-payload'
 import { htmlToPlainText } from '@open-mercato/shared/lib/html/htmlToPlainText'
 import { emitCommunicationChannelsEvent } from '../events'
+import type { ContactHint } from '../lib/adapter'
 import { resolveContact } from '../lib/contact-resolver'
 import type { ChannelAdapterRegistry } from '../lib/registry'
-import { matchThread, type ThreadMatch } from '../lib/thread-matcher'
+import { matchThread, normalizeSubject, type ThreadMatch } from '../lib/thread-matcher'
+import {
+  buildOutboundConversationRef,
+  isOutboundConversationRef,
+  adoptProviderConversationRef,
+} from '../lib/outbound-conversation-ref'
+import { stripBrackets } from '../lib/email-mime'
 import {
   ChannelThreadMapping,
   CommunicationChannel,
@@ -21,8 +30,9 @@ import { buildInboundIdempotencyKey } from '../lib/inbound-message-origin'
 import { classifyOutboundError } from '../lib/error-classification'
 import { resolveCommunicationChannelsSystemUserId } from '../lib/system-user'
 import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
+import { InboundSourcesChangedError, assertInboundSourcesVersion } from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('communication_channels').child({ component: 'ingest-inbound-message' })
 
@@ -35,6 +45,13 @@ const ingestInputSchema = z.object({
     organizationId: z.string().uuid().nullable(),
   }),
   message: normalizedInboundMessageSchema,
+  /**
+   * Setting version (`inbound_sources_updated_at` in ms, `null` when never
+   * set) the calling run started from. When present, every write transaction
+   * that precedes the message write checks it under a lock and the ingest
+   * fails with `InboundSourcesChangedError` instead of writing (spec D7).
+   */
+  expectedInboundSourcesVersion: z.number().int().nullable().optional(),
 })
 
 export type IngestInboundMessageInput = z.infer<typeof ingestInputSchema>
@@ -54,7 +71,7 @@ export type IngestInboundMessageInput = z.infer<typeof ingestInputSchema>
  * `communication_channels.ingest_unexplained_unique_violation`.
  */
 export type IngestInboundMessageResult = {
-  status: 'created' | 'duplicate'
+  status: 'created' | 'duplicate' | 'skipped'
   /**
    * Platform `messages` row id. On `duplicate` (since #11164): the message of
    * the stored hub link, or of the matched outbound link for a sent copy.
@@ -105,6 +122,12 @@ const THREAD_MAPPING_CONVERSATION_UNIQUE = 'channel_thread_mappings_ext_conv_uq'
 const EXTERNAL_CONVERSATION_UNIQUE = 'external_conversations_channel_external_uq'
 
 export const COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID = 'communication_channels.message.ingest_inbound'
+export const COMMUNICATION_CHANNELS_HISTORY_IMPORT_ORIGIN = 'communication_channels.import_history'
+
+type InboundEmailContactLookup = (
+  email: string,
+  scope: IngestInboundMessageInput['scope'],
+) => Promise<string | undefined>
 
 /**
  * Idempotently ingest a normalized inbound channel message.
@@ -112,12 +135,11 @@ export const COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID = 'communication_c
  * Steps (per SPEC-045d §6):
  *   1. Dedup by `(channel_id, external_message_id)` — if a MessageChannelLink already
  *      exists for that pair, return `{ status: 'duplicate' }` without side effects.
- *   2. Create or load `ExternalConversation` by `(channel_id, external_conversation_id)`.
- *   3. Create or load `ChannelThreadMapping` (1:1 with ExternalConversation).
- *   4. Resolve CRM contact via adapter + QueryEngine (best-effort).
- *   5. Compose the platform `Message` via `messages.messages.compose` (separate transaction).
- *   6. Create `ExternalMessage` + `MessageChannelLink`.
- *   7. Emit `communication_channels.message.received` (and `.conversation.created` / `.contact.resolved` when applicable).
+ *   2. Find an existing thread and resolve the sender. Ordinary inbound email
+ *      without either a thread or a scoped CRM person is consumed without writes.
+ *   3. Upsert the provider conversation and compose the platform `Message`.
+ *   4. Create `ExternalMessage` + `MessageChannelLink` and update the thread mapping.
+ *   5. Emit `communication_channels.message.received` (and `.conversation.created` / `.contact.resolved` when applicable).
  *
  * The two-transaction model (compose-message-then-record-link) is acceptable for v1;
  * the link's unique-on-message-id constraint is the safety net against orphans. See
@@ -125,6 +147,9 @@ export const COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID = 'communication_c
  */
 const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, IngestInboundMessageResult> = {
   id: COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID,
+  buildLog({ result }) {
+    return result.status === 'skipped' ? { skipLog: true } : null
+  },
   async execute(rawInput, ctx) {
     const input = ingestInputSchema.parse(rawInput) as IngestInboundMessageInput
 
@@ -133,6 +158,47 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     const dscope = {
       tenantId: input.scope.tenantId,
       organizationId: input.scope.organizationId ?? null,
+    }
+    const expectedInboundSourcesVersion = input.expectedInboundSourcesVersion
+    const writeGuard =
+      expectedInboundSourcesVersion === undefined
+        ? null
+        : (transaction: EntityManager) =>
+            assertInboundSourcesVersion(
+              transaction,
+              { id: input.channelId, tenantId: input.scope.tenantId },
+              expectedInboundSourcesVersion,
+            )
+    // Writes that precede the message write run the version check in their own
+    // transaction; without an expected version they flush exactly as before.
+    // Nothing pending means nothing to guard: a retry whose conversation is
+    // already in place reaches compose, whose own check (or its idempotent
+    // replay of a message accepted before a change) decides.
+    const flushGuarded = async () => {
+      if (!writeGuard) {
+        await em.flush()
+        return
+      }
+      const unitOfWork = em.getUnitOfWork()
+      unitOfWork.computeChangeSets()
+      const nothingPending =
+        unitOfWork.getChangeSets().length === 0 &&
+        unitOfWork.getCollectionUpdates().length === 0 &&
+        unitOfWork.getExtraUpdates().size === 0
+      if (nothingPending) return
+      await em.begin()
+      try {
+        await writeGuard(em)
+        await em.flush()
+        await em.commit()
+      } catch (error) {
+        try {
+          await em.rollback()
+        } catch (rollbackError) {
+          logger.warn('could not roll back a guarded ingest write', { err: rollbackError })
+        }
+        throw error
+      }
     }
 
     // (1) Dedup: short-circuit if we've already processed this provider message.
@@ -169,15 +235,24 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     // We dedup ONLY on outbound links (direction='outbound') for the same
     // channel — that way an inbound copy of someone ELSE's email that
     // happens to share a Message-ID is still ingested normally.
-    const incomingMessageId = (() => {
-      const fromMeta = (input.message.channelMetadata as Record<string, unknown> | undefined)?.messageId
-      if (typeof fromMeta === 'string' && fromMeta.length > 0) return fromMeta
-      return null
-    })()
-    if (incomingMessageId) {
+    const incomingMeta = (input.message.channelMetadata as Record<string, unknown> | undefined) ?? {}
+    const incomingMessageId = extractStringFromMeta(incomingMeta, 'messageId')
+    const incomingProviderMessageId = extractStringFromMeta(incomingMeta, 'providerMessageId')
+    if (incomingMessageId || incomingProviderMessageId) {
       // MikroORM v7 dropped the Knex builder in favour of Kysely/raw SQL.
-      // We use a positional-placeholder raw query for the JSONB
-      // `channel_metadata->>messageId` comparison.
+      // Match on RFC 5322 Message-ID OR the provider-issued message id (so a
+      // Gmail SENT copy is still recognized when the post-send Message-ID
+      // read-back failed or timed out).
+      const matchClauses: string[] = []
+      const matchParams: Array<string | null> = []
+      if (incomingMessageId) {
+        matchClauses.push(`link.channel_metadata->>'messageId' = ?`)
+        matchParams.push(incomingMessageId)
+      }
+      if (incomingProviderMessageId) {
+        matchClauses.push(`link.channel_metadata->>'providerMessageId' = ?`)
+        matchParams.push(incomingProviderMessageId)
+      }
       try {
         const sentFolderHit = await em.getConnection().execute<
           Array<{ id: string; message_id: string; external_conversation_id: string }>
@@ -191,7 +266,7 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
               AND ((?::uuid IS NULL AND conv.organization_id IS NULL) OR conv.organization_id = ?::uuid)
               AND conv.channel_id = ?
               AND link.direction = 'outbound'
-              AND link.channel_metadata->>'messageId' = ?
+              AND (${matchClauses.join(' OR ')})
             LIMIT 1`,
           [
             input.scope.tenantId,
@@ -201,7 +276,7 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
             input.scope.organizationId ?? null,
             input.scope.organizationId ?? null,
             input.channelId,
-            incomingMessageId,
+            ...matchParams,
           ],
         )
         if (Array.isArray(sentFolderHit) && sentFolderHit.length > 0) {
@@ -226,6 +301,10 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     }
 
     // Channel + adapter lookup (the channel must exist + be active).
+    // Read-only on `communication_channels`: the only lock ingest takes on the
+    // channel row is the shared one in `assertInboundSourcesVersion`, so it must
+    // not update or exclusively lock the row (see lib/inbound-sources-fence.ts
+    // and its guard test).
     const channel = await findOneWithDecryption(
       em,
       CommunicationChannel,
@@ -239,11 +318,15 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       dscope,
     )
     if (!channel) {
+      if (writeGuard) throw new InboundSourcesChangedError('missing')
       throw new Error(
         `[internal] Channel ${input.channelId} not found for tenant ${input.scope.tenantId} (or has been deleted)`,
       )
     }
     if (!channel.isActive) {
+      // A run that started before the channel was paused or disconnected stops
+      // like any other stale run (no dead-letter with the message content).
+      if (writeGuard) throw new InboundSourcesChangedError('missing')
       throw new Error(`[internal] Channel ${input.channelId} is inactive; refusing to ingest`)
     }
 
@@ -255,69 +338,39 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       )
     }
 
-    // (2) ExternalConversation upsert by (channel_id, externalConversationId).
-    const m = input.message
-    let conversation = await findOneWithDecryption(
-      em,
-      ExternalConversation,
-      {
+    if (!writeGuard && adapter.capabilities?.inboundSources === true) {
+      logger.warn('ingest of a channel with selectable inbound sources without an expected setting version; the inbound sources check is skipped', {
         channelId: input.channelId,
-        externalConversationId: m.externalConversationId,
-        tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId ?? null,
-      },
-      undefined,
-      dscope,
-    )
-    let conversationCreated = false
-    if (!conversation) {
-      conversation = em.create(ExternalConversation, {
-        channelId: input.channelId,
-        externalConversationId: m.externalConversationId,
-        subject: m.subject ?? null,
-        tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId ?? null,
-        lastMessageAt: m.timestamp,
-        assignedUserId: channel.userId ?? null,
+        providerKey: input.providerKey,
       })
-      em.persist(conversation)
-      conversationCreated = true
     }
 
-    // (3) ChannelThreadMapping upsert (1:1 with ExternalConversation per tenant).
-    let mapping = await findOneWithDecryption(
-      em,
-      ChannelThreadMapping,
-      {
-        externalConversationId: conversation.id,
-        tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId ?? null,
-      },
-      undefined,
-      dscope,
-    )
-
-    // Last-activity bump on an existing conversation. Applied AFTER the mapping
-    // lookup, immediately before the flush, so the scalar mutation and its flush
-    // stay adjacent with no query in between (core flush-ordering rule — a query
-    // between a scalar mutation and `em.flush()` can drop the change under some
-    // flush modes / subscriber configurations).
-    if (
-      !conversationCreated &&
-      m.timestamp &&
-      (!conversation.lastMessageAt || m.timestamp > conversation.lastMessageAt)
-    ) {
-      conversation.lastMessageAt = m.timestamp
-    }
-    // We'll fill `messageThreadId` after composing the platform Message (since the
-    // first inbound message becomes the thread root in the messages module).
+    const requiresAdmission = channel.channelType === 'email' && ctx.syncOrigin !== COMMUNICATION_CHANNELS_HISTORY_IMPORT_ORIGIN
+    const m = input.message
+    let conversation: ExternalConversation | null
+    let mapping: ChannelThreadMapping | null
     try {
-      await em.flush()
-    } catch (conversationFlushErr) {
-      if (getUniqueViolationConstraint(conversationFlushErr) === EXTERNAL_CONVERSATION_UNIQUE) {
-        throw transientIngestError('another job created this conversation first', conversationFlushErr)
+      conversation = await findOneWithDecryption(
+        em,
+        ExternalConversation,
+        { channelId: input.channelId, externalConversationId: m.externalConversationId, ...dscope },
+        undefined,
+        dscope,
+      )
+      mapping = conversation
+        ? await findOneWithDecryption(
+            em,
+            ChannelThreadMapping,
+            { channelId: input.channelId, externalConversationId: conversation.id, ...dscope },
+            undefined,
+            dscope,
+          )
+        : null
+    } catch (error) {
+      if (requiresAdmission) {
+        throw Object.assign(new Error('[internal] Inbound email conversation lookup failed'), { transient: true })
       }
-      throw conversationFlushErr
+      throw error
     }
 
     // (3b) Spec B — layered thread match.
@@ -370,48 +423,145 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
           { em },
         )
       } catch (matcherErr) {
-        // Matcher failure must not block ingest — fall back to the existing
-        // conversation-based thread mapping so the message still lands.
-        logger.warn('thread matcher failed, falling back to conversation mapping', { err: matcherErr })
+        if (requiresAdmission) {
+          const error = new Error('[internal] Inbound email thread lookup failed')
+          if (!mapping?.messageThreadId) throw Object.assign(error, { transient: true })
+          reportTelemetryError(error, {
+            module: 'communication_channels',
+            code: 'communication_channels.inbound_thread_lookup_failed',
+            attributes: { channelId: input.channelId },
+          })
+        } else {
+          logger.warn('thread matcher failed, falling back to conversation mapping', { err: matcherErr })
+        }
       }
     }
 
-    // (4) Contact resolution (best-effort, advisory).
-    let contactHint: {
-      matchedPersonId?: string | null
-      email?: string
-      displayName?: string
-    } | null = null
-    try {
-      contactHint = await resolveContact(
-        {
-          adapter,
-          senderIdentifier: m.senderIdentifier,
-          senderDisplayName: m.senderDisplayName,
-          channelMetadata: m.channelMetadata,
-          credentials: {}, // credentials decrypted at the webhook route; resolver doesn't re-fetch
-          scope: {
-            tenantId: input.scope.tenantId,
-            organizationId: input.scope.organizationId ?? input.scope.tenantId,
+    const isHighConfidenceEmailTokenMatch =
+      channel.channelType === 'email' &&
+      adapter.capabilities.recipientFormat !== 'provider-native' &&
+      threadMatch !== null &&
+      (threadMatch.matchedBy === 'token-references' || threadMatch.matchedBy === 'token-body')
+
+    // (3c) Adopt an `outbound:<thread>` placeholder when a poll/push lands
+    // during the provider's post-send Message-ID read-back window: otherwise
+    // this message (the SENT copy or an early reply) creates a second
+    // conversation under the provider thread id and splits the exchange.
+    if (isHighConfidenceEmailTokenMatch && !conversation && !isOutboundConversationRef(m.externalConversationId)) {
+      const adopted = await adoptMatchingOutboundPlaceholder(em, {
+        channelId: input.channelId,
+        messageThreadId: threadMatch!.messageThreadId,
+        providerConversationRef: m.externalConversationId,
+        scope: dscope,
+        guard: writeGuard ?? undefined,
+      })
+      if (adopted) {
+        conversation = adopted.conversation
+        mapping = adopted.mapping
+      }
+    }
+
+    // (3d) Skip the SENT copy of an outbound email that is still in flight
+    // (for example during Gmail's Message-ID read-back window, before the link
+    // holds either the minted Message-ID or providerMessageId).
+    if (isHighConfidenceEmailTokenMatch) {
+      const inflightEcho = await findInFlightOutboundEcho(em, {
+        input,
+        channel,
+        messageThreadId: threadMatch!.messageThreadId,
+        scope: dscope,
+      })
+      if (inflightEcho) {
+        return {
+          status: 'duplicate',
+          externalConversationId: m.externalConversationId,
+          externalMessageId: m.externalMessageId,
+          messageId: inflightEcho.message_id,
+          channelLinkId: inflightEcho.id,
+          conversationId: inflightEcho.external_conversation_id,
+          existingDirection: 'outbound',
+        }
+      }
+    }
+
+    let contactHint: ContactHint | null = null
+    if (requiresAdmission) {
+      const hasThread = Boolean(threadMatch || mapping?.messageThreadId)
+      const email = m.senderIdentifier.trim()
+      const from = m.channelPayload.from
+      const fromAddress = typeof from === 'object' && from !== null
+        ? extractStringFromMeta(from as Record<string, unknown>, 'address')
+        : from
+      const hasSenderAddress = fromAddress === undefined || (typeof fromAddress === 'string' && fromAddress.trim().length > 0)
+      let matchedPersonId: string | undefined
+      if (dscope.organizationId && hasSenderAddress) {
+        try {
+          const lookup = ctx.container.resolve<InboundEmailContactLookup | undefined>(
+            'inboundEmailContactLookup',
+            { allowUnregistered: true },
+          )
+          matchedPersonId = await lookup?.(email, dscope)
+        } catch {
+          const error = new Error('[internal] Inbound email contact lookup failed')
+          if (!hasThread) throw Object.assign(error, { transient: true })
+          reportTelemetryError(error, {
+            module: 'communication_channels',
+            code: 'communication_channels.inbound_reply_contact_lookup_failed',
+            attributes: { channelId: input.channelId },
+          })
+        }
+      }
+      if (!hasThread && !matchedPersonId) {
+        return { status: 'skipped' }
+      }
+      contactHint = { email, displayName: m.senderDisplayName, matchedPersonId }
+    } else {
+      try {
+        contactHint = await resolveContact(
+          {
+            adapter,
+            senderIdentifier: m.senderIdentifier,
+            senderDisplayName: m.senderDisplayName,
+            channelMetadata: m.channelMetadata,
+            credentials: {},
+            scope: {
+              tenantId: input.scope.tenantId,
+              organizationId: input.scope.organizationId ?? input.scope.tenantId,
+            },
           },
-        },
-        { container: ctx.container },
-      )
-    } catch (contactErr) {
-      // Best-effort: contact resolution is advisory and must not abort ingest.
-      // Log like the sibling dedup/matcher catches so a misbehaving resolver is
-      // visible in operator logs instead of failing silently.
-      logger.warn('contact resolution failed, continuing without a CRM match', { err: contactErr })
-      contactHint = null
+          { container: ctx.container },
+        )
+      } catch (contactErr) {
+        logger.warn('contact resolution failed, continuing without a CRM match', { err: contactErr })
+      }
+    }
+
+    const conversationCreated = !conversation
+    if (!conversation) {
+      conversation = em.create(ExternalConversation, {
+        channelId: input.channelId,
+        externalConversationId: m.externalConversationId,
+        subject: m.subject ?? null,
+        tenantId: dscope.tenantId,
+        organizationId: dscope.organizationId,
+        lastMessageAt: m.timestamp,
+        assignedUserId: channel.userId ?? null,
+      })
+      em.persist(conversation)
+    } else if (m.timestamp && (!conversation.lastMessageAt || m.timestamp > conversation.lastMessageAt)) {
+      conversation.lastMessageAt = m.timestamp
     }
     const matchedPersonId = contactHint?.matchedPersonId ?? null
     if (matchedPersonId && conversation.contactPersonId !== matchedPersonId) {
       conversation.contactPersonId = matchedPersonId
-      // Flush this scalar mutation before the system-user lookup below queries the
-      // same EntityManager. SPEC-018: a query between a scalar mutation and its
-      // flush can silently discard the pending UPDATE (mirrors the lastMessageAt
-      // bump above).
-      await em.flush()
+    }
+    try {
+      await flushGuarded()
+    } catch (error) {
+      if (conversationCreated && getUniqueViolationConstraint(error) === EXTERNAL_CONVERSATION_UNIQUE) {
+        throw transientIngestError('another job created this conversation first', error)
+      }
+      throw error
     }
 
     // (5) Compose the platform Message via the messages module command.
@@ -526,11 +676,18 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     }
 
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
+    // The message write itself runs the version check inside the compose
+    // transaction. The hub records written after it complete a message that
+    // was already accepted, so they carry no check of their own.
+    const composeCtx: CommandRuntimeContext & ComposeTransactionGuard = {
+      ...passthroughCommandCtx(ctx, input.scope),
+      ...(writeGuard ? { composeTransactionGuard: writeGuard } : {}),
+    }
     const composeResult = await commandBus.execute<typeof composeInput, { id: string; threadId: string | null }>(
       'messages.messages.compose',
       {
         input: composeInput,
-        ctx: passthroughCommandCtx(ctx, input.scope),
+        ctx: composeCtx,
       },
     )
     const message = composeResult.result
@@ -677,7 +834,7 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
           tenantId: input.scope.tenantId,
           organizationId: input.scope.organizationId ?? null,
         },
-        { persistent: true },
+        { persistent: true, ...organizationEventScope(input.scope) },
       )
     }
     if (matchedPersonId) {
@@ -690,7 +847,7 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
           tenantId: input.scope.tenantId,
           organizationId: input.scope.organizationId ?? null,
         },
-        { persistent: true },
+        { persistent: true, ...organizationEventScope(input.scope) },
       )
     }
     await emitCommunicationChannelsEvent(
@@ -818,6 +975,7 @@ async function describeStoredDuplicate(
     MessageChannelLink,
     {
       externalMessageId: stored.id,
+      direction: stored.direction,
       tenantId: input.scope.tenantId,
       organizationId,
     },
@@ -885,6 +1043,7 @@ function passthroughCommandCtx(
   return {
     container: parent.container,
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId ?? null,
     organizationIds: scope.organizationId ? [scope.organizationId] : null,
@@ -917,6 +1076,195 @@ function extractStringArrayFromMeta(
   const value = meta[key]
   if (!Array.isArray(value)) return []
   return value.filter((item): item is string => typeof item === 'string')
+}
+
+async function adoptMatchingOutboundPlaceholder(
+  em: EntityManager,
+  args: {
+    channelId: string
+    messageThreadId: string
+    providerConversationRef: string
+    scope: IngestInboundMessageInput['scope']
+    guard?: (tx: EntityManager) => Promise<void>
+  },
+): Promise<{ conversation: ExternalConversation; mapping: ChannelThreadMapping } | null> {
+  const placeholderRef = buildOutboundConversationRef(args.messageThreadId)
+  const dscope = { tenantId: args.scope.tenantId, organizationId: args.scope.organizationId ?? null }
+  const placeholderMapping = await findOneWithDecryption(
+    em,
+    ChannelThreadMapping,
+    {
+      channelId: args.channelId,
+      messageThreadId: args.messageThreadId,
+      externalThreadRef: placeholderRef,
+      ...dscope,
+    },
+    undefined,
+    dscope,
+  )
+  if (!placeholderMapping) return null
+  try {
+    await adoptProviderConversationRef(em, {
+      mapping: placeholderMapping,
+      channelId: args.channelId,
+      providerConversationRef: args.providerConversationRef,
+      scope: dscope,
+      guard: args.guard,
+    })
+  } catch (error) {
+    if (error instanceof InboundSourcesChangedError) throw error
+    logger.warn('could not adopt outbound placeholder conversation during inbound ingest', {
+      channelId: args.channelId,
+      messageThreadId: args.messageThreadId,
+      err: error,
+    })
+    try {
+      reportTelemetryError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.inbound_placeholder_adoption_failed',
+        attributes: { channelId: args.channelId, messageThreadId: args.messageThreadId },
+      })
+    } catch (telemetryErr) {
+      logger.warn('could not report placeholder adoption failure to telemetry', { err: telemetryErr })
+    }
+    return null
+  }
+  const conversation = await findOneWithDecryption(
+    em,
+    ExternalConversation,
+    { channelId: args.channelId, externalConversationId: args.providerConversationRef, ...dscope },
+    undefined,
+    dscope,
+  )
+  if (!conversation) return null
+  const mapping = await findOneWithDecryption(
+    em,
+    ChannelThreadMapping,
+    { channelId: args.channelId, externalConversationId: conversation.id, ...dscope },
+    undefined,
+    dscope,
+  )
+  if (!mapping) return null
+  return { conversation, mapping }
+}
+
+type InFlightEchoRow = {
+  id: string
+  message_id: string
+  external_conversation_id: string
+  channel_metadata: Record<string, unknown> | null
+}
+
+function normalizeEmailAddress(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const angle = trimmed.match(/<([^>]+)>/)
+  const addr = (angle ? angle[1] : trimmed).trim().toLowerCase()
+  return addr.length > 0 ? addr : null
+}
+
+function normalizeEmailAddressList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const out = new Set<string>()
+  for (const entry of value) {
+    if (typeof entry === 'string') {
+      const normalized = normalizeEmailAddress(entry)
+      if (normalized) out.add(normalized)
+    } else if (entry && typeof entry === 'object' && typeof (entry as { address?: unknown }).address === 'string') {
+      const normalized = normalizeEmailAddress((entry as { address: string }).address)
+      if (normalized) out.add(normalized)
+    }
+  }
+  return Array.from(out).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+}
+
+function normalizeEchoSubject(subject: string | null | undefined): string {
+  return normalizeSubject(subject).replace(/\s+/g, ' ').trim()
+}
+
+async function findInFlightOutboundEcho(
+  em: EntityManager,
+  args: {
+    input: IngestInboundMessageInput
+    channel: CommunicationChannel
+    messageThreadId: string
+    scope: IngestInboundMessageInput['scope']
+  },
+): Promise<InFlightEchoRow | null> {
+  const { input, channel, messageThreadId, scope } = args
+  const meta = (input.message.channelMetadata ?? {}) as Record<string, unknown>
+  if (meta.isSentCopy === false) return null
+  const mailboxAddress = normalizeEmailAddress(channel.externalIdentifier)
+  const senderAddress = normalizeEmailAddress(input.message.senderIdentifier)
+  if (!mailboxAddress || !senderAddress || mailboxAddress !== senderAddress) return null
+  const incomingTo = normalizeEmailAddressList(input.message.channelPayload?.to)
+  if (incomingTo.length === 0) return null
+  const incomingSubject = normalizeEchoSubject(input.message.subject ?? '')
+  const incomingInReplyTo = stripBrackets(
+    input.message.replyToExternalId ?? extractStringFromMeta(meta, 'inReplyTo'),
+  ) ?? null
+  try {
+    const candidates = await em.getConnection().execute<InFlightEchoRow[]>(
+      `SELECT link.id, link.message_id, link.external_conversation_id, link.channel_metadata
+         FROM message_channel_links AS link
+        INNER JOIN external_conversations AS conv
+           ON conv.id = link.external_conversation_id
+        INNER JOIN channel_thread_mappings AS map
+           ON map.external_conversation_id = conv.id
+        WHERE link.tenant_id = ?
+          AND ((?::uuid IS NULL AND link.organization_id IS NULL) OR link.organization_id = ?::uuid)
+          AND conv.tenant_id = ?
+          AND ((?::uuid IS NULL AND conv.organization_id IS NULL) OR conv.organization_id = ?::uuid)
+          AND map.tenant_id = ?
+          AND ((?::uuid IS NULL AND map.organization_id IS NULL) OR map.organization_id = ?::uuid)
+          AND conv.channel_id = ?
+          AND map.message_thread_id = ?
+          AND link.direction = 'outbound'
+          AND link.delivery_status = 'pending'
+          AND link.external_message_id IS NULL
+        LIMIT 10`,
+      [
+        scope.tenantId,
+        scope.organizationId ?? null,
+        scope.organizationId ?? null,
+        scope.tenantId,
+        scope.organizationId ?? null,
+        scope.organizationId ?? null,
+        scope.tenantId,
+        scope.organizationId ?? null,
+        scope.organizationId ?? null,
+        input.channelId,
+        messageThreadId,
+      ],
+    )
+    if (!Array.isArray(candidates) || candidates.length === 0) return null
+    for (const candidate of candidates) {
+      const linkMeta = (candidate.channel_metadata ?? {}) as Record<string, unknown>
+      const linkTo = normalizeEmailAddressList(linkMeta.to)
+      if (linkTo.length !== incomingTo.length || !linkTo.every((addr, idx) => addr === incomingTo[idx])) continue
+      const linkSubject = normalizeEchoSubject(typeof linkMeta.subject === 'string' ? linkMeta.subject : '')
+      if (linkSubject !== incomingSubject) continue
+      const linkInReplyTo = stripBrackets(
+        typeof linkMeta.inReplyTo === 'string' ? linkMeta.inReplyTo : undefined,
+      ) ?? null
+      if (linkInReplyTo !== null && linkInReplyTo !== incomingInReplyTo) continue
+      return candidate
+    }
+    return null
+  } catch (err) {
+    logger.warn('in-flight outbound echo lookup failed, continuing', { err })
+    try {
+      reportTelemetryError(err, {
+        module: 'communication_channels',
+        code: 'communication_channels.inbound_echo_lookup_failed',
+        attributes: { channelId: input.channelId, messageThreadId },
+      })
+    } catch (telemetryErr) {
+      logger.warn('could not report in-flight echo lookup failure to telemetry', { err: telemetryErr })
+    }
+    return null
+  }
 }
 
 registerCommand(ingestInboundMessageCommand)

@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
@@ -7,7 +8,8 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { CHECKOUT_PASSWORD_COOKIE } from '../lib/constants'
 import { verifyCheckoutAccessToken } from '../lib/utils'
@@ -23,11 +25,15 @@ export async function requireAdminContext(req: Request): Promise<{
 }> {
   const auth = await getAuthFromRequest(req)
   if (!auth?.tenantId || !auth.orgId) {
-    throw new CrudHttpError(401, { error: 'Unauthorized' })
+    const { t } = await resolveTranslations()
+    throw new CrudHttpError(401, { error: t('checkout.api.errors.unauthorized') })
   }
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) throw forbidden()
+
   return {
-    auth,
+    auth: { ...auth, orgId: organizationId },
     container,
     em: container.resolve('em') as EntityManager,
     commandBus: container.resolve('commandBus') as CommandBus,
@@ -104,8 +110,11 @@ export function requireCheckoutPasswordSession(
 }
 
 export function handleCheckoutRouteError(error: unknown) {
-  if (error instanceof CrudHttpError) {
-    return NextResponse.json(error.body ?? { error: error.message }, { status: error.status })
+  if (isCrudHttpError(error)) {
+    return NextResponse.json(error.body ?? { error: error.message }, {
+      status: error.status,
+      ...(error.headers ? { headers: error.headers } : {}),
+    })
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) {

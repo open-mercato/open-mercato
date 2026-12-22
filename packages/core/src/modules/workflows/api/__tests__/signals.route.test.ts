@@ -21,11 +21,14 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 
 jest.mock('../../lib/signal-handler', () => ({
+  ...jest.requireActual('../../lib/signal-handler'),
+  sendSignal: jest.fn(),
   sendSignalByCorrelationKeyWithResults: jest.fn(),
 }))
 
+import { POST as sendToInstance } from '../instances/[id]/signal/route'
 import { POST as sendByCorrelationKey } from '../signals/route'
-import { sendSignalByCorrelationKeyWithResults } from '../../lib/signal-handler'
+import { sendSignal, sendSignalByCorrelationKeyWithResults, SignalError } from '../../lib/signal-handler'
 import { sendSignalByCorrelationResponseSchema } from '../openapi'
 
 const mockSendWithResults = sendSignalByCorrelationKeyWithResults as jest.MockedFunction<
@@ -43,7 +46,7 @@ function makeRequest(body: unknown): NextRequest {
   })
 }
 
-describe('POST /api/workflows/signals', () => {
+describe('workflow signal routes', () => {
   const mockEm = {}
   let mockRbac: { userHasAllFeatures: jest.Mock }
 
@@ -89,6 +92,7 @@ describe('POST /api/workflows/signals', () => {
       userId: 'user-1',
       tenantId: testTenantId,
       organizationId: testOrgId,
+      origin: 'external',
     })
   })
 
@@ -113,6 +117,64 @@ describe('POST /api/workflows/signals', () => {
     )
 
     expect(response.status).toBe(403)
+    expect(mockSendWithResults).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    {
+      failure: null,
+      responseBody: { error: 'Internal server error' },
+    },
+    {
+      failure: { message: 'Synthetic exception', details: 'Synthetic detail' },
+      responseBody: { error: 'Internal server error', details: 'Internal server error' },
+    },
+    {
+      failure: new SignalError('Transition failed after signal', 'TRANSITION_FAILED', { error: 'Synthetic detail' }),
+      responseBody: { error: 'Transition failed after signal' },
+    },
+  ])('preserves the instance signal failure status and safe envelope (%#)', async ({ failure, responseBody }) => {
+    jest.mocked(sendSignal).mockRejectedValueOnce(failure)
+    const request = makeRequest({ signalName: 'approval_granted' })
+    request.headers.set('x-request-id', 'instance-signal')
+
+    const response = await sendToInstance(request, { params: Promise.resolve({ id: failedInstanceId }) })
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ ...responseBody, requestId: 'instance-signal' })
+  })
+
+  it('refuses an engine-internal signal name with 400 before fanning out (#10609)', async () => {
+    const response = await sendByCorrelationKey(
+      makeRequest({
+        correlationKey: 'batch-4',
+        signalName: 'agent_orchestrator.proposal.ready',
+        payload: { disposition: 'approved' },
+      }),
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(400)
+    expect(body.code).toBe('RESERVED_SIGNAL_NAME')
+    expect(typeof body.error).toBe('string')
+    expect(mockSendWithResults).not.toHaveBeenCalled()
+  })
+
+  it('refuses a payload carrying reserved context keys with 400 and names them (#10609)', async () => {
+    const response = await sendByCorrelationKey(
+      makeRequest({
+        correlationKey: 'batch-5',
+        signalName: 'approval_granted',
+        payload: { approved: true, __agentOutcome: { outcome: 'approved' }, _pendingAsyncActivities: [] },
+      }),
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(400)
+    expect(body).toMatchObject({
+      code: 'RESERVED_SIGNAL_PAYLOAD_KEY',
+      reservedKeys: ['__agentOutcome', '_pendingAsyncActivities'],
+    })
     expect(mockSendWithResults).not.toHaveBeenCalled()
   })
 })

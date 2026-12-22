@@ -11,6 +11,7 @@ registerWorkflowSafeCommands([
   {
     commandId: 'sales.orders.update',
     requiredFeatures: ['sales.orders.manage'],
+    risk: 'medium',
     labelKey: 'sales.workflows.commands.orders.update',
     // GRANDFATHERED: the only command reachable by UPDATE_ENTITY before the
     // tenant enablement setting existed, and the one `sales.order-approval`

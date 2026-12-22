@@ -1,3 +1,6 @@
+import { invalidateStaffAuth } from '../staffAuthCache'
+import { AuthService } from '../../services/authService'
+import { RbacService } from '../../services/rbacService'
 import { RoleAcl, Session, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { isAuthContextValid, resolveCanonicalStaffAuthContext } from '@open-mercato/core/modules/auth/lib/sessionIntegrity'
@@ -443,6 +446,76 @@ describe('isAuthContextValid', () => {
     })).resolves.toBeNull()
   })
 
+  it('uses the canonical email once a normalized sign-in address is readable again', async () => {
+    const email = 'Current@example.test'
+    mockFindOneByEntity({
+      session: validSession,
+      user: { id: userId, tenantId, organizationId, email },
+    })
+
+    await expect(resolveCanonicalStaffAuthContext(em, {
+      sub: userId, sid: sessionId, tenantId, orgId: organizationId, email: email.toLowerCase(), roles: [],
+    })).resolves.toMatchObject({ sub: userId, email })
+  })
+
+  describe('a credential minted while the tenant key was unavailable', () => {
+    const email = 'current@example.test'
+    const storedEmail = encryptWithAesGcm(email, generateDek()).value
+    const auth = { sub: userId, sid: sessionId, tenantId, orgId: organizationId, email: storedEmail, roles: [] }
+
+    function emWithStoredEmail(stored: string | null) {
+      const executeTakeFirst = jest.fn().mockResolvedValue(stored === null ? undefined : { email: stored })
+      const query = { select: () => query, where: () => query, executeTakeFirst }
+      const selectFrom = jest.fn(() => query)
+      return {
+        em: { getKysely: () => ({ selectFrom }) } as unknown as import('@mikro-orm/postgresql').EntityManager,
+        selectFrom,
+      }
+    }
+
+    it('stays valid while withholding the unreadable email', async () => {
+      mockFindOneByEntity({
+        session: validSession,
+        user: { id: userId, tenantId, organizationId, email: storedEmail, emailHash: computeEmailHash(email) },
+      })
+      const { em: probeEm, selectFrom } = emWithStoredEmail(storedEmail)
+
+      await expect(resolveCanonicalStaffAuthContext(probeEm, auth)).resolves.toMatchObject({ sub: userId, email: undefined })
+      expect(selectFrom).not.toHaveBeenCalled()
+    })
+
+    it('stays valid once the key is back and carries the decrypted e-mail', async () => {
+      mockFindOneByEntity({
+        session: validSession,
+        user: { id: userId, tenantId, organizationId, email, emailHash: computeEmailHash(email) },
+      })
+      const { em: probeEm, selectFrom } = emWithStoredEmail(storedEmail)
+
+      await expect(resolveCanonicalStaffAuthContext(probeEm, auth)).resolves.toMatchObject({ sub: userId, email })
+      expect(selectFrom).toHaveBeenCalledWith('users')
+    })
+
+    it('is rejected when the stored e-mail changed since it was minted', async () => {
+      mockFindOneByEntity({
+        session: validSession,
+        user: { id: userId, tenantId, organizationId, email: 'renamed@example.test' },
+      })
+      const { em: probeEm } = emWithStoredEmail(encryptWithAesGcm('renamed@example.test', generateDek()).value)
+
+      await expect(resolveCanonicalStaffAuthContext(probeEm, auth)).resolves.toBeNull()
+    })
+
+    it('is rejected when the user row cannot be read back', async () => {
+      mockFindOneByEntity({
+        session: validSession,
+        user: { id: userId, tenantId, organizationId, email },
+      })
+      const { em: probeEm } = emWithStoredEmail(null)
+
+      await expect(resolveCanonicalStaffAuthContext(probeEm, auth)).resolves.toBeNull()
+    })
+  })
+
   it.each([true, false])('honors the injected SSO session eligibility result (%s)', async (eligible) => {
     const user = { id: userId, tenantId, organizationId }
     const session = {
@@ -533,5 +606,96 @@ describe('staff legacy tokens across the migration window', () => {
     expect(payload).not.toBeNull()
     expect(payload?._legacyToken).toBeUndefined()
     await expect(isAuthContextValid(em, payload as never)).resolves.toBe(false)
+  })
+})
+
+describe('canonical staff grants across requests (#2978)', () => {
+  const previous = process.env.OM_STAFF_AUTH_TTL_MS
+  const em = { nativeDelete: jest.fn() } as unknown as import('@mikro-orm/postgresql').EntityManager
+  const claims = { sub: userId, sid: sessionId, tenantId, orgId: organizationId, roles: [] }
+  const resolve = (token = 'first') => resolveCanonicalStaffAuthContext(em, claims, undefined, token)
+  const fixture = {
+    session: validSession,
+    user: { id: userId, tenantId, organizationId },
+    links: [{ role: { id: adminRoleId, name: 'admin' } }],
+    roleAcl: { isSuperAdmin: true },
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    process.env.OM_STAFF_AUTH_TTL_MS = '1000'
+    mockFindOneByEntity(fixture)
+  })
+
+  afterEach(() => {
+    invalidateStaffAuth()
+    jest.restoreAllMocks()
+    if (previous === undefined) delete process.env.OM_STAFF_AUTH_TTL_MS
+    else process.env.OM_STAFF_AUTH_TTL_MS = previous
+  })
+
+  it('reuses only grants, isolates tokens and expires without extending on hits', async () => {
+    const now = Date.now()
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    const result = await resolve()
+    result?.roles?.push('mutated')
+    mockFindOneByEntity({ ...fixture, links: [] })
+    clock.mockReturnValue(now + 999)
+    expect(await resolve()).toMatchObject({ roles: ['admin'], isSuperAdmin: true })
+    expect(findWithDecryption).toHaveBeenCalledTimes(2)
+    expect(findOneWithDecryption.mock.calls.filter(([, entity]) => entity === UserAcl)).toHaveLength(1)
+    expect(await resolve('second')).toMatchObject({ roles: [], isSuperAdmin: false })
+    clock.mockReturnValue(now + 1000)
+    expect(await resolve()).toMatchObject({ roles: [], isSuperAdmin: false })
+  })
+
+  it('keeps session, subject, expiry, SSO, tenant and user eligibility live on hits', async () => {
+    expect(await resolve()).toBeTruthy()
+    for (const change of [
+      { session: null },
+      { session: { ...validSession, user: impostorRoleId } },
+      { session: { ...validSession, expiresAt: new Date(0) } },
+      { session: { ...validSession, ssoProvenance: {} } },
+      { tenant: null },
+      { user: { ...fixture.user, isConfirmed: false } },
+      { user: { ...fixture.user, organizationId: scopedOrganizationId } },
+    ]) {
+      mockFindOneByEntity({ ...fixture, ...change })
+      expect(await resolve()).toBeNull()
+    }
+    mockFindOneByEntity(fixture)
+    expect(await resolve()).toBeTruthy()
+  })
+
+  it.each(['0', '-1', 'invalid', ''])('disables caching for TTL %s', async (value) => {
+    process.env.OM_STAFF_AUTH_TTL_MS = value
+    await resolve()
+    await resolve()
+    expect(findWithDecryption).toHaveBeenCalledTimes(4)
+  })
+
+  it('bypasses legacy sessions and direct calls without a verified JWT', async () => {
+    const legacy = { ...claims, sid: undefined, _legacyToken: true }
+    for (const attempt of [1, 2]) {
+      await resolveCanonicalStaffAuthContext(em, legacy, undefined, 'legacy')
+      await resolveCanonicalStaffAuthContext(em, claims)
+      expect(findWithDecryption).toHaveBeenCalledTimes(attempt * 4)
+    }
+  })
+
+  it('drops cached grants on session purge and RBAC invalidation', async () => {
+    const rbac = new RbacService(em)
+    for (const invalidate of [
+      () => new AuthService(em).deleteAllUserSessions(userId),
+      () => rbac.invalidateUserCache(userId),
+      () => rbac.invalidateTenantCache(tenantId),
+    ]) {
+      mockFindOneByEntity(fixture)
+      expect((await resolve())?.roles).toEqual(['admin'])
+      await invalidate()
+      mockFindOneByEntity({ ...fixture, links: [] })
+      expect((await resolve())?.roles).toEqual([])
+      invalidateStaffAuth()
+    }
   })
 })

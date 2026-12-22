@@ -18,11 +18,16 @@ const assertCanManageChannelMock = jest.fn()
 const enqueueMock = jest.fn()
 const validateRouteMutationGuardMock = jest.fn()
 const afterSuccessMock = jest.fn()
+const reportErrorMock = jest.fn()
+const warnMock = jest.fn()
 const translateMock = jest.fn((key: string, fallback?: string) => fallback ?? key)
 
 class ChannelAccessDeniedErrorMock extends Error {}
 
-const em = { fork: () => em }
+const em = {
+  fork: () => em,
+  find: async () => [{ id: organizationId, descendantIds: [] }],
+}
 
 /** In-memory fake matching the `has`/`set` subset of `CacheStrategy` used by the poll lease. */
 let cacheEntries = new Map<string, number>()
@@ -66,6 +71,14 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({ child: () => ({ warn: warnMock }) }),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
 }))
@@ -73,6 +86,12 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 jest.mock('../../../../../../lib/access-control', () => ({
   ChannelAccessDeniedError: ChannelAccessDeniedErrorMock,
   assertCanManageChannel: (...args: unknown[]) => assertCanManageChannelMock(...args),
+  channelOrgScopeWhereFromFilter: (filter?: { organizationIds?: string[] }) =>
+    filter?.organizationIds === undefined
+      ? {}
+      : filter.organizationIds.length === 0
+        ? { organizationId: { $in: [] } }
+        : { $or: [{ organizationId: { $in: filter.organizationIds } }, { organizationId: null }] },
 }))
 
 jest.mock('../../../../../../lib/queue', () => ({
@@ -100,6 +119,7 @@ function channel(capabilities: Record<string, unknown> | null) {
   return {
     id: channelId,
     userId,
+    organizationId,
     providerKey: capabilities?.realtimePush === false ? 'imap' : 'discord',
     isActive: true,
     status: 'connected',
@@ -129,6 +149,27 @@ describe('communication_channels poll-now route', () => {
     expect(enqueueMock.mock.calls[0][0]).toMatchObject({ channelId })
   })
 
+  it('preserves the refusal and reports the failure when translation loading fails', async () => {
+    const dictionaryError = new Error('Dictionary unavailable')
+    findOneWithDecryptionMock.mockResolvedValueOnce({ ...channel({ realtimePush: false }), isActive: false })
+    translateMock.mockImplementationOnce(() => { throw dictionaryError })
+    reportErrorMock.mockImplementationOnce(() => { throw new Error('Telemetry unavailable') })
+
+    const response = await invoke()
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: 'Channel is disabled', code: 'channel_disabled' })
+    expect(reportErrorMock).toHaveBeenCalledWith(dictionaryError, {
+      module: 'communication_channels',
+      code: 'communication_channels.poll_refusal_translation_failed',
+    })
+    expect(warnMock).toHaveBeenCalledWith('Failed to report poll refusal translation error', {
+      code: 'communication_channels.poll_refusal_telemetry_failed',
+      refusalCode: 'channel_disabled',
+    })
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
   it('refuses a push-driven channel instead of queueing work the worker skips', async () => {
     findOneWithDecryptionMock.mockResolvedValue(channel({ realtimePush: true }))
 
@@ -136,8 +177,9 @@ describe('communication_channels poll-now route', () => {
 
     expect(response.status).toBe(409)
     expect(enqueueMock).not.toHaveBeenCalled()
-    const body = (await response.json()) as { error: string }
+    const body = (await response.json()) as { error: string; code: string }
     expect(body.error).toMatch(/push-driven/i)
+    expect(body.code).toBe('channel_push_driven')
     expect(translateMock).toHaveBeenCalledWith(
       'communication_channels.errors.pollNowPushDriven',
       expect.any(String),
@@ -153,15 +195,19 @@ describe('communication_channels poll-now route', () => {
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 
-  it('still refuses a disabled channel before the capability check', async () => {
-    findOneWithDecryptionMock.mockResolvedValue({
-      ...channel({ realtimePush: false }),
-      isActive: false,
-    })
+  it.each([
+    { isActive: false, status: 'disconnected', key: 'pollNowDisabled', code: 'channel_disabled' },
+    { isActive: true, status: 'requires_reauth', key: 'pollNowRequiresReauth', code: 'channel_requires_reauth' },
+    { isActive: true, status: 'disconnected', key: 'pollNowDisconnected', code: 'channel_disconnected' },
+  ])('translates the $code refusal before the capability check', async ({ isActive, status, key, code }) => {
+    findOneWithDecryptionMock.mockResolvedValue({ ...channel({ realtimePush: true }), isActive, status })
+    translateMock.mockReturnValueOnce('localized refusal')
 
     const response = await invoke()
 
     expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: 'localized refusal', code })
+    expect(translateMock).toHaveBeenCalledWith(`communication_channels.errors.${key}`, expect.any(String))
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 
@@ -178,8 +224,9 @@ describe('communication_channels poll-now route', () => {
 
       expect(response.status).toBe(409)
       expect(enqueueMock).not.toHaveBeenCalled()
-      const body = (await response.json()) as { error: string }
+      const body = (await response.json()) as { error: string; code: string }
       expect(body.error).toMatch(/already queued|running/i)
+      expect(body.code).toBe('channel_poll_already_queued')
       expect(translateMock).toHaveBeenCalledWith(
         'communication_channels.errors.pollNowAlreadyQueued',
         expect.any(String),

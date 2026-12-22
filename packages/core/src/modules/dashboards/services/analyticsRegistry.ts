@@ -6,6 +6,7 @@ import type {
   AnalyticsModuleConfig,
 } from '@open-mercato/shared/modules/analytics'
 import { getAnalyticsModuleConfigs } from '@open-mercato/shared/modules/analytics'
+import { readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
 import { assertSafeIdentifier, hasOwnProperty, readOwnProperty } from '../lib/identifiers'
 
 export interface AnalyticsRegistry {
@@ -15,6 +16,8 @@ export interface AnalyticsRegistry {
   getEntityTypeConfig(entityId: string): AnalyticsEntityTypeConfig | null
   getFieldMapping(entityId: string, field: string): AnalyticsFieldMapping | null
   getRequiredFeatures(entityId: string): string[] | null
+  /** @deprecated Scoped alternatives for existing grants. Migrate to getRequiredFeatures. earliest-removal=0.13.0 */
+  getLegacyRequiredFeatures?(entityId: string): string[][]
   getLabelResolverConfig(entityId: string, field: string): AnalyticsLabelResolverConfig | null
   getAllFieldMappings(entityId: string): Record<string, AnalyticsFieldMapping> | null
 }
@@ -113,6 +116,11 @@ export class DefaultAnalyticsRegistry implements AnalyticsRegistry {
     return config ? readRequiredFeatures(config) : null
   }
 
+  /** @deprecated Scoped alternatives for existing grants. Migrate to getRequiredFeatures. earliest-removal=0.13.0 */
+  getLegacyRequiredFeatures(entityId: string): string[][] {
+    return readLegacyFeatureSets(readOwnProperty(this.getEntityConfig(entityId), 'legacyRequiredFeatures'))
+  }
+
   getLabelResolverConfig(entityId: string, field: string): AnalyticsLabelResolverConfig | null {
     const config = this.getEntityConfig(entityId)
     const labelResolvers = readOwnProperty(config, 'labelResolvers')
@@ -128,6 +136,11 @@ export class DefaultAnalyticsRegistry implements AnalyticsRegistry {
     normalized.table = table
     normalized.idColumn = idColumn
     normalized.labelColumn = labelColumn
+    const fallbackLabelColumn = readOwnProperty(resolver, 'fallbackLabelColumn')
+    if (fallbackLabelColumn !== undefined) {
+      normalized.fallbackLabelColumn = assertSafeIdentifier(fallbackLabelColumn, 'fallback label column')
+    }
+    if (readOwnProperty(resolver, 'tenantScoped') === true) normalized.tenantScoped = true
     return normalized
   }
 

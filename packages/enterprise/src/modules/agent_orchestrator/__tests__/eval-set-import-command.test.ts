@@ -56,6 +56,14 @@ function matchesValue(actual: unknown, expected: unknown): boolean {
   return (actual ?? null) === expected
 }
 
+function matchesWhere(row: Row, where: Row): boolean {
+  return Object.entries(where).every(([key, value]) =>
+    key === '$or'
+      ? (value as Row[]).some((branch) => matchesWhere(row, branch))
+      : matchesValue(row[key], value),
+  )
+}
+
 function createFakeEm() {
   const stores = new Map<unknown, Row[]>()
   const pending: Row[] = []
@@ -79,7 +87,7 @@ function createFakeEm() {
       }
     },
     async find(entity: unknown, where: Row) {
-      return storeFor(entity).filter((row) => Object.entries(where).every(([key, value]) => matchesValue(row[key], value)))
+      return storeFor(entity).filter((row) => matchesWhere(row, where))
     },
   }
   return { em: em as unknown as EntityManager, storeFor, flush: jest.spyOn(em, 'flush') }
@@ -151,6 +159,54 @@ async function logEntryFor(result: ImportEvalSetCommandResult, em: EntityManager
 describe('agent_orchestrator.evalSets.import command', () => {
   beforeEach(() => jest.clearAllMocks())
 
+  it('rejects a stale live export before applying any case or assertion writes', async () => {
+    const { em, storeFor, flush } = createFakeEm()
+    await runImport(em, sampleFile())
+    flush.mockClear()
+    const first = storeFor(AgentEvalCase)[0]
+    const second = storeFor(AgentEvalCase)[1]
+    first.updatedAt = new Date('2026-12-01T10:00:00.000Z')
+    first.expected = { newer: true }
+    second.updatedAt = new Date('2026-11-30T10:00:00.000Z')
+
+    const file = sampleFile({
+      assertions: [{ key: 'new', scorerKey: 'output_present', severity: 'warn', title: 'New', config: {} }],
+      cases: [
+        { key: first.id, updatedAt: '2026-11-30T10:00:00.000Z', input: {}, expected: { older: true } },
+        { key: second.id, updatedAt: '2026-11-30T10:00:00.000Z', input: {}, expected: { changed: true } },
+      ],
+    })
+    await expect(runImport(em, file)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'eval_set_cases_conflict', caseKeys: [first.id] },
+    })
+    expect(first.expected).toEqual({ newer: true })
+    expect(second.expected).toBeNull()
+    expect(storeFor(AgentEvalAssertion)).toHaveLength(2)
+    expect(flush).not.toHaveBeenCalled()
+  })
+
+  it('updates a current version and creates a case if the export target has none', async () => {
+    const { em, storeFor } = createFakeEm()
+    await runImport(em, sampleFile())
+    const existing = storeFor(AgentEvalCase)[0]
+    const updatedAt = '2026-11-30T10:00:00.000Z'
+    existing.updatedAt = new Date(updatedAt)
+    const file = sampleFile({
+      assertions: [],
+      cases: [{ key: existing.id, updatedAt, input: { newInput: true } }],
+    })
+
+    await expect(runImport(em, file)).resolves.toMatchObject({ updated: { cases: 1, assertions: 0 } })
+    expect(existing.input).toEqual({ newInput: true })
+
+    const destination = createFakeEm()
+    await expect(runImport(destination.em, file)).resolves.toMatchObject({
+      created: { cases: 1, assertions: 0 },
+    })
+    expect(destination.storeFor(AgentEvalCase)[0].input).toEqual({ newInput: true })
+  })
+
   it('creates file-sourced draft cases and agent-scoped assertions', async () => {
     const { em, storeFor } = createFakeEm()
     const result = await runImport(em, sampleFile())
@@ -170,7 +226,8 @@ describe('agent_orchestrator.evalSets.import command', () => {
       tenantId: TENANT,
       organizationId: ORG,
       sourceType: 'file',
-      sourceId: deterministicCaseId(AGENT, 'banned-01'),
+      sourceId: null,
+      externalKey: 'banned-01',
       agentDefinitionId: AGENT,
       status: 'draft',
       approvedByUserId: null,
@@ -185,19 +242,33 @@ describe('agent_orchestrator.evalSets.import command', () => {
     expect(cases.find((row) => row.name === null)!.assertions).toBeNull()
   })
 
-  it('imports a file whose cases declare mocks without storing them on the cases', async () => {
+  it('imports a file whose cases declare fixtures or mocks without storing them and reports omitted warnings', async () => {
     const { em, storeFor } = createFakeEm()
     const file = sampleFile()
+    ;(file.cases[0] as Record<string, unknown>).fixtures = { tools: 'fixtures/banned-01.tools.json' }
     ;(file.cases[1] as Record<string, unknown>).mocks = {
       match: 'any',
       tools: [{ tool: 'customers.search_companies', output: [], required: true }],
     }
     const result = await runImport(em, file)
     expect(result.created).toEqual({ cases: 2, assertions: 2 })
+    expect(result.omitted).toEqual({ fixtures: ['banned-01'], mocks: ['clean-01'] })
+    expect(result.warnings).toEqual([
+      expect.objectContaining({ code: 'fixtures_omitted', caseKeys: ['banned-01'] }),
+      expect.objectContaining({ code: 'mocks_omitted', caseKeys: ['clean-01'] }),
+    ])
     for (const row of storeFor(AgentEvalCase)) {
       expect(JSON.stringify(row)).not.toContain('customers.search_companies')
       expect(row).not.toHaveProperty('mocks')
+      expect(row).not.toHaveProperty('fixtures')
     }
+  })
+
+  it('reports empty omitted lists and no warnings when cases declare neither fixtures nor mocks', async () => {
+    const { em } = createFakeEm()
+    const result = await runImport(em, sampleFile())
+    expect(result.omitted).toEqual({ fixtures: [], mocks: [] })
+    expect(result.warnings).toEqual([])
   })
 
   it('is idempotent: re-importing the same file writes nothing', async () => {
@@ -234,6 +305,31 @@ describe('agent_orchestrator.evalSets.import command', () => {
     expect(presentRow.version).toBe(presentVersion)
     const confidentRow = storeFor(AgentEvalAssertion).find((row) => row.key === 'confident')!
     expect(confidentRow.config).toEqual({ threshold: 0.7, direction: 'gte' })
+  })
+
+  it('matches a case imported before external_key by its deterministic source id and adopts the key on write', async () => {
+    const { em, storeFor } = createFakeEm()
+    await runImport(em, sampleFile())
+    const legacy = storeFor(AgentEvalCase).find((row) => row.externalKey === 'banned-01')!
+    legacy.externalKey = null
+    legacy.sourceId = deterministicCaseId(AGENT, 'banned-01')
+
+    const unchanged = await runImport(em, sampleFile())
+    expect(unchanged.created.cases).toBe(0)
+    expect(storeFor(AgentEvalCase)).toHaveLength(2)
+
+    const edited = sampleFile()
+    edited.cases[0] = { ...edited.cases[0], expected: { overall: 'pass' } }
+    const result = await runImport(em, edited)
+    expect(result.created.cases).toBe(0)
+    expect(result.updated.cases).toBe(1)
+    expect(storeFor(AgentEvalCase)).toHaveLength(2)
+    expect(legacy).toMatchObject({ externalKey: 'banned-01', sourceId: null, expected: { overall: 'pass' } })
+    expect(result.undo.updatedCases[0]).toMatchObject({ externalKey: null, sourceId: deterministicCaseId(AGENT, 'banned-01') })
+
+    const logEntry = await logEntryFor(result, em)
+    await importEvalSetCommand.undo!({ input: { tenantId: TENANT, organizationId: ORG, file: null }, ctx: makeCtx(em), logEntry })
+    expect(legacy).toMatchObject({ externalKey: null, sourceId: deterministicCaseId(AGENT, 'banned-01') })
   })
 
   it('approve stamps the caller on new and existing drafts', async () => {

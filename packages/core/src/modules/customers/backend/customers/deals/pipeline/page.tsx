@@ -1,10 +1,13 @@
 "use client"
 
+import { pipelinesQueryOptions, pipelineStagesQueryOptions } from '../../../../components/pipelineQueries'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
+import { useDealStatusVocabulary } from '../../../../components/hooks/useDealStatusVocabulary'
+import { canonicalDealStatus } from '../../../../lib/dealStatus'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import {
   DndContext,
   DragOverlay,
@@ -57,11 +60,12 @@ import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
-import type { FilterOptionTone } from '@open-mercato/shared/lib/query/advanced-filter'
+import { mapDictionaryColorToTone, type FilterOptionTone } from '@open-mercato/shared/lib/query/advanced-filter'
 import { ViewTabsRow, VIEW_TABS_ROW_COMPONENT_ID, type ViewTabsRowProps } from './components/ViewTabsRow'
 import { LANE_WIDTH_CLASS } from './components/constants'
 import { useCurrencyDictionary } from '../../../../components/detail/hooks/useCurrencyDictionary'
 import { buildDealDuplicatePayload, formatDealDuplicateTitle } from '../../../../lib/duplicateDeal'
+import { isPipelineStageColorTone } from '../../../../lib/pipelineStageColors'
 import { FilterBarRow, type KanbanFilterChip } from './components/FilterBarRow'
 import { Lane, type LaneStage } from './components/Lane'
 import { LaneCurrencyBreakdown } from './components/LaneCurrencyBreakdown'
@@ -77,6 +81,7 @@ import {
 } from './components/QuickDealDialog'
 import { AddStageDialog, type AddStageContext } from './components/AddStageDialog'
 import { StatusFilterPopover } from './components/StatusFilterPopover'
+import { DealTypeFilterPopover, getDealTypeFilterParams, type DealTypeFilter } from './components/DealTypeFilterPopover'
 import { PipelineFilterPopover } from './components/PipelineFilterPopover'
 import { SortByPopover, type SortOption } from './components/SortByPopover'
 import { EntityFilterPopover, type EntityFilterOption } from './components/EntityFilterPopover'
@@ -143,9 +148,6 @@ type PipelineStageRecord = {
   order: number
   pipelineId: string
   defaultProbability?: number | null
-  // `color` is sourced from the `customer_dictionary_entries` row that backs each stage
-  // (kind = 'pipeline_stage'). After the 2026-05-19 hex→tone migration this stores a
-  // canonical tone identifier ('success', 'warning', etc.) rather than a hex string.
   color?: string | null
 }
 
@@ -153,6 +155,7 @@ type DealApiRecord = Record<string, unknown> & {
   id: string
   title?: string | null
   status?: string | null
+  deal_type?: string | null
   pipeline_stage?: string | null
   pipeline_id?: string | null
   pipeline_stage_id?: string | null
@@ -286,6 +289,7 @@ function mapDealRecord(item: DealApiRecord, fallbackTitle: string): DealCardData
     id,
     title,
     status,
+    record: item,
     valueAmount,
     valueCurrency,
     probability,
@@ -298,36 +302,18 @@ function mapDealRecord(item: DealApiRecord, fallbackTitle: string): DealCardData
   }
 }
 
-// Canonical tone identifiers stored in `customer_dictionary_entries.color` after the
-// 2026-05-19 hex→tone migration. Keep in sync with `TONE_OPTIONS` in `AddStageDialog.tsx`.
-const KNOWN_STAGE_TONES: ReadonlySet<string> = new Set([
-  'success',
-  'warning',
-  'info',
-  'error',
-  'neutral',
-  'brand',
-  'pink',
-])
-
 function buildLaneStages(
   stages: PipelineStageRecord[],
   unassignedLabel: string,
   hasUnassigned: boolean,
 ): LaneStage[] {
   const sorted = stages.slice().sort((a, b) => a.order - b.order)
-  const lanes: LaneStage[] = sorted.map((stage, index) => ({
-    id: stage.id,
-    label: stage.label,
-    // Prefer the stage's persisted tone (now stored as a canonical identifier post-migration)
-    // so colors picked by operators in AddStageDialog actually show up on the kanban. Falls
-    // back to the position-based rotation for stages with no color set or unmapped legacy
-    // values that survived the migration's neutral-fallback arm.
-    tone:
-      stage.color && KNOWN_STAGE_TONES.has(stage.color)
-        ? (stage.color as FilterOptionTone)
-        : FALLBACK_TONES[index % FALLBACK_TONES.length],
-  }))
+  const lanes: LaneStage[] = sorted.map((stage, index) => {
+    const color = typeof stage.color === 'string' ? stage.color.trim() : undefined
+    const hexColor = color && /^#[0-9a-f]{6}$/i.test(color) ? color : undefined
+    const tone = isPipelineStageColorTone(color) ? color : mapDictionaryColorToTone(hexColor)
+    return { id: stage.id, label: stage.label, tone: tone ?? FALLBACK_TONES[index % FALLBACK_TONES.length], hexColor }
+  })
   if (hasUnassigned) {
     lanes.push({ id: '__unassigned', label: unassignedLabel, tone: 'neutral' })
   }
@@ -404,7 +390,7 @@ function sortDeals(deals: DealCardData[], option: SortOption): DealCardData[] {
       case 'owner_asc': {
         // Owner sort is client-side only: deals carry `owner.userId` (UUID), and the human-readable
         // label is resolved separately via ownerNamesById. Compare on the resolved label that was
-        // already merged into deal.owner.label by `dealsByStage`'s ownerNamesById pass.
+        // already merged into deal.owner.label when projecting the lane.
         const aLabel = a.owner?.label ?? a.owner?.userId ?? ''
         const bLabel = b.owner?.label ?? b.owner?.userId ?? ''
         return aLabel.localeCompare(bLabel)
@@ -417,6 +403,33 @@ function sortDeals(deals: DealCardData[], option: SortOption): DealCardData[] {
     }
   })
   return sorted
+}
+
+type LanePage = { items: DealApiRecord[]; total: number }
+
+function combineLaneQueries(results: UseQueryResult<LanePage>[]) {
+  return results.map(({ data, error, isError, isLoading }) => ({ data, error, isError, isLoading }))
+}
+
+function projectLane(
+  firstPage: DealApiRecord[],
+  extra: DealApiRecord[] | undefined,
+  fallbackTitle: string,
+  ownerNames: Map<string, string>,
+  sortBy: SortOption,
+) {
+  const seen = new Set<string>()
+  const cards: DealCardData[] = []
+  for (const item of extra ? [...firstPage, ...extra] : firstPage) {
+    if (!item.id || seen.has(item.id)) continue
+    seen.add(item.id)
+    const card = mapDealRecord(item, fallbackTitle)
+    if (!card) continue
+    const label = card.owner && ownerNames.get(card.owner.userId)
+    if (card.owner && label) card.owner.label = label
+    cards.push(card)
+  }
+  return { cards, sorted: sortDeals(cards, sortBy), extra }
 }
 
 export default function DealsKanbanPage(): React.ReactElement {
@@ -447,13 +460,21 @@ export default function DealsKanbanPage(): React.ReactElement {
   const router = useRouter()
   const requestedPipelineId = useSearchParams()?.get('pipelineId')
   const scopeVersion = useOrganizationScopeVersion()
+  const { vocabulary } = useDealStatusVocabulary()
   const activeOrgId = useCurrentOrganization()?.id ?? null
   const staffEnabled = useModuleEnabled('staff') === true
   const queryClient = useQueryClient()
 
   const [search, setSearch] = React.useState('')
+  const [debouncedSearch, setDebouncedSearch] = React.useState('')
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 300)
+    return () => window.clearTimeout(timer)
+  }, [search])
   const [sortBy, setSortBy] = React.useState<SortOption>(DEFAULT_SORT)
   const [statusFilters, setStatusFilters] = React.useState<string[]>([])
+  const [dealTypeFilter, setDealTypeFilter] = React.useState<DealTypeFilter>({ mode: 'all' })
+  const dealTypeParams = React.useMemo(() => getDealTypeFilterParams(dealTypeFilter), [dealTypeFilter])
   const [ownerFilters, setOwnerFilters] = React.useState<string[]>([])
   const [peopleFilters, setPeopleFilters] = React.useState<string[]>([])
   const [companyFilters, setCompanyFilters] = React.useState<string[]>([])
@@ -492,24 +513,9 @@ export default function DealsKanbanPage(): React.ReactElement {
     'No stage',
   )
 
-  const pipelinesQuery = useQuery<PipelineRecord[]>({
-    queryKey: ['customers', 'pipelines', `scope:${scopeVersion}`],
-    staleTime: 60_000,
-    queryFn: async () => {
-      const payload = await readApiResultOrThrow<{ items: PipelineRecord[] }>(
-        '/api/customers/pipelines',
-        undefined,
-        {
-          errorMessage: translateWithFallback(
-            t,
-            'customers.deals.pipeline.loadError',
-            'Failed to load pipelines.',
-          ),
-        },
-      )
-      return payload?.items ?? []
-    },
-  })
+  const pipelinesQuery = useQuery(pipelinesQueryOptions<PipelineRecord>(scopeVersion, {
+    errorMessage: translateWithFallback(t, 'customers.deals.pipeline.loadError', 'Failed to load pipelines.'),
+  }))
 
   const activePipeline = pipelinesQuery.data?.find((pipeline) => pipeline.id === requestedPipelineId)
     ?? pipelinesQuery.data?.find((pipeline) => pipeline.isDefault)
@@ -529,7 +535,7 @@ export default function DealsKanbanPage(): React.ReactElement {
     queryKey: ['customers', 'deals', 'kanban', 'staff', `scope:${scopeVersion}`, activeOrgId, staffEnabled],
     staleTime: 300_000,
     enabled: canViewAssignableStaff,
-    queryFn: async () => fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, staffEnabled }),
+    queryFn: async ({ signal }) => fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, staffEnabled, signal }),
   })
 
   const ownerNamesById = React.useMemo(() => {
@@ -595,9 +601,10 @@ export default function DealsKanbanPage(): React.ReactElement {
     queryKey: ['customers', 'companies', 'kanban-quick-deal', `scope:${scopeVersion}`],
     staleTime: 300_000,
     enabled: canManageDeals && canViewCompanies,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const call = await apiCall<{ items?: Array<{ id?: unknown; display_name?: unknown }> }>(
         '/api/customers/companies?page=1&pageSize=100&sortField=display_name&sortDir=asc',
+        { signal },
       )
       if (!call.ok) return []
       const items = Array.isArray(call.result?.items) ? call.result!.items! : []
@@ -614,25 +621,11 @@ export default function DealsKanbanPage(): React.ReactElement {
     },
   })
 
-  const stagesQuery = useQuery<PipelineStageRecord[]>({
-    queryKey: ['customers', 'pipeline-stages', `scope:${scopeVersion}`, `pipeline:${selectedPipelineId}`],
+  const stagesQuery = useQuery({
+    ...pipelineStagesQueryOptions<PipelineStageRecord>(scopeVersion, selectedPipelineId, {
+      errorMessage: translateWithFallback(t, 'customers.deals.pipeline.loadError', 'Failed to load stages.'),
+    }),
     enabled: !!selectedPipelineId,
-    staleTime: 30_000,
-    queryFn: async () => {
-      if (!selectedPipelineId) return []
-      const payload = await readApiResultOrThrow<{ items: PipelineStageRecord[] }>(
-        `/api/customers/pipeline-stages?pipelineId=${encodeURIComponent(selectedPipelineId)}`,
-        undefined,
-        {
-          errorMessage: translateWithFallback(
-            t,
-            'customers.deals.pipeline.loadError',
-            'Failed to load stages.',
-          ),
-        },
-      )
-      return payload?.items ?? []
-    },
   })
 
   // Per-lane "Show more" state. Each lane's first 25 are loaded via useQueries; subsequent pages are
@@ -644,8 +637,9 @@ export default function DealsKanbanPage(): React.ReactElement {
   const filterSignature = React.useMemo(
     () => ({
       pipelineId: selectedPipelineId,
-      search: search.trim(),
-      status: statusFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
+      search: debouncedSearch,
+      dealType: JSON.stringify(dealTypeParams),
+      status: JSON.stringify(statusFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))),
       owners: ownerFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
       people: peopleFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
       companies: companyFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
@@ -653,7 +647,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       closeTo: closeDateFilter.to ?? '',
       currency: currencyFilter ?? '',
     }),
-    [selectedPipelineId, search, statusFilters, ownerFilters, peopleFilters, companyFilters, closeDateFilter, currencyFilter],
+    [selectedPipelineId, debouncedSearch, dealTypeParams, statusFilters, ownerFilters, peopleFilters, companyFilters, closeDateFilter, currencyFilter],
   )
 
   // Aggregate query — gives accurate per-stage counts + totals (in base currency) across the entire pipeline,
@@ -667,6 +661,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       `pipeline:${selectedPipelineId ?? 'none'}`,
       `search:${filterSignature.search}`,
       `status:${filterSignature.status}`,
+      `dealType:${filterSignature.dealType}`,
       `owners:${filterSignature.owners}`,
       `people:${filterSignature.people}`,
       `companies:${filterSignature.companies}`,
@@ -674,9 +669,9 @@ export default function DealsKanbanPage(): React.ReactElement {
     ],
     enabled: !!selectedPipelineId,
     staleTime: 30_000,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!selectedPipelineId) return null
-      const params = new URLSearchParams()
+      const params = new URLSearchParams(dealTypeParams)
       params.set('pipelineId', selectedPipelineId)
       if (filterSignature.search.length) params.set('search', filterSignature.search)
       for (const status of statusFilters) params.append('status', status)
@@ -687,6 +682,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       if (closeDateFilter.to) params.set('expectedCloseAtTo', closeDateFilter.to)
       const call = await apiCall<StageAggregateResponse>(
         `/api/customers/deals/aggregate?${params.toString()}`,
+        { signal },
       )
       return call.ok ? call.result ?? null : null
     },
@@ -712,7 +708,7 @@ export default function DealsKanbanPage(): React.ReactElement {
     return map
   }, [aggregateQuery.data])
 
-  const stagesData = stagesQuery.data ?? []
+  const stagesData = selectedPipelineId ? stagesQuery.data ?? [] : []
   const aggregateData = aggregateQuery.data
 
   // Pre-compute the lane shape from stages + aggregate so unassigned cards still show up if any
@@ -742,6 +738,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       `pipeline:${filterSignature.pipelineId ?? 'none'}`,
       `search:${filterSignature.search}`,
       `status:${filterSignature.status}`,
+      `dealType:${filterSignature.dealType}`,
       `owners:${filterSignature.owners}`,
       `people:${filterSignature.people}`,
       `companies:${filterSignature.companies}`,
@@ -751,26 +748,25 @@ export default function DealsKanbanPage(): React.ReactElement {
     ],
     [scopeVersion, activeOrgId, filterSignature, apiSort],
   )
-  const paginationGeneration = React.useRef(0)
+  const paginationController = React.useRef<AbortController | null>(null)
 
   React.useEffect(() => {
-    paginationGeneration.current += 1
+    paginationController.current = new AbortController()
     setExtraCardsByStage({})
     setLoadingMoreByStage({})
-    return () => {
-      paginationGeneration.current += 1
-    }
+    return () => paginationController.current?.abort()
   }, [laneQueryKey])
 
   const laneQueries = useQueries({
+    combine: combineLaneQueries,
     queries: lanes.map((stage) => {
       return {
         queryKey: [...laneQueryKey, `stage:${stage.id}`],
         enabled: !!selectedPipelineId,
         staleTime: 30_000,
-        queryFn: async () => {
+        queryFn: async ({ signal }: { signal: AbortSignal }) => {
           if (!selectedPipelineId) return { items: [] as DealApiRecord[], total: 0 }
-          const params = new URLSearchParams()
+          const params = new URLSearchParams(dealTypeParams)
           params.set('page', '1')
           params.set('pageSize', String(LANE_PAGE_SIZE))
           params.set('pipelineId', selectedPipelineId)
@@ -787,7 +783,7 @@ export default function DealsKanbanPage(): React.ReactElement {
           if (currencyFilter) params.set('valueCurrency', currencyFilter)
           const payload = await readApiResultOrThrow<{ items?: DealApiRecord[]; total?: number }>(
             `/api/customers/deals?${params.toString()}`,
-            undefined,
+            { signal },
             {
               errorMessage: translateWithFallback(
                 t,
@@ -803,45 +799,42 @@ export default function DealsKanbanPage(): React.ReactElement {
     }),
   })
 
-  const laneState = React.useMemo(() => {
-    const dealsByStage = new Map<string, DealCardData[]>()
-    const stageIdByDealId = new Map<string, string>()
-    const allDeals: DealCardData[] = []
-    let total = 0
-    laneQueries.forEach((query, idx) => {
-      const stage = lanes[idx]
-      if (!stage) return
-      const firstPage = query.data?.items ?? []
-      const extra = extraCardsByStage[stage.id] ?? []
-      // Merge first page + appended pages, deduping by id (in case of races/optimistic moves)
-      const seen = new Set<string>()
-      const merged: DealApiRecord[] = []
-      for (const item of [...firstPage, ...extra]) {
-        if (!item.id || seen.has(item.id)) continue
-        seen.add(item.id)
-        merged.push(item)
-      }
-      const list: DealCardData[] = []
-      for (const item of merged) {
-        const mapped = mapDealRecord(item, fallbackTitle)
-        if (!mapped) continue
-        list.push(mapped)
-        const stageId =
-          typeof item.pipeline_stage_id === 'string' && item.pipeline_stage_id.trim().length
-            ? item.pipeline_stage_id
-            : '__unassigned'
-        stageIdByDealId.set(mapped.id, stageId)
-        allDeals.push(mapped)
-      }
-      dealsByStage.set(stage.id, list)
-      total += list.length
-    })
-    return { dealsByStage, stageIdByDealId, allDeals, total }
-  }, [laneQueries, lanes, fallbackTitle, extraCardsByStage])
+  // React Query shares unchanged pages. Cache only the latest append for each live
+  // page so loading one lane does not map and sort the cards in every other lane.
+  const cardsForLane = React.useMemo(() => {
+    const cache = new WeakMap<LanePage, ReturnType<typeof projectLane>>()
+    return (page: LanePage, extra: DealApiRecord[] | undefined) => {
+      const current = cache.get(page)
+      if (current && current.extra === extra) return current
+      const next = projectLane(page.items, extra, fallbackTitle, ownerNamesById, sortBy)
+      cache.set(page, next)
+      return next
+    }
+  }, [fallbackTitle, ownerNamesById, sortBy])
 
-  const rawDeals = laneState.allDeals
-  const stageIdByDealId = laneState.stageIdByDealId
-  const total = aggregateData?.perStage?.reduce((sum, row) => sum + row.count, 0) ?? laneState.total
+  const laneState = React.useMemo(() => {
+    const sortedDealsByStage = new Map<string, DealCardData[]>()
+    const stageIdByDealId = new Map<string, string>()
+    const deals: DealCardData[] = []
+    const loadedDealTypes = new Set<string>()
+    laneQueries.forEach(({ data }, idx) => {
+      const stage = lanes[idx]
+      if (!stage || !data) return
+      const { cards, sorted } = cardsForLane(data, extraCardsByStage[stage.id])
+      sortedDealsByStage.set(stage.id, sorted)
+      for (const card of cards) {
+        const type = card.record?.deal_type
+        if (typeof type === 'string' && type) loadedDealTypes.add(type)
+        const id = card.record?.pipeline_stage_id
+        stageIdByDealId.set(card.id, typeof id === 'string' && id.trim() ? id : '__unassigned')
+        deals.push(card)
+      }
+    })
+    return { sortedDealsByStage, stageIdByDealId, deals, loadedDealTypes }
+  }, [laneQueries, lanes, cardsForLane, extraCardsByStage])
+
+  const { deals, sortedDealsByStage, stageIdByDealId } = laneState
+  const total = aggregateData?.perStage?.reduce((sum, row) => sum + row.count, 0) ?? deals.length
 
   /**
    * Sum of `totalInBaseCurrency` across every visible lane — gives the operator one
@@ -883,49 +876,6 @@ export default function DealsKanbanPage(): React.ReactElement {
     }
   }, [aggregateData])
 
-  const deals = React.useMemo(() => {
-    if (ownerNamesById.size === 0) return rawDeals
-    return rawDeals.map((deal) => {
-      if (!deal.owner) return deal
-      const resolvedLabel = ownerNamesById.get(deal.owner.userId)
-      if (!resolvedLabel || resolvedLabel === deal.owner.label) return deal
-      return { ...deal, owner: { ...deal.owner, label: resolvedLabel } }
-    })
-  }, [ownerNamesById, rawDeals])
-
-  const dealsByStage = React.useMemo(() => {
-    const map = new Map<string, DealCardData[]>()
-    if (ownerNamesById.size === 0) {
-      for (const [stageId, list] of laneState.dealsByStage) map.set(stageId, list)
-      return map
-    }
-    for (const [stageId, list] of laneState.dealsByStage) {
-      map.set(
-        stageId,
-        list.map((deal) => {
-          if (!deal.owner) return deal
-          const resolvedLabel = ownerNamesById.get(deal.owner.userId)
-          if (!resolvedLabel || resolvedLabel === deal.owner.label) return deal
-          return { ...deal, owner: { ...deal.owner, label: resolvedLabel } }
-        }),
-      )
-    }
-    return map
-  }, [laneState.dealsByStage, ownerNamesById])
-
-  // Pre-sort each lane's deals once per data/sort change. This keeps the array reference
-  // stable across page re-renders (e.g. drag-start, filter changes that don't touch this
-  // lane), so Lane.memo's `prev.deals !== next.deals` check stays cheap — without this
-  // the inline `sortDeals(...)` in the JSX allocated a new array every render and busted
-  // every Lane's memo, cascading reconciliation through every memoized DealCard.
-  const sortedDealsByStage = React.useMemo(() => {
-    const map = new Map<string, DealCardData[]>()
-    for (const [stageId, list] of dealsByStage) {
-      map.set(stageId, sortDeals(list, sortBy))
-    }
-    return map
-  }, [dealsByStage, sortBy])
-
   const handleLoadMoreInLane = React.useCallback(
     async (stageId: string) => {
       if (!selectedPipelineId) return
@@ -933,10 +883,11 @@ export default function DealsKanbanPage(): React.ReactElement {
       // Page 1 = first 25 (initial useQueries fetch). Subsequent pages come from extraCardsByStage.
       const already = extraCardsByStage[stageId]?.length ?? 0
       const nextPage = Math.floor((LANE_PAGE_SIZE + already) / LANE_PAGE_SIZE) + 1
-      const requestGeneration = paginationGeneration.current
+      const signal = paginationController.current?.signal
+      if (!signal || signal.aborted) return
       setLoadingMoreByStage((prev) => ({ ...prev, [stageId]: true }))
       try {
-        const params = new URLSearchParams()
+        const params = new URLSearchParams(dealTypeParams)
         params.set('page', String(nextPage))
         params.set('pageSize', String(LANE_PAGE_SIZE))
         params.set('pipelineId', selectedPipelineId)
@@ -955,15 +906,18 @@ export default function DealsKanbanPage(): React.ReactElement {
         if (currencyFilter) params.set('valueCurrency', currencyFilter)
         const call = await apiCall<{ items?: DealApiRecord[] }>(
           `/api/customers/deals?${params.toString()}`,
+          { signal },
         )
-        if (requestGeneration !== paginationGeneration.current || !call.ok) return
+        if (signal.aborted || !call.ok) return
         const items = Array.isArray(call.result?.items) ? (call.result!.items as DealApiRecord[]) : []
         setExtraCardsByStage((prev) => ({
           ...prev,
           [stageId]: [...(prev[stageId] ?? []), ...items],
         }))
+      } catch (error) {
+        if (!signal.aborted) throw error
       } finally {
-        if (requestGeneration === paginationGeneration.current) {
+        if (!signal.aborted) {
           setLoadingMoreByStage((prev) => {
             const next = { ...prev }
             delete next[stageId]
@@ -977,6 +931,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       loadingMoreByStage,
       extraCardsByStage,
       filterSignature.search,
+      dealTypeParams,
       statusFilters,
       ownerFilters,
       peopleFilters,
@@ -1006,7 +961,10 @@ export default function DealsKanbanPage(): React.ReactElement {
     queryClient
       .invalidateQueries({ queryKey: ['customers', 'deals', 'kanban-aggregate'] })
       .catch(() => {})
-    // Clear appended pages — they'll be re-fetched on demand by the user
+    // Do not append a response from before a mutation to the refreshed board.
+    paginationController.current?.abort()
+    paginationController.current = new AbortController()
+    setLoadingMoreByStage({})
     setExtraCardsByStage({})
   }, [queryClient])
 
@@ -1739,20 +1697,48 @@ export default function DealsKanbanPage(): React.ReactElement {
     setCustomizeOpen(true)
   }, [])
 
-  // "Reset to default" must clear every filter chip the operator may have set, otherwise
-  // the menu copy ("Clear filters and restore columns") is a lie. Previously only the
-  // status filter and sort were reset, which left the operator confused when other chips
-  // (pipeline, owner, people, companies, close date, currency, search) stayed populated.
-  const handleResetView = React.useCallback(() => {
+  const hasActiveFilters = React.useMemo(
+    () => (
+      statusFilters.length > 0
+      || dealTypeParams.length > 0
+      || currencyFilter !== null
+      || ownerFilters.length > 0
+      || peopleFilters.length > 0
+      || companyFilters.length > 0
+      || Boolean(closeDateFilter.from || closeDateFilter.to)
+      || search.trim().length > 0
+    ),
+    [
+      statusFilters,
+      dealTypeParams,
+      currencyFilter,
+      ownerFilters,
+      peopleFilters,
+      companyFilters,
+      closeDateFilter,
+      search,
+    ],
+  )
+
+  const handleClearFilters = React.useCallback(() => {
     setStatusFilters([])
+    setDealTypeFilter({ mode: 'all' })
     setOwnerFilters([])
     setPeopleFilters([])
     setCompanyFilters([])
     setCloseDateFilter({ from: null, to: null })
     setCurrencyFilter(null)
     setSearch('')
-    setSortBy(DEFAULT_SORT)
   }, [])
+
+  // "Reset to default" must clear every filter chip the operator may have set, otherwise
+  // the menu copy ("Clear filters and restore columns") is a lie. Previously only the
+  // status filter and sort were reset, which left the operator confused when other chips
+  // (pipeline, owner, people, companies, close date, currency, search) stayed populated.
+  const handleResetView = React.useCallback(() => {
+    handleClearFilters()
+    setSortBy(DEFAULT_SORT)
+  }, [handleClearFilters])
 
   const stageLabelById = React.useMemo(() => {
     const map = new Map<string, string>()
@@ -1795,12 +1781,8 @@ export default function DealsKanbanPage(): React.ReactElement {
 
   const handleDialogCreated = React.useCallback(() => {
     invalidateKanbanData()
-    queryClient
-      .invalidateQueries({
-        queryKey: ['customers', 'pipeline-stages', `scope:${scopeVersion}`, `pipeline:${selectedPipelineId}`],
-      })
-      .catch(() => {})
-  }, [invalidateKanbanData, scopeVersion, selectedPipelineId])
+    void queryClient.invalidateQueries({ queryKey: ['customers', 'pipeline-stages', `scope:${scopeVersion}`] })
+  }, [invalidateKanbanData, queryClient, scopeVersion])
 
   const updateDealStatus = React.useCallback(
     async (dealId: string, status: 'win' | 'lost') => {
@@ -1816,7 +1798,7 @@ export default function DealsKanbanPage(): React.ReactElement {
                 {
                   method: 'PUT',
                   headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ id: dealId, status }),
+                  body: JSON.stringify({ id: dealId, status: canonicalDealStatus(status, vocabulary) }),
                 },
                 {
                   errorMessage: translateWithFallback(
@@ -1861,7 +1843,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         setPendingDealId(null)
       }
     },
-    [deals, invalidateKanbanData, retryDealMutation, runDealMutation, t],
+    [deals, invalidateKanbanData, retryDealMutation, runDealMutation, t, vocabulary],
   )
 
   const deleteDeal = React.useCallback(
@@ -2269,6 +2251,7 @@ export default function DealsKanbanPage(): React.ReactElement {
             valueAmount: deal.valueAmount,
             valueCurrency: deal.valueCurrency,
             probability: deal.probability,
+            dealType: typeof deal.record?.deal_type === 'string' ? deal.record.deal_type : null,
             expectedCloseAt: deal.expectedCloseAt,
             ownerUserId: deal.owner?.userId,
           },
@@ -2440,8 +2423,8 @@ export default function DealsKanbanPage(): React.ReactElement {
 
   // Async loaders for entity-filter popovers (Owner / People / Companies)
   const loadOwnerOptions = React.useCallback(
-    async (query: string, _signal: AbortSignal): Promise<EntityFilterOption[]> => {
-      const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId, staffEnabled })
+    async (query: string, signal: AbortSignal): Promise<EntityFilterOption[]> => {
+      const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId, staffEnabled, signal })
       const opts: EntityFilterOption[] = items
         .filter((user) => !!user.userId && !!user.displayName)
         .map((user) => ({ value: user.userId!, label: user.displayName! }))
@@ -2519,6 +2502,13 @@ export default function DealsKanbanPage(): React.ReactElement {
   const leadingChipsNode = (
     <>
       <StatusFilterPopover values={statusFilters} onApply={setStatusFilters} canReadDictionary={canViewPeople} />
+      {hasFeature(features, 'customers.deals.view') && (
+        <DealTypeFilterPopover
+          value={dealTypeFilter}
+          onApply={setDealTypeFilter}
+          loadedTokens={laneState.loadedDealTypes}
+        />
+      )}
       <PipelineFilterPopover
         pipelines={pipelineFilterOptions}
         selectedPipelineId={selectedPipelineId}
@@ -2764,6 +2754,16 @@ export default function DealsKanbanPage(): React.ReactElement {
           leadingChips={leadingChipsNode}
           chips={filterChips}
           sortNode={sortNode}
+          clearAction={hasActiveFilters ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleClearFilters}
+            >
+              {translateWithFallback(t, 'customers.deals.kanban.filter.clearAll', 'Clear filters')}
+            </Button>
+          ) : null}
           onChipClick={handleChipClick}
         />
 
@@ -2811,7 +2811,7 @@ export default function DealsKanbanPage(): React.ReactElement {
               Each gutter sized exactly to the 36px arrow button — no extra padding/gap so the
               scroller keeps as much horizontal room as possible (= more lanes fit). The buttons
               are absolute inside the gutter so they never overlap card content. */}
-          <div className="flex items-stretch">
+          <div className="isolate flex items-stretch">
             {/*
               Lane rail reads as an elevated tab over the kanban scroller (round-2 UX item 31,
               revised): `bg-card shadow-lg` gives it a real surface and a soft drop-shadow;
@@ -2995,6 +2995,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       </PageBody>
 
       <QuickDealDialog
+        vocabulary={vocabulary}
         open={canManageDeals && !!quickDealContext}
         context={quickDealContext}
         onClose={() => setQuickDealContext(null)}

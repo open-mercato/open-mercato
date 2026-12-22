@@ -2,6 +2,11 @@
 
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createOptimisticLockGuardService } from '@open-mercato/shared/lib/crud/optimistic-lock'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryMetricPoint,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import { PUT } from '../route'
 
@@ -138,5 +143,39 @@ describe('workflows definition PUT optimistic locking', () => {
     const res = await PUT(request(null, { workflowName: 'X' }) as never, context as never)
     expect(res.status).toBe(200)
     expect(mockEm.flush).toHaveBeenCalled()
+  })
+
+  it('emits exactly one om.crud.conflict counter through the legacy validateCrudMutationGuard code-workflow branch', async () => {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+    try {
+      const codeContext = { params: Promise.resolve({ id: 'code:flow' }) }
+      const res = await PUT(request(STALE_VERSION, { workflowName: 'X' }) as never, codeContext as never)
+      expect(res.status).toBe(409)
+      const body = await res.json()
+      expect(body.code).toBe('optimistic_lock_conflict')
+      expect(mockEm.flush).not.toHaveBeenCalled()
+      expect(points).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'optimistic_lock', path: 'crud', 'resource.kind': 'workflows.definition' },
+        },
+      ])
+    } finally {
+      resetTelemetryRuntime()
+    }
   })
 })

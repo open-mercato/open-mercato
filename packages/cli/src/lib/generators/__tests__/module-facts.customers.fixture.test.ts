@@ -18,11 +18,24 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
 
   it('locks the source-derived customers entity surface in colon-form ids', () => {
     expect(facts.module).toBe('customers')
-    // 26 since the email conversation-share feature added
-    // `CustomerEmailConversationShare` (the read grant backing owner-controlled
-    // conversation sharing). Bump deliberately: this guard exists to make an
-    // entity-surface change visible, not to be silenced.
-    expect(facts.entities).toHaveLength(26)
+    // +2: CRM email thread summary added `CustomerEmailThreadSummary` (the stored
+    // AI summary) and `CustomerEmailThreadSummaryEpoch` (the per-tenant erasure epoch).
+    expect(facts.entities).toHaveLength(30)
+    expect(facts.entities).toContainEqual(expect.objectContaining({
+      id: 'customers:customer_email_thread_summary',
+      class: 'CustomerEmailThreadSummary',
+      table: 'customer_email_thread_summaries',
+    }))
+    expect(facts.entities).toContainEqual(expect.objectContaining({
+      id: 'customers:customer_email_thread_summary_epoch',
+      class: 'CustomerEmailThreadSummaryEpoch',
+      table: 'customer_email_thread_summary_epochs',
+    }))
+    expect(facts.entities).toContainEqual(expect.objectContaining({
+      id: 'customers:customer_company_identifier',
+      class: 'CustomerCompanyIdentifier',
+      table: 'customer_company_identifiers',
+    }))
     expect(facts.entities.every((entity) => entity.id.startsWith('customers:'))).toBe(true)
     expect(facts.entities[0]).toMatchObject({ id: 'customers:customer_entity' })
     for (const entity of facts.entities) {
@@ -32,19 +45,21 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
   })
 
   it('locks customers events, acl, search, and notification surfaces', () => {
-    // 50 since #5114 added `customers.person.company_assignment.detached` — the profile-only
-    // sibling of the person_company_link CRUD events. Bump deliberately: this guard exists to
-    // make an event-surface change visible, not to be silenced.
-    //
-    // 51 since the email conversation-share feature added
-    // `customers.email.conversation_visibility_changed` (audit trail for the
-    // owner-controlled share/un-share act), and 22 ACL features since it added
-    // `customers.email.share_conversation` (owner-scoped: it only ever lets you
-    // share your OWN conversation, so the existing `customers.*` admin wildcard
-    // grants no escalation).
-    expect(facts.events).toHaveLength(51)
-    expect(facts.aclFeatures).toHaveLength(23)
+    expect(facts.events).toHaveLength(54)
+    expect(facts.events.map((event) => event.id)).toEqual(expect.arrayContaining([
+      'customers.company_identifier.created',
+      'customers.company_identifier.updated',
+      'customers.company_identifier.deleted',
+    ]))
+    // +1: CRM email thread summary added `customers.email.summarize` (generating a
+    // summary; reading a stored one needs only `customers.interactions.view`).
+    expect(facts.aclFeatures).toHaveLength(24)
+    expect(facts.aclFeatures).toContain('customers.email.summarize')
     expect(facts.aclFeatures).toContain('sales.reopen')
+    // `customers:customer_entity` and `customers:customer_interaction` are policy-only
+    // (`enabled: false`) entries added for #11831 search field policies.
+    // `customers:customer_email_thread_summary` and its `_epoch` sibling are also
+    // `enabled: false`: stored AI summaries are deliberately kept out of search.
     expect(facts.searchEntities).toEqual([
       'customers:customer_person_profile',
       'customers:customer_company_profile',
@@ -52,6 +67,11 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'customers:customer_deal',
       'customers:customer_activity',
       'customers:customer_todo_link',
+      'customers:customer_company_identifier',
+      'customers:customer_email_thread_summary',
+      'customers:customer_email_thread_summary_epoch',
+      'customers:customer_entity',
+      'customers:customer_interaction',
     ])
     expect(facts.notifications).toEqual(['customers.deal.won', 'customers.deal.lost'])
   })
@@ -61,8 +81,10 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'seed-dictionaries',
       'seed-examples',
       'seed-stresstest',
+      'seed-perf',
       'interactions:backfill',
       'phone-digests:backfill',
+      'lookup-hashes:backfill',
     ])
     expect(facts.hostTokens.tableIds).toEqual([
       'customers.companies.list',
@@ -72,6 +94,14 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
     ])
     expect(facts.hostTokens.entityIds).toEqual(['customers:customer_entity'])
     expect(facts.diTokens).toEqual([])
+  })
+
+  it('exposes the pipeline deal card as a bound component override target', () => {
+    expect(facts.extensionSurfaces?.hosts.find((host) => host.id === 'section:customers.deals.pipelineCard')).toMatchObject({
+      family: 'component-handle',
+      resolution: 'exact',
+      bound: true,
+    })
   })
 
   it('omits API route auth and warns when no module registry is provided', () => {

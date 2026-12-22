@@ -78,6 +78,14 @@ describe('useScheduleFormState seeding (#5940)', () => {
     jest.useRealTimers()
   })
 
+  it('preserves the exported visibility state and setter for existing consumers', () => {
+    const editData = presetCreateData({ id: 'existing-activity', visibility: 'public' })
+    const { result } = renderHook(() => useScheduleFormState({ open: true, editData }))
+    expect(result.current.visibility).toBe('public')
+    act(() => result.current.setVisibility('team'))
+    expect(result.current.visibility).toBe('team')
+  })
+
   it('treats an empty id as create mode instead of seeding the opening moment', () => {
     const editData = presetCreateData()
     const { result } = renderHook(() => useScheduleFormState({ open: true, editData }))

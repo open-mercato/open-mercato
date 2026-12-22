@@ -19,10 +19,11 @@ jest.mock('@open-mercato/shared/lib/search/tokenLookup', () => ({
 
 const mockEm = { getKysely: jest.fn(() => ({})) }
 const auth = { tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' }
+const mockUserHasCheckoutFeature = jest.fn(async () => true)
 
 jest.mock('../../helpers', () => ({
   requireAdminContext: jest.fn(async () => ({ auth, container: {}, em: mockEm, commandBus: {} })),
-  userHasCheckoutFeature: jest.fn(async () => true),
+  userHasCheckoutFeature: (...args: unknown[]) => mockUserHasCheckoutFeature(...(args as [])),
   handleCheckoutRouteError: (error: unknown) => {
     throw error
   },
@@ -41,6 +42,7 @@ function capturedWhere(): Record<string, unknown> {
 describe('GET /api/checkout/transactions', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockUserHasCheckoutFeature.mockResolvedValue(true)
     mockFindAndCountWithDecryption.mockResolvedValue([[], 0])
     mockFindWithDecryption.mockResolvedValue([])
     mockFindEntityIdsBySearchTokens.mockResolvedValue({ matched: false, reason: 'no-tokens' } as never)
@@ -108,6 +110,71 @@ describe('GET /api/checkout/transactions', () => {
       tenantId: 'tenant-1',
       status: 'completed',
       linkId: 'link-1',
+    })
+  })
+
+  it('does not query PII columns or search tokens for non-UUID searches when caller lacks checkout.viewPii', async () => {
+    mockUserHasCheckoutFeature.mockResolvedValueOnce(false)
+
+    const response = await GET(makeRequest({ search: 'ada@example.com' }))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body).toEqual({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 25,
+      totalPages: 1,
+      canViewPii: false,
+    })
+    expect(mockFindEntityIdsBySearchTokens).not.toHaveBeenCalled()
+    expect(mockFindAndCountWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('allows exact transaction UUID search without touching PII predicates when caller lacks checkout.viewPii', async () => {
+    const id = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
+    mockUserHasCheckoutFeature.mockResolvedValueOnce(false)
+    mockFindAndCountWithDecryption.mockResolvedValueOnce([
+      [
+        {
+          id,
+          linkId: 'link-1',
+          status: 'completed',
+          paymentStatus: 'captured',
+          amount: '49.99',
+          currencyCode: 'USD',
+          email: 'ada@example.com',
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          phone: '+15551234567',
+          customerData: { email: 'ada@example.com' },
+        },
+      ],
+      1,
+    ])
+
+    const response = await GET(makeRequest({ search: id, status: 'completed', linkId: 'link-1' }))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(mockFindEntityIdsBySearchTokens).not.toHaveBeenCalled()
+    expect(capturedWhere()).toEqual({
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+      status: 'completed',
+      linkId: 'link-1',
+      id,
+    })
+    expect(body.canViewPii).toBe(false)
+    expect(body.items).toHaveLength(1)
+    expect(body.items[0]).toMatchObject({
+      id,
+      email: null,
+      firstName: null,
+      lastName: null,
+      phone: null,
+      customerData: null,
     })
   })
 })

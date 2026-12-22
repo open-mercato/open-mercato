@@ -44,12 +44,13 @@ import { CrudForm, type CrudField } from '../CrudForm'
 
 describe('CrudForm required marker from injection widget metadata', () => {
   const fields: CrudField[] = [
+    { id: 'firstName', label: 'First name', type: 'text', required: true },
     { id: 'name', label: 'Name', type: 'text' },
     { id: 'description', label: 'Description', type: 'text' },
   ]
 
   it('renders a required marker on fields declared in an active widget requiredFields', () => {
-    const { container } = renderWithProviders(
+    const { container, getByRole } = renderWithProviders(
       <CrudForm
         title="Form"
         fields={fields}
@@ -70,6 +71,9 @@ describe('CrudForm required marker from injection widget metadata', () => {
     expect(descriptionMarker).not.toBeNull()
     expect(descriptionMarker?.textContent).toContain('*')
     expect(nameMarker).toBeNull()
+    expect(getByRole('textbox', { name: /First name/ })).toBeRequired()
+    expect(getByRole('textbox', { name: /Description/ })).toBeRequired()
+    expect(getByRole('textbox', { name: 'Name' })).not.toBeRequired()
   })
 
   it('passes the active widget requiredFields to custom group components via requiredFieldIds', () => {

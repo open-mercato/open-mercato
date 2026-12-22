@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { VALID_PRESET_IDS } from './starter-presets.js'
 
 const sharedRoot = fileURLToPath(new URL('../../agentic/shared/', import.meta.url))
 const sourceHarness = path.join(sharedRoot, 'ai', 'harness')
@@ -2359,7 +2360,7 @@ test('family 12: source-reference applicability follows real starter presets and
   const records = projectedInventory().records
   const byId = new Map(records.map((record) => [record.referenceId, record]))
   const record = recordIn(records, DESIGN_IMPLEMENTATION_REFERENCE)
-  assert.deepEqual(record.presets, ['classic', 'crm', 'empty', 'wms'])
+  assert.deepEqual(record.presets, [...VALID_PRESET_IDS].sort((left, right) => left.localeCompare(right)))
   assert.deepEqual(record.tiers, ['core'])
 
   const root = stageExampleApp()
@@ -2370,7 +2371,9 @@ test('family 12: source-reference applicability follows real starter presets and
       appRoot: root,
       routedOwners: new Set([DESIGN_OWNER]),
     }
-    assert.equal(evaluator.resolveSourceReference({ ...common, preset: 'classic', tiers: ['core'] }).violation, undefined)
+    for (const preset of ['classic', 'wms-inventory']) {
+      assert.equal(evaluator.resolveSourceReference({ ...common, preset, tiers: ['core'] }).violation, undefined)
+    }
 
     const presetNarrowed = { ...record, presets: ['crm'] }
     const wrongPreset = evaluator.resolveSourceReference({

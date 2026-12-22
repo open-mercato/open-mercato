@@ -35,10 +35,13 @@ const container = {
       }
     }
     if (name === 'em') {
-      return { fork: () => ({ find: jest.fn().mockResolvedValue([]), findOne: jest.fn().mockResolvedValue(suggestionRow), count: emCountMock }) }
+      return {
+        fork: () => ({ find: jest.fn().mockResolvedValue([]), findOne: jest.fn().mockResolvedValue(suggestionRow), count: emCountMock }),
+        find: jest.fn(async () => [{ id: organizationId, descendantIds: [] }]),
+      }
     }
     if (name === 'decisionModelService') return { getAvailability: () => ({ provider: 'p', model: 'm' }) }
-    if (name === 'rbacService') return { userHasAllFeatures: userHasAllFeaturesMock }
+    if (name === 'rbacService') return { userHasAllFeatures: userHasAllFeaturesMock, loadAcl: jest.fn(async () => ({ isSuperAdmin: false, features: [], organizations: null })) }
     if (name === 'commandBus') return { execute: executeMock }
     throw new Error(`Unexpected resolve: ${name}`)
   }),

@@ -104,6 +104,7 @@ function createCtx() {
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'dataEngine') return { indexSync: jest.fn() }
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         return null
       },
     } as unknown as AwilixContainer,

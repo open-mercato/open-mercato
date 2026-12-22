@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Check, Copy, X } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -38,7 +38,7 @@ function ModuleDoctorCommand() {
       await navigator.clipboard.writeText(DOCTOR_COMMAND)
       flash(t('configs.modules.commandCopied'), 'success')
     } catch (error) {
-      getTelemetryRuntime()?.reportError(error, { module: 'configs', code: 'configs.module_doctor_copy_failed' })
+      reportTelemetryError(error, { module: 'configs', code: 'configs.module_doctor_copy_failed' })
       flash(t('configs.modules.copyFailed'), 'error')
     }
   }

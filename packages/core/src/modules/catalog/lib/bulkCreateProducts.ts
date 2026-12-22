@@ -15,6 +15,7 @@ import {
 } from './bulkCreateCheckpoint'
 
 export const CATALOG_PRODUCT_BULK_CREATE_QUEUE = 'catalog-product-bulk-create'
+export const CATALOG_PRODUCT_BULK_CREATE_JOB_TYPE = 'catalog:product-bulk-create'
 
 export { getCatalogQueue } from './catalogQueue'
 
@@ -124,7 +125,19 @@ export async function createCatalogProductsWithProgress(params: {
   const checkpointInterval = readCheckpointInterval(existingJob?.meta)
   const startIndex = priorCheckpoint.lastCompletedRowIndex + 1
 
-  await progressService.startJob(progressJobId, progressContext)
+  const startedJob = await progressService.startJob(progressJobId, progressContext)
+  if (
+    startedJob?.status === 'completed'
+    || startedJob?.status === 'cancelled'
+    || startedJob?.status === 'failed'
+  ) {
+    return {
+      createdCount: priorCheckpoint.createdCount,
+      failedCount: priorCheckpoint.failedCount,
+      createdIds: [...priorCheckpoint.createdIds],
+      failedItems: [...priorCheckpoint.failedItems],
+    }
+  }
 
   // Batch pre-validation: fail rows referencing an already-taken sku or handle before ever
   // calling the command, saving a DB round-trip for rows that are provably invalid up front.

@@ -76,7 +76,11 @@ function collectReference(
 
 function resolveScope(ctx: IntegrityRuleContext): ReferenceResolverScope | null {
   if (!ctx.scope?.tenantId || !ctx.scope.organizationId) return null
-  return { tenantId: ctx.scope.tenantId, organizationId: ctx.scope.organizationId }
+  return {
+    tenantId: ctx.scope.tenantId,
+    organizationId: ctx.scope.organizationId,
+    ...(ctx.scope.principal ? { principal: ctx.scope.principal } : {}),
+  }
 }
 
 function isReferenceResolver(value: unknown): value is AgentReferenceResolver {

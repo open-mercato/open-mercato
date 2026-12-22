@@ -14,6 +14,7 @@ Open Mercato relies on PostgreSQL connection pooling to avoid "too many clients"
 - `DB_POOL_MAX` — Maximum connections in the pool (default: `20`)
 - `DB_POOL_IDLE_TIMEOUT` — Idle timeout in milliseconds before a connection is released (default: `30000`)
 - `DB_POOL_ACQUIRE_TIMEOUT` — Acquire timeout in milliseconds when waiting for a connection (default: `60000`)
+- `UV_THREADPOOL_SIZE` — Node.js libuv worker thread pool size (default: `16` in the production Docker image and `compose.fullapp.yml`; Node.js default when unset is `4`). Under concurrent browser page loads, static-asset `fs`/`zlib` work can saturate a 4-thread pool and starve `dns.lookup()` inside `pg.Client.connect()` past `DB_POOL_ACQUIRE_TIMEOUT`. Set `UV_THREADPOOL_SIZE=16` on non-Docker production hosts as well.
 
 ### Recommended Settings
 
@@ -42,6 +43,20 @@ The native monorepo dev runtime can start multiple PostgreSQL-backed processes a
 `DB_POOL_MAX=20` is now the conservative default for local and general development. If your deployment previously relied on the older implicit default of `50`, set `DB_POOL_MAX` explicitly based on your real concurrency and PostgreSQL `max_connections` budget.
 
 If you continue to hit connection limits, verify that background workers and migrations use the same pool settings, and confirm that your database `max_connections` value comfortably exceeds the aggregate pool size across all applications connecting to it.
+
+### Database Session Time Zone
+
+By default each connection uses the PostgreSQL server's `TimeZone` setting. Set `OM_DB_DEFAULT_TIMEZONE` to an IANA zone name to pin it for every connection the platform opens: the application pool, workers, the scheduler, CLI migrations, the events bridge and pgvector.
+
+```bash
+OM_DB_DEFAULT_TIMEZONE=Europe/Warsaw
+```
+
+- Stored values are not affected: every timestamp column is `timestamptz` and is read and written as UTC.
+- SQL that depends on the session zone is affected: `date_trunc` day and week buckets on dashboards, `CURRENT_DATE` comparisons such as overdue deals, and `::date` casts. Choose the zone your reports should use before enabling it on an existing deployment.
+- An invalid value stops connection setup with an error naming `OM_DB_DEFAULT_TIMEZONE`, instead of PostgreSQL rejecting every connection with `invalid value for parameter "TimeZone"`.
+- An `options=` query parameter in `DATABASE_URL` takes precedence over the session flags the platform sets (this also drops the idle session timeout). If your connection string needs `options`, add `-c TimeZone=<zone>` there instead.
+- Check the effective value with `SHOW TimeZone;` from the application, or set `OM_DB_POOL_DEBUG=1` to log it as `sessionTimeZone` when the pool starts.
 
 ## Dev Memory Usage (`🧠 Memory ... RSS`)
 
@@ -80,7 +95,7 @@ In the monorepo, `yarn dev` watches **every** workspace package (`packages/*` pl
 
 Narrowing the watch scope is the main lever for **reducing dev-mode memory usage**: the watcher's footprint scales with the number of packages it tracks, so watching only the packages you actually edit meaningfully lowers idle RSS on memory-constrained machines.
 
-Pick a mode with the `OM_WATCH_SCOPE` env var or the `--watch=<mode>` flag on `yarn dev` / `yarn dev:greenfield` (the CLI flag wins over the env var). The active mode is printed with an emoji at dev startup — e.g. `watch scope: 🌐 all — all packages` or `watch scope: ⚡ auto-optimized — recently touched` — so you can confirm at a glance which packages are live:
+Pick a mode with the `OM_WATCH_SCOPE` env var or the `--watch=<mode>` flag on `yarn dev` (the CLI flag wins over the env var). The environment variable also works with `yarn setup`. The active mode is printed with an emoji at dev startup — e.g. `watch scope: 🌐 all — all packages` or `watch scope: ⚡ auto-optimized — recently touched` — so you can confirm at a glance which packages are live:
 
 | Mode | What it watches |
 |------|-----------------|
@@ -101,8 +116,8 @@ yarn dev --watch=env --watch-packages=core,ui
 # Most-popular packages, capped at 4
 yarn dev --watch=popular --watch-popular-limit=4
 
-# Greenfield boot, auto-optimized scope
-yarn dev:greenfield --watch=auto-optimized
+# Set up and start with auto-optimized scope
+OM_WATCH_SCOPE=auto-optimized yarn setup
 ```
 
 Prefer to pick interactively? Run the picker, then start dev in `env` scope:

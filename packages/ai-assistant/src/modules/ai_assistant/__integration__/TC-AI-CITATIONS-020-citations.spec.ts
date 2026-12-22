@@ -38,6 +38,14 @@ export const integrationMeta = { dependsOnModules: ['customers'] };
  *     launcher's health/agents probes are stubbed; the transcript is real);
  *   - a real chat turn that calls `search.hybrid_search` persists `record`
  *     citations on its run (skipped when no LLM provider is configured).
+ *
+ * Spec `2026-12-03-ai-answer-sources-from-record-reads` adds:
+ *   - an end-of-turn part (declared Sources + collapsed Records read) renders
+ *     numbered Sources with "Show more", a collapsed "Records read (N)" list,
+ *     and a legacy part on another message still renders as before;
+ *   - run detail splits `cited` entries into Sources / Records read, omits an
+ *     empty Sources heading on fallback-only runs, and keeps one list for runs
+ *     whose entries carry no `cited` flag.
  */
 const RUNS_PAGE = '/backend/config/ai-assistant/runs';
 const CITATIONS_COMPONENT_ID = 'ai_assistant:citations';
@@ -105,6 +113,15 @@ async function expectRenderedCitations(page: Page, scope: string, stamp: string)
   await expect(section.getByText(`Unsafe source ${stamp}`)).toBeVisible();
   await expect(section.getByRole('link', { name: new RegExp(`Unsafe source ${stamp}`) })).toHaveCount(0);
   await expect(section.locator('a[href^="javascript:"]')).toHaveCount(0);
+}
+
+function buildRecordCitations(stamp: string, prefix: string, count: number): Array<Record<string, unknown>> {
+  return Array.from({ length: count }, (_, index) => ({
+    kind: 'record',
+    ref: `customers:customer_deal:${prefix}-${index}-${stamp}`,
+    label: `${prefix} deal ${index + 1} ${stamp}`,
+    href: '/backend/customers/deals',
+  }));
 }
 
 test.describe('TC-AI-CITATIONS-020: citations', () => {
@@ -286,6 +303,139 @@ test.describe('TC-AI-CITATIONS-020: citations', () => {
       await deleteConversationAgentRunsInDb({ tenantId, conversationId }).catch(() => undefined);
       await deleteConversationCascadeInDb({ tenantId, conversationId }).catch(() => undefined);
       await deleteEntityIfExists(request, adminToken, '/api/customers/companies', companyId);
+    }
+  });
+
+  test('a reloaded conversation renders grounded Sources, collapsed Records read and a legacy part', async ({ page, request }) => {
+    test.slow();
+    const adminToken = await getAuthToken(request, 'admin');
+    const { tenantId } = getTokenScope(adminToken);
+    const stamp = randomUUID().slice(0, 8);
+    const conversationId = `it-citations-turn-${randomUUID()}`;
+    const declared = buildRecordCitations(stamp, 'Declared', 7);
+    const readOnly = buildRecordCitations(stamp, 'Read', 2);
+    try {
+      const importResponse = await apiRequest(request, 'POST', '/api/ai_assistant/ai/conversations/import', {
+        token: adminToken,
+        data: {
+          conversation: { conversationId, agentId: CHAT_RUN_AGENT_ID, title: `Grounded ${stamp}` },
+          messages: [
+            { clientMessageId: `it-user-1-${stamp}`, role: 'user', content: 'Which deals matter?' },
+            {
+              clientMessageId: `it-assistant-1-${stamp}`,
+              role: 'assistant',
+              content: `Seven deals matter ${stamp}.`,
+              uiParts: [
+                {
+                  componentId: CITATIONS_COMPONENT_ID,
+                  key: 'turn-citations',
+                  payload: { citations: declared, read: [...declared, ...readOnly], readTotal: 12 },
+                },
+              ],
+            },
+            { clientMessageId: `it-user-2-${stamp}`, role: 'user', content: 'And refunds?' },
+            {
+              clientMessageId: `it-assistant-2-${stamp}`,
+              role: 'assistant',
+              content: `Legacy answer ${stamp}.`,
+              uiParts: [{ componentId: CITATIONS_COMPONENT_ID, payload: { citations: buildCitations(stamp) } }],
+            },
+          ],
+        },
+      });
+      expect(importResponse.status(), 'POST /ai/conversations/import').toBe(200);
+
+      await login(page, 'admin');
+      await page.route('**/api/ai_assistant/health', (route) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ healthy: true }) }),
+      );
+      await page.route('**/api/ai_assistant/ai/agents', (route) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(LAUNCHER_AGENTS_STUB) }),
+      );
+      await page.goto(`/backend?openAiConversation=${encodeURIComponent(conversationId)}`, {
+        waitUntil: 'domcontentloaded',
+      });
+      const sheet = page.locator('[data-ai-launcher-sheet]');
+      await expect(sheet.getByText(`Seven deals matter ${stamp}.`)).toBeVisible({ timeout: 30_000 });
+
+      const grounded = sheet
+        .locator('[data-role="assistant"]')
+        .filter({ hasText: `Seven deals matter ${stamp}.` })
+        .locator('[data-ai-citations]');
+      const sources = grounded.locator('[data-ai-citations-sources]');
+      await expect(sources.getByRole('heading', { name: 'Sources' })).toBeVisible();
+      await expect(sources.locator('li')).toHaveCount(5);
+      await expect(sources.getByText('[1]')).toBeVisible();
+      await expect(sources.getByRole('link', { name: `Declared deal 1 ${stamp}` })).toBeVisible();
+      await sources.getByRole('button', { name: 'Show more (2)' }).click();
+      await expect(sources.locator('li')).toHaveCount(7);
+      await expect(sources.getByRole('link', { name: `Declared deal 7 ${stamp}` })).toBeVisible();
+
+      const read = grounded.locator('[data-ai-citations-read]');
+      const readToggle = read.getByRole('button', { name: /Records read \(12\)/ });
+      await expect(readToggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(read.getByRole('link', { name: `Read deal 1 ${stamp}` })).toHaveCount(0);
+      await readToggle.click();
+      await expect(readToggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(read.getByRole('link', { name: `Read deal 1 ${stamp}` })).toBeVisible();
+      await expect(read.getByText('and 3 more')).toBeVisible();
+
+      await expectRenderedCitations(
+        page,
+        `[data-ai-launcher-sheet] [data-role="assistant"]:has-text("Legacy answer ${stamp}.")`,
+        stamp,
+      );
+    } finally {
+      await deleteConversationCascadeInDb({ tenantId, conversationId }).catch(() => undefined);
+    }
+  });
+
+  test('run detail splits cited entries into Sources and Records read', async ({ page, request }) => {
+    test.slow();
+    const adminToken = await getAuthToken(request, 'admin');
+    const { tenantId, organizationId, userId } = getTokenScope(adminToken);
+    const stamp = randomUUID().slice(0, 8);
+    const [declaredOne] = buildRecordCitations(stamp, 'Declared', 1);
+    const readOnly = buildRecordCitations(stamp, 'Read', 2);
+    const runIds: Array<string | null> = [];
+    try {
+      const groundedRunId = await seedAgentRunInDb({
+        tenantId,
+        organizationId,
+        userId,
+        agentId: `it_citations.grounded_${stamp}`,
+        citations: [{ ...declaredOne, cited: true }, ...readOnly.map((citation) => ({ ...citation, cited: false }))],
+      });
+      runIds.push(groundedRunId);
+      const fallbackRunId = await seedAgentRunInDb({
+        tenantId,
+        organizationId,
+        userId,
+        agentId: `it_citations.fallback_${stamp}`,
+        citations: readOnly.map((citation) => ({ ...citation, cited: false })),
+      });
+      runIds.push(fallbackRunId);
+
+      const detailResponse = await apiRequest(request, 'GET', `${AGENT_RUNS_API}/${groundedRunId}`, { token: adminToken });
+      expect(detailResponse.status()).toBe(200);
+      const detail = await readJsonSafe<AgentRunDetailBody>(detailResponse);
+      expect((detail?.run.citations ?? []).map((citation) => citation.cited)).toEqual([true, false, false]);
+
+      await login(page, 'admin');
+      await page.goto(`${RUNS_PAGE}/${groundedRunId}`, { waitUntil: 'domcontentloaded' });
+      const groundedSources = page.locator('[data-agent-run-sources]');
+      await expect(groundedSources).toBeVisible({ timeout: 30_000 });
+      await expect(groundedSources.locator('[data-ai-citations-sources] li')).toHaveCount(1);
+      await expect(groundedSources.getByRole('link', { name: `Declared deal 1 ${stamp}` })).toBeVisible();
+      await expect(groundedSources.getByRole('button', { name: /Records read \(2\)/ })).toBeVisible();
+
+      await page.goto(`${RUNS_PAGE}/${fallbackRunId}`, { waitUntil: 'domcontentloaded' });
+      const fallbackSources = page.locator('[data-agent-run-sources]');
+      await expect(fallbackSources).toBeVisible({ timeout: 30_000 });
+      await expect(fallbackSources.locator('[data-ai-citations-sources]')).toHaveCount(0);
+      await expect(fallbackSources.getByRole('button', { name: /Records read \(2\)/ })).toBeVisible();
+    } finally {
+      await deleteAgentRunsInDb(runIds).catch(() => undefined);
     }
   });
 });

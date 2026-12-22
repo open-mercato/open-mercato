@@ -33,6 +33,7 @@ jest.mock('@open-mercato/shared/lib/frontend/organizationEvents', () => ({
 
 jest.mock('../../utils', () => ({
   fetchGlobalSearchResults: (...args: unknown[]) => mockFetchResults(...args),
+  hasOnlyPartialMatches: jest.requireActual('../../utils').hasOnlyPartialMatches,
 }))
 
 import { TopbarSearchInline } from '../TopbarSearchInline'
@@ -250,6 +251,31 @@ describe('TopbarSearchInline search feedback', () => {
     expect(screen.queryByText('Brak wyników')).toBeNull()
   })
 
+  it('says so when every result matched only some of the words (#11484)', async () => {
+    mockFetchResults.mockResolvedValue({ results: [{
+      entityId: 'customers:customer_person_profile', recordId: 'person-1', score: 0.5,
+      source: 'tokens', url: '/backend/customers/people/person-1', presenter: { title: 'Elar Kowalski' },
+      partialMatch: true,
+    }], error: null })
+    fireEvent.change(renderSearch(), { target: { value: 'Elar Dlel' } })
+    await finishSearch()
+    expect(screen.getByRole('option').textContent).toContain('Elar Kowalski')
+    expect(screen.getByRole('status').textContent).toBe(
+      'No results contain all the words. Showing results that match some of them.',
+    )
+  })
+
+  it('shows no partial-match hint when a result matched every word', async () => {
+    mockFetchResults.mockResolvedValue({ results: [
+      { entityId: 'customers:customer_person_profile', recordId: 'person-1', score: 1, source: 'tokens', url: '/backend/customers/people/person-1', presenter: { title: 'Elar Dell' } },
+      { entityId: 'customers:customer_person_profile', recordId: 'person-2', score: 0.5, source: 'tokens', url: '/backend/customers/people/person-2', presenter: { title: 'Elar Nowak' }, partialMatch: true },
+    ], error: null })
+    fireEvent.change(renderSearch(), { target: { value: 'Elar Dell' } })
+    await finishSearch()
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
   it('shows a search error instead of the empty state', async () => {
     mockFetchResults.mockResolvedValue({ results: [], error: 'Search unavailable' })
     fireEvent.change(renderSearch(), { target: { value: 'Zielonka' } })
@@ -282,5 +308,20 @@ describe('TopbarSearchInline search feedback', () => {
     fireEvent.mouseDown(document.body)
     expect(screen.queryByRole('status')).toBeNull()
     expect(screen.queryByRole('combobox')).toBeNull()
+  })
+
+  it('docks expanded mobile search below the topbar instead of overlaying header controls (#10440)', () => {
+    renderSearch()
+    const expanded = document.querySelector<HTMLElement>('[data-search-expanded="true"]')
+    expect(expanded).not.toBeNull()
+    expect(expanded?.className).toContain('max-sm:top-full')
+    expect(expanded?.className).toContain('max-sm:inset-x-0')
+    expect(expanded?.className).not.toContain('max-sm:top-1/2')
+    expect(expanded?.className).not.toContain('max-sm:-translate-y-1/2')
+
+    const closeToggle = screen.getByRole('button', { name: 'Cancel (Esc)' })
+    fireEvent.click(closeToggle)
+    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Open global search' })).toBeTruthy()
   })
 })

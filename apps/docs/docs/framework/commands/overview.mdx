@@ -102,6 +102,32 @@ Handlers can opt into structured audit logs by returning metadata from `buildLog
 
 When metadata is provided, the bus writes to `ActionLogService` (if registered in the container) and persists undo tokens automatically. Snapshot fields (`snapshotBefore` / `snapshotAfter`) make it easy to render diffs in the admin UI.
 
+### Audit payload redaction providers
+
+Use an audit redaction provider when access to a command's history depends on access to the underlying record or when snapshots contain fields that should be masked. Audit permissions grant access to the history surface. The provider controls which payload it can return for each entry. Keep secrets and unnecessary sensitive fields out of command snapshots in the first place.
+
+The audit module matches each entry's `resourceKind` against its protected prefix map. It resolves the matching provider from the request container, calls `loadContext(em, scope, viewerUserId, entries)` once for the matching batch, and then calls `redactEntry(entry, context)` for each entry. The current mappings are `messages.*` → `actionLogRedactionProvider.messages` and `customers.*` → `actionLogRedactionProvider`. If a mapped provider is absent or fails to resolve, audit reads keep the entry metadata and return `null` for `snapshotBefore`, `snapshotAfter`, and `changesJson`.
+
+1. In the owning module, implement a factory returning `ActionLogRedactionProvider<Context>` from `@open-mercato/core/modules/audit_logs/lib/actionLogRedaction`. Load only the authorization or masking data needed for the batch, using the supplied tenant and organization scope and the authenticated viewer. Treat missing identity, unverified scope, or unavailable authorization data as denied when access is viewer-dependent. Return a redacted copy of a denied entry with all three payload fields cleared.
+2. Register the factory as a scoped service in the owning module's `di.ts`. Use `asScopedService` and `defineProcessDiRegistrar` from `@open-mercato/shared/lib/di/process-registrar`. For example, the messages registrar uses the following pattern.
+
+```ts
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
+import { createMessageAuditRedactionProvider } from './lib/auditRedaction'
+
+export function register(container: AppContainer) {
+  container.register({
+    'actionLogRedactionProvider.messages': asScopedService(createMessageAuditRedactionProvider),
+  })
+}
+
+defineProcessDiRegistrar(register)
+```
+
+3. When adding a protected resource kind to the platform, add its prefix and DI key to `protectedResourceProviders` in `audit_logs/lib/actionLogRedaction.ts`. The map belongs in `audit_logs` so historical rows remain protected after the owning module is disabled. Standalone app modules need a matching mapping in their installed platform build. Registering a new DI key by itself leaves that resource kind outside provider dispatch. Keep the existing customers key reserved for customers.
+4. For viewer-dependent payloads, extend the viewer-less history guard in the same file. The messages guard suppresses payload fields in history lookups that have no viewer context. In custom audit history endpoints, pass the trusted viewer and scope to `redactActionLogEntries` before serializing or exporting entries. Run the module generator after adding `di.ts` and verify authorized reads, denied reads, export, and the missing-provider case.
+
 ### Helper Utilities
 
 Reusable helpers in `@open-mercato/shared/lib/commands/helpers` cover common patterns:

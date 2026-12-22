@@ -7,6 +7,10 @@
  * password) must return the same generic 401 body and run a constant-time bcrypt
  * comparison so the response cannot be used to enumerate accounts per tenant.
  */
+import * as nativeArgon2 from '@node-rs/argon2'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import type { DatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/login'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import {
@@ -14,6 +18,12 @@ import {
   createPasswordHasher,
   setPasswordHasher,
 } from '@open-mercato/shared/lib/auth/passwordHasher'
+
+const mockScopes = new AsyncLocalStorage<DatabaseExecutionContext>()
+const mockRunContext = jest.fn((context: DatabaseExecutionContext, callback: () => unknown) => mockScopes.run(context, callback))
+jest.mock('@open-mercato/shared/lib/db/runtime', () => ({
+  runWithDatabaseExecutionContext: (context: DatabaseExecutionContext, callback: () => unknown) => mockRunContext(context, callback),
+}))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/tenantEligibility', () => ({
   isCustomerTenantActive: jest.fn(async () => true),
@@ -44,6 +54,7 @@ const mockCustomerUserService = {
 }
 
 const mockContainer = {
+  dispose: jest.fn(async () => undefined),
   resolve: jest.fn((token: string) => {
     if (token === 'customerUserService') return mockCustomerUserService
     if (token === 'customerSessionService') return { createSession: mockCreateSession }
@@ -57,6 +68,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('bcryptjs', () => ({
+  hash: jest.requireActual<typeof import('bcryptjs')>('bcryptjs').hash,
   compare: (...args: unknown[]) => mockBcryptCompare(...args),
 }))
 
@@ -234,11 +246,21 @@ describe('POST /api/customer_accounts/login — lockout under concurrent attempt
     expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
       'customer_accounts.login.failed',
       { email: 'probe@example.com', reason: 'locked', tenantId },
+      { tenantId: null, organizationId: null },
     )
   })
 
   test('resets the counter through the lock-aware reset and signs in when no lock engaged', async () => {
-    mockFindByEmail.mockResolvedValueOnce({ id: 'u1', isActive: true, passwordHash: 'hash', emailVerifiedAt: new Date() })
+    const organizationId = '22222222-2222-4222-8222-222222222222'
+    const email = 'probe@example.com'
+    mockFindByEmail.mockResolvedValueOnce({
+      id: 'u1',
+      email,
+      organizationId,
+      isActive: true,
+      passwordHash: 'hash',
+      emailVerifiedAt: new Date(),
+    })
     mockVerifyPassword.mockResolvedValueOnce(true)
     mockResetFailedAttemptsUnlessLocked.mockResolvedValueOnce(true)
     mockCreateSession.mockResolvedValueOnce({ rawToken: 'raw-session-token', jwt: 'customer-jwt', session: { id: 's1' } })
@@ -249,6 +271,31 @@ describe('POST /api/customer_accounts/login — lockout under concurrent attempt
     expect(mockResetFailedAttemptsUnlessLocked).toHaveBeenCalledWith(expect.objectContaining({ id: 'u1' }))
     expect(mockCreateSession).toHaveBeenCalledTimes(1)
     expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
+    expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
+      'customer_accounts.login.success',
+      { id: 'u1', email, tenantId, organizationId },
+      { tenantId, organizationId },
+    )
+  })
+
+  test('answers with the submitted e-mail and no name when the stored identity is still sealed (D50)', async () => {
+    const sealed = 'AAAAAAAAAAAAAAAA:YWJj:AAAAAAAAAAAAAAAAAAAAAA==:v1'
+    mockFindByEmail.mockResolvedValueOnce({ id: 'u1', organizationId: '22222222-2222-4222-8222-222222222222', email: sealed, displayName: sealed, isActive: true, passwordHash: 'hash', emailVerifiedAt: new Date() })
+    mockVerifyPassword.mockResolvedValueOnce(true)
+    mockResetFailedAttemptsUnlessLocked.mockResolvedValueOnce(true)
+    mockCreateSession.mockResolvedValueOnce({ rawToken: 'raw-session-token', jwt: 'customer-jwt', session: { id: 's1' } })
+
+    const res = await POST(makeRequest(baseBody()))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.user).toMatchObject({ email: 'probe@example.com', displayName: '' })
+    expect(JSON.stringify(body)).not.toContain(sealed)
+    expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
+      'customer_accounts.login.success',
+      expect.objectContaining({ email: 'probe@example.com' }),
+      { tenantId, organizationId: '22222222-2222-4222-8222-222222222222' },
+    )
   })
 
   test('offers the password for an opportunistic rehash only after a successful login', async () => {
@@ -304,7 +351,69 @@ describe('POST /api/customer_accounts/login — login event failures are reporte
   })
 })
 
-describe('POST /api/customer_accounts/login — password work profile across rejections', () => {
+
+describe('POST /api/customer_accounts/login — verified tenant continuation', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
+    mockResolveTenantContext.mockResolvedValue({ tenantId })
+    mockFindByEmail.mockImplementation(async (_email: string, selectedTenant: string) => {
+      expect(mockScopes.getStore()).toBeUndefined()
+      expect(selectedTenant).toBe(tenantId)
+      return { id: 'u1', isActive: true, passwordHash: 'hash', emailVerifiedAt: new Date() }
+    })
+    mockCheckLockout.mockReturnValue(false)
+    mockVerifyPassword.mockImplementation(async () => {
+      expect(mockScopes.getStore()).toBeUndefined()
+      return true
+    })
+    mockResetFailedAttemptsUnlessLocked.mockImplementation(async () => {
+      expect(mockScopes.getStore()).toMatchObject({ kind: 'tenant', tenantId })
+      return true
+    })
+    mockCreateSession.mockImplementation(async () => {
+      expect(mockScopes.getStore()).toMatchObject({ kind: 'tenant', tenantId })
+      return { rawToken: 'test-session', jwt: 'test-jwt' }
+    })
+    mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
+  })
+
+  test('promotes only verified credentials and creates a fresh container in their tenant', async () => {
+    const response = await POST(makeRequest(baseBody()))
+    expect(response.status).toBe(200)
+    expect(mockRunContext).toHaveBeenCalledWith({ kind: 'tenant', tenantId, source: 'public-token', operation: 'customer-login' }, expect.any(Function))
+    const { createRequestContainer } = jest.requireMock('@open-mercato/shared/lib/di/container')
+    expect(createRequestContainer).toHaveBeenCalledTimes(2)
+    expect(mockScopes.getStore()).toBeUndefined()
+  })
+
+  test('does not authorize tenant execution from a login hint with an invalid password', async () => {
+    mockVerifyPassword.mockResolvedValue(false)
+    expect((await POST(makeRequest(baseBody()))).status).toBe(401)
+    expect(mockRunContext).not.toHaveBeenCalled()
+    expect(mockCreateSession).not.toHaveBeenCalled()
+  })
+
+  test('awaits success subscribers while tenant authority remains active', async () => {
+    let finish: (() => void) | undefined
+    let started: (() => void) | undefined
+    const eventStarted = new Promise<void>((resolve) => { started = resolve })
+    const eventFinished = new Promise<void>((resolve) => { finish = resolve })
+    mockEmitCustomerAccountsEvent.mockImplementation(async () => {
+      started?.()
+      await eventFinished
+      expect(mockScopes.getStore()).toMatchObject({ kind: 'tenant', tenantId })
+    })
+    let responded = false
+    const response = POST(makeRequest(baseBody())).then((result) => { responded = true; return result })
+    await eventStarted
+    expect(responded).toBe(false)
+    finish?.()
+    expect((await response).status).toBe(200)
+  })
+})
+
+describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/customer_accounts/login — password work profile across rejections (%s)', (scheduleMode) => {
   const bcrypt = jest.requireActual<typeof import('bcryptjs')>('bcryptjs')
   const realVerify = (user: unknown, password: string) =>
     new CustomerUserService({} as never).verifyPassword(user as never, password)
@@ -312,6 +421,7 @@ describe('POST /api/customer_accounts/login — password work profile across rej
 
   beforeAll(async () => {
     storedHash = await bcrypt.hash('Secret123!', 4)
+    if (scheduleMode === 'schedule-historical') storedHash = await nativeArgon2.hash('Secret123!', { memoryCost: 1024, timeCost: 1, parallelism: 2, version: 0, salt: Buffer.alloc(8, 7), outputLen: 64 })
   })
 
   beforeEach(() => {
@@ -323,6 +433,8 @@ describe('POST /api/customer_accounts/login — password work profile across rej
     mockBcryptCompare.mockImplementation((password: string, hashed: string) => bcrypt.compare(password, hashed))
     mockVerifyPassword.mockImplementation(realVerify)
     mockResetFailedAttemptsUnlessLocked.mockResolvedValue(true)
+    mockTranslate.mockImplementation((_key: string, fallback: string) => fallback)
+    if (scheduleMode !== 'padding') installCountingHasher()
   })
 
   afterEach(() => {
@@ -331,15 +443,30 @@ describe('POST /api/customer_accounts/login — password work profile across rej
     setPasswordHasher(null)
   })
 
-  async function profileOf(setup: () => void, password: string) {
+  function installCountingHasher() {
     const argon2 = {
-      hash: jest.fn(async () => '$argon2id$v=19$m=1024,t=1,p=1$AQEBAQEBAQEBAQEBAQEBAQ$AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI'),
-      verify: jest.fn(async () => false),
+      hash: jest.fn(async (...args: Parameters<typeof nativeArgon2.hash>) => scheduleMode === 'padding' ? '$argon2id$v=19$m=1024,t=1,p=1$AQEBAQEBAQEBAQEBAQEBAQ$AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI' : nativeArgon2.hash(...args)),
+      verify: jest.fn(async (...args: Parameters<typeof nativeArgon2.verify>) => scheduleMode === 'padding' ? false : nativeArgon2.verify(...args)),
     }
     setPasswordHasher(createPasswordHasher(
-      { algorithm: 'argon2id', bcryptCost: 4, argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 } },
+      { algorithm: 'argon2id', bcryptCost: 4, argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 },
+        ...(scheduleMode !== 'padding' ? { verificationSchedule: {
+          profiles: [
+            { algorithm: 'bcrypt' as const, cost: 4 },
+            { algorithm: 'argon2id' as const, version: 19 as const, memoryCost: 1024, timeCost: 1, parallelism: 1, saltLength: 16, outputLength: 32 },
+            { algorithm: 'argon2id' as const, version: 16 as const, memoryCost: 1024, timeCost: 1, parallelism: 2, saltLength: 8, outputLength: 64 },
+          ],
+          budgets: { maxProfileCount: 3, maxMemoryKiB: 1024, maxWorkKiBPasses: 8192, maxBcryptWork: 48,
+            maxSaltLength: 16, maxOutputLength: 64, maxConcurrency: 1, maxQueue: 1, maxConcurrentMemoryKiB: 1024 },
+        } } : {}),
+      },
       { loadArgon2: async () => argon2 },
     ))
+    return argon2
+  }
+
+  async function profileOf(setup: () => void, password: string) {
+    const argon2 = installCountingHasher()
     mockBcryptCompare.mockClear()
     setup()
     const res = await POST(makeRequest(baseBody({ password })))
@@ -377,32 +504,98 @@ describe('POST /api/customer_accounts/login — password work profile across rej
       mockCheckLockout.mockReturnValueOnce(true)
     }, 'Secret123!')
 
-    expect(wrongPassword).toEqual({ status: 401, work: { argon2Hash: 1, argon2Verify: 1, bcrypt: 1 } })
+    expect(wrongPassword).toEqual({ status: 401, work: { argon2Hash: scheduleMode === 'padding' ? 1 : 2, argon2Verify: scheduleMode === 'padding' ? 1 : 2, bcrypt: 1 } })
     for (const rejected of [unverified, concurrentLock, unknownAccount, inactive, locked]) {
       expect(rejected).toEqual(wrongPassword)
     }
     expect(mockCreateSession).not.toHaveBeenCalled()
   })
 
-  test('localizes the same generic overload refusal without revealing account details', async () => {
+  test('localizes the generic service-unavailable overload refusal without revealing account details', async () => {
     mockFindByEmail.mockResolvedValueOnce(verifiedUser())
     mockVerifyPassword.mockRejectedValueOnce(new PasswordHasherBusyError())
-    mockTranslate.mockReturnValueOnce('Nieprawidłowy e-mail lub hasło')
+    mockTranslate.mockReturnValueOnce('Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.')
     const response = await POST(makeRequest(baseBody()))
     expect(response.status).toBe(503)
-    expect(await response.json()).toEqual({ ok: false, error: 'Nieprawidłowy e-mail lub hasło' })
-    expect(mockTranslate).toHaveBeenCalledWith('auth.login.errors.invalidCredentials', 'Invalid email or password')
+    expect(response.headers.get('retry-after')).toBe('1')
+    expect(await response.json()).toEqual({ ok: false, error: 'Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.' })
+    expect(mockTranslate).toHaveBeenCalledWith('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.')
+    expect(mockTranslate).not.toHaveBeenCalledWith('auth.login.errors.invalidCredentials', expect.anything())
     expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
   })
 
-  test('answers a full password-hashing queue with a generic 503 and Retry-After', async () => {
+  test('answers a full password-hashing queue with a generic 503, Retry-After and the service-unavailable text', async () => {
     mockFindByEmail.mockResolvedValueOnce(verifiedUser())
     mockVerifyPassword.mockRejectedValueOnce(new PasswordHasherBusyError())
     const res = await POST(makeRequest(baseBody()))
     expect(res.status).toBe(503)
     expect(res.headers.get('retry-after')).toBe('1')
-    expect(await res.json()).toEqual({ ok: false, error: 'Invalid email or password' })
+    expect(await res.json()).toEqual({ ok: false, error: 'Service temporarily unavailable. Please try again in a moment.' })
     expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
     expect(mockCreateSession).not.toHaveBeenCalled()
+  })
+
+  test.each(['deadline', 'transient_db'] as const)(
+    'returns 503 with Retry-After: 1 when session issuance fails with %s',
+    async (reason) => {
+      mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+      mockCreateSession.mockRejectedValueOnce(new AdvisoryLockUnavailableError(reason, 'synthetic-lock-key'))
+      mockTranslate.mockImplementation((key: string) => `translated:${key}`)
+
+      const res = await POST(makeRequest(baseBody()))
+
+      expect(res.status).toBe(503)
+      expect(res.headers.get('retry-after')).toBe('1')
+      expect(res.headers.get('cache-control')).toBe('no-store')
+      expect(res.headers.get('set-cookie')).toBeNull()
+      await expect(res.json()).resolves.toEqual({ ok: false, error: 'translated:customer_accounts.errors.secondFactorUnavailable' })
+      expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each([
+    new AdvisoryLockUnavailableError('commit_unknown', 'synthetic-lock-key'),
+    new Error('Unrelated session failure'),
+  ])('propagates %s from session issuance', async (error) => {
+    mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    mockCreateSession.mockRejectedValueOnce(error)
+
+    await expect(POST(makeRequest(baseBody()))).rejects.toBe(error)
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/customer_accounts/login — rate limit precedes tenant resolution', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
+  })
+
+  test('AC-1: a rate-limited caller is refused before any tenant/organization lookup', async () => {
+    const { NextResponse } = await import('next/server')
+    mockCheckAuthRateLimit.mockResolvedValue({
+      error: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+      compoundKey: null,
+    })
+    mockResolveTenantContext.mockResolvedValue({ tenantId })
+
+    const res = await POST(makeRequest(baseBody({ organizationId: '22222222-2222-4222-8222-222222222222' })))
+
+    expect(res.status).toBe(429)
+    expect(mockResolveTenantContext).not.toHaveBeenCalled()
+  })
+
+  test('AC-1: an unknown organization is only reported after the rate limit admitted the request', async () => {
+    const { TenantResolutionError } = jest.requireMock('@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext') as {
+      TenantResolutionError: new (message: string, status?: number) => Error
+    }
+    mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
+    mockResolveTenantContext.mockRejectedValue(new TenantResolutionError('Organization not found', 400))
+
+    const res = await POST(makeRequest(baseBody({ organizationId: '22222222-2222-4222-8222-222222222222' })))
+
+    expect(res.status).toBe(400)
+    expect(mockCheckAuthRateLimit).toHaveBeenCalledTimes(1)
+    expect(mockCheckAuthRateLimit.mock.invocationCallOrder[0]).toBeLessThan(mockResolveTenantContext.mock.invocationCallOrder[0])
   })
 })

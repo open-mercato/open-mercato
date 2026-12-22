@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { ATTACHMENT_STORAGE_ERROR_DESCRIPTION, attachmentStorageErrorResponse, attachmentStorageErrorSchema } from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -10,22 +11,27 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { AgentRun } from '../../../../data/entities'
 import { agentRerunRequestSchema, guardrailKind, guardrailPhase } from '../../../../data/validators'
+import { type AgentRunCtx, type AgentRuntimeService } from '../../../../lib/runtime/agentRuntime'
 import {
   AgentGuardrailBlockedError,
   AgentNotFoundError,
   AgentOutputInvalidError,
   AgentRunTimeoutError,
-  type AgentRunCtx,
-  type AgentRuntimeService,
-} from '../../../../lib/runtime/agentRuntime'
+} from '../../../../lib/runtime/errors'
 import {
   isAgentCallSettingsUnsupportedError,
   isAgentInvokeDeniedError,
   isAgentPrincipalMissingError,
+  isRuntimeOverrideDisabledError,
 } from '../../../../lib/runtime/errors'
 import { isAgentCapacityError, resolveAdmissionMaxWaitMs } from '../../../../lib/runtime/admission'
 import { withRerunOf } from '../../../../lib/runtime/rerunContext'
-import { callSettingsUnsupportedErrorSchema, parseAgentRunRequest } from '../../../../lib/runtime/agentRunHttp'
+import {
+  callSettingsUnsupportedErrorSchema,
+  parseAgentRunRequest,
+  runtimeOverrideDisabledErrorSchema,
+  runtimeOverrideDisabledResponse,
+} from '../../../../lib/runtime/agentRunHttp'
 import {
   invokerFromAuth,
   invokeDeniedBody,
@@ -140,6 +146,8 @@ export async function POST(req: Request, ctx: RouteContext) {
     const agentRuntime = container.resolve('agentRuntime') as AgentRuntimeService
     await withRerunOf(sourceRun.id, () => agentRuntime.run(sourceRun.agentId, guarded.input, runCtx))
   } catch (err) {
+    const storageResponse = await attachmentStorageErrorResponse(err)
+    if (storageResponse) return storageResponse
     if (err instanceof AgentNotFoundError) {
       return NextResponse.json({ error: 'Agent not found' }, { status: 404 })
     }
@@ -155,6 +163,7 @@ export async function POST(req: Request, ctx: RouteContext) {
         { status: 422 },
       )
     }
+    if (isRuntimeOverrideDisabledError(err)) return runtimeOverrideDisabledResponse()
     // Subclass FIRST: a guardrail block is a policy verdict, not a model bug —
     // the typed reason (kind/phase/set version) must reach the client instead
     // of the generic invalid-output message (data-honesty spec §3.6).
@@ -218,7 +227,12 @@ export const openApi: OpenApiRouteDoc = {
       },
       responses: [{ status: 200, description: 'The new run id', schema: resultSchema }],
       errors: [
-        { status: 400, description: 'Tenant context missing, or no single organization is selected', schema: errorSchema },
+        {
+          status: 400,
+          description:
+            'Tenant context missing, no single organization is selected, or `callSettings` sent to an agent declaring `allowRuntimeOverride: false` (`code: "runtime_override_disabled"`)',
+          schema: z.union([errorSchema, runtimeOverrideDisabledErrorSchema]),
+        },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         {
           status: 403,
@@ -240,6 +254,7 @@ export const openApi: OpenApiRouteDoc = {
           schema: z.union([errorSchema, guardrailBlockedErrorSchema, callSettingsUnsupportedErrorSchema]),
         },
         { status: 429, description: 'Agent run capacity exhausted (admission control); includes Retry-After', schema: errorSchema },
+        { status: 503, description: ATTACHMENT_STORAGE_ERROR_DESCRIPTION, schema: attachmentStorageErrorSchema },
       ],
     },
   },

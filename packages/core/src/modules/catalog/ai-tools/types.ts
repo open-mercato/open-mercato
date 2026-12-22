@@ -11,6 +11,8 @@
  */
 import type { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
+import type { AiCitationCandidateCollector } from '@open-mercato/shared/lib/ai/citations'
+import type { AiToolUiPartCollector } from '@open-mercato/shared/lib/ai/tool-types'
 
 export interface CatalogToolContext {
   tenantId: string | null
@@ -26,17 +28,27 @@ export interface CatalogToolContext {
   apiKeyUserId?: string
   sessionId?: string
   expectedRecordVersions?: Readonly<Record<string, string>>
+  uiParts?: AiToolUiPartCollector
+  citationCandidates?: AiCitationCandidateCollector
 }
 
 /**
  * Shape returned by `loadBeforeRecord` on a single-record mutation tool.
  * Mirrors `AiToolLoadBeforeSingleRecord` from `@open-mercato/ai-assistant/lib/types`.
  */
+export interface CatalogToolFieldDiffDisplayHints {
+  fieldLabels?: Record<string, string>
+  before?: Record<string, unknown>
+  after?: Record<string, unknown>
+}
+
 export interface CatalogToolLoadBeforeSingleRecord {
   recordId: string
   entityType: string
   recordVersion: string | null
   before: Record<string, unknown>
+  after?: Record<string, unknown>
+  display?: CatalogToolFieldDiffDisplayHints
 }
 
 /**
@@ -52,6 +64,7 @@ export interface CatalogToolLoadBeforeRecord {
   recordVersion: string | null
   before: Record<string, unknown>
   after?: Record<string, unknown>
+  display?: CatalogToolFieldDiffDisplayHints
 }
 
 export interface CatalogAiToolDefinition<TInput = unknown, TOutput = unknown> {

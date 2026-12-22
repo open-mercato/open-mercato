@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { useRouter } from 'next/navigation'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
@@ -13,10 +14,11 @@ import { RowActions, type RowActionItem } from '@open-mercato/ui/backend/RowActi
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { formatDateTime } from '@open-mercato/shared/lib/time'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
+import { TriggerStatusPanel } from '../../../components/TriggerStatusPanel'
 
 type ScheduleRow = {
   id: string
@@ -78,6 +80,7 @@ function mapApiItem(item: Record<string, unknown>): ScheduleRow | null {
 
 export default function SchedulerPage() {
   const t = useT()
+  const locale = useLocale()
   const { payload } = useBackendChrome()
   const canManage = hasFeature(payload?.grantedFeatures, 'scheduler.jobs.manage')
   const canTrigger = hasFeature(payload?.grantedFeatures, 'scheduler.jobs.trigger')
@@ -89,7 +92,7 @@ export default function SchedulerPage() {
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [isLoading, setIsLoading] = React.useState(false)
   const scopeVersion = useOrganizationScopeVersion()
 
@@ -219,7 +222,7 @@ export default function SchedulerPage() {
         header: t('scheduler.field.next_run', 'Next Run'),
         cell: ({ row }) => (
           <span className="text-sm">
-            {formatDateTime(row.original.nextRunAt) || '-'}
+            {formatDisplayDateTime(row.original.nextRunAt, locale) || '-'}
           </span>
         ),
       },
@@ -243,7 +246,7 @@ export default function SchedulerPage() {
         ),
       },
     ],
-    [t]
+    [t, locale]
   )
 
   const rowActions = React.useCallback((row: ScheduleRow): RowActionItem[] => {
@@ -280,6 +283,7 @@ export default function SchedulerPage() {
   return (
     <Page>
       <PageBody>
+        {payload?.canAccessInstallationAdmin === true ? <TriggerStatusPanel /> : null}
         <DataTable<ScheduleRow>
         title={t('scheduler.title', 'Scheduled Jobs')}
         titleHeadingLevel={1}

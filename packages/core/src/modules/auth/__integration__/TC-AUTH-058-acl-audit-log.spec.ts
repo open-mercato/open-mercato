@@ -24,6 +24,7 @@ export const integrationMeta = { dependsOnModules: ['audit_logs'] }
 const GRANTED_FEATURE = 'audit_logs.view_self';
 
 type AuditEntry = {
+  id: string;
   commandId: string;
   actionLabel: string | null;
   resourceKind: string | null;
@@ -92,6 +93,7 @@ test.describe('TC-AUTH-058: ACL changes are audited', () => {
       expect(entries.length, 'role ACL change should produce an action-log entry').toBeGreaterThan(0);
 
       const entry = entries[0];
+      expect(await readJsonSafe<{ actionLogId?: string }>(update)).toMatchObject({ actionLogId: entry.id });
       expect(entry.commandId, 'entry should come from the role ACL command').toBe('auth.role-acl.update');
       // The label is resolved through `resolveTranslations()`, so its text follows
       // the server locale — asserting the English string would fail a QA box that
@@ -141,6 +143,7 @@ test.describe('TC-AUTH-058: ACL changes are audited', () => {
         resourceId: targetUserId,
       });
       expect(afterGrant.length, 'user ACL grant should produce an action-log entry').toBeGreaterThan(0);
+      expect(await readJsonSafe<{ actionLogId?: string }>(grant)).toMatchObject({ actionLogId: afterGrant[0].id });
       expect(afterGrant[0].commandId).toBe('auth.user-acl.update');
       expect(afterGrant[0].actionLabel, 'locale-dependent, so only its presence is pinned').toBeTruthy();
       expect(afterGrant[0].snapshotAfter?.features ?? [], 'grant should appear in the after-snapshot').toContain(
@@ -165,6 +168,7 @@ test.describe('TC-AUTH-058: ACL changes are audited', () => {
       expect(afterClear.length, 'clearing should add a second entry').toBeGreaterThan(afterGrant.length);
 
       const clearEntry = afterClear[0];
+      expect(await readJsonSafe<{ actionLogId?: string }>(clear)).toMatchObject({ actionLogId: clearEntry.id });
       expect(clearEntry.snapshotBefore?.features ?? [], 'before-snapshot should still hold the grant').toContain(
         GRANTED_FEATURE,
       );
@@ -181,6 +185,7 @@ test.describe('TC-AUTH-058: ACL changes are audited', () => {
         data: { userId: targetUserId, features: [] },
       });
       expect(repeat.status(), 're-saving an unchanged ACL should still succeed').toBe(200);
+      expect(await readJsonSafe<{ actionLogId: string | null }>(repeat)).toMatchObject({ actionLogId: null });
 
       // "Nothing was written" can only be established by waiting, so exhaust
       // the poll window deliberately and assert the count never moved.

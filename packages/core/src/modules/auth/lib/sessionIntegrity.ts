@@ -1,8 +1,10 @@
+import { resolveStaffGrants } from './staffAuthCache'
 import type { AuthService } from '../services/authService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { Role, RoleAcl, Session, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
@@ -31,10 +33,28 @@ function resolveActorOrganizationId(auth: NonNullable<AuthContext>): NormalizedS
   return normalizeScopeId(actorOrgId ?? auth.orgId ?? null)
 }
 
-export async function resolveCanonicalStaffAuthContext(
+/**
+ * The session check never shows the user's encrypted fields (it matches the e-mail by its hash), so
+ * it keeps the stored values when the tenant key is unavailable, also during a selected-driver
+ * outage: a signed-in user keeps a working session and each page shows its own 503.
+ */
+export function resolveCanonicalStaffAuthContext(
   em: EntityManager,
   auth: AuthContext,
   resolveAuthService?: () => Pick<AuthService, 'isSessionEligible'>,
+  verifiedToken?: string,
+): Promise<AuthContext> {
+  return runWithSealedReadsKept(
+    () => resolveCanonicalStaffAuthContextWithSealedReads(em, auth, resolveAuthService, verifiedToken),
+    { driverOutage: true },
+  )
+}
+
+async function resolveCanonicalStaffAuthContextWithSealedReads(
+  em: EntityManager,
+  auth: AuthContext,
+  resolveAuthService?: () => Pick<AuthService, 'isSessionEligible'>,
+  verifiedToken?: string,
 ): Promise<AuthContext> {
   if (!auth) return null
   if (auth.isApiKey) return auth
@@ -101,13 +121,20 @@ export async function resolveCanonicalStaffAuthContext(
   }
 
   if (!user || user.isConfirmed === false) return null
+  const sealedEmail = looksLikeEncryptedPayload(user.email)
+  const sealedClaim = looksLikeEncryptedPayload(auth.email)
+  let canonicalEmail = sealedClaim ? undefined : auth.email
   if (typeof auth.email === 'string' && auth.email !== user.email) {
-    const emailHash = user.emailHash
-    if (
-      !looksLikeEncryptedPayload(user.email)
-      || !emailHash
-      || !emailHashLookupValues(auth.email).includes(emailHash)
-    ) return null
+    if (sealedClaim) {
+      if (!(await storedEmailMatches(em, user.id, auth.email))) return null
+      if (!sealedEmail) canonicalEmail = user.email
+    } else if (sealedEmail) {
+      const emailHash = user.emailHash
+      if (!emailHash || !emailHashLookupValues(auth.email).includes(emailHash)) return null
+    } else {
+      if (typeof user.email !== 'string' || auth.email.trim().toLowerCase() !== user.email.trim().toLowerCase()) return null
+      canonicalEmail = user.email
+    }
   }
 
   const currentTenantId = normalizeScopeId(user.tenantId ?? null)
@@ -127,6 +154,29 @@ export async function resolveCanonicalStaffAuthContext(
     if (!(await authService?.isSessionEligible(session, user))) return null
   }
 
+  const { roles, isSuperAdmin } = await resolveStaffGrants(
+    sessionId && currentTenantId ? verifiedToken : undefined,
+    user.id,
+    () => loadStaffGrants(em, user.id, currentTenantId, currentOrganizationId),
+  )
+
+  return {
+    ...auth,
+    ...(canonicalEmail !== auth.email ? { email: canonicalEmail } : {}),
+    sub: user.id,
+    tenantId: currentTenantId,
+    orgId: currentOrganizationId,
+    roles,
+    isSuperAdmin,
+  }
+}
+
+async function loadStaffGrants(
+  em: EntityManager,
+  userId: string,
+  currentTenantId: string | null,
+  currentOrganizationId: string | null,
+) {
   // Role links and the per-user super-admin flag are likewise independent, so they
   // run concurrently. The role-level super-admin lookup depends on the resolved
   // role ids, so it stays sequential after the links resolve (and is skipped
@@ -136,7 +186,7 @@ export async function resolveCanonicalStaffAuthContext(
         em,
         UserRole,
         {
-          user: user.id,
+          user: userId,
           deletedAt: null,
           role: { tenantId: currentTenantId, deletedAt: null } as unknown as Role,
         } as never,
@@ -145,7 +195,7 @@ export async function resolveCanonicalStaffAuthContext(
       )
     : Promise.resolve([] as UserRole[])
   const userAclSuperAdminPromise = currentTenantId
-    ? userAclGrantsSuperAdmin(em, user.id, currentTenantId, currentOrganizationId)
+    ? userAclGrantsSuperAdmin(em, userId, currentTenantId, currentOrganizationId)
     : Promise.resolve(false)
   const [links, userAclSuperAdmin] = await Promise.all([linksPromise, userAclSuperAdminPromise])
 
@@ -161,14 +211,28 @@ export async function resolveCanonicalStaffAuthContext(
     ? userAclSuperAdmin || (await roleAclGrantsSuperAdmin(em, linkedRoles, currentTenantId, currentOrganizationId))
     : false
 
-  return {
-    ...auth,
-    sub: user.id,
-    tenantId: currentTenantId,
-    orgId: currentOrganizationId,
-    roles,
-    isSuperAdmin,
-  }
+  return { roles, isSuperAdmin }
+}
+
+type StoredUserEmailDatabase = {
+  users: { id: string; email: string | null; deleted_at: Date | null }
+}
+
+/**
+ * A credential minted while the tenant key was unavailable carries the stored ciphertext as its
+ * e-mail claim. Once the key is back the decrypted e-mail no longer equals it, so the claim is
+ * checked against the stored column instead: the ciphertext has a random IV, so only a credential
+ * minted for the current stored value matches.
+ */
+async function storedEmailMatches(em: EntityManager, userId: string, claim: string): Promise<boolean> {
+  const row = await em
+    .getKysely<StoredUserEmailDatabase>()
+    .selectFrom('users')
+    .select('email')
+    .where('id', '=', userId)
+    .where('deleted_at', 'is', null)
+    .executeTakeFirst()
+  return typeof row?.email === 'string' && row.email === claim
 }
 
 function resolveSessionUserId(session: Session): string | null {

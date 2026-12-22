@@ -1,15 +1,21 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { EntityClass } from '@mikro-orm/core'
+import { FlushMode, raw, type EntityClass } from '@mikro-orm/core'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InboxEmail, InboxProposal, InboxProposalAction, InboxDiscrepancy, InboxSettings } from '../data/entities'
 import type { ExtractedParticipant, InboxDiscrepancyType } from '../data/entities'
-import { extractionOutputSchema } from '../data/validators'
+import type { ExtractionOutput } from '../data/validators'
+import { boundedExtractionSchema } from '../lib/extractionLimits'
 import { matchContacts } from '../lib/contactMatcher'
 import { buildExtractionSystemPrompt, buildExtractionUserPrompt } from '../lib/extractionPrompt'
 import { REQUIRED_FEATURES_MAP } from '../lib/constants'
 import { fetchCatalogProductsForExtraction } from '../lib/catalogLookup'
-import { enrichOrderPayload } from '../lib/payloadEnrichment'
+import { findCatalogCandidates, normalized } from '../lib/productMatching'
+import { productProposals, orderLines } from '../lib/productProposals'
+import { detectDuplicateOrders, enrichmentIssues } from '../lib/revalidateOrder'
+import { createOrderEnricher } from '../lib/payloadEnrichment'
 import { validatePrices, type CatalogPricingServiceLike } from '../lib/priceValidator'
 import { extractParticipantsFromThread } from '../lib/emailParser'
 import { runExtractionWithConfiguredProvider } from '../lib/llmProvider'
@@ -45,9 +51,9 @@ interface ResolverContext {
 
 interface ExtractionEntityClasses {
   customerEntity?: EntityClass<{ id: string; kind: string; displayName: string; primaryEmail?: string | null }>
-  catalogProduct?: EntityClass<{ id: string; name: string; sku?: string | null; tenantId?: string; organizationId?: string; deletedAt?: Date | null }>
+  catalogProduct?: EntityClass<{ id: string; title: string; sku?: string | null; tenantId?: string; organizationId?: string; deletedAt?: Date | null }>
   catalogProductPrice?: EntityClass<{ product?: unknown; unitPriceNet?: string | null; unitPriceGross?: string | null; currencyCode?: string | null; tenantId?: string; organizationId?: string; deletedAt?: Date | null; createdAt?: Date }>
-  salesOrder?: EntityClass<{ id: string; orderNumber: string; customerReference?: string | null; tenantId?: string; organizationId?: string; deletedAt?: Date | null }>
+  salesOrder?: EntityClass<{ id: string; orderNumber: string; customerReference?: string | null; tenantId: string; organizationId: string; deletedAt?: Date | null }>
   salesChannel?: EntityClass<{ id: string; name: string; tenantId?: string; organizationId?: string; deletedAt?: Date | null }>
   customerAddress?: EntityClass<{ id: string; isPrimary: boolean; tenantId?: string; organizationId?: string; entity?: { id: string } | string; createdAt?: Date }>
 }
@@ -84,14 +90,14 @@ function resolveEntityClasses(ctx: ResolverContext): ExtractionEntityClasses {
 function createDiscrepancy(
   em: EntityManager,
   proposalId: string,
-  allActions: { id: string }[],
+  allActions: ({ id: string } | undefined)[],
   input: DiscrepancyInput,
   scope: { organizationId: string; tenantId: string },
 ) {
   return em.create(InboxDiscrepancy, {
     proposalId,
-    actionId: input.actionIndex !== undefined && allActions[input.actionIndex]
-      ? allActions[input.actionIndex].id
+    actionId: input.actionIndex !== undefined
+      ? allActions[input.actionIndex]?.id ?? null
       : null,
     type: input.type,
     severity: input.severity,
@@ -104,37 +110,49 @@ function createDiscrepancy(
   })
 }
 
-export default async function handle(payload: EmailReceivedPayload, ctx: ResolverContext) {
-  const em = (ctx.resolve('em') as EntityManager).fork()
-  const entityClasses = resolveEntityClasses(ctx)
+class ExtractionClaimLost extends Error {}
 
-  // Optimistic lock: atomically claim the email for processing.
-  // If another worker already claimed it, nativeUpdate returns 0 rows.
-  const claimed = await em.nativeUpdate(
-    InboxEmail,
-    { id: payload.emailId, status: 'received' },
-    { status: 'processing' },
-  )
+export default async function handle(payload: EmailReceivedPayload, ctx: ResolverContext) {
+  // Stage all proposal writes until the owner is rechecked at publication.
+  const em = (ctx.resolve('em') as EntityManager).fork({ flushMode: FlushMode.COMMIT })
+  const entityClasses = resolveEntityClasses(ctx)
+  const scope = { tenantId: payload.tenantId, organizationId: payload.organizationId }
+  const target = { ...scope, id: payload.emailId, deletedAt: null, isActive: true }
+  const owner = randomUUID()
+  const claimed = await em.nativeUpdate(InboxEmail, { ...target, status: 'received' }, {
+    status: 'processing',
+    updatedAt: new Date(),
+    metadata: raw(`coalesce("metadata", '{}'::jsonb) || jsonb_build_object('extractionOwner', ?::text)`, [owner]),
+  })
   if (claimed === 0) return
 
-  const email = await findOneWithDecryption(
-    em,
-    InboxEmail,
-    { id: payload.emailId },
-    undefined,
-    { tenantId: payload.tenantId, organizationId: payload.organizationId },
-  )
+  const owned = () => ({
+    ...target, status: 'processing' as const, [raw(`("metadata"->>'extractionOwner')`)]: owner,
+  })
+  const publish = (manager: EntityManager) => withAtomicFlush(manager, [async () => {
+    // This conditional UPDATE locks the email through the proposal flush.
+    // A deleted email or an expired owner cannot publish staged changes.
+    const released = await manager.nativeUpdate(InboxEmail, owned(), {
+      metadata: raw(`"metadata" - 'extractionOwner'`),
+    })
+    if (!released) throw new ExtractionClaimLost()
+  }], { transaction: true })
+
+  let email: InboxEmail | null
+  try {
+    email = await findOneWithDecryption(em, InboxEmail, owned(), undefined, scope)
+  } catch (error) {
+    await em.fork().nativeUpdate(InboxEmail, owned(), {
+      status: 'received', updatedAt: new Date(), metadata: raw(`"metadata" - 'extractionOwner'`),
+    })
+    throw error
+  }
   if (!email) {
     logger.error('Email not found', { emailId: payload.emailId })
     return
   }
 
   try {
-    const scope = {
-      tenantId: email.tenantId,
-      organizationId: email.organizationId,
-    }
-
     // Load tenant settings for working language
     const settings = await findOneWithDecryption(em, InboxSettings, { organizationId: scope.organizationId, tenantId: scope.tenantId, deletedAt: null }, undefined, scope)
     const workingLanguage = settings?.workingLanguage || 'en'
@@ -147,15 +165,15 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
     if (!fullText.trim()) {
       email.status = 'failed'
       email.processingError = 'No text content found in email'
-      await em.flush()
+      await publish(em)
       return
     }
 
     // Step 2: Match contacts from thread participants
     const threadParticipants = extractParticipantsFromThread(email)
-    const contactMatches = await matchContacts(em, threadParticipants, scope,
-      entityClasses.customerEntity ? { customerEntityClass: entityClasses.customerEntity } : undefined,
-    )
+    const matcherDeps = entityClasses.customerEntity ? { customerEntityClass: entityClasses.customerEntity } : undefined
+    const contactCache = {}
+    const contactMatches = await matchContacts(em, threadParticipants, scope, matcherDeps, contactCache)
 
     // Step 2b: Fetch catalog products for LLM context
     const catalogProducts = await fetchCatalogProductsForExtraction(em, scope,
@@ -168,10 +186,10 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
     const maxTextSize = parseInt(process.env.INBOX_OPS_MAX_TEXT_SIZE || '204800', 10)
     const truncatedText = fullText.slice(0, maxTextSize)
 
-    const systemPrompt = await buildExtractionSystemPrompt(contactMatches, catalogProducts, undefined, workingLanguage)
+    const systemPrompt = await buildExtractionSystemPrompt(contactMatches.filter((m) => !m.nameOnly), catalogProducts, undefined, workingLanguage)
     const userPrompt = buildExtractionUserPrompt(truncatedText)
 
-    let extractionResult: ReturnType<typeof extractionOutputSchema.parse>
+    let extractionResult: ExtractionOutput
     let tokensUsed = 0
     let modelUsed = ''
 
@@ -184,13 +202,13 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
         modelOverride: process.env.INBOX_OPS_LLM_MODEL,
         timeoutMs,
       })
-      extractionResult = extraction.object
+      extractionResult = boundedExtractionSchema.parse(extraction.object)
       tokensUsed = extraction.totalTokens
       modelUsed = extraction.modelWithProvider
     } catch (llmError) {
       email.status = 'failed'
       email.processingError = `LLM extraction failed: ${llmError instanceof Error ? llmError.message : String(llmError)}`
-      await em.flush()
+      await publish(em)
 
       try {
         await emitInboxOpsEvent('inbox_ops.email.failed', {
@@ -198,7 +216,7 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
           tenantId: email.tenantId,
           organizationId: email.organizationId,
           error: email.processingError,
-        })
+        }, organizationEventScope(email))
       } catch (eventError) {
         logger.error('Failed to emit email.failed event', { err: eventError })
       }
@@ -212,43 +230,48 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
       : 0.5
     const requiresReview = extractionResult.confidence < confidenceThreshold
 
-    // Step 4: Validate prices for order/quote actions
-    const orderActions = extractionResult.proposedActions
-      .map((action, index) => ({
-        ...action, payload: safeParsePayloadJson(action.payloadJson), index,
-      }))
-      .filter((a) => a.actionType === 'create_order' || a.actionType === 'create_quote')
+    // Normalize once and keep the original action object as the source key.
+    const sources = extractionResult.proposedActions
+    const orderActions = sources.flatMap((source, index) => {
+      if (source.actionType !== 'create_order' && source.actionType !== 'create_quote') return []
+      const payload = safeParsePayloadJson(source.payloadJson)
+      normalizeOrderPayloadFields(payload)
+      return [{ source, actionType: source.actionType, index, payload, conflicts: new Map<number, string[]>() }]
+    })
+    const modelProducts = sources.filter((action) => action.actionType === 'create_product')
+    const candidates = await findCatalogCandidates(em, scope, [
+      ...orderActions.flatMap(({ payload }) => orderLines(payload)),
+      ...modelProducts.map((action) => {
+        const { title, sku } = safeParsePayloadJson(action.payloadJson)
+        return { productName: title, sku }
+      }),
+    ], ctx)
+    const catalog = new Map(catalogProducts.map((product) => [product.id, product]))
+    for (const product of candidates) catalog.set(product.variantId ?? product.id, product)
 
-    const catalogPricingService = tryResolve<CatalogPricingServiceLike>(ctx, 'catalogPricingService')
-    const priceDiscrepancies = await validatePrices(em, orderActions, scope,
-      entityClasses.catalogProductPrice && catalogPricingService
-        ? { catalogProductPriceClass: entityClasses.catalogProductPrice, catalogPricingService }
-        : undefined,
-    )
-
-    // Step 4b: Check for duplicate orders by customerReference
-    const duplicateOrderDiscrepancies = await detectDuplicateOrders(em, orderActions, scope, entityClasses.salesOrder)
-
-    // Step 5: Match LLM-discovered participants not found in email headers.
-    // Header-based matchContacts (step 2) only covers From/To/Cc addresses.
-    // In forwarded threads, the original sender is in the body, not the headers.
-    const headerEmails = new Set(contactMatches.map((m) => m.participant.email.toLowerCase()))
-    const llmOnlyParticipants = extractionResult.participants
-      .filter((p) => p.email && !headerEmails.has(p.email.toLowerCase()))
-      .map((p) => ({ name: p.name, email: p.email, role: p.role || 'unknown' }))
-
-    if (llmOnlyParticipants.length > 0) {
-      const llmContactMatches = await matchContacts(em, llmOnlyParticipants, scope,
-        entityClasses.customerEntity ? { customerEntityClass: entityClasses.customerEntity } : undefined,
-      )
-      contactMatches.push(...llmContactMatches)
+    // The buyer may only appear in the order (forwarded or pasted text).
+    const knownEmails = new Set(contactMatches.map((m) => normalized(m.participant.email)))
+    const missingContacts = [
+      ...extractionResult.participants,
+      ...orderActions.map(({ payload }) => ({
+        name: typeof payload.customerName === 'string' ? payload.customerName : '',
+        email: normalized(payload.customerEmail),
+        role: 'buyer',
+      })),
+    ].filter(({ email }) => {
+      const key = normalized(email)
+      if (!key || knownEmails.has(key)) return false
+      knownEmails.add(key)
+      return true
+    })
+    if (missingContacts.length) {
+      contactMatches.push(...await matchContacts(em, missingContacts, scope, matcherDeps, contactCache))
     }
-
-    // Step 5b: Merge contact match data into participants
+    const verifiedContacts = contactMatches
+      .filter((m) => !m.ambiguous)
+      .map((m) => m.nameOnly ? { ...m, match: null } : m)
     const enrichedParticipants: ExtractedParticipant[] = extractionResult.participants.map((p) => {
-      const match = contactMatches.find(
-        (m) => m.participant.email.toLowerCase() === p.email.toLowerCase(),
-      )
+      const match = verifiedContacts.find((m) => normalized(m.participant.email) === normalized(p.email))
       return {
         ...p,
         matchedContactId: match?.match?.contactId || null,
@@ -257,101 +280,39 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
       }
     })
 
-    // Step 6: Detect partial forward
     const possiblyIncomplete = extractionResult.possiblyIncomplete || detectPartialForward(email)
-
-    // Step 6b: Normalize + enrich order/quote payloads
+    const forwarded = email.toAddress === 'text-extract' || /^(FW|Fwd):/i.test(email.subject || '')
+      || email.threadMessages?.some((message) => message.isForwarded)
     const enrichmentDiscrepancies: DiscrepancyInput[] = []
-    for (const [actionIndex, action] of extractionResult.proposedActions.entries()) {
-      if (action.actionType === 'create_order' || action.actionType === 'create_quote') {
-        const parsedPayload = safeParsePayloadJson(action.payloadJson)
-
-        normalizeOrderPayloadFields(parsedPayload)
-
-        const { payload: enriched, warnings } = await enrichOrderPayload(parsedPayload, {
-          em,
-          scope,
-          contactMatches,
-          catalogProducts,
-          senderEmail: email.forwardedByAddress,
-          salesChannelClass: entityClasses.salesChannel,
-          customerAddressClass: entityClasses.customerAddress,
-        })
-
-        action.payloadJson = JSON.stringify(enriched)
-
-        for (const warning of warnings) {
-          if (warning === 'no_channel_resolved') {
-            enrichmentDiscrepancies.push({
-              actionIndex,
-              type: 'other',
-              severity: 'error',
-              description: 'inbox_ops.discrepancy.desc.no_channel',
-            })
-          } else if (warning === 'no_currency_resolved') {
-            enrichmentDiscrepancies.push({
-              actionIndex,
-              type: 'currency_mismatch',
-              severity: 'warning',
-              description: 'inbox_ops.discrepancy.desc.no_currency',
-            })
-          }
-        }
-      }
+    const catalogCandidates = [...catalog.values()]
+    const prepared = new Map<object, Record<string, unknown>>()
+    const enrich = createOrderEnricher({
+      em, scope, contactMatches, catalogProducts: catalogCandidates,
+      senderEmail: forwarded ? '' : email.forwardedByAddress,
+      salesChannelClass: entityClasses.salesChannel,
+      customerAddressClass: entityClasses.customerAddress,
+    })
+    for (const order of orderActions) {
+      const { payload, warnings, conflicts } = await enrich(order.payload)
+      order.payload = payload
+      order.conflicts = conflicts
+      prepared.set(order.source, payload)
+      enrichmentDiscrepancies.push(...enrichmentIssues(warnings, order.index))
     }
 
-    // Step 6b-2: Enrich create_contact payloads with participant emails when the LLM omitted them,
-    // and fix hallucinated draft_reply target emails using known participant data.
+    const catalogPricingService = tryResolve<CatalogPricingServiceLike>(ctx, 'catalogPricingService')
+    const priceDiscrepancies = await validatePrices(em, orderActions, scope,
+      entityClasses.catalogProductPrice && catalogPricingService
+        ? { catalogProductPriceClass: entityClasses.catalogProductPrice, catalogPricingService }
+        : undefined,
+    )
+    const duplicateOrderDiscrepancies = await detectDuplicateOrders(em, orderActions, scope, entityClasses.salesOrder)
+
     const participantEmailMap = buildParticipantEmailMap(contactMatches, extractionResult.participants)
-    enrichCreateContactEmails(extractionResult.proposedActions, participantEmailMap)
+    enrichCreateContactEmails(sources, participantEmailMap)
     enrichDraftReplyTargets(extractionResult.draftReplies, participantEmailMap)
-
-    // Step 6c: Detect unresolved products and auto-generate create_product actions
-    const productNotFoundDiscrepancies: DiscrepancyInput[] = []
-    const autoProductActions: { actionType: 'create_product'; description: string; confidence: number; requiredFeature: string; payloadJson: string }[] = []
-    const seenProductNames = new Set<string>()
-
-    for (const [actionIndex, action] of extractionResult.proposedActions.entries()) {
-      if (action.actionType !== 'create_order' && action.actionType !== 'create_quote') continue
-      const parsedPayload = safeParsePayloadJson(action.payloadJson)
-      const lineItems = Array.isArray(parsedPayload.lineItems)
-        ? (parsedPayload.lineItems as Record<string, unknown>[])
-        : []
-      for (const item of lineItems) {
-        if (!item.productId) {
-          const productName = typeof item.productName === 'string'
-            ? item.productName
-            : (typeof item.description === 'string' ? item.description : 'Unknown')
-          productNotFoundDiscrepancies.push({
-            actionIndex,
-            type: 'product_not_found',
-            severity: 'error',
-            description: 'inbox_ops.discrepancy.desc.product_not_matched',
-            foundValue: productName,
-          })
-          const nameKey = productName.toLowerCase().trim()
-          if (nameKey && nameKey !== 'unknown' && !seenProductNames.has(nameKey)) {
-            seenProductNames.add(nameKey)
-            const sku = typeof item.sku === 'string' ? item.sku : undefined
-            const unitPrice = typeof item.unitPrice === 'string' ? item.unitPrice : undefined
-            const currencyCode = typeof parsedPayload.currencyCode === 'string' ? parsedPayload.currencyCode : undefined
-            autoProductActions.push({
-              actionType: 'create_product',
-              description: 'inbox_ops.action.desc.create_product',
-              confidence: 0.9,
-              requiredFeature: REQUIRED_FEATURES_MAP.create_product,
-              payloadJson: JSON.stringify({
-                title: productName,
-                ...(sku && { sku }),
-                ...(unitPrice && { unitPrice }),
-                ...(currencyCode && { currencyCode }),
-                kind: 'product',
-              }),
-            })
-          }
-        }
-      }
-    }
+    const { products, aliases, discrepancies: productDiscrepancies } =
+      productProposals(sources, orderActions, catalogCandidates)
 
     // Step 7: Create proposal + actions + discrepancies atomically
     const proposalId = randomUUID()
@@ -375,7 +336,7 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
 
     // Step 6d: Auto-generate create_contact actions for unmatched participants (from headers)
     const autoContactActions = buildContactActionsForUnmatchedParticipants(
-      contactMatches,
+      verifiedContacts,
       extractionResult.proposedActions,
       email.toAddress,
       email.forwardedByAddress,
@@ -393,23 +354,21 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
 
     // Step 6e: Auto-generate link_contact actions for matched participants
     const autoLinkActions = buildLinkContactActionsForMatchedParticipants(
-      contactMatches,
+      verifiedContacts,
       extractionResult.proposedActions,
       email.toAddress,
     )
 
-    // Step 6f: Deduplicate — remove company create_contact actions when a person
-    // action with the same companyName already exists (person creation auto-creates
-    // the company, so the separate company action would be redundant).
-    const dedupedProposedActions = deduplicateCompanyActions([
-      ...autoContactActions, ...autoLinkActions, ...autoProductActions, ...extractionResult.proposedActions,
+    // Keep an explicit company ahead of its people so they can link to its
+    // approved ID. A redundant name-only company can be created with the person.
+    const combinedProposedActions = deduplicateCompanyActions([
+      ...autoContactActions, ...autoLinkActions, ...products, ...sources.filter((action) => action.actionType !== 'create_product'),
     ])
 
     // Create actions — contact & product creation actions go first so they're executed before orders
-    const combinedProposedActions = dedupedProposedActions
     const allActions = [
       ...combinedProposedActions.map((action, index) => {
-        const parsedPayload = safeParsePayloadJson(action.payloadJson)
+        const parsedPayload = prepared.get(action) ?? safeParsePayloadJson(action.payloadJson)
         return em.create(InboxProposalAction, {
           id: randomUUID(),
           proposalId: proposalId,
@@ -451,50 +410,40 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
     ]
     allActions.forEach((a) => em.persist(a))
 
-    // Discrepancy actionIndex values reference extractionResult.proposedActions,
-    // but allActions prepends auto-generated actions. Offset indices accordingly.
-    const actionIndexOffset = autoContactActions.length + autoLinkActions.length + autoProductActions.length
-    const offsetIndex = (d: DiscrepancyInput): DiscrepancyInput =>
-      d.actionIndex !== undefined ? { ...d, actionIndex: d.actionIndex + actionIndexOffset } : d
-
-    // Create discrepancies using factory
+    const persisted = new Map(combinedProposedActions.map((source, i) => [source, allActions[i]]))
+    const bySource = sources.map((source) => persisted.get(aliases.get(source) ?? source))
+    // Product checks for order lines are authoritative only after the scoped
+    // catalog lookup. A model miss can simply mean the product was not sampled.
+    const modelIssues = extractionResult.discrepancies.filter((issue) =>
+      issue.type !== 'product_not_found' || !orderActions.some(({ index }) => index === issue.actionIndex),
+    )
     const allDiscrepancies = [
-      ...extractionResult.discrepancies.map((d) =>
-        createDiscrepancy(em, proposalId, allActions, offsetIndex(d), scope),
-      ),
-      ...priceDiscrepancies.map((d) =>
-        createDiscrepancy(em, proposalId, allActions, offsetIndex(d), scope),
-      ),
-      ...duplicateOrderDiscrepancies.map((d) =>
-        createDiscrepancy(em, proposalId, allActions, offsetIndex(d), scope),
-      ),
-      ...productNotFoundDiscrepancies.map((d) =>
-        createDiscrepancy(em, proposalId, allActions, offsetIndex(d), scope),
-      ),
-      ...enrichmentDiscrepancies.map((d) =>
-        createDiscrepancy(em, proposalId, allActions, offsetIndex(d), scope),
-      ),
-    ]
+      ...modelIssues,
+      ...priceDiscrepancies,
+      ...duplicateOrderDiscrepancies,
+      ...productDiscrepancies,
+      ...enrichmentDiscrepancies,
+    ].map((input) => createDiscrepancy(em, proposalId, bySource, input, scope))
 
     // Flag unmatched contacts as discrepancies (from header-based matches + LLM-discovered participants)
     const contactDiscrepancyEmails = new Set<string>()
-    for (const match of contactMatches) {
+    for (const match of verifiedContacts) {
       if (!match.match && match.participant.email) {
-        const emailLower = match.participant.email.toLowerCase()
+        const emailLower = normalized(match.participant.email)
         contactDiscrepancyEmails.add(emailLower)
         allDiscrepancies.push(
           createDiscrepancy(em, proposalId, allActions, {
             type: 'unknown_contact',
             severity: 'warning',
             description: 'inbox_ops.discrepancy.desc.no_matching_contact',
-            foundValue: `${match.participant.name} (${match.participant.email})`,
+            foundValue: emailLower,
           }, scope),
         )
       }
     }
     for (const participant of enrichedParticipants) {
       if (participant.matchedContactId) continue
-      const emailLower = (participant.email || '').toLowerCase()
+      const emailLower = normalized(participant.email)
       if (!emailLower || contactDiscrepancyEmails.has(emailLower)) continue
       contactDiscrepancyEmails.add(emailLower)
       allDiscrepancies.push(
@@ -502,14 +451,14 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
           type: 'unknown_contact',
           severity: 'warning',
           description: 'inbox_ops.discrepancy.desc.no_matching_contact',
-          foundValue: `${participant.name} (${participant.email})`,
+          foundValue: emailLower,
         }, scope),
       )
     }
 
     // Flag draft_reply actions that target unmatched contacts (blocks accept)
     const matchedEmails = new Set(
-      contactMatches
+      verifiedContacts
         .filter((m) => m.match?.contactId)
         .map((m) => m.participant.email.toLowerCase()),
     )
@@ -536,7 +485,7 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
     email.status = requiresReview ? 'needs_review' : 'processed'
     email.detectedLanguage = extractionResult.detectedLanguage || email.detectedLanguage
 
-    await em.flush()
+    await publish(em)
 
     // Step 8b: Invalidate counts cache (new proposal affects counts)
     try {
@@ -577,7 +526,7 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
         emailId: email.id,
         tenantId: email.tenantId,
         organizationId: email.organizationId,
-      })
+      }, organizationEventScope(email))
 
       await emitInboxOpsEvent('inbox_ops.proposal.created', {
         proposalId: proposal.id,
@@ -588,22 +537,27 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
         discrepancyCount: allDiscrepancies.length,
         confidence: proposal.confidence,
         summary: proposal.summary,
-      })
+      }, organizationEventScope(email))
     } catch (eventError) {
       logger.error('Failed to emit events', { err: eventError })
     }
   } catch (err) {
-    email.status = 'failed'
-    email.processingError = err instanceof Error ? err.message : String(err)
-    await em.flush()
+    if (err instanceof ExtractionClaimLost) return
+    // Never flush staged proposal fragments while recording a failure.
+    const recovery = em.fork()
+    const failed = await findOneWithDecryption(recovery, InboxEmail, owned(), undefined, scope)
+    if (!failed) return
+    failed.status = 'failed'
+    failed.processingError = err instanceof Error ? err.message : String(err)
+    await publish(recovery)
 
     try {
       await emitInboxOpsEvent('inbox_ops.email.failed', {
         emailId: email.id,
         tenantId: email.tenantId,
         organizationId: email.organizationId,
-        error: email.processingError,
-      })
+        error: failed.processingError,
+      }, organizationEventScope(email))
     } catch (eventError) {
       logger.error('Failed to emit email.failed event', { err: eventError })
     }
@@ -619,12 +573,6 @@ function normalizeOrderPayloadFields(payload: Record<string, unknown>): void {
   for (const item of lineItems) {
     if (!item.productName && typeof item.description === 'string') {
       item.productName = item.description
-    }
-    if (typeof item.quantity === 'number') {
-      item.quantity = String(item.quantity)
-    }
-    if (typeof item.unitPrice === 'number') {
-      item.unitPrice = String(item.unitPrice)
     }
   }
 }
@@ -768,55 +716,6 @@ function buildContactActionsForUnmatchedLlmParticipants(
     }))
 }
 
-async function detectDuplicateOrders(
-  em: EntityManager,
-  orderActions: { actionType: string; payload: Record<string, unknown>; index: number }[],
-  scope: { tenantId: string; organizationId: string },
-  salesOrderClass?: EntityClass<{ id: string; orderNumber: string; customerReference?: string | null; tenantId?: string; organizationId?: string; deletedAt?: Date | null }>,
-): Promise<{ type: 'duplicate_order'; severity: 'error'; description: string; expectedValue: string | null; foundValue: string | null; actionIndex: number }[]> {
-  if (!salesOrderClass) return []
-  const discrepancies: { type: 'duplicate_order'; severity: 'error'; description: string; expectedValue: string | null; foundValue: string | null; actionIndex: number }[] = []
-
-  for (const action of orderActions) {
-    if (action.actionType !== 'create_order') continue
-
-    const customerReference = typeof action.payload.customerReference === 'string'
-      ? action.payload.customerReference.trim()
-      : null
-
-    if (!customerReference) continue
-
-    try {
-      const existing = await findOneWithDecryption(
-        em,
-        salesOrderClass,
-        {
-          customerReference,
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          deletedAt: null,
-        },
-        undefined,
-        scope,
-      )
-
-      if (existing) {
-        discrepancies.push({
-          type: 'duplicate_order',
-          severity: 'error',
-          description: 'inbox_ops.discrepancy.desc.duplicate_order_reference',
-          expectedValue: existing.orderNumber || existing.id,
-          foundValue: customerReference,
-          actionIndex: action.index,
-        })
-      }
-    } catch {
-      // Skip duplicate detection if lookup fails
-    }
-  }
-
-  return discrepancies
-}
 
 function detectPartialForward(email: InboxEmail): boolean {
   const subject = email.subject || ''
@@ -909,19 +808,21 @@ function deduplicateCompanyActions<T extends { actionType: string; payloadJson: 
   for (const action of actions) {
     if (action.actionType !== 'create_contact') continue
     const payload = safeParsePayloadJson(action.payloadJson)
-    if (payload.type === 'person' && typeof payload.companyName === 'string' && payload.companyName.trim()) {
-      personCompanyNames.add(payload.companyName.trim().toLowerCase())
+    if (normalized(payload.type) === 'person' && normalized(payload.companyName)) {
+      personCompanyNames.add(normalized(payload.companyName))
     }
   }
   if (personCompanyNames.size === 0) return actions
 
-  return actions.filter((action) => {
+  const prerequisites: T[] = []
+  const remaining = actions.filter((action) => {
     if (action.actionType !== 'create_contact') return true
     const payload = safeParsePayloadJson(action.payloadJson)
-    if (payload.type !== 'company') return true
-    const companyName = typeof payload.name === 'string' ? payload.name.trim().toLowerCase() : ''
-    return !companyName || !personCompanyNames.has(companyName)
+    if (normalized(payload.type) !== 'company' || !personCompanyNames.has(normalized(payload.name))) return true
+    if (payload.email || payload.phone) prerequisites.push(action)
+    return false
   })
+  return [...prerequisites, ...remaining]
 }
 
 function findPartialNameMatch(name: string, map: Map<string, string>): string | undefined {

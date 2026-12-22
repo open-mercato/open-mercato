@@ -233,7 +233,7 @@ test.describe('TC-UMES-004: Phase E-H completion', () => {
       await page.getByPlaceholder(/search/i).first().fill(displayName)
       const targetRow = page.locator('tbody tr', { hasText: displayName }).first()
       await expect(targetRow).toBeVisible({ timeout: 10_000 })
-      await targetRow.getByRole('checkbox', { name: 'Select row' }).check()
+      await targetRow.getByRole('checkbox', { name: `Select: ${displayName}`, exact: true }).check()
       await bulkActionButton.click()
 
       await expect

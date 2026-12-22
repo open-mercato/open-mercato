@@ -1,3 +1,4 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createQueue } from '@open-mercato/queue'
@@ -191,7 +192,7 @@ export default async function handle(payload: MessageSentPayload, ctx: ResolverC
     return
   }
 
-  const strategy = process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local'
+  const strategy = resolveQueueStrategySetting() === 'async' ? 'async' : 'local'
 
   const emailQueue = createQueue<SendMessageEmailJob>(MESSAGES_EMAIL_QUEUE_NAME, strategy)
 

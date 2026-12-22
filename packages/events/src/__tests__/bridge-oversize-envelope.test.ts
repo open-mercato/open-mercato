@@ -32,6 +32,9 @@ createModuleEvents({
   events: [
     { id: 'bridge_oversize_test.portal', label: 'Portal', portalBroadcast: true },
     { id: 'bridge_oversize_test.browser', label: 'Browser', clientBroadcast: true },
+    { id: 'bridge_oversize_test.projected', label: 'Client only', clientBroadcast: true, clientPayloadFields: ['instanceId', 'milestoneKey'] },
+    { id: 'bridge_oversize_test.portal_and_client', label: 'Portal and client', portalBroadcast: true, clientBroadcast: true, clientPayloadFields: ['instanceId'] },
+    { id: 'bridge_oversize_test.server_and_client', label: 'Server and client', crossProcessBroadcast: true, clientBroadcast: true, clientPayloadFields: ['instanceId'] },
     { id: 'bridge_oversize_test.private', label: 'Private', crossProcessBroadcast: true },
   ] as const,
 })
@@ -129,6 +132,41 @@ describe('cross-process bridge oversize envelopes', () => {
       tenantId: 'tenant-1',
     })
   })
+
+  it('keeps projected milestone metadata and the event audience when domain data exceeds the limit', async () => {
+    const audience = {
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      organizationIds: ['org-1', 'org-2'],
+      recipientUserId: 'user-1',
+      recipientUserIds: ['user-2'],
+      recipientRoleId: 'role-1',
+      recipientRoleIds: ['role-2'],
+    }
+    const options = { tenantId: 'tenant-1', organizationIds: ['org-1', 'org-2'] }
+    const milestone = { instanceId: 'instance-1', milestoneKey: 'ready' }
+    const payload = { ...audience, ...milestone, data: { details: oversizeBody } }
+
+    await publishCrossProcessEvent('bridge_oversize_test.projected', payload, options)
+
+    expect(lastPublishedEnvelope()).toMatchObject({
+      event: 'bridge_oversize_test.projected',
+      payload: { ...audience, ...milestone },
+      options,
+    })
+    expect(lastPublishedEnvelope().payload).toEqual({ ...audience, ...milestone })
+    expect(payload.data).toEqual({ details: oversizeBody })
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it.each(['portal_and_client', 'server_and_client'])(
+    'preserves unprojected data for a %s event with another transport',
+    async (transport) => {
+      const payload = { tenantId: 'tenant-1', instanceId: 'instance-1', data: { details: 'for the other transport' } }
+      await publishCrossProcessEvent(`bridge_oversize_test.${transport}`, payload, { tenantId: 'tenant-1' })
+      expect(lastPublishedEnvelope().payload).toEqual(payload)
+    },
+  )
 
   it('drops an oversize private crossProcessBroadcast envelope instead of reshaping it', async () => {
     await publishCrossProcessEvent(

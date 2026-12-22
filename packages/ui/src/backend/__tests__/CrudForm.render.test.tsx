@@ -24,11 +24,13 @@ jest.mock('../injection/useInjectionDataWidgets', () => ({
 }))
 
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 import { renderToString } from 'react-dom/server'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { CrudForm, type CrudField } from '../CrudForm'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import { Input } from '@open-mercato/ui/primitives/input'
 
 describe('CrudForm SSR render', () => {
   it('renders base fields', () => {
@@ -387,6 +389,74 @@ describe('CrudForm initialValues', () => {
     expect(queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
   })
 
+  it('shows disabled fields without an overlay in fields-only read-only mode', () => {
+    const onSubmit = jest.fn()
+    const { container, getByRole, queryByText } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        fields={fields}
+        initialValues={{ name: 'Alice' }}
+        readOnly
+        readOnlyDisplay="fields"
+        readOnlyOverlay={<div>Locked overlay</div>}
+        onSubmit={onSubmit}
+      />,
+    )
+
+    const name = getByRole('textbox', { name: 'Name' })
+    expect(name).toBeVisible()
+    expect(name).toHaveValue('Alice')
+    expect(name).toBeDisabled()
+    expect(queryByText('Locked overlay')).not.toBeInTheDocument()
+    const form = container.querySelector('form')
+    if (!form) throw new Error('[internal] expected form')
+    fireEvent.submit(form)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it.each(['form', 'fields'])('sets rich-text editors read-only when the %s become read-only', (mode) => {
+    const fields: CrudField[] = [
+      { id: 'html', label: 'HTML', type: 'richtext', editor: 'html' },
+      { id: 'markdown', label: 'Markdown', type: 'richtext' },
+      { id: 'simple', label: 'Simple Markdown', type: 'richtext', editor: 'simple' },
+    ]
+    const form = (readOnly: boolean) => (
+      <CrudForm
+        fields={mode === 'fields' ? fields.map((field) => ({ ...field, readOnly })) : fields}
+        initialValues={{ html: '<p>HTML value</p>', markdown: 'Markdown value', simple: 'Simple value' }}
+        readOnly={mode === 'form' && readOnly}
+        readOnlyDisplay="fields"
+        onSubmit={() => {}}
+      />
+    )
+    const { container, getByTestId, rerender } = renderWithProviders(form(false))
+    const html = () => container.querySelector('[data-crud-field-id="html"] [contenteditable]')
+    const markdown = () => getByTestId('markdown-field')
+    const simple = () => container.querySelector('[data-crud-field-id="simple"] textarea')
+
+    expect(html()).toHaveAttribute('contenteditable', 'true')
+    expect(markdown()).not.toHaveAttribute('readonly')
+    expect(simple()).not.toHaveAttribute('readonly')
+
+    rerender(form(true))
+
+    expect(html()).toHaveAttribute('contenteditable', 'false')
+    expect(html()).toHaveTextContent('HTML value')
+    expect(html()).toHaveAccessibleName('HTML')
+    expect(markdown()).toHaveAttribute('readonly')
+    expect(markdown()).toHaveValue('Markdown value')
+    expect(markdown()).toHaveAccessibleName('Markdown')
+    expect(simple()).toHaveAttribute('readonly')
+    expect(simple()).toHaveValue('Simple value')
+    expect(simple()).toHaveAccessibleName('Simple Markdown')
+
+    rerender(form(false))
+
+    expect(html()).toHaveAttribute('contenteditable', 'true')
+    expect(markdown()).not.toHaveAttribute('readonly')
+    expect(simple()).not.toHaveAttribute('readonly')
+  })
+
   it('autofocuses the first combobox without opening suggestions on mount', async () => {
     jest.useFakeTimers()
 
@@ -466,6 +536,37 @@ describe('CrudForm initialValues', () => {
     await waitFor(() => {
       expect(document.activeElement).not.toBe(titleInput)
     })
+  })
+
+  it.each([false, true])('preserves focus in a portaled field when deferred autofocus runs (grouped: %s)', async (grouped) => {
+    jest.useFakeTimers()
+    try {
+      const fields: CrudField[] = [
+        { id: 'title', label: 'Title', type: 'text' },
+        {
+          id: 'parent', label: 'Parent company', type: 'custom',
+          component: () => createPortal(<Input aria-label="Parent company search" />, document.body),
+        },
+      ]
+      const props = {
+        fields,
+        groups: grouped ? [{ id: 'details', title: 'Details', fields: ['title', 'parent'] }] : undefined,
+        onSubmit: () => {},
+      }
+      const { rerender } = renderWithProviders(<CrudForm {...props} disableInitialFocus />)
+      const search = screen.getByRole('textbox', { name: 'Parent company search' })
+      search.focus()
+      expect(search.closest('form')).toBeNull()
+
+      await act(async () => {
+        rerender(<CrudForm {...props} />)
+        await Promise.resolve()
+      })
+      await act(async () => { jest.advanceTimersByTime(250) })
+      expect(search).toHaveFocus()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it('can autofocus the first combobox after initial loading is finished', async () => {

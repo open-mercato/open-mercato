@@ -98,12 +98,17 @@ function isSoftDeletedLinkFilter(where: unknown): boolean {
 type OperationLog = Array<{ op: 'findOne' | 'count'; entity: unknown; options?: unknown }>
 
 function makeEm(entity: CustomerEntity, counts: Counts = {}, opLog: OperationLog = []): jest.Mocked<Pick<EntityManager,
-  'fork' | 'findOne' | 'find' | 'count' | 'nativeDelete' | 'nativeUpdate' | 'remove' | 'flush' | 'transactional' | 'create' | 'persist' | 'getReference'
+  'fork' | 'findOne' | 'find' | 'count' | 'execute' | 'nativeDelete' | 'nativeUpdate' | 'remove' | 'flush' | 'transactional' | 'create' | 'persist' | 'getReference'
 >> {
   let residualSoftDeletedLinks = counts.softDeletedPersonLinks ?? 0
   let companyRemoved = false
   const em: any = {
     fork: jest.fn().mockReturnThis(),
+    execute: jest.fn(async (sql: string) => {
+      if (sql.includes("current_setting('lock_timeout')")) return [{ previous: '0' }]
+      if (sql.includes("set_config('lock_timeout'") || sql.includes('pg_advisory_xact_lock')) return []
+      throw new Error(`[internal] Unexpected test SQL: ${sql}`)
+    }),
     findOne: jest.fn(async (ctor: any, _where: any, options?: any) => {
       opLog.push({ op: 'findOne', entity: ctor, options })
       if (ctor === CustomerEntity) return entity
@@ -186,6 +191,9 @@ describe('customers.companies.delete — dependent guard', () => {
     await handler.execute({ body: { id: COMPANY_ID } }, ctx)
 
     expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(em.execute).toHaveBeenCalledWith(
+      expect.stringContaining('pg_advisory_xact_lock'), [`customers:company-hierarchy:${TENANT_ID}:${ORG_ID}`],
+    )
     expect(em.remove).toHaveBeenCalledWith(entity)
   })
 
@@ -242,6 +250,7 @@ describe('customers.companies.delete — dependent guard', () => {
     await expect(handler.execute({ body: { id: COMPANY_ID } }, ctx)).resolves.toEqual({
       entityId: COMPANY_ID,
       labelAssignments: [],
+      relationshipTypes: { before: [], after: [], changed: false },
     })
 
     expect(em.nativeDelete).toHaveBeenCalledWith(CustomerPersonCompanyLink, {

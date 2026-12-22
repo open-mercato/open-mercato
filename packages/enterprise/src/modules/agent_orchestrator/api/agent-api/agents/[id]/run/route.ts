@@ -12,7 +12,7 @@ import { agentRunRequestSchema } from '../../../../../data/validators'
 import type { AgentRunCtx, AgentRuntimeService } from '../../../../../lib/runtime/agentRuntime'
 import { invokeDeniedBody, invokeDeniedErrorSchema } from '../../../../../lib/access/invokeDenial'
 import { enforcePublicEndpointRateLimit } from '../../../../../lib/guardrails/publicEndpointRateLimit'
-import { verifyAgentToken } from '../../../../../lib/identity/agentTokenService'
+import { readVerifiedAgentTokenClaims, verifyAgentToken } from '../../../../../lib/identity/agentTokenService'
 import {
   agentRunErrorResponse,
   agentRunErrorSchema,
@@ -21,6 +21,7 @@ import {
   createRunIdObserver,
   callSettingsUnsupportedErrorSchema,
   guardrailBlockedErrorSchema,
+  runtimeOverrideDisabledErrorSchema,
   modelUnavailableErrorSchema,
   parseAgentRunRequest,
   unclassifiedErrorSchema,
@@ -78,10 +79,16 @@ export async function POST(req: Request, ctx: RouteContext) {
   if (!isAgentApiEnabled()) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   const container = await createRequestContainer()
-  const rateLimited = await enforcePublicEndpointRateLimit(container, req, agentApiRunRateLimitConfig)
+  const token = readBearerToken(req)
+  const rateLimited = await enforcePublicEndpointRateLimit(container, req, agentApiRunRateLimitConfig, {
+    resolveFallbackKey: () => {
+      if (!token || token.length > 8192) return null
+      const claims = readVerifiedAgentTokenClaims(token)
+      return claims ? `principal:${claims.tenantId}:${claims.organizationId}:${claims.sub}` : null
+    },
+  })
   if (rateLimited) return rateLimited
 
-  const token = readBearerToken(req)
   if (!token) return unauthorized()
   const verified = await verifyAgentToken(container, token)
   if (!verified) return unauthorized()
@@ -129,10 +136,15 @@ export async function POST(req: Request, ctx: RouteContext) {
       onBehalfOfUserId: claims.obo ?? null,
       grantId: claims.grantId,
     },
-    runAs: { agentUserId: claims.sub, onBehalfOfUserId: claims.obo ?? null },
+    runAs: {
+      agentPrincipalId: verified.agentPrincipalId,
+      agentUserId: claims.sub,
+      onBehalfOfUserId: claims.obo ?? null,
+    },
     entryPoint: 'agent_api',
     correlationId: resolveCorrelationId(req.headers.get(CORRELATION_ID_HEADER)),
     onRunPersisted: runIdObserver.onRunPersisted,
+    abortSignal: req.signal,
     ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
   }
 
@@ -170,6 +182,11 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
+        {
+          status: 400,
+          description: '`callSettings` sent to an agent declaring `allowRuntimeOverride: false` (`code: "runtime_override_disabled"`)',
+          schema: runtimeOverrideDisabledErrorSchema,
+        },
         {
           status: 401,
           description: 'Missing, invalid, expired or revoked agent token (minimal body, no detail)',

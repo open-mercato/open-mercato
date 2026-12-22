@@ -70,6 +70,24 @@ describe('createDefaultFormState', () => {
     expect(state.kind).toBe('meeting')
     expect(state.status).toBe('planned')
   })
+
+  it('rolls today defaultDate forward to the next day when the next full hour crosses midnight', () => {
+    const state = createDefaultFormState(new Date(2026, 11, 16), new Date(2026, 11, 16, 23, 15, 0))
+    expect(state.date).toBe('2026-12-17')
+    expect(state.startTime).toBe('00:00')
+    expect(state.endDate).toBe('2026-12-17')
+    expect(state.endTime).toBe('01:30')
+    // 2026-12-17 is a Thursday (index 3 in Mon-first repeatDays).
+    expect(state.repeatDays).toEqual([false, false, false, true, false, false, false])
+  })
+
+  it('keeps an explicitly selected non-today defaultDate when the next full hour crosses midnight', () => {
+    const state = createDefaultFormState(new Date(2026, 11, 20), new Date(2026, 11, 16, 23, 15, 0))
+    expect(state.date).toBe('2026-12-20')
+    expect(state.startTime).toBe('00:00')
+    expect(state.endDate).toBe('2026-12-20')
+    expect(state.endTime).toBe('01:30')
+  })
 })
 
 describe('buildInteractionPayload — meeting', () => {
@@ -135,7 +153,7 @@ describe('buildInteractionPayload — meeting', () => {
       { userId: '22222222-2222-4222-8222-222222222222', name: 'Anna', status: 'accepted' },
       { userId: '33333333-3333-4333-8333-333333333333', name: 'Globex', status: 'customer' },
       { userId: '44444444-4444-4444-8444-444444444444', name: 'Tom', status: 'declined' },
-      { name: 'Guest', email: 'guest@example.org', status: 'organizer' },
+      { name: 'Guest', email: 'guest@example.org', status: 'organizer', role: 'organizer', rsvpStatus: 'accepted' },
       { userId: '55555555-5555-4555-8555-555555555555', name: 'No status' },
     ]
     const item = itemFromPayload({
@@ -148,7 +166,7 @@ describe('buildInteractionPayload — meeting', () => {
       { userId: '22222222-2222-4222-8222-222222222222', name: 'Anna', email: undefined, status: 'accepted' },
       { userId: '33333333-3333-4333-8333-333333333333', name: 'Globex', email: undefined, status: 'customer' },
       { userId: '44444444-4444-4444-8444-444444444444', name: 'Tom', email: undefined, status: 'declined' },
-      { userId: undefined, name: 'Guest', email: 'guest@example.org', status: 'organizer' },
+      { userId: undefined, name: 'Guest', email: 'guest@example.org', status: 'organizer', role: 'organizer', rsvpStatus: 'accepted' },
       { userId: '55555555-5555-4555-8555-555555555555', name: 'No status', email: undefined, status: 'pending' },
     ])
   })

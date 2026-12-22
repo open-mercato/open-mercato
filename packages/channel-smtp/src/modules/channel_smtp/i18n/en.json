@@ -1,0 +1,20 @@
+{
+  "channel_smtp.credentials.fromAddress.helpText": "Sender address the relay is authorized to send for.",
+  "channel_smtp.credentials.fromAddress.label": "From address",
+  "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_smtp.credentials.host.helpText": "Hostname of the SMTP relay. Private and loopback addresses are rejected.",
+  "channel_smtp.credentials.host.label": "SMTP host",
+  "channel_smtp.credentials.host.placeholder": "smtp.example.com",
+  "channel_smtp.credentials.password.helpText": "SMTP AUTH password or app-specific password.",
+  "channel_smtp.credentials.password.label": "Password",
+  "channel_smtp.credentials.port.helpText": "Usually 587 for STARTTLS or 465 for implicit TLS.",
+  "channel_smtp.credentials.port.label": "SMTP port",
+  "channel_smtp.credentials.port.placeholder": "587",
+  "channel_smtp.credentials.tls.helpText": "Cleartext is refused unless OM_CHANNEL_SMTP_ALLOW_INSECURE_TRANSPORT is set.",
+  "channel_smtp.credentials.tls.label": "Transport security",
+  "channel_smtp.credentials.tls.options.none": "Cleartext (requires an operator opt-in)",
+  "channel_smtp.credentials.tls.options.starttls": "STARTTLS (usually port 587)",
+  "channel_smtp.credentials.tls.options.tls": "Implicit TLS (usually port 465)",
+  "channel_smtp.credentials.user.helpText": "SMTP AUTH username issued by the relay.",
+  "channel_smtp.credentials.user.label": "Username"
+}

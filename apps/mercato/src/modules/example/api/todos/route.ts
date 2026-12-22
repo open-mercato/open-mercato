@@ -303,6 +303,7 @@ export const todoCrudRoute = makeCrudRoute({
         query: q as Record<string, unknown>,
         em: ctx.container.resolve<EntityManager>('em'),
         tenantId: ctx.auth!.tenantId,
+        allowsField: ctx.listFieldPolicy?.allows,
       })
       Object.assign(F, cfFilterMap)
 
