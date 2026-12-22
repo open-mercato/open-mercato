@@ -2882,12 +2882,73 @@ function CrudFormImpl<
     return null
   }, [allFields, hiddenGroupFieldIds, resolveGroupFields, resolvedGroupsForLayout, useGroupedLayout])
 
+  const isFormSubmitDisabled = React.useCallback((form: HTMLFormElement | null): boolean => {
+    if (!form) return false
+    const controls = new Set<HTMLButtonElement | HTMLInputElement>()
+    form.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button[type="submit"], input[type="submit"]').forEach((el) => {
+      if (el.form === form || !el.getAttribute('form')) controls.add(el)
+    })
+    if (form.id && typeof document !== 'undefined') {
+      const cssApi = typeof globalThis !== 'undefined'
+        ? (globalThis as { CSS?: { escape?: (value: string) => string } }).CSS
+        : undefined
+      const escapedId = typeof cssApi?.escape === 'function'
+        ? cssApi.escape(form.id)
+        : form.id.replace(/["\\]/g, '\\$&')
+      document.querySelectorAll<HTMLElement>(`[form="${escapedId}"]`).forEach((el) => {
+        if (
+          (el instanceof HTMLButtonElement && el.type === 'submit')
+          || (el instanceof HTMLInputElement && el.type === 'submit')
+        ) {
+          controls.add(el)
+        }
+      })
+    }
+    if (controls.size === 0) return false
+    return Array.from(controls).every((el) => (
+      Boolean(el.disabled)
+      || el.getAttribute('aria-disabled') === 'true'
+    ))
+  }, [])
+
   const requestSubmit = React.useCallback(() => {
-    if (formReadOnly || !canSubmit) return
+    if (formReadOnly || !canSubmit || isLoading || isLoadingCustomFields) return
     if (typeof document === 'undefined') return
     const form = document.getElementById(formId) as HTMLFormElement | null
-    form?.requestSubmit()
-  }, [formId, formReadOnly, canSubmit])
+    if (!form || isFormSubmitDisabled(form)) return
+    form.requestSubmit()
+  }, [formId, formReadOnly, canSubmit, isLoading, isLoadingCustomFields, isFormSubmitDisabled])
+
+  const handleFormKeyDown = React.useCallback((event: React.KeyboardEvent<HTMLFormElement>) => {
+    if (event.defaultPrevented || event.repeat) return
+    if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter') return
+    if (event.nativeEvent.isComposing) return
+    if (formReadOnly || !canSubmit || pending || isLoading || isLoadingCustomFields) return
+    if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return
+    if (isFormSubmitDisabled(event.currentTarget)) return
+    if (event.target instanceof Element) {
+      if (event.target.closest('a[href]')) return
+      const button = event.target.closest('button')
+      if (button && !button.hasAttribute('data-crud-focus-target') && button.type !== 'submit') return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    requestSubmit()
+  }, [canSubmit, formReadOnly, isFormSubmitDisabled, isLoading, isLoadingCustomFields, pending, requestSubmit])
+
+  const handleFormKeyDownCapture = React.useCallback((event: React.KeyboardEvent<HTMLFormElement>) => {
+    if (event.defaultPrevented || event.repeat) return
+    if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter') return
+    if (event.nativeEvent.isComposing) return
+    if (formReadOnly || !canSubmit || pending || isLoading || isLoadingCustomFields) return
+    if (isFormSubmitDisabled(event.currentTarget)) return
+    const target = event.target instanceof Element ? event.target.closest('[data-slot="select-trigger"]') : null
+    if (!target || !event.currentTarget.contains(target)) return
+    if (target.getAttribute('aria-expanded') !== 'false') return
+    event.preventDefault()
+    event.stopPropagation()
+    requestSubmit()
+  }, [canSubmit, formReadOnly, isFormSubmitDisabled, isLoading, isLoadingCustomFields, pending, requestSubmit])
 
   const lastFocusedFieldRef = React.useRef<string | null>(null)
   const lastFocusedElementRef = React.useRef<EventTarget | null>(null)
@@ -4810,6 +4871,8 @@ function CrudFormImpl<
               id={formId}
               aria-busy={recordGuardsLoading || undefined}
               onSubmit={handleSubmit}
+              onKeyDownCapture={handleFormKeyDownCapture}
+              onKeyDown={handleFormKeyDown}
               className={`${densityStackLg} ${dialogFormPadding}`}
             >
             {resolvedInjectionSpotId ? (
@@ -4907,6 +4970,8 @@ function CrudFormImpl<
             id={formId}
             aria-busy={recordGuardsLoading || undefined}
             onSubmit={handleSubmit}
+            onKeyDownCapture={handleFormKeyDownCapture}
+            onKeyDown={handleFormKeyDown}
             className={`${embedded ? densityStackLg : `rounded-lg border bg-card ${densityCardPadding} ${densityStackLg}`} ${dialogFormPadding}`}
           >
             {resolvedInjectionSpotId ? (

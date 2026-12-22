@@ -9451,10 +9451,15 @@ async function assertShippedOrderLineEditable(
   amountDecimalPlaces: number,
 ): Promise<void> {
   if (!existingSnapshot?.id) return;
-  const shippedQuantityByLine = await loadShippedQuantityByLine(em, order.id, {
-    tenantId: order.tenantId,
-    organizationId: order.organizationId,
-  });
+  const shippedQuantityByLine = await loadShippedQuantityByLine(
+    em,
+    order.id,
+    {
+      tenantId: order.tenantId,
+      organizationId: order.organizationId,
+    },
+    { includeUndispatched: true },
+  );
   await assertShippedOrderLineEditableAgainst(
     shippedQuantityByLine,
     existingSnapshot,
@@ -9469,10 +9474,15 @@ async function assertShippedOrderGraphRestorable(
   existingLines: SalesOrderLine[],
   snapshot: OrderGraphSnapshot,
 ): Promise<void> {
-  const shippedByLine = await loadShippedQuantityByLine(em, order.id, {
-    tenantId: order.tenantId,
-    organizationId: order.organizationId,
-  });
+  const shippedByLine = await loadShippedQuantityByLine(
+    em,
+    order.id,
+    {
+      tenantId: order.tenantId,
+      organizationId: order.organizationId,
+    },
+    { includeUndispatched: true },
+  );
   if (shippedByLine.size === 0) return;
 
   const snapshotLinesById = new Map(
@@ -10288,10 +10298,15 @@ const orderLineBulkUpsertCommand: CommandHandler<
         (line) => line.id != null && existingSnapshotsById.has(line.id),
       );
       const shippedQuantityByLine = editsExistingLine
-        ? await loadShippedQuantityByLine(em, order.id, {
-            tenantId: order.tenantId,
-            organizationId: order.organizationId,
-          })
+        ? await loadShippedQuantityByLine(
+            em,
+            order.id,
+            {
+              tenantId: order.tenantId,
+              organizationId: order.organizationId,
+            },
+            { includeUndispatched: true },
+          )
         : new Map<string, number>();
 
       const dependencies: OrderLineUpsertDependencies = {

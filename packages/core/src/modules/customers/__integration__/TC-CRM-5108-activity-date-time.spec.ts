@@ -48,8 +48,18 @@ async function selectActivityTime(page: Page, dateTime: Locator, offsetDays: num
     await agenda.getByRole('button', { name: 'Next week' }).click()
     await agenda.getByRole('button', { name: String(selection.day), exact: true }).click()
     await expect(dateTime).toHaveText('Now')
-    await agenda.getByRole('button', { name: /^Use .+ for call$/ }).click()
-    await expect(picker).toBeVisible()
+    const transfer = agenda.getByRole('button', { name: /^Use .+ for call$/ })
+    await openDateTimePicker(page, transfer, true)
+    await page.keyboard.press('Escape')
+    await expect(picker).toBeHidden()
+    await expect(dateTime).toBeFocused()
+    await expect(dateTime).toHaveText('Now')
+    await openDateTimePicker(page, transfer, true)
+    await picker.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(picker).toBeHidden()
+    await expect(dateTime).toBeFocused()
+    await expect(dateTime).toHaveText('Now')
+    await openDateTimePicker(page, transfer, true)
   } else {
     await openDateTimePicker(page, dateTime)
     if (selection.changeMonth) {
@@ -63,6 +73,7 @@ async function selectActivityTime(page: Page, dateTime: Locator, offsetDays: num
   await picker.getByLabel('Minute').fill('30')
   await picker.getByRole('button', { name: 'Apply', exact: true }).click()
   await expect(picker).toBeHidden({ timeout: 5_000 })
+  if (viaAgenda) await expect(dateTime).toBeFocused()
   await expect(dateTime).not.toHaveText('Now', { timeout: 5_000 })
   return selection.timestamp
 }
