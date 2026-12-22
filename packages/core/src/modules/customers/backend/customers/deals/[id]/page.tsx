@@ -612,6 +612,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
         if (activeTab === 'companies') {
           return (
             <DealLinkedEntitiesTab
+              entityKind="company"
               entityLabel={t('customers.deals.detail.tabs.companySingular', 'Company')}
               entityLabelPlural={t('customers.deals.detail.tabs.companies', 'Companies')}
               manageLabel={t('customers.deals.detail.companiesEditorTitle', 'Manage linked companies')}

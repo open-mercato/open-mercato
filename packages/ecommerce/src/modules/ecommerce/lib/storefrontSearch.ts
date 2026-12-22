@@ -14,7 +14,10 @@ import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import { CATALOG_PRODUCT_ENTITY_ID } from './constants'
 import { CatalogProductVariant } from '@open-mercato/core/modules/catalog/data/entities'
-import { scoreProductSearchRelevance } from '@open-mercato/core/modules/catalog/lib/productFilters'
+import {
+  CATALOG_PRODUCT_FILTER_JOINS,
+  scoreProductSearchRelevance,
+} from '@open-mercato/core/modules/catalog/lib/productFilters'
 import { compareCodeUnits } from '@open-mercato/core/modules/catalog/lib/productScopeKeys'
 import {
   ECOMMERCE_STOREFRONT_SUGGEST_MIN_QUERY_LENGTH,
@@ -252,6 +255,7 @@ async function rankWithIlike(runtime: Runtime, term: string, limit: number): Pro
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     withDeleted: scope.withDeleted,
+    joins: CATALOG_PRODUCT_FILTER_JOINS,
     filters: composeStorefrontProductFilters(scope, clause),
     fields: ['id', 'title', 'sku'],
     sort: [{ field: 'title', dir: SortDir.Asc }],

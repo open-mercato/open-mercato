@@ -11,7 +11,7 @@ import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-me
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards, type RouteMutationGuardResult } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { eventListQuerySchema, listClaimEvents } from '../../lib/claimEventPages'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { WarrantyClaimEvent } from '../../data/entities'
 import { commentClaimInputSchema, type CommentClaimInput } from '../../data/validators'
@@ -19,10 +19,6 @@ import { requireScopedClaim, WARRANTY_CLAIM_RESOURCE_KIND, type WarrantyClaimSco
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('warranty_claims')
-
-const eventListQuerySchema = z.object({
-  claimId: z.string().uuid(),
-})
 
 type EventRouteContext = {
   ctx: CommandRuntimeContext
@@ -131,16 +127,10 @@ export async function GET(req: Request) {
   try {
     const context = await resolveEventContext(req)
     const url = new URL(req.url)
-    const query = eventListQuerySchema.parse({ claimId: url.searchParams.get('claimId') ?? undefined })
+    const query = eventListQuerySchema.parse(Object.fromEntries(url.searchParams))
     const claim = await requireScopedClaim(context.em, query.claimId, context.scope, {}, context.translate('warranty_claims.errors.notFound', 'Claim not found.'))
-    const events = await findWithDecryption(
-      context.em,
-      WarrantyClaimEvent,
-      { claim: claim.id, tenantId: context.scope.tenantId, organizationId: context.scope.organizationId },
-      { orderBy: { createdAt: 'ASC' } },
-      context.scope,
-    )
-    return NextResponse.json({ items: events.map(serializeEvent) })
+    const { events, nextCursor } = await listClaimEvents(context.em, context.scope, { ...query, claimId: claim.id }, 'staff')
+    return NextResponse.json({ items: events.map(serializeEvent), nextCursor })
   } catch (err) {
     const { translate } = await resolveTranslations()
     if (isCrudHttpError(err)) return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
@@ -213,7 +203,7 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 200,
           description: 'Timeline events',
-          schema: z.object({ items: z.array(eventSchema) }),
+          schema: z.object({ items: z.array(eventSchema), nextCursor: z.string().nullable().optional() }),
         },
       ],
     },

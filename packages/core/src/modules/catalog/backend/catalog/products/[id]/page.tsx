@@ -50,6 +50,7 @@ import {
   useSetCurrentRecordInjectionContext,
 } from "@open-mercato/ui/backend/injection/recordContext";
 import { useT, useLocale } from "@open-mercato/shared/lib/i18n/context";
+import { useOrganizationScopeVersion } from "@open-mercato/shared/lib/frontend/useOrganizationScope";
 import { useConfirmDialog } from "@open-mercato/ui/backend/confirm-dialog";
 import { E } from "#generated/entities.ids.generated";
 import {
@@ -73,8 +74,8 @@ import {
   type PriceKindApiPayload,
   type ProductUnitConversionDraft,
   type ProductUnitRoundingMode,
-  productFormSchema,
-  withCanonicalUomFields,
+  validateProductEditFormValues,
+  buildProductSkuUpdateField,
   withLocaleUomFields,
   BASE_INITIAL_VALUES,
   createLocalId,
@@ -379,6 +380,16 @@ export default function EditCatalogProductPage({
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [isNotFound, setIsNotFound] = React.useState(false);
+  const scopeVersion = useOrganizationScopeVersion();
+  const [checkingCatalogFeatures, setCheckingCatalogFeatures] = React.useState(true);
+  const [canManageVariants, setCanManageVariants] = React.useState(false);
+  const [canViewPrices, setCanViewPrices] = React.useState(false);
+  const featureCheckPromiseRef = React.useRef<Promise<{
+    canManageVariants: boolean;
+    canViewPrices: boolean;
+  }> | null>(null);
+  const featureCheckScopeRef = React.useRef<number | null>(null);
+  const variantsRequestIdRef = React.useRef(0);
   const offerSnapshotsRef = React.useRef<OfferSnapshot[]>([]);
   const versionedOffersRef = React.useRef(false);
   const initialConversionsRef = React.useRef<ProductUnitConversionDraft[]>([]);
@@ -427,23 +438,94 @@ export default function EditCatalogProductPage({
     [parseTaxRateSummary, t, taxRatesPath],
   );
 
-  const loadVariants = React.useCallback(async (id: string) => {
+  const checkCatalogFeatures = React.useCallback(() => {
+    if (
+      featureCheckPromiseRef.current &&
+      featureCheckScopeRef.current === scopeVersion
+    ) {
+      return featureCheckPromiseRef.current;
+    }
+    const requestScopeVersion = scopeVersion;
+    featureCheckScopeRef.current = requestScopeVersion;
+    const promise = (async () => {
+      try {
+        const payload = await readApiResultOrThrow<{
+          ok?: boolean;
+          granted?: unknown;
+        }>(
+          "/api/auth/feature-check",
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              features: ["catalog.variants.manage", "catalog.pricing.view"],
+            }),
+          },
+          { allowNullResult: true },
+        );
+        const sourceGranted = Array.isArray(payload?.granted)
+          ? payload.granted
+          : [];
+        const granted = sourceGranted.filter(
+          (entry): entry is string =>
+            typeof entry === "string" && entry.length > 0,
+        );
+        return {
+          canManageVariants: granted.includes("catalog.variants.manage"),
+          canViewPrices: granted.includes("catalog.pricing.view"),
+        };
+      } catch (error) {
+        reportTelemetryError(error, { module: 'catalog', code: 'catalog.product_features_check_failed' });
+        if (featureCheckScopeRef.current === requestScopeVersion) {
+          featureCheckPromiseRef.current = null;
+        }
+        return { canManageVariants: false, canViewPrices: false };
+      }
+    })();
+    featureCheckPromiseRef.current = promise;
+    return promise;
+  }, [scopeVersion]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    setCheckingCatalogFeatures(true);
+    setCanManageVariants(false);
+    setCanViewPrices(false);
+    void checkCatalogFeatures().then((features) => {
+      if (cancelled) return;
+      setCanManageVariants(features.canManageVariants);
+      setCanViewPrices(features.canViewPrices);
+      setCheckingCatalogFeatures(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [checkCatalogFeatures]);
+
+  const loadVariants = React.useCallback(async (id: string, includePrices?: boolean) => {
+    const requestId = ++variantsRequestIdRef.current;
     try {
+      const variantsPromise = apiCall<VariantListResponse>(
+        `/api/catalog/variants?productId=${encodeURIComponent(id)}&page=1&pageSize=100`,
+      );
+      const shouldFetchPrices =
+        includePrices ?? (await checkCatalogFeatures()).canViewPrices;
       const [variantsRes, pricesRes] = await Promise.all([
-        apiCall<VariantListResponse>(
-          `/api/catalog/variants?productId=${encodeURIComponent(id)}&page=1&pageSize=100`,
-        ),
-        apiCall<VariantPriceListResponse>(
-          `/api/catalog/prices?productId=${encodeURIComponent(id)}&page=1&pageSize=100`,
-        ),
+        variantsPromise,
+        shouldFetchPrices
+          ? apiCall<VariantPriceListResponse>(
+              `/api/catalog/prices?productId=${encodeURIComponent(id)}&page=1&pageSize=100`,
+            )
+          : Promise.resolve(null),
       ]);
+      if (variantsRequestIdRef.current !== requestId) return;
       if (!variantsRes.ok) {
         setVariants([]);
         setVariantMediaGroups([]);
         return;
       }
       const priceMap: Record<string, VariantPriceSummary[]> = {};
-      if (pricesRes.ok) {
+      if (pricesRes?.ok) {
         const priceItems = Array.isArray(pricesRes.result?.items)
           ? pricesRes.result?.items
           : [];
@@ -502,6 +584,7 @@ export default function EditCatalogProductPage({
           };
         })
         .filter((entry): entry is VariantSummary => Boolean(entry));
+      if (variantsRequestIdRef.current !== requestId) return;
       setVariants(mapped);
 
       if (!mapped.length) {
@@ -550,18 +633,21 @@ export default function EditCatalogProductPage({
               if (result) groups.push(result);
             }
           }
+          if (variantsRequestIdRef.current !== requestId) return;
           setVariantMediaGroups(groups);
         } catch (err) {
           logger.error('catalog.variants.media.fetch failed', { err });
-          setVariantMediaGroups([]);
+          if (variantsRequestIdRef.current === requestId) setVariantMediaGroups([]);
         }
       })();
     } catch (err) {
       logger.error('catalog.variants.fetch failed', { err });
-      setVariants([]);
-      setVariantMediaGroups([]);
+      if (variantsRequestIdRef.current === requestId) {
+        setVariants([]);
+        setVariantMediaGroups([]);
+      }
     }
-  }, []);
+  }, [checkCatalogFeatures]);
 
   const refreshVariants = React.useCallback(async () => {
     if (!productId) return;
@@ -827,6 +913,7 @@ export default function EditCatalogProductPage({
             tags: tagOptions,
           });
         }
+        if (cancelled) return;
         await loadVariants(productId!);
       } catch (err) {
         logger.error('catalog.products.edit.load failed', { err });
@@ -1021,6 +1108,9 @@ export default function EditCatalogProductPage({
             productId={productId ?? ""}
             variants={variants}
             priceKinds={priceKinds}
+            canManageVariants={canManageVariants}
+            canViewPrices={canViewPrices}
+            checkingFeatures={checkingCatalogFeatures}
             onVariantDeleted={handleVariantDeleted}
             onVariantsReload={refreshVariants}
           />
@@ -1075,7 +1165,10 @@ export default function EditCatalogProductPage({
       },
     ],
     [
+      canManageVariants,
+      canViewPrices,
       categorizeOptions,
+      checkingCatalogFeatures,
       handleVariantDeleted,
       initialValues,
       priceKinds,
@@ -1104,8 +1197,10 @@ export default function EditCatalogProductPage({
           ),
         );
       }
-      const parsed = productFormSchema.safeParse(
-        withCanonicalUomFields(formValues, locale),
+      const { parsed, skuUnchanged } = validateProductEditFormValues(
+        formValues,
+        initialValues?.sku,
+        locale,
       );
       if (!parsed.success) {
         const issues = parsed.error.issues;
@@ -1127,6 +1222,7 @@ export default function EditCatalogProductPage({
       const values: ProductFormValues = {
         ...BASE_INITIAL_VALUES,
         ...parsed.data,
+        sku: skuUnchanged ? (initialValues?.sku ?? "") : (parsed.data.sku ?? ""),
         title: parsed.data.title ?? "",
         subtitle: parsed.data.subtitle ?? "",
         handle: parsed.data.handle ?? "",
@@ -1346,7 +1442,7 @@ export default function EditCatalogProductPage({
         subtitle: values.subtitle?.trim() || undefined,
         description,
         handle,
-        sku: values.sku?.trim() || null,
+        ...buildProductSkuUpdateField(values.sku, skuUnchanged),
         productType: values.productType || "simple",
         ...(taxRatesPath ? { taxRateId: values.taxRateId ?? null, taxRate: productTaxRateValue ?? null } : {}),
         isConfigurable: isConfigurableProductType(
@@ -1620,7 +1716,7 @@ export default function EditCatalogProductPage({
         );
       }
     },
-    [initialValues?.firstListedAt, locale, productId, t, taxRates, taxRatesPath, variants],
+    [initialValues?.firstListedAt, initialValues?.sku, locale, productId, t, taxRates, taxRatesPath, variants],
   );
 
   if (!productId) {
@@ -1732,6 +1828,9 @@ type ProductVariantsSectionProps = Omit<
   productId: string;
   variants: VariantSummary[];
   priceKinds: PriceKindSummary[];
+  canManageVariants: boolean;
+  canViewPrices: boolean;
+  checkingFeatures: boolean;
   onVariantDeleted: (variantId: string) => void;
   onVariantsReload?: () => Promise<void> | void;
 };
@@ -2356,6 +2455,9 @@ function ProductVariantsSection({
   productId,
   variants,
   priceKinds,
+  canManageVariants,
+  canViewPrices,
+  checkingFeatures,
   onVariantDeleted,
   onVariantsReload,
 }: ProductVariantsSectionProps) {
@@ -2363,9 +2465,6 @@ function ProductVariantsSection({
   const { confirm, ConfirmDialogElement } = useConfirmDialog();
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
   const [generating, setGenerating] = React.useState(false);
-  const [checkingVariantFeature, setCheckingVariantFeature] =
-    React.useState(true);
-  const [canManageVariants, setCanManageVariants] = React.useState(false);
   const optionDefinitions = React.useMemo(
     () => (Array.isArray(values.options) ? values.options : []),
     [values.options],
@@ -2398,45 +2497,8 @@ function ProductVariantsSection({
     }
     return map;
   }, [priceKinds]);
-  React.useEffect(() => {
-    let cancelled = false;
-    async function checkVariantFeature() {
-      try {
-        const payload = await readApiResultOrThrow<{
-          ok?: boolean;
-          granted?: unknown;
-        }>(
-          "/api/auth/feature-check",
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ features: ["catalog.variants.manage"] }),
-          },
-          { allowNullResult: true },
-        );
-        if (cancelled) return;
-        const sourceGranted = Array.isArray(payload?.granted)
-          ? payload?.granted
-          : [];
-        const granted = (sourceGranted as unknown[]).filter(
-          (entry): entry is string =>
-            typeof entry === "string" && entry.length > 0,
-        );
-        const hasFeature =
-          payload?.ok === true || granted.includes("catalog.variants.manage");
-        setCanManageVariants(hasFeature);
-      } catch {
-        if (!cancelled) setCanManageVariants(false);
-      } finally {
-        if (!cancelled) setCheckingVariantFeature(false);
-      }
-    }
-    checkVariantFeature().catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  const allowVariantActions = canManageVariants && !checkingVariantFeature;
+  const allowVariantActions = canManageVariants && !checkingFeatures;
+  const showPricesColumn = canViewPrices && !checkingFeatures;
   const formatPriceLabel = React.useCallback(
     (price: VariantPriceSummary): string => {
       const kind = price.priceKindId
@@ -2599,6 +2661,7 @@ function ProductVariantsSection({
           productId={productId}
           variants={variants}
           allowVariantActions={allowVariantActions}
+          showPricesColumn={showPricesColumn}
           deletingId={deletingId}
           formatPriceLabel={formatPriceLabel}
           formatPriceAmount={formatPriceAmount}
@@ -2731,7 +2794,7 @@ function ProductMetaSection({
         <p className="text-xs text-muted-foreground">
           {t(
             "catalog.products.create.skuHelp",
-            "Unique product identifier. Any characters except tabs, line breaks, and other control characters.",
+            "Unique product identifier. Use visible characters and spaces.",
           )}
         </p>
         {errors.sku ? (

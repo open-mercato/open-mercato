@@ -95,6 +95,7 @@
   "attachments.library.title": "Anhänge",
   "attachments.library.upload.assignments.add": "Zuordnung hinzufügen",
   "attachments.library.upload.assignments.description": "Verknüpfen Sie diese Datei optional jetzt mit vorhandenen Datensätzen oder später.",
+  "attachments.library.upload.assignments.empty": "Noch keine Zuordnungen.",
   "attachments.library.upload.assignments.href": "Link",
   "attachments.library.upload.assignments.id": "Datensatz-ID",
   "attachments.library.upload.assignments.label": "Bezeichnung",
