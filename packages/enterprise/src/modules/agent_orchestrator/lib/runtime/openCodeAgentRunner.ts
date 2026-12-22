@@ -33,25 +33,30 @@ import {
   emitRunReviewRequested,
   resolveInteractiveInvokerUserId,
 } from '../guardrails/integrity/reviewRequestedEvent'
-import { readCheckRuleId } from '../guardrails/integrity/summary'
+import { integrityOutcomeFromChecks, readCheckRuleId, type IntegrityOutcome } from '../guardrails/integrity/summary'
 import { ensureRunIntegritySetSynced, storeRunRawOutput } from './integrityRunSupport'
 import { AgentGuardrailBlockedError } from './errors'
 import { deriveEnvelopeConfidence } from '../../data/proposalEnvelope'
 import {
   type AgentRunCtx,
   buildCommandContext,
+  buildRunInvocationStamp,
   withRunAuditCorrelation,
   createRun,
   completeRun,
   failRun,
   createProposal,
   shapeResult,
+  type RunIntegrityStamp,
 } from './persistence'
+import { deriveRunConfidence } from './runConfidence'
+import { resolveOpenCodeRunTimeoutMs } from './runTimeouts'
 import type { AgentRunSessionStore } from './agentRunSessionStore'
 import type { AgentWorkspaceLease, AgentWorkspaceManager } from './agentWorkspaceManager'
 import { collectArtifacts } from './artifactCollector'
 import { extractFileInput } from './fileInput'
 import { stageAttachments, type StagedInput } from './attachmentStager'
+import { isAttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { withAuditedCommand } from '../identity/agentWriteScope'
 import type { IngestTraceCommandInput } from '../../commands/trace'
@@ -150,24 +155,6 @@ const IDLE_GRACE_MS = 500
 const OUTCOME_POLL_MS = 750
 
 /**
- * Wall-clock backstop for a single OpenCode run. Completion is normally signalled
- * by the captured outcome or an SSE busy→idle transition, but a wedged container
- * or a silently-dropped stream can leave both pending forever — which would pin
- * the run and defer the per-run session token's revocation to its 120m TTL. This
- * deadline guarantees the run always terminates and reaches the `finally` cleanup.
- * Override with `OM_OPENCODE_RUN_TIMEOUT_MS` (ms); defaults to 5 minutes. A caller
- * may also pass a per-run override (`ctx.runTimeoutMs`) which wins when valid —
- * delegated sub-agent runs use this to bound a hung sub-agent well below the
- * top-level budget.
- */
-const DEFAULT_RUN_TIMEOUT_MS = 5 * 60_000
-function resolveRunTimeoutMs(overrideMs?: number): number {
-  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs) && overrideMs > 0) return overrideMs
-  const raw = Number.parseInt(process.env.OM_OPENCODE_RUN_TIMEOUT_MS ?? '', 10)
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_RUN_TIMEOUT_MS
-}
-
-/**
  * Runs a file-defined (OpenCode) agent end-to-end and returns the SAME typed
  * `AgentResult` the in-process path returns, persisting the identical
  * AgentRun/AgentProposal tail via the shared `persistence` helpers.
@@ -238,6 +225,8 @@ export class OpenCodeAgentRunner {
       invocationId: ctx.invocationId ?? null,
       agentType: entry.agentType ?? null,
       definitionHash,
+      invocation: buildRunInvocationStamp(ctx),
+      captureLevel: runCapture?.level ?? null,
     })
     const commandCtx = withRunAuditCorrelation(baseCommandCtx, ctx, runId, auditAgent)
 
@@ -284,6 +273,7 @@ export class OpenCodeAgentRunner {
       runId,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
+      ttlMs: SESSION_TTL_MINUTES * 60_000,
     })
 
     // Tool/skill calls observed on the SSE stream during this run. Collected here
@@ -336,7 +326,6 @@ export class OpenCodeAgentRunner {
     // leaving the debugger with no duration, no spans and no tool calls — the
     // exact evidence needed to see WHERE it broke.
     let startedAtMs: number | null = null
-    let integrityRawOutputKey: string | null = null
     let reconstructedRequest: TraceLlmRequestIngest | null = null
 
     try {
@@ -369,8 +358,21 @@ export class OpenCodeAgentRunner {
             userId: ctx.userId,
           })
         } catch (err) {
-          const detail = err instanceof Error ? err.message : String(err)
+          if (isAttachmentStorageConfigurationError(err)) {
+            await failRun(this.commandBus, commandCtx, { runId, errorMessage: `${err.code}: ${err.reason}` })
+            throw err
+          }
+          logger.warn('attachment staging failed', { agentId, runId, error: err instanceof Error ? err.message : String(err) })
+          const detail = 'attachment input unavailable'
           await failRun(this.commandBus, commandCtx, { runId, errorMessage: `attachment staging failed: ${detail}` })
+          try {
+            getTelemetryRuntime()?.reportError(err, {
+              module: 'agent_orchestrator', code: 'agent_orchestrator.attachment_staging_failed',
+              attributes: { agentId, runId },
+            })
+          } catch {
+            logger.warn('attachment staging error reporting failed', { agentId, runId })
+          }
           throw new OpenCodeRunFailedError(agentId, `attachment staging failed: ${detail}`)
         }
       }
@@ -390,7 +392,7 @@ export class OpenCodeAgentRunner {
         toolCallSink: capturedToolCalls,
         onProgress: emitProgress,
         messageSink: messageCollector,
-        runTimeoutMs: resolveRunTimeoutMs(ctx.runTimeoutMs),
+        runTimeoutMs: resolveOpenCodeRunTimeoutMs(ctx.runTimeoutMs),
       })
 
       if (capturedOutcome === NO_OUTCOME) {
@@ -413,7 +415,9 @@ export class OpenCodeAgentRunner {
             sessionKeyId: sessionKey.keyId,
           })
         : null
-      integrityRawOutputKey = integrity?.rawOutputKey ?? null
+      const integrityStamp: RunIntegrityStamp = integrity
+        ? { integrityOutcome: integrity.integrityOutcome, rawOutputKey: integrity.rawOutputKey }
+        : {}
       const outputGuardResults =
         integrity?.guardResults ?? (await this.runOutputGuardrails({ entry, ctx, commandCtx, runId, capturedOutcome }))
 
@@ -422,19 +426,25 @@ export class OpenCodeAgentRunner {
       const parsed = entry.schema.safeParse(integrity ? integrity.finalOutput : capturedOutcome)
       if (!parsed.success) {
         const detail = parsed.error.message
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail })
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...integrityStamp })
         throw new OpenCodeRunFailedError(agentId, `outcome failed re-validation: ${detail}`)
       }
 
-      const result = shapeResult(entry.resultKind, parsed.data, agentId)
+      let result: AgentResult
+      try {
+        result = shapeResult(entry.resultKind, parsed.data, agentId)
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err)
+        await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, ...integrityStamp })
+        throw new OpenCodeRunFailedError(agentId, detail)
+      }
 
       await completeRun(this.commandBus, commandCtx, {
         runId,
         output: result,
         resultKind: entry.resultKind,
-        // Proposal runs surface the proposal's confidence on the run row;
-        // researcher runs have no confidence semantics → null (renders `—`).
-        confidence: result.kind === 'proposal' ? deriveEnvelopeConfidence(result.proposal) : null,
+        confidence: deriveRunConfidence(result),
+        ...integrityStamp,
       })
 
       if (result.kind === 'proposal') {
@@ -510,11 +520,9 @@ export class OpenCodeAgentRunner {
           ? this.buildManifestSpan(
               runId,
               entry,
-              ctx,
               traceparent,
               startedAtMs,
               runCapture,
-              integrityRawOutputKey,
               observedMessages,
               toolObservations,
             )
@@ -648,6 +656,7 @@ export class OpenCodeAgentRunner {
     finalOutput: unknown
     guardResults: GuardResults
     rawOutputKey: string | null
+    integrityOutcome: IntegrityOutcome | null
     reviewRequest: OutputPipelineResult['reviewRequest']
     failureReport: OutputPipelineResult['failureReport']
   }> {
@@ -700,11 +709,13 @@ export class OpenCodeAgentRunner {
       proposalId: null,
     })
 
+    const rawOutputKey = rawOutputPointer?.key ?? null
+    const integrityOutcome = integrityOutcomeFromChecks(verdict.checks)
     if (verdict.result === 'block') {
       const blocked = verdict.blockedReason
       const parsed = entry.schema.safeParse(outcome.finalOutput)
       const detail = parsed.success ? 'guardrail block' : parsed.error.message
-      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail })
+      await failRun(this.commandBus, commandCtx, { runId, errorMessage: detail, integrityOutcome, rawOutputKey })
       if (!blocked) throw new OpenCodeRunFailedError(agentId, `outcome failed re-validation: ${detail}`)
       const blockingCheck = verdict.checks.find((check) => check.result === 'block')
       throw new AgentGuardrailBlockedError(agentId, detail, {
@@ -718,7 +729,8 @@ export class OpenCodeAgentRunner {
     return {
       finalOutput: outcome.finalOutput,
       guardResults,
-      rawOutputKey: rawOutputPointer?.key ?? null,
+      rawOutputKey,
+      integrityOutcome,
       reviewRequest: outcome.reviewRequest,
       failureReport: outcome.failureReport,
     }
@@ -727,22 +739,18 @@ export class OpenCodeAgentRunner {
   private buildManifestSpan(
     runId: string,
     entry: AgentRegistryEntry,
-    ctx: AgentRunCtx,
     traceparent: string | null,
     startedAtMs: number,
     capture: RunManifestCapture | null,
-    integrityRawOutputKey: string | null,
     observedMessages: readonly OpenCodeAssistantMessage[] = [],
     toolObservations: readonly ToolObservationRecord[] = [],
   ): TraceSpanIngest | null {
     try {
       const manifest = buildAgentRunManifestInput({
         entry,
-        ctx,
         runtime: 'opencode',
         traceparent,
         capture,
-        integrityRawOutputKey,
         observation: toolObservations.length > 0 ? mergeToolObservationKnowledge(toolObservations) : null,
       })
       const observedModel = resolveObservedModel(observedMessages)

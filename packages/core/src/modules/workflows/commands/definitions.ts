@@ -1,15 +1,17 @@
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { WorkflowDefinition, WorkflowInstance, type WorkflowInstanceStatus } from '../data/entities'
+import { WorkflowDefinition, WorkflowInstance, type WorkflowDefinitionData, type WorkflowInstanceStatus } from '../data/entities'
 import {
   createWorkflowDefinitionInputCheckedSchema,
   updateWorkflowDefinitionInputCheckedSchema,
@@ -20,6 +22,7 @@ import { authorizeWorkflowDefinitionEdit, authorizeWorkflowGrantChange, normaliz
 import { assertNoRecursiveSubWorkflow, parseDefinitionMutation } from '../lib/definition-mutation-validation'
 import { ACTIVE_WORKFLOW_INSTANCE_STATUSES, buildStructuralEditConflictBody, changesWorkflowExecution, changesWorkflowExecutionMetadata, diffDefinitionStructure } from '../lib/definition-edit-safety'
 import { invalidateTriggerCache } from '../lib/event-trigger-service'
+import { getCodeWorkflow } from '../lib/code-registry'
 
 export const CREATE_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.create'
 export const UPDATE_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.update'
@@ -111,9 +114,9 @@ const createDefinition: CommandHandler<CreateWorkflowDefinitionApiInput, Workflo
       const existing = await findOneWithDecryption(
         trx,
         WorkflowDefinition,
-        { workflowId: input.workflowId, tenantId: scope.tenantId },
+        { workflowId: input.workflowId, tenantId: scope.tenantId, organizationId: scope.organizationId },
         { fields: ['id'], orderBy: { version: 'DESC' } },
-        { tenantId: scope.tenantId },
+        { tenantId: scope.tenantId, organizationId: scope.organizationId },
       )
       if (existing) {
         throw new CrudHttpError(409, { error: `Workflow definition with ID "${input.workflowId}" already exists` })
@@ -153,12 +156,102 @@ const createDefinition: CommandHandler<CreateWorkflowDefinitionApiInput, Workflo
   buildLog: logDefinition,
 }
 
+async function writeCodeOverride(
+  trx: EntityManager,
+  workflowId: string,
+  input: UpdateWorkflowDefinitionApiInput,
+  scope: DefinitionScope,
+  userId: string,
+  rbac: RbacService,
+  ctx: CommandRuntimeContext,
+) {
+  const codeDefinition = getCodeWorkflow(workflowId)
+  if (!codeDefinition) throw new CrudHttpError(404, { error: 'Workflow definition not found' })
+
+  const updatedDefinition = input.definition ?? (codeDefinition.definition as WorkflowDefinitionData)
+  await assertNoRecursiveSubWorkflow(updatedDefinition, codeDefinition.workflowId)
+
+  const existing = await findOneWithDecryption(
+    trx,
+    WorkflowDefinition,
+    { workflowId, ...scope },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { version: 'DESC' } },
+    scope,
+  )
+  if (existing) {
+    const executionChanged = changesWorkflowExecution(existing.definition, updatedDefinition)
+      || changesWorkflowExecutionMetadata(existing.metadata, codeDefinition.metadata)
+      || existing.version !== codeDefinition.version
+      || (!existing.enabled && (input.enabled ?? codeDefinition.enabled))
+      || !!existing.deletedAt
+    const failure = await authorizeWorkflowDefinitionEdit(rbac, {
+      userId,
+      scope,
+      current: existing,
+      requested: normalizeGrantedFeatures(existing.grantedFeatures),
+      executionChanged,
+    })
+    if (failure) throw new CrudHttpError(failure.status, failure.body)
+
+    await enforceCommandOptimisticLockWithGuards(ctx.container, {
+      resourceKind,
+      resourceId: existing.id,
+      current: existing.updatedAt ?? null,
+      request: ctx.request,
+    })
+  }
+
+  const now = new Date()
+  const changes = {
+    codeWorkflowId: workflowId,
+    workflowName: codeDefinition.workflowName,
+    description: codeDefinition.description,
+    version: codeDefinition.version,
+    definition: updatedDefinition,
+    metadata: codeDefinition.metadata ?? null,
+    enabled: input.enabled ?? codeDefinition.enabled,
+    updatedBy: userId,
+    updatedAt: now,
+    deletedAt: null,
+  }
+  const override = existing ? Object.assign(existing, changes) : trx.create(WorkflowDefinition, {
+    workflowId,
+    ...scope,
+    ...changes,
+    createdBy: userId,
+    createdAt: now,
+  })
+
+  await trx.persist(override).flush()
+  return override
+}
+
 const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDefinition> = {
   id: UPDATE_WORKFLOW_DEFINITION_COMMAND,
   async execute({ id: rawId, changes }, ctx) {
     const id = definitionIdSchema.parse(rawId)
     const input = await parseDefinitionMutation(updateWorkflowDefinitionInputCheckedSchema, changes)
     const { scope, userId, rbac, em } = await getWriteContext(ctx, 'workflows.definitions.edit')
+    if (id.startsWith('code:')) {
+      try {
+        const override = await runDefinitionTransaction(ctx, em, async (trx) => {
+          await ctx.beforeTransactionalWrite?.(trx, { id, changes: input })
+          return writeCodeOverride(trx, id.slice('code:'.length), input, scope, userId, rbac, ctx)
+        })
+        invalidateTriggerCache(scope.tenantId, scope.organizationId)
+        return override
+      } catch (error) {
+        if (error instanceof UniqueConstraintViolationException || isUniqueViolation(error)) {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(409, {
+            error: translate('workflows.errors.codeOverrideConflict', 'This workflow version is unavailable for customization.'),
+            code: 'WORKFLOW_CODE_OVERRIDE_CONFLICT',
+          })
+        }
+        throw error
+      }
+    }
+
     const definition = await runDefinitionTransaction(ctx, em, async (trx) => {
       await ctx.beforeTransactionalWrite?.(trx, { id, changes: input })
       const record = await findDefinitionForWrite(trx, id, scope, ctx)

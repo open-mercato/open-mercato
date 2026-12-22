@@ -1,4 +1,5 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from './not-ilike'
+import { isReadReplicaEligible, runReadWithFallback } from '../db/read-routing'
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -44,7 +45,7 @@ import {
 import { buildContainmentPatterns } from '../search/containment'
 import { buildTokenContainmentPatterns, buildTokenContainmentPredicate } from '../search/tokenContainment'
 import { fieldNameCandidates } from './encrypted-sort'
-import { buildArrayBoundListPredicate } from './array-bound-list'
+import { buildArrayBoundListPredicate, normalizeMembership } from './array-bound-list'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import { isEncryptionUnavailableError } from '../encryption/encryptionUnavailableError'
 import {
@@ -70,18 +71,23 @@ import {
   resolveEncryptedFieldNames,
   resolveEncryptedSortFields,
   resolveEncryptedSortMaxRows,
-  sortRowsInMemory,
+  selectSortedPage,
 } from './encrypted-sort'
-import { resolveListCountCap } from './count-cap'
+import { LIST_COUNT_ALIAS, resolveListCountCap, takeListCount } from './count-cap'
+import { registerExportContinuation, type ExportPage } from './export-continuation'
+import type { ScopedIdRead } from './scoped-id-read-batch'
 import { getSortFields, resolveBaseSortExpression } from './sort-fields'
-import { mapWithConcurrency } from './bounded-decrypt'
+import { decryptSortCandidatesLean, mapWithConcurrency, mapWithConcurrencyYielding } from './bounded-decrypt'
+import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from './row-access'
+import { resolveAccessScopeFieldHook, validateQueryFieldAccess, type AccessScopeFieldHookResolver } from './field-access'
 import {
   DECLINED_ENCRYPTED_SORT_LOG_MESSAGE,
   DECRYPT_REFUSAL_LOG_MESSAGE,
   DecryptRefusalTally,
   resolveDecryptEnabled,
-  resolveDecryptScope,
+  resolveRowDecryptScope,
 } from '../encryption/decryptScope'
+import type { TenantFieldDecryptor } from '../encryption/tenantDataEncryptionService'
 import { parseNumberWithDefault } from '../number'
 import { createLogger } from '../logger'
 import { listEntityMetadataFromRegistry } from '../db/entityMetadata'
@@ -111,6 +117,12 @@ type EncryptionServiceLike = {
     organizationId?: string | null,
     options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
   ) => Promise<Record<string, unknown>>
+  createFieldDecryptor?: (
+    entityId: EntityId,
+    tenantId?: string | null,
+    organizationId?: string | null,
+    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
+  ) => Promise<TenantFieldDecryptor>
   getEncryptedFieldNames?: (
     entityId: EntityId,
     tenantId?: string | null,
@@ -437,6 +449,8 @@ function computeCustomFieldScore(cfg: Record<string, unknown>, kind: string, ent
  * {@link HybridQueryEngine} when the query index is unavailable or incomplete.
  */
 export class BasicQueryEngine implements QueryEngine {
+  static readonly #originalQuery = BasicQueryEngine.prototype.query
+
   private searchAliasSeq = 0
   private searchAvailabilityInstance: SearchTokenAvailability | null = null
 
@@ -444,7 +458,13 @@ export class BasicQueryEngine implements QueryEngine {
     private em: EntityManager,
     private getDbFn?: () => AnyDb,
     private resolveEncryptionService?: EncryptionResolver,
-  ) {}
+    private resolveAccessScopeQueryHookFn?: AccessScopeQueryHookResolver,
+    private resolveAccessScopeFieldHookFn?: AccessScopeFieldHookResolver,
+  ) {
+    if (new.target === BasicQueryEngine) {
+      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts, readIds) => runReadWithFallback(() => this.executeQuery(entity, opts, true, readIds)))
+    }
+  }
 
   private tryGetDb(): AnyDb | undefined {
     if (this.getDbFn) return this.getDbFn()
@@ -487,6 +507,20 @@ export class BasicQueryEngine implements QueryEngine {
             { ...options, em: options?.em ?? em, trx: options?.trx ?? trx },
           )
         }
+        if (prop === 'createFieldDecryptor' && typeof target.createFieldDecryptor === 'function') {
+          const createFieldDecryptor = target.createFieldDecryptor.bind(target)
+          return (
+            entityId: EntityId,
+            tenantId?: string | null,
+            organizationId?: string | null,
+            options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
+          ) => createFieldDecryptor(
+            entityId,
+            tenantId,
+            organizationId,
+            { ...options, em: options?.em ?? em, trx: options?.trx ?? trx },
+          )
+        }
         if (prop === 'getEncryptedFieldNames' && typeof target.getEncryptedFieldNames === 'function') {
           const getFieldNames = target.getEncryptedFieldNames.bind(target)
           return (
@@ -523,8 +557,10 @@ export class BasicQueryEngine implements QueryEngine {
 
   private getDb(): AnyDb {
     if (this.getDbFn) return this.getDbFn()
-    const emWithKysely = this.em as { getKysely?: () => AnyDb } | null | undefined
-    if (typeof emWithKysely?.getKysely === 'function') return emWithKysely.getKysely()
+    const emWithKysely = this.em as { getKysely?: (options?: { type: 'read' }) => AnyDb } | null | undefined
+    if (typeof emWithKysely?.getKysely === 'function') {
+      return isReadReplicaEligible() ? emWithKysely.getKysely({ type: 'read' }) : emWithKysely.getKysely()
+    }
     throw new Error('BasicQueryEngine requires an EntityManager exposing getKysely() (MikroORM v7)')
   }
 
@@ -544,7 +580,23 @@ export class BasicQueryEngine implements QueryEngine {
     return this.searchAvailabilityInstance
   }
 
-  async query<T = any>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
+  /**
+   * Reads may be served by a read replica inside a `withReadReplica` scope; a
+   * replica failure re-runs the query once on the primary.
+   */
+  query<T = any>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
+    return runReadWithFallback(() => this.executeQuery<T>(entity, opts))
+  }
+
+  private executeQuery<T>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>>
+  private executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly: true, readIds?: ScopedIdRead): Promise<ExportPage<T>>
+  private async executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly = false, readIds?: ScopedIdRead): Promise<ExportPage<T>> {
+    await validateQueryFieldAccess(
+      resolveAccessScopeFieldHook(this.resolveAccessScopeFieldHookFn),
+      String(entity),
+      opts,
+      (entityId) => resolveAccessScopeQueryHook(this.resolveAccessScopeQueryHookFn)?.governs(entityId) === true,
+    )
     // --- UMES query extension: before-query pipeline ---
     const ext = opts.extensions
     let effectiveOpts = opts
@@ -571,6 +623,7 @@ export class BasicQueryEngine implements QueryEngine {
     }
     // Strip extensions from effectiveOpts so they don't propagate to sub-queries
     const { extensions: _ext, ...coreOpts } = effectiveOpts
+    if (rowsOnly) return this.queryCore<T>(entity, coreOpts, false, true, readIds)
     let queryResult = await this.queryCore<T>(entity, coreOpts, false)
 
     // --- UMES query extension: after-query pipeline ---
@@ -595,11 +648,15 @@ export class BasicQueryEngine implements QueryEngine {
     return queryResult
   }
 
+  private queryCore<T>(entity: EntityId, opts: QueryOptions, retriedSearchTokenMode: boolean): Promise<QueryResult<T>>
+  private queryCore<T>(entity: EntityId, opts: QueryOptions, retriedSearchTokenMode: boolean, rowsOnly: boolean, readIds?: ScopedIdRead): Promise<ExportPage<T>>
   private async queryCore<T = any>(
     entity: EntityId,
     opts: QueryOptions,
     retriedSearchTokenMode: boolean,
-  ): Promise<QueryResult<T>> {
+    rowsOnly = false,
+    readIds?: ScopedIdRead,
+  ): Promise<ExportPage<T>> {
     // Heuristic: map '<module>:user' -> table 'users'
     const table = resolveEntityTableName(this.em, entity)
     const db = this.getDb()
@@ -640,6 +697,12 @@ export class BasicQueryEngine implements QueryEngine {
       joinMap.set(join.alias, join)
       aliasTables.set(join.alias, join.table)
     }
+    const rowAccess = await prepareQueryRowAccess(
+      resolveAccessScopeQueryHook(this.resolveAccessScopeQueryHookFn),
+      String(entity),
+      opts,
+    )
+    if (rowAccess?.rootDenied) return emptyQueryResult<T>(opts)
     await prepareOverlapFilters(normalizedFilters, async (field) => {
       const separator = field.indexOf('.')
       const alias = separator > 0 ? field.slice(0, separator) : table
@@ -727,13 +790,14 @@ export class BasicQueryEngine implements QueryEngine {
         ? (await ensureCfSearchMeta()).multilineKeys.has(field.slice(3))
         : undefined
       const recordIdIsUuid = join ? (await this.getColumnType(join.table, 'id')) === 'uuid' : await getBaseIdIsUuid()
+      const joinOrgScope = join?.organizationScoped === false ? null : orgScope
       return {
         entity: String(targetEntity), field: targetField,
         recordIdColumn: join ? `${join.alias}.id` : qualify('id'),
         recordIdIsUuid,
         organizationIdColumn: await this.columnExists(join?.table ?? table, 'organization_id')
           ? join ? `${join.alias}.organization_id` : qualify('organization_id') : null,
-        tenantId: opts.tenantId ?? null, organizationScope: orgScope,
+        tenantId: opts.tenantId ?? null, organizationScope: joinOrgScope,
         searchEnabled: negationSearchEnabled,
         searchConfig: resolveSearchConfig(), encryptedFields,
         isLongTextField,
@@ -934,8 +998,9 @@ export class BasicQueryEngine implements QueryEngine {
       if (!filters.length) continue
       const join = joinMap.get(alias)
       if (!join?.entityId) continue
+      const joinOrgScope = join.organizationScoped === false ? null : orgScope
       const hasJoinedTokens = searchEnabled
-        ? await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, orgScope)
+        ? await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, joinOrgScope)
         : false
       const joinedPolicy = resolveEntitySearchFieldPolicy(join.entityId, searchConfig)
       const fallbackFields = filters
@@ -1044,7 +1109,8 @@ export class BasicQueryEngine implements QueryEngine {
       if (!['like', 'ilike'].includes(filter.op)) return { applied: false, builder }
       if (typeof filter.value !== 'string' || filter.value.trim().length === 0) return { applied: false, builder }
 
-      const searchAvailable = await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, orgScope)
+      const joinOrgScope = join.organizationScoped === false ? null : orgScope
+      const searchAvailable = await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, joinOrgScope)
       if (!searchAvailable) return { applied: false, builder }
 
       const joinedPolicy = resolveEntitySearchFieldPolicy(join.entityId, searchConfig)
@@ -1086,7 +1152,7 @@ export class BasicQueryEngine implements QueryEngine {
         recordIdColumn: `${join.alias}.id`,
         recordIdIsUuid: joinedIdIsUuid,
         tenantId: opts.tenantId ?? null,
-        organizationScope: orgScope,
+        organizationScope: joinOrgScope,
         tokens: tokens.tokens,
         compactContext: joinedCompactContext,
       })
@@ -1100,11 +1166,15 @@ export class BasicQueryEngine implements QueryEngine {
       const targetTable = aliasTables.get(aliasName)
       if (!targetTable) return builder
       let next = builder
-      if (!skipAutoScope && orgScope && await this.columnExists(targetTable, 'organization_id')) {
+      if (!skipAutoScope && orgScope && joinMap.get(aliasName)?.organizationScoped !== false && await this.columnExists(targetTable, 'organization_id')) {
         next = this.applyOrganizationScope(next, `${aliasName}.organization_id`, orgScope)
       }
       if (!skipAutoScope && opts.tenantId && await this.columnExists(targetTable, 'tenant_id')) {
         next = next.where(`${aliasName}.tenant_id`, '=', opts.tenantId)
+      }
+      if (rowAccess) {
+        const aliasPredicate = await rowAccess.predicateFor(joinMap.get(aliasName)?.entityId, aliasName)
+        if (aliasPredicate) next = next.where(aliasPredicate)
       }
       return next
     }
@@ -1211,6 +1281,8 @@ export class BasicQueryEngine implements QueryEngine {
       if (!opts.withDeleted && await this.columnExists(table, 'deleted_at')) {
         q = q.where(qualify('deleted_at'), 'is', null)
       }
+      const rootAccessPredicate = rowAccess?.rootPredicate(table) ?? null
+      if (rootAccessPredicate) q = q.where(rootAccessPredicate)
 
       for (const filter of regularBaseFilters) {
         const fieldName = String(filter.field)
@@ -1788,59 +1860,71 @@ export class BasicQueryEngine implements QueryEngine {
       // scalar string regardless of contents, and a numeric kind must cast to
       // numeric instead of ordering the text CASE expression lexicographically (#5674)).
       let needsIdTiebreak = false
-      for (const s of isCountProjection ? [] : resolvedSorts) {
-        if (s.field.startsWith('cf:')) {
-          const key = s.field.slice(3)
-          const sortAlias = sanitize(`cf:${key}__sort`)
-          if (!cfSortAliases.includes(sortAlias)) {
-            const source = keySource.get(key)
-            const kind = cfSortKinds.get(key)
-            let sortExpr: RawBuilder<unknown> | null = null
-            if (source && kind && NUMERIC_CF_SORT_KINDS.has(kind)) {
-              const sourceAliasSafe = sanitize(source.alias || 'src')
-              const keyAliasSafe = sanitize(key)
-              const valAlias = `cfv_${sourceAliasSafe}_${keyAliasSafe}`
-              const numericColumn = kind === 'integer' ? 'value_int' : 'value_float'
-              sortExpr = sql<string | null>`max((${sql.ref(`${valAlias}.${numericColumn}`)})::numeric)`
-            } else {
-              const expr = cfValueExprByKey[key]
-              if (expr) sortExpr = sql<string | null>`max(${expr})`
-            }
-            if (sortExpr) {
-              q = q.select(sortExpr.as(sortAlias))
-              cfSortAliases.push(sortAlias)
-            }
-          }
-          // Only order by an alias the query actually selects. A key that resolved
-          // to no expression is dropped rather than emitted as an unselected alias,
-          // which is what the base-column branch below already does when
-          // `resolveBaseColumn` returns null.
-          if (!requiresPlaintextSort && cfSortAliases.includes(sortAlias)) {
-            const direction = sql.raw((s.dir ?? 'asc') === 'desc' ? 'desc' : 'asc')
-            q = q.orderBy(sql`${sql.ref(sortAlias)} ${direction} NULLS LAST`)
-            needsIdTiebreak = true
-          }
-        } else {
-          if (!requiresPlaintextSort) {
-            q = q.orderBy(resolveBaseSortExpression(s, qualify), s.dir ?? 'asc')
-            needsIdTiebreak = s.field !== 'id' || Boolean(s.fallbackFields?.length)
-          }
-        }
-      }
-      // Stable tiebreak so ties (or NULLs) don't reorder arbitrarily across pages
-      // (#5674). Only appended when a sort term actually made it into the ORDER
-      // BY — an entirely unresolved cf sort must stay a no-op, not gain an
-      // incidental `id` ordering the caller never asked for.
-      if (needsIdTiebreak) {
-        q = q.orderBy(qualify('id'), 'asc' as any)
-      }
-
       // Deduplicate if we joined CFs or extensions by grouping on base id. The count
       // shape has neither, and must stay barrier-free for its LIMIT to bind.
       const hasJoinedAggregates = !isCountProjection && (
         (opts.includeExtensions && (Array.isArray(opts.includeExtensions) ? (opts.includeExtensions.length > 0) : true)) ||
         Object.keys(cfValueExprByKey).length > 0
       )
+      const preferredIdOrder = !isCountProjection && !requiresPlaintextSort && Array.isArray(opts.preferredIdOrder) && opts.preferredIdOrder.length > 0
+        ? opts.preferredIdOrder
+        : null
+      if (preferredIdOrder) {
+        q = q.leftJoin(
+          sql`unnest(${sql.val(preferredIdOrder)}::text[]) WITH ORDINALITY AS _om_id_order(_id, _pos)` as any,
+          (join: any) => join.on(sql`_om_id_order._id = (${sql.ref(qualify('id'))})::text`),
+        )
+        q = q.orderBy(hasJoinedAggregates ? sql`min(_om_id_order._pos) asc nulls last` : sql`_om_id_order._pos asc nulls last`)
+        q = q.orderBy(qualify('id'), 'asc' as any)
+      } else {
+        for (const s of isCountProjection ? [] : resolvedSorts) {
+          if (s.field.startsWith('cf:')) {
+            const key = s.field.slice(3)
+            const sortAlias = sanitize(`cf:${key}__sort`)
+            if (!cfSortAliases.includes(sortAlias)) {
+              const source = keySource.get(key)
+              const kind = cfSortKinds.get(key)
+              let sortExpr: RawBuilder<unknown> | null = null
+              if (source && kind && NUMERIC_CF_SORT_KINDS.has(kind)) {
+                const sourceAliasSafe = sanitize(source.alias || 'src')
+                const keyAliasSafe = sanitize(key)
+                const valAlias = `cfv_${sourceAliasSafe}_${keyAliasSafe}`
+                const numericColumn = kind === 'integer' ? 'value_int' : 'value_float'
+                sortExpr = sql<string | null>`max((${sql.ref(`${valAlias}.${numericColumn}`)})::numeric)`
+              } else {
+                const expr = cfValueExprByKey[key]
+                if (expr) sortExpr = sql<string | null>`max(${expr})`
+              }
+              if (sortExpr) {
+                q = q.select(sortExpr.as(sortAlias))
+                cfSortAliases.push(sortAlias)
+              }
+            }
+            // Only order by an alias the query actually selects. A key that resolved
+            // to no expression is dropped rather than emitted as an unselected alias,
+            // which is what the base-column branch below already does when
+            // `resolveBaseColumn` returns null.
+            if (!requiresPlaintextSort && cfSortAliases.includes(sortAlias)) {
+              const direction = sql.raw((s.dir ?? 'asc') === 'desc' ? 'desc' : 'asc')
+              q = q.orderBy(sql`${sql.ref(sortAlias)} ${direction} NULLS LAST`)
+              needsIdTiebreak = true
+            }
+          } else {
+            if (!requiresPlaintextSort) {
+              q = q.orderBy(resolveBaseSortExpression(s, qualify), s.dir ?? 'asc')
+              needsIdTiebreak = s.field !== 'id' || Boolean(s.fallbackFields?.length)
+            }
+          }
+        }
+        // Stable tiebreak so ties (or NULLs) don't reorder arbitrarily across pages
+        // (#5674). Only appended when a sort term actually made it into the ORDER
+        // BY — an entirely unresolved cf sort must stay a no-op, not gain an
+        // incidental `id` ordering the caller never asked for.
+        if (needsIdTiebreak) {
+          q = q.orderBy(qualify('id'), 'asc' as any)
+        }
+      }
+
       if (hasJoinedAggregates) {
         q = q.groupBy(`${table}.id`)
       }
@@ -1867,48 +1951,43 @@ export class BasicQueryEngine implements QueryEngine {
     // `count(*)` needs no DISTINCT (completing #2227) and — when the cap is
     // active — the LIMIT sits on a row-producing inner query with no
     // aggregate/sort barrier below it, so it actually bounds the scan.
-    const countCap = resolveListCountCap()
-    const { builder: countShape } = await buildQuery('count')
-    let total: number
-    let listCountCapWarning: ListCountCapWarning | undefined
-    if (countCap !== null) {
-      const probe = countShape.select(sql<number>`1`.as('one')).limit(countCap + 1)
-      const countRow = await db
-        .selectFrom(probe.as('om_count_probe') as any)
-        .select(sql<string>`count(*)`.as('count'))
-        .executeTakeFirst() as { count: unknown } | undefined
-      const probed = Number((countRow as any)?.count ?? 0)
-      if (probed > countCap) {
-        total = countCap
-        listCountCapWarning = { entity, cap: countCap }
-      } else {
-        total = probed
+    const prepareCount = async () => {
+      const countCap = resolveListCountCap()
+      const { builder: countShape } = await buildQuery('count')
+      const probe = countCap !== null
+        ? db.selectFrom(countShape.select(sql<number>`1`.as('one')).limit(countCap + 1).as('om_count_probe') as any)
+        : countShape
+      const countQuery = probe.select(sql<string>`count(*)`.as('count'))
+      const run = async () => {
+        const countRow = await countQuery.executeTakeFirst() as { count: unknown } | undefined
+        return Number(countRow?.count ?? 0)
       }
-    } else {
-      const countRow = await countShape
-        .select(sql<string>`count(*)`.as('count'))
-        .executeTakeFirst() as { count: unknown } | undefined
-      total = Number((countRow as any)?.count ?? 0)
+      const result = (probed: number): { total: number; warning?: ListCountCapWarning } => {
+        if (countCap !== null && probed > countCap) {
+          return { total: countCap, warning: { entity, cap: countCap } }
+        }
+        return { total: probed }
+      }
+      return { countQuery, run, result }
     }
+    const count = rowsOnly && !requiresPlaintextSort && !opts.forceCustomEntityStorage ? null : await prepareCount()
+    // An uncorrelated scalar retains the independent capped probe and its row-access
+    // predicates. An empty page has no scalar to read, so execute the same probe alone.
+    const inlineCount = count && opts.inlineListCount && !requiresPlaintextSort && !rowsOnly ? count : null
+    let counted = count && !inlineCount ? count.result(await count.run()) : null
 
     const svc = encryptionService
     const activeDecryptTrx = this.getActiveTransaction()
     const decryptPayload = svc?.decryptEntityPayload?.bind(svc) ?? null
 
     const refusalTally = new DecryptRefusalTally()
+    const resolveRowScope = (item: ResultRow) =>
+      resolveRowDecryptScope(item, { tenantId: opts.tenantId, organizationId: fallbackOrgId }, refusalTally)
 
     const decryptRow = async (item: ResultRow): Promise<ResultRow> => {
       if (!decryptPayload) return item
-      const decision = resolveDecryptScope({
-        rowTenantId: (item?.tenant_id ?? item?.tenantId ?? null) as string | null,
-        rowOrganizationId: (item?.organization_id ?? item?.organizationId ?? null) as string | null,
-        callerTenantId: opts.tenantId ?? null,
-        callerOrganizationId: fallbackOrgId ?? null,
-      })
-      if (!decision.decrypt) {
-        refusalTally.record(decision, item?.id == null ? null : String(item.id))
-        return item
-      }
+      const decision = resolveRowScope(item)
+      if (!decision.decrypt) return item
       try {
         const decrypted = activeDecryptTrx
           ? await decryptPayload(entity, item, decision.tenantId, decision.organizationId, { em: this.em, trx: activeDecryptTrx })
@@ -1966,8 +2045,8 @@ export class BasicQueryEngine implements QueryEngine {
     let encryptedSortRowCapWarning: EncryptedSortRowCapWarning | undefined
 
     if (requiresPlaintextSort) {
-      // Phase 1: slim id+sort-columns candidate scan, bounded-concurrency decrypt,
-      // in-memory sort over the full candidate set, then slice to the page's ids.
+      // Phase 1: slim id+sort-columns candidate scan, decrypt with one decryptor per scope
+      // (per row when the service has none), then select the page's ids from all candidates.
       const cap = resolveEncryptedSortMaxRows()
       let qSort = (await buildQuery('sortKeys')).builder
       if (cap !== null) {
@@ -1979,12 +2058,22 @@ export class BasicQueryEngine implements QueryEngine {
       const candidateRowsRaw = await qSort.execute() as ResultRow[]
       const sortTruncated = cap !== null && candidateRowsRaw.length > cap
       const candidateRows = sortTruncated && cap !== null ? candidateRowsRaw.slice(0, cap) : candidateRowsRaw
-      const decryptedCandidates = decryptPayload
-        ? await mapWithConcurrency(candidateRows, DECRYPT_CONCURRENCY, decryptRow)
-        : candidateRows
-      const orderedCandidates = sortRowsInMemory(decryptedCandidates, resolvedSorts)
-      const pageIds = orderedCandidates
-        .slice((page - 1) * pageSize, page * pageSize)
+      const createFieldDecryptor = svc?.createFieldDecryptor?.bind(svc) ?? null
+      const decryptedCandidates = !decryptPayload
+        ? candidateRows
+        : createFieldDecryptor
+          ? await decryptSortCandidatesLean(candidateRows, {
+            resolveScope: resolveRowScope,
+            createDecryptor: (tenantId, organizationId) => activeDecryptTrx
+              ? createFieldDecryptor(entity, tenantId, organizationId, { em: this.em, trx: activeDecryptTrx })
+              : createFieldDecryptor(entity, tenantId, organizationId),
+            slowDecrypt: decryptRow,
+            isFatal: isEncryptionUnavailableError,
+            onError: (err) => logger.error('Error decrypting entity payload', { err }),
+            concurrency: DECRYPT_CONCURRENCY,
+          })
+          : await mapWithConcurrencyYielding(candidateRows, DECRYPT_CONCURRENCY, decryptRow)
+      const pageIds = selectSortedPage(decryptedCandidates, resolvedSorts, page, pageSize)
         .map((row) => row.id)
 
       if (sortTruncated && cap !== null) {
@@ -1992,7 +2081,7 @@ export class BasicQueryEngine implements QueryEngine {
           entity,
           sortFields: resolvedSorts.map((s) => s.field),
           maxRows: cap,
-          totalMatched: total,
+          totalMatched: counted?.total ?? candidateRowsRaw.length,
         }
       }
 
@@ -2014,8 +2103,14 @@ export class BasicQueryEngine implements QueryEngine {
           .filter((row): row is ResultRow => row != null)
       }
     } else {
-      const dataQuery = qFull.limit(pageSize).offset((page - 1) * pageSize)
-      const items = await dataQuery.execute() as ResultRow[]
+      const pageQuery = inlineCount ? qFull.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS)) : qFull
+      const dataQuery = pageQuery.limit(pageSize).offset((page - 1) * pageSize)
+      const items = readIds && opts.decryptEncryptedFields === false && requestedFields?.length === 1 && requestedFields[0] === 'id'
+        ? (await readIds(db, dataQuery, 'id', async () =>
+          (await dataQuery.execute() as ResultRow[]).map((row) => row.id).filter((id): id is string => typeof id === 'string')))
+          .map((id) => ({ id }))
+        : await dataQuery.execute() as ResultRow[]
+      if (inlineCount) counted = inlineCount.result(takeListCount(items) ?? await inlineCount.run())
       normalizeCfJsonAliases(items)
       stripCfSortAliases(items)
       pagedItems = decryptPayload
@@ -2029,7 +2124,11 @@ export class BasicQueryEngine implements QueryEngine {
       for (const row of pagedItems) delete row.tenant_id
     }
 
-    let queryResult: QueryResult<T> = { items: pagedItems as unknown as T[], page, pageSize, total }
+    const items = pagedItems as unknown as T[]
+    if (!counted) return { items, customFieldDefinitions: resolvedCustomFieldDefinitions }
+
+    const { total, warning: listCountCapWarning } = counted
+    let queryResult: QueryResult<T> = { items, page, pageSize, total }
 
     if (encryptedSortRowCapWarning || listCountCapWarning) {
       const meta: QueryResultMeta = {}
@@ -2063,7 +2162,7 @@ export class BasicQueryEngine implements QueryEngine {
           this.searchAvailabilityInstance = null
           clearSearchTokenDictionaryCache()
           clearSearchTokenPresenceCache()
-          return this.queryCore<T>(entity, opts, true)
+          return this.queryCore<T>(entity, opts, true, rowsOnly, readIds)
         }
       }
       throw err
@@ -2088,21 +2187,12 @@ export class BasicQueryEngine implements QueryEngine {
         return builder.where(column as any, '<', value as any)
       case 'lte':
         return builder.where(column as any, '<=', value as any)
-      case 'in': {
-        // An empty list ("no id survived validation", #7502) compiles to invalid
-        // SQL (`in ()`) under Kysely/Postgres — short-circuit to a predicate that
-        // never matches instead of letting the driver reject the query.
-        const inValues = Array.isArray(value) ? value : [value]
-        if (inValues.length === 0) return builder.where(sql<boolean>`false`)
-        const arrayPredicate = buildArrayBoundListPredicate(column, 'in', inValues)
-        return arrayPredicate ? builder.where(arrayPredicate) : builder.where(column as any, 'in', inValues)
-      }
+      case 'in':
       case 'nin': {
-        // Mirrors 'in' above: empty means "exclude nothing".
-        const ninValues = Array.isArray(value) ? value : [value]
-        if (ninValues.length === 0) return builder.where(sql<boolean>`true`)
-        const arrayPredicate = buildArrayBoundListPredicate(column, 'nin', ninValues)
-        return arrayPredicate ? builder.where(arrayPredicate) : builder.where(column as any, 'not in', ninValues)
+        const { values, operator, constant } = normalizeMembership(op, value)
+        if (constant !== undefined) return builder.where(constant ? sql<boolean>`true` : sql<boolean>`false`)
+        const predicate = buildArrayBoundListPredicate(column, op, values)
+        return predicate ? builder.where(predicate) : builder.where(column as any, operator, values)
       }
       case 'like':
         return builder.where(column as any, 'like', value as any)
@@ -2307,16 +2397,11 @@ export class BasicQueryEngine implements QueryEngine {
       case 'gte': return eb(column, '>=', value)
       case 'lt': return eb(column, '<', value)
       case 'lte': return eb(column, '<=', value)
-      case 'in': {
-        // Mirrors the guard in applyColumnOp above (#7502).
-        const inValues = Array.isArray(value) ? value : [value]
-        if (inValues.length === 0) return eb.val(false)
-        return buildArrayBoundListPredicate(column, 'in', inValues) ?? eb(column, 'in', inValues)
-      }
+      case 'in':
       case 'nin': {
-        const ninValues = Array.isArray(value) ? value : [value]
-        if (ninValues.length === 0) return eb.val(true)
-        return buildArrayBoundListPredicate(column, 'nin', ninValues) ?? eb(column, 'not in', ninValues)
+        const { values, operator, constant } = normalizeMembership(op, value)
+        if (constant !== undefined) return eb.val(constant)
+        return buildArrayBoundListPredicate(column, op, values) ?? eb(column, operator, values)
       }
       case 'like': return eb(column, 'like', value)
       case 'ilike': return eb(column, 'ilike', value)

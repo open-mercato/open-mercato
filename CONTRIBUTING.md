@@ -177,29 +177,44 @@ On demand (not daily, not automatically) a maintainer cuts `main` into one batch
 > [!IMPORTANT]
 > **We cannot accept external contributions to the enterprise module.**
 
-The `@open-mercato/enterprise` package (`packages/enterprise/`) is commercial,
-proprietary software governed by its own [license](packages/enterprise/LICENSE.md) — not
-the open-source terms that cover the rest of this repository. Because of the licensing and
-intellectual-property / IP-transfer constraints around that package, **we are unable to
-review, accept, or merge pull requests that modify anything under `packages/enterprise/`**,
+The `@open-mercato/enterprise` package (`packages/enterprise/`) and commercial Enterprise
+provider/kit packages (`packages/enterprise-*/`, such as `enterprise-storage-*`,
+`enterprise-backup-storage-*`, `enterprise-queue-*`, `enterprise-kms-*`, and
+`enterprise-cache-*`) are commercial, proprietary software governed by their own
+[license](packages/enterprise/LICENSE.md) — not the open-source terms that cover the rest
+of this repository. Because of the licensing and intellectual-property / IP-transfer
+constraints around those packages, **we are unable to review, accept, or merge pull
+requests that modify anything under `packages/enterprise/` or `packages/enterprise-*/`**,
 even when they are otherwise high quality.
 
 What this means in practice:
 
 - Do not open PRs that add to, modify, refactor, or reverse-engineer files under
-  `packages/enterprise/`. They will be closed without merge.
+  `packages/enterprise/` or `packages/enterprise-*/`. They will be closed without merge.
 - The Contributor License Agreement (see [`apps/docs/cla.md`](apps/docs/cla.md)) governs
   contributions to the open-source projects only; it does not grant rights to the
   commercial enterprise codebase, so it cannot be used to upstream enterprise changes.
-- If you have found a bug in an enterprise module, please report it through your
-  commercial support channel or open an issue describing the problem (without proposing a
-  code change to the package).
+- If you have found a bug in an enterprise module or provider package, please report it
+  through your commercial support channel or open an issue describing the problem (without
+  proposing a code change to the package).
 - If you want to build or extend enterprise functionality, reach out about the
   [Open Mercato Partnership Program](packages/enterprise/README.md) and commercial
   licensing instead.
 
 Contributions to every other package and app in this repository are welcome — only the
-`packages/enterprise/` tree is off-limits.
+`packages/enterprise/` and `packages/enterprise-*/` trees are off-limits.
+
+### New Core Modules
+
+Only core-team members (the `ALLOWED_LOGINS` list in
+`scripts/ci/enterprise-contribution-guard.ts`) can add new files under
+`packages/core/src/modules/`. Fixes to existing core files are welcome, including new
+tests, migrations, migration snapshots and locale files they need, but new functionality
+from other contributors belongs in its own npm workspace package under `packages/` (for
+example `packages/<your-package>/src/modules/<your_module>/`, modeled on
+[`packages/cart`](packages/cart)). The `Enterprise Contribution Guard` check enforces this
+too and explains what to change in its job summary. If your fix to an existing core module
+really needs a new file, ask a core-team member to take over the PR.
 
 ### Package Previews
 
@@ -213,7 +228,7 @@ Before enabling npm snapshot previews, a repository administrator and npm packag
 
 1. Create the **`npm-preview`** GitHub Environment in Settings → Environments. Require a maintainer reviewer, enable **Prevent self-review**, and disable **Allow administrators to bypass configured protection rules**. Under deployment branches and tags, select only the trusted `main` branch and allow no tags. Dispatch the workflow from `main`; the workflow checks out the separately resolved, pinned PR SHA after approval. Keep the `production` environment and its stable release approvals separate.
 2. Create a distinct, short-lived npm **granular access token** with read/write publishing access to the explicit public package names under `packages/*/package.json` (`private != true`), including the unscoped `create-mercato-app`. Exclude unrelated packages, whole-organization administration, and blanket access to all packages or scopes. Use only the noninteractive publishing/2FA permission required by the registry's current policy. Review the allowlist when a public package is added and rotate the token before expiration. See [npm's granular token permissions](https://docs.npmjs.com/about-access-tokens/).
-3. Store that distinct value as **`NPM_PREVIEW_TOKEN` only in `npm-preview` environment secrets**. Do not define it as a repository or organization secret, copy the stable `NPM_TOKEN`, or add a fallback to it. The workflow stops on a missing preview token before dependency installation. The stable release and trusted branch snapshot workflows retain their existing credentials.
+3. Store that distinct value as **`NPM_PREVIEW_TOKEN` only in `npm-preview` environment secrets**. The workflow stops on a missing preview token before dependency installation. Stable releases and main snapshots authenticate via npm Trusted Publishing.
 4. Record non-secret verification evidence on the security issue or fix PR: environment reviewers, self-review/bypass settings, allowed dispatch ref, environment-only secret placement, and the token's actual package allowlist, permission flags, owner, expiration, and rotation owner. Inspect grants in npm's token settings; a secret name or workflow reference does not prove registry scope. Never include the token value. Repository tests cannot establish these external settings.
 
 Before any PR code is checked out, the workflow checks the run's deployment approval history and requires an approver other than the PR author, dispatcher, or rerun initiator. An absent approval, an approval for another environment, or an unavailable review API stops the job. Use a **new workflow dispatch** for retries or a newer commit; **Re-run jobs** is refused so an approval from an earlier attempt cannot authorize a different snapshot. The reviewer must inspect the pinned SHA from `Resolve PR`, including install hooks and release scripts, before approving. GitHub's [environment configuration guide](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) explains the required protection settings.
@@ -252,7 +267,7 @@ Two channels ship packages to npm:
 | **Release cut** (`release-cut.yml`) | a maintainer, from `main` | With `main` at `X.Y.Z`: creates `release/vX.Y.x` at `main`'s tip — or, with the optional `green_tag` input, at that `green/YYYY-MM-DD` tag — ensures the `backport release/vX.Y.x` and `backport main` labels, hands `main`'s leading `# Unreleased` changelog section to the line (at a green tag, only the entries for PRs the tag contains), and opens `chore(release): open X.(Y+1).0 on main`. Publishes nothing. |
 | **Release** (`release.yml`) | a maintainer, from a `release/vX.Y.x` branch | Picks the next version, stamps every public package, `apps/*`, the root manifest and `CHANGELOG.md`, commits that bump to the line and tags it `vX.Y.Z`. Publishes nothing — the tag starts Release publish. With `dry_run` it only rehearses the build and previews the release notes. |
 | **Release publish** (`release-publish.yml`) | the `vX.Y.Z` tag (automatically) | Runs **at the tagged commit**, so npm provenance attests exactly the code it ships. Waits for the `production` approval, checks the tag, resolves the dist-tag, builds, publishes to npm, opens `docs(changelog): add the X.Y.Z entry` on `main`, then creates the GitHub Release. |
-| **Backport** (`backport.yml`) | merging or labelling a PR | Cherry-picks a merged PR labelled `backport <branch>` into a PR on that branch. A conflict opens a draft with the conflict committed and instructions on the original PR. |
+| **Backport** (`backport.yml`) | merging or labelling a PR | Cherry-picks a merged PR labelled `backport <branch>` into a PR on that branch. A conflict still opens a normal (non-draft) PR with the conflict committed, and instructions on the original PR; the conflict is fixed during maintenance. |
 
 All four act as the **Open Mercato Assistant** GitHub App, so the PRs, commits and tags they create trigger CI and each other. Running a workflow by hand: Actions → pick it → *Run workflow* → *Use workflow from* = the branch → tick `dry_run` to rehearse → *Run workflow* (or `gh workflow run release.yml --ref release/v0.9.x -f dry_run=true`).
 
@@ -269,9 +284,11 @@ All four act as the **Open Mercato Assistant** GitHub App, so the PRs, commits a
 ### Step by step: ship the next minor
 
 1. **Prepare the upgrade companions (required) and the notes.** On `main`, before the cut (`om-auto-update-changelog` drafts all of it):
-   - an `UPGRADE_NOTES.md` window `## 0.9.0 → 0.10.0 (Unreleased)` — it starts at the previous minor, never a patch; Release replaces the marker with the release date;
+   - an `upgrade-notes/versions/0.9.0-to-0.10.0.md` window `## 0.9.0 → 0.10.0 (Unreleased)` assembled from `upgrade-notes/unreleased/` — it starts at the previous minor, never a patch; Release replaces the marker with the release date;
    - the companion skill `om-auto-upgrade-0.9.0-to-0.10.0` in `.ai/skills/` and, byte-identical, in `packages/create-app/agentic/shared/ai/skills/`, registered under `migration` in both `tiers.json` files;
    - optionally a leading `# Unreleased` section in `CHANGELOG.md`; the cut hands it to the new line. Without it, the minor ships with generated notes.
+
+   Open the preparation PR to `main` from the same repository on `release/prepare-v<version>` using a login listed in `.github/core-team.json` on `main` or the trusted release automation. Update links to any consumed fragments in that PR so they point to the assembled archive.
 
    Release refuses to tag a minor without the window and both skill files. Anything added after the cut reaches the line through a backport.
 2. **Rehearse the cut.** Actions → **Release cut** → from `main` → tick `dry_run`. The summary names the new line (`release/v0.10.x`) and the version `main` moves to (`0.11.0`).
@@ -288,8 +305,19 @@ All four act as the **Open Mercato Assistant** GitHub App, so the PRs, commits a
 - **Release reports "already tagged but has no GitHub Release"**: an earlier publish never finished. Re-run that Release publish run, or Actions → Release publish → *Use workflow from* the tag `vX.Y.Z` → *Run workflow*. Backports merged since ship in the next patch.
 - **Never delete a release tag to start over.** A tagged version may already be partly on npm, and npm versions are immutable. Release refuses to re-ship an untagged version that already has packages on npm; restore the tag at its original commit and resume.
 - **Release cut refuses to re-run** because `main` moved after the line was cut: merge the existing `chore/open-vX.Y.0` PR, or delete the new line to cut again from the current `main`. A cut at a green tag re-runs safely from the same tag even after `main` moved: the line must still sit at the tag or at its single changelog commit, which changes only `CHANGELOG.md` and has the expected contents. A line with code changes or different notes is refused, including when no new notes need carrying.
-- **A backport conflicts, or the fix belongs elsewhere on the line**: the backport PR is an ordinary branch. Reset it to the line and write the fix where the code lives there (force-push, same PR), or close the draft and open a hand-written PR against the line. If the bug does not exist on the line, do not label the PR at all.
+- **A backport conflicts, or the fix belongs elsewhere on the line**: the backport PR is an ordinary branch. Reset it to the line and write the fix where the code lives there (force-push, same PR), or close it and open a hand-written PR against the line. If the bug does not exist on the line, do not label the PR at all.
 - **A hotfix cannot wait for `main`**: PR it directly against `release/vX.Y.x`, label it `backport main`, merge and release. Backport forward-ports it so later minors keep it.
+
+### Repairing a merged backport
+
+If a backport already merged and the release line still needs repair, give a release maintainer
+the upstream PR, the merged backport, and the failure on the line. The maintainer confirms the
+release route. Link that decision in the repair PR and include validation against the target
+release line. The Backport workflow owns the `backport` label.
+
+Record whether `main` needs a follow-up in the same PR. When `main` already contains the fix and
+the repair only adapts it to the release line, cite the upstream merge and keep the repair on
+that line. Use the urgent hotfix route above for a line-first fix that also needs to reach `main`.
 
 ### How Release picks the version and dist-tag
 
@@ -312,11 +340,11 @@ Release resolves the entry in this order:
 2. a leading `# Unreleased` on the line — renamed to `# X.Y.Z (date)` (Release cut moved it there from `main`, so curated notes for a minor survive and never ship twice);
 3. otherwise **GitHub's generated release notes** since the previous tag on that line, grouped by category label via [`.github/release.yml`](.github/release.yml).
 
-Patches usually ship with the generated notes, so **every PR needs a category label** (`feature`, `bug`, `security`, `enterprise`, `refactor`, `dependencies`, `documentation`) — it decides the PR's section. Bookkeeping PRs carry `skip-changelog`. Patch releases carry no `UPGRADE_NOTES.md` window or upgrade companion skill. A minor must have both (see *ship the next minor*, step 1); Release dates the window with the release date and carries that date back to `main` with the changelog entry.
+Patches usually ship with the generated notes, so **every PR needs a category label** (`feature`, `bug`, `security`, `enterprise`, `refactor`, `dependencies`, `documentation`) — it decides the PR's section. Bookkeeping PRs carry `skip-changelog`. Patch releases carry no `upgrade-notes/versions/` window or upgrade companion skill. A minor must have both (see *ship the next minor*, step 1); Release dates the window with the release date and carries that date back to `main` with the changelog entry.
 
 ### Rules for contributors and agents
 
-- **Every PR targets `main`.** Never push to `release/v*`; open a PR against one only for the can't-wait hotfix.
+- **Target `main` by default.** Never push to `release/v*`. See [When something goes wrong](#when-something-goes-wrong) for backport repairs and urgent hotfixes on a release line.
 - **A fix users of a released line need** gets `backport release/vX.Y.x` (newest line: `git branch -r --list 'origin/release/v*'`). Default for high-priority bugs, security fixes and regressions that exist on that line; never for features or refactors.
 - **Label the issue at triage and the PR when opening it** — only the PR's label triggers Backport. Agents copy it from issue to PR; label normalization never strips `backport …`.
 - **Review backport PRs as real PRs**: CI green *and* the change still makes sense in the line's code — a clean cherry-pick into a different context is the dangerous case. `qa-approved` is not copied to a backport.
@@ -324,10 +352,33 @@ Patches usually ship with the generated notes, so **every PR needs a category la
 
 ### One-time setup (maintainers)
 
-1. **Release GitHub App** (required) — **Open Mercato Assistant**, owned by the `open-mercato` org and installed on this repository only, with repository permissions **Contents, Pull requests, Issues and Workflows: read & write** (webhook off). The release workflows mint a one-hour token from it on every run (`actions/create-github-app-token`), so nothing expires and no personal account is involved. Store its **Client ID** as the repository variable `RELEASE_APP_CLIENT_ID` and a generated **private key** as the secret `RELEASE_APP_PRIVATE_KEY`. `GITHUB_TOKEN` is not enough — PRs and tags it creates trigger no workflows, and it cannot bypass the ruleset below. PRs the app opens are authored by the app, so any maintainer can approve them.
+1. **Release GitHub App** (required) — **Open Mercato Assistant**, owned by the `open-mercato` org and installed on this repository only, with repository permissions **Contents, Pull requests, Issues and Workflows: read & write** (webhook off). Store its **Client ID** as the repository variable `RELEASE_APP_CLIENT_ID`. Store its generated **private key** as `RELEASE_ENV_APP_PRIVATE_KEY` only in the `release-automation` and `production` environment secrets — never as a repository or organization secret. The workflows mint a one-hour installation token so their PRs and tags trigger CI and the app can bypass the release-line ruleset.
 2. **Ruleset `release lines`** (Settings → Rules → New branch ruleset), target `release/v*`: bypass list = the **Open Mercato Assistant** app (and admins), mode *Always*; Restrict creations ✅, Restrict deletions ✅, Block force pushes ✅, Restrict updates ❌; Require a pull request ✅ (1 approval); Require status checks ✅ with the CI jobs, "Do not require status checks on creation" ✅; Require signed commits ❌.
-3. **`production` environment** (Settings → Environments → production): required reviewers (the approval click before every publish), and *Deployment branches and tags* → **Selected branches and tags** with the tag rule `v*` — Release publish runs on tags. The `release/v*` branch rule is no longer needed.
-4. **Tag ruleset** (recommended; Settings → Rules → New tag ruleset), target `v*`: Restrict creations, updates and deletions ✅, bypass list = the **Open Mercato Assistant** app, mode *Always*. Only Release can then create the tags that start a publish.
+3. **Tag ruleset** (required; Settings → Rules → New tag ruleset), target `v*`: Restrict creations, updates and deletions ✅, bypass list = the **Open Mercato Assistant** app, mode *Always*. This protects the refs admitted to `production`.
+4. **Deployment environments** (Settings → Environments). Set *Deployment branches and tags* to **Selected branches and tags** for each environment. Keep `main` and `release/v*` protected by their branch rulesets.
+
+   | Environment | Allowed refs | Jobs |
+   |---|---|---|
+   | `release-automation` | Branches `main` and `release/v*` | Release cut, Release, Backport, Merge queue guard |
+   | `npm-snapshot` | Branch `main` | Main Snapshot Release |
+   | `production` | Tags `v*` | Release publish |
+
+   Require reviewers for `production`, enable **Prevent self-review**, and disable administrator bypass. Release publish needs approval for each tag. For two-person control across Release and Release publish, choose production reviewers who cannot dispatch Release. GitHub checks self-review against the publish run's initiator, which is the release app for automated tag pushes. Branch policies allow snapshots, backports, and merge-queue guard runs automatically from the allowed refs.
+
+5. **[npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)**. For each public workspace package under `packages/`, including `create-mercato-app`, register these two GitHub Actions publishers for `open-mercato/open-mercato` on npmjs.com. Allow `npm publish` for both and allow `npm dist-tag` for `release-publish.yml` so it can reconcile tags after a partial release.
+
+   | Workflow filename | Environment |
+   |---|---|
+   | `snapshot.yml` | `npm-snapshot` |
+   | `release-publish.yml` | `production` |
+
+   Time each registration for its first successful publish within two days. When adding a package, bootstrap it on npm and register its publishers before its first automated publish.
+
+### Migrating existing release credentials
+
+1. Finish any in-flight stable publish before cutover. Configure the environments (`release-automation`, `npm-snapshot`, `production`) and install a new release-app key as `RELEASE_ENV_APP_PRIVATE_KEY` in both `release-automation` and `production` environment secrets. Register the main snapshot publishers immediately before merging the workflow changes to `main` so that the merge can publish the snapshot.
+2. Backport the workflow changes to every release line that can still publish before its next release. Register the production publishers just before the first planned stable publish with the updated workflow. Older tags keep their original workflow definition, so coordinate the cutover around any tagged release that still needs a retry.
+3. During cutover, revoke the legacy `NPM_TOKEN`, delete its repository and organization secret entries, and remove the old `RELEASE_APP_PRIVATE_KEY` secret entries at both levels. Revoke the old private key in the GitHub App settings. Keep `NPM_PREVIEW_TOKEN` scoped to `npm-preview` for the separate PR preview workflow.
 
 ## Helpful Resources
 

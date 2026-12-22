@@ -1,14 +1,28 @@
 import type { FilterQuery } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
 import {
   ensureOrganizationScope,
   ensureTenantScope,
 } from '@open-mercato/shared/lib/commands/scope'
+import { lockBaseCurrencyScope, type BaseCurrencyScope } from '../lib/baseCurrencyFence'
 
 type CurrencyCommandScopedRecord = {
   organizationId: string
   tenantId: string
+}
+
+/**
+ * Serialize every currency write and every exchange-rate write that can
+ * change what counts as "active" against a currency code, inside one
+ * tenant and organization. Shares the exact advisory lock key owned by
+ * `lockBaseCurrencyScope` so both the base-currency invariant and the
+ * code-rename-vs-active-rates guard are decided on fresh rows.
+ * The transaction owns the lock, so PostgreSQL releases it on commit/rollback.
+ */
+export async function lockCurrencyWriteScope(em: EntityManager, scope: BaseCurrencyScope): Promise<void> {
+  await lockBaseCurrencyScope(em, scope)
 }
 
 export function buildCurrencyCommandWhere<T extends object>(

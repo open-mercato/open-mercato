@@ -212,6 +212,34 @@ describe('TenantDataEncryptionService DEK lifecycle (issue #2746)', () => {
     expect(decryptWithAesGcm(String(row.secret), created[0])).toBe('value')
   })
 
+  it('rejects a strict write resolution invalidated while the provider was resolving it', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const tenantId = uniqueTenant('strict-inflight')
+    const stale = { tenantId, key: fixedKey(1), fetchedAt: Date.now() }
+    const current = { ...stale, key: fixedKey(2) }
+    let settleStale!: (dek: TenantDek) => void
+    const pending = new Promise<TenantDek>((resolve) => { settleStale = resolve })
+    const resolveTenantWriteDek = jest.fn()
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue(current)
+    const kms: KmsService = {
+      isHealthy: () => true,
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+      resolveTenantWriteDek,
+    }
+    const service = new TenantDataEncryptionService(makePolicyEm() as never, { kms, isolatedKeyCache: true })
+
+    const first = service.requireWriteDek(tenantId, { secret: true })
+    const rejection = expect(first).rejects.toMatchObject({ name: 'EncryptionUnavailableError' })
+    service.invalidateDek(tenantId)
+    await expect(service.requireWriteDek(tenantId, { secret: true })).resolves.toEqual(current)
+    settleStale(stale)
+    await rejection
+    await expect(service.requireWriteDek(tenantId, { secret: true })).resolves.toEqual(current)
+    expect(resolveTenantWriteDek).toHaveBeenCalledTimes(2)
+  })
+
   it('invalidateDek clears both the service cache and the KMS cache', async () => {
     const { kms } = makeFetchingKms()
     const kmsInvalidate = jest.fn()

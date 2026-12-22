@@ -27,6 +27,8 @@ import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/h
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   SalesOrder,
+  SalesOrderLine,
+  SalesQuote,
   SalesShipment,
   SalesShipmentItem,
 } from '../../data/entities'
@@ -59,13 +61,16 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(
     async (em: TestEntityManager, entityClass: unknown, where: TestWhere) => {
       const { order } = em.world
-      if (entityClass !== SalesOrder) return null
+      if (entityClass !== SalesOrder && entityClass !== SalesQuote) return null
       return order.id === where.id && order.deletedAt === null ? order : null
     },
   ),
   findWithDecryption: jest.fn(
     async (em: TestEntityManager, entityClass: unknown, where: TestWhere) => {
       const world = em.world
+      if (readEntityName(entityClass) === 'SalesOrderLine' || readEntityName(entityClass) === 'SalesQuoteLine') {
+        return [...world.lines].sort((left, right) => left.lineNumber - right.lineNumber)
+      }
       if (entityClass === SalesShipment) {
         return world.shipments.filter((shipment) => shipment.deletedAt === null)
       }
@@ -246,6 +251,7 @@ type TestEntityManager = {
   begin: jest.Mock
   commit: jest.Mock
   rollback: jest.Mock
+  clear: jest.Mock
   find: jest.Mock
   findOne: jest.Mock
   count: jest.Mock
@@ -279,13 +285,14 @@ function makeEm(world: World, trace: string[] = []): TestEntityManager {
     rollback: jest.fn(async () => {
       trace.push('rollback')
     }),
+    clear: jest.fn(),
     find: jest.fn(async (entityClass: unknown, where: TestWhere) => {
       const entityName = readEntityName(entityClass)
       findCounts[entityName] = (findCounts[entityName] ?? 0) + 1
-      if (entityName === 'SalesOrderLine') {
+      if (entityName === 'SalesOrderLine' || entityName === 'SalesQuoteLine') {
         return [...world.lines].sort((left, right) => left.lineNumber - right.lineNumber)
       }
-      if (entityName === 'SalesOrderAdjustment') return world.adjustments
+      if (entityName === 'SalesOrderAdjustment' || entityName === 'SalesQuoteAdjustment') return world.adjustments
       if (entityName === 'SalesShipmentItem') {
         const orderLineIds = readIdList(where?.orderLine)
         return world.shipmentItems.filter((item) => orderLineIds.includes(item.orderLine))
@@ -441,13 +448,14 @@ async function runBulk(
   body: TestWhere,
   tenantId: string = TENANT_ID,
   expectedUpdatedAt?: string,
+  orderChanges?: TestWhere,
 ) {
   const harness = makeHarness(world, tenantId, expectedUpdatedAt)
   let caught: unknown
   let result: BulkResult | undefined
   try {
     result = (await bulkHandler().execute(
-      { body: { organizationId: ORG_ID, tenantId: TENANT_ID, orderId: ORDER_ID, ...body } } as never,
+      { orderChanges, body: { organizationId: ORG_ID, tenantId: TENANT_ID, orderId: ORDER_ID, ...body } } as never,
       harness.ctx as never,
     )) as BulkResult
   } catch (err) {
@@ -492,6 +500,10 @@ const orderedLines = (world: World) =>
 
 const lineNames = (world: World) => orderedLines(world).map((line) => line.name)
 
+function reference(amount: string) {
+  return { amount, currencyCode: 'USD', currencyDecimalPlaces: 2 }
+}
+
 const conflictMessage = (caught: unknown): string =>
   isCrudHttpError(caught) ? String((caught as CrudHttpError).body?.error ?? '') : ''
 
@@ -503,6 +515,173 @@ describe('sales.orders.lines.upsert_many', () => {
 
   beforeEach(() => {
     jest.mocked(setRecordCustomFields).mockClear()
+  })
+
+  it.each(['single', 'quote', 'batch'] as const)('replays %s creation with original ids and all six frozen snapshot values', async (mode) => {
+    const world = makeWorld(1)
+    const documentKey = mode === 'quote' ? 'quote' : 'order'
+    const before = { [documentKey]: { ...world.order }, lines: world.lines.map((line) => ({ ...line })) }
+    const body = { organizationId: ORG_ID, tenantId: TENANT_ID, [mode === 'quote' ? 'quoteId' : 'orderId']: ORDER_ID }
+    const handler = mode === 'batch' ? bulkHandler() : commandRegistry.get(mode === 'quote' ? 'sales.quotes.lines.upsert' : 'sales.orders.lines.upsert')!
+    const batchLines = [newLineBody(1, { lineNumber: 3 }), newLineBody(2, { lineNumber: 2 })]
+    const created = mode === 'batch'
+      ? (await runBulk(world, { lines: batchLines })).result?.lineIds
+      : [(await handler.execute({ body: { ...body, ...newLineBody(1) } }, makeHarness(world).ctx as never) as { lineId: string }).lineId]
+    expect(created).toBeDefined()
+    const frozen = {
+      omnibusReferenceNet: reference('100000000000000.123456789'),
+      omnibusReferenceGross: reference('123000000000000.123456789'),
+      omnibusPromotionAnchorAt: '2026-05-01T00:00:00.000Z',
+      omnibusApplicabilityReason: 'announced_promotion',
+      isPersonalized: true,
+      personalizationReason: 'user_specific_price',
+    }
+    for (const line of world.lines.filter((line) => created?.includes(line.id))) Object.assign(line, frozen)
+    const after = { [documentKey]: { ...world.order }, lines: world.lines.map((line) => ({ ...line })) }
+    world.lines = world.lines.filter((line) => !created?.includes(line.id))
+    const harness = makeHarness(world)
+    const input = { body: { ...body, ...(mode === 'batch' ? { lines: batchLines } : newLineBody(1)) } }
+    const log = await handler.buildLog!({ input, ctx: harness.ctx, result: { ...body, lineId: created?.[0], lineIds: created }, snapshots: { before, after } } as never)
+    const replayed = await handler.redo!({ input, ctx: harness.ctx, logEntry: {
+      commandPayload: log?.payload,
+      snapshotBefore: log?.snapshotBefore,
+      snapshotAfter: log?.snapshotAfter,
+    } } as never) as { lineIds?: string[] }
+    if (mode === 'batch') expect(replayed.lineIds).toEqual(created)
+    for (const id of created ?? []) {
+      expect(world.lines.find((line) => line.id === id)).toMatchObject({ ...frozen, omnibusPromotionAnchorAt: new Date(frozen.omnibusPromotionAnchorAt) })
+    }
+    expect(harness.em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a foreign line in a batch without persisting or publishing totals', async () => {
+    const world = makeWorld(1)
+    const harness = makeHarness(world)
+    const currencyCode = world.order.currencyCode
+    await expect(bulkHandler().execute({ body: {
+      organizationId: ORG_ID, tenantId: TENANT_ID, orderId: ORDER_ID,
+      lines: [newLineBody(1, { currencyCode: 'PLN' })],
+    } } as never, harness.ctx as never)).rejects.toMatchObject({ status: 400 })
+    expect(world.order.currencyCode).toBe(currencyCode)
+    expect(harness.em.commit).not.toHaveBeenCalled()
+    expect(harness.emitEvent).not.toHaveBeenCalled()
+  })
+
+  it.each(['order', 'quote'] as const)('preserves explicit document currency on %s creation redo', async (kind) => {
+    const world = makeWorld(0)
+    world.order.currencyCode = 'EUR'
+    const body = { organizationId: ORG_ID, tenantId: TENANT_ID, [kind === 'order' ? 'orderId' : 'quoteId']: ORDER_ID,
+      ...newLineBody(1, { currencyCode: 'EUR' }) }
+    const input = { body }
+    const handler = commandRegistry.get(`sales.${kind}s.lines.upsert`)!
+    const before = { [kind]: { ...world.order }, lines: [] }
+    const { ctx } = makeHarness(world)
+    const result = await handler.execute(input, ctx as never)
+    expect(world.order.currencyCode).toBe('EUR')
+    const after = { [kind]: { ...world.order }, lines: world.lines.map((line) => ({ ...line })) }
+    const log = await handler.buildLog!({ input, ctx, result, snapshots: { before, after } } as never)
+    Object.assign(world.order, before[kind])
+    world.lines = []
+    await handler.redo!({ input, ctx, logEntry: {
+      commandPayload: log?.payload,
+      snapshotBefore: log?.snapshotBefore,
+      snapshotAfter: log?.snapshotAfter,
+    } } as never)
+    expect(world.order.currencyCode).toBe('EUR')
+    expect(world.lines.map((line) => line.id)).toEqual(after.lines.map((line) => line.id))
+  })
+
+  describe.each([true, false])('bulk replay with logged result IDs: %s', (hasResultIds) => {
+    it.each([
+      { lineCount: 1, firstPosition: 1, mixed: false, expected: ['New B', 'New A', 'Line 1'] },
+      { lineCount: 2, firstPosition: 2, mixed: false, expected: ['New B', 'Line 1', 'New A', 'Line 2'] },
+      { lineCount: 4, firstPosition: 2, mixed: true, expected: ['New B', 'Moved', 'Edited', 'New A', 'Line 3'] },
+    ])('preserves input placement at $firstPosition with $lineCount initial lines (mixed: $mixed)', async ({ lineCount, firstPosition, mixed, expected }) => {
+      const world = makeWorld(lineCount)
+      const before = { order: { ...world.order }, lines: world.lines.map((line) => ({ ...line })) }
+      const lines = [
+        newLineBody(1, { name: 'New A', lineNumber: firstPosition }),
+        ...(mixed ? [{ id: world.lines[3].id, currencyCode: 'USD', quantity: 1, name: 'Moved', lineNumber: 1 }] : []),
+        newLineBody(2, { name: 'New B', lineNumber: 1 }),
+        ...(mixed ? [{ id: world.lines[0].id, currencyCode: 'USD', quantity: 2, name: 'Edited' }] : []),
+      ]
+      const body = { lines, ...(mixed ? { deleteIds: [world.lines[1].id] } : {}) }
+      const original = await runBulk(world, body)
+      expect(original.caught).toBeUndefined()
+      expect(lineNames(world)).toEqual(expected)
+      expect(original.result?.lineIds.map((id) => world.lines.find((line) => line.id === id)?.name))
+        .toEqual(mixed ? ['New A', 'Moved', 'New B', 'Edited'] : ['New A', 'New B'])
+      const frozen = (line: TestLine) => ({
+        omnibusReferenceNet: line.omnibusReferenceNet,
+        omnibusReferenceGross: line.omnibusReferenceGross,
+        omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt,
+        omnibusApplicabilityReason: line.omnibusApplicabilityReason,
+        isPersonalized: line.isPersonalized,
+        personalizationReason: line.personalizationReason,
+      })
+      for (const line of world.lines.filter((line) => !before.lines.some((previous) => previous.id === line.id))) {
+        Object.assign(line, line.name === 'New A' ? {
+          omnibusReferenceNet: reference('100000000000000.1234567890123456789'),
+          omnibusReferenceGross: reference('123000000000000.1234567890123456789'),
+          omnibusPromotionAnchorAt: new Date('2026-05-01T00:00:00.000Z'),
+          omnibusApplicabilityReason: 'announced_promotion',
+          isPersonalized: true,
+          personalizationReason: 'user_specific_price',
+        } : {
+          omnibusReferenceNet: null,
+          omnibusReferenceGross: null,
+          omnibusPromotionAnchorAt: null,
+          omnibusApplicabilityReason: null,
+          isPersonalized: false,
+          personalizationReason: null,
+        })
+      }
+      const after = { order: { ...world.order }, lines: orderedLines(world).map((line) => ({ ...line })) }
+      const input = { body: { organizationId: ORG_ID, tenantId: TENANT_ID, orderId: ORDER_ID, ...body } }
+      const originalInput = structuredClone(input)
+      const harness = makeHarness(world)
+      const log = await bulkHandler().buildLog!({ input, ctx: harness.ctx, result: original.result, snapshots: { before, after } } as never)
+      const payload = log?.payload as { undo: { lineIds?: string[] } }
+      if (!hasResultIds) delete payload.undo.lineIds
+      world.lines = before.lines.map((line) => ({ ...line }))
+      Object.assign(world.order, before.order)
+      await bulkHandler().prepare!(input, harness.ctx as never)
+
+      const replayed = await bulkHandler().redo!({ input, ctx: harness.ctx, logEntry: { commandPayload: payload } } as never) as BulkResult
+
+      expect(lineNames(world)).toEqual(expected)
+      expect(replayed.lineIds).toEqual(original.result?.lineIds)
+      expect(orderedLines(world).map((line) => ({ id: line.id, ...projectLine(line) })))
+        .toEqual(after.lines.map((line) => ({ id: line.id, ...projectLine(line) })))
+      for (const line of after.lines.filter((line) => !before.lines.some((previous) => previous.id === line.id))) {
+        expect(frozen(world.lines.find((current) => current.id === line.id)!)).toEqual(frozen(line))
+      }
+      expect(input).toEqual(originalInput)
+      expect(harness.em.clear).toHaveBeenCalledTimes(1)
+      const replayAfter = await bulkHandler().captureAfter!(input, replayed, harness.ctx as never)
+      const replayLog = await bulkHandler().buildLog!({ input, ctx: harness.ctx, result: replayed, snapshots: { after: replayAfter } } as never)
+      const replayPayload = replayLog?.payload as { undo: { before: { lines: TestLine[] }; after: { lines: TestLine[] } } }
+      expect(replayPayload.undo.before.lines.map((line) => line.id)).toEqual(before.lines.map((line) => line.id))
+      expect(replayPayload.undo.after.lines.map((line) => line.id)).toEqual(after.lines.map((line) => line.id))
+      expect(harness.em.commit).toHaveBeenCalledTimes(1)
+      expect(harness.trace.indexOf(`emit:${TOTALS_EVENT}`)).toBeGreaterThan(harness.trace.lastIndexOf('commit'))
+    })
+  })
+
+  it('does not accept frozen replay snapshots from a request body', async () => {
+    const world = makeWorld(1)
+    const supplied = {
+      omnibusReferenceNet: reference('100000000000000.1234567890123456789'),
+      omnibusReferenceGross: reference('123000000000000.1234567890123456789'),
+      omnibusPromotionAnchorAt: '2026-05-01T00:00:00.000Z',
+      omnibusApplicabilityReason: 'announced_promotion',
+      isPersonalized: true,
+      personalizationReason: 'user_specific_price',
+    }
+    const { caught, result } = await runBulk(world, { lines: [newLineBody(1, supplied)] })
+    expect(caught).toBeUndefined()
+    const created = world.lines.find((line) => line.id === result?.lineIds[0])!
+    for (const key of Object.keys(supplied)) expect(created[key] ?? null).toBeNull()
   })
 
   it('reaches the same line set and totals as the equivalent sequence of single upserts', async () => {
@@ -603,6 +782,74 @@ describe('sales.orders.lines.upsert_many', () => {
       lines: [newLineBody(1), newLineBody(2), newLineBody(3), newLineBody(4)],
     })
     expect(em.findCounts.SalesOrderLine).toBe(1)
+  })
+
+  it.each([false, true])('commits header and line changes together (invalid second line %s)', async (invalid) => {
+    const world = makeWorld(2)
+    const expectedDeliveryAt = new Date('2027-01-03T00:00:00Z')
+    const { caught, em } = await runBulk(world, {
+      lines: [
+        { id: world.lines[0].id, quantity: 5, currencyCode: 'USD' },
+        { id: invalid ? '5f0c6a3e-9d2b-4c1e-8a7f-2b3c4d5e6f70' : world.lines[1].id, quantity: 3, currencyCode: 'USD' },
+      ],
+    }, TENANT_ID, undefined, { noteAdditions: ['New instructions'], expectedDeliveryAt })
+    if (invalid) {
+      expect(caught).toMatchObject({ status: 404 })
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(world.order).not.toMatchObject({ comments: 'New instructions' })
+    } else {
+      expect(caught).toBeUndefined()
+      expect(world.order).toMatchObject({ comments: 'New instructions', expectedDeliveryAt })
+    }
+  })
+
+  it.each([false, true])('applies named Inbox lines through the registry (second line shipped: %s)', async (shipped) => {
+    const { inboxActions } = await import('../../inbox-actions')
+    const definition = inboxActions.find((item) => item.type === 'update_order')
+    if (!definition) throw new Error('Missing Inbox order update handler')
+    const world = makeWorld(2)
+    if (shipped) {
+      world.shipments.push({ id: 'shipment-1', deletedAt: null })
+      world.shipmentItems.push({
+        id: 'shipment-item-1', shipment: { id: 'shipment-1' }, orderLine: world.lines[1].id, quantity: '1',
+      })
+    }
+    const { em, ctx } = makeHarness(world)
+    const container = createContainer()
+    container.register({
+      SalesOrder: asValue(SalesOrder),
+      SalesOrderLine: asValue(SalesOrderLine),
+      commandBus: asValue({
+        async execute(id: string, { input }: { input: unknown }) {
+          const handler = commandRegistry.get(id)
+          if (!handler) throw new Error('Unregistered Sales command')
+          return { result: await handler.execute(input as never, ctx as never) }
+        },
+      }),
+    })
+    const result = definition.execute({
+      id: 'inbox-1', proposalId: 'proposal-1',
+      payload: {
+        orderId: ORDER_ID, noteAdditions: ['Buyer change'],
+        quantityChanges: [
+          { lineItemName: 'Line 1', newQuantity: '4' },
+          { lineItemName: 'Line 2', newQuantity: shipped ? '0' : '5' },
+        ],
+      },
+    }, {
+      tenantId: TENANT_ID, organizationId: ORG_ID, userId: 'user-1', container, em,
+      executeCommand: jest.fn(), resolveEntityClass: () => null,
+    })
+    if (shipped) {
+      await expect(result).rejects.toMatchObject({ status: 409 })
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(world.order.comments).toBeUndefined()
+      expect(world.lines.map((line) => Number(line.quantity))).toEqual([1, 1])
+    } else {
+      await expect(result).resolves.toMatchObject({ createdEntityId: ORDER_ID })
+      expect(world.order.comments).toBe('Buyer change')
+      expect(world.lines.map((line) => Number(line.quantity))).toEqual([4, 5])
+    }
   })
 
   it('updates a line by id and appends an id-less line in the same call', async () => {

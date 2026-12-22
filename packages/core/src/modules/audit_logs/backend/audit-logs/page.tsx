@@ -10,9 +10,10 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { ActionLogItem } from '../../components/AuditLogsActions'
 import { AuditLogsActions } from '../../components/AuditLogsActions'
 import { ActionLogDetailsDialog } from '../../components/ActionLogDetailsDialog'
-import type { AccessLogItem } from '../../components/AccessLogsTable'
+import type { AccessLogItem, AccessLogRetentionPolicy } from '../../components/AccessLogsTable'
 import { AccessLogsTable } from '../../components/AccessLogsTable'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
+import type { DataTableExportConfig } from '@open-mercato/ui/backend/DataTable'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('audit_logs').child({ component: 'audit-logs-page' })
@@ -35,6 +36,7 @@ type AccessLogResponse = {
   total: number
   totalPages: number
   totalIsCapped?: boolean
+  retention?: AccessLogRetentionPolicy
 }
 
 type TabOption = 'actions' | 'access'
@@ -70,6 +72,7 @@ export default function AuditLogsPage() {
   const accessPageSizeRef = React.useRef(DEFAULT_PAGE_SIZE)
   const [accessFilters, setAccessFilters] = React.useState<FilterValues>({})
   const [canViewTenantAccess, setCanViewTenantAccess] = React.useState(false)
+  const [accessRetention, setAccessRetention] = React.useState<AccessLogRetentionPolicy | null>(null)
   const searchParams = useSearchParams()
   const router = useRouter()
   const pathname = usePathname()
@@ -154,6 +157,7 @@ export default function AuditLogsPage() {
     setActionsTotalIsCapped(actionsRes.totalIsCapped === true)
     setAccessLogs(accessRes.items ?? [])
     setCanViewTenantAccess(accessRes.canViewTenant === true)
+    setAccessRetention(accessRes.retention ?? null)
     const resolvedPage = accessRes.page ?? accessPageNum
     const resolvedPageSize = accessRes.pageSize ?? accessPageSizeNum
     const resolvedTotal = accessRes.total ?? (accessRes.items?.length ?? 0)
@@ -267,6 +271,20 @@ export default function AuditLogsPage() {
     router.replace(query ? `${pathname}?${query}` : pathname)
   }, [pathname, router, searchParams])
 
+  const exporter = React.useMemo<DataTableExportConfig>(() => ({
+    disabled: loading,
+    sections: (['comma', 'semicolon'] as const).map((delimiter) => ({
+      title: t(`audit_logs.export.${delimiter}`),
+      description: t('audit_logs.export.description'),
+      formats: ['csv'],
+      getUrl: () => {
+        const params = new URLSearchParams({ csvDelimiter: delimiter })
+        if (undoableOnly) params.set('undoableOnly', 'true')
+        return `/api/audit_logs/audit-logs/actions/export?${params.toString()}`
+      },
+    })),
+  }), [loading, undoableOnly, t])
+
   const headerExtras = (
     <>
       {renderRefreshButton()}
@@ -306,6 +324,7 @@ export default function AuditLogsPage() {
             onRefresh={() => loadWithState(actionsPage, actionsPageSize, accessPage, accessPageSize)}
             isLoading={loading}
             headerExtras={headerExtras}
+            exporter={exporter}
             onUndoError={handleUndoError}
             onRedoError={handleRedoError}
             pagination={{
@@ -324,6 +343,7 @@ export default function AuditLogsPage() {
             items={accessLogs}
             isLoading={loading}
             actions={renderRefreshButton()}
+            retention={accessRetention}
             filters={accessFilterDefs}
             filterValues={accessFilterValues}
             onFiltersApply={setAccessFilters}

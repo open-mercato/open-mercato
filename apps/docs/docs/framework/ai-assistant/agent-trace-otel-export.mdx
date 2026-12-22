@@ -127,7 +127,7 @@ Each re-export sends the whole run again with the same ids (see [Delivery guaran
 
 ## Health and test span
 
-The settings page shows the last success and last error code for the tenant, and the system health panel has an OTel export line (down when the deployment is off, unknown before the first attempt, degraded after an error, ok otherwise).
+Every export outcome (a run's export finishing or giving up, and every test span) is appended to the `agent_trace_exports` table with its status, error code, attempt number and destination kind, never the endpoint or headers. The settings page shows the last success and last error code from that table for the selected organization, and the system health panel has an OTel export line (down when the deployment is off, unknown before the first attempt, degraded after an error, ok otherwise).
 
 Use **Send test span** (`POST /api/agent_orchestrator/otel-export/test`) to send one synthetic `om.export.test` span. A backend rejection returns `ok: false` with a normal response; a disabled deployment returns `409`, and exceeding the rate limit returns `429`.
 

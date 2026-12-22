@@ -5,8 +5,14 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   getTelemetryRuntime,
   isTelemetryBackendEnabled,
+  startWorkerTelemetryObservers,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import { notifyWorkerRunnerStarted, withWorkerGate } from '@open-mercato/shared/lib/runtime/worker-gate'
+import {
+  disableDeferredShutdown,
+  enableDeferredShutdown,
+  runDeferredShutdownHooks,
+} from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import type { Queue, JobHandler, AsyncQueueOptions, QueueStrategyType } from '../types'
 
 const logger = createLogger('queue').child({ component: 'worker' })
@@ -47,6 +53,7 @@ function unregisterShutdownHandlers(sigtermHandler: () => void, sigintHandler: (
   process.off('SIGTERM', sigtermHandler)
   process.off('SIGINT', sigintHandler)
   shutdownHandlersRegistered = false
+  disableDeferredShutdown()
 }
 
 function registerShutdownHandlers(): void {
@@ -64,6 +71,16 @@ function registerShutdownHandlers(): void {
     } catch (error) {
       hasError = true
       logger.error('Error during shutdown', { err: error })
+    }
+
+    // Close shared Redis/PG singletons only after in-flight jobs have finished
+    // draining so draining jobs can still emit events, query pgvector, and use
+    // the cache and rate limiter (#12336).
+    try {
+      await runDeferredShutdownHooks()
+    } catch (error) {
+      logger.error('Error running deferred shutdown hooks', { err: error })
+      getTelemetryRuntime()?.reportError(error, { module: 'queue', code: 'queue.deferred_shutdown_failed' })
     }
 
     unregisterShutdownHandlers(sigtermHandler, sigintHandler)
@@ -98,6 +115,7 @@ function registerShutdownHandlers(): void {
   process.on('SIGTERM', sigtermHandler)
   process.on('SIGINT', sigintHandler)
   shutdownHandlersRegistered = true
+  enableDeferredShutdown()
 }
 
 /**
@@ -175,6 +193,10 @@ export async function runWorker<T = unknown>(
   if (!getTelemetryRuntime() && isTelemetryBackendEnabled()) {
     const { initTelemetry } = await import('@open-mercato/telemetry')
     await initTelemetry()
+  }
+
+  if (typeof startWorkerTelemetryObservers === 'function') {
+    await startWorkerTelemetryObservers()
   }
 
   if (strategyOption === undefined && isExternalQueueSelected(queueName)) {

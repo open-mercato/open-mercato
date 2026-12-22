@@ -1,3 +1,4 @@
+import { isQueryIndexEntityExcluded } from './entity-exclusions'
 import { type Kysely, sql } from 'kysely'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
@@ -7,7 +8,17 @@ import {
   selectDefinitionForRecord,
   type CustomFieldDefinitionRow,
 } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
-import { buildIndexDocument, omitCustomerLookupHashes, rebuildAggregateSearchField, type IndexCustomFieldValue } from './document'
+import {
+  buildIndexDocument,
+  doesCustomerProfileParentMatchScope,
+  filterIndexDocumentForStorage,
+  isCustomerProfileEntityType,
+  markCustomerProfileParentVerifiedActive,
+  omitCustomerLookupHashes,
+  readCustomerProfileScope,
+  rebuildAggregateSearchField,
+  type IndexCustomFieldValue,
+} from './document'
 import {
   replaceSearchTokensForBatch,
   deleteSearchTokensForRecord,
@@ -23,6 +34,7 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { isAddressCustomFieldHost } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 
 const logger = createLogger('query_index').child({ component: 'reindex-batch' })
 
@@ -181,7 +193,7 @@ export async function upsertIndexBatch(
   scope: ScopeOverrides,
   options: IndexBatchOptions = {},
 ): Promise<UpsertIndexBatchResult> {
-  if (!rows.length) return createEmptyUpsertIndexBatchResult()
+  if (!rows.length || isQueryIndexEntityExcluded(entityType)) return createEmptyUpsertIndexBatchResult()
   const recordIds = rows.map((row) => normalizeId(row.id))
 
   const failedRecordIds: string[] = []
@@ -211,8 +223,7 @@ export async function upsertIndexBatch(
     ).catch(() => undefined)
   }
 
-  const shouldMergeCustomerEntity =
-    entityType === 'customers:customer_person_profile' || entityType === 'customers:customer_company_profile'
+  const shouldMergeCustomerEntity = isCustomerProfileEntityType(entityType)
 
   let customerEntitiesById: Map<string, AnyRow> | null = null
   if (shouldMergeCustomerEntity) {
@@ -224,17 +235,33 @@ export async function upsertIndexBatch(
           .map((value) => normalizeId(value)),
       ),
     )
-    if (entityIds.length) {
+    const batchProfileTenantIds = Array.from(
+      new Set(
+        rows
+          .map((row) => readCustomerProfileScope(row as AnyRow).tenantId)
+          .filter((value): value is string => value !== null),
+      ),
+    )
+    const batchProfileOrgIds = Array.from(
+      new Set(
+        rows
+          .map((row) => readCustomerProfileScope(row as AnyRow).organizationId)
+          .filter((value): value is string => value !== null),
+      ),
+    )
+    if (entityIds.length && batchProfileTenantIds.length && batchProfileOrgIds.length) {
       const entityRows = await db
         .selectFrom('customer_entities' as any)
         .selectAll()
         .where('id' as any, 'in', entityIds)
+        .where('tenant_id' as any, 'in', batchProfileTenantIds)
+        .where('organization_id' as any, 'in', batchProfileOrgIds)
         .execute() as AnyRow[]
       customerEntitiesById = new Map(entityRows.map((row) => [normalizeId(row.id), row]))
     }
   }
 
-  const customFieldRows = await db
+  const customFieldRows = isAddressCustomFieldHost(entityType) ? [] : await db
     .selectFrom('custom_field_values' as any)
     .select([
       'record_id' as any,
@@ -358,6 +385,7 @@ export async function upsertIndexBatch(
   const searchConfig = resolveSearchConfig()
 
   const builtDocs: IndexDocEnrichmentTarget[] = []
+  const verifiedActiveProfileParentIds = new Set<string>()
   for (const row of rows) {
     const recordId = normalizeId(row.id)
     const baseOrg = normalizeScopedValue((row as AnyRow).organization_id)
@@ -390,7 +418,10 @@ export async function upsertIndexBatch(
       const entityId = (row as AnyRow).entity_id || (row as AnyRow).entityId
       if (!entityId) return row
       const entityRow = customerEntitiesById.get(normalizeId(entityId))
-      if (!entityRow) return row
+      if (!entityRow || !doesCustomerProfileParentMatchScope(row as AnyRow, entityRow)) return row
+      if (entityRow.deleted_at == null) {
+        verifiedActiveProfileParentIds.add(recordId)
+      }
       return { ...entityRow, ...row }
     })()
     builtDocs.push({
@@ -489,7 +520,7 @@ export async function upsertIndexBatch(
       entity_id: recordId,
       organization_id: scopeOrg ?? null,
       tenant_id: scopeTenant ?? null,
-      doc,
+      doc: filterIndexDocumentForStorage(doc, searchConfig),
       tokenDoc,
       ...(guardCiphertext === undefined ? {} : { guardCiphertext }),
       index_version: 1,
@@ -528,6 +559,9 @@ export async function upsertIndexBatch(
   const gateRejectedPayloads: IndexRowPayload[] = []
   const tokenSourcePayloads: IndexRowPayload[] = []
   for (const payload of basePayloads) {
+    if (verifiedActiveProfileParentIds.has(payload.entity_id)) {
+      markCustomerProfileParentVerifiedActive(payload.tokenDoc)
+    }
     const allowed = !tokenGates.length || await passesSearchTokenIndexGates(entityType, tokenGates, {
       recordId: payload.entity_id,
       record: payload.tokenDoc,

@@ -45,6 +45,28 @@ test.describe('TC-SCHED-001: Scheduler runtime queue APIs', () => {
       const ids = (listBody.items ?? []).map((item) => item.id)
       expect(ids).toContain(scheduleId)
 
+      // #11157: `isEnabled` is parsed by a type-changing transform (string to
+      // boolean), so the list schema must not be applied to the query twice.
+      const enabledResponse = await apiRequest(
+        request,
+        'GET',
+        `/api/scheduler/jobs?id=${scheduleId}&isEnabled=true`,
+        { token },
+      )
+      expect(enabledResponse.status()).toBe(200)
+      const enabledBody = (await enabledResponse.json()) as SchedulerListResponse
+      expect((enabledBody.items ?? []).map((item) => item.id)).toContain(scheduleId)
+
+      const disabledResponse = await apiRequest(
+        request,
+        'GET',
+        `/api/scheduler/jobs?id=${scheduleId}&isEnabled=false`,
+        { token },
+      )
+      expect(disabledResponse.status()).toBe(200)
+      const disabledBody = (await disabledResponse.json()) as SchedulerListResponse
+      expect((disabledBody.items ?? []).map((item) => item.id)).not.toContain(scheduleId)
+
       const executionsResponse = await apiRequest(
         request,
         'GET',

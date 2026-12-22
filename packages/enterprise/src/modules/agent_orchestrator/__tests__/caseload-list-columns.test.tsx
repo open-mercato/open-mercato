@@ -55,6 +55,13 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
   globalThis.ResizeObserver = ResizeObserverStub
 }
 
+if (typeof globalThis.CSS === 'undefined') {
+  Object.defineProperty(globalThis, 'CSS', { value: { escape: (value: string) => value }, configurable: true })
+}
+if (typeof Element.prototype.scrollIntoView === 'undefined') {
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { value: jest.fn(), configurable: true })
+}
+
 const dict = en as Record<string, string>
 const RUN_ID = '22222222-2222-4222-8222-222222222222'
 const OPTION = { id: 'advance', label: 'Advance to won', confidence: 0.9, actions: [{ type: 'set_stage', payload: { stage: 'won' } }] }
@@ -74,10 +81,16 @@ function proposal(id: string, disposition: string) {
   }
 }
 
-function mockQueue(items: Array<Record<string, unknown>>) {
+function mockQueue(items: Array<Record<string, unknown>>, deal?: { id: string; title: string }) {
   ;(apiCall as jest.Mock).mockImplementation(async (url: string) => {
     if (url.startsWith('/api/agent_orchestrator/proposals')) {
       return { ok: true, status: 200, result: { items, total: items.length }, response: {}, cacheStatus: null }
+    }
+    if (deal && url.startsWith('/api/agent_orchestrator/runs?ids=')) {
+      return { ok: true, status: 200, result: { items: [{ id: RUN_ID, input: { dealId: deal.id } }] }, response: {}, cacheStatus: null }
+    }
+    if (deal && url.startsWith('/api/customers/deals?ids=')) {
+      return { ok: true, status: 200, result: { items: [deal] }, response: {}, cacheStatus: null }
     }
     return { ok: true, status: 200, result: { items: [] }, response: {}, cacheStatus: null }
   })
@@ -90,6 +103,14 @@ function renderQueue(query: string) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+})
+
+it('shows the scoped deal title in the inbox decision pane', async () => {
+  const deal = { id: '12345678-2222-4222-8222-222222222222', title: 'Renewal opportunity' }
+  mockQueue([proposal('11111111-1111-4111-8111-111111111111', 'pending')], deal)
+  renderQueue('view=inbox&segment=actionRequired')
+
+  expect((await screen.findByText(deal.title)).getAttribute('title')).toBe(`${deal.title} (${deal.id})`)
 })
 
 describe('Caseload list view — the Status column', () => {

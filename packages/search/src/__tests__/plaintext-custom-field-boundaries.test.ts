@@ -126,6 +126,19 @@ beforeEach(() => {
 })
 
 describe('plaintext custom-field boundaries (#7894)', () => {
+  it.each([
+    ['customers:customer_address', { customValues: { note: 'private' }, 'cf:note': 'private' }],
+    ['sales:sales_document_address', { custom_values: { note: 'private' }, cf_note: 'private' }],
+    ['sales:sales_order', { address_custom_values: '{"shipping":{"note":"private"}}' }],
+    ['sales:sales_quote', { addressCustomValues: { billing: { note: 'private' } } }],
+  ] as const)('keeps address values out of the fulltext driver and embedding input for %s', async (entityId, values) => {
+    const harness = createHarness()
+    await harness.service.index({ entityId, recordId: 'record-1', tenantId: 'tenant-1', fields: { city: 'Paris', ...values } })
+
+    expect(harness.documents.map((document) => document.fields)).toEqual([{ city: 'Paris' }])
+    expect(harness.embeddings).toEqual(['Paris'])
+  })
+
   it.each(['single', 'bulk'] as const)('retains the real token source-scope rejection through %s indexing', async (entryPoint) => {
     jest.mocked(resolveQueryIndexSearchScope).mockResolvedValueOnce({
       searchableEntityTypes: [],

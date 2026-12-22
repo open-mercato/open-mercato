@@ -305,4 +305,28 @@ describe('GET /api/scheduler/queue-jobs/[jobId] — per-schedule access (#9141)'
     await getQueueJob(queueJobRequest('42', 'scheduler-execution'), { params: { jobId: '42' } })
     expect(mockClose).toHaveBeenCalledTimes(2)
   })
+
+  it('degrades cleanly with 400 available=false without BullMQ when scheduler-execution is externally routed', async () => {
+    const prevRoutes = process.env.QUEUE_ROUTES
+    process.env.QUEUE_STRATEGY = 'npm:@open-mercato/enterprise-queue-kafka'
+    process.env.QUEUE_ROUTES = JSON.stringify({
+      baseline: 'async',
+      queues: { 'scheduler-execution': { topic: 'sched.work', deadLetterTopic: 'sched.dlt' } },
+    })
+
+    try {
+      const response = await getQueueJob(queueJobRequest('occ-123', 'scheduler-execution'), { params: { jobId: 'occ-123' } })
+      const body = await response.json()
+
+      expect(response.status).toBe(400)
+      expect(body).toEqual({
+        error: 't:scheduler.error.bullmq_required:BullMQ job logs are only available with QUEUE_STRATEGY=async',
+        available: false,
+      })
+      expect(mockQueueConstructor).not.toHaveBeenCalled()
+    } finally {
+      if (prevRoutes === undefined) delete process.env.QUEUE_ROUTES
+      else process.env.QUEUE_ROUTES = prevRoutes
+    }
+  })
 })

@@ -344,6 +344,10 @@ export async function buildAdminNav(
       if (features && features.length) {
         features.forEach(f => allRequiredFeatures.add(f))
       }
+      const anyFeatures = r.requireAnyFeatures
+      if (anyFeatures && anyFeatures.length) {
+        anyFeatures.forEach(f => allRequiredFeatures.add(f))
+      }
     }
   }
 
@@ -399,6 +403,11 @@ export async function buildAdminNav(
       const features = r.requireFeatures
       if (features && features.length) {
         const ok = hasAllFeatures(features)
+        if (!ok) continue
+      }
+      const anyFeatures = r.requireAnyFeatures
+      if (anyFeatures && anyFeatures.length) {
+        const ok = anyFeatures.some((feature) => hasAllFeatures([feature]))
         if (!ok) continue
       }
       const order = r.order

@@ -4,7 +4,7 @@
 
 > **Commercial package.** Licensed under the [Open Mercato Enterprise license](LICENSE.md). It is `private` in the monorepo, is not part of the public npm publish set or the default app install, and ships only through the commercial distribution channel.
 >
-> **Support status: no profile is supported yet.** Every profile below is **unverified** until it passes the live gate against an authorized, non-production Memorystore instance (see [Supported matrix](#supported-matrix)). Container preflight is not live evidence.
+> **Support status:** `gcp-valkey-cluster-enabled-iam-tls` passed the live gate on 2026-12-10 against an authorized, non-production Memorystore deployment ([EVIDENCE.md](EVIDENCE.md#re-verification-on-clean-main-2026-12-10)). Every other profile is **unverified** (see [Supported matrix](#supported-matrix)). Container preflight is not live evidence.
 
 ## Install (commercial channel)
 
@@ -82,7 +82,7 @@ Strict zod schema discriminated by `product`; each product pins `clusterMode` an
 
 | Profile id | Memorystore configuration | Status |
 |---|---|---|
-| `gcp-valkey-cluster-enabled-iam-tls` (first profile) | Memorystore for Valkey · cluster mode enabled · IAM · TLS with server CA | **Unverified (blocked: no approved sandbox/credentials)** |
+| `gcp-valkey-cluster-enabled-iam-tls` (first profile) | Memorystore for Valkey · cluster mode enabled · IAM · TLS with server CA | **Passed live gate (2026-12-10)** |
 
 Container preflight (not live evidence): a 3-primary `valkey/valkey:8.1` cluster, TLS-only on client and bus ports, ACL with the default user disabled, reached through a single discovery seed, with a rotating fake credential standing in for the IAM token — v1 conformance kit incl. an independent process, authentication on new connections to every shard, live re-AUTH on rotation across all nodes, reconnect after `CLIENT KILL` on all nodes, denied credential, CA + hostname verification, non-mutating healthcheck, idempotent close, gate closed ⇒ zero connections, packed install. A real Memorystore IAM token is not a Valkey ACL password, so this does not exercise Google's IAM AUTH integration.
 

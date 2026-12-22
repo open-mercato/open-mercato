@@ -18,7 +18,7 @@ type OrderUndoFixtures = {
 }
 
 export const test = base.extend<{ fixtures: OrderUndoFixtures }>({
-  fixtures: async ({ request }, use) => {
+  fixtures: async ({ request }, provideFixture) => {
     const admin = await getAuthToken(request, 'admin')
     const cleanupPaths: string[] = []
     const own = (path: string, id: string, cleanupScope?: CleanupScope) => {
@@ -34,7 +34,7 @@ export const test = base.extend<{ fixtures: OrderUndoFixtures }>({
     }
 
     try {
-      await use({
+      await provideFixture({
         admin,
         create,
         own,

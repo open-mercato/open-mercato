@@ -1,13 +1,16 @@
 'use client'
 
 import * as React from 'react'
+import dynamic from 'next/dynamic'
 import { Check, Plus, Search, SearchX, SlidersHorizontal, Tag, X } from 'lucide-react'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn, slugifyTagLabel } from '@open-mercato/shared/lib/utils'
 import { hasMoreFromPage } from '@open-mercato/shared/lib/pagination/load-more'
-import { apiCall, apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -18,10 +21,21 @@ import {
   DialogTitle,
 } from '@open-mercato/ui/primitives/dialog'
 import type { TagSummary } from './types'
-import { ManageTagsDialog } from './ManageTagsDialog'
+import {
+  readLegacyRelationshipHealth,
+  resolveEffectiveRelationshipHealth,
+  withoutLegacyRelationshipHealth,
+} from './relationshipHealthDisplay'
+import {
+  RELATIONSHIP_HEALTH_KIND,
+  RELATIONSHIP_HEALTH_ROUTE_KIND,
+  relationshipHealthEquals,
+} from '../../lib/relationshipHealthConstants'
+import { isReservedTagCategoryKind } from '../../lib/reservedTagCategoryKinds'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
+const ManageTagsDialog = dynamic(() => import('./ManageTagsDialog').then((module) => module.ManageTagsDialog), { ssr: false })
 
 type DictEntry = { id: string; value: string; label: string; color?: string | null }
 
@@ -41,11 +55,13 @@ type EntityTagData = {
   lifecycleStage?: string | null
   source?: string | null
   temperature?: string | null
+  relationshipHealth?: string | null
   renewalQuarter?: string | null
   jobTitle?: string | null
   industry?: string | null
   customFields?: Record<string, unknown>
   tags?: TagSummary[]
+  updatedAt?: string | null
 }
 
 type CategoryOption = {
@@ -168,6 +184,20 @@ const CATEGORY_DEFS: CategoryDef[] = [
     routeKind: 'temperature',
     settingKind: 'temperature',
     entityField: 'temperature',
+    selectionMode: 'single',
+    hasColorDots: true,
+  },
+  {
+    kind: RELATIONSHIP_HEALTH_KIND,
+    source: 'dictionary',
+    supportedEntityTypes: ['person', 'company'],
+    labelKey: 'customers.relationshipHealth.label',
+    labelFallback: 'Relationship health',
+    descriptionKey: 'customers.personTags.description.relationshipHealth',
+    descriptionFallback: 'How the relationship with this customer is going.',
+    routeKind: RELATIONSHIP_HEALTH_ROUTE_KIND,
+    settingKind: RELATIONSHIP_HEALTH_KIND,
+    entityField: 'relationshipHealth',
     selectionMode: 'single',
     hasColorDots: true,
   },
@@ -333,6 +363,7 @@ function TagChip({
       type="button"
       variant="ghost"
       size="sm"
+      aria-pressed={active}
       onClick={onClick}
       className={cn(
         'inline-flex h-auto items-center gap-1 rounded-full border px-2.5 py-1.5 transition-colors',
@@ -363,6 +394,7 @@ function buildApplicableCategories(
   const baseCategories = CATEGORY_DEFS.filter((category) => category.supportedEntityTypes.includes(entityType))
   const customCategories = kindSettings
     .filter((setting) => setting.visibleInTags)
+    .filter((setting) => !isReservedTagCategoryKind(setting.kind))
     .filter((setting) => !CATEGORY_DEFS.some((category) => category.kind === setting.kind || category.settingKind === setting.kind))
     .map((setting) => createCustomCategoryDef(setting.kind, setting.selectionMode))
   return [...baseCategories, ...customCategories]
@@ -379,6 +411,10 @@ export function EntityTagsDialog({
   onSaved,
 }: EntityTagsDialogProps) {
   const t = useT()
+  const effectiveHealth = resolveEffectiveRelationshipHealth({
+    native: entityData.relationshipHealth,
+    legacy: entityType === 'company' ? readLegacyRelationshipHealth(entityData.customFields) : null,
+  })
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [searchValue, setSearchValue] = React.useState('')
@@ -389,6 +425,7 @@ export function EntityTagsDialog({
   const [activeCategoryKind, setActiveCategoryKind] = React.useState<string | null>(null)
   const [newEntryInputByKind, setNewEntryInputByKind] = React.useState<Record<string, string | null>>({})
   const [creatingKind, setCreatingKind] = React.useState<string | null>(null)
+  const settingsButtonRef = React.useRef<HTMLButtonElement>(null)
   const [manageTagsOpen, setManageTagsOpen] = React.useState(false)
   const [activeCategoryPage, setActiveCategoryPage] = React.useState(1)
   // Short-page termination instead of `page < totalPages` — see
@@ -541,6 +578,7 @@ export function EntityTagsDialog({
       const kindSettings = await loadKindSettings()
       const settingsMap = new Map(kindSettings.map((setting) => [setting.kind, setting]))
       const categoryDefs = buildApplicableCategories(entityType, kindSettings)
+      const selectionData = { ...entityData, relationshipHealth: effectiveHealth.value }
 
       const loadDictionaryCategory = async (categoryDef: CategoryDef): Promise<CategorySection> => {
         try {
@@ -553,17 +591,20 @@ export function EntityTagsDialog({
             { cache: 'no-store', headers: { 'x-om-unauthorized-redirect': '0' } },
           )
           const dictionaryItems = dictionaryCall.ok ? dictionaryCall.result?.items ?? [] : []
+          const isHealth = categoryDef.entityField === 'relationshipHealth'
           const entries = dictionaryItems.map((entry) => ({
             id: entry.id,
-            value: entry.value,
+            value: isHealth && effectiveHealth.value && relationshipHealthEquals(entry.value, effectiveHealth.value)
+              ? effectiveHealth.value
+              : entry.value,
             label: entry.label,
             color: entry.color ?? null,
           }))
           const setting = categoryDef.settingKind
             ? settingsMap.get(categoryDef.settingKind)
             : undefined
-          const selectionMode = setting?.selectionMode ?? categoryDef.selectionMode ?? 'single'
-          const currentValues = readCategorySelectionValues(categoryDef, entityData, selectionMode)
+          const selectionMode = isHealth ? 'single' : setting?.selectionMode ?? categoryDef.selectionMode ?? 'single'
+          const currentValues = readCategorySelectionValues(categoryDef, selectionData, selectionMode)
           currentValues.forEach((currentValue) => {
             if (entries.some((entry) => entry.value === currentValue)) return
             entries.push({
@@ -592,8 +633,10 @@ export function EntityTagsDialog({
           const setting = categoryDef.settingKind
             ? settingsMap.get(categoryDef.settingKind)
             : undefined
-          const selectionMode = setting?.selectionMode ?? categoryDef.selectionMode ?? 'single'
-          const fallbackEntries = readCategorySelectionValues(categoryDef, entityData, selectionMode).map((value) => ({
+          const selectionMode = categoryDef.entityField === 'relationshipHealth'
+            ? 'single'
+            : setting?.selectionMode ?? categoryDef.selectionMode ?? 'single'
+          const fallbackEntries = readCategorySelectionValues(categoryDef, selectionData, selectionMode).map((value) => ({
             id: `current:${categoryDef.kind}:${value}`,
             value,
             label: value,
@@ -663,7 +706,7 @@ export function EntityTagsDialog({
       for (const category of loadedCategories) {
         if (category.source === 'dictionary' && (category.entityField || category.customFieldKey)) {
           initialValues[category.kind] = new Set(
-            readCategorySelectionValues(category, entityData, category.selectionMode),
+            readCategorySelectionValues(category, selectionData, category.selectionMode),
           )
           continue
         }
@@ -703,7 +746,7 @@ export function EntityTagsDialog({
     } finally {
       setLoading(false)
     }
-  }, [entityData, entityId, entityOrganizationId, entityType, t])
+  }, [effectiveHealth.value, entityData, entityId, entityOrganizationId, entityType, t])
 
   React.useEffect(() => {
     if (!open) return
@@ -1016,25 +1059,28 @@ export function EntityTagsDialog({
       })
 
       if (Object.keys(entityUpdate).length > 0 || Object.keys(customFieldUpdate).length > 0) {
-        await runGuardedMutation(
-          () =>
-            apiCallOrThrow(`/api/customers/${entityType === 'person' ? 'people' : 'companies'}`, {
-              // optimistic-lock-exempt: tag/label dictionary + custom-field selection write (assignment add/remove)
-              method: 'PUT',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                id: entityId,
-                ...entityUpdate,
-                ...(Object.keys(customFieldUpdate).length > 0
-                  ? {
-                      customFields: {
-                        ...(entityData.customFields ?? {}),
-                        ...customFieldUpdate,
-                      },
-                    }
-                  : {}),
-              }),
+        const writeEntity = () =>
+          apiCallOrThrow(`/api/customers/${entityType === 'person' ? 'people' : 'companies'}`, {
+            // optimistic-lock-exempt: tag/label dictionary + custom-field selection write (assignment add/remove); a relationshipHealth change sends the loaded version
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              id: entityId,
+              ...entityUpdate,
+              ...(Object.keys(customFieldUpdate).length > 0
+                ? {
+                    customFields: entityType === 'company'
+                      ? withoutLegacyRelationshipHealth({ ...(entityData.customFields ?? {}), ...customFieldUpdate })
+                      : { ...(entityData.customFields ?? {}), ...customFieldUpdate },
+                  }
+                : {}),
             }),
+          })
+        const healthChanged = Object.prototype.hasOwnProperty.call(entityUpdate, 'relationshipHealth')
+        await runGuardedMutation(
+          () => healthChanged
+            ? withScopedApiRequestHeaders(buildOptimisticLockHeader(entityData.updatedAt), writeEntity)
+            : writeEntity(),
           { operation: 'updateEntityTags', entityUpdate, customFieldUpdate },
         )
       }
@@ -1111,6 +1157,10 @@ export function EntityTagsDialog({
       onSaved?.()
       onClose()
     } catch (error) {
+      if (surfaceRecordConflict(error, t, { onRefresh: onSaved ?? null })) {
+        onClose()
+        return
+      }
       const message =
         error instanceof Error
           ? error.message
@@ -1121,6 +1171,8 @@ export function EntityTagsDialog({
     }
   }, [
     categories,
+    entityData.customFields,
+    entityData.updatedAt,
     entityId,
     entityOrganizationId,
     entityType,
@@ -1178,6 +1230,7 @@ export function EntityTagsDialog({
                 variant="outline"
                 size="sm"
                 className="h-auto gap-2 rounded-lg px-3.5 py-2 text-sm font-medium"
+                ref={settingsButtonRef}
                 onClick={() => setManageTagsOpen(true)}
               >
                 <SlidersHorizontal className="size-3.5" />
@@ -1242,6 +1295,12 @@ export function EntityTagsDialog({
                           <p className="max-w-[520px] text-xs leading-5 text-muted-foreground">
                             {activeCategory.description}
                           </p>
+                          {activeCategory.entityField === 'relationshipHealth' && effectiveHealth.source === 'legacy'
+                            && effectiveHealth.value && activeSelection.has(effectiveHealth.value) ? (
+                              <p className="text-xs font-medium text-status-warning-text">
+                                {t('customers.relationshipHealth.notReconciled')}
+                              </p>
+                            ) : null}
                         </div>
                         <div className="shrink-0 rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-muted-foreground">
                           {t('customers.personTags.activeCount', '{{count}} selected', {
@@ -1443,9 +1502,10 @@ export function EntityTagsDialog({
         </div>
       </DialogContent>
 
-      {canManageSettings ? (
+      {canManageSettings && manageTagsOpen ? (
         <ManageTagsDialog
-          open={manageTagsOpen}
+          open
+          returnFocusRef={settingsButtonRef}
           onClose={() => {
             setManageTagsOpen(false)
             void loadData()

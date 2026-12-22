@@ -8,9 +8,11 @@ import {
   CATALOG_PRODUCT_TYPES,
   CATALOG_SERVICE_WORK_ALLOCATION_MODES,
   CATALOG_SERVICE_WORK_TARGET_TYPES,
+  CATALOG_SKU_MAX_LENGTH,
+  CATALOG_SKU_PATTERN,
 } from './types'
 import { isValidGtin, normalizeGtinValue } from '../lib/gtin'
-import { REFERENCE_UNIT_CODES } from '../lib/unitCodes'
+import { canonicalizeUnitCode, isValidReferenceUnitCode } from '../lib/unitCodes'
 import {
   getCatalogPriceAmountValidationMessage,
   validateCatalogPriceAmountInput,
@@ -19,9 +21,13 @@ import { ISO_COUNTRIES } from '@open-mercato/shared/lib/location/countries'
 import {
   omnibusLookbackDaysSchema,
   omnibusMinimizationAxisSchema,
+  omnibusNewArrivalRuleSchema,
   omnibusNoChannelModeSchema,
+  omnibusPerishableGoodsRuleSchema,
 } from '../lib/omnibusTypes'
 import { CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS } from '../lib/aiCategorization/bulkLimits'
+import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
+import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const uuid = () => z.string().uuid()
 
@@ -55,11 +61,17 @@ const handleSchema = z
   .regex(/^[a-z0-9\-_]+$/, 'handle must contain lowercase letters, digits, hyphen, or underscore')
   .max(150)
 
+const SKU_FORMAT_FALLBACK = 'SKU must not contain control characters, tabs, or line breaks.'
+
 const skuSchema = z
   .string()
   .trim()
-  .regex(/^[A-Za-z0-9\-_\.]+$/, 'SKU may include letters, numbers, hyphen, underscore, or period')
-  .max(191)
+  .min(1)
+  .max(CATALOG_SKU_MAX_LENGTH)
+  .refine((value) => CATALOG_SKU_PATTERN.test(value), {
+    message: SKU_FORMAT_FALLBACK,
+    params: { i18nKey: 'catalog.products.validation.skuFormat', i18nFallback: SKU_FORMAT_FALLBACK },
+  })
 
 const variantOptionValuesSchema = z
   .record(
@@ -110,6 +122,45 @@ const offerInputSchema = offerBaseSchema.extend({
   id: uuid().optional(),
 })
 
+const offerVersionSchema = z.object({
+  id: uuid(),
+  updatedAt: z.string().datetime({ offset: true }).refine((value) => !isNotYetSavedVersion(value)),
+}).strict()
+
+const offerChangeInputSchema = offerInputSchema.extend({
+  updatedAt: offerVersionSchema.shape.updatedAt.optional(),
+})
+
+export const offerChangeUpsertSchema = offerChangeInputSchema
+  .catchall(z.unknown())
+  .superRefine((entry, ctx) => {
+    const { base } = splitCustomFieldPayload(entry)
+    if (!offerChangeInputSchema.strict().safeParse(base).success) {
+      ctx.addIssue({ code: 'custom', message: 'validation_failed' })
+    }
+    if (Boolean(entry.id) !== Boolean(entry.updatedAt)) {
+      ctx.addIssue({ code: 'custom', path: ['updatedAt'], message: 'validation_failed' })
+    }
+  })
+
+const productOfferChangesSchema = z.object({
+  upserts: z.array(offerChangeUpsertSchema).max(100),
+  deletes: z.array(offerVersionSchema).max(100),
+}).strict().superRefine(({ upserts, deletes }, ctx) => {
+  const ids = new Set<string>()
+  for (const [kind, entries] of [['upserts', upserts], ['deletes', deletes]] as const) {
+    entries.forEach(({ id }, index) => {
+      if (!id) return
+      if (ids.has(id.toLowerCase())) {
+        ctx.addIssue({ code: 'custom', path: [kind, index, 'id'], message: 'validation_failed' })
+      }
+      ids.add(id.toLowerCase())
+    })
+  }
+})
+
+export type ProductOfferChanges = z.infer<typeof productOfferChangesSchema>
+
 export const offerCreateSchema = scoped.merge(
   offerBaseSchema.extend({
     productId: uuid(),
@@ -132,7 +183,15 @@ const productTypeSchema = z.enum(CATALOG_PRODUCT_TYPES)
 const serviceWorkTargetTypeSchema = z.enum(CATALOG_SERVICE_WORK_TARGET_TYPES)
 const serviceWorkAllocationModeSchema = z.enum(CATALOG_SERVICE_WORK_ALLOCATION_MODES)
 const uomRoundingModeSchema = z.enum(['half_up', 'down', 'up'])
-const unitPriceReferenceUnitSchema = z.enum(REFERENCE_UNIT_CODES)
+const unitPriceReferenceUnitSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(50)
+  .transform((value) => canonicalizeUnitCode(value) ?? value.toLowerCase())
+  .refine((value) => isValidReferenceUnitCode(value), {
+    message: 'catalog.products.unitPrice.errors.referenceUnit',
+  })
 const unitPriceConfigSchema = z.object({
   enabled: z.boolean().optional(),
   referenceUnit: unitPriceReferenceUnitSchema.nullable().optional(),
@@ -276,6 +335,8 @@ const productBaseSchema = scoped.extend({
   orderQtyIncrement: z.coerce.number().int().min(1).nullable().optional(),
   requiresShipping: z.boolean().optional(),
   isQuoteOnly: z.boolean().optional(),
+  omnibusExempt: z.boolean().optional(),
+  firstListedAt: z.union([z.iso.date(), z.iso.datetime({ offset: true }), z.date()]).pipe(z.coerce.date()).nullable().optional(),
   seoTitle: z.string().trim().min(1).max(255).nullable().optional(),
   seoDescription: z.string().trim().min(1).max(1000).nullable().optional(),
   canonicalUrl: z
@@ -355,6 +416,12 @@ export const productUpdateSchema = z
   .merge(productBaseSchema.partial())
   .extend({
     productType: productTypeSchema.optional(),
+    offerChanges: productOfferChangesSchema.optional(),
+  })
+  .superRefine((input, ctx) => {
+    if (input.offers !== undefined && input.offerChanges !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['offerChanges'], message: 'validation_failed' })
+    }
   })
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
@@ -408,18 +475,14 @@ export const serviceUpdateSchema = z
 const variantBaseSchema = scoped.extend({
   productId: uuid(),
   name: z.string().trim().max(255).optional(),
-  sku: z
-    .string()
-    .trim()
-    .regex(/^[A-Za-z0-9\-_\.]+$/)
-    .max(191)
-    .optional(),
+  sku: skuSchema.optional(),
   barcode: z.string().trim().max(191).optional(),
   gtinType: z.enum(CATALOG_GTIN_TYPES).nullable().optional(),
   hsCode: z.string().trim().min(1).max(32).nullable().optional(),
   statusEntryId: uuid().optional(),
   isDefault: z.boolean().optional(),
   isActive: z.boolean().optional(),
+  omnibusExempt: z.boolean().nullable().optional(),
   defaultMediaId: uuid().optional().nullable(),
   defaultMediaUrl: z.string().trim().max(500).optional().nullable(),
   weightValue: z.coerce.number().min(0).optional(),
@@ -600,6 +663,9 @@ export const priceUpdateSchema = z
     announce: z.boolean().optional(),
   })
   .merge(priceBaseSchema.partial())
+  .extend({
+    customerGroupId: priceBaseSchema.shape.customerGroupId.nullable(),
+  })
   .superRefine(priceQuantityRangeRefinement)
   .superRefine(priceValidityWindowRefinement)
 
@@ -717,11 +783,11 @@ const omnibusChannelConfigPatchSchema = z
     countryCode: omnibusConfigCountryCodeSchema.optional(),
     lookbackDays: omnibusLookbackDaysSchema.optional(),
     minimizationAxis: omnibusMinimizationAxisSchema.optional(),
-    progressiveReductionRule: unsupportedOmnibusField('omnibus_derogation_not_supported'),
-    progressiveMaxGapDays: unsupportedOmnibusField('omnibus_derogation_not_supported'),
-    perishableGoodsRule: unsupportedOmnibusField('omnibus_derogation_not_supported'),
-    newArrivalRule: unsupportedOmnibusField('omnibus_derogation_not_supported'),
-    newArrivalsLookbackDays: unsupportedOmnibusField('omnibus_derogation_not_supported'),
+    progressiveReductionRule: z.boolean().optional(),
+    progressiveMaxGapDays: omnibusLookbackDaysSchema.optional(),
+    perishableGoodsRule: omnibusPerishableGoodsRuleSchema.optional(),
+    newArrivalRule: omnibusNewArrivalRuleSchema.optional(),
+    newArrivalsLookbackDays: omnibusLookbackDaysSchema.nullable().optional(),
   })
   .strict()
 

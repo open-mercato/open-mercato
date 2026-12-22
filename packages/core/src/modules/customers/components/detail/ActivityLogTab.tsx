@@ -67,7 +67,7 @@ export function ActivityLogTab({
   onEditActivity,
   onCancelActivity,
   runGuardedMutation,
-  refreshKey = 0,
+  refreshKey,
   useCanonicalInteractions = false,
   canViewLegacyActivities,
   addActionLabel,
@@ -126,6 +126,7 @@ export function ActivityLogTab({
         onEditActivity={canManage ? onEditActivity : undefined}
         readOnly={!canManage}
         serverHistoryControls
+        includeLinked={entityType === 'person'}
       />
     </div>
   )

@@ -45,12 +45,12 @@ export type EvalGateInput = {
   triggeredBy?: string | null
   /**
    * Eval-run model settings. Merged over the agent's `modelSettings` key by key
-   * for every case run, and recorded on the suite run as `summary.__evalRun`.
+   * for every case run, and recorded on the suite run as `call_settings`.
    */
   callSettings?: AiAgentCallSettings
   /**
    * In-process tool record/replay for every case run (CLI `--record`/`--replay`).
-   * The resulting tool mode is stored as `summary.__evalRun.tools`.
+   * The resulting tool mode is stored in the suite run's `tool_summary`.
    */
   modelFixtures?: EvalModelFixtureOptions
   toolFixtures?: EvalToolFixtureOptions

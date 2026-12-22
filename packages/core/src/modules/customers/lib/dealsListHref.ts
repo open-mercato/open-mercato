@@ -1,4 +1,4 @@
-import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+import type { AdvancedFilterTree, FilterGroup } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { createEmptyTree, makeMultiRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import {
   deserializeAdvancedFilter,
@@ -8,7 +8,8 @@ import {
   type FilterOperator,
 } from '@open-mercato/shared/lib/query/advanced-filter'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
-import { CLOSED_DEAL_STATUS_LIST, expandDealStatusAliases } from './dealStatus'
+import { CLOSED_DEAL_STATUS_LIST, expandDealStatusAliases, type DealStatusVocabulary } from './dealStatus'
+import { DEAL_TYPE_FILTER_FIELD, DEAL_TYPE_SCALAR_FILTER_OPERATORS, keepScalarDealTypeFilterValuesLiteral } from './dealTypeConstants'
 import type { DealTimelineFilters } from './dealsTimelineTypes'
 
 export const DEALS_LIST_PATH = '/backend/customers/deals'
@@ -55,17 +56,52 @@ export function extractDealListIdsFromParams(params: URLSearchParams | null | un
   return normalizeIdCandidates(params.getAll(key))
 }
 
+function unwrapScalarDealTypeFilterValues(group: FilterGroup): void {
+  for (const child of group.children) {
+    if (child.type === 'group') unwrapScalarDealTypeFilterValues(child)
+    else if (
+      child.field === DEAL_TYPE_FILTER_FIELD
+      && DEAL_TYPE_SCALAR_FILTER_OPERATORS.has(child.operator)
+      && Array.isArray(child.value)
+      && child.value.length === 1
+    ) child.value = child.value[0]
+  }
+}
+
+function readFilterTreeRecord(record: Record<string, string>): AdvancedFilterTree | null {
+  const tree = deserializeTree(record)
+  if (tree) return tree
+  const flat = deserializeAdvancedFilter(record)
+  return flat ? flatToTree(flat) : null
+}
+
 export function readDealListFilterTreeFromParams(params: URLSearchParams | null | undefined): AdvancedFilterTree {
   if (!params) return createEmptyTree()
   const record: Record<string, string> = {}
   params.forEach((value, key) => {
     if (key.startsWith('filter[')) record[key] = value
   })
-  const tree = deserializeTree(record)
-  if (tree) return tree
-  const flat = deserializeAdvancedFilter(record)
-  if (flat) return flatToTree(flat)
-  return createEmptyTree()
+  keepScalarDealTypeFilterValuesLiteral(record)
+  const tree = readFilterTreeRecord(record)
+  if (!tree) return createEmptyTree()
+  unwrapScalarDealTypeFilterValues(tree.root)
+  return tree
+}
+
+export function collectDealTypeFilterTokens(tree: AdvancedFilterTree): string[] {
+  const tokens: string[] = []
+  const visit = (group: FilterGroup) => {
+    for (const child of group.children) {
+      if (child.type === 'group') visit(child)
+      else if (child.field === DEAL_TYPE_FILTER_FIELD) {
+        for (const value of Array.isArray(child.value) ? child.value : [child.value]) {
+          if (typeof value === 'string' && value.length > 0) tokens.push(value)
+        }
+      }
+    }
+  }
+  visit(tree.root)
+  return tokens
 }
 
 export function readHasExpectedCloseAtParam(params: URLSearchParams | null | undefined): boolean | null {
@@ -83,8 +119,8 @@ export function readDealsListUrlState(params: URLSearchParams | null | undefined
   }
 }
 
-export function closedDealStatusFilterValues(): string[] {
-  return expandDealStatusAliases([...CLOSED_DEAL_STATUS_LIST])
+export function closedDealStatusFilterValues(vocabulary?: DealStatusVocabulary): string[] {
+  return expandDealStatusAliases([...CLOSED_DEAL_STATUS_LIST], vocabulary)
 }
 
 function uniqueNonEmpty(values: readonly string[] | null | undefined): string[] {
@@ -105,13 +141,13 @@ export function halfOpenCloseDateRangeRules(from: string, to: string): FilterRul
   ]
 }
 
-export function buildDealsListFilterRules(filters: DealsListHrefFilters): FilterRuleInput[] {
+export function buildDealsListFilterRules(filters: DealsListHrefFilters, vocabulary?: DealStatusVocabulary): FilterRuleInput[] {
   const rules: FilterRuleInput[] = []
   const statuses = uniqueNonEmpty(filters.status)
   if (statuses.length) {
-    rules.push({ field: 'status', operator: 'is_any_of', value: expandDealStatusAliases(statuses) })
+    rules.push({ field: 'status', operator: 'is_any_of', value: expandDealStatusAliases(statuses, vocabulary) })
   } else if (filters.excludeClosed !== false) {
-    rules.push({ field: 'status', operator: 'is_none_of', value: closedDealStatusFilterValues() })
+    rules.push({ field: 'status', operator: 'is_none_of', value: closedDealStatusFilterValues(vocabulary) })
   }
   const owners = uniqueNonEmpty(filters.ownerUserId)
   if (owners.length) rules.push({ field: 'owner_user_id', operator: 'is_any_of', value: owners })
@@ -123,7 +159,7 @@ export function buildDealsListFilterRules(filters: DealsListHrefFilters): Filter
   return rules
 }
 
-export function buildDealsListHref(filters: DealsListHrefFilters): string {
+export function buildDealsListHref(filters: DealsListHrefFilters, vocabulary?: DealStatusVocabulary): string {
   const params = new URLSearchParams()
   const search = filters.search?.trim()
   if (search) params.set('search', search)
@@ -132,7 +168,7 @@ export function buildDealsListHref(filters: DealsListHrefFilters): string {
   if (typeof filters.hasExpectedCloseAt === 'boolean') {
     params.set('hasExpectedCloseAt', filters.hasExpectedCloseAt ? 'true' : 'false')
   }
-  const rules = buildDealsListFilterRules(filters)
+  const rules = buildDealsListFilterRules(filters, vocabulary)
   if (rules.length) {
     for (const [key, value] of Object.entries(serializeTree(makeMultiRuleTree(rules)))) {
       params.set(key, value)

@@ -1,8 +1,6 @@
 import { createScopedApiHelpers } from '@open-mercato/shared/lib/api/scoped'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
-import type { EntityId } from '@open-mercato/shared/modules/entities'
-import type { QueryCustomFieldSource, QueryJoinEdge, QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import {
   findEntityIdsBySearchTokensAcrossSources,
@@ -14,7 +12,7 @@ import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { SortDir } from '@open-mercato/shared/lib/query/types'
+import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 
 const { withScopedPayload, parseScopedCommandInput } = createScopedApiHelpers({
   messages: {
@@ -50,6 +48,7 @@ type SearchTokenSourcesInput = {
   ctx: CrudCtx
   sources: SearchTokenSource[]
   query: string
+  readScopedIds?: ScopedIdRead
 }
 
 function resolveSearchOrganizationIds(ctx: CrudCtx): string[] | null {
@@ -124,14 +123,21 @@ async function lookupSearchTokensAcrossSources({
   ctx,
   sources,
   query,
-}: SearchTokenSourcesInput): Promise<SearchTokenLookupResult> {
+  readScopedIds,
+}: SearchTokenSourcesInput, sourceCache?: Map<string, Promise<SearchTokenSource[]>>): Promise<SearchTokenLookupResult> {
   const trimmed = query.trim()
   if (!trimmed) return { matched: false, reason: 'empty-query' }
 
   const organizationIds = resolveSearchOrganizationIds(ctx)
   if (organizationIds && organizationIds.length === 0) return { matched: true, ids: [] }
 
-  const enrichedSources = await enrichSearchSourcesWithCustomFieldTokens(ctx, sources)
+  const sourceKey = sourceCache ? JSON.stringify([ctx.auth?.tenantId, organizationIds, sources]) : undefined
+  let enriched = sourceKey ? sourceCache?.get(sourceKey) : undefined
+  if (!enriched) {
+    enriched = enrichSearchSourcesWithCustomFieldTokens(ctx, sources)
+    if (sourceKey) sourceCache?.set(sourceKey, enriched)
+  }
+  const enrichedSources = await enriched
   const em = ctx.container.resolve('em') as EntityManager
   return findEntityIdsBySearchTokensAcrossSources({
     db: em.getKysely<SearchTokenDatabase>(),
@@ -142,15 +148,26 @@ async function lookupSearchTokensAcrossSources({
       organizationIds: organizationIds ?? undefined,
     },
     keyDeps: resolveSearchTokenKeyDepsFromContainer(ctx.container),
+    ...(readScopedIds ? { readScopedIds } : {}),
   })
 }
 
-export async function findMatchingEntityIdsBySearchTokensAcrossSources(
+async function findMatchingSearchTokenIds(
   input: SearchTokenSourcesInput,
+  sourceCache?: Map<string, Promise<SearchTokenSource[]>>,
 ): Promise<string[] | null> {
-  const lookup = await lookupSearchTokensAcrossSources(input)
+  const lookup = await lookupSearchTokensAcrossSources(input, sourceCache)
   if (lookup.matched) return lookup.ids
   return lookup.reason === 'empty-query' ? null : []
+}
+
+export function findMatchingEntityIdsBySearchTokensAcrossSources(input: SearchTokenSourcesInput): Promise<string[] | null> {
+  return findMatchingSearchTokenIds(input)
+}
+
+export function createRequestSearchTokenLookup(): typeof findMatchingEntityIdsBySearchTokensAcrossSources {
+  const sourceCache = new Map<string, Promise<SearchTokenSource[]>>()
+  return (input) => findMatchingSearchTokenIds(input, sourceCache)
 }
 
 async function hasSearchTokensInListScope(ctx: CrudCtx, entityType: string): Promise<boolean> {
@@ -270,60 +287,6 @@ export function applyEntityIdExclusion(
     ...(currentIdFilter ?? {}),
     $nin: Array.from(new Set([...currentNotIn, ...uniqueIds])),
   }
-}
-
-export async function findMatchingEntityIdsWithQueryEngine({
-  ctx,
-  entityId,
-  filters,
-  customFieldSources,
-  joins,
-}: {
-  ctx: CrudCtx
-  entityId: EntityId
-  filters: Record<string, unknown>
-  customFieldSources?: QueryCustomFieldSource[]
-  joins?: QueryJoinEdge[]
-}): Promise<string[]> {
-  const qe = ctx.container.resolve('queryEngine') as QueryEngine
-  const ids = new Set<string>()
-  const pageSize = 100
-  const maxPages = 1000
-  let page = 1
-
-  // Short-page termination: `total` is a display value, not a loop bound. The previous
-  // `while (ids.size < total)` could spin forever — `ids` is a Set, so duplicate ids across
-  // pages keep its size permanently below an inflated `total`. Fail closed at the page
-  // ceiling: a partial id set fed into advanced filtering would silently drop matches.
-  for (;;) {
-    const result = await qe.query(entityId, {
-      fields: ['id'],
-      filters,
-      page: { page, pageSize },
-      sort: [{ field: 'id', dir: SortDir.Asc }],
-      tenantId: ctx.auth?.tenantId ?? undefined,
-      organizationId: ctx.selectedOrganizationId ?? undefined,
-      organizationIds: ctx.organizationIds ?? undefined,
-      authorizedCustomFields: ctx.listFieldPolicy?.registeredCustomFields,
-      customFieldSources,
-      joins,
-    })
-
-    const items = result.items ?? []
-    for (const item of items) {
-      const id = item && typeof item === 'object' ? (item as Record<string, unknown>).id : null
-      if (typeof id === 'string' && id.length > 0) {
-        ids.add(id)
-      }
-    }
-    if (items.length < pageSize) break
-    if (page >= maxPages) {
-      throw new Error(`[internal] advanced-filter id resolution exceeded ${maxPages} pages; refusing to return a partial id set`)
-    }
-    page += 1
-  }
-
-  return Array.from(ids)
 }
 
 export { withScopedPayload, parseScopedCommandInput }

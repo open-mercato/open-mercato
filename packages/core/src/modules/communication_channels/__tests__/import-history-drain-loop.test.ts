@@ -8,6 +8,11 @@ const channelStub = {
   credentialsRef: null,
 }
 
+jest.mock('../lib/inbound-sources-fence', () => ({
+  ...jest.requireActual('../lib/inbound-sources-fence'),
+  readInboundSourcesStaleReason: jest.fn(async () => null),
+  withInboundSourcesFence: jest.fn(async (_em: unknown, _channel: unknown, _version: unknown, work: () => Promise<unknown>) => ({ current: true, value: await work() })),
+}))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: async () => channelStub,
   findWithDecryption: async () => [],
@@ -53,7 +58,10 @@ function buildContext(
   }
   const registry = { get: () => ({ importHistory }) }
   const commandBus = { execute: async () => undefined }
-  const em = { fork: () => em }
+  const em: { fork: () => unknown; transactional: (work: (tx: unknown) => Promise<unknown>) => Promise<unknown> } = {
+    fork: () => em,
+    transactional: async (work) => work(em),
+  }
 
   return {
     resolve: (name: string) => {

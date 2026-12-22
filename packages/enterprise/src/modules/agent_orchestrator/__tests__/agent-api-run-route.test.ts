@@ -2,7 +2,7 @@
 import { NextResponse } from 'next/server'
 import { POST, metadata } from '../api/agent-api/agents/[id]/run/route'
 import { AgentCallSettingsUnsupportedError, AgentInvokeDeniedError, AGENT_INVOKE_DENIED_CODE } from '../lib/runtime/errors'
-import { AgentNotFoundError } from '../lib/runtime/agentRuntime'
+import { AgentNotFoundError } from '../lib/runtime/errors'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
@@ -13,6 +13,7 @@ jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
 }))
 
 jest.mock('../lib/identity/agentTokenService', () => ({
+  readVerifiedAgentTokenClaims: jest.fn(),
   verifyAgentToken: jest.fn(),
 }))
 
@@ -21,7 +22,7 @@ jest.mock('../lib/guardrails/publicEndpointRateLimit', () => ({
 }))
 
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { verifyAgentToken } from '../lib/identity/agentTokenService'
+import { readVerifiedAgentTokenClaims, verifyAgentToken } from '../lib/identity/agentTokenService'
 import { enforcePublicEndpointRateLimit } from '../lib/guardrails/publicEndpointRateLimit'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -52,8 +53,8 @@ const params = () => Promise.resolve({ id: AGENT_ID })
 function verified(scope: string) {
   return {
     claims: {
-      iss: 'open-mercato',
-      aud: 'agent',
+      iss: 'open-mercato' as const,
+      aud: 'agent' as const,
       sub: AGENT_USER,
       obo: HUMAN,
       tenantId: TENANT,
@@ -61,6 +62,7 @@ function verified(scope: string) {
       scope,
       grantId: GRANT,
     },
+    agentPrincipalId: 'principal-ext-1',
     actorUserId: AGENT_USER,
     onBehalfOfUserId: HUMAN,
     scopes: scope.split(' ').filter(Boolean),
@@ -120,6 +122,18 @@ describe('POST /agent-api/agents/:id/run', () => {
     rateLimitMock.mockResolvedValue(NextResponse.json({ error: 'Too many requests' }, { status: 429 }))
     const res = await POST(makeRequest(), { params: params() })
     expect(res.status).toBe(429)
+    expect(verifyMock).not.toHaveBeenCalled()
+  })
+
+  it('uses the signature-verified principal for admission before loading the live grant', async () => {
+    setupContainer()
+    jest.mocked(readVerifiedAgentTokenClaims).mockReturnValue(verified('agent_orchestrator.agents.run').claims)
+    rateLimitMock.mockImplementationOnce(async (_container, _req, _config, fallback) => {
+      expect(fallback.resolveFallbackKey()).toBe(`principal:${TENANT}:${ORG}:${AGENT_USER}`)
+      return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
+    })
+
+    expect((await POST(makeRequest(), { params: params() })).status).toBe(429)
     expect(verifyMock).not.toHaveBeenCalled()
   })
 
@@ -215,7 +229,7 @@ describe('POST /agent-api/agents/:id/run', () => {
       organizationId: ORG,
       userId: AGENT_USER,
       invoker: { kind: 'agent_token', agentUserId: AGENT_USER, onBehalfOfUserId: HUMAN, grantId: GRANT },
-      runAs: { agentUserId: AGENT_USER, onBehalfOfUserId: HUMAN },
+      runAs: { agentPrincipalId: 'principal-ext-1', agentUserId: AGENT_USER, onBehalfOfUserId: HUMAN },
       entryPoint: 'agent_api',
       correlationId: 'corr-42',
     })

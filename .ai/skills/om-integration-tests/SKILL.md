@@ -154,6 +154,7 @@ Metadata for conditional test enablement:
 
 - Helpers:
   - Put shared helpers in `packages/core/src/helpers/integration/` (importable as `@open-mercato/core/helpers/integration/*`).
+  - For multi-organization and permission-boundary tests, follow the **Multi-organization tests** rule in `.ai/qa/AGENTS.md` (`createMultiOrgAdmin` / `createMinimalRoleUser` from `@open-mercato/core/helpers/integration/scopedActorFixtures`).
   - Module-local `__integration__/helpers/` files should re-export central helpers where possible.
   - Standalone app developers: import helpers from `@open-mercato/core/helpers/integration/*` (included in the npm package).
 

@@ -2,7 +2,7 @@
 
 > **Tracker:** open-mercato/open-mercato#8593
 > **Program:** [program](2026-11-15-gdpr-ready-deployments-program.md)
-> **Edition:** OSS code, run by Enterprise: every core module ships its handler here; the Enterprise `privacy` module runs them ([DSR engine](../enterprise/GDPR/2026-11-16-privacy-dsr-engine.md)). Required for every Enterprise deployment, whichever core modules it enables.
+> **Edition:** OSS code, run by Enterprise: every core module ships its handler here; Enterprise `data_exit` orchestrates subject requests ([erasure and rollout spec](../enterprise/GDPR/2026-12-08-data-exit-gdpr-subject-erasure.md)). Required for every Enterprise deployment, whichever core modules it enables.
 > **GDPR basis:** Art. 15, 17, 20, 25(1), 30
 
 ## TLDR
@@ -12,7 +12,7 @@
 - This spec ships the three root handlers: `auth:user`, `customers:person` and `customer_accounts:user`.
 - `privacy.ts` is the personal-data registry. Each entity holding personal data is registered with a strategy (delete, anonymize, or legally retained), so one central erase call reaches it. This applies to platform modules and to modules an agent or developer adds in a standalone app.
 - A coverage check fails when a table in any module snapshot is neither registered nor exempt with a reason. It runs in the monorepo and in every standalone app's `yarn test`. Today's platform gaps sit in a baseline that may only shrink. The standalone `AGENTS.md`, the module-scaffold skill and the template modules carry the rule.
-- OSS ships no runner. No CLI, route or page calls a handler. Export and erasure runs belong to the Enterprise `privacy` module.
+- OSS ships no runner. No CLI, route or page calls a handler. Enterprise Data Exit invokes export and erasure. Retention uses its separate Enterprise job.
 
 ## Overview
 
@@ -34,7 +34,7 @@ The contract lets an operator answer "what do we hold about this person?" and "r
 
 1. **Declare.** A module adds `privacy.ts` with a default `PrivacyModuleDeclaration`: its data classes and the tables each class covers, plus exempt tables with a reason.
 2. **Implement.** The module registers a `PrivacyHandler` under a DI key in its `di.ts`. The handler reads its own entities through the decryption helpers and writes through its own commands or services.
-3. **Invoke.** The Enterprise `privacy` module calls the handlers of every enabled module, core, Enterprise, official or app alike. Handlers are unit- and integration-tested in their own module. In an OSS-only deployment nothing calls them.
+3. **Invoke.** Enterprise `data_exit` calls the handlers of every enabled module, core, Enterprise, official or app alike. Handlers are unit- and integration-tested in their own module. In an OSS-only deployment nothing calls them.
 4. **Guard.** A coverage unit test and a scaffold stub keep new tables from slipping through.
 
 ### Design decisions
@@ -68,7 +68,7 @@ The contract lets an operator answer "what do we hold about this person?" and "r
 - An `open_case` record (pending payment, open claim, locked cart, running workflow) is reported with `retainedUntil: null` and left unchanged; the operator retries later.
 - `pruneExpired` has no central pass: it writes through the owner's commands (so search and cache follow), and deletes the files of the records it deletes or anonymizes itself, through `attachmentService.deleteByIds`.
 - `touched` lists every record the handler changed or deleted, as `{ entityType, recordId, organizationId }` with the entity id used by the module's events and index (for example `customers:customer_entity`) and the record's organization (null for tenant-wide rows). The orchestrator uses it once for the history strip (`actionLogService.stripForResources`, [audit-snapshot redaction](2026-11-16-audit-snapshot-redaction.md)), search-index removal and CRUD-cache invalidation. A dry run returns the refs a real run would touch.
-- `filesToDelete` lists the attachment ids the handler wants removed; the orchestrator deletes them centrally through the attachments service. The handler decides: files of a record kept under `legal_retention` (an invoice PDF on a retained order) are not listed, files of deleted or anonymized records are. Files are never deleted merely because their record appears in `touched`.
+- `filesToDelete` lists the attachment ids the handler wants removed; the attachments owner processes them through its registered `post_erase` driver. The handler decides: files of a record kept under `legal_retention` (an invoice PDF on a retained order) are not listed, files of deleted or anonymized records are. Files are never deleted merely because their record appears in `touched`.
 
 ### Subjects and lookup
 
@@ -117,9 +117,11 @@ The orchestrator writes one JSON document per subject: the subject reference, sc
 - **Export:** account (email, display name, verification, last login, lock state, active flag, timestamps), sessions with IP and user agent, roles, ACL, verifications and resets as timestamps, invitations addressed to the subject. `related`: `customers:person` from `person_entity_id`.
 - **Erase (anonymize):** `customerUserService.anonymize(userId, scope)` sets `email` to `erased+<id>@erased.invalid` and `email_hash` to its hash (the column is not nullable and the tenant/hash unique index covers live rows), nulls `password_hash` and `person_entity_id`, sets `display_name` to a fixed placeholder, `is_active = false`, `deleted_at` when empty, `sessions_revoked_at`, and new `anonymized_at`; resets lockout counters; deletes sessions, verifications, resets, role and ACL rows, and invitations addressed to the subject. `customer_entity_id` (the company account link) stays. The row stays so orders, carts, claims and tickets that reference the id still resolve. The routine ships with the portal-user delete fix in [coverage Phase 1](2026-11-16-privacy-coverage.md#phase-1--user-delete-cascade-fix).
 
-### Custom-field values
+### Custom-field values and custom entity records
 
-The `entities` module registers `entitiesPrivacyService` in its `di.ts` with `exportValues(scope, refs)` and `deleteValues(scope, refs)`, where `refs` are `PrivacyRecordRef[]` the caller owns. Both include soft-deleted values; delete is a hard delete. Handlers call it for their own records. The `entities` tables are exempt in its `privacy.ts` with that reason. Tenant-defined custom entities (`custom_entities_storage`) have no owning module and are a stated limit.
+The `entities` module registers `entitiesPrivacyService` in its `di.ts` with `exportValues(scope, refs)` and `deleteValues(scope, refs)`, where `refs` are `PrivacyRecordRef[]` the caller owns. Both include soft-deleted values; delete is a hard delete. The `entities.custom_field_values` post-erasure driver (`entitiesPrivacyHandler`) calls `deleteValues` using exact scoped references from domain drivers.
+
+For non-ORM custom entities stored in `custom_entities_storage`, `entities` declares `entities.custom_entity_records` (`entitiesCustomRecordsPrivacyHandler`, `erasePhase: 'dependant'`, `eraseOrder: 90`) backed by an explicit per-entity policy persisted in `custom_entities.privacy_policy_json` (and optionally declared via `CustomEntitySpec.privacy` in `ce.ts` and synced by `installCustomEntitiesFromModules`; source: `packages/shared/src/modules/entities.ts`, `packages/core/src/modules/entities/lib/custom-entity-privacy{,-handler}.ts`). Existing records default to `unclassified` and fail closed with `coverage_unknown` whenever nonempty scoped storage exists. Valid classifications are `unclassified`, `no_personal_data`, `subject_owned` (requiring a validated single-value canonical owner subject link, explicit `eraseMode`, `exportFieldKeys`, and allowlisted `retainedFieldKeys` for anonymization, with strict mixed-party and undecryptable refusal), `shared_or_work_product`, and `legal_retention`. Ownership is never inferred from names, free text, ambiguous relations, or historical rows.
 
 ### Coverage test
 
@@ -139,7 +141,7 @@ Tables created outside module snapshots (the pgvector store, the Meilisearch ind
 
 ### Personal-data registry for new modules (platform and standalone apps)
 
-`privacy.ts` is the personal-data registry. Every module that stores personal data, in the platform or in a standalone app, registers its entities there: which subjects they hold data about, which tables, which handler, and which strategy. The central erase call then reaches the new module without any change elsewhere. In Enterprise that call is one CLI command, one `POST /api/privacy/erase` and one admin action ([DSR engine](../enterprise/GDPR/2026-11-16-privacy-dsr-engine.md)). A table that is not registered or exempt fails the coverage test, so an agent or developer cannot add personal data silently.
+`privacy.ts` is the personal-data registry. Every module that stores personal data, in the platform or in a standalone app, registers its entities there: which subjects they hold data about, which tables, which handler, and which strategy. The central erase call then reaches the new module without any change elsewhere. Enterprise Data Exit invokes the same contract from its workspace, CLI, or scoped `/api/data_exit` API ([erasure spec](../enterprise/GDPR/2026-12-08-data-exit-gdpr-subject-erasure.md)). A table that is not registered or exempt fails the coverage test, so an agent or developer cannot add personal data silently.
 
 **Strategy rule.** For each entity, pick the first that fits:
 
@@ -185,10 +187,18 @@ The handler exports the person's bookings and on erasure clears `guest_name`, `g
 - **Official modules:** `external/official-modules` follows the same contract and runs `checkPrivacyCoverage` over its own modules in its own CI. That is a follow-up PR in that repository; until it lands, the Enterprise run reports those modules under `notCovered`.
 - **Monorepo:** `.ai/docs/module-development.md` and the Encryption section of `packages/core/AGENTS.md` gain the same one-line rule; `.ai/review-checklist.md` gains "a new table is registered in `privacy.ts` or exempt with a reason, and the coverage baseline did not grow".
 
+### Operation-specific drivers and facts
+
+Existing export-capable handlers keep the `PrivacyHandler.exportSubject` signature. Resolve handlers by operation and keep cleanup-only classes out of export planning. The [erasure contract](../enterprise/GDPR/2026-12-08-data-exit-gdpr-subject-erasure.md#additive-oss-contract-extensions-packagessharedsrcmodulesprivacyts) defines additive schemas, exact scope refs, explicit supported modes, durable outcome semantics, and the cleanup-only interface. The generated registry exposes only enabled modules at runtime. The authoring surface is shared across OSS, Enterprise, official, and custom app modules.
+
+Add source-linked `privacy.ts` facts through the module-facts generator. Report class IDs, subject kinds, operation support, phase, table/store coverage, and reasoned exemptions. Facts are declaration metadata, with installed/enabled state derived separately from app registration. Retain the existing v1/v2 shapes and source provenance. Update Create Mercato App, `mercato agentic:init`, harness upgrades, the reference module, and the platform and standalone module guides together. Regenerate artifacts rather than editing them by hand.
+
 ## Data Models
 
 - `customer_entities.anonymized_at` (timestamptz, nullable): set when a person is anonymized in place.
 - `customer_users.anonymized_at` (timestamptz, nullable): set by `customerUserService.anonymize`.
+- `custom_entities.privacy_policy_json` (jsonb, nullable): persisted explicit per-entity GDPR privacy classification and ownership policy (null = `unclassified`).
+- `custom_entities_storage.anonymized_at` (timestamptz, nullable): set when a custom entity record is anonymized or legally reduced in place.
 - No other table. Retention periods live in `module_configs` under the class's `retentionSetting` key.
 
 ## API Contracts
@@ -363,6 +373,14 @@ Handler integration tests are PostgreSQL-backed jest tests (`*.integration.test.
 Verdict: ready for implementation.
 
 ## Changelog
+
+### 2026-12-15
+
+- Documented the additive custom-entity privacy classification and ownership contract (`custom_entities.privacy_policy_json`, `custom_entities_storage.anonymized_at`, `CustomEntitySpec.privacy`, and `entities.custom_entity_records` via `entitiesCustomRecordsPrivacyHandler`).
+
+### 2026-12-09
+
+- Linked the operation-specific erasure contract and added standalone and module-facts implementation requirements.
 
 ### 2026-11-20
 - Rewritten to minimal GDPR scope.

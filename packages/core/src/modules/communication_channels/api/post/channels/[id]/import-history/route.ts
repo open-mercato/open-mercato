@@ -1,3 +1,6 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -13,6 +16,7 @@ import {
 } from '../../../../../commands/queue-import-history'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { detectLocale } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('communication_channels').child({ component: 'import-history' })
 
@@ -158,14 +162,28 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         userId: auth.sub as string,
       },
       input: { channelId: id, ...parsed.data },
+      locale: await detectLocale(),
     })
     await guard.afterSuccess()
     // 202 Accepted: durable work runs in the channel-import-history worker; the
     // response carries progressJobId for the ProgressTopBar (progress module contract).
     return NextResponse.json({ ok: true, ...result }, { status: 202 })
   } catch (err) {
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     const candidate = err as CrudFormError
-    if (candidate && typeof candidate.status === 'number') {
+    if (typeof candidate?.status === 'number') {
+      if (candidate.status >= 500) {
+        return toRouteErrorResponse(err, {
+          request: req,
+          module: 'communication_channels',
+          code: 'communication_channels.import_history_enqueue_failed',
+          status: candidate.status,
+          body: (message) => ({
+            error: message,
+            fieldErrors: candidate.fieldErrors ? {} : undefined,
+          }),
+        })
+      }
       return NextResponse.json(
         {
           error: candidate.message,
@@ -175,10 +193,11 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       )
     }
     logger.error('failed to enqueue for channel', { channelId: id, err })
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Failed to queue import-history' },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'communication_channels',
+      code: 'communication_channels.import_history_enqueue_failed',
+    })
   }
 }
 

@@ -13,6 +13,24 @@ describe('readRateLimitConfig', () => {
     expect(readRateLimitConfig().enabled).toBe(true)
   })
 
+  it('keeps the rl key prefix unchanged when REDIS_KEY_PREFIX is unset', () => {
+    delete process.env.REDIS_KEY_PREFIX
+    delete process.env.RATE_LIMIT_KEY_PREFIX
+    expect(readRateLimitConfig().keyPrefix).toBe('rl')
+  })
+
+  it('nests the rate-limit key prefix under REDIS_KEY_PREFIX', () => {
+    process.env.REDIS_KEY_PREFIX = 'om-stg'
+    delete process.env.RATE_LIMIT_KEY_PREFIX
+    expect(readRateLimitConfig().keyPrefix).toBe('om-stg:rl')
+    process.env.RATE_LIMIT_KEY_PREFIX = 'limits'
+    expect(readRateLimitConfig().keyPrefix).toBe('om-stg:limits')
+    process.env.RATE_LIMIT_KEY_PREFIX = ''
+    expect(readRateLimitConfig().keyPrefix).toBe('om-stg')
+    delete process.env.REDIS_KEY_PREFIX
+    expect(readRateLimitConfig().keyPrefix).toBe('')
+  })
+
   it('defaults to direct mode when proxy depth is not configured', () => {
     delete process.env.RATE_LIMIT_TRUST_PROXY_DEPTH
 
@@ -60,6 +78,17 @@ describe('explicit integration rate-limit verification', () => {
     delete process.env.OM_TEST_MODE
     process.env.OM_TEST_RATE_LIMIT_MODE = 'enabled'
     expect(readRateLimitConfig().enabled).toBe(false)
+  })
+
+  it('keeps production counters enabled when integration flags are present', () => {
+    Object.assign(process.env, {
+      NODE_ENV: 'production',
+      OM_INTEGRATION_TEST: 'true',
+      OM_TEST_MODE: '1',
+      OM_TEST_RATE_LIMIT_MODE: '',
+      RATE_LIMIT_ENABLED: 'true',
+    })
+    expect(readRateLimitEnabled()).toBe(true)
   })
 
   it('cannot enable a disabled production limiter through the test switch', () => {

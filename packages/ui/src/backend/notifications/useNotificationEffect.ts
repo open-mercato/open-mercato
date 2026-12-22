@@ -35,19 +35,24 @@ export function useNotificationEffect(
 ) {
   const seenIdsRef = React.useRef<string[]>([])
 
+  const effectRef = React.useRef(effect)
+  React.useLayoutEffect(() => {
+    effectRef.current = effect
+    // The public API lets the caller choose when its effect closure is replaced.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notificationType, ...deps])
+
   const handleNotification = React.useCallback((notification: NotificationDto) => {
     if (!matchesType(notificationType, notification.type)) return
     if (seenIdsRef.current.includes(notification.id)) return
     seenIdsRef.current = [notification.id, ...seenIdsRef.current.filter((id) => id !== notification.id)]
       .slice(0, MAX_SEEN_IDS)
-    effect(notification)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [notificationType, ...deps])
+    effectRef.current(notification)
+  }, [notificationType])
 
   React.useEffect(() => {
     const unsubscribe = subscribeNotificationEffects(notificationType, handleNotification)
     return unsubscribe
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notificationType, handleNotification])
 
   useAppEvent(

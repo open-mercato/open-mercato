@@ -17,12 +17,8 @@ export function sanitizeWebhookCustomHeaders(
 
 export const WEBHOOK_REDACTED_HEADER_VALUE = '••••••••'
 
-const CREDENTIAL_HEADER_NAME_PATTERN = /(auth|token|secret|pass|pwd|key|credential|sig|hmac|session|cookie|jwt|bearer|private)/i
-const CREDENTIAL_HEADER_VALUE_PATTERN = /^(?:(?:bearer|basic|digest|token)\s|eyJ|sk_(?:live|test)_|rk_(?:live|test)_|gh[pousr]_|github_pat_|xox[abpr]-|glpat-)/i
-
-export function isCredentialWebhookHeader(name: string, value?: string | null): boolean {
-  if (CREDENTIAL_HEADER_NAME_PATTERN.test(name.trim())) return true
-  return typeof value === 'string' && CREDENTIAL_HEADER_VALUE_PATTERN.test(value.trim())
+export function isCredentialWebhookHeader(_name: string, _value?: string | null): boolean {
+  return true
 }
 
 export function redactWebhookCustomHeaders(

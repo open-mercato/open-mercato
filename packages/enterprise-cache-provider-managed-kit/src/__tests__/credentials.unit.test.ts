@@ -73,4 +73,31 @@ describe('cached credential refresh scheduling', () => {
     expect(isManagedCredentialUnavailableError(settingsError)).toBe(false)
     expect(isManagedCredentialUnavailableError(new Error('x'))).toBe(false)
   })
+
+  it('surfaces Node/Jest module-loader errors as load_failed and never marks them as credential-unavailable', async () => {
+    const dynamicImportCause = Object.assign(
+      new TypeError('A dynamic import callback was invoked without --experimental-vm-modules'),
+      { code: 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG' },
+    )
+    const gaxiosLike = Object.assign(
+      new Error('Unexpected Gaxios Error secret-token-leak', { cause: dynamicImportCause }),
+      { code: 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG' },
+    )
+    const wrappedGaxios = await createCachedCredentialsProvider(async () => {
+      throw gaxiosLike
+    }, { providerId: provider.id, sourceLabel: 'Google Application Default Credentials', refreshSkewMs: 0 })().catch((error: unknown) => error)
+
+    expect(wrappedGaxios).toMatchObject({ code: 'load_failed', providerId: provider.id })
+    expect(isManagedCredentialUnavailableError(wrappedGaxios)).toBe(false)
+    expect((wrappedGaxios as Error).message).toContain('ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG')
+    expect((wrappedGaxios as Error).message).not.toContain('secret-token-leak')
+
+    const codelessDynamicImport = await createCachedCredentialsProvider(async () => {
+      throw new TypeError('A dynamic import callback was invoked without --experimental-vm-modules')
+    }, { providerId: provider.id, sourceLabel: 'Google Application Default Credentials', refreshSkewMs: 0 })().catch((error: unknown) => error)
+
+    expect(codelessDynamicImport).toMatchObject({ code: 'load_failed', providerId: provider.id })
+    expect(isManagedCredentialUnavailableError(codelessDynamicImport)).toBe(false)
+    expect((codelessDynamicImport as Error).message).toContain('ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG')
+  })
 })

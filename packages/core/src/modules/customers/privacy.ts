@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'customers.people',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'The controller reviews CRM records against active relationships, outstanding obligations and the documented CRM retention period.',
+      },
       subjectKinds: ['customers:person'],
       tables: [
         'customer_entities',
@@ -24,12 +28,18 @@ export const privacy: PrivacyModuleDeclaration = {
       ],
       handler: 'customersPrivacyHandler',
       eraseMode: 'delete',
+      erasePhase: 'root',
+      eraseOrder: 100,
+      supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['export', 'erase'],
       identifierKinds: ['email', 'phone', 'person_id', 'tax_id'],
     },
   ],
   exemptTables: {
     customer_companies: { reason: 'Company entities; not a natural person' },
+    customer_company_identifiers: { reason: 'Identifiers belong to the company profile and are retained independently of linked people' },
     customer_company_billing: { reason: 'Company billing settings; no personal data' },
+    customer_company_relationship_types: { reason: 'Company type assignments; not a natural person' },
     customer_deal_companies: { reason: 'Company-to-deal links; no personal data' },
     customer_deal_stage_transitions: { reason: 'Deal stage transition history; no personal data' },
     customer_pipelines: { reason: 'Pipeline configuration; no personal data' },

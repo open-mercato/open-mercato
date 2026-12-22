@@ -9,6 +9,7 @@ import {
 } from '@open-mercato/shared/lib/search/config'
 import {
   DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS,
+  isHashOnlySearchField,
   isLongTextSearchField,
   normalizeSearchPolicyFieldName,
   resolveEntitySearchFieldPolicy,
@@ -41,7 +42,9 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
+import { isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { AGGREGATE_SEARCH_FIELD } from './document'
+import { isQueryIndexEntityExcluded } from './entity-exclusions'
 
 const logger = createLogger('query_index').child({ component: 'search-tokens' })
 
@@ -72,7 +75,9 @@ export async function runReadCommittedTransaction<T>(
 }
 
 export function isTokenExcludedEntityType(entityType: string): boolean {
-  return TOKEN_EXCLUDED_ENTITY_TYPES.has(entityType) || isReservedSystemEntityType(entityType)
+  return TOKEN_EXCLUDED_ENTITY_TYPES.has(entityType)
+    || isReservedSystemEntityType(entityType)
+    || isQueryIndexEntityExcluded(entityType)
 }
 
 const warnedNonUuidEntityTypes = new Set<string>()
@@ -225,6 +230,41 @@ export type BuildTokenOptions = {
   multilineCustomFields?: ReadonlySet<string>
   parentCopiedFields?: ReadonlySet<string>
   keyDeps?: SearchTokenKeyDeps
+  /**
+   * Fields the record access hook keeps out of every index (`AccessScopeQueryHook.excludedIndexFields`).
+   * They produce no tokens; their existing tokens are removed on the next write. When omitted, the
+   * writer entry points resolve them through the registered resolver.
+   */
+  accessExcludedFields?: ReadonlySet<string>
+}
+
+export type SearchTokenAccessExcludedFieldsResolver = (entityType: string, tenantId: string) => Promise<readonly string[]>
+
+let accessExcludedFieldsResolver: SearchTokenAccessExcludedFieldsResolver | null = null
+
+export function setSearchTokenAccessExcludedFieldsResolver(resolver: SearchTokenAccessExcludedFieldsResolver | null): void {
+  accessExcludedFieldsResolver = resolver
+}
+
+export async function resolveSearchTokenAccessExcludedFields(
+  entityType: string,
+  tenantId: string | null | undefined,
+): Promise<ReadonlySet<string> | undefined> {
+  if (!accessExcludedFieldsResolver || !tenantId) return undefined
+  const fields = await accessExcludedFieldsResolver(entityType, tenantId)
+  return fields.length > 0 ? new Set(fields) : undefined
+}
+
+export function createAccessExcludedFieldsLookup(): (entityType: string, tenantId: string | null | undefined) => Promise<ReadonlySet<string> | undefined> {
+  const cache = new Map<string, Promise<ReadonlySet<string> | undefined>>()
+  return (entityType, tenantId) => {
+    const cacheKey = `${entityType}\u0000${tenantId ?? ''}`
+    const cached = cache.get(cacheKey)
+    if (cached) return cached
+    const pending = resolveSearchTokenAccessExcludedFields(entityType, tenantId)
+    cache.set(cacheKey, pending)
+    return pending
+  }
 }
 
 const DEFAULT_SCOPE = { organizationId: null, tenantId: null }
@@ -356,6 +396,14 @@ function buildNormalizedEncryptedFieldSet(
   return normalized.size > 0 ? normalized : undefined
 }
 
+function isAccessExcludedSearchField(field: string, normalizedExcludedFields: ReadonlySet<string> | undefined): boolean {
+  if (!normalizedExcludedFields) return false
+  if (isEncryptedSearchField(field, normalizedExcludedFields)) return true
+  const trimmed = field.trim()
+  if (!trimmed.toLowerCase().startsWith('cf:')) return false
+  return isEncryptedSearchField(trimmed.slice(3), normalizedExcludedFields)
+}
+
 function isEncryptedSearchField(
   field: string,
   normalizedEncryptedFields: ReadonlySet<string> | undefined,
@@ -432,6 +480,15 @@ function buildParentCopiedFieldSet(
   return set
 }
 
+function hasIdentifierSuffix(field: string): boolean {
+  return field.endsWith('_id') || field.endsWith('.id')
+}
+
+function isExcludedIdentifier(field: string, entityType: string | null): boolean {
+  if (field === 'id' || field === 'tenant_id' || field === 'organization_id') return true
+  return hasIdentifierSuffix(field) && (!entityType || !isHashOnlySearchField(entityType, field))
+}
+
 function shouldIndexField(
   field: string,
   value: unknown,
@@ -442,10 +499,11 @@ function shouldIndexField(
   if (typeof value !== 'string' && !Array.isArray(value)) return false
   const lower = field.toLowerCase()
   if (lower === AGGREGATE_SEARCH_FIELD) return false
-  if (lower === 'id' || lower.endsWith('_id') || lower.endsWith('.id')) return false
+  if (isExcludedIdentifier(lower, entityType)) return false
   if (lower.endsWith('_at')) return false
   if (['created_at', 'updated_at', 'deleted_at', 'tenant_id', 'organization_id'].includes(lower)) return false
   if (isSearchFieldBlocklisted(field, entityType, config)) return false
+  if (isAddressValuesIndexField(entityType, field)) return false
   if (isIndexDocEnrichedKey(entityType, field)) return false
   if (fieldContext?.parentCopiedFields?.has(lower)) return false
   const policy = fieldContext?.policy ?? (entityType ? resolveEntitySearchFieldPolicy(entityType, config) : undefined)
@@ -475,6 +533,7 @@ export function collectNormalizedSearchTokens(params: BuildTokenOptions): Normal
   const policy = resolveEntitySearchFieldPolicy(params.entityType, config)
   const parentCopiedFields = buildParentCopiedFieldSet(policy, params.parentCopiedFields)
   const normalizedEncryptedFields = buildNormalizedEncryptedFieldSet(params.encryptedFields)
+  const normalizedAccessExcludedFields = buildNormalizedEncryptedFieldSet(params.accessExcludedFields)
   const longTextPartials = resolveSearchLongTextPartials(config)
   const fieldContext: FieldPolicyCheckContext = {
     policy,
@@ -493,13 +552,14 @@ export function collectNormalizedSearchTokens(params: BuildTokenOptions): Normal
   for (const [field, rawValue] of Object.entries(params.doc)) {
     if (collected.length >= recordLimit) break
     if (guardedFields.has(field)) continue
+    if (isAccessExcludedSearchField(field, normalizedAccessExcludedFields)) continue
     if (!shouldIndexField(field, rawValue, config, params.entityType, fieldContext)) continue
     const lowerField = field.toLowerCase()
     const domain: SearchTokenKeyDomain = isEncryptedSearchField(field, normalizedEncryptedFields)
       ? 'encrypted'
       : 'plaintext'
     const isLongText = isLongTextSearchField(policy, field) || Boolean(params.multilineCustomFields?.has(lowerField))
-    const enablePartials = isLongText ? longTextPartials : config.enablePartials
+    const enablePartials = !hasIdentifierSuffix(lowerField) && (isLongText ? longTextPartials : config.enablePartials)
     const values = collectTextValues(rawValue)
     const seen = new Set<string>()
     let fieldTokenCount = 0
@@ -602,7 +662,7 @@ export function buildSearchTokenRows(params: BuildTokenOptions): SearchTokenRow[
       tenant_id: scope.tenantId,
       field,
       token_hash: hash,
-      token: config.storeRawTokens ? token : null,
+      token: config.storeRawTokens && !hasIdentifierSuffix(field.toLowerCase()) ? token : null,
     })
     if (capturePairs) {
       debugPairs.push({ field, hash })
@@ -630,7 +690,7 @@ function isUnconditionallyNonIndexableSearchField(
 ): boolean {
   const lower = field.toLowerCase()
   if (lower === AGGREGATE_SEARCH_FIELD) return true
-  if (lower === 'id' || lower.endsWith('_id') || lower.endsWith('.id')) return true
+  if (isExcludedIdentifier(lower, entityType)) return true
   if (lower.endsWith('_at')) return true
   if (['created_at', 'updated_at', 'deleted_at', 'tenant_id', 'organization_id'].includes(lower)) return true
   if (isSearchFieldBlocklisted(field, entityType, config)) return true
@@ -692,10 +752,13 @@ export async function replaceSearchTokensForRecord(
     (field) => !isUnconditionallyNonIndexableSearchField(field, params.entityType, config, params.encryptedFields),
   )
 
+  const accessExcludedFields = params.accessExcludedFields
+    ?? await resolveSearchTokenAccessExcludedFields(params.entityType, params.tenantId)
   const normalizedTokens = collectNormalizedSearchTokens({
     ...params,
     config,
     guardCiphertext,
+    accessExcludedFields,
   })
 
   await getActiveSearchTokenProvider().replaceForRecord(db as SearchTokenDbExecutor, {
@@ -704,7 +767,7 @@ export async function replaceSearchTokensForRecord(
     organizationId: params.organizationId ?? null,
     tenantId: params.tenantId ?? null,
     tokens: normalizedTokens,
-    buildLegacyRows: () => buildSearchTokenRows({ ...params, config, guardCiphertext }),
+    buildLegacyRows: () => buildSearchTokenRows({ ...params, config, guardCiphertext, accessExcludedFields }),
     docFields,
     compactDeleteCandidateFields,
     preservedFields: Array.from(ciphertextFields),
@@ -759,6 +822,7 @@ export async function replaceSearchTokensForBatch(
     let processGuard: boolean | undefined
     const guardFor = (payload: BuildTokenOptions): boolean =>
       payload.guardCiphertext ?? (processGuard ??= shouldGuardCiphertext())
+    const lookupAccessExcludedFields = createAccessExcludedFieldsLookup()
 
     for (const payload of indexablePayloads) {
       const guard = guardFor(payload)
@@ -772,13 +836,15 @@ export async function replaceSearchTokensForBatch(
       const compactDeleteCandidateFields = docFields.filter(
         (field) => !isUnconditionallyNonIndexableSearchField(field, payload.entityType, config, payload.encryptedFields),
       )
+      const accessExcludedFields = payload.accessExcludedFields
+        ?? await lookupAccessExcludedFields(payload.entityType, payload.tenantId)
       records.push({
         entityType: payload.entityType,
         recordId: String(payload.recordId),
         organizationId: payload.organizationId ?? null,
         tenantId: payload.tenantId ?? null,
-        tokens: collectNormalizedSearchTokens({ ...payload, config, guardCiphertext: guard }),
-        buildLegacyRows: () => buildSearchTokenRows({ ...payload, config, guardCiphertext: guard }),
+        tokens: collectNormalizedSearchTokens({ ...payload, config, guardCiphertext: guard, accessExcludedFields }),
+        buildLegacyRows: () => buildSearchTokenRows({ ...payload, config, guardCiphertext: guard, accessExcludedFields }),
         docFields,
         compactDeleteCandidateFields,
         keyDeps: payload.keyDeps,

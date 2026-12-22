@@ -76,7 +76,7 @@ function createDriver(context: QueueDriverContext<RabbitMQSettings>): QueueDrive
       const dlq = await withAbort(signal, () => session.channel.checkQueue(deadLetter))
       return { ready: work.messageCount, deadLetterReady: dlq.messageCount, consumers: work.consumerCount }
     },
-    async redrive(route, { signal, limit, isRecoverable }) {
+    async redrive(route, { signal, limit, isRecoverable, observeDelivery }) {
       assertOpen()
       const { source, deadLetter, operatorUrlEnv } = route.settings
       if (!operatorUrlEnv) throw error('unsupported_operation')
@@ -92,13 +92,20 @@ function createDriver(context: QueueDriverContext<RabbitMQSettings>): QueueDrive
           const message = await withAbort(signal, () => session.channel.get(deadLetter, { noAck: false }))
           if (!message) break
           const encoded = message.content.length <= route.settings.maxPayloadBytes ? message.content.toString('utf8') : null
+          const progress = observeDelivery?.(encoded)
           if (encoded === null || !isRecoverable(encoded)) {
+            progress?.leaveUnacknowledged()
             quarantined.push(message)
             quarantinedBytes += message.content.length
             continue
           }
-          await session.send(source, encoded, signal)
-          await withAbort(signal, () => session.channel.ack(message))
+          await session.send(source, encoded, signal, () => progress?.publishing('source'))
+          progress?.accepted()
+          await withAbort(signal, () => {
+            progress?.requestRemoval()
+            session.channel.ack(message)
+            progress?.removalRequestCompleted()
+          })
           moved += 1
         }
         await withAbort(signal, () => {

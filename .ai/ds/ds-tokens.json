@@ -775,6 +775,21 @@
       },
       "note": "Brand yellow — mid stop of the OM brand gradient (lime -> yellow -> violet), theme-invariant."
     },
+    "canvas": {
+      "kind": "color",
+      "light": "oklch(0.967 0.002 247)",
+      "dark": "oklch(0.145 0 0)",
+      "hex": {
+        "light": "#f3f4f5",
+        "dark": "#0a0a0a"
+      },
+      "themeInvariant": false,
+      "themeAlias": "color-canvas",
+      "figma": {
+        "name": "canvas",
+        "type": "COLOR"
+      }
+    },
     "card": {
       "kind": "color",
       "light": "oklch(1 0 0)",
@@ -807,11 +822,11 @@
     },
     "chart-1": {
       "kind": "color",
-      "light": "oklch(0.646 0.222 41.116)",
-      "dark": "oklch(0.488 0.243 264.376)",
+      "light": "oklch(0.511 0.262 276.966)",
+      "dark": "oklch(0.585 0.233 277.117)",
       "hex": {
-        "light": "#f54900",
-        "dark": "#1447e6"
+        "light": "#4f39f6",
+        "dark": "#615fff"
       },
       "themeInvariant": false,
       "themeAlias": "color-chart-1",
@@ -822,13 +837,13 @@
     },
     "chart-2": {
       "kind": "color",
-      "light": "oklch(0.6 0.118 184.704)",
-      "dark": "oklch(0.696 0.17 162.48)",
+      "light": "oklch(0.627 0.134 175.001)",
+      "dark": "oklch(0.627 0.134 175.001)",
       "hex": {
-        "light": "#009689",
-        "dark": "#00bc7d"
+        "light": "#00a284",
+        "dark": "#00a284"
       },
-      "themeInvariant": false,
+      "themeInvariant": true,
       "themeAlias": "color-chart-2",
       "figma": {
         "name": "chart/2",
@@ -837,11 +852,11 @@
     },
     "chart-3": {
       "kind": "color",
-      "light": "oklch(0.398 0.07 227.392)",
-      "dark": "oklch(0.769 0.188 70.08)",
+      "light": "oklch(0.705 0.213 47.604)",
+      "dark": "oklch(0.646 0.222 41.116)",
       "hex": {
-        "light": "#104e64",
-        "dark": "#fe9a00"
+        "light": "#ff6900",
+        "dark": "#f54900"
       },
       "themeInvariant": false,
       "themeAlias": "color-chart-3",
@@ -852,11 +867,11 @@
     },
     "chart-4": {
       "kind": "color",
-      "light": "oklch(0.828 0.189 84.429)",
-      "dark": "oklch(0.627 0.265 303.9)",
+      "light": "oklch(0.715 0.143 215.221)",
+      "dark": "oklch(0.609 0.126 221.723)",
       "hex": {
-        "light": "#ffb900",
-        "dark": "#ad46ff"
+        "light": "#00b8db",
+        "dark": "#0092b8"
       },
       "themeInvariant": false,
       "themeAlias": "color-chart-4",
@@ -867,13 +882,13 @@
     },
     "chart-5": {
       "kind": "color",
-      "light": "oklch(0.769 0.188 70.08)",
+      "light": "oklch(0.645 0.246 16.439)",
       "dark": "oklch(0.645 0.246 16.439)",
       "hex": {
-        "light": "#fe9a00",
+        "light": "#ff2056",
         "dark": "#ff2056"
       },
-      "themeInvariant": false,
+      "themeInvariant": true,
       "themeAlias": "color-chart-5",
       "figma": {
         "name": "chart/5",
@@ -1054,6 +1069,19 @@
         "name": "chart/violet",
         "type": "COLOR"
       }
+    },
+    "container-form": {
+      "kind": "dimension",
+      "value": "40rem",
+      "figma": null
+    },
+    "control": {
+      "kind": "reference",
+      "light": "var(--card)",
+      "dark": "oklch(1 0 0 / 4.5%)",
+      "themeInvariant": false,
+      "themeAlias": "color-control",
+      "figma": null
     },
     "destructive": {
       "kind": "color",
@@ -1485,6 +1513,116 @@
       "figma": null,
       "note": "Vertical space a viewport-pinned floating CTA needs to clear: its bottom offset (1.5rem) plus its own height, rounded up to the spacing scale. Consumed by the `body[data-demo-feedback-fab]` safe-area rule below. Pure spacing — theme-invariant (no .dark override)."
     },
+    "om-radius-badge": {
+      "kind": "expression",
+      "light": "calc(infinity * 1px)",
+      "dark": null,
+      "themeInvariant": true,
+      "figma": null
+    },
+    "om-radius-button": {
+      "kind": "expression",
+      "light": "calc(var(--radius) - 2px)",
+      "dark": null,
+      "resolvedPx": 8,
+      "themeInvariant": true,
+      "figma": null,
+      "note": "Shape roles. Primitives read these through rounded-button / rounded-field / rounded-card / rounded-badge, so a theme scope can restyle every block by overriding four variables. Defaults equal rounded-md / rounded-md / rounded-xl / rounded-full. Theme-invariant (no .dark override)."
+    },
+    "om-radius-card": {
+      "kind": "expression",
+      "light": "calc(var(--radius) + 6px)",
+      "dark": null,
+      "resolvedPx": 16,
+      "themeInvariant": true,
+      "figma": null
+    },
+    "om-radius-field": {
+      "kind": "expression",
+      "light": "calc(var(--radius) - 2px)",
+      "dark": null,
+      "resolvedPx": 8,
+      "themeInvariant": true,
+      "figma": null
+    },
+    "om-space-card": {
+      "kind": "dimension",
+      "light": "1.5rem",
+      "dark": null,
+      "themeInvariant": true,
+      "figma": null
+    },
+    "om-space-control-x": {
+      "kind": "dimension",
+      "light": "0.75rem",
+      "dark": null,
+      "themeInvariant": true,
+      "figma": null
+    },
+    "om-space-dialog": {
+      "kind": "dimension",
+      "light": "1.5rem",
+      "dark": null,
+      "themeInvariant": true,
+      "figma": null
+    },
+    "om-space-field-hint": {
+      "kind": "dimension",
+      "light": "0.5rem",
+      "dark": null,
+      "themeInvariant": true,
+      "figma": null
+    },
+    "om-space-field-label": {
+      "kind": "dimension",
+      "light": "0.5rem",
+      "dark": null,
+      "themeInvariant": true,
+      "figma": null,
+      "note": "Spacing roles. Components read these through gap-field-label, p-card, space-y-field-stack and the other role utilities, so spacing is set in one place and a density scope can tighten every form at once. Values sit on the 4px grid. Theme-invariant (no .dark override)."
+    },
+    "om-space-field-stack": {
+      "kind": "dimension",
+      "light": "1.5rem",
+      "dark": null,
+      "themeInvariant": true,
+      "figma": null
+    },
+    "om-space-group": {
+      "kind": "dimension",
+      "light": "2.5rem",
+      "dark": null,
+      "themeInvariant": true,
+      "figma": null
+    },
+    "om-space-gutter": {
+      "kind": "dimension",
+      "light": "1rem",
+      "dark": null,
+      "themeInvariant": true,
+      "figma": null
+    },
+    "om-space-page": {
+      "kind": "dimension",
+      "light": "1rem",
+      "dark": null,
+      "themeInvariant": true,
+      "figma": null
+    },
+    "om-space-panel": {
+      "kind": "dimension",
+      "light": "1rem",
+      "dark": null,
+      "themeInvariant": true,
+      "figma": null
+    },
+    "om-space-section": {
+      "kind": "dimension",
+      "light": "2rem",
+      "dark": null,
+      "themeInvariant": true,
+      "figma": null
+    },
     "popover": {
       "kind": "color",
       "light": "oklch(1 0 0)",
@@ -1627,11 +1765,43 @@
         "type": "FLOAT"
       }
     },
+    "radius-badge": {
+      "kind": "expression",
+      "value": "var(--om-radius-badge)",
+      "figma": {
+        "name": "radius/badge",
+        "type": "FLOAT"
+      }
+    },
+    "radius-button": {
+      "kind": "expression",
+      "value": "var(--om-radius-button)",
+      "figma": {
+        "name": "radius/button",
+        "type": "FLOAT"
+      }
+    },
+    "radius-card": {
+      "kind": "expression",
+      "value": "var(--om-radius-card)",
+      "figma": {
+        "name": "radius/card",
+        "type": "FLOAT"
+      }
+    },
     "radius-content-card": {
       "kind": "dimension",
       "value": "0.75rem",
       "figma": {
         "name": "radius/content-card",
+        "type": "FLOAT"
+      }
+    },
+    "radius-field": {
+      "kind": "expression",
+      "value": "var(--om-radius-field)",
+      "figma": {
+        "name": "radius/field",
         "type": "FLOAT"
       }
     },
@@ -1799,10 +1969,10 @@
     },
     "sidebar": {
       "kind": "color",
-      "light": "oklch(0.985 0 0)",
+      "light": "oklch(1 0 0)",
       "dark": "oklch(0.205 0 0)",
       "hex": {
-        "light": "#fafafa",
+        "light": "#ffffff",
         "dark": "#171717"
       },
       "themeInvariant": false,
@@ -1814,10 +1984,10 @@
     },
     "sidebar-accent": {
       "kind": "color",
-      "light": "oklch(0.97 0 0)",
+      "light": "oklch(0.955 0.002 247)",
       "dark": "oklch(0.269 0 0)",
       "hex": {
-        "light": "#f5f5f5",
+        "light": "#eff0f1",
         "dark": "#262626"
       },
       "themeInvariant": false,
@@ -1916,6 +2086,61 @@
         "name": "sidebar-ring",
         "type": "COLOR"
       }
+    },
+    "spacing-card": {
+      "kind": "expression",
+      "value": "var(--om-space-card)",
+      "figma": null
+    },
+    "spacing-control-x": {
+      "kind": "expression",
+      "value": "var(--om-space-control-x)",
+      "figma": null
+    },
+    "spacing-dialog": {
+      "kind": "expression",
+      "value": "var(--om-space-dialog)",
+      "figma": null
+    },
+    "spacing-field-hint": {
+      "kind": "expression",
+      "value": "var(--om-space-field-hint)",
+      "figma": null
+    },
+    "spacing-field-label": {
+      "kind": "expression",
+      "value": "var(--om-space-field-label)",
+      "figma": null
+    },
+    "spacing-field-stack": {
+      "kind": "expression",
+      "value": "var(--om-space-field-stack)",
+      "figma": null
+    },
+    "spacing-group": {
+      "kind": "expression",
+      "value": "var(--om-space-group)",
+      "figma": null
+    },
+    "spacing-gutter": {
+      "kind": "expression",
+      "value": "var(--om-space-gutter)",
+      "figma": null
+    },
+    "spacing-page": {
+      "kind": "expression",
+      "value": "var(--om-space-page)",
+      "figma": null
+    },
+    "spacing-panel": {
+      "kind": "expression",
+      "value": "var(--om-space-panel)",
+      "figma": null
+    },
+    "spacing-section": {
+      "kind": "expression",
+      "value": "var(--om-space-section)",
+      "figma": null
     },
     "status-error-bg": {
       "kind": "color",

@@ -37,21 +37,21 @@ yarn workspace @open-mercato/shared build
 |-----------|-------------|-------------|
 | `api/` | When building scoped API payloads | `@open-mercato/shared/lib/api/scoped` |
 | `auth/` | When you need wildcard-aware feature matching or shared auth helpers | `@open-mercato/shared/lib/auth/featureMatch` |
-| `auth/organizationScope` | When an organization-scoped API route must resolve the caller's organization — falls back to `actorOrgId` for an "all organizations" selection, but only while the effective tenant is still the actor's tenant. On `null` for an authenticated caller answer with `organizationScopeRequiredResponse()` (400, code `organization_scope_required`) — never 401 | `@open-mercato/shared/lib/auth/organizationScope` — `resolveActiveOrganizationId(auth)`, `organizationScopeRequiredResponse()` |
+| `auth/organizationScope` | Only superadmins follow the switcher via `resolveActiveOrganizationId(auth)`. Use core’s `resolveAuthorizedOrganizationIdForRequest` or `resolveOrganizationScopeForRequest`. Missing scope → 400, never 401. | `@open-mercato/shared/lib/auth/organizationScope` |
 | `boolean/` | When parsing boolean strings from env/query params | `@open-mercato/shared/lib/boolean` |
 | `browser/` | When persisting client UI state to `localStorage` — use the safe wrappers and the versioned-envelope helper instead of raw `localStorage` reads/writes | `@open-mercato/shared/lib/browser/safeLocalStorage`, `@open-mercato/shared/lib/browser/versionedPreference` |
-| `catalog-visibility/` | When combining buyer-facing catalog assortment grants (group-level, channel-level) into one effective visibility check — `AssortmentScope`/`EffectiveAssortmentScope` types plus the pure `matchesOne`/`matchesScope`/`unionScopes`/`intersectScopes` algebra, plus `canonicalizeEffectiveScope`/`hashEffectiveScope` (16-hex digest for cache keys; the hash uses `node:crypto`, server-only). Imports nothing from `catalog`, `customer_groups`, `ecommerce`, or `cart` by construction; `customer_groups`'s `resolveAssortmentScope()` and `ecommerce`'s `BuyerContext.assortmentScope` composition build on top of it | `@open-mercato/shared/lib/catalog-visibility` |
-| `commands/` | When implementing undo/redo command pattern | `@open-mercato/shared/lib/commands` |
+| `catalog-visibility/` | Buyer-facing catalog assortment grants (`AssortmentScope`/`EffectiveAssortmentScope`, `matchesOne`/`matchesScope`/`unionScopes`/`intersectScopes`, `canonicalizeEffectiveScope`/`hashEffectiveScope` server-only 16-hex digest). Zero domain imports; used by `customer_groups` and `ecommerce` | `@open-mercato/shared/lib/catalog-visibility` |
+| `commands/` | Undo/redo command bus; emits `command <id>` spans and `om.command.duration` (`s`) post-resolution | `@open-mercato/shared/lib/commands` |
 | `commands/flush` | When a command mutates entities across multiple phases (scalar + relation syncs) — wraps phases in a single atomic flush | `@open-mercato/shared/lib/commands/flush` — `withAtomicFlush(em, phases, { transaction? })` |
 | `commands/runCrudCommandWrite` | When a command writes an entity + custom fields + CRUD/index side effects in one logical operation — composes fork → atomic flush → custom-field write → side-effect queue in the only correct order. **Prefer this over composing the primitives by hand for new commands.** | `@open-mercato/shared/lib/commands/runCrudCommandWrite` — `runCrudCommandWrite({ ctx, entityId, action, scope, phases, customFields?, events?, indexer?, sideEffect })` |
 | `crud/` | When building CRUD routes | `@open-mercato/shared/lib/crud` |
 | `custom-fields/` | When handling custom field payloads | `@open-mercato/shared/lib/custom-fields` |
 | `data/` | When you need `DataEngine` or `QueryEngine` types | `@open-mercato/shared/lib/data/engine` |
-| `db/` | When resolving the ORM/connection-pool config (`resolvePoolConfig`, pool/timeout env knobs); when serializing a bounded write across processes under a Postgres transaction advisory lock (`withAdvisoryXactLock` — pass the request EntityManager; `fn` does all DB I/O on `txEm`, flushes its own writes, makes at most one external call, never nests `transactional` or forks; `maxConcurrentHolders` caps holders per process) | `@open-mercato/shared/lib/db/mikro`, `@open-mercato/shared/lib/db/advisoryLock` |
+| `db/` | Pool/ORM config (`resolvePoolConfig`); raw `pg` Client/Pool MUST spread `getPgSessionConfig()` (`db/session`) for `OM_DB_DEFAULT_TIMEZONE`; cross-process write serialization (`withAdvisoryXactLock` — pass request EM; `fn` uses `txEm`, flushes, ≤1 external call, no nested `transactional`/fork; `maxConcurrentHolders` caps per-process holders); already in a transaction → `acquireAdvisoryXactLock(txEm, key)` / `tryAcquireAdvisoryXactLock`, never raw `pg_advisory_xact_lock` | `@open-mercato/shared/lib/db/{mikro,session,advisoryLock}` |
 | `decimal.ts` | When doing exact decimal math for EXISTING `number` + `<field>Exact` money contracts or FX rates (new money: `money/`) - exact add/subtract/multiply, division that keeps at least 17 significant digits, half-up rounding, and `decimalStringSchema` (accepts number or string, outputs a canonical decimal string). MUST NOT do money math on JS `number`; round amounts with `resolveAmountDecimalPlaces(currency.decimalPlaces)` | `@open-mercato/shared/lib/decimal` |
 | `money/` | For EVERY new monetary value: `Money` in domain code, `MoneyInput` in API payloads, `MoneySnapshot` in trusted messages, `MoneyColumns` in entities (see Money Value Objects below) | `@open-mercato/shared/lib/money` |
 | `delivery/` | When scheduling delivery/retry attempts — exponential backoff with jitter for delivery pipelines (currently the push delivery worker) | `@open-mercato/shared/lib/delivery/retry` (`calculateBackoffDelayMs`) |
-| `di/` | Wire `src/di.ts`’s `register` in both `src/bootstrap.ts` (Next.js) and `bootstrapFromAppRoot()` (workers/CLI). Outside the app bundle, `@/di` cannot resolve. HTTP and job entry points that build containers must use `runInRequestScope` (`lib/di/request-scope`). Each caller owns its EntityManager and registrations. Work outliving a request must acquire and dispose its own scope. For `OM_REQUEST_CONTAINER_MEMO` and `fresh`, see [upgrade notes](../../UPGRADE_NOTES.md#request-container-memo-flag-compatibility-2977). Resolve optional peers with `tryResolve`. | `@open-mercato/shared/lib/di`, `@open-mercato/shared/lib/di/tryResolve` |
+| `di/` | Wire `src/di.ts` `register` in `src/bootstrap.ts` (Next.js) and `bootstrapFromAppRoot()` (workers/CLI). Outside the app bundle, `@/di` cannot resolve. HTTP and job entry points that build containers must use `runInRequestScope` (`lib/di/request-scope`). Each caller owns its EntityManager and registrations. Work outliving a request must acquire and dispose its own scope. [`OM_REQUEST_CONTAINER_MEMO` and `fresh`](../../upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#request-container-memo-flag-compatibility-2977). Optional peers use `tryResolve`. | `@open-mercato/shared/lib/di`, `@open-mercato/shared/lib/di/tryResolve` |
 | `encryption/` | When querying encrypted entities (MUST use instead of raw `em.find`) | `@open-mercato/shared/lib/encryption/find` |
 | `i18n/` | When translating strings — `useT()` client-side, `resolveTranslations()` server-side | `@open-mercato/shared/lib/i18n/context` or `/server` |
 | `indexers/` | When building query index helpers | `@open-mercato/shared/lib/indexers` |
@@ -61,7 +61,9 @@ yarn workspace @open-mercato/shared build
 | `openapi/` | When generating CRUD OpenAPI specs | `@open-mercato/shared/lib/openapi/crud` |
 | `profiler/` | When profiling with `OM_PROFILE` env flag | `@open-mercato/shared/lib/profiler` |
 | `search/` | Compact keyed `search_tokens` lookups/HKDF/dicts/policy (MUST use instead of raw Kysely; QueryEngine rewrites automatically) | `@open-mercato/shared/lib/search/{tokenLookup,tokenKey,dictionary,storageMode,fieldPolicy}` |
+| `scope/` | Selection cookies (`om_selected_org`, `om_selected_tenant`, `__all__`) & parsers (blank = no selection; `readScopeCookieRaw` when blank/absent differ) | `@open-mercato/shared/lib/scope/cookies` |
 | `string.ts` | When parsing comma-separated lists from CLI args/query params, or coercing a string to `undefined` when blank | `@open-mercato/shared/lib/string` |
+| `telemetry/` | Browser-safe runtime bridge (`withTelemetrySpan`, `recordTelemetryMetric`, `hasTelemetryMetricConsumer`, `withTelemetryTracingSuppressed`), single-slot observers (`registerTelemetry{Metric,Http,Job}Observer`), and worker starters (`registerWorkerTelemetryStarter` / `startWorkerTelemetryObservers`). No `node:*` imports. In APM-only mode (`getTelemetryRuntime()` unset), the metric-observer owner MUST drive `collectTelemetryMetrics()` on its own timer and skip ticks when an OTel runtime is active. `tenantId` on HTTP/job events is observability-only and MUST NEVER reach OTel metric labels | `@open-mercato/shared/lib/telemetry/runtime` |
 | `testing/` | When bootstrapping tests — register only what the test needs | `@open-mercato/shared/lib/testing/bootstrap` |
 
 ## Module Types (`src/modules/`)
@@ -102,6 +104,7 @@ const results = await findWithDecryption(em, 'Entity', filter, { tenantId, organ
 ```
 
 Encryption maps default to tenant-scoped keys. Use the additive `keyScope: 'system'` option only for records that must exist before a tenant does; the system scope remains authoritative after a tenant id is later assigned so existing ciphertext stays readable.
+Metrics (`om.encryption.dek_cache`, `om.encryption.decrypt.duration`) emit via `lib/telemetry/runtime` with zero timing calls when telemetry is off.
 
 ### Search Tokens — QueryEngine filters and direct ORM reads
 
@@ -200,33 +203,7 @@ The detection scripts (`yarn i18n:check-hardcoded`, `yarn i18n:check-values`) li
 
 ### Zod `.refine()`/`superRefine` messages — opt in to translation via `params.i18nKey`
 
-A zod schema's built-in messages (`z.uuid()`'s "Invalid UUID", `min`/`max`, etc.) are not
-translated — that is a separate, larger effort and out of scope here. A `.refine()` or
-`superRefine` call's own `message`, however, is business-rule text this codebase writes, and
-it CAN opt in to translation: attach `params: { i18nKey, i18nFallback }` alongside `message`,
-and `makeCrudRoute`'s `handleError` (via `translateZodIssues` in
-`packages/shared/src/lib/crud/factory.ts`) translates that issue's `message` through
-`translate(i18nKey, i18nFallback)` before it reaches the client.
-
-```typescript
-const schema = z.object({ /* ... */ }).refine(
-  (value) => /* business rule */,
-  {
-    message: 'Each journal entry line must have exactly one side (debit or credit) greater than zero.',
-    params: {
-      i18nKey: 'ledger.errors.journalEntryLineNotOneSided',
-      i18nFallback: 'Each journal entry line must have exactly one side (debit or credit) greater than zero.',
-    },
-  },
-)
-```
-
-This is per-schema, per-message and additive: an issue whose `params` has no `i18nKey` string
-is left exactly as `.refine()` produced it — zero behavior change for every schema that hasn't
-opted in. See `packages/core/src/modules/ledger/data/validators.ts` for the first real usage.
-
-MUST NOT rely on this for a schema's own built-in type/format messages — only a `.refine()`/
-`superRefine` custom `message` carries a `params` bag zod will pass through onto the issue.
+Built-in zod messages (`z.uuid()`, `min`/`max`, etc.) are not translated. A custom `.refine()`/`superRefine` `message` CAN opt in via `params: { i18nKey, i18nFallback }` — `makeCrudRoute`'s `handleError` (`translateZodIssues` in `lib/crud/factory.ts`) translates it before returning to the client (additive, per-message; no-op when `i18nKey` is absent; example: `packages/ledger/src/modules/ledger/data/validators.ts`). MUST NOT rely on this for built-in schema messages.
 
 ### Request Scoping — use for scoped API payloads
 
@@ -344,11 +321,14 @@ MUST rules:
 Query engines support optional extension hooks via `QueryOptions.extensions`:
 
 ```typescript
-import type { QueryExtensionsConfig } from '@open-mercato/shared/lib/query/types'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 
+const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container: diContainer, auth, request })
+if (!organizationId) return organizationScopeRequiredResponse()
 const result = await queryEngine.query('customers:person', {
   tenantId: auth.tenantId,
-  organizationId: auth.orgId,
+  organizationId,
   extensions: {
     userId: auth.userId,
     container: diContainer,
@@ -382,8 +362,4 @@ const enricher: ResponseEnricher = {
 
 ## Before Adding a New Utility
 
-1. Search existing `src/lib/` directories for similar functionality
-2. Check if the utility belongs here (infrastructure) or in a domain package
-3. Export a narrow, typed interface — avoid leaking implementation details
-4. Add tests in `__tests__/`
-5. Verify no circular dependency with domain packages
+Search `src/lib/` first, keep it domain-free with narrow exported types, add `__tests__/`, and avoid circular imports.

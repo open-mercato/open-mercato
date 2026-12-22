@@ -198,6 +198,58 @@ describe('@open-mercato/search-token-provider-postgres core', () => {
     expect(results).toEqual([])
   })
 
+  it('fails closed on empty legacyHashes in searchRankedCandidates under legacy storage mode', async () => {
+    const host = createMockHost()
+    const provider = createPostgresSearchTokenProvider(host)
+    provider.setStorageModeForTests('legacy_v1')
+    const failOnQueryDb = {
+      selectFrom: () => {
+        throw new Error('must not query legacy search_tokens with empty legacyHashes')
+      },
+      getExecutor: () => {
+        throw new Error('must not execute legacy union query with empty legacyHashes')
+      },
+    } as unknown as SearchTokenDbExecutor
+
+    const directResults = await provider.searchRankedCandidates(failOnQueryDb, {
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      organizationIds: ['22222222-2222-4222-8222-222222222222'],
+      tokens: ['alpha'],
+      legacyHashes: [],
+      excludedEntityTypes: [],
+      blockedEntityTypes: [],
+      globalEntityTypes: [],
+      parentSourceArms: [],
+      buildEligibilityPredicate: () => sql<boolean>`true`,
+      limit: 10,
+      offset: 0,
+    })
+    expect(directResults).toEqual([])
+
+    const parentArmResults = await provider.searchRankedCandidates(failOnQueryDb, {
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      organizationIds: ['22222222-2222-4222-8222-222222222222'],
+      tokens: ['alpha'],
+      legacyHashes: [],
+      excludedEntityTypes: [],
+      blockedEntityTypes: [],
+      globalEntityTypes: [],
+      parentSourceArms: [
+        {
+          profileEntityId: 'customers:customer_person_profile',
+          parentEntityId: 'customers:customer_entity',
+          joinTable: 'customer_people',
+          profileIdColumn: 'id',
+          parentIdColumn: 'entity_id',
+        },
+      ],
+      buildEligibilityPredicate: () => sql<boolean>`true`,
+      limit: 10,
+      offset: 0,
+    })
+    expect(parentArmResults).toEqual([])
+  })
+
   it('reuses an explicit input.trx in purgeEntity without opening a nested transaction', async () => {
     const host = createMockHost()
     const provider = createPostgresSearchTokenProvider(host)
@@ -257,5 +309,44 @@ describe('@open-mercato/search-token-provider-postgres core', () => {
     })
 
     expect(executedStatements).toEqual(['select:search_tokens', 'lock', 'delete:search_tokens'])
+
+    // Dictionary lookup inside explicit input.trx (without isTransaction=true) must not populate global cache.
+    let poolQueried = false
+    const poolDb = {
+      isTransaction: false,
+      selectFrom: () => ({
+        select: () => ({
+          where: () => ({
+            execute: async () => {
+              poolQueried = true
+              return []
+            },
+          }),
+        }),
+      }),
+    } as unknown as SearchTokenDbExecutor
+    expect(await provider.postgresSupport.lookupEntityTypeId(poolDb, 'customers:customer_entity')).toBeNull()
+    expect(poolQueried).toBe(true)
+
+    // Storage mode probe failure inside explicit input.trx (without isTransaction=true) must rethrow.
+    setStorageModeForTests(null)
+    invalidateStorageModeCache()
+    const failingProbeTrx = {
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: (node: unknown) => ({ sql: String(node), parameters: [], query: node }),
+        executeQuery: async () => {
+          throw new Error('transaction aborted during probe')
+        },
+        withPlugins: () => ({}),
+      }),
+    } as unknown as SearchTokenDbExecutor
+    await expect(
+      provider.purgeEntity(failingProbeTrx, {
+        entityType: 'customers:customer_entity',
+        tenantId: '11111111-1111-4111-8111-111111111111',
+        trx: failingProbeTrx,
+      }),
+    ).rejects.toThrow('transaction aborted during probe')
   })
 })

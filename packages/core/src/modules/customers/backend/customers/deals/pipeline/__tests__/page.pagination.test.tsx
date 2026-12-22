@@ -5,8 +5,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Lane } from '../components/Lane'
 import type { SortOption } from '../components/SortByPopover'
 import { metadata } from '../page.meta'
+import { DEFAULT_DEAL_STATUS_VOCABULARY } from '@open-mercato/core/modules/customers/lib/dealStatus'
 import DealsKanbanPage from '../page'
 
+const mockLaneCards = new Map<string, React.ComponentProps<typeof Lane>['deals']>()
 const mockApiCall = jest.fn()
 const mockPush = jest.fn()
 let mockScopeVersion = 0
@@ -23,8 +25,12 @@ jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(window.location.search),
 }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
-  const translate = (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key
-  return { useT: () => translate }
+  const translations: Record<string, string> = jest.requireActual('../../../../../i18n/en.json')
+  const { createTranslator } = jest.requireActual<typeof import('@open-mercato/shared/lib/i18n/translate')>(
+    '@open-mercato/shared/lib/i18n/translate',
+  )
+  const translate = createTranslator(translations)
+  return { useT: () => translate, useLocale: () => 'en', useOptionalLocale: () => 'en' }
 })
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => mockScopeVersion,
@@ -36,6 +42,7 @@ jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
 jest.mock('@open-mercato/ui/backend/utils/useCurrentUserId', () => ({ useCurrentUserId: () => 'user-1' }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
+  apiCallOrThrow: (...args: unknown[]) => mockApiCall(...args),
   readApiResultOrThrow: async (...args: unknown[]) => (await mockApiCall(...args)).result,
 }))
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: jest.fn() }))
@@ -45,7 +52,10 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({ useAppEvent: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
-  useGuardedMutation: () => ({ runMutation: jest.fn(), retryLastMutation: jest.fn() }),
+  useGuardedMutation: () => ({
+    runMutation: ({ operation }: { operation: () => Promise<unknown> }) => operation(),
+    retryLastMutation: jest.fn(),
+  }),
 }))
 jest.mock('@open-mercato/ui/backend/injection/useRegisteredComponent', () => ({
   useRegisteredComponent: (_id: string, fallback: unknown) => fallback,
@@ -78,9 +88,6 @@ jest.mock('../components/PipelineFilterPopover', () => ({
   ),
 }))
 jest.mock('../components/LaneCurrencyBreakdown', () => ({ LaneCurrencyBreakdown: () => null }))
-jest.mock('../components/FilterBarRow', () => ({
-  FilterBarRow: ({ leadingChips, sortNode }: { leadingChips: React.ReactNode; sortNode: React.ReactNode }) => <>{leadingChips}{sortNode}</>,
-}))
 jest.mock('../components/SortByPopover', () => ({
   SortByPopover: ({ value, onApply }: { value: SortOption; onApply: (value: SortOption) => void }) => (
     <select aria-label="Sort deals" value={value} onChange={(event) => onApply(event.target.value as SortOption)}>
@@ -102,6 +109,7 @@ jest.mock('../components/Lane', () => ({
       return <ActualLane {...props} />
     }
     const { deals, isLoadingMore, onLoadMore, stage, aggregate } = props
+    mockLaneCards.set(stage.id, deals)
     return (
       <section aria-label="Deal lane" data-tone={stage.tone} data-hex-color={stage.hexColor}>
         <output data-testid="deal-ids">{deals.map((deal) => deal.id).join(',')}</output>
@@ -113,7 +121,7 @@ jest.mock('../components/Lane', () => ({
   },
 }))
 
-type DealRecord = { id: string; title: string; value_amount: number; value_currency: string; pipeline_stage_id: string }
+type DealRecord = { id: string; title: string; deal_type: string; value_amount: number; value_currency: string; pipeline_stage_id: string }
 type ApiResult = { ok: boolean; result: { items: DealRecord[]; total: number } }
 
 const allDeals: DealRecord[] = Array.from({ length: 60 }, (_, index) => ({
@@ -121,6 +129,7 @@ const allDeals: DealRecord[] = Array.from({ length: 60 }, (_, index) => ({
   title: `Deal ${index + 1}`,
   value_amount: index + 1,
   value_currency: 'EUR',
+  deal_type: 'Legacy',
   pipeline_stage_id: 'stage-1',
 }))
 
@@ -146,8 +155,8 @@ function loadMoreRequests() {
     .filter((url) => url.pathname === '/api/customers/deals' && Number(url.searchParams.get('page')) > 1)
 }
 
-function renderBoard() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+function renderBoard(gcTime = 0) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime } } })
   const board = render(<DealsKanbanPage />, {
     wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
   })
@@ -171,14 +180,21 @@ describe('Deals Kanban', () => {
     mockCurrencyDictionary.mockClear()
     mockFetchAssignableStaff.mockClear()
     mockPush.mockClear()
+    mockLaneCards.clear()
     mockApiCall.mockReset()
     mockApiCall.mockImplementation(async (url: string) => {
       const pathname = new URL(url, 'http://localhost').pathname
+      if (pathname === '/api/customers/settings/deal-status-vocabulary') return {
+        ok: true, result: { vocabulary: DEFAULT_DEAL_STATUS_VOCABULARY, source: 'default', updatedAt: null },
+      }
       if (pathname === '/api/customers/pipelines') return { ok: true, result: { items: [{ id: 'pipeline-1', name: 'Sales', isDefault: true }] } }
       if (pathname === '/api/customers/pipeline-stages') return { ok: true, result: { items: [{ id: 'stage-1', label: 'Qualified', order: 0, pipelineId: 'pipeline-1', color: mockStageColor }] } }
       if (pathname === '/api/customers/deals/aggregate') return { ok: true, result: {
         baseCurrencyCode: 'EUR',
         perStage: [{ stageId: 'stage-1', count: 60, openCount: 60, totalInBaseCurrency: 1830, byCurrency: [{ currency: 'EUR', total: 1830, count: 60 }] }],
+      } }
+      if (pathname === '/api/customers/dictionaries/deal_types') return { ok: true, result: {
+        items: ['a,b', 'a', 'b'].map((value) => ({ id: value, value, label: value })),
       } }
       if (pathname === '/api/customers/deals') return pageResponse(url)
       return { ok: true, result: { items: [] } }
@@ -188,6 +204,17 @@ describe('Deals Kanban', () => {
   afterEach(() => {
     cleanup()
     window.history.replaceState(null, '', '/')
+  })
+
+  it('keeps the scroll rails in the board stacking context', async () => {
+    renderBoard()
+
+    const previousStage = await screen.findByRole('button', { name: 'Scroll to previous stage' })
+    const nextStage = screen.getByRole('button', { name: 'Scroll to next stage' })
+    const board = previousStage.closest('.isolate')
+
+    expect(board).toContainElement(nextStage)
+    expect(board).toContainElement(document.querySelector('[data-kanban-scroller]'))
   })
 
   it('writes the selected pipeline into the current URL and restores it when the board remounts', async () => {
@@ -311,11 +338,76 @@ describe('Deals Kanban', () => {
   })
 
   it('shows a permission denial when the pipeline data request is forbidden', async () => {
-    mockApiCall.mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
+    const defaultApi = mockApiCall.getMockImplementation()!
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (new URL(url, 'http://localhost').pathname === '/api/customers/pipelines') {
+        throw Object.assign(new Error('Forbidden'), { status: 403 })
+      }
+      return defaultApi(url)
+    })
     renderBoard()
 
     expect(await screen.findByRole('alert')).toHaveTextContent('you do not have permission')
     expect(screen.queryByText('No pipeline selected. Create a pipeline in settings.')).not.toBeInTheDocument()
+  })
+
+  function respondWithLanes(count: number) {
+    const previous = mockApiCall.getMockImplementation()!
+    mockApiCall.mockImplementation(async (url: string) => {
+      const parsed = new URL(url, 'http://localhost')
+      if (parsed.pathname === '/api/customers/pipeline-stages') {
+        const items = Array.from({ length: count }, (_, index) => ({
+          id: `stage-${index + 1}`, label: `Lane ${index + 1}`, order: index, pipelineId: 'pipeline-1',
+        }))
+        return { ok: true, result: { items } }
+      }
+      return previous(url)
+    })
+  }
+
+  it('commits five keystrokes to one aggregate and six lane reads and reuses the clear cache', async () => {
+    respondWithLanes(6)
+    renderBoard(Infinity)
+    await waitFor(() => expect(mockLaneCards.get('stage-6')).toHaveLength(25))
+    const input = screen.getByRole('searchbox')
+    mockApiCall.mockClear()
+    jest.useFakeTimers()
+    try {
+      for (const value of ['d', 'de', 'dea', 'deal', 'deals']) {
+        fireEvent.change(input, { target: { value } })
+        expect(input).toHaveValue(value)
+      }
+      const reads = () => mockApiCall.mock.calls.filter(([url]) => url.startsWith('/api/customers/deals'))
+      act(() => { jest.advanceTimersByTime(299) })
+      expect(reads()).toHaveLength(0)
+      await act(async () => { jest.advanceTimersByTime(1) })
+      const calls = reads()
+      expect(calls).toHaveLength(7)
+      expect(calls.filter(([url]) => url.includes('/aggregate?'))).toHaveLength(1)
+      for (const [url, options] of calls) {
+        expect(new URL(url, 'http://localhost').searchParams.get('search')).toBe('deals')
+        expect(options.signal).toBeInstanceOf(AbortSignal)
+      }
+      fireEvent.change(input, { target: { value: '' } })
+      await act(async () => { jest.advanceTimersByTime(300) })
+      expect(reads()).toHaveLength(7)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('retains card arrays across an unrelated dialog and remaps only the appended lane', async () => {
+    respondWithLanes(2)
+    renderBoard()
+    await waitFor(() => expect(mockLaneCards.get('stage-2')).toHaveLength(25))
+    const before = new Map(mockLaneCards)
+    fireEvent.click(screen.getByRole('button', { name: 'Customize view' }))
+    expect(mockLaneCards.get('stage-1')).toBe(before.get('stage-1'))
+    expect(mockLaneCards.get('stage-2')).toBe(before.get('stage-2'))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }))
+    await waitFor(() => expect(mockLaneCards.get('stage-1')).toHaveLength(50))
+    expect(mockLaneCards.get('stage-2')).toBe(before.get('stage-2'))
   })
 
   it('restarts at page 2 after reversing sort and keeps all 60 unique deals reachable', async () => {
@@ -372,6 +464,87 @@ describe('Deals Kanban', () => {
     await waitFor(() => expect(visibleIds()).toHaveLength(50))
     expect(screen.getByRole('button', { name: 'Show more' })).toBeEnabled()
     expect(loadMoreRequests().at(-1)?.searchParams.get('page')).toBe('2')
+  })
+
+  it('uses distinct cache keys and identical deal type parameters for totals, cards and load-more', async () => {
+    const { client } = renderBoard(Infinity)
+    await waitFor(() => expect(visibleIds()).toHaveLength(25))
+    const row = screen.getByRole('group', { name: 'Filter' })
+    expect(row).toHaveClass('flex-nowrap', 'overflow-x-auto')
+    const chip = within(row).getByRole('button', { name: 'Deal type: All' })
+
+    async function applyChoices(names: string[]) {
+      fireEvent.click(chip)
+      const dialog = within(await screen.findByRole('dialog', { name: 'Deal type' }))
+      expect(dialog.getByRole('button', { name: 'Legacy (not in list)' })).toBeInTheDocument()
+      for (const name of names) fireEvent.click(dialog.getByRole('button', { name }))
+      fireEvent.click(dialog.getByRole('button', { name: 'Apply' }))
+    }
+
+    async function expectRequestParams(tokens: string[], empty: string | null) {
+      await waitFor(() => expect(visibleIds()).toHaveLength(25))
+      fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+      await waitFor(() => expect(visibleIds()).toHaveLength(50))
+      const requests = mockApiCall.mock.calls.map(([url]) => new URL(String(url), 'http://localhost'))
+      for (const [pathname, page] of [
+        ['/api/customers/deals/aggregate', null], ['/api/customers/deals', '1'], ['/api/customers/deals', '2'],
+      ]) {
+        const request = requests.findLast((url) => url.pathname === pathname && url.searchParams.get('page') === page)
+        expect(request?.searchParams.getAll('dealType')).toEqual(tokens)
+        expect(request?.searchParams.get('dealTypeEmpty')).toBe(empty)
+      }
+    }
+
+    await expectRequestParams([], null)
+    await applyChoices(['a,b'])
+    await expectRequestParams(['a,b'], null)
+    await applyChoices(['a,b', 'a', 'b'])
+    await expectRequestParams(['a', 'b'], null)
+    await applyChoices(['Unspecified'])
+    await expectRequestParams([], 'true')
+    for (const kind of ['kanban-lane', 'kanban-aggregate']) {
+      const queries = client.getQueryCache().findAll({
+        queryKey: ['customers', 'deals', kind],
+        predicate: (query) => query.queryKey.includes('pipeline:pipeline-1'),
+      })
+      expect(queries).toHaveLength(4)
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Customize view' }))
+    fireEvent.click(screen.getByRole('button', { name: /Reset to default/ }))
+    expect(within(row).getByRole('button', { name: 'Deal type: All' })).toHaveAttribute('aria-pressed', 'false')
+    await waitFor(() => expect(visibleIds()).toHaveLength(25))
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    await waitFor(() => expect(visibleIds()).toHaveLength(50))
+    const resetParams = loadMoreRequests().at(-1)?.searchParams
+    expect(resetParams?.has('dealType')).toBe(false)
+    expect(resetParams?.has('dealTypeEmpty')).toBe(false)
+  })
+
+  it('loads the deal type chip vocabulary from the current scope rather than the chrome organization', async () => {
+    const { rerender } = renderBoard()
+    await waitFor(() => expect(visibleIds()).toHaveLength(25))
+    mockScopeVersion = 1
+    rerender(<DealsKanbanPage />)
+    await waitFor(() => expect(visibleIds()).toHaveLength(25))
+    const dictionaryRequests = mockApiCall.mock.calls
+      .map(([url]) => new URL(String(url), 'http://localhost'))
+      .filter((url) => url.pathname === '/api/customers/dictionaries/deal_types')
+    expect(dictionaryRequests.length).toBeGreaterThan(0)
+    for (const request of dictionaryRequests) expect(request.searchParams.has('organizationId')).toBe(false)
+  })
+
+  it('copies the exact stored token when duplicating a card', async () => {
+    mockGrantedFeatures = [...viewFeatures, 'customers.deals.manage']
+    mockRenderActualLane = true
+    renderBoard()
+    const card = await screen.findByLabelText('Deal: Deal 60')
+    fireEvent.click(within(card).getByRole('button', { name: 'Deal actions' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Duplicate' }))
+    await waitFor(() => {
+      const post = mockApiCall.mock.calls.find(([url, init]) => url === '/api/customers/deals' && init?.method === 'POST')
+      expect(post).toBeDefined()
+      expect(JSON.parse(post![1].body)).toMatchObject({ dealType: 'Legacy' })
+    })
   })
 
   it('uses the current currency filter when requesting another page', async () => {

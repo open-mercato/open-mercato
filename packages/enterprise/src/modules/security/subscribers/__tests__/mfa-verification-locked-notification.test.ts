@@ -41,6 +41,17 @@ describe('MFA verification lock notification', () => {
     expect(createBatchMock).not.toHaveBeenCalled()
   })
 
+  test('customer-portal principals never resolve or notify a staff user with the same id', async () => {
+    await subscriber({
+      userId: randomUUID(),
+      tenantId: randomUUID(),
+      principalType: 'customer_user',
+      lockedUntil: new Date().toISOString(),
+    }, context)
+    expect(findUserMock).not.toHaveBeenCalled()
+    expect(createBatchMock).not.toHaveBeenCalled()
+  })
+
   test('invalid event payloads do not query users', async () => {
     await subscriber({ userId: 'untrusted', tenantId: null }, context)
     expect(findUserMock).not.toHaveBeenCalled()

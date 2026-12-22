@@ -51,6 +51,7 @@ const apiCallOrThrowMock = apiCallOrThrow as jest.Mock
 const flashMock = flash as jest.Mock
 
 const CEILING_MESSAGE = 'You cannot grant a role or feature above your own permissions.'
+const ROLE_OPTIONS = [{ id: 'r1', name: 'sample-reader' }, { id: 'r2', name: 'sample-editor' }]
 
 const CONFIG = {
   id: 'config-1',
@@ -90,7 +91,7 @@ describe('SSO config detail page error surfacing', () => {
     apiCallMock.mockReset()
     apiCallOrThrowMock.mockReset()
     apiCallMock.mockImplementation(async (url: string) => {
-      if (url.startsWith('/api/auth/roles')) return respond({ items: [{ id: 'r1', name: 'admin' }, { id: 'r2', name: 'employee' }] })
+      if (url.startsWith('/api/auth/roles')) return respond({ items: ROLE_OPTIONS })
       if (url.startsWith('/api/sso/scim/')) return respond({ items: [] })
       if (url.endsWith('/domains')) return respond({ domains: CONFIG.allowedDomains, verification: [], ownershipEnforced: true })
       return respond(CONFIG)
@@ -110,11 +111,47 @@ describe('SSO config detail page error surfacing', () => {
     expect(apiCallMock).toHaveBeenCalledWith('/api/sso/config/invalid-id')
   })
 
+  it('requires an explicit local role for every added mapping', async () => {
+    apiCallMock.mockResolvedValueOnce(respond({
+      ...CONFIG,
+      appRoleMappings: { 'existing-group': 'sample-reader' },
+    }))
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Role Mappings' }))
+    await screen.findByRole('option', { name: 'sample-reader' })
+
+    const localRole = screen.getByRole('combobox') as HTMLSelectElement
+    const idpRole = screen.getByPlaceholderText('e.g. OpenMercato.Admin')
+    const addButton = screen.getByRole('button', { name: 'Add' })
+
+    expect(localRole.value).toBe('')
+    fireEvent.change(idpRole, { target: { value: 'sample-group' } })
+    fireEvent.click(addButton)
+    expect(screen.getByText('Select a local role', { selector: 'p' })).toBeTruthy()
+    expect(screen.queryByText('sample-group')).toBeNull()
+    expect(screen.queryByTestId('sso-role-mappings-unsaved')).toBeNull()
+
+    fireEvent.change(localRole, { target: { value: 'sample-editor' } })
+    expect(screen.queryByText('Select a local role', { selector: 'p' })).toBeNull()
+    fireEvent.click(addButton)
+    expect(screen.getByText('sample-group')).toBeTruthy()
+    expect(screen.getByText('existing-group')).toBeTruthy()
+    expect(screen.getByTestId('sso-role-mappings-unsaved')).toBeTruthy()
+    expect(localRole.value).toBe('')
+
+    fireEvent.change(idpRole, { target: { value: 'next-group' } })
+    fireEvent.keyDown(idpRole, { key: 'Enter' })
+    expect(screen.getByText('Select a local role', { selector: 'p' })).toBeTruthy()
+    expect(screen.queryByText('next-group')).toBeNull()
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+  })
+
   it('shows the translated refusal when role mappings are rejected and keeps the edit marked unsaved', async () => {
     renderPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Role Mappings' }))
-    await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('admin'))
-    fireEvent.change(screen.getByPlaceholderText('e.g. OpenMercato.Admin'), { target: { value: 'idp-admins' } })
+    await screen.findByRole('option', { name: 'sample-reader' })
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'sample-reader' } })
+    fireEvent.change(screen.getByPlaceholderText('e.g. OpenMercato.Admin'), { target: { value: 'sample-group' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
     expect(screen.getByTestId('sso-role-mappings-unsaved').textContent).toBe('Unsaved changes')
 
@@ -122,7 +159,7 @@ describe('SSO config detail page error surfacing', () => {
 
     await waitFor(() => expect(flashMock).toHaveBeenCalledWith(CEILING_MESSAGE, 'error'))
     expect(screen.getByTestId('sso-role-mappings-save-error').textContent).toBe(CEILING_MESSAGE)
-    expect(screen.getByText('idp-admins')).toBeTruthy()
+    expect(screen.getByText('sample-group')).toBeTruthy()
     expect(screen.getByTestId('sso-role-mappings-unsaved')).toBeTruthy()
     expect(flashMock).not.toHaveBeenCalledWith('Role mappings saved', 'success')
   })
@@ -143,7 +180,7 @@ describe('SSO config detail page error surfacing', () => {
     const latest = { ...CONFIG, updatedAt: '2026-11-01T00:00:00.001Z', clientId: 'current-client' }
     let configFetches = 0
     apiCallMock.mockImplementation(async (url: string) => {
-      if (url.startsWith('/api/auth/roles')) return respond({ items: [{ id: 'r1', name: 'admin' }, { id: 'r2', name: 'employee' }] })
+      if (url.startsWith('/api/auth/roles')) return respond({ items: ROLE_OPTIONS })
       if (url.startsWith('/api/sso/scim/')) return respond({ items: [] })
       if (url.endsWith('/domains')) return respond({ domains: CONFIG.allowedDomains, verification: [], ownershipEnforced: true })
       configFetches += 1
@@ -233,7 +270,7 @@ describe('SSO config detail page error surfacing', () => {
 
     renderPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Role Mappings' }))
-    await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('admin'))
+    await screen.findByRole('option', { name: 'sample-reader' })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(getRecordConflictForTest()?.currentUpdatedAt).toBe('2026-11-01T00:00:00.005Z'))
     expect(withScopedApiRequestHeaders).toHaveBeenLastCalledWith(

@@ -1,13 +1,22 @@
 import { DEFAULT_QUOTE_VALID_FOR_DAYS, MAX_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { z } from 'zod'
 import { amountComparisonTolerance, withDecimalCaps, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
+import { moneySnapshotSchema } from '@open-mercato/shared/lib/money'
 import {
   createDictionaryEntrySchema,
   updateDictionaryEntrySchema,
 } from '@open-mercato/core/modules/dictionaries/data/validators'
 import { getPaymentProvider, getShippingProvider } from '../lib/providers'
-import { REFERENCE_UNIT_CODES } from '@open-mercato/shared/lib/units/unitCodes'
+import { recurrenceInputSchema } from '../lib/recurrenceInput'
+
+export {
+  SALES_RECURRENCE_MAX_PERIOD_COUNT,
+  recurrenceInputSchema,
+  type RecurrenceInput,
+} from '../lib/recurrenceInput'
+import { canonicalizeUnitCode, isValidReferenceUnitCode } from '@open-mercato/shared/lib/units/unitCodes'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
+import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/lib/addressCustomValuesSchema'
 
 export const SALES_PHONE_INVALID_MESSAGE_KEY = 'customers.people.form.primaryPhone.invalid'
 
@@ -96,6 +105,21 @@ export const quoteValiditySettingsResponseSchema = quoteValiditySettingsSchema.e
 export type QuoteValiditySettings = z.infer<typeof quoteValiditySettingsResponseSchema>
 export const quoteValiditySettingsSaveSchema = scoped.extend(quoteValiditySettingsSchema.shape)
 export type QuoteValiditySettingsSaveInput = z.infer<typeof quoteValiditySettingsSaveSchema>
+
+export const buyerPriceQuerySchema = z.object({
+  kind: z.enum(['order', 'quote']),
+  customerId: uuid(),
+  channelId: uuid().optional(),
+  currencyCode,
+  productId: uuid(),
+  variantId: uuid().optional(),
+  quantity: z.coerce.number().positive().max(1_000_000_000),
+})
+export type BuyerPriceQuery = z.infer<typeof buyerPriceQuerySchema>
+export const buyerPriceResponseSchema = z.object({
+  price: z.object({ priceId: z.string().uuid(), priceMode: z.enum(['net', 'gross']) }).nullable(),
+})
+export type BuyerPriceResponse = z.infer<typeof buyerPriceResponseSchema>
 
 export const salesSettingsUpsertSchema = scoped.extend({
   orderNumberFormat: numberFormatSchema,
@@ -306,6 +330,7 @@ export const taxRateUpdateSchema = z
     id: uuid(),
   })
   .merge(taxRateCreateSchema.partial())
+  .extend({ customerGroupId: taxRateCreateSchema.shape.customerGroupId.nullable() })
 
 const statusDictionaryEntryCreateSchema = z.object({
   value: createDictionaryEntrySchema.shape.value,
@@ -395,7 +420,14 @@ const uomSnapshotSchema = z.object({
   }),
   unitPriceReference: z.object({
     enabled: z.boolean(),
-    referenceUnitCode: z.enum(REFERENCE_UNIT_CODES).nullable(),
+    referenceUnitCode: z
+      .string()
+      .trim()
+      .min(1)
+      .max(50)
+      .transform((value) => canonicalizeUnitCode(value) ?? value.toLowerCase())
+      .refine((value) => isValidReferenceUnitCode(value))
+      .nullable(),
     baseQuantity: z.string().nullable(),
     grossPerReference: z.string().nullable().optional(),
     netPerReference: z.string().nullable().optional(),
@@ -799,8 +831,27 @@ const quoteTotalsSchema = z.object({
 
 export const SALES_ORDER_LINES_REQUIRED_MESSAGE_KEY = 'sales.orders.linesRequired'
 
+export const primaryAddressCustomFields = {
+  billingAddressCustomValues: addressCustomValuesSchema.optional(),
+  shippingAddressCustomValues: addressCustomValuesSchema.optional(),
+  copyBillingAddressCustomValues: z.boolean().optional(),
+  copyShippingAddressCustomValues: z.boolean().optional(),
+}
+
+const documentCreationKey = z.string().trim().min(1).max(191)
+
+const documentCreationKeyInput = documentCreationKey
+  .nullish()
+  .describe('Opt-in idempotency key, unique per tenant and organization and reserved for life. A replay answers the existing document id with duplicate: true; a key whose document was removed or retired answers 409 document_creation_key_retired; a key used for the other document kind answers 409 document_creation_key_conflict. Omitted or null: no key.')
+
 export const orderCreateSchema = scoped.extend({
+  recurrence: recurrenceInputSchema.nullable().optional(),
   orderNumber: z.string().trim().min(1).max(191).optional(),
+  creationKey: documentCreationKeyInput,
+  suppressStaffNotification: z
+    .boolean()
+    .optional()
+    .describe('When true and the order is not created as confirmed, the sales.order.created staff notification is sent at the first confirmation instead of at create.'),
   externalReference: z.string().trim().max(191).optional(),
   customerReference: z.string().trim().max(191).optional(),
   customerEntityId: uuid().optional(),
@@ -810,6 +861,7 @@ export const orderCreateSchema = scoped.extend({
   shippingAddressId: uuid().optional(),
   billingAddressSnapshot: jsonRecord.optional(),
   shippingAddressSnapshot: jsonRecord.optional(),
+  ...primaryAddressCustomFields,
   currencyCode,
   exchangeRate: decimal({ min: 0 }).optional(),
   statusEntryId: uuid().optional(),
@@ -848,18 +900,20 @@ export const orderCreateSchema = scoped.extend({
   ...orderPaymentLedgerShape,
 })
 
+// A document's creation key and the staff-notification deferral are set once, at create.
 export const orderUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(orderCreateSchema.partial())
+  .merge(orderCreateSchema.omit({ creationKey: true, suppressStaffNotification: true }).partial())
 
 export const quoteCreateSchema = scoped.extend({
+  recurrence: recurrenceInputSchema.nullable().optional(),
   quoteNumber: z.string().trim().min(1).max(191).optional(),
+  creationKey: documentCreationKeyInput,
   // Mirrors orderCreateSchema's pair; the SalesQuote entity already carries both
-  // columns. Checkout's idempotent quote creation (request_quote) sets
-  // externalReference to 'checkout:' + sessionId + ':' + attempt and
-  // customerReference to the buyer's PO number.
+  // columns. Both are plain references (checkout writes its documentRef and the
+  // buyer's PO number); idempotency is the creationKey, never externalReference.
   externalReference: z.string().trim().max(191).optional(),
   customerReference: z.string().trim().max(191).optional(),
   statusEntryId: uuid().optional(),
@@ -871,6 +925,7 @@ export const quoteCreateSchema = scoped.extend({
   shippingAddressId: uuid().optional(),
   billingAddressSnapshot: jsonRecord.optional(),
   shippingAddressSnapshot: jsonRecord.optional(),
+  ...primaryAddressCustomFields,
   currencyCode,
   validFrom: z.coerce.date().optional(),
   validUntil: z.coerce.date().optional(),
@@ -898,11 +953,34 @@ export const quoteCreateSchema = scoped.extend({
   ...quoteTotalsSchema.shape,
 })
 
+export const quoteApprovalClaimSchema = z.object({
+  required: z.boolean(),
+  approvalId: z.string().uuid().nullable(),
+})
+
+export const quoteApprovalRequirementSchema = z.object({
+  required: z.boolean(),
+  approvalId: z.string().uuid().nullable(),
+  approvalSubjectType: z.string().nullable(),
+  approvalSubjectId: z.string().uuid().nullable(),
+  approvalCustomerId: z.string().uuid().nullable(),
+  buyerCustomerEntityId: z.string().uuid().nullable(),
+  quotedShippingGross: moneySnapshotSchema.nullable().optional(),
+  recordedAt: z.string(),
+})
+
 export const quoteUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(quoteCreateSchema.partial())
+  .merge(quoteCreateSchema.omit({ creationKey: true }).partial())
+
+export const documentCreationKeyRetireSchema = z.object({
+  tenantId: uuid(),
+  organizationId: uuid(),
+  creationKey: documentCreationKey,
+  documentKind: z.enum(['order', 'quote']),
+})
 
 const documentKind = z.enum(['order', 'quote'])
 
@@ -910,6 +988,8 @@ const documentAddressFields = {
   documentId: uuid(),
   documentKind,
   customerAddressId: uuid().optional(),
+  customValues: addressCustomValuesSchema.optional(),
+  copyCustomerAddressCustomValues: z.boolean().optional(),
   name: z.string().trim().max(255).nullable().optional(),
   purpose: z.string().trim().max(120).nullable().optional(),
   companyName: z.string().trim().max(255).nullable().optional(),
@@ -925,12 +1005,87 @@ const documentAddressFields = {
   longitude: z.coerce.number().optional().nullable(),
 }
 
+// Mirrors @open-mercato/shared/lib/crud/custom-fields's splitCustomFieldPayload so a
+// nested shipment-item/payment-allocation entry can carry its custom fields as
+// `customFields` (object or {key,value}[]), `customValues`, or `cf_*`/`cf:*` keys — the
+// same forms the route layer already normalizes at the parent level (#8068). Duplicated
+// locally rather than imported: that module pulls in MikroORM entity classes which must
+// not reach this validators file (imported by a client-bundled document page).
+function splitChildCustomFieldPayload(raw: Record<string, unknown>): {
+  base: Record<string, unknown>
+  custom: Record<string, unknown>
+  // True once a `customFields` entries-array was recognized, even if every entry
+  // was invalid or the array was empty — distinguishes "normalize this key to an
+  // empty record" from "this key was never in the entries-array shape at all",
+  // which must stay untouched so a malformed scalar payload still fails validation.
+  sawCustomFieldsEntriesArray: boolean
+} {
+  const base: Record<string, unknown> = {}
+  const custom: Record<string, unknown> = {}
+  let sawCustomFieldsEntriesArray = false
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === 'customFields') {
+      if (Array.isArray(value)) {
+        sawCustomFieldsEntriesArray = true
+        value.forEach((entry) => {
+          if (!entry || typeof entry !== 'object') return
+          const record = entry as Record<string, unknown>
+          const entryKey = typeof record.key === 'string' ? record.key.trim() : ''
+          if (!entryKey) return
+          custom[entryKey] = record.value
+        })
+        continue
+      }
+      if (value && typeof value === 'object') {
+        for (const [ck, cv] of Object.entries(value as Record<string, unknown>)) {
+          const normalizedKey = typeof ck === 'string' ? ck.trim() : ''
+          if (!normalizedKey) continue
+          custom[normalizedKey] = cv
+        }
+        continue
+      }
+    }
+    if (key === 'customValues' && value && typeof value === 'object' && !Array.isArray(value)) {
+      for (const [ck, cv] of Object.entries(value as Record<string, unknown>)) {
+        custom[String(ck)] = cv
+      }
+      continue
+    }
+    if (key.startsWith('cf_')) {
+      custom[key.slice(3)] = value
+      continue
+    }
+    if (key.startsWith('cf:')) {
+      custom[key.slice(3)] = value
+      continue
+    }
+    base[key] = value
+  }
+  return { base, custom, sawCustomFieldsEntriesArray }
+}
+
+function normalizeChildCustomFieldsInput(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+  const { base, custom, sawCustomFieldsEntriesArray } = splitChildCustomFieldPayload(raw as Record<string, unknown>)
+  // A recognized entries-array normalizes to its (possibly empty) record even when
+  // it contributed no keys, so `customFields: []` reaches z.record as `{}` instead
+  // of surviving as an array — the same representation that already worked when
+  // nonempty. A scalar `customFields` value (never recognized here) is left as-is
+  // so the schema still rejects it.
+  return (Object.keys(custom).length || sawCustomFieldsEntriesArray) ? { ...base, customFields: custom } : raw
+}
+
 export const documentAddressCreateSchema = scoped.extend(documentAddressFields)
 
 export const documentAddressUpdateSchema = scoped.extend({
   id: uuid(),
   ...documentAddressFields,
-})
+  customerAddressId: uuid().nullable().optional(),
+  addressLine1: documentAddressFields.addressLine1.optional(),
+}).refine(
+  (input) => input.addressLine1 !== undefined || input.customValues !== undefined || input.copyCustomerAddressCustomValues === true,
+  { path: ['addressLine1'], message: 'sales.documents.detail.addresses.line1Required' },
+)
 
 export const documentAddressDeleteSchema = scoped.extend({
   id: uuid(),
@@ -960,16 +1115,20 @@ export const shipmentCreateSchema = scoped.extend({
   customFields: z.record(z.string(), z.unknown()).optional(),
   items: z
     .array(
-      z.object({
-        orderLineId: uuid(),
-        quantity: decimal({
-          min: 0,
-          max: MAX_QUANTITY,
-          message: 'Quantity is too large.',
-          intMessage: 'Quantity must be a whole number.',
-        }),
-        metadata,
-      })
+      z.preprocess(
+        normalizeChildCustomFieldsInput,
+        z.object({
+          orderLineId: uuid(),
+          quantity: decimal({
+            min: 0,
+            max: MAX_QUANTITY,
+            message: 'Quantity is too large.',
+            intMessage: 'Quantity must be a whole number.',
+          }),
+          metadata,
+          customFields: z.record(z.string(), z.unknown()).optional(),
+        })
+      )
     )
     .optional(),
 })
@@ -1026,6 +1185,84 @@ export const returnDeleteSchema = scoped.extend({
   orderId: uuid(),
 })
 
+export const INVOICE_NEGATIVE_LINE_TOTALS_REQUIRED_MESSAGE_KEY = 'sales.invoices.errors.negativeLineTotalsRequired'
+export const INVOICE_NEGATIVE_NET_POSITIVE_GROSS_MESSAGE_KEY = 'sales.invoices.errors.negativeNetPositiveGross'
+export const INVOICE_REPLACE_LINES_REQUIRES_LINES_MESSAGE_KEY = 'sales.invoices.errors.replaceLinesRequiresLines'
+export const INVOICE_REPLACE_LINES_REQUIRES_TOTALS_MESSAGE_KEY = 'sales.invoices.errors.replaceLinesRequiresTotals'
+
+/**
+ * Invoice line amounts that may be negative. Invoice commands store amounts as sent:
+ * an accounting integration stores a discount, deposit or correction line as the
+ * source system reports it, on any line `kind`. `quantity` and `discountAmount`
+ * stay non-negative.
+ */
+const INVOICE_LINE_SIGNED_AMOUNT_KEYS = [
+  'unitPriceNet',
+  'unitPriceGross',
+  'taxAmount',
+  'totalNetAmount',
+  'totalGrossAmount',
+] as const
+
+const invoiceLineInputSchema = z
+  .object({
+    orderLineId: uuid().optional(),
+    lineNumber: z.coerce.number().int().min(0).optional(),
+    kind: lineKindSchema.optional(),
+    serviceId: uuid().nullable().optional(),
+    name: z.string().trim().max(500).optional(),
+    sku: z.string().trim().max(191).optional(),
+    description: z.string().trim().max(4000).optional(),
+    quantity: decimal({ min: 0, max: MAX_QUANTITY, message: 'Quantity is too large.' }),
+    quantityUnit: z.string().trim().max(25).optional(),
+    normalizedQuantity: decimal({ min: 0, max: MAX_QUANTITY, message: 'Quantity is too large.' }).optional(),
+    normalizedUnit: z.string().trim().max(25).nullable().optional(),
+    uomSnapshot: uomSnapshotSchema,
+    currencyCode,
+    unitPriceNet: decimal().optional(),
+    unitPriceGross: decimal().optional(),
+    discountAmount: decimal({ min: 0 }).optional(),
+    discountPercent: percentage().optional(),
+    taxRate: percentage().optional(),
+    taxAmount: decimal().optional(),
+    totalNetAmount: decimal().optional(),
+    totalGrossAmount: decimal().optional(),
+    metadata,
+  })
+
+/**
+ * The negative-line rule sits on the array, not on the line object, so the line
+ * object stays unrefined and `.partial()` / `.pick()` on it keep working. A line
+ * with a negative amount sends both totals, and its net may not be <= 0 under a
+ * positive gross: `deriveLineNetFromGross` would rewrite that net, so the stored
+ * line would not match what the caller sent. Such lines were rejected before,
+ * so the rule narrows nothing.
+ */
+const invoiceLinesInputSchema = z.array(invoiceLineInputSchema).superRefine((lines, ctx) => {
+  lines.forEach((line, index) => {
+    const hasNegativeAmount = INVOICE_LINE_SIGNED_AMOUNT_KEYS.some((key) => {
+      const value = line[key]
+      return typeof value === 'number' && value < 0
+    })
+    if (!hasNegativeAmount) return
+    if (line.totalNetAmount === undefined || line.totalGrossAmount === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: INVOICE_NEGATIVE_LINE_TOTALS_REQUIRED_MESSAGE_KEY,
+        path: [index, line.totalNetAmount === undefined ? 'totalNetAmount' : 'totalGrossAmount'],
+      })
+      return
+    }
+    if (line.totalNetAmount <= 0 && line.totalGrossAmount > 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: INVOICE_NEGATIVE_NET_POSITIVE_GROSS_MESSAGE_KEY,
+        path: [index, 'totalNetAmount'],
+      })
+    }
+  })
+})
+
 export const invoiceCreateSchema = scoped.extend({
   orderId: uuid().optional(),
   invoiceNumber: z.string().trim().min(1).max(191).optional(),
@@ -1035,49 +1272,133 @@ export const invoiceCreateSchema = scoped.extend({
   currencyCode,
   metadata,
   customFieldSetId: uuid().optional(),
-  lines: z
-    .array(
-      z.object({
-        orderLineId: uuid().optional(),
-        lineNumber: z.coerce.number().int().min(0).optional(),
-        kind: lineKindSchema.optional(),
-        serviceId: uuid().nullable().optional(),
-        name: z.string().trim().max(500).optional(),
-        sku: z.string().trim().max(191).optional(),
-        description: z.string().trim().max(4000).optional(),
-        quantity: decimal({ min: 0, max: MAX_QUANTITY, message: 'Quantity is too large.' }),
-        quantityUnit: z.string().trim().max(25).optional(),
-        normalizedQuantity: decimal({ min: 0, max: MAX_QUANTITY, message: 'Quantity is too large.' }).optional(),
-        normalizedUnit: z.string().trim().max(25).nullable().optional(),
-        uomSnapshot: uomSnapshotSchema,
-        currencyCode,
-        unitPriceNet: decimal({ min: 0 }).optional(),
-        unitPriceGross: decimal({ min: 0 }).optional(),
-        discountAmount: decimal({ min: 0 }).optional(),
-        discountPercent: percentage().optional(),
-        taxRate: percentage().optional(),
-        taxAmount: decimal({ min: 0 }).optional(),
-        totalNetAmount: decimal({ min: 0 }).optional(),
-        totalGrossAmount: decimal({ min: 0 }).optional(),
-        metadata,
-      })
-    )
-    .optional(),
-  subtotalNetAmount: decimal({ min: 0 }).optional(),
+  customFields: z.unknown().optional(),
+  lines: invoiceLinesInputSchema.optional(),
+  subtotalNetAmount: decimal().optional(),
   subtotalGrossAmount: decimal({ min: 0 }).optional(),
   discountTotalAmount: decimal({ min: 0 }).optional(),
-  taxTotalAmount: decimal({ min: 0 }).optional(),
-  grandTotalNetAmount: decimal({ min: 0 }).optional(),
+  taxTotalAmount: decimal().optional(),
+  grandTotalNetAmount: decimal().optional(),
   grandTotalGrossAmount: decimal({ min: 0 }).optional(),
   paidTotalAmount: decimal({ min: 0 }).optional(),
   outstandingAmount: decimal().optional(),
 })
 
+/**
+ * Only `replaceLines: true` replaces the lines. Any other value used to be
+ * stripped and accepted, so it keeps passing and leaves the lines alone.
+ */
 export const invoiceUpdateSchema = z
   .object({
     id: uuid(),
   })
   .merge(invoiceCreateSchema.partial())
+  .extend({
+    replaceLines: z.unknown().optional(),
+  })
+
+/** Header totals a line replacement must send, because nothing recomputes them. */
+export const INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS = [
+  'subtotalNetAmount',
+  'subtotalGrossAmount',
+  'taxTotalAmount',
+  'grandTotalNetAmount',
+  'grandTotalGrossAmount',
+] as const
+
+const INVOICE_NEGATIVE_LINE_REQUIRED_TOTAL_KEYS = ['totalNetAmount', 'totalGrossAmount'] as const
+
+function arrayAmountText(value: unknown[]): string {
+  try {
+    return String(value)
+  } catch {
+    return 'unreadable'
+  }
+}
+
+const isSentAmount = (value: unknown): boolean => {
+  if (value === null || value === undefined || typeof value === 'boolean') return false
+  if (typeof value === 'string') return value.trim().length > 0
+  if (Array.isArray(value)) return arrayAmountText(value).trim().length > 0
+  return true
+}
+
+function coercesBelowZero(value: unknown): boolean {
+  try {
+    return Number(value) < 0
+  } catch {
+    return false
+  }
+}
+
+const isInputRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * `z.coerce.number()` reads `null`, a blank string, `false` and an array that
+ * reads as blank (`[]`, `[null]`, `['']`) as 0, and `true` as 1, so a total the
+ * caller must send would pass as an amount nobody sent. Dropping such a key
+ * before parsing lets the required-total rules see it as missing. Every other
+ * value stays for zod to coerce or reject, and negative amounts are found with
+ * the same `Number()` coercion, which may throw on an object zod would reject.
+ */
+function withoutUnsentAmounts(input: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  const next = { ...input }
+  for (const key of keys) {
+    if (key in next && !isSentAmount(next[key])) delete next[key]
+  }
+  return next
+}
+
+function withoutUnsentNegativeLineTotals(input: unknown): unknown {
+  if (!isInputRecord(input) || !Array.isArray(input.lines)) return input
+  const lines = input.lines.map((line: unknown) => {
+    if (!isInputRecord(line)) return line
+    const hasNegativeAmount = INVOICE_LINE_SIGNED_AMOUNT_KEYS.some((key) => coercesBelowZero(line[key]))
+    return hasNegativeAmount ? withoutUnsentAmounts(line, INVOICE_NEGATIVE_LINE_REQUIRED_TOTAL_KEYS) : line
+  })
+  return { ...input, lines }
+}
+
+function withoutUnsentReplaceLinesTotals(input: unknown): unknown {
+  if (!isInputRecord(input) || input.replaceLines !== true) return input
+  return withoutUnsentAmounts(input, INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS)
+}
+
+/**
+ * Invoice create input used by the route and the command. It is kept separate
+ * from `invoiceCreateSchema` so the exported schema keeps its object shape for
+ * consumers that derive from it.
+ */
+export const invoiceCreateInputSchema = z.preprocess(withoutUnsentNegativeLineTotals, invoiceCreateSchema)
+
+/**
+ * Refined invoice update input used by the route and the command. It is kept
+ * separate from `invoiceUpdateSchema` so the exported schema stays unrefined and
+ * its `.partial()` / `.extend()` keep working for consumers.
+ */
+export const invoiceUpdateInputSchema = z.preprocess(
+  (input: unknown) => withoutUnsentReplaceLinesTotals(withoutUnsentNegativeLineTotals(input)),
+  invoiceUpdateSchema.superRefine((input, ctx) => {
+    if (input.replaceLines !== true) return
+    if (!input.lines || input.lines.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: INVOICE_REPLACE_LINES_REQUIRES_LINES_MESSAGE_KEY,
+        path: ['lines'],
+      })
+    }
+    for (const key of INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS) {
+      if (input[key] === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: INVOICE_REPLACE_LINES_REQUIRES_TOTALS_MESSAGE_KEY,
+          path: [key],
+        })
+      }
+    }
+  }),
+)
 
 export const creditMemoCreateSchema = scoped.extend({
   orderId: uuid().optional(),
@@ -1132,6 +1453,7 @@ export const paymentCreateSchema = scoped.extend({
   orderId: uuid().optional(),
   paymentMethodId: uuid().optional(),
   paymentReference: z.string().trim().max(191).optional(),
+  operationKey: z.string().trim().min(1).max(191).nullish(),
   statusEntryId: uuid().optional(),
   documentStatusEntryId: uuid().optional(),
   lineStatusEntryId: uuid().optional(),
@@ -1146,22 +1468,27 @@ export const paymentCreateSchema = scoped.extend({
   customFields: z.record(z.string(), z.unknown()).optional(),
   allocations: z
     .array(
-      z.object({
-        orderId: uuid().optional(),
-        invoiceId: uuid().optional(),
-        amount: decimal({ min: 0 }),
-        currencyCode,
-        metadata,
-      })
+      z.preprocess(
+        normalizeChildCustomFieldsInput,
+        z.object({
+          orderId: uuid().optional(),
+          invoiceId: uuid().optional(),
+          amount: decimal({ min: 0 }),
+          currencyCode,
+          metadata,
+          customFields: z.record(z.string(), z.unknown()).optional(),
+        })
+      )
     )
     .optional(),
 })
 
+// A payment's operation key is set once, at create, and never changes.
 export const paymentUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(paymentCreateSchema.partial())
+  .merge(paymentCreateSchema.omit({ operationKey: true }).partial())
 
 export const noteCreateSchema = scoped.extend({
   contextType: z.enum(['order', 'quote', 'invoice', 'credit_memo']),
@@ -1240,6 +1567,14 @@ export type OrderAdjustmentCreateInput = z.infer<typeof orderAdjustmentCreateSch
 export type OrderAdjustmentUpdateInput = z.infer<typeof orderAdjustmentUpdateSchema>
 export type QuoteCreateInput = z.infer<typeof quoteCreateSchema>
 export type QuoteUpdateInput = z.infer<typeof quoteUpdateSchema>
+export type QuoteApprovalClaim = z.infer<typeof quoteApprovalClaimSchema>
+/**
+ * `approvalClaim` is a command-only input, never part of the HTTP schema: `sales.quotes.create`
+ * honours it only from a trusted system caller and ignores it from anyone else.
+ */
+export type QuoteCreateCommandInput = QuoteCreateInput & { approvalClaim?: QuoteApprovalClaim | null }
+export type QuoteApprovalRequirement = z.infer<typeof quoteApprovalRequirementSchema>
+export type DocumentCreationKeyRetireInput = z.infer<typeof documentCreationKeyRetireSchema>
 export type QuoteLineCreateInput = z.infer<typeof quoteLineCreateSchema>
 export type QuoteLineUpdateInput = z.infer<typeof quoteLineUpdateSchema>
 export type QuoteAdjustmentCreateInput = z.infer<typeof quoteAdjustmentCreateSchema>
@@ -1251,6 +1586,7 @@ export type ReturnUpdateInput = z.infer<typeof returnUpdateSchema>
 export type ReturnDeleteInput = z.infer<typeof returnDeleteSchema>
 export type InvoiceCreateInput = z.infer<typeof invoiceCreateSchema>
 export type InvoiceUpdateInput = z.infer<typeof invoiceUpdateSchema>
+export type InvoiceLineInput = z.infer<typeof invoiceLineInputSchema>
 export type CreditMemoCreateInput = z.infer<typeof creditMemoCreateSchema>
 export type CreditMemoUpdateInput = z.infer<typeof creditMemoUpdateSchema>
 export const QUOTE_SEND_CC_LIMIT = 10

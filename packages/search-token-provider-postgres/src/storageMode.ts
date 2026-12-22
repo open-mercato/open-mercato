@@ -1,4 +1,5 @@
 import { sql, type QueryExecutorProvider } from 'kysely'
+import { isTransactionalExecutor } from './locks'
 import type {
   SearchTokenHostCallbacks,
   SearchTokenProbeExecutor,
@@ -85,7 +86,7 @@ export function createPostgresStorageModeService(
 
   const detectStorageMode = async (
     db: SearchTokenProbeExecutor,
-    options?: { forceRefresh?: boolean },
+    options?: { forceRefresh?: boolean; inCallerTx?: boolean },
   ): Promise<SearchTokenStorageMode> => {
     const state = getStorageModeState()
     if (state.testOverride !== null) {
@@ -143,7 +144,7 @@ export function createPostgresStorageModeService(
         return 'compact_v2'
       }
     } catch (error) {
-      const inTransaction = db.isTransaction === true
+      const inTransaction = options?.inCallerTx === true || isTransactionalExecutor(db)
       host.logger.warn(
         inTransaction
           ? 'Failed to probe search_tokens storage mode inside transaction; rethrowing'
@@ -179,13 +180,15 @@ export function createPostgresStorageModeService(
   const withStorageModeRetry = async <T>(
     db: SearchTokenProbeExecutor,
     operation: (mode: SearchTokenStorageMode) => Promise<T>,
+    options?: { inCallerTx?: boolean },
   ): Promise<T> => {
-    const mode = await detectStorageMode(db)
+    const inTransaction = options?.inCallerTx === true || isTransactionalExecutor(db)
+    const mode = await detectStorageMode(db, inTransaction ? { inCallerTx: true } : undefined)
     try {
       return await operation(mode)
     } catch (error) {
       if (!isSchemaMismatchError(error, mode)) throw error
-      if (db.isTransaction) {
+      if (inTransaction) {
         invalidateAllSchemaCaches()
         throw error
       }

@@ -79,6 +79,11 @@ function createFakeEm(seed: Map<unknown, Row[]> = new Map()) {
     })
   const em = {
     fork: () => em,
+    async nativeUpdate(entity: unknown, where: Row, data: Row) {
+      const rows = storeFor(entity).filter((row) => matches(row, where))
+      for (const row of rows) Object.assign(row, data)
+      return rows.length
+    },
     async flush() {
       return undefined
     },
@@ -348,7 +353,11 @@ describe('non-HTTP entry points', () => {
       },
     ])
     expect(outcome.ctx.userId).toBe(USER)
-    expect(outcome.ctx.runAs).toEqual({ agentUserId: AGENT_PRINCIPAL_USER, onBehalfOfUserId: USER })
+    expect(outcome.ctx.runAs).toEqual({
+      agentPrincipalId: 'principal-1',
+      agentUserId: AGENT_PRINCIPAL_USER,
+      onBehalfOfUserId: USER,
+    })
     expect(outcome.ctx.invoker).toEqual({ kind: 'user', userId: USER })
   })
 })

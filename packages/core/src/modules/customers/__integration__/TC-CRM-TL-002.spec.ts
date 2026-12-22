@@ -963,7 +963,7 @@ test.describe('TC-CRM-TL-002: deals timeline page (read-only)', () => {
     }
   });
 
-  test('a user without customers.companies.view sees the company as plain text', async ({ page, request }) => {
+  test('a user with people view but without company view sees only the linked person', async ({ page, request }) => {
     test.setTimeout(240_000);
     const token = await getAuthToken(request, 'admin');
     const { organizationId, tenantId } = getTokenContext(token);
@@ -994,9 +994,12 @@ test.describe('TC-CRM-TL-002: deals timeline page (read-only)', () => {
       await page.goto(`${TIMELINE_PAGE}?pipelineId=${scope.pipelineId}&deal=${dealId}`, { waitUntil: 'domcontentloaded' });
       const drawer = page.getByTestId('timeline-deal-drawer');
       await expect(drawer).toBeVisible({ timeout: 30_000 });
-      await expect(drawer.getByText(scope.companyName)).toBeVisible();
-      await expect(drawer.getByRole('link', { name: scope.companyName })).toHaveCount(0);
       await expect(drawer.getByRole('link', { name: scope.personName })).toBeVisible();
+      await expect(drawer.getByText(scope.companyName)).toHaveCount(0);
+      await expect(drawer.getByRole('link', { name: scope.companyName })).toHaveCount(0);
+      const card = timelineCard(page, dealId);
+      await expect(card).toBeAttached();
+      await expect(card).not.toContainText(scope.companyName);
       await expect(drawer.getByRole('button', { name: 'Change close date' })).toHaveCount(0);
       await expect(drawer.getByRole('button', { name: 'Mark won' })).toHaveCount(0);
     } finally {

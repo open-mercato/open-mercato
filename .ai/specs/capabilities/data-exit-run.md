@@ -66,3 +66,14 @@ The system SHALL expose no data exit surface and execute no module declarations 
 Frozen by: `packages/core/src/__tests__/module-decoupling.test.ts` — "modules boot without data_exit"
 
 Source: .ai/specs/enterprise/2026-11-25-data-exit-kit.md
+
+## Requirement: Expire old run archives without deleting erasure certificates
+The system SHALL delete expired export archive files (`kind` in `'scope' | 'subject'`) after the configured retention window, expire unapproved `pending_approval` erasure runs after 72h, scrub stale `incomplete` erasure identifiers after 30 days, and expire completed erasure report payloads according to their separate evidence policy.
+
+### Scenario: Archive expiry sweeper runs with export, pending-approval, and completed erasure runs present
+- WHEN the `data_exit:expire` worker runs
+- THEN expired `'scope'` and `'subject'` export ZIP parts are removed and marked `expired`, overdue `pending_approval` runs transition to `expired` with `identifiers` scrubbed, and unexpired erasure certificates remain available under erasure ACLs. The separate evidence retention rule removes expired report payloads
+
+Frozen by: `packages/enterprise/src/modules/data_exit/__tests__/sweeps.test.ts` — characterize scoped and subject export expiry before extending the sweeper
+
+Source: .ai/specs/enterprise/GDPR/2026-12-08-data-exit-gdpr-subject-erasure.md

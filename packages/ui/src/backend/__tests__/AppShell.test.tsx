@@ -3,12 +3,13 @@
  */
 
 import * as React from 'react'
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { AppShell, ApplyBreadcrumb } from '../AppShell'
 import { saveBrandStyle } from '../../theme/brand-style'
 import { dismissRecordConflict, showRecordConflict } from '../conflicts/store'
 import { clearNavBadge, setNavBadge } from '../nav/navBadges'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import es from '../../../../../apps/mercato/src/i18n/es.json'
 
 const mockInjectionSpot = jest.fn()
 let mockPathname = '/backend/users'
@@ -695,7 +696,7 @@ describe('AppShell', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByRole('link', { name: 'User Entities' })).toHaveClass('bg-muted')
+      expect(screen.getByRole('link', { name: 'User Entities' })).toHaveClass('bg-sidebar-accent')
       expect(screen.getByRole('link', { name: 'Calendar Entity' })).toBeInTheDocument()
     })
   })
@@ -1279,8 +1280,8 @@ describe('AppShell', () => {
       const dataExitLink = screen.getByRole('link', { name: 'Data exit' })
       const subjectLink = screen.getByRole('link', { name: 'GDPR subject export' })
       expect(dataExitLink.compareDocumentPosition(subjectLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-      expect(subjectLink.className).toContain('bg-muted')
-      expect(dataExitLink.className).not.toContain('bg-muted text-foreground')
+      expect(subjectLink.className).toContain('bg-sidebar-accent text-sidebar-accent-foreground')
+      expect(dataExitLink.className).not.toContain('bg-sidebar-accent text-sidebar-accent-foreground')
     } finally {
       mockPathname = previousPathname
       mockInjectedMenuItemsBySurface = {}
@@ -1357,6 +1358,369 @@ describe('AppShell', () => {
       expect(conflictSlot).toBeEmptyDOMElement()
 
       unmount()
+    })
+  })
+
+  describe('per-tenant branding identity', () => {
+    function withMockedFetch(impl: (input: RequestInfo | URL) => Promise<Response>) {
+      const prevGlobal = global.fetch
+      const prevWindow = window.fetch
+      const prevOriginal = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
+      const mock = jest.fn(impl) as unknown as typeof fetch
+      global.fetch = mock
+      window.fetch = mock
+      ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = mock
+      return () => {
+        global.fetch = prevGlobal
+        window.fetch = prevWindow
+        ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = prevOriginal
+      }
+    }
+
+    afterEach(() => {
+      act(() => saveBrandStyle(null))
+    })
+
+    it('renders SSR initialBrand light and dark logos with dark/light classes and unoptimized', () => {
+      renderWithProviders(
+        <AppShell
+          email="demo@example.com"
+          groups={groups}
+          productName="Platform Default"
+          initialBrand={{
+            name: 'Acme Commerce',
+            logo: { src: '/api/branding_profiles/logo/t1/light?v=abc', alt: 'Acme light' },
+            darkLogo: { src: '/api/branding_profiles/logo/t1/dark?v=def', alt: 'Acme dark' },
+          }}
+        >
+          <div>Page content</div>
+        </AppShell>,
+        { dict },
+      )
+
+      const lightImg = screen.getByAltText('Acme light')
+      const darkImg = screen.getByAltText('Acme dark')
+      expect(lightImg).toHaveAttribute('src', '/api/branding_profiles/logo/t1/light?v=abc')
+      expect(lightImg).toHaveClass('dark:hidden')
+      expect(lightImg).toHaveAttribute('data-unoptimized', 'true')
+      expect(darkImg).toHaveAttribute('src', '/api/branding_profiles/logo/t1/dark?v=def')
+      expect(darkImg).toHaveClass('hidden', 'dark:block')
+      expect(darkImg).toHaveAttribute('data-unoptimized', 'true')
+      expect(screen.getByText('Acme Commerce')).toBeInTheDocument()
+    })
+
+    it.each([
+      { name: 'Acme Commerce', expectedAlt: 'Logotipo de Acme Commerce' },
+      { name: undefined, expectedAlt: 'Logotipo de Open Mercato' },
+    ])('localizes a tenant logo without supplied alt text (product name: $name)', ({ name, expectedAlt }) => {
+      renderWithProviders(
+        <AppShell
+          email="demo@example.com"
+          groups={groups}
+          initialBrand={{
+            name,
+            logo: { src: '/api/branding_profiles/logo/t1/light?v=abc' },
+            darkLogo: { src: '/api/branding_profiles/logo/t1/dark?v=def' },
+          }}
+        >
+          <div>Page content</div>
+        </AppShell>,
+        { locale: 'es', dict: es },
+      )
+
+      expect(screen.getAllByAltText(expectedAlt).map((logo) => logo.getAttribute('src'))).toEqual([
+        '/api/branding_profiles/logo/t1/light?v=abc',
+        '/api/branding_profiles/logo/t1/dark?v=def',
+      ])
+    })
+
+    it('keeps explicit SSR initialBrand={null} authoritative even when a delayed nav response returns stale tenantBranding', async () => {
+      let resolveNav!: (value: Response) => void
+      const navPromise = new Promise<Response>((res) => { resolveNav = res })
+      const restore = withMockedFetch((input) => {
+        if (String(input).includes('/api/auth/admin/nav-branding-ssr-null')) return navPromise
+        return Promise.resolve(new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }))
+      })
+
+      try {
+        renderWithProviders(
+          <AppShell
+            email="demo@example.com"
+            groups={groups}
+            productName="Platform Default"
+            initialBrand={null}
+            adminNavApi="/api/auth/admin/nav-branding-ssr-null"
+          >
+            <div>Page content</div>
+          </AppShell>,
+          { dict },
+        )
+
+        await act(async () => {
+          resolveNav(new Response(JSON.stringify({
+            groups,
+            settingsSections: [],
+            settingsPathPrefixes: [],
+            profileSections: [],
+            profilePathPrefixes: [],
+            grantedFeatures: [],
+            roles: ['admin'],
+            brand: null,
+            tenantBranding: {
+              productName: 'Stale Tenant Name',
+              logos: { light: { src: '/api/branding_profiles/logo/t1/light?v=old', alt: 'Stale Logo' } },
+            },
+          }), { status: 200, headers: { 'content-type': 'application/json' } }))
+          await navPromise
+        })
+
+        await waitFor(() => {
+          expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
+        })
+
+        expect(screen.queryByText('Stale Tenant Name')).not.toBeInTheDocument()
+        expect(screen.queryByAltText('Stale Logo')).not.toBeInTheDocument()
+        expect(screen.getByText('Platform Default')).toBeInTheDocument()
+      } finally {
+        restore()
+      }
+    })
+
+    it('applies tenant productName independently while falling back to organization brand logo when tenant has no logo', async () => {
+      const restore = withMockedFetch((input) => {
+        if (String(input).includes('/api/auth/admin/nav-branding-name-only')) {
+          return Promise.resolve(new Response(JSON.stringify({
+            groups,
+            settingsSections: [],
+            settingsPathPrefixes: [],
+            profileSections: [],
+            profilePathPrefixes: [],
+            grantedFeatures: [],
+            roles: ['admin'],
+            brand: {
+              name: 'Org Corp',
+              logo: { src: '/api/attachments/image/org-logo', alt: 'Org logo' },
+            },
+          }), { status: 200, headers: { 'content-type': 'application/json' } }))
+        }
+        return Promise.resolve(new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }))
+      })
+
+      try {
+        renderWithProviders(
+          <AppShell
+            email="demo@example.com"
+            groups={groups}
+            productName="Platform Default"
+            initialBrand={{ name: 'Tenant Name Only' }}
+            adminNavApi="/api/auth/admin/nav-branding-name-only"
+          >
+            <div>Page content</div>
+          </AppShell>,
+          { dict },
+        )
+
+        await waitFor(() => {
+          expect(screen.getByAltText('Org logo')).toBeInTheDocument()
+        })
+        expect(screen.getByText('Tenant Name Only')).toBeInTheDocument()
+        expect(screen.queryByText('Org Corp')).not.toBeInTheDocument()
+      } finally {
+        restore()
+      }
+    })
+
+    it('uses nav tenantBranding as fallback only when initialBrand is omitted, and clears on nav null', async () => {
+      const restore = withMockedFetch((input) => {
+        if (String(input).includes('/api/auth/admin/nav-branding-fallback-set')) {
+          return Promise.resolve(new Response(JSON.stringify({
+            groups,
+            settingsSections: [],
+            settingsPathPrefixes: [],
+            profileSections: [],
+            profilePathPrefixes: [],
+            grantedFeatures: [],
+            roles: ['admin'],
+            brand: null,
+            tenantBranding: {
+              productName: 'Nav Fallback Tenant',
+              logos: { light: { src: '/api/branding_profiles/logo/t1/light?v=nav1', alt: 'Nav Tenant Logo' } },
+            },
+          }), { status: 200, headers: { 'content-type': 'application/json' } }))
+        }
+        if (String(input).includes('/api/auth/admin/nav-branding-fallback-null')) {
+          return Promise.resolve(new Response(JSON.stringify({
+            groups,
+            settingsSections: [],
+            settingsPathPrefixes: [],
+            profileSections: [],
+            profilePathPrefixes: [],
+            grantedFeatures: [],
+            roles: ['admin'],
+            brand: null,
+            tenantBranding: null,
+          }), { status: 200, headers: { 'content-type': 'application/json' } }))
+        }
+        return Promise.resolve(new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }))
+      })
+
+      try {
+        const { rerender } = renderWithProviders(
+          <AppShell
+            email="demo@example.com"
+            groups={groups}
+            productName="Platform Default"
+            adminNavApi="/api/auth/admin/nav-branding-fallback-set"
+          >
+            <div>Page content</div>
+          </AppShell>,
+          { dict },
+        )
+
+        await waitFor(() => {
+          expect(screen.getByText('Nav Fallback Tenant')).toBeInTheDocument()
+          expect(screen.getByAltText('Nav Tenant Logo')).toBeInTheDocument()
+        })
+
+        rerender(
+          <AppShell
+            email="demo@example.com"
+            groups={groups}
+            productName="Platform Default"
+            adminNavApi="/api/auth/admin/nav-branding-fallback-null"
+          >
+            <div>Page content</div>
+          </AppShell>,
+        )
+
+        await waitFor(() => {
+          expect(screen.queryByText('Nav Fallback Tenant')).not.toBeInTheDocument()
+          expect(screen.getByText('Platform Default')).toBeInTheDocument()
+        })
+      } finally {
+        restore()
+      }
+    })
+  })
+
+  describe('sidebar navigation search', () => {
+    const searchDict = {
+      ...dict,
+      'appShell.openMenu': 'Open menu',
+      'appShell.searchNavAria': 'Search navigation',
+      'settings.sections.warehouse': 'Warehouse Ops',
+    }
+
+    afterEach(() => {
+      window.localStorage.removeItem('om:sidebarOpenGroups')
+    })
+
+    it('matches main sidebar group titles case-insensitively, expands collapsed groups, and excludes hidden items', () => {
+      const searchGroups = [
+        ...groups,
+        {
+          id: 'wms',
+          name: 'WMS',
+          items: [
+            {
+              href: '/backend/wms/warehouses',
+              title: 'Warehouses',
+              children: [{ href: '/backend/wms/warehouses/zones', title: 'Zones' }],
+            },
+            { href: '/backend/wms/receiving', title: 'Receiving' },
+            { href: '/backend/wms/debug', title: 'Internal Debug', hidden: true },
+          ],
+        },
+        {
+          id: 'wms-hidden',
+          name: 'WMS Hidden',
+          items: [{ href: '/backend/wms/secret', title: 'Secret', hidden: true }],
+        },
+      ]
+
+      renderWithProviders(
+        <AppShell email="demo@example.com" groups={searchGroups}>
+          <div>Content</div>
+        </AppShell>,
+        { dict: searchDict },
+      )
+
+      const sidebar = screen.getByTestId('sidebar')
+      const wmsToggle = within(sidebar).getByRole('button', { name: 'WMS' })
+      fireEvent.click(wmsToggle)
+      expect(within(sidebar).queryByText('Warehouses')).not.toBeInTheDocument()
+
+      const searchInput = screen.getByLabelText('Search navigation')
+      fireEvent.change(searchInput, { target: { value: '  wms ' } })
+
+      expect(within(sidebar).getByRole('button', { name: 'WMS' })).toHaveAttribute('aria-expanded', 'true')
+      expect(within(sidebar).getByText('Warehouses')).toBeInTheDocument()
+      expect(within(sidebar).getByText('Receiving')).toBeInTheDocument()
+      expect(within(sidebar).queryByText('Internal Debug')).not.toBeInTheDocument()
+      expect(within(sidebar).queryByText('Zones')).not.toBeInTheDocument()
+      expect(within(sidebar).queryByText('WMS Hidden')).not.toBeInTheDocument()
+      expect(within(sidebar).queryByText('Core')).not.toBeInTheDocument()
+      expect(within(sidebar).queryByText('Users List')).not.toBeInTheDocument()
+
+      fireEvent.change(searchInput, { target: { value: 'roles' } })
+      expect(within(sidebar).getByText('Core')).toBeInTheDocument()
+      expect(within(sidebar).getByText('Roles')).toBeInTheDocument()
+      expect(within(sidebar).queryByText('Users List')).not.toBeInTheDocument()
+      expect(within(sidebar).queryByText('WMS')).not.toBeInTheDocument()
+    })
+
+    it('matches translated section titles and expands collapsed sections in the searchable section sidebar', async () => {
+      mockPathname = '/backend/settings'
+
+      renderWithProviders(
+        <AppShell
+          email="demo@example.com"
+          groups={groups}
+          settingsPathPrefixes={['/backend/settings']}
+          settingsSections={[
+            {
+              id: 'warehouse',
+              label: 'Fallback Label',
+              labelKey: 'settings.sections.warehouse',
+              items: [{ id: 'bin-rules', label: 'Bin Rules', href: '/backend/settings/bin-rules' }],
+            },
+            {
+              id: 'security',
+              label: 'Security',
+              items: [{ id: 'audit-log', label: 'Audit Log', href: '/backend/settings/audit-log' }],
+            },
+          ]}
+        >
+          <div>Settings content</div>
+        </AppShell>,
+        { dict: searchDict },
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+      const drawerPanel = document.getElementById('mobile-drawer-tabpanel') as HTMLElement
+      expect(drawerPanel).not.toBeNull()
+
+      const settingsTab = screen.getByRole('tab', { name: 'Settings' })
+      if (settingsTab.getAttribute('aria-selected') !== 'true') {
+        fireEvent.click(settingsTab)
+      }
+
+      const warehouseToggle = await within(drawerPanel).findByRole('button', { name: 'Warehouse Ops' })
+      fireEvent.click(warehouseToggle)
+      expect(within(drawerPanel).queryByText('Bin Rules')).not.toBeInTheDocument()
+
+      const drawerSearch = within(drawerPanel).getByLabelText('Search navigation')
+      fireEvent.change(drawerSearch, { target: { value: 'warehouse' } })
+
+      expect(within(drawerPanel).getByRole('button', { name: 'Warehouse Ops' })).toHaveAttribute('aria-expanded', 'true')
+      expect(within(drawerPanel).getByText('Bin Rules')).toBeInTheDocument()
+      expect(within(drawerPanel).queryByText('Security')).not.toBeInTheDocument()
+      expect(within(drawerPanel).queryByText('Audit Log')).not.toBeInTheDocument()
+
+      // Desktop section sidebar sets hideSearch=true and must remain unfiltered.
+      const desktopSectionAside = screen.getByTestId('appshell-section-sidebar')
+      expect(within(desktopSectionAside).getByText('Security')).toBeInTheDocument()
+      expect(within(desktopSectionAside).getByText('Audit Log')).toBeInTheDocument()
     })
   })
 })

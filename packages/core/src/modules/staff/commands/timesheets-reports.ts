@@ -21,6 +21,7 @@
  * its per-entry results straight into the freeze records.
  */
 
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -51,6 +52,7 @@ import {
   type StaffTimeReportUpdateInput,
 } from '../data/validators'
 import { readTimeTrackingSettings } from '../lib/time-tracking/settings'
+import { resolveTimesheetAuditUserId } from '../lib/time-tracking/principal'
 import {
   allocateReportReference,
   highestReportSequenceNumber,
@@ -103,6 +105,7 @@ export const REPORT_CLOSED_CODE = 'report_closed'
 export const REPORT_NOT_CLOSED_CODE = 'report_not_closed'
 export const REPORT_REFERENCE_CONFLICT_CODE = 'report_reference_conflict'
 export const REPORT_EMPTY_CODE = 'report_empty'
+export const REPORT_HAS_RUNNING_TIMER_CODE = 'report_has_running_timer'
 
 const logger = createLogger('staff').child({ component: 'commands/timesheets-reports' })
 
@@ -208,7 +211,7 @@ async function assertReportCommandProjectAccess(
   translate: Translate,
 ): Promise<void> {
   if (ctx.systemActor === true) return
-  await assertReportProjectAccess(ctx.container, actorUserId(ctx), scope, projectIds, translate)
+  await assertReportProjectAccess(ctx.container, ctx.auth?.sub ?? null, scope, projectIds, translate)
 }
 
 function toSnapshot(report: StaffTimeReport, timeProjectIds: string[]): ReportSnapshot {
@@ -453,10 +456,6 @@ async function replaceReportProjects(
   }
 }
 
-function actorUserId(ctx: CommandRuntimeContext): string | null {
-  return typeof ctx.auth?.sub === 'string' ? ctx.auth.sub : null
-}
-
 /**
  * The highest report number the organization has EVER handed out this year,
  * soft-deleted rows included. The unique index covers live rows only, so a
@@ -487,7 +486,7 @@ const createReportCommand: CommandHandler<StaffTimeReportCreateInput, { reportId
     const scope = commandInputScope(ctx, parsed.tenantId, parsed.organizationId)
     const { translate } = await resolveTranslations()
     const baseEm = ctx.container.resolve('em') as EntityManager
-    const createdByUserId = actorUserId(ctx)
+    const createdByUserId = resolveTimesheetAuditUserId(ctx.auth)
     const rounding = await readRoundingSnapshot(ctx, parsed.tenantId)
     const issuedAt = new Date()
     const year = reportReferenceYear(issuedAt)
@@ -959,6 +958,17 @@ function reportEmptyError(translate: Translate): CrudHttpError {
   })
 }
 
+function reportHasRunningTimerError(translate: Translate, runningEntryIds: string[]): CrudHttpError {
+  return new CrudHttpError(409, {
+    code: REPORT_HAS_RUNNING_TIMER_CODE,
+    error: translate(
+      'staff.time_tracking.reports.errors.runningTimer',
+      'Cannot close this report while a timer is still running for an included entry. Stop the timer first.',
+    ),
+    runningEntryIds,
+  })
+}
+
 const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeReportCloseResult> = {
   id: staffTimeReportCommandIds.close,
   async prepare(rawInput, ctx) {
@@ -985,7 +995,7 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
     ensureOrganizationScope(ctx, report.organizationId)
     const dataScope = { tenantId: report.tenantId, organizationId: report.organizationId }
     const rounding = await readRoundingSnapshot(ctx, report.tenantId)
-    const actorId = actorUserId(ctx)
+    const actorId = resolveTimesheetAuditUserId(ctx.auth)
     const labels = reportSheetLabels(translate)
     const amountDecimalPlaces =
       (await resolveCurrencyDecimalPlaces(ctx.container, {
@@ -1053,6 +1063,18 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
             organizationId: report.organizationId,
           })
           const entryById = new Map(entryRows.map((row) => [row.id, row]))
+
+          // Freezing a running timer — even one already locked by an earlier closed report —
+          // records 0 minutes and keeps the employee unable to stop it (409 time_entry_locked)
+          // or start another one (409); for a re-reported entry, unlocking the earlier report
+          // would also transfer the lock to this report instead of freeing the timer.
+          const runningEntryIds = included
+            .map((entry) => entryById.get(entry.id) ?? null)
+            .filter((row): row is StaffTimeEntry => Boolean(row && row.startedAt && !row.endedAt))
+            .map((row) => row.id)
+          if (runningEntryIds.length > 0) {
+            throw reportHasRunningTimerError(translate, runningEntryIds)
+          }
 
           closePlan = included.map((entry) => ({
             entry,
@@ -1189,7 +1211,7 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
         organizationId: report.organizationId,
         reportId: report.id,
         lockedEntryCount,
-      }).catch((err) => {
+      }, organizationEventScope(report)).catch((err) => {
         logger.error('staff.timesheets emit time_entry.locked failed', { err })
       })
     }
@@ -1285,7 +1307,7 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
     if (!report) throw reportNotFoundError(translate)
     ensureTenantScope(ctx, report.tenantId)
     ensureOrganizationScope(ctx, report.organizationId)
-    const actorId = actorUserId(ctx)
+    const actorId = resolveTimesheetAuditUserId(ctx.auth)
     let unlockedEntryCount = 0
     let transferredLockCount = 0
     let frozenEntries: StaffTimeReportEntry[] = []
@@ -1442,7 +1464,7 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
         organizationId: report.organizationId,
         reportId: report.id,
         unlockedEntryCount,
-      }).catch((err) => {
+      }, organizationEventScope(report)).catch((err) => {
         logger.error('staff.timesheets emit time_entry.unlocked failed', { err })
       })
     }

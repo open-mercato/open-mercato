@@ -53,15 +53,26 @@ describe('resolvePrincipalToolAclRecord', () => {
     expect(resolvePrincipalToolAclRecord(entry, acl, resolveFeatures)).toBeNull()
   })
 
-  it('records an empty list in intersect mode without a bound principal', () => {
-    const acl: EffectiveToolAcl = { ...callerAcl, mode: 'intersect' }
-    expect(resolvePrincipalToolAclRecord(entry, acl, resolveFeatures)).toEqual({ mode: 'intersect', deniedByPrincipal: [] })
+  it('records an explicit caller fallback in intersect mode without a bound principal', () => {
+    const acl: EffectiveToolAcl = {
+      ...callerAcl,
+      mode: 'intersect',
+      effectiveMode: 'caller',
+      fallbackReason: 'no_principal',
+    }
+    expect(resolvePrincipalToolAclRecord(entry, acl, resolveFeatures)).toEqual({
+      mode: 'intersect',
+      effectiveMode: 'caller',
+      fallbackReason: 'no_principal',
+      deniedByPrincipal: [],
+    })
   })
 
   it('records the principal-denied tools in intersect mode', () => {
-    const acl: EffectiveToolAcl = { ...effectiveAcl, mode: 'intersect', callerAcl }
+    const acl: EffectiveToolAcl = { ...effectiveAcl, mode: 'intersect', effectiveMode: 'intersect', callerAcl }
     expect(resolvePrincipalToolAclRecord(entry, acl, resolveFeatures)).toEqual({
       mode: 'intersect',
+      effectiveMode: 'intersect',
       deniedByPrincipal: ['customers.update_deal'],
     })
   })

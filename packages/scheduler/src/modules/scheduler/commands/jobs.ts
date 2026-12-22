@@ -3,7 +3,7 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
-import { ensureOrganizationScope } from '@open-mercato/shared/lib/commands/scope'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { CrudHttpError, conflict, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/core'
@@ -221,15 +221,6 @@ async function syncBullMQAfterUndo(
   }
 }
 
-/**
- * Ensure tenant/org scope for security
- */
-function ensureTenantScope(ctx: CommandRuntimeContext, tenantId: string | null | undefined) {
-  if (tenantId && ctx.auth?.tenantId && ctx.auth.tenantId !== tenantId) {
-    throw new Error('Tenant mismatch')
-  }
-}
-
 // Super-admin status is the immutable `isSuperAdmin` flag derived from
 // RoleAcl/UserAcl at session resolution. Never compare role names to a string
 // like 'superadmin' — role names are tenant-mutable and trivially spoofable.
@@ -237,10 +228,7 @@ function isSuperAdminActor(ctx: CommandRuntimeContext): boolean {
   return ctx.auth?.isSuperAdmin === true
 }
 
-// `ensureTenantScope` is a no-op for system-scoped jobs (tenantId === null), so a
-// `scheduler.jobs.manage` holder could otherwise update/delete a system schedule
-// belonging to the whole deployment. System-scoped jobs MUST be super-admin only,
-// mirroring the create route's system-scope gate.
+// System-scoped jobs require a super administrator even without a tenant ID.
 function ensureCanManageSystemScopedJob(
   ctx: CommandRuntimeContext,
   job: { scopeType?: string | null; tenantId?: string | null },
@@ -260,7 +248,7 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { id: string }>
   id: 'scheduler.jobs.create',
 
   async execute(input, ctx) {
-    ensureTenantScope(ctx, input.tenantId)
+    if (input.tenantId) ensureTenantScope(ctx, input.tenantId)
     if (input.organizationId) ensureOrganizationScope(ctx, input.organizationId)
     ensureCanManageSystemScopedJob(ctx, { scopeType: input.scopeType, tenantId: input.tenantId })
 
@@ -360,6 +348,7 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { id: string }>
       schedule = await withTenantActiveScheduleSlot(em, after.tenantId, after.sourceType === 'user' && after.isEnabled && !alreadyActive, () => {
         if (!existing) return materializeScheduleFromSnapshot(em, after)
         existing.deletedAt = null
+        existing.triggerRevision = (existing.triggerRevision ?? 1) + 1
         return existing
       })
     } catch (err) {
@@ -404,7 +393,7 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
       throw new Error('Schedule not found')
     }
 
-    ensureTenantScope(ctx, schedule.tenantId)
+    if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
     if (schedule.organizationId) ensureOrganizationScope(ctx, schedule.organizationId)
     ensureCanManageSystemScopedJob(ctx, schedule)
 
@@ -492,6 +481,17 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
     }
 
     await withTenantActiveScheduleSlot(em, schedule.tenantId, activatesSchedule, () => {
+      const semanticChanged = (
+        (input.scheduleType !== undefined && input.scheduleType !== schedule.scheduleType)
+        || (input.scheduleValue !== undefined && input.scheduleValue !== schedule.scheduleValue)
+        || (input.timezone !== undefined && input.timezone !== schedule.timezone)
+        || (input.isEnabled !== undefined && input.isEnabled !== schedule.isEnabled)
+        || (input.requireFeature !== undefined && (input.requireFeature || null) !== (schedule.requireFeature || null))
+        || targetValueChanged(input.targetType, schedule.targetType)
+        || targetValueChanged(input.targetQueue, schedule.targetQueue)
+        || targetValueChanged(input.targetCommand, schedule.targetCommand)
+        || targetPayloadChanged(input.targetPayload, schedule.targetPayload)
+      )
       // Update fields
       if (input.name !== undefined) schedule.name = input.name
       if (input.description !== undefined) schedule.description = input.description ?? null
@@ -519,6 +519,10 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
         // targetType not changing, but allow updating individual target fields
         if (input.targetQueue !== undefined) schedule.targetQueue = input.targetQueue
         if (input.targetCommand !== undefined) schedule.targetCommand = input.targetCommand
+      }
+
+      if (semanticChanged) {
+        schedule.triggerRevision = (schedule.triggerRevision ?? 1) + 1
       }
 
       if (nextRunAt) {
@@ -575,6 +579,18 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
           : null
 
       await withTenantActiveScheduleSlot(em, before.tenantId, activatesSchedule, () => {
+        const semanticRestored = (
+          scheduleDefinitionChanged
+          || schedule.isEnabled !== before.isEnabled
+          || schedule.scopeType !== before.scopeType
+          || (schedule.organizationId ?? null) !== before.organizationId
+          || (schedule.tenantId ?? null) !== before.tenantId
+          || schedule.targetType !== before.targetType
+          || (schedule.targetQueue ?? null) !== before.targetQueue
+          || (schedule.targetCommand ?? null) !== before.targetCommand
+          || targetPayloadChanged(before.targetPayload, schedule.targetPayload)
+          || (schedule.requireFeature ?? null) !== before.requireFeature
+        )
         // Restore all fields
         schedule.name = before.name
         schedule.description = before.description
@@ -592,6 +608,9 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
         schedule.isEnabled = before.isEnabled
         schedule.sourceType = before.sourceType
         schedule.sourceModule = before.sourceModule
+        if (semanticRestored) {
+          schedule.triggerRevision = (schedule.triggerRevision ?? 1) + 1
+        }
         if (restoredNextRunAt) schedule.nextRunAt = restoredNextRunAt
         schedule.updatedAt = new Date()
       })
@@ -620,12 +639,13 @@ const deleteScheduleCommand: CommandHandler<{ id: string }, { ok: boolean }> = {
       throw new Error('Schedule not found')
     }
 
-    ensureTenantScope(ctx, schedule.tenantId)
+    if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
     if (schedule.organizationId) ensureOrganizationScope(ctx, schedule.organizationId)
     ensureCanManageSystemScopedJob(ctx, schedule)
 
     // Soft delete
     schedule.deletedAt = new Date()
+    schedule.triggerRevision = (schedule.triggerRevision ?? 1) + 1
     schedule.updatedAt = new Date()
     schedule.updatedByUserId = resolveCommandActorUserId(ctx)
 
@@ -666,6 +686,7 @@ const deleteScheduleCommand: CommandHandler<{ id: string }, { ok: boolean }> = {
     const schedule = await withTenantActiveScheduleSlot(em, tenantId, restoresActiveSchedule, () => {
       if (!existing) return materializeScheduleFromSnapshot(em, before)
       existing.deletedAt = null
+      existing.triggerRevision = (existing.triggerRevision ?? 1) + 1
       existing.updatedAt = new Date()
       return existing
     })

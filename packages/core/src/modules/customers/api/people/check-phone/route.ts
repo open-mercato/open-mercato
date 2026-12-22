@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -9,6 +11,7 @@ import { CustomerEntity } from '../../../data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { MATCH_CANDIDATE_LIMIT } from '../../../lib/findPeopleByAddresses'
 import {
@@ -56,6 +59,9 @@ export async function GET(req: Request) {
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const em = (container.resolve('em') as EntityManager)
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+  const respondWithReadableMatch = async (person?: Pick<CustomerEntity, 'id' | 'displayName'> | null) =>
+    respondWithMatch(person && (await recordAccess.canRead(E.customers.customer_entity, person.id)) ? person : undefined)
 
   const allowedOrgIds = new Set<string>()
   if (scope?.selectedId) allowedOrgIds.add(scope.selectedId)
@@ -67,16 +73,22 @@ export async function GET(req: Request) {
   }
 
   const organizationIds = Array.from(allowedOrgIds)
-  const where = {
-    kind: 'person' as const,
-    deletedAt: null,
-    primaryPhone: { $ne: null },
-    organizationId: { $in: organizationIds },
-    ...(auth.tenantId ? { tenantId: auth.tenantId } : {}),
+  const tenantScope = resolveDetailTenantScope(
+    {
+      kind: 'person' as const,
+      deletedAt: null,
+      primaryPhone: { $ne: null },
+      organizationId: { $in: organizationIds },
+    },
+    auth,
+  )
+  if (!tenantScope.allowed) {
+    return NextResponse.json({ match: null })
   }
+  const where = tenantScope.where
   const fields = ['id', 'displayName', 'primaryPhone', 'tenantId', 'organizationId'] as const
   const decryptScope = {
-    tenantId: auth.tenantId ?? null,
+    tenantId: tenantScope.tenantId,
     organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
   }
   const digits = parse.data.digits
@@ -102,7 +114,7 @@ export async function GET(req: Request) {
   }
 
   const indexedMatch = await findIndexedMatch()
-  if (indexedMatch) return respondWithMatch(indexedMatch)
+  if (indexedMatch) return respondWithReadableMatch(indexedMatch)
 
   if (!isTenantDataEncryptionEnabled()) {
     const person = await em.createQueryBuilder(CustomerEntity, 'person')
@@ -112,7 +124,7 @@ export async function GET(req: Request) {
       .andWhere("regexp_replace(person.primary_phone, '\\D', '', 'g') = ?", [digits])
       .limit(1)
       .getSingleResult()
-    return respondWithMatch(person && matchesDigits(person) ? person : await findIndexedMatch())
+    return respondWithReadableMatch(person && matchesDigits(person) ? person : await findIndexedMatch())
   }
 
   const hasPepper = hasPersonPhoneLookupPepper()
@@ -120,13 +132,13 @@ export async function GET(req: Request) {
     em, CustomerEntity, where, { limit: MATCH_CANDIDATE_LIMIT, orderBy: { createdAt: 'DESC' }, fields }, decryptScope,
   )
   const match = legacy.find(matchesDigits) ?? await findIndexedMatch()
-  if (match || !hasPepper) return respondWithMatch(match)
+  if (match || !hasPepper) return respondWithReadableMatch(match)
 
   const recentlyUpdated = await findWithDecryption(
     em, CustomerEntity, { ...where, primaryPhoneDigitsHash: { $ne: null } },
     { limit: MATCH_CANDIDATE_LIMIT, orderBy: { updatedAt: 'DESC', id: 'ASC' }, fields }, decryptScope,
   )
-  return respondWithMatch(recentlyUpdated.find(matchesDigits))
+  return respondWithReadableMatch(recentlyUpdated.find(matchesDigits))
 }
 
 const phoneCheckSuccessSchema = z.object({

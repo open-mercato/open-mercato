@@ -1,0 +1,21 @@
+<!--meta
+{
+  "id": "s26-edytuj-pozycje", "order": 26.1, "label": "26a Brak bilansu — edytuj pozycję",
+  "task": "„Popraw pozycję 2” otwiera dialog edycji wskazanej pozycji z kwotą Ma do uzupełnienia.",
+  "base": "s26", "overlay": "modal",
+  "refs": ["Figma 14:39950"],
+  "notes": ["Pole Ma jest wymagane, bo pozycja jest po stronie Ma; po zapisaniu 12 300,00 bilans wraca do zera i przycisk „Zaksięguj” znów jest aktywny (ekran 02)."]
+}
+meta-->
+<div class="fin-modal s02-modal">
+  <div class="fin-modal-head"><div><b>Edytuj pozycję zapisu</b><small>Pozycja 2</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s26"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Konto *</label><button class="fin-select" type="button"><span>202-04 Dostawcy</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Opis pozycji</label><div class="fin-input">TechNova sp. z o.o.</div></div>
+    <div class="fin-field"><label>Centrum kosztów</label><button class="fin-select" type="button"><span>Bez centrum</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Winien (PLN)</label><div class="fin-input num">0,00</div></div>
+    <div class="fin-field"><label>Ma (PLN) *</label><div class="fin-input num">12 300,00</div></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s26">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s02">Zapisz pozycję</button></div>
+</div>

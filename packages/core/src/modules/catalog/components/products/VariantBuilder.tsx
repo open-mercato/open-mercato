@@ -15,6 +15,7 @@ import {
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { ProductMediaManager } from './ProductMediaManager'
 import { MetadataEditor } from './MetadataEditor'
+import { VariantPriceInput } from './VariantPriceInput'
 import { PriceEditorOmnibusRow } from '../PriceEditorOmnibusRow'
 import type { PriceKindSummary, TaxRateSummary } from './productForm'
 import { formatTaxRateLabel } from './productForm'
@@ -94,6 +95,18 @@ export function VariantBuilder({
   )
 }
 
+const OMNIBUS_EXEMPT_SELECT_VALUES: Record<string, boolean | null> = {
+  inherit: null,
+  yes: true,
+  no: false,
+}
+
+function parseOmnibusExemptSelectValue(value: string): boolean | null | undefined {
+  return Object.prototype.hasOwnProperty.call(OMNIBUS_EXEMPT_SELECT_VALUES, value)
+    ? OMNIBUS_EXEMPT_SELECT_VALUES[value]
+    : undefined
+}
+
 export function VariantBasicsSection({ values, setValue, errors }: VariantSectionBaseProps) {
   const t = useT()
   return (
@@ -157,6 +170,41 @@ export function VariantBasicsSection({ values, setValue, errors }: VariantSectio
             )}
           </p>
           {errors.gtinType ? <p className="text-xs text-status-error-text">{errors.gtinType}</p> : null}
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="catalog-variant-omnibus-exempt">
+            {t('catalog.variants.form.omnibusExemptLabel', 'Omnibus perishable exemption')}
+          </Label>
+          <Select
+            value={values.omnibusExempt === null || values.omnibusExempt === undefined ? 'inherit' : values.omnibusExempt ? 'yes' : 'no'}
+            onValueChange={(value) => {
+              const next = parseOmnibusExemptSelectValue(value)
+              if (next === undefined) return
+              setValue('omnibusExempt', next)
+            }}
+          >
+            <SelectTrigger id="catalog-variant-omnibus-exempt">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="inherit">
+                {t('catalog.variants.form.omnibusExemptInherit', 'Inherit from product')}
+              </SelectItem>
+              <SelectItem value="yes">
+                {t('catalog.variants.form.omnibusExemptYes', 'Exempt (perishable)')}
+              </SelectItem>
+              <SelectItem value="no">
+                {t('catalog.variants.form.omnibusExemptNo', 'Not exempt')}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-muted-foreground">
+            {t(
+              'catalog.variants.form.omnibusExemptHint',
+              'Art. 6a(3). Only takes effect on channels whose perishable-goods rule is set to exempt or last price.',
+            )}
+          </p>
+          {errors.omnibusExempt ? <p className="text-xs text-status-error-text">{errors.omnibusExempt}</p> : null}
         </div>
         <div className="space-y-2">
           <Label htmlFor="catalog-variant-hs-code">
@@ -445,16 +493,14 @@ export function VariantPricesSection({
                     </p>
                   </div>
                 </div>
-                <Input
+                <VariantPriceInput
                   id={inputId}
                   className="mt-3"
-                  inputMode="decimal"
+                  amount={draft?.amount ?? ''}
+                  currencyCode={draft?.currencyCode || kind.currencyCode}
                   aria-invalid={priceError ? true : undefined}
                   aria-describedby={priceError ? `${inputId}-error` : undefined}
-                  value={draft?.amount ?? ''}
-                  onInput={(event) => updatePrice(kind.id, { amount: event.currentTarget.value })}
-                  onChange={(event) => updatePrice(kind.id, { amount: event.target.value })}
-                  placeholder="0.00"
+                  onAmountChange={(amount) => updatePrice(kind.id, { amount })}
                 />
                 {priceError ? (
                   <p id={`${inputId}-error`} role="alert" className="mt-1 text-xs text-status-error-text">{priceError}</p>

@@ -258,4 +258,50 @@ describe('runOutputPipeline', () => {
     expect(normalizeToolName('customers__get_deal')).toBe('customers.get_deal')
     expect(normalizeToolName('customers.get_deal')).toBe('customers.get_deal')
   })
+
+  it('passes toolCalls and citableSources through the pipeline to evidence_quote rules', async () => {
+    const toolQuoteRule = quoteRule('doc-quotes', {
+      source: {
+        fromToolResult: {
+          tools: ['attachments.get_document_sections'],
+          items: 'items[*]',
+          text: 'content',
+        },
+      },
+    })
+    const rawObject = deepFreeze(envelope(['deliver within 30 days', 'invented clause']))
+    const result = await runOutputPipeline(
+      buildArgs({
+        rawObject,
+        input: { attachmentId: 'att-1' },
+        entry: { schema, integrity: [toolQuoteRule] },
+        toolCalls: [
+          {
+            toolName: 'attachments__get_document_sections',
+            args: { attachmentId: 'att-1' },
+            result: { items: [{ id: 's1', content: CONTENT }] },
+          },
+        ],
+      }),
+    )
+    expect(result.changed).toBe(true)
+    expect(result.finalOutput).toEqual(envelope(['deliver within 30 days']))
+    expect(result.rawOutput).toBe(rawObject)
+
+    const citableQuoteRule = quoteRule('ctx-quotes', {
+      source: { fromCitableSources: { sourceKinds: ['document'] } },
+    })
+    const citableResult = await runOutputPipeline(
+      buildArgs({
+        rawObject: envelope(['deliver within 30 days']),
+        input: {},
+        entry: { schema, integrity: [citableQuoteRule] },
+        citableSources: [
+          { sourceKind: 'document', sourceRef: 'doc-1', locator: 'p. 1', score: 1, text: CONTENT },
+        ],
+      }),
+    )
+    expect(citableResult.verdict.result).toBe('pass')
+    expect(citableResult.changed).toBe(false)
+  })
 })

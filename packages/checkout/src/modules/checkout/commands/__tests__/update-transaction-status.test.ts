@@ -404,6 +404,16 @@ describe('updateTransactionStatusCommand — unknown transaction', () => {
     })
     expect(em.nativeUpdate).not.toHaveBeenCalled()
   })
+
+  it('a missing transaction is reported with the checkout_transaction_not_found code', async () => {
+    const em = makeMockEm(makeTransaction('processing'), 1)
+    em.findOne.mockResolvedValueOnce(null)
+
+    await expect(runUpdateStatus(em, 'completed')).rejects.toMatchObject({
+      status: 404,
+      body: expect.objectContaining({ code: 'checkout_transaction_not_found' }),
+    })
+  })
 })
 
 describe('updateTransactionStatusCommand — pay-link usage counters', () => {

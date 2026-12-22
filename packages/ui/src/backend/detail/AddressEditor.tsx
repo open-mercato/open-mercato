@@ -94,6 +94,7 @@ type AddressEditorProps<C = unknown> = {
   showPhoneField?: boolean
   addressTypesAdapter?: AddressTypesAdapter<C>
   addressTypesContext?: C
+  children?: React.ReactNode
 }
 
 export function AddressEditor<C = unknown>({
@@ -111,6 +112,7 @@ export function AddressEditor<C = unknown>({
   showPhoneField = false,
   addressTypesAdapter,
   addressTypesContext,
+  children,
 }: AddressEditorProps<C>) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -276,6 +278,7 @@ export function AddressEditor<C = unknown>({
           >
             <SelectTrigger
               className={cn('min-w-0 flex-1', errors.purpose && 'border-status-error-border')}
+              aria-label={label('fields.type', 'Address type')}
               aria-invalid={errors.purpose ? 'true' : undefined}
             >
               <SelectValue
@@ -297,7 +300,15 @@ export function AddressEditor<C = unknown>({
           {addressTypesAdapter?.create ? (
             <Dialog open={typeDialogOpen} onOpenChange={setTypeDialogOpen}>
               <DialogTrigger asChild>
-                <Button type="button" variant="outline" size="icon" className="shrink-0" disabled={disabled}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="shrink-0"
+                  disabled={disabled}
+                  title={label('types.add', 'Add address type')}
+                  aria-label={label('types.add', 'Add address type')}
+                >
                   <Plus className="h-4 w-4" />
                 </Button>
               </DialogTrigger>
@@ -579,6 +590,7 @@ export function AddressEditor<C = unknown>({
           {label('fields.primary', 'Primary address')}
         </label>
       ) : null}
+      {children}
     </div>
   )
 }

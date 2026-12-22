@@ -1,3 +1,4 @@
+import { sql, type RawBuilder } from 'kysely'
 import {
   isSearchFieldBlocklisted,
   resolveSearchConfig,
@@ -5,6 +6,7 @@ import {
 } from '@open-mercato/shared/lib/search/config'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
+import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 
 export type IndexDocumentScope = {
   organizationId?: string | null
@@ -24,6 +26,71 @@ export type IndexCustomFieldValue = {
  * fallback queries. earliest-removal=0.13.0
  */
 export const AGGREGATE_SEARCH_FIELD = 'search_text'
+
+const CUSTOMER_PROFILE_ENTITY_TYPES = new Set([
+  'customers:customer_person_profile',
+  'customers:customer_company_profile',
+])
+
+export function isCustomerProfileEntityType(entityType: string): boolean {
+  return CUSTOMER_PROFILE_ENTITY_TYPES.has(entityType)
+}
+
+export function customerProfileParentActive(profileTable: string): RawBuilder<boolean> {
+  return sql<boolean>`exists (select 1 from ${sql.table('customer_entities')} as ${sql.id('parent_entity')} where ${sql.ref('parent_entity.id')} = ${sql.ref(`${profileTable}.entity_id`)} and ${sql.ref('parent_entity.tenant_id')} = ${sql.ref(`${profileTable}.tenant_id`)} and ${sql.ref('parent_entity.organization_id')} = ${sql.ref(`${profileTable}.organization_id`)} and ${sql.ref('parent_entity.deleted_at')} is null)`
+}
+
+function readScopeId(row: Record<string, unknown>, snakeKey: string, camelKey: string): string | null {
+  const value = row[snakeKey] ?? row[camelKey]
+  if (value === undefined || value === null) return null
+  const normalized = String(value).trim()
+  return normalized.length > 0 ? normalized : null
+}
+
+export type CustomerProfileScope = {
+  tenantId: string | null
+  organizationId: string | null
+}
+
+export function readCustomerProfileScope(row: Record<string, unknown>): CustomerProfileScope {
+  return {
+    tenantId: readScopeId(row, 'tenant_id', 'tenantId'),
+    organizationId: readScopeId(row, 'organization_id', 'organizationId'),
+  }
+}
+
+export function doesCustomerProfileParentMatchScope(
+  profileRow: Record<string, unknown>,
+  parentRow: Record<string, unknown>,
+): boolean {
+  const profileScope = readCustomerProfileScope(profileRow)
+  const parentScope = readCustomerProfileScope(parentRow)
+  if (!profileScope.tenantId || !parentScope.tenantId || profileScope.tenantId !== parentScope.tenantId) {
+    return false
+  }
+  if (!profileScope.organizationId || !parentScope.organizationId || profileScope.organizationId !== parentScope.organizationId) {
+    return false
+  }
+  return true
+}
+
+const VERIFIED_ACTIVE_CUSTOMER_PROFILE_DOCS_KEY = Symbol.for('@open-mercato/query-index/verified-active-customer-profile-docs')
+type VerifiedActiveCustomerProfileGlobals = typeof globalThis & {
+  [VERIFIED_ACTIVE_CUSTOMER_PROFILE_DOCS_KEY]?: WeakSet<Record<string, unknown>>
+}
+
+function verifiedActiveCustomerProfileDocs(): WeakSet<Record<string, unknown>> {
+  const globals = globalThis as VerifiedActiveCustomerProfileGlobals
+  return globals[VERIFIED_ACTIVE_CUSTOMER_PROFILE_DOCS_KEY] ??= new WeakSet<Record<string, unknown>>()
+}
+
+export function markCustomerProfileParentVerifiedActive(doc: Record<string, unknown>): void {
+  verifiedActiveCustomerProfileDocs().add(doc)
+}
+
+export function isCustomerProfileParentVerifiedActive(doc: Record<string, unknown>): boolean {
+  return verifiedActiveCustomerProfileDocs().has(doc)
+}
 
 export function omitCustomerPhoneLookupField(doc: Record<string, unknown>, entityType: string | null | undefined): void {
   if (
@@ -49,7 +116,19 @@ export function omitCustomerLookupHashes(
   omitCustomerPhoneLookupField(filtered, entityType)
   delete filtered.primary_email_hash
   delete filtered.domain_hash
+  delete filtered.relationship_health_hash
   return filtered
+}
+
+export function filterIndexDocumentForStorage(
+  doc: Record<string, unknown>,
+  config: SearchConfig = resolveSearchConfig(),
+): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(doc).filter(([field]) => (
+    field.startsWith('cf:')
+    || field.startsWith('l10n:')
+    || !isSearchFieldBlocklisted(field, null, config)
+  )))
 }
 
 /**
@@ -144,6 +223,10 @@ export function attachAggregateSearchField(
   const seen = new Set<string>()
 
   for (const [field, value] of Object.entries(doc)) {
+    if (isAddressValuesIndexField(entityType, field)) {
+      delete doc[field]
+      continue
+    }
     const values = collectAggregateSearchValues(field, value, entityType, config, guardCiphertext)
     for (const entry of values) {
       const key = entry.toLowerCase()
@@ -207,7 +290,8 @@ export function buildIndexDocument(
   const scopeTenant = normalizeScopeValue(scope.tenantId ?? null)
 
   const grouped = new Map<string, unknown[]>()
-  for (const field of customFieldValues) {
+  const indexableCustomFields = options.entityType && isAddressCustomFieldHost(options.entityType) ? [] : customFieldValues
+  for (const field of indexableCustomFields) {
     const org = normalizeScopeValue(field.organizationId ?? null)
     const tenant = normalizeScopeValue(field.tenantId ?? null)
 

@@ -224,12 +224,20 @@ describe('AO ai-assistant agent run dispatcher', () => {
     await expect(timedOut.dispatcher.runObject(dispatchInput())).rejects.toBeInstanceOf(AgentRunTimeoutError)
   })
 
-  it('rejects on abort without waiting for the run', async () => {
+  it('forwards dispatch.signal as ctx.abortSignal and rejects on abort without waiting for the run', async () => {
     const controller = new AbortController()
     const pending = buildRuntime(() => new Promise(() => undefined))
     const attempt = pending.dispatcher.runObject(dispatchInput({ signal: controller.signal }))
+    await Promise.resolve()
+    expect(pending.calls).toHaveLength(1)
+    expect(pending.calls[0].ctx.abortSignal).toBe(controller.signal)
+
     controller.abort(new Error('caller gave up'))
     await expect(attempt).rejects.toThrow('caller gave up')
+
+    const noSignal = buildRuntime(async () => ({ kind: 'research', data: null }))
+    await noSignal.dispatcher.runObject(dispatchInput())
+    expect(noSignal.calls[0].ctx.abortSignal).toBeUndefined()
 
     const alreadyAborted = buildRuntime(async () => ({ kind: 'research', data: null }))
     await expect(

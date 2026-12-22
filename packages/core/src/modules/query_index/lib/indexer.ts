@@ -1,3 +1,4 @@
+import { isQueryIndexEntityExcluded } from './entity-exclusions'
 import { randomUUID } from 'node:crypto'
 import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -18,6 +19,10 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
+import {
+  getTranslatableFields,
+  getTranslatableFieldsRegistry,
+} from '@open-mercato/shared/lib/localization/translatable-fields'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import {
@@ -26,7 +31,19 @@ import {
   resolveCiphertextGuard,
   resolveEncryptedFieldsForTokenPolicy,
 } from './search-tokens'
-import { attachAggregateSearchField, omitCustomerLookupHashes, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
+import {
+  attachAggregateSearchField,
+  doesCustomerProfileParentMatchScope,
+  filterIndexDocumentForStorage,
+  isCustomerProfileEntityType,
+  isCustomerProfileParentVerifiedActive,
+  markCustomerProfileParentVerifiedActive,
+  omitCustomerLookupHashes,
+  omitCustomerPhoneLookupField,
+  readCustomerProfileScope,
+  rebuildAggregateSearchField,
+} from './document'
+import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { applyIndexDocEnrichers } from './doc-enrichers'
 import {
   createSearchTokenGateQueryEngine,
@@ -87,6 +104,7 @@ async function recordTokenMaintenanceFailure(em: EntityManager, scope: BuildDocP
 }
 
 export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): Promise<Record<string, any> | null> {
+  if (isQueryIndexEntityExcluded(params.entityType)) return null
   const db = params.trx ?? (em as any).getKysely()
   const baseTable = resolveEntityTableName(em, params.entityType)
 
@@ -101,19 +119,20 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
 
   // Attach the core customer entity when indexing customer profiles so search tokens see the combined row
   let parentEntityRow: Record<string, any> | null = null
-  if (params.entityType === 'customers:customer_person_profile' || params.entityType === 'customers:customer_company_profile') {
+  if (isCustomerProfileEntityType(params.entityType)) {
     const entityId = (baseRow as any).entity_id ?? (baseRow as any).entityId
-    if (entityId) {
-      const entityRow = await db
-        .selectFrom('customer_entities' as any)
-        .selectAll()
-        .where('id' as any, '=', entityId)
-        .executeTakeFirst() as Record<string, any> | undefined
-      if (entityRow) {
-        docSources.push(entityRow)
-        parentEntityRow = entityRow
-      }
-    }
+    const profileScope = readCustomerProfileScope(baseRow)
+    if (!entityId || !profileScope.tenantId || !profileScope.organizationId) return null
+    const entityRow = await db
+      .selectFrom('customer_entities' as any)
+      .selectAll()
+      .where('id' as any, '=', entityId)
+      .where('tenant_id' as any, '=', profileScope.tenantId)
+      .where('organization_id' as any, '=', profileScope.organizationId)
+      .executeTakeFirst() as Record<string, any> | undefined
+    if (!entityRow || entityRow.deleted_at != null || !doesCustomerProfileParentMatchScope(baseRow, entityRow)) return null
+    docSources.push(entityRow)
+    parentEntityRow = entityRow
   }
   void parentEntityRow
 
@@ -121,7 +140,9 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
   let doc: Record<string, any> = {}
   docSources.push(baseRow)
   for (const source of docSources) {
-    for (const [k, v] of Object.entries(source)) doc[k] = v
+    for (const [k, v] of Object.entries(source)) {
+      if (!isAddressValuesIndexField(params.entityType, k)) doc[k] = v
+    }
   }
   omitCustomerPhoneLookupField(doc, params.entityType)
 
@@ -157,7 +178,9 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     cfQuery = cfQuery.where('tenant_id' as any, 'is', null)
   }
 
-  const cfRows = await cfQuery.execute() as Array<Record<string, any>>
+  const cfRows = isAddressCustomFieldHost(params.entityType)
+    ? []
+    : await cfQuery.execute() as Array<Record<string, any>>
 
   const cfMap: Record<string, any[]> = {}
   for (const r of cfRows) {
@@ -335,7 +358,11 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     throw error
   }
 
-  return omitCustomerLookupHashes(doc, params.entityType)
+  const finalDoc = omitCustomerLookupHashes(doc, params.entityType)
+  if (parentEntityRow) {
+    markCustomerProfileParentVerifiedActive(finalDoc)
+  }
+  return finalDoc
 }
 
 export type UpsertIndexResult = {
@@ -344,6 +371,43 @@ export type UpsertIndexResult = {
   wasDeleted: boolean
   created: boolean
   revived: boolean
+  projectionWriteId?: string
+}
+
+// A projection writer and its deferred token pass use separate transactions.
+// Compare the tuple's writing transaction, since newer documents can serialize identically.
+export const projectionWriteIdSelection = sql<string>`xmin::text`.as('projectionWriteId')
+
+export type QueryIndexRefreshLockScope = {
+  entityType: string
+  recordId: string
+  organizationId?: string | null
+  tenantId?: string | null
+}
+
+function supportsRawSqlExecution(executor: unknown): boolean {
+  if (!executor || typeof executor !== 'object') return false
+  const candidate = executor as { getExecutor?: unknown; executeQuery?: unknown }
+  return typeof candidate.getExecutor === 'function' || typeof candidate.executeQuery === 'function'
+}
+
+export function requiresQueryIndexRefreshLock(entityType: string): boolean {
+  const modules = tryGetModules()
+  if (modules && !modules.some((module) => module.id === 'translations')) {
+    return false
+  }
+  const registry = getTranslatableFieldsRegistry()
+  if (Object.keys(registry).length === 0) return true
+  return Boolean(getTranslatableFields(entityType))
+}
+
+export async function acquireQueryIndexRefreshLock(
+  trx: QueryIndexExecutor,
+  scope: QueryIndexRefreshLockScope,
+): Promise<void> {
+  if (!supportsRawSqlExecution(trx)) return
+  const lockKey = `om:qi:refresh:${scope.entityType}:${String(scope.recordId)}:${scope.tenantId ?? ''}:${scope.organizationId ?? ''}`
+  await sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`.execute(trx)
 }
 
 function scopeEntityIndexes<QB extends { where: (...args: any[]) => QB }>(
@@ -359,12 +423,24 @@ function scopeEntityIndexes<QB extends { where: (...args: any[]) => QB }>(
   return chain
 }
 
-export async function upsertIndexRow(
-  em: EntityManager,
-  args: { entityType: string; recordId: string; organizationId?: string | null; tenantId?: string | null; searchTokenDoc?: Record<string, unknown> | null; deferSearchTokens?: boolean; trx?: QueryIndexExecutor }
-): Promise<UpsertIndexResult> {
-  const executor = args.trx ?? (em as any).getKysely()
+type UpsertIndexRowArgs = {
+  entityType: string
+  recordId: string
+  organizationId?: string | null
+  tenantId?: string | null
+  searchTokenDoc?: Record<string, unknown> | null
+  deferSearchTokens?: boolean
+  trx?: QueryIndexExecutor
+  refreshLockHeld?: boolean
+}
 
+async function upsertIndexRowProjection(
+  em: EntityManager,
+  args: UpsertIndexRowArgs,
+  executor: QueryIndexExecutor,
+  callerProvidedTrx: boolean,
+  runTokensOutsideTrx: boolean,
+): Promise<UpsertIndexResult> {
   const existing = await scopeEntityIndexes(
     executor.selectFrom('entity_indexes' as any).select(['id' as any, 'deleted_at' as any]),
     args,
@@ -391,77 +467,83 @@ export async function upsertIndexRow(
           organizationId: args.organizationId ?? null,
           tenantId: args.tenantId ?? null,
           doc: null,
-          trx: args.trx,
+          trx: callerProvidedTrx ? args.trx : undefined,
         })
       } catch (error) {
-        if (args.trx) throw error
+        if (callerProvidedTrx) throw error
         await recordTokenMaintenanceFailure(em, args, error)
       }
     }
-    // Inside a shared transaction (`alwaysConsistent = true`), delete `entity_indexes` before
-    // acquiring the search-token advisory lock to match `upsertIndexRow`'s lock order
-    // (`entity_indexes` -> advisory lock) and prevent AB-BA deadlocks; rollback preserves atomicity.
-    // Outside a transaction, clear tokens first so failed cleanup still leaves the projection for retry.
-    if (args.trx) {
+    if (callerProvidedTrx) {
+      // Inside a shared transaction (`alwaysConsistent = true` or `translationRefresh`), delete
+      // `entity_indexes` before acquiring the search-token advisory lock to match lock order
+      // (`om:qi:refresh` -> `entity_indexes` -> `om:st`) and prevent AB-BA deadlocks.
       await deleteIndexRow()
       await clearTokens()
+    } else if (runTokensOutsideTrx) {
+      await deleteIndexRow()
     } else {
+      // Outside a transaction, clear tokens first so failed cleanup still leaves the projection for retry.
       await clearTokens()
       await deleteIndexRow()
     }
     return { doc: null, existed, wasDeleted, created: false, revived: false }
   }
 
+  const storedDoc = sql`${JSON.stringify(filterIndexDocumentForStorage(doc))}::jsonb`
   const payload = {
     entity_type: args.entityType,
     entity_id: String(args.recordId),
     organization_id: args.organizationId ?? null,
     tenant_id: args.tenantId ?? null,
-    doc: sql`${JSON.stringify(doc)}::jsonb`,
+    doc: storedDoc,
     index_version: 1,
     updated_at: sql`now()`,
     deleted_at: null,
   }
 
   // Prefer modern upsert keyed by coalesced org id when available; fallback to update-then-insert
+  let projectionWriteId: string | undefined
   try {
-    await executor
+    const inserted = await executor
       .insertInto('entity_indexes' as any)
       .values({ ...payload, created_at: sql`now()` } as any)
       .onConflict((oc: any) => oc
         .columns(['entity_type', 'entity_id', 'organization_id_coalesced'])
         .doUpdateSet({
           tenant_id: args.tenantId ?? null,
-          doc: sql`${JSON.stringify(doc)}::jsonb`,
+          doc: storedDoc,
           index_version: 1,
           updated_at: sql`now()`,
           deleted_at: null,
         } as any))
-      .execute()
+      .returning(projectionWriteIdSelection)
+      .executeTakeFirst()
+    projectionWriteId = inserted?.projectionWriteId
   } catch {
     // Fallback for schemas without organization_id_coalesced column/index
     const updated = await scopeEntityIndexes(
       executor.updateTable('entity_indexes' as any).set(payload as any) as any,
       args,
-    ).executeTakeFirst() as { numUpdatedRows?: bigint | number } | undefined
-    if (!updated || Number(updated.numUpdatedRows ?? 0) === 0) {
+    ).returning(projectionWriteIdSelection).executeTakeFirst() as { projectionWriteId: string } | undefined
+    projectionWriteId = updated?.projectionWriteId
+    if (!updated) {
       try {
-        await executor
+        const inserted = await executor
           .insertInto('entity_indexes' as any)
           .values({ ...payload, created_at: sql`now()` } as any)
-          .execute()
+          .returning(projectionWriteIdSelection)
+          .executeTakeFirst()
+        projectionWriteId = inserted?.projectionWriteId
       } catch (error) {
-        if (args.trx) throw error
+        if (callerProvidedTrx || (executor as { isTransaction?: boolean }).isTransaction === true) throw error
       }
     }
   }
 
   const created = !existed
   const revived = existed && wasDeleted
-  // The search-token rebuild (DELETE + chunked INSERT) is the heavy tail of indexing.
-  // Callers that defer it (the upsert subscriber) run `reindexSearchTokensForRecord`
-  // after this projection update and await its completion within the accepted invocation.
-  if (!args.deferSearchTokens) {
+  if (!runTokensOutsideTrx && !args.deferSearchTokens) {
     try {
       await reindexSearchTokensForRecord(em, {
         entityType: args.entityType,
@@ -470,14 +552,72 @@ export async function upsertIndexRow(
         tenantId: args.tenantId ?? null,
         doc,
         searchTokenDoc: args.searchTokenDoc ?? null,
-        trx: args.trx,
+        trx: callerProvidedTrx ? args.trx : undefined,
       })
     } catch (error) {
-      if (args.trx) throw error
+      if (callerProvidedTrx) throw error
       await recordTokenMaintenanceFailure(em, args, error)
     }
   }
-  return { doc, existed, wasDeleted, created, revived }
+  return {
+    doc,
+    existed,
+    wasDeleted,
+    created,
+    revived,
+    ...(projectionWriteId === undefined ? {} : { projectionWriteId }),
+  }
+}
+
+export async function upsertIndexRow(
+  em: EntityManager,
+  args: UpsertIndexRowArgs,
+): Promise<UpsertIndexResult> {
+  const needsRefreshLock = !args.refreshLockHeld && requiresQueryIndexRefreshLock(args.entityType)
+  if (args.trx) {
+    if (needsRefreshLock && (args.trx as { isTransaction?: boolean }).isTransaction === true) {
+      await acquireQueryIndexRefreshLock(args.trx, args)
+    }
+    return upsertIndexRowProjection(em, args, args.trx, true, false)
+  }
+
+  const baseExecutor = em.getKysely<Record<string, Record<string, unknown>>>()
+  const isAmbientTransaction = (baseExecutor as { isTransaction?: boolean } | undefined)?.isTransaction === true
+  if (
+    needsRefreshLock
+    && baseExecutor
+    && !isAmbientTransaction
+    && typeof baseExecutor.transaction === 'function'
+    && supportsRawSqlExecution(baseExecutor)
+  ) {
+    const result = await baseExecutor.transaction().execute(async (trx: QueryIndexExecutor) => {
+      await acquireQueryIndexRefreshLock(trx, args)
+      return upsertIndexRowProjection(em, { ...args, trx, refreshLockHeld: true }, trx, false, true)
+    })
+    // The search-token rebuild (DELETE + chunked INSERT) is the heavy tail of indexing.
+    // Callers that defer it (the upsert subscriber) run `reindexSearchTokensForRecord`
+    // after this projection update and await its completion within the accepted invocation.
+    if (!args.deferSearchTokens) {
+      try {
+        await reindexSearchTokensForRecord(em, {
+          entityType: args.entityType,
+          recordId: args.recordId,
+          organizationId: args.organizationId ?? null,
+          tenantId: args.tenantId ?? null,
+          doc: result.doc,
+          searchTokenDoc: result.doc ? (args.searchTokenDoc ?? null) : undefined,
+        })
+      } catch (error) {
+        await recordTokenMaintenanceFailure(em, args, error)
+      }
+    }
+    return result
+  }
+
+  if (needsRefreshLock && isAmbientTransaction) {
+    await acquireQueryIndexRefreshLock(baseExecutor, args)
+  }
+  return upsertIndexRowProjection(em, args, baseExecutor, false, false)
 }
 
 /**
@@ -499,7 +639,7 @@ export async function reindexSearchTokensForRecord(
   },
 ): Promise<void> {
   const db = args.trx ?? (em as any).getKysely()
-  if (!args.doc) {
+  if (!args.doc || isQueryIndexEntityExcluded(args.entityType)) {
     await deleteSearchTokensForRecord(db, {
       entityType: args.entityType,
       recordId: args.recordId,
@@ -524,6 +664,9 @@ export async function reindexSearchTokensForRecord(
     decryptStatus,
   )
   const guardCiphertext = resolveCiphertextGuard(encryption, decryptStatus)
+  if (isCustomerProfileEntityType(args.entityType) && isCustomerProfileParentVerifiedActive(args.doc)) {
+    markCustomerProfileParentVerifiedActive(tokenDoc)
+  }
   const gates = resolveSearchTokenIndexGates(args.entityType)
   if (gates.length) {
     const allowed = await passesSearchTokenIndexGates(args.entityType, gates, {
@@ -696,7 +839,14 @@ export async function reindexSearchTokensForRecord(
 
 export async function markDeleted(
   em: EntityManager,
-  args: { entityType: string; recordId: string; organizationId?: string | null; tenantId?: string | null; trx?: QueryIndexExecutor }
+  args: {
+    entityType: string
+    recordId: string
+    organizationId?: string | null
+    tenantId?: string | null
+    trx?: QueryIndexExecutor
+    purgeOrphanTokens?: boolean
+  }
 ): Promise<{ wasActive: boolean }> {
   const executor = args.trx ?? (em as any).getKysely()
   const existing = await scopeEntityIndexes(
@@ -706,19 +856,21 @@ export async function markDeleted(
 
   const wasActive = !!existing && existing.deleted_at == null
 
-  if (existing) {
+  const clearTokens = () =>
+    deleteSearchTokensForRecord(executor, {
+      entityType: args.entityType,
+      recordId: args.recordId,
+      organizationId: args.organizationId ?? null,
+      tenantId: args.tenantId ?? null,
+    }, { trx: args.trx })
+  if (!existing) {
+    if (args.purgeOrphanTokens) await clearTokens()
+  } else {
     const deleteIndexRow = () =>
       scopeEntityIndexes(
         executor.deleteFrom('entity_indexes' as any) as any,
         args,
       ).execute()
-    const clearTokens = () =>
-      deleteSearchTokensForRecord(executor, {
-        entityType: args.entityType,
-        recordId: args.recordId,
-        organizationId: args.organizationId ?? null,
-        tenantId: args.tenantId ?? null,
-      }, { trx: args.trx })
     // Inside a shared transaction (`alwaysConsistent = true`), delete `entity_indexes` before
     // acquiring the search-token advisory lock so `markDeleted` matches `upsertIndexRow`'s lock
     // order (`entity_indexes` -> advisory lock) and avoids AB-BA deadlocks. Outside a transaction,

@@ -152,13 +152,13 @@ async function cleanup(request: APIRequestContext, bootstrapToken: string, clien
 }
 
 const test = baseTest.extend<{ replayWorld: ReplayWorld }>({
-  replayWorld: async ({ request }, use) => {
+  replayWorld: async ({ request }, provideFixture) => {
     skipIfUndoTestsDisabled()
     const bootstrapToken = await getAuthToken(request, 'superadmin')
     const world: World = { tenantIds: [], organizationIds: [], roleIds: [], userIds: [], resources: [] }
     await withClient(async (client) => {
       try {
-        await use({ world, bootstrapToken, client })
+        await provideFixture({ world, bootstrapToken, client })
       } finally {
         await withCredentialIsolatedRequest((cleanupRequest) => cleanup(cleanupRequest, bootstrapToken, client, world))
       }

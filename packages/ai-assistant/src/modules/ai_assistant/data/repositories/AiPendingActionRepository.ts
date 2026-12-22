@@ -20,6 +20,13 @@ import {
   type AiPendingActionRecordDiff,
   type AiPendingActionStatus,
 } from '../../lib/pending-action-types'
+import {
+  AiPendingActionExecutionActiveError,
+  isPendingActionExecutionActive,
+  tryFencePendingActionExecutionInTransaction,
+  withPendingActionExecutionLease,
+  type PendingActionExecutionLeaseScope,
+} from '../../lib/pending-action-execution-lease'
 
 export interface AiPendingActionContext {
   tenantId: string
@@ -109,6 +116,13 @@ export interface AiPendingActionSetStatusExtra {
   resolvedByUserId?: string | null
   executionResult?: AiPendingActionExecutionResult | null
   failedRecords?: AiPendingActionFailedRecord[] | null
+  /**
+   * When true and the row is currently in `executing`, require that no live
+   * worker holds the execution lease (in-process or PostgreSQL advisory lock)
+   * before committing the transition; throws {@link AiPendingActionExecutionActiveError}
+   * otherwise.
+   */
+  requireExecutionIdle?: boolean
   /** Optional explicit `now` for deterministic tests. */
   now?: Date
 }
@@ -193,6 +207,7 @@ export class AiPendingActionRepository {
           // `setStatus`, so whoever gets the lock first wins and the other
           // re-reads the resulting state instead of clobbering it.
           lockMode: LockMode.PESSIMISTIC_WRITE,
+          refresh: true,
         },
         {
           tenantId: ctx.tenantId ?? null,
@@ -206,30 +221,13 @@ export class AiPendingActionRepository {
       ) {
         return { row: existing, reused: true }
       }
-      // A `confirmed`/`executing` row represents a mutation that already
-      // ran (or is running). Inserting a fresh row with the same key would
-      // collide with the unique `(tenantId, organizationId,
-      // idempotencyKey)` index — this happens whenever the model repeats
-      // the same tool call with the same arguments after it already
-      // succeeded. Return the existing row instead of inserting; the
-      // caller (`prepareMutation`) uses `reused` to tell the model the
-      // operation already ran rather than re-queuing it.
-      //
-      // This only holds within the row's own dedupe/TTL window
-      // (`now < expiresAt`, per the spec's "within the TTL" dedupe
-      // promise). Outside it, treat the row as stale: a legitimate repeat
-      // of the same arguments later on would otherwise be refused forever,
-      // and a process that died mid-execution would leave every retry
-      // stuck reading a dead `executing` row.
       const isRawToolRow =
         (input.channel ?? 'agent') !== 'agent' && input.agentId === AI_RAW_TOOL_AGENT_ID
-      if (
-        existing &&
-        !isRawToolRow &&
-        (existing.status === 'confirmed' || existing.status === 'executing') &&
-        now.getTime() < existing.expiresAt.getTime()
-      ) {
-        return { row: existing, reused: true }
+      if (existing?.status === 'executing') return { row: existing, reused: true }
+      if (existing?.status === 'confirmed') {
+        const awaitingResult = existing.executionResult == null
+        const withinDedupeWindow = !isRawToolRow && now < existing.expiresAt
+        if (awaitingResult || withinDedupeWindow) return { row: existing, reused: true }
       }
       // A `pending` row that reached this point carries the same key but a
       // DIFFERENT preview, so its approval card showed a diff that would no
@@ -240,7 +238,7 @@ export class AiPendingActionRepository {
       // second approval) while keeping the row readable for card history.
       //
       // A terminal (`failed`/`cancelled`/`expired`) row, or a stale
-      // `confirmed`/`executing` row past its dedupe window, would also
+      // completed row past its dedupe window, would also
       // collide on the same unique index when we insert a fresh one with
       // the same key — which happens whenever the operator clicks "Fix
       // with AI" and the model retries the SAME tool with the SAME args,
@@ -450,8 +448,17 @@ export class AiPendingActionRepository {
         return existing
       }
       const allowed = AI_PENDING_ACTION_ALLOWED_TRANSITIONS[existing.status] ?? []
-      if (!allowed.includes(nextStatus)) {
+      if (!allowed.includes(nextStatus) || (nextStatus === 'executing' && existing.executionResult != null)) {
         throw new AiPendingActionStateError(existing.status, nextStatus)
+      }
+      if (extra?.requireExecutionIdle === true && existing.status === 'executing') {
+        const fenced = await tryFencePendingActionExecutionInTransaction(
+          tx as unknown as EntityManager,
+          { tenantId: ctx.tenantId, pendingActionId: id },
+        )
+        if (!fenced) {
+          throw new AiPendingActionExecutionActiveError(id)
+        }
       }
       const now = extra?.now ?? new Date()
       existing.status = nextStatus
@@ -477,6 +484,19 @@ export class AiPendingActionRepository {
       await tx.persist(existing).flush()
       return existing
     })
+  }
+
+  async withExecutionLease<T>(
+    scope: PendingActionExecutionLeaseScope,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    return withPendingActionExecutionLease(this.em, scope, fn)
+  }
+
+  async isExecutionActive(
+    scope: PendingActionExecutionLeaseScope,
+  ): Promise<boolean> {
+    return isPendingActionExecutionActive(this.em, scope)
   }
 
   async listExpired(

@@ -1,9 +1,11 @@
 "use client";
 
-import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+import { useCatalogCommercialLookups } from "@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups";
+import { ErrorMessage } from "@open-mercato/ui/backend/detail";
+import { InboxActionHandoff, type InboxFormDraft } from "@open-mercato/core/helpers/inbox/InboxActionHandoff";
 import * as React from "react";
 import { extensionPoints } from "@open-mercato/core/modules/catalog/extension-points";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Page, PageBody } from "@open-mercato/ui/backend/Page";
 import {
   CrudForm,
@@ -59,7 +61,6 @@ import {
   type VariantDraft,
   type ProductFormValues,
   type ProductUnitConversionDraft,
-  type ProductUnitPriceReferenceUnit,
   type ProductUnitRoundingMode,
   buildLocaleAwareProductFormSchema,
   createInitialProductFormValues,
@@ -88,10 +89,12 @@ import {
 } from "@open-mercato/core/modules/attachments/lib/imageUrls";
 import { ProductUomSection } from "@open-mercato/core/modules/catalog/components/products/ProductUomSection";
 import { ProductComplianceSection } from "@open-mercato/core/modules/catalog/components/products/ProductComplianceSection";
-import { canonicalizeUnitCode } from "@open-mercato/core/modules/catalog/lib/unitCodes";
+import {
+  canonicalizeUnitCode,
+  isValidReferenceUnitCode,
+} from "@open-mercato/core/modules/catalog/lib/unitCodes";
 import { validateCatalogPriceAmountInput } from "@open-mercato/core/modules/catalog/lib/priceValidation";
 import {
-  UNIT_PRICE_REFERENCE_UNITS,
   toTrimmedOrNull,
   parseNumericInput,
   toPositiveNumberOrNull,
@@ -100,6 +103,7 @@ import {
   type ProductUnitConversionInput,
 } from "@open-mercato/core/modules/catalog/components/products/productFormUtils";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { transferDraftMedia } from "@open-mercato/core/modules/catalog/components/products/mediaTransfer";
 
 const logger = createLogger('catalog')
@@ -179,6 +183,8 @@ const STEP_FIELD_MATCHERS: Record<
     matchField("orderQtyIncrement"),
     matchField("requiresShipping"),
     matchField("isQuoteOnly"),
+    matchField("omnibusExempt"),
+    matchField("firstListedAt"),
     matchField("seoTitle"),
     matchField("seoDescription"),
     matchField("canonicalUrl"),
@@ -213,24 +219,6 @@ function resolveBooleanFlag(value: unknown): boolean {
 }
 
 
-interface InboxProductDraft {
-  actionId: string;
-  proposalId: string;
-  payload: Record<string, unknown>;
-}
-
-function readInboxProductDraft(): InboxProductDraft | null {
-  try {
-    const raw = sessionStorage.getItem("inbox_ops.productDraft");
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as InboxProductDraft;
-    if (!parsed.actionId || !parsed.proposalId || !parsed.payload) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 type VariantPriceEdits = Map<string, Map<string, string>>;
 
 function applyVariantPriceEdits(variants: VariantDraft[], edits: VariantPriceEdits): VariantDraft[] {
@@ -250,21 +238,22 @@ function applyVariantPriceEdits(variants: VariantDraft[], edits: VariantPriceEdi
 }
 
 export default function CreateCatalogProductPage() {
+  return (
+    <InboxActionHandoff kind="product">
+      {(draft) => <CreateProduct inboxDraft={draft} />}
+    </InboxActionHandoff>
+  );
+}
+
+function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
   const t = useT();
+  const { taxRatesPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups();
   const locale = useLocale();
   const productFormTypedSchema = React.useMemo(
     () => buildLocaleAwareProductFormSchema(locale),
     [locale],
   );
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const inboxEnabled = useModuleEnabled("inbox_ops")
-  const fromInboxAction = inboxEnabled === false ? null : searchParams.get("fromInboxAction");
-
-  const inboxDraft = React.useMemo<InboxProductDraft | null>(() => {
-    if (!fromInboxAction) return null;
-    return readInboxProductDraft();
-  }, [fromInboxAction]);
 
   const initialValuesRef = React.useRef<ProductFormValues | null>(null);
   const variantPriceEditsRef = React.useRef<VariantPriceEdits>(new Map());
@@ -277,6 +266,7 @@ export default function CreateCatalogProductPage() {
     if (inboxDraft?.payload) {
       const p = inboxDraft.payload;
       if (typeof p.title === "string" && p.title.trim()) initial.title = p.title.trim();
+      if (typeof p.sku === "string" && p.sku.trim()) initial.sku = p.sku.trim();
       if (typeof p.description === "string" && p.description.trim()) initial.description = p.description.trim();
     }
     initialValuesRef.current = initial;
@@ -309,11 +299,12 @@ export default function CreateCatalogProductPage() {
   }, [t]);
 
   React.useEffect(() => {
+    if (!taxRatesPath) return;
     const loadTaxRates = async () => {
       try {
         const payload = await readApiResultOrThrow<{
           items?: Array<Record<string, unknown>>;
-        }>("/api/sales/tax-rates?pageSize=100", undefined, {
+        }>(`${taxRatesPath}?pageSize=100`, undefined, {
           errorMessage: t(
             "catalog.products.create.taxRates.error",
             "Failed to load tax rates.",
@@ -350,12 +341,13 @@ export default function CreateCatalogProductPage() {
           }),
         );
       } catch (err) {
-        logger.error('sales.tax-rates.fetch failed', { err });
+        logger.error('catalog.tax-rates.fetch failed', { err });
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.tax_rates_fetch_failed' })
         setTaxRates([]);
       }
     };
     loadTaxRates().catch(() => {});
-  }, [t]);
+  }, [t, taxRatesPath]);
 
   const groups = React.useMemo<CrudFormGroup[]>(
     () => [
@@ -409,6 +401,10 @@ export default function CreateCatalogProductPage() {
     <Page>
       <PageBody>
         <CrudForm<ProductFormValues>
+          isLoading={lookupLoading}
+          loadingMessage={t("catalog.commercialLookups.loading")}
+          readOnly={Boolean(lookupLoading || lookupError)}
+          contentHeader={lookupError ? <ErrorMessage label={t("catalog.commercialLookups.error")} /> : undefined}
           title={t("catalog.products.create.title", "Create product")}
           titleHeadingLevel={1}
           backHref="/backend/catalog/products"
@@ -559,9 +555,7 @@ export default function CreateCatalogProductPage() {
             if (unitPriceEnabled) {
               if (
                 !unitPriceReferenceUnit ||
-                !UNIT_PRICE_REFERENCE_UNITS.has(
-                  unitPriceReferenceUnit as ProductUnitPriceReferenceUnit,
-                )
+                !isValidReferenceUnitCode(unitPriceReferenceUnit)
               ) {
                 const message = t(
                   "catalog.products.unitPrice.errors.referenceUnit",
@@ -610,7 +604,7 @@ export default function CreateCatalogProductPage() {
               unitPriceBaseQuantity: unitPriceEnabled
                 ? unitPriceBaseQuantity
                 : undefined,
-              ...buildComplianceProductPayload(formValues),
+              ...buildComplianceProductPayload(formValues, initialValuesRef.current?.firstListedAt),
             };
             if (optionSchemaDefinition) {
               productPayload.optionSchema = optionSchemaDefinition;
@@ -710,6 +704,7 @@ export default function CreateCatalogProductPage() {
               }
             }
 
+            await inboxDraft?.beforeCreate();
             const cleanupState: {
               productId: string | null;
               variantIds: string[];
@@ -815,31 +810,8 @@ export default function CreateCatalogProductPage() {
                 });
               }
 
-              if (inboxDraft) {
-                try {
-                  sessionStorage.removeItem("inbox_ops.productDraft");
-                } catch { /* ignore */ }
-                try {
-                  await apiCall(
-                    `/api/inbox_ops/proposals/${inboxDraft.proposalId}/actions/${inboxDraft.actionId}/complete`,
-                    {
-                      method: "PATCH",
-                      body: JSON.stringify({
-                        createdEntityId: productId,
-                        createdEntityType: "catalog_product",
-                      }),
-                    },
-                  );
-                } catch {
-                  flash(
-                    t(
-                      "inbox_ops.flash.complete_failed",
-                      "Product created but failed to update inbox action status.",
-                    ),
-                    "warning",
-                  );
-                }
-              }
+              // A link failure leaves a complete product. Never run create cleanup or create it again.
+              if (inboxDraft && !(await inboxDraft.complete(productId))) return;
 
               if (mediaTransfer.failedCount > 0) {
                 flash(
@@ -860,17 +832,16 @@ export default function CreateCatalogProductPage() {
                 );
               }
               if (inboxDraft) {
-                router.push(
-                  `/backend/inbox-ops/proposals/${encodeURIComponent(inboxDraft.proposalId)}`,
-                );
+                router.push(inboxDraft.proposalHref);
               } else {
                 router.push(`/backend/catalog/products/${productId}`);
               }
             } catch (err) {
-              await cleanupFailedProduct(
+              const rolledBack = await cleanupFailedProduct(
                 cleanupState.productId,
                 cleanupState.variantIds,
               );
+              await inboxDraft?.createFailed(err, rolledBack);
               throw err;
             }
           }}
@@ -883,7 +854,7 @@ export default function CreateCatalogProductPage() {
 async function cleanupFailedProduct(
   productId: string | null,
   variantIds: string[],
-): Promise<void> {
+): Promise<boolean | undefined> {
   if (!productId && variantIds.length === 0) return;
   if (variantIds.length) {
     const variantDeletes = variantIds.map((variantId) =>
@@ -894,9 +865,10 @@ async function cleanupFailedProduct(
     await Promise.allSettled(variantDeletes);
   }
   if (productId) {
-    await apiCall(`/api/catalog/products?id=${encodeURIComponent(productId)}`, {
+    const result = await apiCall(`/api/catalog/products?id=${encodeURIComponent(productId)}`, {
       method: "DELETE",
     }).catch(() => null);
+    return result?.ok === true;
   }
 }
 
@@ -1363,7 +1335,7 @@ function ProductBuilder({
 
   return (
     <div className="space-y-6">
-      <nav className="flex flex-wrap gap-x-6 gap-y-2 border-b pb-2 text-sm font-medium">
+      <nav className="flex flex-wrap gap-x-6 gap-y-2 border-b pb-2 text-sm font-medium scroll-mt-20 scroll-mb-6">
         {steps.map((step, index) => (
           <Button
             key={step}
@@ -1371,7 +1343,7 @@ function ProductBuilder({
             variant="ghost"
             size="sm"
             className={cn(
-              "relative h-auto rounded-none px-0 py-1 pb-2 font-medium",
+              "relative h-auto rounded-none px-0 py-1 pb-2 font-medium scroll-mt-20 scroll-mb-6",
               currentStep === index
                 ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground",
@@ -1637,7 +1609,7 @@ function ProductBuilder({
               onValueChange={(next) => markDefaultVariant(next)}
             >
             <div className="relative w-full overflow-x-auto">
-              <table className="w-full min-w-[900px] table-fixed border-collapse text-sm">
+              <table className="w-full min-w-5xl table-auto border-collapse text-sm">
                 <thead className="bg-muted/50">
                   <tr>
                     <th className="px-3 py-2 text-left">
@@ -1659,7 +1631,7 @@ function ProductBuilder({
                       )}
                     </th>
                     {priceKinds.map((kind) => (
-                      <th key={kind.id} className="px-3 py-2 text-left">
+                      <th key={kind.id} className="min-w-48 px-3 py-2 text-left">
                         <div className="flex flex-col gap-1">
                           <div className="flex items-center gap-1">
                             <span>
@@ -1811,11 +1783,12 @@ function ProductBuilder({
                       {priceKinds.map((kind) => (
                         <td key={kind.id} className="px-3 py-2">
                           <div className="flex items-center gap-2">
-                            <span className="text-xs text-muted-foreground">
+                            <span className="shrink-0 text-xs text-muted-foreground">
                               {kind.currencyCode ?? "—"}
                             </span>
                             <VariantPriceInput
                               amount={variant.prices?.[kind.id]?.amount ?? ""}
+                              currencyCode={kind.currencyCode}
                               onAmountChange={(amount) =>
                                 setVariantPrice(variant.id, kind.id, amount)
                               }
@@ -1930,6 +1903,7 @@ function ProductMetaSection({
   taxRates,
 }: ProductMetaSectionProps) {
   const t = useT();
+  const { taxSettingsHref } = useCatalogCommercialLookups();
   const handleValue = typeof values.handle === "string" ? values.handle : "";
   const titleSource = typeof values.title === "string" ? values.title : "";
   const autoHandleEnabledRef = React.useRef(handleValue.trim().length === 0);
@@ -2026,7 +2000,7 @@ function ProductMetaSection({
         <p className="text-xs text-muted-foreground">
           {t(
             "catalog.products.create.skuHelp",
-            "Unique product identifier. Letters, numbers, hyphens, underscores, periods.",
+            "Unique product identifier. Any characters except tabs, line breaks, and other control characters.",
           )}
         </p>
         {errors.sku ? (
@@ -2078,33 +2052,35 @@ function ProductMetaSection({
           <Label>
             {t("catalog.products.create.taxRates.label", "Tax class")}
           </Label>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={() => {
-              if (typeof window !== "undefined") {
-                window.open(
-                  "/backend/config/sales?section=tax-rates",
-                  "_blank",
-                  "noopener,noreferrer",
-                );
-              }
-            }}
-            title={t(
-              "catalog.products.create.taxRates.manage",
-              "Manage tax classes",
-            )}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <Settings className="h-4 w-4" />
-            <span className="sr-only">
-              {t(
+          {taxSettingsHref ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => {
+                if (typeof window !== "undefined") {
+                  window.open(
+                    taxSettingsHref,
+                    "_blank",
+                    "noopener,noreferrer",
+                  );
+                }
+              }}
+              title={t(
                 "catalog.products.create.taxRates.manage",
                 "Manage tax classes",
               )}
-            </span>
-          </Button>
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <Settings className="h-4 w-4" />
+              <span className="sr-only">
+                {t(
+                  "catalog.products.create.taxRates.manage",
+                  "Manage tax classes",
+                )}
+              </span>
+            </Button>
+          ) : null}
         </div>
         <Select
           value={values.taxRateId || undefined}

@@ -9,11 +9,13 @@ import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { AgentIoDrawer } from './AgentIoDrawer'
 import { agentAvatarIcon } from './agentChips'
 import { useAgentIconMap } from './useAgentIcons'
 import { mapProposal, mapRun, formatConfidence, type ProposalView, type RunView } from './types'
 import { dispositionLabelKey, dispositionVariant, ConfidenceFaceValue } from './cockpitStatus'
+import { IllustratedEmptyState } from './IllustratedEmptyState'
 
 type ProposalsResponse = { items?: Array<Record<string, unknown>> }
 type RunsResponse = { items?: Array<Record<string, unknown>> }
@@ -31,6 +33,7 @@ export type AgentTimelineProps = {
  */
 export function AgentTimeline({ workflowInstanceId }: AgentTimelineProps) {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
   const agentIcons = useAgentIconMap()
   const [proposals, setProposals] = React.useState<ProposalView[]>([])
   const [runs, setRuns] = React.useState<Record<string, RunView>>({})
@@ -44,6 +47,10 @@ export function AgentTimeline({ workflowInstanceId }: AgentTimelineProps) {
     async function load() {
       setIsLoading(true)
       setError(null)
+      setProposals([])
+      setRuns({})
+      setDrawerOpen(false)
+      setDrawerRun(null)
       try {
         const call = await apiCall<ProposalsResponse>(
           `/api/agent_orchestrator/proposals?workflowInstanceId=${encodeURIComponent(workflowInstanceId)}&pageSize=100`,
@@ -94,7 +101,7 @@ export function AgentTimeline({ workflowInstanceId }: AgentTimelineProps) {
     return () => {
       cancelled = true
     }
-  }, [workflowInstanceId, t])
+  }, [workflowInstanceId, t, scopeVersion])
 
   const openDrawer = React.useCallback((run: RunView | null) => {
     setDrawerRun(run)
@@ -110,7 +117,7 @@ export function AgentTimeline({ workflowInstanceId }: AgentTimelineProps) {
       ) : error ? (
         <ErrorMessage label={error} />
       ) : proposals.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('agent_orchestrator.timeline.empty')}</p>
+        <IllustratedEmptyState compact kind="mercato-messages" title={t('agent_orchestrator.timeline.empty')} />
       ) : (
         <ul className="space-y-3">
           {proposals.map((proposal) => {

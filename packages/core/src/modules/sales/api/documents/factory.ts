@@ -1,12 +1,27 @@
 import { z } from 'zod'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { splitCustomFieldPayload, extractAllCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-fields'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { E } from '#generated/entities.ids.generated'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { SalesOrder, SalesQuote } from '../../data/entities'
-import { SalesChannel, SalesDocumentTagAssignment } from '../../data/entities'
+import {
+  SalesChannel,
+  SalesDocumentTagAssignment,
+  SalesOrderRecurrence,
+  SalesQuoteRecurrence,
+} from '../../data/entities'
+import {
+  snapshotOrderRecurrence,
+  snapshotQuoteRecurrence,
+  toRecurrenceResponse,
+  type OrderRecurrenceSnapshot,
+  type QuoteRecurrenceSnapshot,
+} from '../../lib/recurrenceStore'
+import { SALES_ORDER_RECURRENCE_STATUSES, SALES_RECURRENCE_FREQUENCIES } from '../../lib/recurrence'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   ORDER_PAYMENT_LEDGER_FIELDS,
@@ -28,6 +43,8 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUuidListParam, parseIdsParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { readDocumentEmail } from '../../lib/documentEmail'
+import { addressCustomValuesSchema, loadAddressCustomFieldDefinitions } from '@open-mercato/core/modules/entities/lib/addressCustomFields'
+import { serializePrimaryAddressValues } from '../../lib/addressCustomValues'
 
 type DocumentKind = 'order' | 'quote'
 
@@ -43,11 +60,22 @@ type DocumentBinding = {
   viewFeature: string
 }
 
-type DocumentCreateResult = {
+type DocumentRecurrenceResult = {
+  recurrence?: OrderRecurrenceSnapshot | QuoteRecurrenceSnapshot | null
+  recurrenceLocked?: boolean
+}
+
+type DocumentCreateResult = DocumentRecurrenceResult & {
   orderId?: string
   quoteId?: string
   id?: string
   warnings?: OrderPaymentLedgerWarning[]
+  duplicate?: boolean
+}
+
+function mapWriteRecurrence(result?: DocumentRecurrenceResult | null) {
+  const recurrence = toRecurrenceResponse(result?.recurrence ?? null)
+  return recurrence ? { ...recurrence, locked: result?.recurrenceLocked ?? false } : null
 }
 
 const rawBodySchema = z.object({}).passthrough()
@@ -90,6 +118,8 @@ const listSchema = z
     pageSize: z.coerce.number().min(1).max(100).default(50),
     search: z.string().optional(),
     id: z.string().uuid().optional(),
+    exactOrganizationId: z.string().uuid().optional(),
+    exactTenantId: z.string().uuid().optional(),
     customerId: z.string().uuid().optional(),
     channelId: z.string().uuid().optional(),
     channelIds: z
@@ -110,6 +140,8 @@ const listSchema = z
     totalNetMax: z.coerce.number().optional(),
     totalGrossMin: z.coerce.number().optional(),
     totalGrossMax: z.coerce.number().optional(),
+    placedAtFrom: z.string().date().optional(),
+    placedAtTo: z.string().date().optional(),
     dateFrom: z.string().optional(),
     dateTo: z.string().optional(),
     tagIds: z
@@ -130,6 +162,8 @@ type ListQuery = z.infer<typeof listSchema>
 function buildFilters(query: ListQuery, numberColumn: string, kind: DocumentKind) {
   const filters: Record<string, unknown> = {}
   if (query.id) filters.id = { $eq: query.id }
+  if (query.exactOrganizationId) filters.organization_id = { $eq: query.exactOrganizationId }
+  if (query.exactTenantId) filters.tenant_id = { $eq: query.exactTenantId }
   if (query.search && query.search.trim().length > 0) {
     const term = buildIlikeTerm(query.search.trim())
     filters[numberColumn] = { $ilike: term }
@@ -185,6 +219,12 @@ function buildFilters(query: ListQuery, numberColumn: string, kind: DocumentKind
   }
   if (Object.keys(dateRange).length) {
     filters.created_at = dateRange
+  }
+  if (kind === 'order' && (query.placedAtFrom || query.placedAtTo)) {
+    filters.placed_at = {
+      ...(query.placedAtFrom ? { $gte: new Date(query.placedAtFrom + 'T00:00:00.000Z') } : {}),
+      ...(query.placedAtTo ? { $lte: new Date(query.placedAtTo + 'T23:59:59.999Z') } : {}),
+    }
   }
   const tagIds = splitIdListParam(query.tagIds)
   if (parseBooleanToken(query.tagIdsEmpty) === true) {
@@ -257,6 +297,28 @@ const mapUpdateResponse = (entity: any) => {
   }
 }
 
+function listOrganizationIds(ctx: Pick<CrudCtx, 'organizationIds' | 'selectedOrganizationId'> | null | undefined): string[] {
+  if (Array.isArray(ctx?.organizationIds) && ctx.organizationIds.length) {
+    return ctx.organizationIds.filter((value): value is string => !!value)
+  }
+  return ctx?.selectedOrganizationId ? [ctx.selectedOrganizationId] : []
+}
+
+const resolveEnrichmentTenantScope = <TWhere extends Record<string, unknown>>(
+  baseWhere: TWhere,
+  ctx: Partial<Pick<CrudCtx, 'auth' | 'organizationScope'>> | null | undefined,
+) => {
+  const auth = ctx?.auth
+  const scopedTenantId =
+    auth?.isSuperAdmin === true && !auth.tenantId && ctx?.organizationScope?.tenantId
+      ? ctx.organizationScope.tenantId
+      : auth?.tenantId
+  return resolveDetailTenantScope(baseWhere, {
+    tenantId: scopedTenantId ?? null,
+    isSuperAdmin: auth?.isSuperAdmin === true,
+  })
+}
+
 const attachTags = async (payload: any, ctx: any) => {
   const items = Array.isArray(payload?.items) ? (payload.items as Array<Record<string, any>>) : []
   if (!items.length) return
@@ -266,21 +328,17 @@ const attachTags = async (payload: any, ctx: any) => {
   if (!ids.length) return
   const em = ctx?.container?.resolve ? (ctx.container.resolve('em') as any) : null
   if (!em) return
-  const where: Record<string, unknown> = {
+  const baseWhere: Record<string, unknown> = {
     documentId: { $in: ids },
     documentKind: ctx?.bindingKind ?? null,
   }
-  if (ctx?.auth?.tenantId) where.tenantId = ctx.auth.tenantId
-  const orgIds =
-    Array.isArray(ctx?.organizationIds) && ctx.organizationIds.length
-      ? ctx.organizationIds.filter((val: string | null) => !!val)
-      : ctx?.selectedOrganizationId
-        ? [ctx.selectedOrganizationId]
-        : []
-  if (orgIds.length) where.organizationId = { $in: orgIds }
+  const orgIds = listOrganizationIds(ctx)
+  if (orgIds.length) baseWhere.organizationId = { $in: orgIds }
+  const tenantScope = resolveEnrichmentTenantScope(baseWhere, ctx)
+  if (!tenantScope.allowed) return
   const assignments = await em.find(
     SalesDocumentTagAssignment,
-    where,
+    tenantScope.where,
     { populate: ['tag'] },
   )
   const grouped = new Map<string, Array<{ id: string; label: string; color: string | null }>>()
@@ -302,6 +360,68 @@ const attachTags = async (payload: any, ctx: any) => {
     if (!id) return
     const list = grouped.get(id)
     if (list) item.tags = list
+  })
+}
+
+// Runs on the cache-hit path too (like `attachChannelNames`), so a schedule change or a newly
+// issued period is never served stale from the list cache.
+export const attachRecurrences = async (
+  payload: { items?: Array<Record<string, unknown>> },
+  ctx: CrudCtx,
+  kind: DocumentKind,
+) => {
+  const items = Array.isArray(payload?.items) ? payload.items : []
+  const ids = items
+    .map((item) => (item && typeof item.id === 'string' ? item.id : null))
+    .filter((id): id is string => !!id)
+  if (!ids.length) return
+  const em = ctx?.container?.resolve ? (ctx.container.resolve('em') as EntityManager) : null
+  if (!em) return
+  const tenantId = ctx?.auth?.tenantId ?? null
+  if (!tenantId) return
+  const scope = { tenantId, organizationId: ctx?.selectedOrganizationId ?? ctx?.auth?.orgId ?? null }
+  const orgIds = listOrganizationIds(ctx)
+  const scoped = orgIds.length ? { tenantId, organizationId: { $in: orgIds } } : { tenantId }
+  const byDocument = new Map<string, Record<string, unknown>>()
+  if (kind === 'order') {
+    const periodOrders = em.getKysely<{
+      sales_recurring_periods: { order_id: string; tenant_id: string; organization_id: string }
+    }>()
+      .selectFrom('sales_recurring_periods')
+      .select('order_id')
+      .distinct()
+      .where('order_id', 'in', ids)
+      .where('tenant_id', '=', tenantId)
+    const [recurrences, periods] = await Promise.all([
+      findWithDecryption(em, SalesOrderRecurrence, { orderId: { $in: ids }, ...scoped, deletedAt: null }, undefined, scope),
+      (orgIds.length ? periodOrders.where('organization_id', 'in', orgIds) : periodOrders).execute(),
+    ])
+    const invoiced = new Set(periods.map((period) => period.order_id))
+    recurrences.forEach((recurrence) => {
+      const orderId = recurrence.orderId
+      byDocument.set(orderId, {
+        ...toRecurrenceResponse(snapshotOrderRecurrence(recurrence)),
+        locked: invoiced.has(orderId),
+      })
+    })
+  } else {
+    const recurrences = await findWithDecryption(
+      em,
+      SalesQuoteRecurrence,
+      { quote: { $in: ids }, ...scoped },
+      undefined,
+      scope,
+    )
+    recurrences.forEach((recurrence) => {
+      byDocument.set(recurrence.quote.id, {
+        ...toRecurrenceResponse(snapshotQuoteRecurrence(recurrence)),
+        locked: false,
+      })
+    })
+  }
+  items.forEach((item) => {
+    if (!item || typeof item.id !== 'string') return
+    item.recurrence = byDocument.get(item.id) ?? null
   })
 }
 
@@ -328,26 +448,28 @@ export const attachContactEmails = async (
   const metadataById = new Map<string, Record<string, unknown> | null>()
   const em = ctx?.container?.resolve ? (ctx.container.resolve('em') as EntityManager) : null
   if (missingMetadataIds.length && em) {
-    const where: Record<string, unknown> = { id: { $in: missingMetadataIds }, deletedAt: null }
-    if (ctx?.auth?.tenantId) where.tenantId = ctx.auth.tenantId
+    const baseWhere: Record<string, unknown> = { id: { $in: missingMetadataIds }, deletedAt: null }
     const orgIds =
       Array.isArray(ctx?.organizationIds) && ctx.organizationIds.length
         ? ctx.organizationIds.filter((val: string | null) => !!val)
         : ctx?.selectedOrganizationId
           ? [ctx.selectedOrganizationId]
           : []
-    if (orgIds.length) where.organizationId = { $in: orgIds }
-    const records = await findWithDecryption(
-      em,
-      entity as typeof SalesQuote,
-      where as never,
-      { fields: ['id', 'metadata', 'tenantId', 'organizationId'] as never },
-      {
-        tenantId: ctx?.auth?.tenantId ?? null,
-        organizationId: ctx?.selectedOrganizationId ?? ctx?.auth?.orgId ?? null,
-      },
-    )
-    records.forEach((record) => metadataById.set(record.id, normalizeJsonRecord(record.metadata)))
+    if (orgIds.length) baseWhere.organizationId = { $in: orgIds }
+    const tenantScope = resolveEnrichmentTenantScope(baseWhere, ctx)
+    if (tenantScope.allowed) {
+      const records = await findWithDecryption(
+        em,
+        entity as typeof SalesQuote,
+        tenantScope.where as never,
+        { fields: ['id', 'metadata', 'tenantId', 'organizationId'] as never },
+        {
+          tenantId: tenantScope.tenantId,
+          organizationId: ctx?.selectedOrganizationId ?? ctx?.auth?.orgId ?? null,
+        },
+      )
+      records.forEach((record) => metadataById.set(record.id, normalizeJsonRecord(record.metadata)))
+    }
   }
   items.forEach((item) => {
     const metadata = item.metadata
@@ -355,6 +477,31 @@ export const attachContactEmails = async (
       : metadataById.get(item.id as string) ?? null
     item.contactEmail = readDocumentEmail(metadata) ?? snapshotEmail(item)
   })
+}
+
+async function attachPrimaryAddressCustomValues(
+  entity: DocumentBinding['entity'],
+  payload: { items?: Array<Record<string, unknown>> },
+  ctx: CrudCtx & { query?: ListQuery },
+) {
+  if (!ctx.query?.id || ctx.query.format) return
+  const id = ctx.query.id.toLowerCase()
+  const item = payload.items?.find((entry) => entry.id === id)
+  const tenantId = ctx.auth?.tenantId
+  const organizationId = item?.organizationId
+  if (!item || !tenantId || typeof organizationId !== 'string') return
+  const scope = { tenantId, organizationId }
+  const em = ctx.container.resolve<EntityManager>('em')
+  const records = await findWithDecryption(
+    em, entity as typeof SalesQuote,
+    { id, ...scope },
+    { fields: ['id', 'tenantId', 'organizationId', 'addressCustomValues'] },
+    scope,
+  )
+  const values = records[0]?.addressCustomValues
+  if (values == null) return
+  const definitions = await loadAddressCustomFieldDefinitions(em, { ...scope, entityId: E.sales.sales_document_address })
+  Object.assign(item, serializePrimaryAddressValues(values, definitions))
 }
 
 export const attachChannelNames = async (
@@ -374,15 +521,11 @@ export const attachChannelNames = async (
   const em = ctx?.container?.resolve ? (ctx.container.resolve('em') as EntityManager) : null
   if (!em) return
 
-  const where: Record<string, unknown> = { id: { $in: channelIds } }
-  if (ctx?.auth?.tenantId) where.tenantId = ctx.auth.tenantId
-  const orgIds =
-    Array.isArray(ctx?.organizationIds) && ctx.organizationIds.length
-      ? ctx.organizationIds.filter((val: string | null) => !!val)
-      : ctx?.selectedOrganizationId
-        ? [ctx.selectedOrganizationId]
-        : []
-  if (orgIds.length) where.organizationId = { $in: orgIds }
+  const baseWhere: Record<string, unknown> = { id: { $in: channelIds } }
+  const orgIds = listOrganizationIds(ctx)
+  if (orgIds.length) baseWhere.organizationId = { $in: orgIds }
+  const tenantScope = resolveEnrichmentTenantScope(baseWhere, ctx)
+  if (!tenantScope.allowed) return
 
   // Only `name` and `code` are read. Without this projection the query loads the whole channel row,
   // and `sales/encryption.ts` declares eight of its columns encrypted (contact email/phone, the
@@ -391,10 +534,10 @@ export const attachChannelNames = async (
   const channels = await findWithDecryption(
     em,
     SalesChannel,
-    where,
+    tenantScope.where,
     { fields: ['id', 'name', 'code'] },
     {
-      tenantId: ctx?.auth?.tenantId ?? null,
+      tenantId: tenantScope.tenantId,
       organizationId: ctx?.selectedOrganizationId ?? ctx?.auth?.orgId ?? null,
     }
   )
@@ -511,6 +654,7 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
     enrichers: { entityId: binding.entityId },
     list: {
       schema: listSchema,
+      disableListCacheForQuery: (query: ListQuery) => Boolean(query.id),
       entityId: binding.entityId,
       fields: (query: ListQuery) => resolveListFields(query),
       sortFieldMap: buildSortMap(numberColumn, binding.kind),
@@ -617,12 +761,17 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
           const payload = Object.keys(custom).length ? { ...base, customFields: custom } : base
           return withExactDocumentInput(parseScopedCommandInput(createSchema, payload, ctx, translate), payload)
         },
-        response: ({ result }: { result?: DocumentCreateResult | null }) => ({
-          id: result?.orderId ?? result?.quoteId ?? result?.id ?? null,
-          ...(binding.kind === 'order' && Array.isArray(result?.warnings)
-            ? { warnings: result.warnings }
-            : {}),
-        }),
+        response: ({ result }: { result?: DocumentCreateResult | null }) => {
+          const recurrence = mapWriteRecurrence(result)
+          return {
+            id: result?.orderId ?? result?.quoteId ?? result?.id ?? null,
+            ...(recurrence ? { recurrence } : {}),
+            ...(binding.kind === 'order' && Array.isArray(result?.warnings)
+              ? { warnings: result.warnings }
+              : {}),
+            ...(result?.duplicate ? { duplicate: true } : {}),
+          }
+        },
         status: 201,
       },
       update: {
@@ -634,8 +783,10 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
           const payload = Object.keys(custom).length ? { ...base, customFields: custom } : base
           return withExactDocumentInput(parseScopedCommandInput(documentUpdateSchema, payload, ctx, translate), payload)
         },
-        response: ({ result }: { result: any }) =>
-          mapUpdateResponse((result as any)?.order ?? (result as any)?.quote ?? result),
+        response: ({ result }: { result: (DocumentRecurrenceResult & { order?: SalesOrder; quote?: SalesQuote }) | null }) => ({
+          ...mapUpdateResponse(result?.order ?? result?.quote ?? result),
+          recurrence: mapWriteRecurrence(result),
+        }),
       },
       delete: {
         commandId: binding.deleteCommandId,
@@ -649,14 +800,72 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
       },
     },
     hooks: {
-      afterList: async (payload: any, ctx: CrudCtx) => {
+      afterList: async (
+        payload: { items?: Array<Record<string, unknown>> },
+        ctx: CrudCtx & { query?: ListQuery },
+      ) => {
         await attachTags(payload, { ...ctx, bindingKind: binding.kind })
         await attachChannelNames(payload, ctx)
+        await attachRecurrences(payload, ctx, binding.kind)
         await attachContactEmails(binding.entity, payload, ctx)
+        await attachPrimaryAddressCustomValues(binding.entity, payload, ctx)
+        const documentId = ctx.query?.id
+        const item = documentId ? payload.items?.find((candidate) => candidate.id === documentId) : undefined
+        if (!item) return
+        item.canManageRecurrence = Boolean(
+          ctx.auth?.sub && typeof item.tenantId === 'string' && typeof item.organizationId === 'string'
+            && await ctx.container.resolve<RbacService>('rbacService').userHasAllFeatures(
+              ctx.auth.sub,
+              [binding.manageFeature],
+              { tenantId: item.tenantId, organizationId: item.organizationId },
+            ),
+        )
       },
     },
   }
 }
+
+const recurrenceResponseSchema = z.object({
+  frequency: z.enum(SALES_RECURRENCE_FREQUENCIES),
+  startsOn: z.string(),
+  anchorDay: z.number().int().nullable(),
+  periodCount: z.number().int().nullable(),
+  endsOn: z.string().nullable(),
+  nextInvoiceOn: z.string().nullable(),
+  status: z.enum(SALES_ORDER_RECURRENCE_STATUSES).nullable(),
+  scheduleVersion: z.number().int().nullable(),
+  locked: z.boolean(),
+})
+
+export const orderStatusConflictResponseSchema = z.object({
+  error: z.string(),
+  code: z.literal('order_status_conflict'),
+  currentStatus: z.string().nullable(),
+  currentStatusEntryId: z.string().uuid().nullable(),
+})
+
+export const orderEventNotEnqueuedResponseSchema = z.object({
+  error: z.string(),
+  code: z.literal('order_event_not_enqueued'),
+})
+
+const orderUpdateErrors = [
+  {
+    status: 409,
+    description: 'expectedStatusEntryId did not match the status read under the order row lock; nothing was written. A cancel that finds the order already cancelled re-enqueues sales.order.cancelled before this answer.',
+    schema: orderStatusConflictResponseSchema,
+  },
+  {
+    status: 503,
+    description: 'A fenced cancel could not enqueue sales.order.cancelled. The status change is committed; retrying the same request re-enqueues the event and answers 409 order_status_conflict once it is accepted.',
+    schema: orderEventNotEnqueuedResponseSchema,
+  },
+]
+
+const duplicateCreateResponseField = z
+  .boolean()
+  .optional()
+  .describe('Set on a create replayed with an already-recorded creationKey: the existing document id, nothing written.')
 
 export function buildDocumentOpenApi(binding: DocumentBinding) {
   const createSchema = binding.kind === 'order' ? orderCreateSchema : quoteCreateSchema
@@ -677,6 +886,8 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
     customerSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
     billingAddressSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
     shippingAddressSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
+    billingAddressCustomValues: addressCustomValuesSchema.optional(),
+    shippingAddressCustomValues: addressCustomValuesSchema.optional(),
     shippingMethodId: z.string().uuid().nullable().optional(),
     shippingMethodCode: z.string().nullable().optional(),
     shippingMethodSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
@@ -722,6 +933,8 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
     updatedAt: z.string(),
     customFields: z.record(z.string(), z.unknown()).optional(),
     customValues: z.record(z.string(), z.unknown()).optional(),
+    recurrence: recurrenceResponseSchema.nullable().optional(),
+    canManageRecurrence: z.boolean().optional().describe('Whether the current user may manage this document in its organization. Returned on reads filtered by document ID.'),
   })
 
   const listResponseSchema = createPagedListResponseSchema(itemSchema)
@@ -735,15 +948,30 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
       responseSchema: binding.kind === 'order'
         ? z.object({
             id: z.string().uuid().nullable(),
+            recurrence: recurrenceResponseSchema.optional(),
             warnings: z.array(z.object({
               code: z.literal(ORDER_PAYMENT_LEDGER_WARNING_CODE),
               fields: z.array(z.enum(ORDER_PAYMENT_LEDGER_FIELDS)),
             })).optional(),
+            duplicate: duplicateCreateResponseField,
           })
-        : z.object({ id: z.string().uuid().nullable() }),
+        : z.object({
+            id: z.string().uuid().nullable(),
+            recurrence: recurrenceResponseSchema.optional(),
+            duplicate: duplicateCreateResponseField,
+          }),
       description: binding.kind === 'order'
         ? 'Creates a new sales order. paidTotalAmount, refundedTotalAmount, and outstandingAmount are deprecated compatibility inputs: supplied values are ignored and reported in warnings. Record payments through sales.payments.create or POST /api/sales/payments.'
         : 'Creates a new sales quote.',
+    },
+    update: {
+      schema: documentUpdateSchema,
+      responseSchema: itemSchema.partial().extend({
+        id: z.string().uuid().nullable(),
+        recurrence: recurrenceResponseSchema.nullable(),
+      }).passthrough(),
+      description: 'Updates the document and returns its persisted recurrence, or null if none is configured.',
+      ...(binding.kind === 'order' ? { errors: orderUpdateErrors } : {}),
     },
     del: {
       schema: defaultDeleteRequestSchema,

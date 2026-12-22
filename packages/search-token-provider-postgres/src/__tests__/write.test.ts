@@ -325,4 +325,246 @@ describe('PostgresSearchTokenProvider replaceForBatch transaction & locking beha
     expect(txEvents).toHaveLength(3)
     expect(lockEvents).toHaveLength(3)
   })
+
+  it('acquires all shadow advisory locks once in sorted order before writes in legacy_v1_with_shadow caller transactions', async () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    provider.setStorageModeForTests('legacy_v1_with_shadow')
+    const { executor: callerTrx, events } = createMockExecutor({
+      isTransaction: true,
+      forbidNestedTransaction: true,
+    })
+
+    await provider.replaceForBatch(callerTrx, {
+      trx: callerTrx,
+      excludedRecords: [
+        { entityType: 'excluded:entity', recordId: RECORD_EXCLUDED, organizationId: ORG_ID, tenantId: TENANT_ID },
+      ],
+      records: [
+        makeBatchEntry({ entityType: 'zeta:entity', recordId: RECORD_B }),
+        makeBatchEntry({ entityType: 'alpha:entity', recordId: RECORD_A }),
+      ],
+    })
+
+    expect(events.filter((e) => e.type === 'transaction')).toEqual([])
+    const lockEvents = events.filter((e): e is Extract<RecordedEvent, { type: 'lock' }> => e.type === 'lock')
+    expect(lockEvents).toHaveLength(1)
+    expect(lockEvents[0]!.keys).toEqual([
+      `om:st:alpha:entity:${RECORD_A}`,
+      `om:st:excluded:entity:${RECORD_EXCLUDED}`,
+      `om:st:zeta:entity:${RECORD_B}`,
+    ])
+    expect(events[0]?.type).toBe('lock')
+    expect(events.some((e) => e.type === 'insert' && e.table === 'search_tokens')).toBe(true)
+    expect(events.some((e) => e.type === 'insert' && e.table === 'search_tokens_v2')).toBe(true)
+  })
+
+  it('does not cache uncommitted dictionary allocations or retry schema mismatch inside explicit input.trx without isTransaction=true', async () => {
+    clearDictionaryCache()
+    invalidateStorageModeCache()
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    provider.setStorageModeForTests('compact_v2')
+
+    let entitySelectCount = 0
+    let fieldSelectCount = 0
+    const explicitTrx: any = {
+      // Deliberately omit isTransaction: true to simulate a wrapped/custom transactional executor.
+      transaction: () => {
+        throw new Error('must not open nested transaction')
+      },
+      selectFrom: (table: string) => {
+        const chain: any = {
+          select: () => chain,
+          where: () => chain,
+          groupBy: () => chain,
+          limit: () => chain,
+          execute: async () => {
+            if (table === 'search_token_entity_types') {
+              entitySelectCount += 1
+              return entitySelectCount === 1 ? [] : [{ id: 99, name: 'uncommitted:entity' }]
+            }
+            if (table === 'search_token_fields') {
+              fieldSelectCount += 1
+              return fieldSelectCount === 1 ? [] : [{ id: 199, name: 'uncommitted_field' }]
+            }
+            return []
+          },
+        }
+        return chain
+      },
+      insertInto: () => {
+        const chain: any = {
+          values: () => chain,
+          onConflict: () => chain,
+          execute: async () => [],
+        }
+        return chain
+      },
+      deleteFrom: () => {
+        const chain: any = {
+          where: () => chain,
+          execute: async () => [],
+        }
+        return chain
+      },
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: (node: unknown) => ({ sql: JSON.stringify(node), parameters: [], query: node }),
+        executeQuery: async () => ({ rows: [] }),
+        withPlugins: () => ({}),
+      }),
+    }
+
+    await provider.replaceForBatch(explicitTrx as SearchTokenDbExecutor, {
+      trx: explicitTrx as SearchTokenDbExecutor,
+      excludedRecords: [],
+      records: [
+        makeBatchEntry({
+          entityType: 'uncommitted:entity',
+          recordId: RECORD_A,
+          tokens: [{ field: 'uncommitted_field', token: 'alpha', domain: 'plaintext' }],
+          docFields: ['uncommitted_field'],
+          compactDeleteCandidateFields: ['uncommitted_field'],
+        }),
+      ],
+    })
+
+    // A subsequent lookup on a separate pool executor must still query the DB because the tx allocation was not cached.
+    let poolEntityQueries = 0
+    let poolFieldQueries = 0
+    const poolDb: any = {
+      isTransaction: false,
+      selectFrom: (table: string) => ({
+        select: () => ({
+          where: () => ({
+            execute: async () => {
+              if (table === 'search_token_entity_types') poolEntityQueries += 1
+              if (table === 'search_token_fields') poolFieldQueries += 1
+              return []
+            },
+          }),
+        }),
+      }),
+    }
+
+    expect(await provider.postgresSupport.lookupEntityTypeId(poolDb, 'uncommitted:entity')).toBeNull()
+    expect(await provider.postgresSupport.lookupFieldId(poolDb, 'uncommitted_field')).toBeNull()
+    expect(poolEntityQueries).toBe(1)
+    expect(poolFieldQueries).toBe(1)
+
+    // Schema mismatch inside explicit input.trx without isTransaction=true must rethrow immediately instead of re-probing/retrying.
+    setStorageModeForTests(null)
+    invalidateStorageModeCache()
+    let probeCalls = 0
+    const mismatchTrx: any = {
+      selectFrom: () => {
+        const chain: any = {
+          select: () => chain,
+          where: () => chain,
+          execute: async () => {
+            throw Object.assign(new Error('column does not exist'), { code: '42703' })
+          },
+        }
+        return chain
+      },
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: (node: unknown) => ({ sql: JSON.stringify(node), parameters: [], query: node }),
+        executeQuery: async (compiled: { sql: string }) => {
+          if (compiled.sql.includes('format_type')) {
+            probeCalls += 1
+            return { rows: [{ token_hash_type: 'bigint', has_shadow: false }] }
+          }
+          return { rows: [] }
+        },
+        withPlugins: () => ({}),
+      }),
+    }
+
+    await expect(
+      provider.replaceForBatch(mismatchTrx as SearchTokenDbExecutor, {
+        trx: mismatchTrx as SearchTokenDbExecutor,
+        excludedRecords: [],
+        records: [makeBatchEntry({ entityType: 'alpha:entity', recordId: RECORD_A })],
+      }),
+    ).rejects.toMatchObject({ code: '42703' })
+    expect(probeCalls).toBe(1)
+  })
+
+  it('validates assertCompactPolicy and resolves write key sets before acquiring batch advisory locks', async () => {
+    const order: string[] = []
+    const host = createMockHost()
+    host.resolveWriteKeySet = jest.fn(async (_scope, _deps, ctx) => {
+      order.push(`key:${ctx?.entityType}`)
+      return WRITE_KEY_SET
+    })
+    const provider = createPostgresSearchTokenProvider(host)
+    provider.setStorageModeForTests('compact_v2')
+
+    const { executor: callerTrx, events } = createMockExecutor({
+      isTransaction: true,
+      forbidNestedTransaction: true,
+    })
+    const originalGetExecutor = (callerTrx as any).getExecutor.bind(callerTrx)
+    ;(callerTrx as any).getExecutor = () => {
+      const inner = originalGetExecutor()
+      return {
+        ...inner,
+        executeQuery: async (compiled: { sql: string; parameters: unknown[] }) => {
+          if (compiled.sql.includes('pg_advisory_xact_lock')) {
+            order.push('lock')
+          }
+          return inner.executeQuery(compiled)
+        },
+      }
+    }
+
+    await provider.replaceForBatch(callerTrx, {
+      trx: callerTrx,
+      excludedRecords: [],
+      records: [
+        makeBatchEntry({
+          entityType: 'zeta:entity',
+          recordId: RECORD_B,
+          assertCompactPolicy: () => {
+            order.push('policy:zeta')
+          },
+        }),
+        makeBatchEntry({
+          entityType: 'alpha:entity',
+          recordId: RECORD_A,
+          assertCompactPolicy: () => {
+            order.push('policy:alpha')
+          },
+        }),
+      ],
+    })
+
+    expect(order).toEqual(['policy:alpha', 'policy:zeta', 'key:alpha:entity', 'key:zeta:entity', 'lock'])
+    expect(host.resolveWriteKeySet).toHaveBeenCalledTimes(2)
+
+    // When assertCompactPolicy throws, no advisory locks must be acquired.
+    const { executor: failingTrx, events: failingEvents } = createMockExecutor({
+      isTransaction: true,
+      forbidNestedTransaction: true,
+    })
+    await expect(
+      provider.replaceForBatch(failingTrx, {
+        trx: failingTrx,
+        excludedRecords: [
+          { entityType: 'excluded:entity', recordId: RECORD_EXCLUDED, organizationId: ORG_ID, tenantId: TENANT_ID },
+        ],
+        records: [
+          makeBatchEntry({
+            entityType: 'alpha:entity',
+            recordId: RECORD_A,
+            assertCompactPolicy: () => {
+              throw new Error('compact policy violation')
+            },
+          }),
+        ],
+      }),
+    ).rejects.toThrow('compact policy violation')
+    expect(failingEvents.filter((e) => e.type === 'lock')).toEqual([])
+    expect(events.filter((e) => e.type === 'lock')).toHaveLength(1)
+  })
 })

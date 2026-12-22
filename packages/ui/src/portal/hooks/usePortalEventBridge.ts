@@ -77,6 +77,7 @@ export function usePortalEventBridge(): void {
         sourceRef.current = source
 
         source.onopen = () => {
+          if (sourceRef.current !== source) return
           const shouldEmitReconnect = hasEverConnected.current && reconnectPending.current
           hasEverConnected.current = true
           reconnectPending.current = false
@@ -98,6 +99,7 @@ export function usePortalEventBridge(): void {
         }
 
         source.onmessage = (event) => {
+          if (sourceRef.current !== source) return
           resetHeartbeatTimer()
           if (!event.data || event.data === ':heartbeat') return
 
@@ -115,6 +117,7 @@ export function usePortalEventBridge(): void {
         }
 
         source.onerror = () => {
+          if (sourceRef.current !== source) return
           if (hasEverConnected.current) {
             reconnectPending.current = true
           }
