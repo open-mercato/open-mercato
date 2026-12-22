@@ -193,7 +193,10 @@ export const setup: ModuleSetupConfig = {
 
   async seedDefaults({ em, container, organizationId, tenantId }) {
     try {
-      const resolvedEm = em ?? (container.resolve('em') as EntityManager | undefined)
+      const hasEmRegistration = typeof (container as { hasRegistration?: (name: string) => boolean }).hasRegistration === 'function'
+        ? (container as { hasRegistration: (name: string) => boolean }).hasRegistration('em')
+        : true
+      const resolvedEm = em ?? (hasEmRegistration ? (container.resolve('em') as EntityManager | undefined) : undefined)
       if (resolvedEm) {
         await ensureCommunicationChannelsSystemUser(resolvedEm, tenantId)
       }

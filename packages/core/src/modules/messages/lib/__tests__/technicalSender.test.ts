@@ -110,6 +110,25 @@ describe('technicalSender helpers (#13873)', () => {
     expect(ids.has(MSG_ID)).toBe(true)
   })
 
+  it('fails closed when resolving communicationChannelsIsInboundMessage throws a broken-peer DI error', async () => {
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'communicationChannelsIsInboundMessage') {
+          throw new Error('broken factory dependency')
+        }
+        return undefined
+      },
+    }
+
+    const ids = await resolveTechnicalSenderMessageIds(container, {} as never, scope, [{
+      id: MSG_ID,
+      senderUserId: ATTACKER_ID,
+      sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
+      idempotencyKey: null,
+    }])
+    expect(ids.has(MSG_ID)).toBe(true)
+  })
+
   it('identifies non-human service and agent users via isNonHumanSenderUser', async () => {
     const makeEm = (kind: string | null) => ({
       findOne: jest.fn(async () => (kind ? { id: SERVICE_BOT_ID, kind } : null)),

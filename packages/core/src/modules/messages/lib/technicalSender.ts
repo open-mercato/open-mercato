@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
+import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { User } from '../../auth/data/entities'
 import { EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE } from './composeSourceChannelType'
@@ -31,17 +31,12 @@ type FindInboundChannelMessageIds = (
 
 const INGEST_IDEMPOTENCY_PREFIX = 'cc:'
 
-function tryResolveOptionalService<T>(
+function resolveOptionalHubService<T>(
   container: SoftResolver | null | undefined,
   name: string,
 ): T | undefined {
   if (!container || typeof container.resolve !== 'function') return undefined
-  try {
-    const resolved = container.resolve(name, { allowUnregistered: true }) as T | null | undefined
-    return resolved ?? undefined
-  } catch {
-    return undefined
-  }
+  return tryResolve<T>(container, name)
 }
 
 /**
@@ -75,7 +70,7 @@ export function resolveInboundMessageSqlPredicate(
   scope: TechnicalSenderScope,
 ): InboundMessagePredicate | null {
   if (!scope.tenantId) return null
-  const build = tryResolveOptionalService<BuildInboundMessagePredicate>(
+  const build = resolveOptionalHubService<BuildInboundMessagePredicate>(
     container,
     'communicationChannelsBuildInboundMessagePredicate',
   )
@@ -96,8 +91,9 @@ export function resolveInboundMessageSqlPredicate(
  * Uses one batched DI lookup (`communicationChannelsIsInboundMessage`) only for
  * external-conversation messages not already classified statically, so internal
  * messages and modern `cc:`-keyed inbound messages pay zero extra queries.
- * Fails closed on DB lookup errors by classifying unresolved external-channel
- * candidates as technical-sender messages so sender shortcuts cannot widen access.
+ * Fails closed on DI resolution or DB lookup errors by classifying unresolved
+ * external-channel candidates as technical-sender messages so sender shortcuts
+ * cannot widen access.
  */
 export async function resolveTechnicalSenderMessageIds(
   container: SoftResolver | null | undefined,
@@ -121,13 +117,13 @@ export async function resolveTechnicalSenderMessageIds(
 
   if (channelCandidateIds.length === 0 || !scope.tenantId) return technicalIds
 
-  const findInbound = tryResolveOptionalService<FindInboundChannelMessageIds>(
-    container,
-    'communicationChannelsIsInboundMessage',
-  )
-  if (typeof findInbound !== 'function') return technicalIds
-
   try {
+    const findInbound = resolveOptionalHubService<FindInboundChannelMessageIds>(
+      container,
+      'communicationChannelsIsInboundMessage',
+    )
+    if (typeof findInbound !== 'function') return technicalIds
+
     const inboundIds = await findInbound(
       em,
       { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
