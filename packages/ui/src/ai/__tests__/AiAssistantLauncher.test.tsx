@@ -132,8 +132,42 @@ describe('<AiAssistantLauncher>', () => {
     expect(agentsCalls).toHaveLength(1)
   }, 60_000)
 
-  it('AC-1: encodes the openAiConversation deep-link id as a single path segment', async () => {
-    mockSearch = `openAiConversation=${encodeURIComponent('../../auth/users')}`
+  it.each([
+    ['.', '.'],
+    ['..', '..'],
+    ['%2e', '%2e'],
+    ['%2E', '%2E'],
+    ['%2e%2e', '%2e%2e'],
+    ['%2E%2E', '%2E%2E'],
+    ['%252e%252e', '%252e%252e'],
+    ['../../auth/users', encodeURIComponent('../../auth/users')],
+    ['foo/bar', encodeURIComponent('foo/bar')],
+    ['foo\\bar', encodeURIComponent('foo\\bar')],
+    ['empty', ''],
+    ['whitespace', encodeURIComponent('   ')],
+  ])('rejects unsafe openAiConversation deep-link id (%s) without fetching', async (_label, rawValue) => {
+    mockSearch = `openAiConversation=${rawValue}`
+
+    renderWithProviders(<AiAssistantLauncher />)
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Open AI assistant' }).length).toBeGreaterThan(0)
+    })
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    const conversationCalls = apiCallMock.mock.calls.filter(([url]) => {
+      const value = String(url)
+      return value.startsWith('/api/ai_assistant/ai/conversations') || value === '/api/ai_assistant/ai/'
+    })
+    expect(conversationCalls).toHaveLength(0)
+  }, 60_000)
+
+  it('fetches a valid openAiConversation deep-link id', async () => {
+    const validId = '550e8400-e29b-41d4-a716-446655440000'
+    mockSearch = `openAiConversation=${validId}`
 
     renderWithProviders(<AiAssistantLauncher />)
 
@@ -147,9 +181,31 @@ describe('<AiAssistantLauncher>', () => {
     const [conversationUrl] = apiCallMock.mock.calls.find(([url]) =>
       String(url).startsWith('/api/ai_assistant/ai/conversations/'),
     )!
-    expect(conversationUrl).toBe('/api/ai_assistant/ai/conversations/..%2F..%2Fauth%2Fusers')
-    expect(new URL(conversationUrl, 'http://localhost').pathname).toBe(
-      '/api/ai_assistant/ai/conversations/..%2F..%2Fauth%2Fusers',
-    )
+    expect(conversationUrl).toBe(`/api/ai_assistant/ai/conversations/${validId}`)
+  }, 60_000)
+
+  it('clears a previous valid deep-link id when navigating to a dot-segment', async () => {
+    const validId = 'conv-valid-1'
+    mockSearch = `openAiConversation=${validId}`
+
+    const { rerender } = renderWithProviders(<AiAssistantLauncher />)
+
+    await waitFor(() => {
+      expect(
+        apiCallMock.mock.calls.some(
+          ([url]) => url === `/api/ai_assistant/ai/conversations/${validId}`,
+        ),
+      ).toBe(true)
+    })
+
+    apiCallMock.mockClear()
+    mockSearch = 'openAiConversation=..'
+    rerender(<AiAssistantLauncher />)
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(apiCallMock).not.toHaveBeenCalled()
   }, 60_000)
 })

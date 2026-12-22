@@ -27,9 +27,32 @@ describe('<ConversationShareDialog>', () => {
     })
   })
 
-  it('AC-2: encodes the conversation id as a single segment of the participants path', async () => {
+  it.each([
+    '.',
+    '..',
+    '%2e',
+    '%2E',
+    '%2e%2e',
+    '%2E%2E',
+    '%252e%252e',
+    '../../auth/users',
+    'foo/bar',
+    'foo\\bar',
+    '',
+    '   ',
+  ])('rejects unsafe conversationId %p without calling participants or users API', async (conversationId) => {
+    const { findByText } = renderWithProviders(
+      <ConversationShareDialog open onOpenChange={() => undefined} conversationId={conversationId} />,
+    )
+
+    expect(await findByText('Something went wrong.')).toBeInTheDocument()
+    expect(apiCallMock).not.toHaveBeenCalled()
+  })
+
+  it('fetches participants for a valid conversationId', async () => {
+    const validId = '550e8400-e29b-41d4-a716-446655440000'
     renderWithProviders(
-      <ConversationShareDialog open onOpenChange={() => undefined} conversationId="../../auth/users" />,
+      <ConversationShareDialog open onOpenChange={() => undefined} conversationId={validId} />,
     )
 
     await waitFor(() => {
@@ -42,7 +65,7 @@ describe('<ConversationShareDialog>', () => {
       .map(([url]) => String(url))
       .filter((url) => url.includes('/participants'))
     expect(participantsUrls).toEqual([
-      '/api/ai_assistant/ai/conversations/..%2F..%2Fauth%2Fusers/participants',
+      `/api/ai_assistant/ai/conversations/${validId}/participants`,
     ])
   })
 })

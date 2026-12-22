@@ -62,6 +62,7 @@ import { useAiAssistantAvailable } from './useAiAssistantAvailable'
 import { fetchAiAssistantAgents } from './fetchAiAssistantAgents'
 import { ChatPaneTabs } from './ChatPaneTabs'
 import { ConversationShareButton } from './ConversationShareButton'
+import { parseSafeConversationId } from './conversation-id'
 import { AiIcon } from './AiIcon'
 import type { AiChatContextItem, AiChatSuggestion } from './AiChat'
 
@@ -249,16 +250,23 @@ function AiAssistantLauncherContent({
   // (e.g. clicking a notification while already on the app) is also handled — a
   // mount-only useEffect would miss those transitions since AppShell never remounts.
   React.useEffect(() => {
-    if (deepLinkParam) setDeepLinkConversationId(deepLinkParam)
+    if (!deepLinkParam) return
+    const safeId = parseSafeConversationId(deepLinkParam)
+    if (!safeId) {
+      setDeepLinkConversationId(null)
+      return
+    }
+    setDeepLinkConversationId(safeId)
   }, [deepLinkParam])
 
   React.useEffect(() => {
-    if (!deepLinkConversationId || !agentsLoaded || agents.length === 0) return
-    if (deepLinkHandledRef.current === deepLinkConversationId) return
-    deepLinkHandledRef.current = deepLinkConversationId
+    const safeConversationId = parseSafeConversationId(deepLinkConversationId)
+    if (!safeConversationId || !agentsLoaded || agents.length === 0) return
+    if (deepLinkHandledRef.current === safeConversationId) return
+    deepLinkHandledRef.current = safeConversationId
     let cancelled = false
     apiCall<{ conversation: { agentId: string } }>(
-      `/api/ai_assistant/ai/conversations/${encodeURIComponent(deepLinkConversationId)}`,
+      `/api/ai_assistant/ai/conversations/${encodeURIComponent(safeConversationId)}`,
       { headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' } },
     )
       .then((res) => {
