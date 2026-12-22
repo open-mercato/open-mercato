@@ -37,6 +37,8 @@ import {
   publishVersionCommand,
   updateDraftCommand,
 } from '../commands/form-version'
+import { FormVersionCompiler } from '../services/form-version-compiler'
+import { defaultFieldTypeRegistry } from '../schema/field-type-registry'
 
 type StoredVersion = {
   id: string
@@ -380,6 +382,98 @@ describe('forms.form_version commands', () => {
         publishedBy: ACTOR_USER_ID,
       }),
     )
+  })
+})
+
+describe('forms.form_version commands — patternProperties rejection (#13930)', () => {
+  it('update_draft rejects a schema containing patternProperties and leaves stored draft untouched', async () => {
+    const stub = buildStubContainer()
+    const realCompiler = new FormVersionCompiler({ registry: defaultFieldTypeRegistry })
+    const origResolve = stub.container.resolve.bind(stub.container)
+    stub.container.resolve = ((name: string) => {
+      if (name === 'formVersionCompiler') return realCompiler
+      return origResolve(name)
+    }) as typeof stub.container.resolve
+
+    const ctx = buildCtx(stub)
+    const formId = '11111111-1111-4111-8111-111111111111'
+    const draftId = '77777777-7777-4777-8777-777777777777'
+    makeForm(stub, formId)
+    makeVersion(stub, { id: draftId, formId, status: 'draft', schema: { type: 'object', properties: {} } })
+
+    await expect(
+      updateDraftCommand.execute({
+        tenantId: '00000000-0000-4000-8000-bbbbbbbbbbbb',
+        organizationId: '00000000-0000-4000-8000-aaaaaaaaaaaa',
+        formId,
+        versionId: draftId,
+        schema: {
+          type: 'object',
+          'x-om-roles': ['admin', 'participant'],
+          properties: {
+            a: {
+              type: 'object',
+              'x-om-type': 'matrix',
+              'x-om-editable-by': ['participant'],
+              patternProperties: { '^(a+)+$': { type: 'number' } },
+            },
+          },
+        },
+      } as never, ctx as never),
+    ).rejects.toThrow(/patternProperties/)
+
+    expect(stub.versions.get(draftId)?.schema).toEqual({ type: 'object', properties: {} })
+  })
+
+  it('publish rejects a pre-existing draft carrying patternProperties with 422 schema_invalid', async () => {
+    const stub = buildStubContainer()
+    const realCompiler = new FormVersionCompiler({ registry: defaultFieldTypeRegistry })
+    const origResolve = stub.container.resolve.bind(stub.container)
+    stub.container.resolve = ((name: string) => {
+      if (name === 'formVersionCompiler') return realCompiler
+      return origResolve(name)
+    }) as typeof stub.container.resolve
+
+    const ctx = buildCtx(stub)
+    const formId = '11111111-1111-4111-8111-111111111111'
+    const draftId = '88888888-8888-4888-8888-888888888888'
+    const form = makeForm(stub, formId)
+    makeVersion(stub, {
+      id: draftId,
+      formId,
+      status: 'draft',
+      schema: {
+        type: 'object',
+        'x-om-roles': ['admin', 'participant'],
+        properties: {
+          a: {
+            type: 'object',
+            'x-om-type': 'matrix',
+            'x-om-editable-by': ['participant'],
+            patternProperties: { '^(a+)+$': { type: 'number' } },
+          },
+        },
+      },
+    })
+
+    await expect(
+      publishVersionCommand.execute({
+        tenantId: '00000000-0000-4000-8000-bbbbbbbbbbbb',
+        organizationId: '00000000-0000-4000-8000-aaaaaaaaaaaa',
+        formId,
+        versionId: draftId,
+      } as never, ctx as never),
+    ).rejects.toMatchObject({
+      status: 422,
+      body: {
+        error: 'forms.errors.schema_invalid',
+        code: 'INVALID_SCHEMA_SHAPE',
+        path: ['properties', 'a', 'patternProperties'],
+      },
+    })
+
+    expect(stub.versions.get(draftId)?.status).toBe('draft')
+    expect(form.currentPublishedVersionId).toBeNull()
   })
 })
 

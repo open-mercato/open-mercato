@@ -14,6 +14,7 @@ import {
   formRenameCommandSchema,
   formRestoreCommandSchema,
   formVersionForkDraftCommandSchema,
+  formVersionPatchRequestSchema,
   formVersionPublishCommandSchema,
   formVersionUpdateDraftCommandSchema,
 } from '../data/validators'
@@ -147,6 +148,59 @@ describe('forms command schemas', () => {
       versionId,
       roles: ['Patient'],
     })).toThrow()
+  })
+
+  it('rejects patternProperties and other unsupported JSON Schema keywords on draft save (#13930)', () => {
+    const maliciousSchema = {
+      type: 'object',
+      properties: {
+        a: {
+          type: 'object',
+          'x-om-type': 'matrix',
+          patternProperties: {
+            '^(a+)+$': { type: 'number' },
+          },
+        },
+      },
+    }
+
+    expect(() => formVersionPatchRequestSchema.parse({ schema: maliciousSchema })).toThrow(/patternProperties/)
+    expect(() => formVersionUpdateDraftCommandSchema.parse({
+      tenantId,
+      organizationId,
+      formId,
+      versionId,
+      schema: maliciousSchema,
+    })).toThrow(/patternProperties/)
+
+    expect(() => formVersionPatchRequestSchema.parse({
+      schema: {
+        type: 'object',
+        properties: {
+          a: { type: 'string', 'x-om-type': 'text', allOf: [{ type: 'string' }] },
+        },
+      },
+    })).toThrow(/allOf/)
+  })
+
+  it('accepts valid form schemas with allowlisted JSON Schema keywords including linear pattern', () => {
+    expect(() => formVersionPatchRequestSchema.parse({
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        'x-om-roles': ['admin', 'participant'],
+        properties: {
+          code: {
+            type: 'string',
+            pattern: '^a+$',
+            minLength: 1,
+            maxLength: 64,
+            'x-om-type': 'text',
+          },
+        },
+        required: ['code'],
+      },
+    })).not.toThrow()
   })
 })
 

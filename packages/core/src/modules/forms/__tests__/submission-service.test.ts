@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { defaultFieldTypeRegistry } from '../schema/field-type-registry'
-import { FormVersionCompiler } from '../services/form-version-compiler'
+import { FormCompilationError, FormVersionCompiler } from '../services/form-version-compiler'
 import {
   SubmissionService,
   SubmissionServiceError,
@@ -1192,6 +1192,171 @@ describe('SubmissionService', () => {
     })
 
     expect(current.decodedData).toEqual({ full_name: 'Jane' })
+  })
+})
+
+describe('SubmissionService — already-published patternProperties protection (#13930)', () => {
+  const legacyMaliciousSchema = () => ({
+    type: 'object',
+    'x-om-roles': ['admin', 'patient'],
+    'x-om-default-actor-role': 'patient',
+    properties: {
+      a: {
+        type: 'object',
+        'x-om-type': 'matrix',
+        'x-om-editable-by': ['patient'],
+        'x-om-visible-to': ['patient', 'admin'],
+        patternProperties: {
+          '^(a+)+$': { type: 'number' },
+        },
+      },
+    },
+  })
+
+  it('refuses to compile or run backtracking patternProperties on start() prefill for an already-published version', async () => {
+    const { service } = createTestSetup({
+      autosaveIntervalMs: 0,
+      schema: legacyMaliciousSchema(),
+    })
+
+    const startedAt = Date.now()
+    await expect(
+      service.start({
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        formKey: FORM_KEY,
+        subjectType: 'patient',
+        subjectId: randomUUID(),
+        startedBy: randomUUID(),
+        prefill: { a: { [`${'a'.repeat(30)}!`]: 1 } },
+      }),
+    ).rejects.toBeInstanceOf(FormCompilationError)
+    expect(Date.now() - startedAt).toBeLessThan(500)
+  })
+
+  it('refuses to compile or run backtracking patternProperties on save() for an existing submission of an already-published version', async () => {
+    const { em, service } = createTestSetup({
+      autosaveIntervalMs: 0,
+      schema: legacyMaliciousSchema(),
+    })
+
+    // Seed an existing draft submission + actor + revision as if created before the fix.
+    const patient = randomUUID()
+    const formVersion = await em.findOne<FormVersion>(FormVersion, { organizationId: ORG_ID })
+    const submissionId = randomUUID()
+    const revisionId = randomUUID()
+    em.persist({
+      id: submissionId,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      formVersionId: formVersion!.id,
+      subjectType: 'patient',
+      subjectId: randomUUID(),
+      status: 'draft',
+      currentRevisionId: revisionId,
+      startedBy: patient,
+      firstSavedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      deletedAt: null,
+      erasedAt: null,
+      anonymizedAt: null,
+    } as Row)
+    em.persist({
+      id: randomUUID(),
+      submissionId,
+      organizationId: ORG_ID,
+      userId: patient,
+      role: 'patient',
+      assignedAt: new Date(),
+      revokedAt: null,
+      deletedAt: null,
+    } as Row)
+    em.persist({
+      id: revisionId,
+      submissionId,
+      organizationId: ORG_ID,
+      revisionNumber: 1,
+      data: Buffer.from('{}', 'utf8'),
+      encryptionKeyVersion: 1,
+      savedAt: new Date(Date.now() - 60_000),
+      savedBy: patient,
+      savedByRole: 'patient',
+      changeSource: 'user',
+      changedFieldKeys: [],
+      changeSummary: null,
+      anonymizedAt: null,
+    } as Row)
+
+    const startedAt = Date.now()
+    await expect(
+      service.save({
+        submissionId,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        baseRevisionId: revisionId,
+        patch: { a: { [`${'a'.repeat(30)}!`]: 1 } },
+        savedBy: patient,
+      }),
+    ).rejects.toBeInstanceOf(FormCompilationError)
+    expect(Date.now() - startedAt).toBeLessThan(500)
+  })
+
+  it('continues to validate linear pattern controls in save() cleanly and quickly', async () => {
+    const { service } = createTestSetup({
+      autosaveIntervalMs: 0,
+      schema: {
+        type: 'object',
+        'x-om-roles': ['admin', 'patient'],
+        'x-om-default-actor-role': 'patient',
+        properties: {
+          code: {
+            type: 'string',
+            pattern: '^a+$',
+            'x-om-type': 'text',
+            'x-om-editable-by': ['patient'],
+            'x-om-visible-to': ['patient', 'admin'],
+          },
+        },
+        additionalProperties: false,
+      },
+    })
+
+    const patient = randomUUID()
+    const started = await service.start({
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      formKey: FORM_KEY,
+      subjectType: 'patient',
+      subjectId: randomUUID(),
+      startedBy: patient,
+    })
+
+    const saved = await service.save({
+      submissionId: started.submission.id,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      baseRevisionId: started.revision.id,
+      patch: { code: 'a'.repeat(25) },
+      savedBy: patient,
+    })
+    expect(saved.revision.revisionNumber).toBe(2)
+
+    const startedAt = Date.now()
+    await expect(
+      service.save({
+        submissionId: started.submission.id,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        baseRevisionId: saved.revision.id,
+        patch: { code: `${'a'.repeat(25)}!` },
+        savedBy: patient,
+      }),
+    ).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      httpStatus: 422,
+    })
+    expect(Date.now() - startedAt).toBeLessThan(500)
   })
 })
 

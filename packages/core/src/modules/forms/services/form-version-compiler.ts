@@ -20,6 +20,11 @@ import {
   type OmValidationMessages,
 } from '../schema/jsonschema-extensions'
 import {
+  findDisallowedFormSchemaKeyword,
+  findInvalidFormSchemaPattern,
+  sanitizeFormSchemaForAjv,
+} from '../schema/schema-keywords'
+import {
   compileFieldValidationRules,
   type ValidationRules,
 } from './field-validation-service'
@@ -226,6 +231,15 @@ export class FormVersionCompiler {
     const schema = assertObject(input.schema, ['schema'], 'INVALID_SCHEMA_SHAPE')
     const uiSchema = assertObject(input.uiSchema, ['uiSchema'], 'INVALID_SCHEMA_SHAPE')
 
+    const disallowedKeyword = findDisallowedFormSchemaKeyword(schema)
+    if (disallowedKeyword) {
+      throw new FormCompilationError(
+        'INVALID_SCHEMA_SHAPE',
+        disallowedKeyword.message,
+        disallowedKeyword.path,
+      )
+    }
+
     const declaredRoles = readDeclaredRoles(schema)
     validateRootExtensions(schema, declaredRoles)
 
@@ -320,6 +334,15 @@ export class FormVersionCompiler {
         ...(validationMessages ? { validationMessages } : {}),
         ...(prefillAttribute ? { prefillAttribute } : {}),
       }
+    }
+
+    const invalidNestedPattern = findInvalidFormSchemaPattern(schema)
+    if (invalidNestedPattern) {
+      throw new FormCompilationError(
+        'INVALID_REGEX_PATTERN',
+        invalidNestedPattern.message,
+        invalidNestedPattern.path,
+      )
     }
 
     const ajv = compileAjv(schema)
@@ -725,17 +748,12 @@ function compileAjv(schema: Record<string, unknown>): ValidateFunction {
 /**
  * AJV doesn't enforce JSON-Schema-7 `additionalProperties: false` for OM
  * keywords because we register them as no-op annotations. To keep the schema
- * a clean JSON Schema 7 document, we strip the OM keywords for AJV
- * compilation — the OM extension semantics are checked separately by the
- * compiler.
+ * a clean JSON Schema 7 document and guarantee Ajv never compiles `pattern`,
+ * `patternProperties`, or other disallowed keywords (defense in depth), we
+ * structurally retain only allowlisted Ajv keywords before compilation.
  */
 function stripOmKeywordsForAjv(schema: Record<string, unknown>): Record<string, unknown> {
-  return JSON.parse(
-    JSON.stringify(schema, (key, value) => {
-      if (typeof key === 'string' && (key.startsWith('x-om-') || key === 'pattern')) return undefined
-      return value
-    }),
-  ) as Record<string, unknown>
+  return sanitizeFormSchemaForAjv(schema)
 }
 
 function buildZodMirror(
