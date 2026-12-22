@@ -2880,13 +2880,16 @@ function CrudFormImpl<
 
   const isFormSubmitDisabled = React.useCallback((form: HTMLFormElement | null): boolean => {
     if (!form) return false
-    const controls = new Set<HTMLElement>()
-    form.querySelectorAll<HTMLElement>('button[type="submit"], input[type="submit"]').forEach((el) => {
+    const controls = new Set<HTMLButtonElement | HTMLInputElement>()
+    form.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button[type="submit"], input[type="submit"]').forEach((el) => {
       if (el.form === form || !el.getAttribute('form')) controls.add(el)
     })
     if (form.id && typeof document !== 'undefined') {
-      const escapedId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-        ? CSS.escape(form.id)
+      const cssApi = typeof globalThis !== 'undefined'
+        ? (globalThis as { CSS?: { escape?: (value: string) => string } }).CSS
+        : undefined
+      const escapedId = typeof cssApi?.escape === 'function'
+        ? cssApi.escape(form.id)
         : form.id.replace(/["\\]/g, '\\$&')
       document.querySelectorAll<HTMLElement>(`[form="${escapedId}"]`).forEach((el) => {
         if (
@@ -2899,7 +2902,7 @@ function CrudFormImpl<
     }
     if (controls.size === 0) return false
     return Array.from(controls).every((el) => (
-      ('disabled' in el && Boolean((el as HTMLButtonElement | HTMLInputElement).disabled))
+      Boolean(el.disabled)
       || el.getAttribute('aria-disabled') === 'true'
     ))
   }, [])
