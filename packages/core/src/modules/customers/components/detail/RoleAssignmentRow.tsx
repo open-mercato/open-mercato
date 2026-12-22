@@ -3,7 +3,9 @@
 import * as React from 'react'
 import { Mail, Phone, X } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { LookupSelect, type LookupSelectItem } from '@open-mercato/ui/backend/inputs/LookupSelect'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
@@ -11,8 +13,10 @@ import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { fetchAssignableStaffMembers } from './assignableStaff'
+import { isStaleRoleMutationError, resolveRoleMutationErrorMessage } from './roleMutationError'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
@@ -66,6 +70,8 @@ export function RoleAssignmentRow({
 }: RoleAssignmentRowProps) {
   const t = useT()
   const activeOrgId = useCurrentOrganization()?.id ?? null
+  const { payload } = useBackendChrome()
+  const canManageRoles = hasFeature(payload?.grantedFeatures ?? [], 'customers.roles.manage')
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [removing, setRemoving] = React.useState(false)
   const [changingUser, setChangingUser] = React.useState(false)
@@ -87,25 +93,36 @@ export function RoleAssignmentRow({
   const handleUserChange = React.useCallback(async (userId: string | null) => {
     if (!userId || userId === role.userId) return
     const basePath = entityType === 'company' ? 'companies' : 'people'
+    const fallbackMessage = t('customers.roles.updateFailed', 'Failed to update role assignment.')
     try {
       await runMutationWithContext(
         () =>
-          // optimistic-lock-exempt: role assignment add/remove
-          apiCallOrThrow(`/api/customers/${basePath}/${entityId}/roles?roleId=${role.id}`, {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ userId }),
-          }),
+          withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(role.updatedAt),
+            () =>
+              apiCallOrThrow(`/api/customers/${basePath}/${entityId}/roles?roleId=${role.id}`, {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ userId }),
+              }),
+          ),
         { roleId: role.id, userId },
       )
       setChangingUser(false)
       onUpdated()
     } catch (error) {
       logger.error('customers.roles.update failed', { err: error })
-      flash(t('customers.roles.updateFailed', 'Failed to update role assignment.'), 'error')
       setChangingUser(false)
+      if (surfaceRecordConflict(error, t, { onRefresh: onUpdated })) {
+        onUpdated()
+        return
+      }
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
+      if (isStaleRoleMutationError(error)) {
+        onUpdated()
+      }
     }
-  }, [entityId, entityType, onUpdated, role.id, role.userId, runMutationWithContext, t])
+  }, [entityId, entityType, onUpdated, role.id, role.updatedAt, role.userId, runMutationWithContext, t])
 
   const handleRemove = React.useCallback(async () => {
     const confirmed = await confirm({
@@ -116,6 +133,7 @@ export function RoleAssignmentRow({
 
     setRemoving(true)
     const basePath = entityType === 'company' ? 'companies' : 'people'
+    const fallbackMessage = t('customers.roles.removeFailed', 'Failed to remove role assignment.')
     try {
       await runMutationWithContext(
         () =>
@@ -128,7 +146,10 @@ export function RoleAssignmentRow({
       onRemoved()
     } catch (error) {
       logger.error('customers.roles.remove failed', { err: error })
-      flash(t('customers.roles.removeFailed', 'Failed to remove role assignment.'), 'error')
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
+      if (isStaleRoleMutationError(error)) {
+        onRemoved()
+      }
     } finally {
       setRemoving(false)
     }
@@ -158,19 +179,21 @@ export function RoleAssignmentRow({
       {ConfirmDialogElement}
       <div className="flex h-full min-w-0 flex-col overflow-hidden rounded-xl border bg-card p-4 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <Badge variant="outline" className="max-w-full break-words rounded-full px-2 py-0 text-left text-xs font-semibold">
+          <Badge variant="outline" className="h-auto min-h-6 max-w-full break-words rounded-full px-2 py-0 text-left text-xs font-semibold">
             {roleTypeLabel}
           </Badge>
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={handleRemove}
-            disabled={removing}
-            aria-label={t('customers.roles.remove', 'Remove role')}
-          >
-            <X className="size-4" />
-          </IconButton>
+          {canManageRoles ? (
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleRemove}
+              disabled={removing}
+              aria-label={t('customers.roles.remove', 'Remove role')}
+            >
+              <X className="size-4" />
+            </IconButton>
+          ) : null}
         </div>
 
         <div className="mt-4 flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start">
@@ -225,24 +248,26 @@ export function RoleAssignmentRow({
               <Phone className="size-4" />
             </IconButton>
           )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-auto w-full justify-start px-2 py-1 text-xs sm:ml-auto sm:w-auto"
-            onClick={() => {
-              if (onChangeUser) {
-                onChangeUser()
-                return
-              }
-              setChangingUser((current) => !current)
-            }}
-          >
-            {t('customers.roles.changeUser', 'Change user')}
-          </Button>
+          {canManageRoles ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-auto w-full justify-start px-2 py-1 text-xs sm:ml-auto sm:w-auto"
+              onClick={() => {
+                if (onChangeUser) {
+                  onChangeUser()
+                  return
+                }
+                setChangingUser((current) => !current)
+              }}
+            >
+              {t('customers.roles.changeUser', 'Change user')}
+            </Button>
+          ) : null}
         </div>
 
-        {changingUser && !onChangeUser ? (
+        {canManageRoles && changingUser && !onChangeUser ? (
           <div className="mt-4 border-t pt-4">
             <LookupSelect
               defaultOpen

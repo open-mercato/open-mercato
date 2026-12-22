@@ -49,8 +49,13 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { hasFeature } from '@open-mercato/shared/security/features'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
-import type { OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import {
+  getCurrentOrganizationScopeVersion,
+  readPersistedTenantId,
+  requestOrganizationScopeSync,
+  type OrganizationScopeChangedDetail,
+} from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { formatDuration } from '../../../../lib/time-tracking/duration'
@@ -60,6 +65,7 @@ import { contributedTimeTrackingSettingKeys } from '../../../../lib/time-trackin
 import {
   ROUNDING_UNIT_OPTIONS,
   buildRoundingExamples,
+  changedTimeTrackingSettingKeys,
   draftRounding,
   formatSignedMinutes,
   isSettingsDraftDirty,
@@ -126,6 +132,11 @@ const EMPTY_CONTRIBUTED_SETTINGS: Record<string, unknown> = {}
 
 export default function TimeTrackingSettingsPage() {
   const t = useT()
+  const translateRef = React.useRef(t)
+  translateRef.current = t
+  const locale = useLocale()
+  const localeRef = React.useRef(locale)
+  localeRef.current = locale
   const { payload } = useBackendChrome()
   const scopeVersion = useOrganizationScopeVersion()
   const scope = useOrganizationScopeDetail()
@@ -133,6 +144,18 @@ export default function TimeTrackingSettingsPage() {
   scopeRef.current = scope
   const loadedScopeRef = React.useRef<OrganizationScopeChangedDetail | null>(null)
   const latestLoadRef = React.useRef(0)
+  const tenantSwitchVersionRef = React.useRef(0)
+  const previousTenantIdRef = React.useRef<string | null>(scope.tenantId)
+  const effectivePreviousTenantId = previousTenantIdRef.current ?? loadedScopeRef.current?.tenantId ?? null
+  if (previousTenantIdRef.current !== scope.tenantId) {
+    if (effectivePreviousTenantId !== null && scope.tenantId !== effectivePreviousTenantId) {
+      tenantSwitchVersionRef.current += 1
+    }
+    previousTenantIdRef.current = scope.tenantId
+  }
+  const discardDraftOnNextLoadRef = React.useRef(false)
+  const activeSyncTokenRef = React.useRef(0)
+  const awaitingSyncResultRef = React.useRef(false)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const canManage = hasFeature(payload?.grantedFeatures, MANAGE_FEATURE)
   const router = useRouter()
@@ -148,6 +171,7 @@ export default function TimeTrackingSettingsPage() {
   const baselineRef = React.useRef(baseline)
   baselineRef.current = baseline
   const [isLoading, setIsLoading] = React.useState(true)
+  const [isSyncingScope, setIsSyncingScope] = React.useState(false)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [isSaving, setIsSaving] = React.useState(false)
   const [isReapplying, setIsReapplying] = React.useState(false)
@@ -161,19 +185,26 @@ export default function TimeTrackingSettingsPage() {
   })
 
   const loadSettings = React.useCallback(async (options?: { discardDraft?: boolean }) => {
+    if (awaitingSyncResultRef.current && options?.discardDraft !== true) return
     const requestId = latestLoadRef.current + 1
     latestLoadRef.current = requestId
-    const requestScope = { tenantId: scopeRef.current.tenantId, organizationId: scopeRef.current.organizationId }
+    const requestScope = {
+      tenantId: scopeRef.current.tenantId ?? readPersistedTenantId(),
+      organizationId: scopeRef.current.organizationId,
+    }
+    setIsSyncingScope(false)
     setIsLoading(true)
     setLoadError(null)
     try {
       const call = await apiCall<TimeTrackingSettings>(SETTINGS_API)
       if (requestId !== latestLoadRef.current) return
       if (!call.ok || !call.result) {
-        setLoadError(t('staff.time_tracking.settings.loadError', 'Failed to load the settings.'))
+        setLoadError(translateRef.current('staff.time_tracking.settings.loadError', 'Failed to load the settings.'))
         return
       }
-      const next = toSettingsDraft(call.result)
+      const shouldDiscard = options?.discardDraft === true || discardDraftOnNextLoadRef.current
+      if (shouldDiscard) discardDraftOnNextLoadRef.current = false
+      const next = toSettingsDraft(call.result, localeRef.current)
       setSavedSettings(call.result)
       const pending = draftRef.current
       const previous = baselineRef.current
@@ -181,24 +212,61 @@ export default function TimeTrackingSettingsPage() {
       const scopeUnresolved = loadedScope === null || (loadedScope.tenantId === null && loadedScope.organizationId === null)
       const scopeUnchanged = loadedScope !== null
         && loadedScope.tenantId === requestScope.tenantId
-        && loadedScope.organizationId === requestScope.organizationId
+        && (loadedScope.organizationId === requestScope.organizationId || loadedScope.organizationId === null)
       const hasUnsavedEdit = pending !== null && previous !== null && isSettingsDraftDirty(pending, previous)
-      const keepDraft = options?.discardDraft !== true && hasUnsavedEdit && (scopeUnresolved || scopeUnchanged)
+      const keepDraft = !shouldDiscard && hasUnsavedEdit && (scopeUnresolved || scopeUnchanged)
       loadedScopeRef.current = requestScope
       setBaseline(next)
-      if (!keepDraft) setDraft(next)
+      setDraft(keepDraft ? rebaseSettingsDraft(pending, previous, next) : next)
     } catch (err) {
       if (requestId !== latestLoadRef.current) return
       logger.error('time tracking settings load failed', { err })
-      setLoadError(t('staff.time_tracking.settings.loadError', 'Failed to load the settings.'))
+      setLoadError(translateRef.current('staff.time_tracking.settings.loadError', 'Failed to load the settings.'))
     } finally {
       if (requestId === latestLoadRef.current) setIsLoading(false)
     }
-  }, [t])
+  }, [])
+
+  const syncScopeFromServer = React.useCallback(() => {
+    const syncToken = activeSyncTokenRef.current + 1
+    activeSyncTokenRef.current = syncToken
+    const versionBeforeSync = getCurrentOrganizationScopeVersion()
+    awaitingSyncResultRef.current = true
+    setIsSyncingScope(true)
+    setLoadError(null)
+    const handled = requestOrganizationScopeSync({
+      onSettled: (result) => {
+        if (syncToken !== activeSyncTokenRef.current) return
+        awaitingSyncResultRef.current = false
+        if (!result.ok) {
+          activeSyncTokenRef.current += 1
+          setIsSyncingScope(false)
+          if (!result.aborted) {
+            setLoadError(translateRef.current('staff.time_tracking.settings.loadError', 'Failed to load the settings.'))
+          }
+          return
+        }
+        if (getCurrentOrganizationScopeVersion() !== versionBeforeSync) {
+          return
+        }
+        void loadSettings({ discardDraft: true })
+      },
+    })
+    if (!handled && syncToken === activeSyncTokenRef.current) {
+      awaitingSyncResultRef.current = false
+      setIsSyncingScope(false)
+      void loadSettings({ discardDraft: true })
+    }
+  }, [loadSettings])
 
   React.useEffect(() => {
     void loadSettings()
-  }, [loadSettings, scopeVersion])
+  }, [loadSettings, locale, scopeVersion])
+
+  React.useEffect(() => () => {
+    activeSyncTokenRef.current += 1
+    awaitingSyncResultRef.current = false
+  }, [])
 
   const rounding = draft ? draftRounding(draft) : null
   const roundingUnit = rounding?.unitMinutes ?? null
@@ -207,7 +275,7 @@ export default function TimeTrackingSettingsPage() {
   // The impact preview follows the CANDIDATE rule, not the stored one, so the
   // warning card answers "what would this do" before Save is pressed.
   React.useEffect(() => {
-    if (roundingUnit === null || roundingDirection === null) return
+    if (roundingUnit === null || roundingDirection === null || isSyncingScope) return
     let cancelled = false
     setImpactState('loading')
     const timer = setTimeout(() => {
@@ -234,7 +302,7 @@ export default function TimeTrackingSettingsPage() {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [roundingUnit, roundingDirection, scopeVersion])
+  }, [roundingUnit, roundingDirection, scopeVersion, isSyncingScope])
 
   const patchDraft = React.useCallback((patch: Partial<TimeTrackingSettingsDraft>) => {
     setDraft((current) => (current ? { ...current, ...patch } : current))
@@ -267,12 +335,13 @@ export default function TimeTrackingSettingsPage() {
 
   const handleTabSettingsSaved = React.useCallback(
     (saved: TimeTrackingSettings) => {
-      const nextBaseline = toSettingsDraft(saved)
+      const nextBaseline = toSettingsDraft(saved, localeRef.current)
+      const previous = baselineRef.current
       setSavedSettings(saved)
-      setDraft((current) => (current && baseline ? rebaseSettingsDraft(current, baseline, nextBaseline) : nextBaseline))
+      setDraft((current) => (current && previous ? rebaseSettingsDraft(current, previous, nextBaseline) : nextBaseline))
       setBaseline(nextBaseline)
     },
-    [baseline],
+    [],
   )
   const tabInjectionContext = React.useMemo<TimeTrackingSettingsTabContext | null>(
     () =>
@@ -315,42 +384,56 @@ export default function TimeTrackingSettingsPage() {
     },
     [pathname, router, searchParams],
   )
-  const canSave = canManage && isDirty && fieldErrors.length === 0 && !isSaving && !isLoading
+  const canSave = canManage && isDirty && fieldErrors.length === 0 && !isSaving && !isLoading && !isSyncingScope
 
-  /**
-   * optimistic-lock-exempt: tenant time-tracking settings are a single config
-   * blob written through `configService` (`api/timesheets/settings/route.ts`),
-   * not a row with an `updated_at` column — there is no version to send and no
-   * per-record conflict to report. The write is still guarded (mutation guards
-   * + `staff.timesheets.settings.manage`), and the one destructive consequence
-   * of a settings change — retroactive rounding — is a separate, explicitly
-   * confirmed action that skips entries locked into closed reports.
-   */
+  // optimistic-lock-exempt: tenant settings save named keys independently and have no aggregate version.
   const handleSave = React.useCallback(async () => {
-    if (!draft) return
+    if (!draft || !baseline) return
     const body = toSettingsPayload(draft)
-    if (!body) return
-    const saveLoadId = latestLoadRef.current
+    const previousBody = toSettingsPayload(baseline)
+    if (!body || !previousBody) return
+    const changedKeys = changedTimeTrackingSettingKeys(body, previousBody)
+    if (changedKeys.length === 0) {
+      setDraft(baseline)
+      return
+    }
+    const saveTenantVersion = tenantSwitchVersionRef.current
     const saveScope = scopeRef.current
-    const saveTenantId = saveScope.tenantId
-    const saveUrl = saveTenantId
-      ? `${SETTINGS_API}?expectedTenantId=${encodeURIComponent(saveTenantId)}`
-      : SETTINGS_API
-    const reportTenantScopeChanged = () => {
+    const saveTenantId = saveScope.tenantId ?? readPersistedTenantId()
+    const query = new URLSearchParams()
+    if (saveTenantId) query.set('expectedTenantId', saveTenantId)
+    for (const key of changedKeys) query.append('changedKeys', key)
+    const saveUrl = `${SETTINGS_API}?${query.toString()}`
+    const reportTenantScopeChanged = (fromServer = false) => {
       flash(
-        t(
+        translateRef.current(
           'staff.time_tracking.settings.tenantChanged',
           'The tenant changed before the settings were saved. Nothing was saved.',
         ),
         'warning',
       )
+      tenantSwitchVersionRef.current += 1
+      discardDraftOnNextLoadRef.current = true
+      const cookieTenant = readPersistedTenantId()
+      if (fromServer || (cookieTenant !== null && cookieTenant !== scopeRef.current.tenantId)) {
+        syncScopeFromServer()
+        return
+      }
       void loadSettings({ discardDraft: true })
     }
+    let refusedByServer = false
     setIsSaving(true)
     try {
       const call = await runMutation({
         operation: async () => {
-          if (saveTenantId !== null && scopeRef.current.tenantId !== saveTenantId) {
+          const currentCookieTenant = readPersistedTenantId()
+          if (
+            saveTenantId !== null
+            && (
+              (scopeRef.current.tenantId !== null && scopeRef.current.tenantId !== saveTenantId)
+              || (currentCookieTenant !== null && currentCookieTenant !== saveTenantId)
+            )
+          ) {
             throw new TenantScopeChangedError()
           }
           const response = await apiCall<TimeTrackingSettings>(saveUrl, {
@@ -359,6 +442,7 @@ export default function TimeTrackingSettingsPage() {
             body: JSON.stringify(body),
           })
           if (isTenantScopeChangedResponse(response.status, response.result)) {
+            refusedByServer = true
             throw new TenantScopeChangedError()
           }
           return response
@@ -372,33 +456,55 @@ export default function TimeTrackingSettingsPage() {
         mutationPayload: body as unknown as Record<string, unknown>,
       })
       if (!call.ok || !call.result) {
-        flash(t('staff.time_tracking.settings.saveError', 'Failed to save the settings.'), 'error')
+        flash(translateRef.current('staff.time_tracking.settings.saveError', 'Failed to save the settings.'), 'error')
         return
       }
-      const scopeMoved =
-        saveLoadId !== latestLoadRef.current
-        || saveScope.tenantId !== scopeRef.current.tenantId
-        || saveScope.organizationId !== scopeRef.current.organizationId
-      if (scopeMoved) {
+      const currentTenantId = scopeRef.current.tenantId
+      const currentCookieTenant = readPersistedTenantId()
+      const tenantMoved =
+        saveTenantVersion !== tenantSwitchVersionRef.current
+        || (saveTenantId !== null
+          ? (
+              (currentTenantId !== null && currentTenantId !== saveTenantId)
+              || (currentCookieTenant !== null && currentCookieTenant !== saveTenantId)
+            )
+          : (currentTenantId !== saveScope.tenantId || currentCookieTenant !== null))
+      if (tenantMoved) {
+        if (currentCookieTenant !== null && currentCookieTenant !== currentTenantId) {
+          discardDraftOnNextLoadRef.current = true
+          syncScopeFromServer()
+          return
+        }
         void loadSettings()
         return
       }
-      const saved = toSettingsDraft(call.result)
+      // Supersede any same-tenant GET started while the PUT was in flight so a
+      // stale read cannot revert the freshly saved response or suppress the toast.
+      latestLoadRef.current += 1
+      setIsLoading(false)
+      setLoadError(null)
+      const saved = toSettingsDraft(call.result, localeRef.current)
       setSavedSettings(call.result)
       setBaseline(saved)
-      setDraft(saved)
-      flash(t('staff.time_tracking.settings.saved', 'Settings saved.'), 'success')
+      setDraft((current) => (current ? rebaseSettingsDraft(current, draft, saved) : saved))
+      if (saveTenantId !== null && loadedScopeRef.current && loadedScopeRef.current.tenantId === saveTenantId) {
+        loadedScopeRef.current = {
+          tenantId: saveTenantId,
+          organizationId: scopeRef.current.organizationId ?? loadedScopeRef.current.organizationId,
+        }
+      }
+      flash(translateRef.current('staff.time_tracking.settings.saved', 'Settings saved.'), 'success')
     } catch (err) {
       if (err instanceof TenantScopeChangedError) {
-        reportTenantScopeChanged()
+        reportTenantScopeChanged(refusedByServer)
         return
       }
       logger.error('time tracking settings save failed', { err })
-      flash(t('staff.time_tracking.settings.saveError', 'Failed to save the settings.'), 'error')
+      flash(translateRef.current('staff.time_tracking.settings.saveError', 'Failed to save the settings.'), 'error')
     } finally {
       setIsSaving(false)
     }
-  }, [draft, loadSettings, retryLastMutation, runMutation, t])
+  }, [baseline, draft, loadSettings, retryLastMutation, runMutation, syncScopeFromServer])
 
   const handleReapply = React.useCallback(async () => {
     const candidateCount = impact?.projected.entryCount ?? 0
@@ -432,8 +538,19 @@ export default function TimeTrackingSettingsPage() {
         flash(t('staff.time_tracking.settings.retro.error', 'Failed to start the recalculation.'), 'error')
         return
       }
-      if (!call.result?.progressJobId) {
+      if (!call.result?.candidateCount) {
         flash(t('staff.time_tracking.settings.retro.nothing', 'There is nothing to recalculate.'), 'info')
+        return
+      }
+      if (!call.result.progressJobId) {
+        flash(
+          t(
+            'staff.time_tracking.settings.retro.queuedWithoutProgress',
+            'Recalculating rounded time on {count} entries in the background.',
+            { count: call.result.candidateCount },
+          ),
+          'success',
+        )
         return
       }
       flash(
@@ -485,7 +602,18 @@ export default function TimeTrackingSettingsPage() {
           <ErrorMessage
             label={loadError ?? t('staff.time_tracking.settings.loadError', 'Failed to load the settings.')}
             action={
-              <Button type="button" variant="outline" onClick={() => void loadSettings()}>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  const cookieTenant = readPersistedTenantId()
+                  if (cookieTenant !== null && cookieTenant !== scopeRef.current.tenantId) {
+                    syncScopeFromServer()
+                    return
+                  }
+                  void loadSettings()
+                }}
+              >
                 {t('staff.time_tracking.settings.retry', 'Try again')}
               </Button>
             }
@@ -586,7 +714,7 @@ export default function TimeTrackingSettingsPage() {
                     type="button"
                     variant="outline"
                     onClick={() => void handleReapply()}
-                    disabled={!canManage || isReapplying || isDirty}
+                    disabled={!canManage || isReapplying || isDirty || isSyncingScope}
                     data-testid="reapply-rounding"
                   >
                     {isReapplying ? <Spinner className="size-4" /> : <History className="size-4" aria-hidden="true" />}
@@ -851,7 +979,7 @@ export default function TimeTrackingSettingsPage() {
           type="button"
           variant="ghost"
           onClick={() => setDraft(baseline)}
-          disabled={!isDirty || isSaving || isLoading}
+          disabled={!isDirty || isSaving || isLoading || isSyncingScope}
         >
           {t('staff.time_tracking.settings.actions.cancel', 'Cancel')}
         </Button>

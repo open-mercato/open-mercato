@@ -1,4 +1,5 @@
 import { DEFAULT_WEBHOOK_BODY_LIMIT_BYTES } from '../../lib/webhooks/body'
+import type { Money } from '../../lib/money'
 
 // ── Unified Payment Status ──────────────────────────────────────────────────
 
@@ -218,6 +219,7 @@ export interface CaptureResult {
   capturedAmount: number
   capturedAmountExact?: string
   providerData?: Record<string, unknown>
+  reconciliation?: { id: string; requiredAtCompletion: true }
 }
 
 export interface RefundInput {
@@ -255,6 +257,8 @@ export interface CancelResult {
 export interface GetStatusInput {
   sessionId: string
   credentials: Record<string, unknown>
+  /** Exact stored transaction amount and currency. Null means the expected settlement could not be determined. */
+  expectedAmount?: Money | null
 }
 
 export interface GatewayPaymentStatus {

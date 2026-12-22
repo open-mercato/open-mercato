@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "open-mercato-rate-limit-worker",
+  "main": "../dist/worker/index.js",
+  "compatibility_date": "2026-04-01",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RATE_LIMIT_BUCKETS",
+        "class_name": "MercatoRateLimitBucketDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["MercatoRateLimitBucketDO"]
+    }
+  ],
+  "vars": {
+    "OM_RATE_LIMIT_NAMESPACE": "prod"
+  }
+}

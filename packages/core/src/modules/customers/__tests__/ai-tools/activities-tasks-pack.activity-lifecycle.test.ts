@@ -1,3 +1,4 @@
+import './scope-fixture'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CustomersToolContext } from '../../ai-tools/types'
 import type { z } from 'zod'
@@ -33,7 +34,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: async (_em: unknown, entity: unknown, where: Row) => mockRead(entity, where)[0] ?? null,
 }))
 
-jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner', () => ({
+jest.mock('@open-mercato/shared/lib/ai/api-operation-runner', () => ({
   createAiApiOperationRunner: (ctx: RunnerContext) => {
     mockRunnerContexts.push(ctx)
     return {
@@ -58,9 +59,8 @@ jest.mock('../../lib/interactionRequestContext', () => ({
   }),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => null),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => undefined),
+jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
+  resolveCrudMutationGuardService: () => null,
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
@@ -142,6 +142,7 @@ jest.mock('../../commands/shared', () => ({
 
 import activitiesTasksAiTools from '../../ai-tools/activities-tasks-pack'
 import { CustomerActivity, CustomerDeal, CustomerDealPersonLink, CustomerEntity, CustomerInteraction } from '../../data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { POST, PUT, DELETE } from '../../api/activities/route'
 import { POST as canonicalPost, PUT as canonicalPut, DELETE as canonicalDelete } from '../../api/interactions/route'
@@ -209,7 +210,8 @@ function makeHarness() {
         : entity === CustomerEntity ? [person]
           : entity === CustomerDeal ? [deal]
             : entity === CustomerDealPersonLink ? [{ id: 'person-link', deal: DEAL_ID, person }]
-              : []
+              : entity === Organization ? [{ id: ORGANIZATION_ID, tenant: TENANT_ID, deletedAt: null }]
+                : []
     const result = records.filter((row) => matches(asRecord(row), where))
     if (options.orderBy) {
       const fields = Object.entries(options.orderBy)
@@ -574,14 +576,24 @@ describe('historical activities and canonical authority', () => {
     expect(await tool.loadBeforeRecord?.({ operation: 'delete', activityId: LEGACY_ID }, harness.ctx)).toBeNull()
   })
 
-  it('keeps tenant and organization filters on list and before-record reads', async () => {
+  it('bounds activity lists, previews and updates to the allowed organizations without a selection', async () => {
     const harness = makeHarness()
+    const ctx = { ...harness.ctx, organizationId: null, allowedOrganizationIds: [ORGANIZATION_ID] }
+    const allowedId = '77777777-7777-4777-8777-777777777777'
+    const otherOrganizationId = '99999999-9999-4999-8999-999999999999'
+    seedLegacy(harness, { id: allowedId })
     seedLegacy(harness, { tenantId: OTHER_TENANT_ID })
-    seedLegacy(harness, { id: '99999999-9999-4999-8999-999999999999', organizationId: OTHER_ORGANIZATION_ID })
+    seedLegacy(harness, { id: otherOrganizationId, organizationId: OTHER_ORGANIZATION_ID })
     const tool = findTool('customers.manage_record_activity')
-    expect(asRecord(await findTool('customers.list_activities').handler({}, harness.ctx))).toMatchObject({ items: [], total: 0 })
-    expect(await tool.loadBeforeRecord?.({ operation: 'update', activityId: LEGACY_ID }, harness.ctx)).toBeNull()
-    await expect(tool.handler({ operation: 'delete', activityId: LEGACY_ID }, harness.ctx)).rejects.toThrow(/not accessible/)
+    await expect(findTool('customers.list_activities').handler({}, ctx)).resolves.toMatchObject({
+      items: [expect.objectContaining({ id: allowedId })],
+      total: 1,
+    })
+    await expect(tool.loadBeforeRecord?.({ operation: 'update', activityId: allowedId }, ctx)).resolves.toMatchObject({ recordId: allowedId })
+    for (const activityId of [LEGACY_ID, otherOrganizationId]) {
+      await expect(tool.loadBeforeRecord?.({ operation: 'update', activityId }, ctx)).resolves.toBeNull()
+      await expect(tool.handler({ operation: 'delete', activityId }, ctx)).rejects.toThrow(/not accessible/)
+    }
     expect(harness.commandBus.execute).not.toHaveBeenCalled()
   })
 })

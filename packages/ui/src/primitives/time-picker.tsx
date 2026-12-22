@@ -72,6 +72,30 @@ function formatSlotDisplay(value: string, format: TimeFormat): { main: string; s
   return { main: `${padTwo(hour12)}:${padTwo(parsed.minute)}`, suffix }
 }
 
+const TYPED_TIME_PATTERN = /^(\d{1,2})(?:[:.]?(\d{2}))?\s*(?:([ap])\.?m?\.?)?$/i
+
+/**
+ * Strictly parse a typed time into the canonical `HH:MM` 24h string, or `null` when the text is
+ * not a valid time. Unlike the lenient `parseTime`, out-of-range values are rejected rather than
+ * clamped. Accepts `14`, `1445`, `945`, `14:45`, `9.05`, and a 12h form with an `am`/`pm` suffix
+ * (`2:45 PM`, `2pm`, `12:05 a.m.`). Without a suffix the hour is read as 24h.
+ */
+function parseTypedTime(input: string): string | null {
+  const match = TYPED_TIME_PATTERN.exec(input.trim())
+  if (!match) return null
+  let hour = parseInt(match[1] ?? '', 10)
+  const minute = match[2] === undefined ? 0 : parseInt(match[2], 10)
+  const meridiem = match[3]?.toLowerCase()
+  if (minute > 59) return null
+  if (meridiem) {
+    if (hour < 1 || hour > 12) return null
+    hour = (hour % 12) + (meridiem === 'p' ? 12 : 0)
+  } else if (hour > 23) {
+    return null
+  }
+  return `${padTwo(hour)}:${padTwo(minute)}`
+}
+
 function generateSlots(startTime: string, endTime: string, intervalMinutes: number): string[] {
   const start = parseTime(startTime)
   const end = parseTime(endTime)
@@ -158,7 +182,7 @@ const statusColorMap: Record<
 }
 
 const slotVariants = cva(
-  'flex h-9 w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors text-left',
+  'flex h-9 w-full items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors text-left',
   {
     variants: {
       state: {
@@ -256,16 +280,16 @@ export const TimePickerSlot = React.forwardRef<HTMLButtonElement, TimePickerSlot
 TimePickerSlot.displayName = 'TimePickerSlot'
 
 const durationChipVariants = cva(
-  'inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition-colors whitespace-nowrap',
+  'inline-flex h-7 items-center justify-center gap-2 rounded-md px-3 text-sm font-medium transition-colors whitespace-nowrap',
   {
     variants: {
       state: {
         default:
-          'bg-background border border-border shadow-xs text-muted-foreground hover:bg-muted/40 cursor-pointer',
+          'bg-control border border-border shadow-xs text-muted-foreground hover:bg-muted/40 cursor-pointer',
         hover: 'bg-muted/40 border border-border text-muted-foreground cursor-pointer',
         active: 'bg-status-info-bg text-status-info-text cursor-pointer',
         disabled:
-          'bg-background border border-border text-muted-foreground/40 cursor-not-allowed shadow-xs',
+          'bg-control border border-border text-muted-foreground/40 cursor-not-allowed shadow-xs',
       },
     },
     defaultVariants: { state: 'default' },
@@ -316,7 +340,7 @@ export const TimePickerDurationChip = React.forwardRef<HTMLButtonElement, TimePi
 TimePickerDurationChip.displayName = 'TimePickerDurationChip'
 
 const statusChipBaseVariants = cva(
-  'inline-flex h-7 items-center justify-center gap-1 rounded-md pl-1.5 pr-2.5 text-sm font-medium transition-colors whitespace-nowrap border',
+  'inline-flex h-7 items-center justify-center gap-1 rounded-md pl-2 pr-3 text-sm font-medium transition-colors whitespace-nowrap border',
   {
     variants: {
       state: {
@@ -404,6 +428,7 @@ export function HorizontalScrollRow({
   arrowSize = 'default',
   scrollLeftAriaLabel = 'Scroll left',
   scrollRightAriaLabel = 'Scroll right',
+  edgeFade = true,
 }: {
   className?: string
   /** Override classes for the inner scroll container (e.g. tighter padding when inlined into a form row). */
@@ -416,6 +441,8 @@ export function HorizontalScrollRow({
   scrollLeftAriaLabel?: string
   /** Override the right arrow's aria-label. Default is English 'Scroll right'. */
   scrollRightAriaLabel?: string
+  /** Edge gradients painted in `--background`. Pass `false` when the row sits on any other surface. */
+  edgeFade?: boolean
 }) {
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const [canScrollLeft, setCanScrollLeft] = React.useState(false)
@@ -436,11 +463,12 @@ export function HorizontalScrollRow({
     el.addEventListener('scroll', refreshScrollState, { passive: true })
     const ro = new ResizeObserver(refreshScrollState)
     ro.observe(el)
+    for (const child of Array.from(el.children)) ro.observe(child)
     return () => {
       el.removeEventListener('scroll', refreshScrollState)
       ro.disconnect()
     }
-  }, [refreshScrollState])
+  }, [refreshScrollState, children])
 
   const scrollBy = React.useCallback((direction: 'left' | 'right') => {
     const el = scrollRef.current
@@ -453,7 +481,7 @@ export function HorizontalScrollRow({
     arrowSize === 'sm' ? 'size-6 [&_svg]:size-3.5' : 'size-7 [&_svg]:size-4'
 
   return (
-    <div className={cn('relative', className)} data-slot="time-picker-scroll-row">
+    <div className={cn('relative isolate', className)} data-slot="time-picker-scroll-row">
       {/* Outer gutter — reserves room for the absolute-positioned chevron buttons.
           The scroll viewport lives INSIDE this gutter so chips can never slide
           underneath the arrows — moving scroll offsets only shift content inside
@@ -468,7 +496,7 @@ export function HorizontalScrollRow({
         <div
           ref={scrollRef}
           className={cn(
-            'scrollbar-hide flex items-center gap-2 overflow-x-auto py-3.5',
+            'scrollbar-hide flex items-center gap-2 overflow-x-auto py-4',
             contentClassName,
           )}
           role="group"
@@ -480,13 +508,13 @@ export function HorizontalScrollRow({
       {/* Edge fades — soft gradient at the boundary between the gutter and the
           scroll viewport, so chips sliding into the viewport dissolve cleanly
           before reaching the arrow's edge. */}
-      {canScrollLeft ? (
+      {edgeFade && canScrollLeft ? (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 left-9 w-6 bg-gradient-to-r from-background to-transparent"
         />
       ) : null}
-      {canScrollRight ? (
+      {edgeFade && canScrollRight ? (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 right-9 w-6 bg-gradient-to-l from-background to-transparent"
@@ -547,6 +575,13 @@ export type TimePickerProps = {
   headerIcon?: React.ReactNode
   headerTitle?: string
   headerPlaceholder?: string
+  /**
+   * Show a text field in the popover so a time can be typed (`1445`, `14:45`, `2:45 PM`) instead
+   * of picked from the slot list. Enter or leaving the field commits a valid time through the
+   * same path a slot click uses; an invalid entry leaves the current value untouched. Off by
+   * default.
+   */
+  allowTypedEntry?: boolean
   onClose?: () => void
 
   durations?: DurationOption[]
@@ -588,10 +623,104 @@ export type TimePickerProps = {
   onOpenChange?: (open: boolean) => void
   popoverAlign?: 'start' | 'center' | 'end'
   popoverSide?: 'top' | 'right' | 'bottom' | 'left'
+  /**
+   * Render the popover in Radix modal mode. A picker opened from inside a modal Dialog needs
+   * this: the dialog's scroll lock blocks wheel and touch scrolling on portaled content that is
+   * not part of its own lock tree, so the slot list cannot be scrolled. Off by default, because
+   * modal mode adds a background scroll lock that a time field on a plain form page does not need.
+   */
+  popoverModal?: boolean
 
   className?: string
   disabled?: boolean
   'aria-label'?: string
+}
+
+function TimePickerTypedEntry({
+  value,
+  format,
+  disabled,
+  ariaLabel,
+  invalidMessage,
+  placeholder,
+  onCommit,
+  onApply,
+}: {
+  value: TimePickerValue
+  format: TimeFormat
+  disabled: boolean
+  ariaLabel: string
+  invalidMessage: string
+  placeholder: string
+  onCommit: (next: string) => void
+  onApply: (applied: TimePickerValue) => void
+}) {
+  const [draft, setDraft] = React.useState<string | null>(null)
+  const [invalid, setInvalid] = React.useState(false)
+  const messageId = React.useId()
+  const displayValue = React.useMemo(() => {
+    if (!value) return ''
+    const display = formatSlotDisplay(value, format)
+    return display.suffix ? `${display.main} ${display.suffix}` : display.main
+  }, [value, format])
+
+  const commit = (): { valid: true; committed: TimePickerValue } | { valid: false } => {
+    if (draft === null) return { valid: true, committed: value }
+    const parsed = parseTypedTime(draft)
+    if (!parsed) {
+      setInvalid(true)
+      return { valid: false }
+    }
+    onCommit(parsed)
+    setDraft(null)
+    setInvalid(false)
+    return { valid: true, committed: parsed }
+  }
+
+  return (
+    <div className="flex flex-col gap-1 border-b border-border px-4 py-2" data-slot="time-picker-typed-entry">
+      <input
+        type="text"
+        inputMode="text"
+        autoComplete="off"
+        value={draft ?? displayValue}
+        placeholder={placeholder}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        aria-invalid={invalid || undefined}
+        aria-describedby={invalid ? messageId : undefined}
+        onChange={(event) => {
+          setDraft(event.target.value)
+          setInvalid(false)
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter') return
+          event.preventDefault()
+          const isApplyShortcut = event.metaKey || event.ctrlKey
+          if (isApplyShortcut) event.stopPropagation()
+          const result = commit()
+          if (isApplyShortcut && result.valid) onApply(result.committed)
+        }}
+        onBlur={() => {
+          if (!commit().valid) {
+            setDraft(null)
+            setInvalid(false)
+          }
+        }}
+        className={cn(
+          'h-9 w-full rounded-md border bg-background px-3 text-sm text-foreground',
+          'placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40',
+          'disabled:pointer-events-none disabled:opacity-60',
+          invalid ? 'border-status-error-border' : 'border-input',
+        )}
+      />
+      {invalid ? (
+        <p id={messageId} role="alert" className="text-xs text-status-error-text">
+          {invalidMessage}
+        </p>
+      ) : null}
+    </div>
+  )
 }
 
 function TimePickerCard({
@@ -601,6 +730,9 @@ function TimePickerCard({
   headerIcon,
   headerTitle,
   headerPlaceholder,
+  allowTypedEntry,
+  typedEntryAriaLabel,
+  typedEntryInvalidMessage,
   onClose,
   closeAriaLabel,
   format,
@@ -625,6 +757,7 @@ function TimePickerCard({
   applyLabel,
   handleCancel,
   handleApply,
+  applyValue,
   legacyFooterActions,
   pinnedTopActions,
   disabled,
@@ -638,6 +771,9 @@ function TimePickerCard({
   headerIcon: React.ReactNode
   headerTitle: string | undefined
   headerPlaceholder: string
+  allowTypedEntry: boolean
+  typedEntryAriaLabel: string
+  typedEntryInvalidMessage: string
   onClose: (() => void) | undefined
   closeAriaLabel: string
   format: TimeFormat
@@ -662,6 +798,7 @@ function TimePickerCard({
   applyLabel: string
   handleCancel: () => void
   handleApply: () => void
+  applyValue: (applied: TimePickerValue) => void
   legacyFooterActions: LegacyFooterAction[] | undefined
   pinnedTopActions: PinnedTopAction[] | undefined
   disabled: boolean
@@ -735,7 +872,7 @@ function TimePickerCard({
     >
       {showHeader ? (
         <div
-          className="flex items-center gap-2 border-b border-border px-4 py-3.5"
+          className="flex items-center gap-2 border-b border-border px-4 py-4"
           data-slot="time-picker-header"
         >
           <span className="flex shrink-0 items-center text-muted-foreground" aria-hidden="true">
@@ -743,7 +880,7 @@ function TimePickerCard({
           </span>
           <p className="flex-1 min-w-0 truncate text-base font-medium text-muted-foreground">
             <span>{headerDisplay.main}</span>
-            {headerDisplay.suffix ? <span className="ml-1 text-muted-foreground/60">{headerDisplay.suffix}</span> : null}
+            {headerDisplay.suffix ? <span className="ml-1 text-muted-foreground">{headerDisplay.suffix}</span> : null}
           </p>
           {onClose ? (
             <button
@@ -758,6 +895,19 @@ function TimePickerCard({
             </button>
           ) : null}
         </div>
+      ) : null}
+
+      {allowTypedEntry ? (
+        <TimePickerTypedEntry
+          value={value}
+          format={format}
+          disabled={disabled}
+          ariaLabel={typedEntryAriaLabel}
+          invalidMessage={typedEntryInvalidMessage}
+          placeholder={headerPlaceholder}
+          onCommit={setValue}
+          onApply={applyValue}
+        />
       ) : null}
 
       {durationOptions && durationOptions.length > 0 ? (
@@ -785,7 +935,7 @@ function TimePickerCard({
 
       {statusOptions && statusOptions.length > 0 ? (
         <div
-          className="flex flex-col gap-2 border-b border-border px-4 py-3.5"
+          className="flex flex-col gap-2 border-b border-border px-4 py-4"
           data-slot="time-picker-status-row"
         >
           <p className="text-sm font-medium text-muted-foreground">{statusLabel}</p>
@@ -809,7 +959,7 @@ function TimePickerCard({
 
       {pinnedTopActions && pinnedTopActions.length > 0 ? (
         <div
-          className="flex flex-col gap-0.5 border-b border-border p-2"
+          className="flex flex-col gap-1 border-b border-border p-2"
           data-slot="time-picker-pinned-top"
         >
           {pinnedTopActions.map((action) => (
@@ -818,7 +968,7 @@ function TimePickerCard({
               type="button"
               onClick={action.onClick}
               disabled={disabled}
-              className="flex h-9 w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary/10 cursor-pointer disabled:pointer-events-none disabled:opacity-60"
+              className="flex h-9 w-full items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-primary transition-colors hover:bg-primary/10 cursor-pointer disabled:pointer-events-none disabled:opacity-60"
               data-slot="time-picker-pinned-action"
             >
               {action.icon ? (
@@ -836,7 +986,7 @@ function TimePickerCard({
       ) : null}
 
       <div
-        className="relative flex flex-col gap-0.5 overflow-y-auto p-2"
+        className="relative flex flex-col gap-1 overflow-y-auto overscroll-contain p-2"
         style={{ maxHeight }}
         ref={slotListRef}
         onKeyDown={handleSlotKeyDown}
@@ -919,6 +1069,7 @@ export function TimePicker({
   headerIcon,
   headerTitle,
   headerPlaceholder,
+  allowTypedEntry = false,
   onClose,
   durations,
   activeDuration: activeDurationProp,
@@ -950,6 +1101,7 @@ export function TimePicker({
   onOpenChange,
   popoverAlign = 'start',
   popoverSide = 'bottom',
+  popoverModal = false,
   className,
   disabled = false,
   'aria-label': ariaLabel,
@@ -961,6 +1113,11 @@ export function TimePicker({
   const resolvedApplyLabel = applyLabel ?? t('ui.timePicker.applyButton', 'Apply')
   const resolvedAriaLabel = ariaLabel ?? t('ui.timePicker.label', 'Time picker')
   const resolvedCloseAriaLabel = t('ui.timePicker.closeButton', 'Close')
+  const resolvedTypedEntryAriaLabel = t('ui.timePicker.typedEntryLabel', 'Type a time')
+  const resolvedTypedEntryInvalidMessage = t(
+    'ui.timePicker.typedEntryInvalid',
+    'Enter a time such as 14:45 or 2:45 PM',
+  )
   const resolvedDurationsAriaLabel = t('ui.timePicker.durationsRowLabel', 'Quick duration')
   const resolvedScrollLeftAriaLabel = t('ui.timePicker.scrollLeft', 'Scroll left')
   const resolvedScrollRightAriaLabel = t('ui.timePicker.scrollRight', 'Scroll right')
@@ -993,10 +1150,15 @@ export function TimePicker({
     [open, setOpen, value],
   )
 
-  const handleApply = React.useCallback(() => {
-    onApply?.(value)
-    if (trigger) setOpenWithSnapshot(false)
-  }, [onApply, setOpenWithSnapshot, trigger, value])
+  const applyValue = React.useCallback(
+    (applied: TimePickerValue) => {
+      onApply?.(applied)
+      if (trigger) setOpenWithSnapshot(false)
+    },
+    [onApply, setOpenWithSnapshot, trigger],
+  )
+
+  const handleApply = React.useCallback(() => applyValue(value), [applyValue, value])
 
   const handleCancel = React.useCallback(() => {
     onCancel?.()
@@ -1027,6 +1189,9 @@ export function TimePicker({
         headerIcon={headerIcon}
         headerTitle={headerTitle}
         headerPlaceholder={resolvedHeaderPlaceholder}
+        allowTypedEntry={allowTypedEntry}
+        typedEntryAriaLabel={resolvedTypedEntryAriaLabel}
+        typedEntryInvalidMessage={resolvedTypedEntryInvalidMessage}
         onClose={onClose}
         closeAriaLabel={resolvedCloseAriaLabel}
         format={format}
@@ -1051,6 +1216,7 @@ export function TimePicker({
         applyLabel={resolvedApplyLabel}
         handleCancel={handleCancel}
         handleApply={handleApply}
+        applyValue={applyValue}
         legacyFooterActions={legacyFooterActions}
         pinnedTopActions={pinnedTopActions}
         disabled={disabled}
@@ -1064,11 +1230,13 @@ export function TimePicker({
   if (!trigger) return card
 
   return (
-    <Popover open={open} onOpenChange={setOpenWithSnapshot}>
+    <Popover open={open} onOpenChange={setOpenWithSnapshot} modal={popoverModal}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent
         align={popoverAlign}
         side={popoverSide}
+        onWheel={(event) => event.stopPropagation()}
+        onTouchMove={(event) => event.stopPropagation()}
         className="w-auto border-none bg-transparent p-0 shadow-none"
       >
         {card}

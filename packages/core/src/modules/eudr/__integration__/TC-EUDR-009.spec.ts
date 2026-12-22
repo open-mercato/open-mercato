@@ -1,3 +1,4 @@
+import { documentedCriteria } from './filingFixtures'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -103,7 +104,7 @@ async function createRiskAssessment(
 ): Promise<string> {
   const response = await apiRequest(request, 'POST', RISK_ASSESSMENTS_PATH, {
     token,
-    data: { statementId, criteria: {}, conclusion: 'negligible' },
+    data: { statementId, criteria: documentedCriteria, conclusion: 'negligible' },
   })
   expect(response.status(), `create risk assessment failed: ${response.status()}`).toBe(201)
   const body = await readJsonSafe<{ id?: string }>(response)
@@ -231,9 +232,8 @@ test.describe('TC-EUDR-009: EUDR batch-2 UI smoke', () => {
 
       await page.goto('/backend/eudr/statements', { waitUntil: 'domcontentloaded' })
       await expect(page.getByRole('heading', { name: 'Statements', level: 1 }).first()).toBeVisible()
-      await waitForBackendTable(page)
       await expect(page.getByRole('columnheader', { name: /EUDR risk|Risk/i }).first()).toBeVisible()
-      await expect(page.getByText(/negligible/i).first()).toBeVisible()
+      await expect(page.getByRole('cell', { name: 'Negligible', exact: true }).first()).toBeVisible()
       await expectNoErrorState(page, 'Could not load statements.')
     } finally {
       await deleteByCrudPath(request, token, RISK_ASSESSMENTS_PATH, assessmentId)

@@ -4,6 +4,8 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__inte
 import { deleteEntityIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures'
 import { fillControlledInput, waitForApiMutation } from '@open-mercato/core/modules/core/__integration__/helpers/ui'
 
+export const integrationMeta = { optionalModules: ['sales'] }
+
 /**
  * TC-CRM-company-tax-id: VAT / tax ID on the company profile
  *
@@ -83,6 +85,8 @@ test.describe('TC-CRM-company-tax-id: VAT ID on companies', () => {
 
     try {
       token = await getAuthToken(request, 'admin')
+      const channels = await apiRequest(request, 'GET', '/api/sales/channels?pageSize=1', { token })
+      test.skip(channels.status() === 404, 'Requires Sales for the document form')
       await login(page, 'admin')
       await page.goto('/backend/sales/documents/create', { waitUntil: 'domcontentloaded' })
 

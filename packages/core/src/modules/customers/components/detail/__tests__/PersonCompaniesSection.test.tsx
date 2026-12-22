@@ -64,6 +64,27 @@ describe('PersonCompaniesSection', () => {
     confirmMock.mockResolvedValue(true)
   })
 
+  it('shows linked companies without link-management actions for viewers', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({
+      items: [{ companyId: 'company-1', displayName: 'Alpha Corp' }],
+      totalPages: 1,
+    })
+
+    renderWithProviders(
+      <PersonCompaniesSection
+        personId="person-1"
+        personName="Lena Ortiz"
+        canManage={false}
+        initialLinkedCompanies={[{ id: 'company-1', displayName: 'Alpha Corp', isPrimary: true }]}
+      />,
+    )
+
+    expect(await screen.findByText('Alpha Corp')).toBeInTheDocument()
+    expect(screen.getByPlaceholderText('Search linked companies…')).toBeEnabled()
+    expect(screen.queryByRole('button', { name: /^(manage links|unlink)$/i })).toBeNull()
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+  })
+
   it('selects visible companies and refreshes the linked summary immediately after apply', async () => {
     let linkedItems = [
       {
@@ -490,6 +511,40 @@ describe('PersonCompaniesSection', () => {
     expect(confirmMock).toHaveBeenCalled()
     expect(apiCallOrThrowMock).not.toHaveBeenCalled()
     expect(screen.getByText('Alpha Corp')).toBeInTheDocument()
+  })
+
+  it('scopes dictionary lookups to the person\'s own organization under "All organizations"', async () => {
+    readApiResultOrThrowMock.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/customers/people/person-1/companies/enriched')) {
+        return { items: [], totalPages: 1 }
+      }
+      if (url.startsWith('/api/customers/dictionaries/')) {
+        return { items: [] }
+      }
+      throw new Error(`Unexpected read: ${url}`)
+    })
+
+    renderWithProviders(
+      <PersonCompaniesSection
+        personId="person-1"
+        personName="Lena Ortiz"
+        personOrganizationId="org-person-1"
+        initialLinkedCompanies={[]}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(readApiResultOrThrowMock).toHaveBeenCalledWith(
+        '/api/customers/dictionaries/statuses?locale=en&organizationId=org-person-1',
+        undefined,
+        expect.any(Object),
+      )
+    })
+    expect(readApiResultOrThrowMock).toHaveBeenCalledWith(
+      '/api/customers/dictionaries/person-company-roles?locale=en&organizationId=org-person-1',
+      undefined,
+      expect.any(Object),
+    )
   })
 
   // Mirror of the company-side live refresh. A legacy profile-only detach has no link row, so

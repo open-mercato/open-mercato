@@ -299,6 +299,7 @@ Query: `q` (min 2 characters), `limit` (default 8, max 20), `locale`.
   categories: Array<{ id: string; name: string; slug: string | null }>
   suggestions: string[]           // query completions; empty in phase 1
   effectiveLocale: string
+  partialMatch: boolean           // no product held every query word; these match some of them
 }
 ```
 
@@ -585,6 +586,8 @@ Escaped, case-insensitive match over `title`, `subtitle`, `description`, `sku`, 
 **"Before ranking" means inside the query, not after retrieval (clarified 2026-09-16).** Retrieving the index's top-k and then dropping the out-of-assortment rows is correct but starves: a buyer whose scope admits 5% of the catalogue gets a top-50 retrieval that leaves two or three results, and no amount of paging recovers the rest. The scope predicate and the ranking can share one query only when the strategy runs where the predicate can be evaluated, and only if the predicate is expressible against the indexed document — which is exactly what §3.3's `scope_keys` buys. The two are one decision, not two.
 
 **Which strategies the storefront uses (corrected 2026-10-05, D19).** An earlier revision said "this platform's search strategies run over Postgres". That holds for two of the three: the `tokens` strategy (Kysely over Postgres) and the `vector` strategy with its `pgvector` driver. The `fulltext` strategy's default driver is **Meilisearch**, an external engine whose index exposes only `_entityId` and `_organizationId` as filterable attributes (`packages/search/src/fulltext/drivers/meilisearch/index.ts:110`), so the scope predicate cannot be pushed into it. Storefront search therefore uses **`tokens` and `pgvector` only**, each with the `scope_keys` predicate in the same query as the ranking. The `fulltext` (Meilisearch) strategy is excluded from storefront search until `scope_keys` is pushed to it as a filterable attribute (§14 OQ9); a deployment whose only configured strategy is Meilisearch falls back to the Phase 1 `ILIKE` path for the storefront, not to a post-filtered Meilisearch result. The `chromadb`/`qdrant` vector drivers are excluded for the same reason as Meilisearch.
+
+**Multi-word queries (2026-12-06, #11484).** The `tokens` strategy first requires every query word (each as a whole word or a prefix of an indexed word). The same ranking query returns the in-scope products holding them all first and the ones matching only some of the words after them, flagged; the suggest handler keeps the partial ones only when no full match is left after its own filters (inactive, hidden when out of stock), and then sets `partialMatch: true` so the storefront can say so. Because the scope predicate stays inside that query, the fallback cannot surface an out-of-assortment product, and the starvation guarantee below holds for multi-word terms too. `ILIKE` and `pgvector` always report `partialMatch: false`.
 
 §12 asserts the starvation case directly: a search whose unrestricted top-k would be dominated by out-of-assortment products still returns a full page of in-assortment results for the restricted buyer.
 
@@ -912,6 +915,9 @@ Re-checked against `develop` @ `a108dd07f4` after Phase 0 (#6709, #6268) landed;
 - **§12** new tests: price-kind filter, person-vs-company tie, re-parent staleness, backfill fail-closed, page-scoped availability, Meilisearch not used.
 - **§13** Phase 1 prerequisites listed; Phase 2 translation prerequisite; Phase 3 on `tokens`/`pgvector`.
 - **§14** OQ8 (stock projection), OQ9 (Meilisearch scope attribute). **§14a** new Migration & Backward Compatibility section. **§15** compliance rows updated.
+
+### 2026-12-06 — multi-word search and `partialMatch`
+- **§4.5 / §8.2** `GET /search/suggest` gains an additive `partialMatch: boolean`. The `tokens` strategy requires every query word and falls back, inside the same scoped ranking query, to products matching some of them (#11484, PR #11794).
 
 ### 2026-10-11 — availability entry point
 - **§3.1 and §12 name the real availability read call.** The `availabilityService` DI key does not exist; the read contract is `resolveAvailability(query, { moduleConfig, container })` in `packages/shared` (§4.1a of [Availability Contract](./2026-08-14-availability-contract.md)). The reuse diagram and the availability acceptance bullet are updated to it. Recorded from the post-merge review of #5384.

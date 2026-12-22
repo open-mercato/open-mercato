@@ -1,3 +1,6 @@
+import { asValue, createContainer } from 'awilix'
+import type { MutationGuardInput } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { applySnapshot, serializeDevice, type DeviceSnapshot } from '../commands/shared'
 import type { UserDevice } from '../data/entities'
 
@@ -107,6 +110,46 @@ describe('applySnapshot preserves the live push credential (never restores it fr
 })
 
 describe('devices mutation-guard payload redaction', () => {
+  it.each([
+    { label: 'omitted', fields: {} },
+    { label: 'cleared', fields: { pushToken: null } },
+    { label: 'replaced', fields: { pushToken: SECRET_TOKEN } },
+  ])('preserves the $label push-token state when a guard edits device metadata', async ({ fields }) => {
+    const { executeUpdate } = await import('../api/deviceOps')
+    const device = makeDevice()
+    const execute = jest.fn().mockResolvedValue({ result: { id: device.id } })
+    const container = createContainer().register({ commandBus: asValue({ execute }) })
+    const validate = jest.fn(async ({ mutationPayload }: MutationGuardInput) => {
+      expect(mutationPayload).toEqual({ locale: 'en' })
+      return { ok: true, modifiedPayload: { locale: 'fr' } }
+    })
+    registerMutationGuards([{ moduleId: 'example', guards: [{
+      id: 'example.device-locale',
+      targetEntity: 'devices.user_device',
+      operations: ['update'],
+      validate,
+    }] }])
+    try {
+      const response = await executeUpdate({
+        container,
+        auth: { tenantId: TENANT, orgId: ORG, sub: device.userId },
+        actorUserId: device.userId,
+        organizationId: ORG,
+        scope: { selectedId: ORG, filterIds: [ORG], allowedIds: [ORG], tenantId: TENANT },
+        request: new Request('http://localhost/api/devices', { method: 'PATCH' }),
+      }, device, { locale: 'en', ...fields })
+
+      expect(response.status).toBe(200)
+      expect(validate).toHaveBeenCalledTimes(1)
+      const [[, { input }]] = execute.mock.calls
+      expect(input).toStrictEqual({
+        id: device.id, tenantId: TENANT, userId: device.userId, organizationId: ORG, locale: 'fr', ...fields,
+      })
+    } finally {
+      registerMutationGuards([])
+    }
+  })
+
   it('strips push_token from the mutation-guard payload but keeps other fields', () => {
     const { redactMutationPayload } = require('../api/deviceOps') as {
       redactMutationPayload: (

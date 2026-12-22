@@ -1,3 +1,4 @@
+import * as organizationScope from '@open-mercato/core/modules/directory/utils/organizationScope'
 /**
  * Step 3.8 — `search.*` tool pack unit tests.
  *
@@ -6,6 +7,11 @@
  * issue #5211 (legacy pack must not leak records the caller cannot view).
  */
 import searchAiTools from '../search-pack'
+
+const HOME_ORG_ID = '10000000-0000-4000-8000-000000000001'
+const ALLOWED_ORG_ID = '10000000-0000-4000-8000-000000000002'
+const OTHER_ALLOWED_ORG_ID = '10000000-0000-4000-8000-000000000003'
+const TENANT_A_ORG_ID = '10000000-0000-4000-8000-000000000004'
 
 type SearchCall = {
   query: string
@@ -33,7 +39,7 @@ function makeCtx(overrides: Partial<ToolContext> = {}): ToolContext {
   }
   return {
     tenantId: 'tenant-1',
-    organizationId: 'org-1',
+    organizationId: HOME_ORG_ID,
     userId: 'user-1',
     container,
     userFeatures: ['search.view'],
@@ -59,16 +65,20 @@ function makeOrgScopeResolver(options: {
   const em = {
     find: jest.fn(async (_entity: unknown, filter: { id?: { $in: string[] } }) => {
       const ids = filter?.id?.$in ?? []
-      const known = new Set(options.knownOrgIds ?? ['org-1', 'org-2', 'org-3'])
+      const known = new Set(options.knownOrgIds ?? [HOME_ORG_ID, ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID])
       return ids.filter((id) => known.has(id)).map((id) => ({ id, descendantIds: [] }))
     }),
   }
+  const acl = {
+    isSuperAdmin: options.isSuperAdmin ?? false,
+    features: ['search.view'],
+    organizations: options.aclOrganizations,
+  }
   const rbacService = {
-    loadAcl: jest.fn(async () => ({
-      isSuperAdmin: options.isSuperAdmin ?? false,
-      features: [],
-      organizations: options.aclOrganizations,
-    })),
+    loadAcl: jest.fn(async () => acl),
+    loadOrganizationAcls: jest.fn(async (_user, _tenant, ids: string[] | null) =>
+      new Map((ids ?? [null]).map((id) => [id, acl])),
+    ),
   }
   return { em, rbacService }
 }
@@ -83,7 +93,8 @@ function makeSearchService(results: unknown[]): {
     service: {
       search: async (query: string, options: Record<string, unknown>) => {
         calls.push({ query, options })
-        return results
+        const organizationIds = options.organizationIds as string[] | undefined
+        return results.map((result) => ({ organizationId: organizationIds?.[0] ?? null, ...(result as object) }))
       },
     },
   }
@@ -120,6 +131,7 @@ describe('search.hybrid_search', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected resolve ${name}`)
     })
     const result = (await tool.handler(
@@ -130,7 +142,7 @@ describe('search.hybrid_search', () => {
     expect(calls[0].query).toBe('widget')
     expect(calls[0].options).toMatchObject({
       tenantId: 'tenant-1',
-      organizationId: 'org-1',
+      organizationIds: [HOME_ORG_ID],
       limit: 10,
       strategies: ['fulltext', 'vector'],
       entityTypes: ['catalog:product'],
@@ -146,6 +158,7 @@ describe('search.hybrid_search', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       return undefined
     })
     await tool.handler({ q: 'hello' }, ctx as any)
@@ -171,6 +184,7 @@ describe('search.hybrid_search', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected resolve ${name}`)
     })
     const result = (await tool.handler({ q: 'test' }, ctx as any)) as Record<string, unknown>
@@ -192,6 +206,7 @@ describe('search.hybrid_search', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected ${name}`)
     })
     const result = (await tool.handler({ q: 'test', entityTypes: ['catalog:catalog_product'] }, ctx as any)) as Record<string, unknown>
@@ -214,6 +229,7 @@ describe('search.hybrid_search', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected ${name}`)
     })
     await tool.handler({ q: 'test', entityTypes: ['customers:customer_person_profile', 'catalog:catalog_product', 'secret:thing'] }, ctx as any)
@@ -233,6 +249,7 @@ describe('search.hybrid_search', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected ${name}`)
     })
     const result = (await tool.handler({ q: 'test' }, ctx as any)) as Record<string, unknown>
@@ -250,13 +267,13 @@ describe('search.hybrid_search', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected ${name}`)
     })
     const result = (await tool.handler({ q: 'test', entityTypes: ['secret:thing'] }, ctx as any)) as Record<string, unknown>
     expect(calls[0].options.entityTypes).toEqual(['secret:thing'])
     expect(result.totalResults).toBe(1)
-    // Regression (#7808): superadmins must stay unfiltered — no organizationIds restriction.
-    expect(calls[0].options.organizationIds).toBeUndefined()
+    expect(calls[0].options.organizationIds).toEqual([HOME_ORG_ID])
   })
 })
 
@@ -282,6 +299,7 @@ describe('search.get_record_context', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected ${name}`)
     })
     const result = (await tool.handler(
@@ -291,7 +309,7 @@ describe('search.get_record_context', () => {
     expect(calls[0].query).toBe('rec-42')
     expect(calls[0].options).toMatchObject({
       tenantId: 'tenant-1',
-      organizationId: 'org-1',
+      organizationIds: [HOME_ORG_ID],
       limit: 5,
       entityTypes: ['catalog:product'],
     })
@@ -311,6 +329,7 @@ describe('search.get_record_context', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected ${name}`)
     })
     const result = (await tool.handler(
@@ -323,17 +342,18 @@ describe('search.get_record_context', () => {
 
   it('passes the caller tenant/org and never leaks another tenant', async () => {
     const { service, calls } = makeSearchService([])
-    const ctx = makeCtx({ tenantId: 'tenant-A', organizationId: 'org-A' })
+    const ctx = makeCtx({ tenantId: 'tenant-A', organizationId: TENANT_A_ORG_ID })
     const lookup = permissiveLookup(['x:y'])
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected ${name}`)
     })
     await tool.handler({ entityId: 'x:y', recordId: 'z' }, ctx as any)
     expect(calls[0].options).toMatchObject({
       tenantId: 'tenant-A',
-      organizationId: 'org-A',
+      organizationIds: [TENANT_A_ORG_ID],
     })
     expect(calls[0].options).not.toHaveProperty('bypassTenantScope')
   })
@@ -355,6 +375,7 @@ describe('search.get_record_context', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected ${name}`)
     })
     await expect(
@@ -373,6 +394,7 @@ describe('search.get_record_context', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected ${name}`)
     })
     const result = (await tool.handler({ entityId: 'customers:customer_person_profile', recordId: 'rec-1' }, ctx as any)) as Record<string, unknown>
@@ -393,6 +415,7 @@ describe('search.get_record_context', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected ${name}`)
     })
     // Requesting person, but backend returned secret – should be filtered to not found
@@ -411,6 +434,7 @@ describe('search.get_record_context', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected ${name}`)
     })
     const result = (await tool.handler({ entityId: 'secret:thing', recordId: 'rec-1' }, ctx as any)) as Record<string, unknown>
@@ -427,7 +451,7 @@ describe('org-allowlist enforcement (issue #7808)', () => {
     const { service, calls } = makeSearchService([
       { entityId: 'catalog:product', recordId: 'c1', score: 0.8, source: 'fulltext' },
     ])
-    const { em, rbacService } = makeOrgScopeResolver({ aclOrganizations: ['org-2', 'org-3'] })
+    const { em, rbacService } = makeOrgScopeResolver({ aclOrganizations: [ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID] })
     const ctx = makeCtx({ organizationId: null })
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
@@ -438,7 +462,7 @@ describe('org-allowlist enforcement (issue #7808)', () => {
     })
     const result = (await hybridTool.handler({ q: 'widget' }, ctx as any)) as Record<string, unknown>
     expect(calls).toHaveLength(1)
-    expect(calls[0].options.organizationIds).toEqual(['org-2', 'org-3'])
+    expect(calls[0].options.organizationIds).toEqual([ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID])
     expect(result.totalResults).toBe(1)
   })
 
@@ -487,7 +511,7 @@ describe('org-allowlist enforcement (issue #7808)', () => {
     const { service, calls } = makeSearchService([
       { entityId: 'catalog:product', recordId: 'rec-42', score: 1, source: 'fulltext', presenter: { title: 'Widget' } },
     ])
-    const { em, rbacService } = makeOrgScopeResolver({ aclOrganizations: ['org-2', 'org-3'] })
+    const { em, rbacService } = makeOrgScopeResolver({ aclOrganizations: [ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID] })
     const ctx = makeCtx({ organizationId: null })
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
@@ -501,7 +525,7 @@ describe('org-allowlist enforcement (issue #7808)', () => {
       ctx as any,
     )) as Record<string, unknown>
     expect(calls).toHaveLength(1)
-    expect(calls[0].options.organizationIds).toEqual(['org-2', 'org-3'])
+    expect(calls[0].options.organizationIds).toEqual([ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID])
     expect(result.found).toBe(true)
   })
 
@@ -572,6 +596,7 @@ describe('search.* record citations', () => {
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       throw new Error(`unexpected ${name}`)
     })
     return { ctx, enqueue }
@@ -615,10 +640,11 @@ describe('search.* record citations', () => {
 })
 
 describe('search viewer for per-record visibility (PR #9648 B-8)', () => {
-  function resolverFor(service: unknown, lookup: unknown) {
+  function resolverFor(ctx: ToolContext, service: unknown, lookup: unknown) {
     return (name: string) => {
       if (name === 'searchService') return service
       if (name === 'searchIndexer') return lookup
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
       return undefined
     }
   }
@@ -626,14 +652,14 @@ describe('search viewer for per-record visibility (PR #9648 B-8)', () => {
   it('search.hybrid_search passes the calling user as the viewer', async () => {
     const { service, calls } = makeSearchService([])
     const ctx = makeCtx()
-    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(service, permissiveLookup()))
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(ctx, service, permissiveLookup()))
     await findTool('search.hybrid_search').handler({ q: 'clause' }, ctx as any)
     expect(calls[0].options.viewer).toEqual({
       auth: {
         sub: 'user-1',
         userId: 'user-1',
         tenantId: 'tenant-1',
-        orgId: 'org-1',
+        orgId: HOME_ORG_ID,
         features: ['search.view'],
         isSuperAdmin: false,
       },
@@ -644,7 +670,7 @@ describe('search viewer for per-record visibility (PR #9648 B-8)', () => {
   it('search.hybrid_search passes the viewer on the superadmin branch too', async () => {
     const { service, calls } = makeSearchService([])
     const ctx = makeCtx({ userFeatures: [], isSuperAdmin: true })
-    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(service, permissiveLookup()))
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(ctx, service, permissiveLookup()))
     await findTool('search.hybrid_search').handler({ q: 'clause' }, ctx as any)
     expect((calls[0].options.viewer as { auth: Record<string, unknown> }).auth).toMatchObject({
       sub: 'user-1',
@@ -655,18 +681,152 @@ describe('search viewer for per-record visibility (PR #9648 B-8)', () => {
   it('runs an API-key caller as the key itself, with no user identity', async () => {
     const { service, calls } = makeSearchService([])
     const ctx = { ...makeCtx(), apiKeyId: 'key-1' }
-    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(service, permissiveLookup()))
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(ctx, service, permissiveLookup()))
     await findTool('search.hybrid_search').handler({ q: 'clause' }, ctx as any)
     const auth = (calls[0].options.viewer as { auth: Record<string, unknown> }).auth
     expect(auth).toMatchObject({ sub: 'api_key:key-1', isApiKey: true, keyId: 'key-1' })
     expect(auth).not.toHaveProperty('userId')
   })
 
+  it('runs a session-key caller as the key together with its verified user', async () => {
+    const { service, calls } = makeSearchService([])
+    const ctx = { ...makeCtx(), principalApiKeyId: 'session-key-1', apiKeyUserId: 'session-user-1' }
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(ctx, service, permissiveLookup()))
+    await findTool('search.hybrid_search').handler({ q: 'clause' }, ctx as any)
+    const auth = (calls[0].options.viewer as { auth: Record<string, unknown> }).auth
+    expect(auth).toMatchObject({
+      sub: 'api_key:session-key-1',
+      isApiKey: true,
+      keyId: 'session-key-1',
+      userId: 'session-user-1',
+    })
+  })
+
+  it('runs a principal key without a verified user as the key alone', async () => {
+    const { service, calls } = makeSearchService([])
+    const ctx = { ...makeCtx(), principalApiKeyId: 'key-2' }
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(ctx, service, permissiveLookup()))
+    await findTool('search.hybrid_search').handler({ q: 'clause' }, ctx as any)
+    const auth = (calls[0].options.viewer as { auth: Record<string, unknown> }).auth
+    expect(auth).toMatchObject({ sub: 'api_key:key-2', isApiKey: true, keyId: 'key-2' })
+    expect(auth).not.toHaveProperty('userId')
+  })
+
+  it('runs a caller whose subject is an API key as that key', async () => {
+    const { service, calls } = makeSearchService([])
+    const ctx = { ...makeCtx(), userId: 'api_key:key-3' }
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(ctx, service, permissiveLookup()))
+    await findTool('search.hybrid_search').handler({ q: 'clause' }, ctx as any)
+    const auth = (calls[0].options.viewer as { auth: Record<string, unknown> }).auth
+    expect(auth).toMatchObject({ sub: 'api_key:key-3', isApiKey: true, keyId: 'key-3' })
+    expect(auth).not.toHaveProperty('userId')
+  })
+
   it('search.get_record_context passes the viewer', async () => {
     const { service, calls } = makeSearchService([])
     const ctx = makeCtx()
-    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(service, permissiveLookup(['catalog:product'])))
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(ctx, service, permissiveLookup(['catalog:product'])))
     await findTool('search.get_record_context').handler({ entityId: 'catalog:product', recordId: 'rec-1' }, ctx as any)
     expect((calls[0].options.viewer as { auth: Record<string, unknown> }).auth).toMatchObject({ sub: 'user-1', tenantId: 'tenant-1' })
   })
+
+  it('search.get_record_context rejects aclFeaturesMode "any" without filterResults and allows it with filterResults', async () => {
+    const { service } = makeSearchService([])
+    const unsafeLookup = {
+      getEntityConfig: () => ({
+        entityId: 'sales:sales_note',
+        aclFeatures: ['sales.orders.view', 'sales.quotes.view'],
+        aclFeaturesMode: 'any' as const,
+      }),
+      getAllEntityConfigs: () => [],
+    }
+    const ctx = makeCtx({ userFeatures: ['search.view', 'sales.quotes.view'] })
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(ctx, service, unsafeLookup as any))
+    await expect(
+      findTool('search.get_record_context').handler({ entityId: 'sales:sales_note', recordId: 'rec-1' }, ctx as any),
+    ).rejects.toThrow(/aclFeaturesMode "any" without filterResults/)
+
+    const safeLookup = {
+      getEntityConfig: () => ({
+        entityId: 'sales:sales_note',
+        aclFeatures: ['sales.orders.view', 'sales.quotes.view'],
+        aclFeaturesMode: 'any' as const,
+        filterResults: ({ results }: { results: unknown[] }) => results,
+      }),
+      getAllEntityConfigs: () => [],
+    }
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(ctx, service, safeLookup as any))
+    const result = await findTool('search.get_record_context').handler(
+      { entityId: 'sales:sales_note', recordId: 'rec-1' },
+      ctx as any,
+    )
+    expect(result).toEqual({ found: false, entityId: 'sales:sales_note', recordId: 'rec-1' })
+  })
+})
+
+
+it.each([HOME_ORG_ID, null])('legacy search tools retain actor org %s when requested scope differs', async (actorOrg) => {
+  const scopeSpy = jest.spyOn(organizationScope, 'resolveOrganizationScopeForRequest').mockResolvedValue({
+    tenantId: 'tenant-1', selectedId: ALLOWED_ORG_ID, filterIds: [ALLOWED_ORG_ID], allowedIds: [ALLOWED_ORG_ID],
+  } as never)
+  try {
+    const { service, calls } = makeSearchService([])
+    const ctx = makeCtx({ organizationId: actorOrg })
+    ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
+      if (name === 'searchService') return service
+      if (name === 'searchIndexer') return permissiveLookup()
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: ctx.isSuperAdmin, features: ctx.userFeatures, organizations: null }) }
+      return undefined
+    })
+    await findTool('search.hybrid_search').handler({ q: 'example' }, ctx as never)
+    await findTool('search.get_record_context').handler({ entityId: 'catalog:product', recordId: 'record-1' }, ctx as never)
+    expect(calls).toHaveLength(2)
+    for (const call of calls) {
+      expect(call.options).toMatchObject({ organizationIds: [ALLOWED_ORG_ID], viewer: { auth: { orgId: actorOrg } } })
+    }
+  } finally {
+    scopeSpy.mockRestore()
+  }
+})
+
+it('uses the parent read scope for hybrid search and record context', async () => {
+  const scope = {
+    tenantId: 'tenant-1',
+    selectedId: HOME_ORG_ID,
+    filterIds: [HOME_ORG_ID, ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID],
+    allowedIds: [HOME_ORG_ID, ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID],
+  }
+  const scopeSpy = jest.spyOn(organizationScope, 'resolveOrganizationScopeForRequest').mockResolvedValue(scope)
+  const lookup = permissiveLookup()
+  const { service, calls } = makeSearchService([
+    { entityId: 'catalog:product', recordId: 'readable', organizationId: ALLOWED_ORG_ID, score: 1, source: 'tokens' },
+    { entityId: 'catalog:product', recordId: 'restricted', organizationId: OTHER_ALLOWED_ORG_ID, score: 1, source: 'tokens' },
+    { entityId: 'catalog:product', recordId: 'unrelated', organizationId: TENANT_A_ORG_ID, score: 1, source: 'tokens' },
+  ])
+  const ctx = makeCtx()
+  const scopedAcls = new Map(scope.filterIds.map((id) => [id, {
+    features: id === OTHER_ALLOWED_ORG_ID ? [] : ['search.view'],
+    organizations: [id],
+    isSuperAdmin: false,
+  }]))
+  const registrations: Record<string, unknown> = {
+    searchService: service,
+    searchIndexer: lookup,
+    rbacService: { loadOrganizationAcls: async () => scopedAcls },
+  }
+  ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => registrations[name])
+  try {
+    await expect(findTool('search.hybrid_search').handler({ q: 'sample' }, ctx as any)).resolves.toMatchObject({
+      totalResults: 1, results: [{ recordId: 'readable' }],
+    })
+    for (const [recordId, found] of [['readable', true], ['restricted', false], ['unrelated', false]] as const) {
+      await expect(findTool('search.get_record_context').handler({ entityId: 'catalog:product', recordId }, ctx as any))
+        .resolves.toMatchObject({ found, recordId })
+    }
+    expect(calls.map(({ options }) => options.organizationIds)).toEqual(
+      Array.from({ length: 4 }, () => [HOME_ORG_ID, ALLOWED_ORG_ID]),
+    )
+  } finally {
+    scopeSpy.mockRestore()
+  }
 })

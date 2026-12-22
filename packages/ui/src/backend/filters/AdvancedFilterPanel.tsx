@@ -15,6 +15,7 @@ import {
 } from '../../primitives/dialog'
 import { Filter, Save, Trash2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
   deserializeTreeFromPersist,
   isPersistedFilterTree,
@@ -31,6 +32,7 @@ import { QuickFilters, type FilterPreset } from './QuickFilters'
 import { FilterFieldPicker } from './FilterFieldPicker'
 import { treeReducer } from './treeReducer'
 import { flash } from '../FlashMessages'
+import { workspaceStorageKey } from '../utils/workspaceStorage'
 
 export type AdvancedFilterPanelProps = {
   fields: FilterFieldDef[]
@@ -68,14 +70,8 @@ type SavedFiltersEnvelopeV1 = {
   filters: SavedAdvancedFilter[]
 }
 
-const SAVED_FILTER_STORAGE_PREFIX = 'open-mercato:advanced-filters:'
 const MAX_SAVED_FILTERS = 20
 const CURRENT_SAVED_FILTERS_VERSION = 1 as const
-
-function makeSavedFilterStorageKey(key?: string): string | null {
-  const trimmed = key?.trim()
-  return trimmed ? `${SAVED_FILTER_STORAGE_PREFIX}${trimmed}` : null
-}
 
 function isSavedAdvancedFilter(value: unknown): value is SavedAdvancedFilter {
   if (!value || typeof value !== 'object') return false
@@ -272,16 +268,19 @@ function SavedFiltersSection({
 }
 
 export function AdvancedFilterPanel(props: AdvancedFilterPanelProps) {
+  const scope = useOrganizationScopeDetail()
+  const list = props.savedFilterStorageKey?.trim()
+  const storageKey = list ? workspaceStorageKey(`advanced-filters:${list}`, props.userId, scope) : null
+  return <FilterPanelContent key={storageKey} {...props} storageKey={storageKey} />
+}
+
+function FilterPanelContent({ storageKey: savedFilterStorageKey, ...props }: AdvancedFilterPanelProps & { storageKey: string | null }) {
   const t = useT()
   const empty = props.value.root.children.length === 0
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const [saveDialogOpen, setSaveDialogOpen] = React.useState(false)
   const [savedFilters, setSavedFilters] = React.useState<SavedAdvancedFilter[]>([])
   const addConditionRef = React.useRef<HTMLButtonElement>(null)
-  const savedFilterStorageKey = React.useMemo(
-    () => makeSavedFilterStorageKey(props.savedFilterStorageKey),
-    [props.savedFilterStorageKey],
-  )
 
   // Flush on close — the hook's useEffect on close also flushes; this is belt-and-suspenders.
   const wasOpenRef = React.useRef(props.open)
@@ -323,11 +322,7 @@ export function AdvancedFilterPanel(props: AdvancedFilterPanelProps) {
   }, [onFlush, onOpenChange, open, pickerOpen, saveDialogOpen])
 
   React.useEffect(() => {
-    if (!savedFilterStorageKey) {
-      setSavedFilters([])
-      return
-    }
-    if (props.open) {
+    if (props.open && savedFilterStorageKey) {
       setSavedFilters(readSavedFilters(savedFilterStorageKey))
     }
   }, [props.open, savedFilterStorageKey])

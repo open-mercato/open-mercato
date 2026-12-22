@@ -386,14 +386,15 @@ The actual pay link with a unique public URL slug. Shares all template columns p
 |--------|------|-------------|-------|
 | _(all columns from CheckoutLinkTemplate)_ | | | Same structure |
 | `template_id` | uuid | NULL | FK → `checkout_link_templates` (by ID) |
-| `slug` | varchar(255) | NOT NULL | URL-friendly, unique per tenant |
+| `slug` | text | NOT NULL | URL-friendly and globally unique among live links |
 | `completion_count` | integer | DEFAULT `0` | Successful completed uses only |
 | `active_reservation_count` | integer | DEFAULT `0` | In-flight payment attempts currently occupying a usage slot |
 | `is_locked` | boolean | DEFAULT `false` | `true` while the link has in-flight reservations (`active_reservation_count > 0`) |
 
 **Indexes:**
-- Partial unique index: `UNIQUE (organization_id, tenant_id, slug) WHERE deleted_at IS NULL`
+- Partial unique index: `UNIQUE (slug) WHERE deleted_at IS NULL`
 - Index: `(organization_id, tenant_id, status, deleted_at)`
+- `checkout_link_slug_owners` uses a UUID `id` for platform query indexing and a unique `slug` constraint. It reserves each slug for its tenant and organization after deletion or renaming. The owning organization can reuse its retired slug when no live link uses it. Requests from other scopes receive the next available suffix.
 
 ### Entity: CheckoutTransaction
 
@@ -1208,6 +1209,8 @@ Fixed fields (firstName, lastName, email, phone) are rendered first in their own
 
 Submitted customer data is stored in `CheckoutTransaction.customerData` as encrypted JSON. The four fixed fields are also denormalized to encrypted columns (`first_name`, `last_name`, `email`, `phone`) for list display and filtering.
 
+Public submit filters to keys declared in the link's `customerFieldsSchema` before value validation. Collected email values are validated; blank optional email values become null. Collected first and last names are limited to 100 characters. Undeclared values never reach transaction storage or gateway payer metadata (#9159).
+
 ### UMES Extension
 
 Other modules can register additional customer field types by injecting into the `checkout.pay-page:customer-fields:after` spot or by extending the `FieldDefinitionsEditor` via the custom fields module's extension mechanism.
@@ -1464,7 +1467,7 @@ Out of scope for Phase A:
 3. **No status/amount override**: Public submit endpoint ignores `status`, `paymentStatus`, `completionCount`, `isLocked` in the request body.
 4. **Password protection**: bcrypt with cost ≥ 10. Slug-bound signed session token stored only in an HttpOnly, Secure, SameSite=Strict cookie with 1-hour expiry.
 5. **No direct webhook handling**: All webhook signature verification is handled by the gateway module. Checkout receives payment status updates exclusively through gateway events, eliminating the need for separate webhook security.
-6. **Rate limiting + replay protection**: Public submit endpoint rate-limited per IP (10 requests/minute) and protected by required `Idempotency-Key`. Password verify rate-limited per slug + IP (5 attempts/minute).
+6. **Rate limiting + replay protection**: Public submit endpoint rate-limited per IP (10 requests/minute) and protected by required `Idempotency-Key`. Password verification uses separate link and trusted source budgets (5 attempts/minute each). Without a trusted proxy address, attempts still count against the link budget. An enabled limiter that cannot decide returns 503.
 7. **GDPR compliance**: All customer data encrypted at rest. `checkout.viewPii` feature controls access. Transaction detail API strips PII for users without the feature.
 8. **Consent enforcement**: Required legal consents are server-validated on submit; frontend checkbox state is advisory only. Missing required consent returns `422`.
 9. **Consent evidence**: The transaction stores the accepted legal-document snapshot hash and timestamp so later edits to the link/template do not alter historical consent proof.
@@ -1503,6 +1506,8 @@ All emails:
 - Sent asynchronously via the `email-sender` worker queue
 - Support i18n (locale resolved from link or system default)
 - React components can be replaced via UMES component replacement
+
+Email bodies render merchant-authored Markdown before interpolating HTML-escaped variables into text nodes. Variables are single-line literal text, cannot introduce Markdown structure, and are not expanded inside HTML attributes. Default greetings and subjects also collapse line breaks. Start emails consume tenant/organization-scoped budgets of three messages per recipient per hour across links and 100 messages per link per hour across recipients. Recipient keys use a SHA-256 digest of the trimmed, lowercased address. The worker suppresses over-budget start emails; an unavailable limiter prevents sending. With QUEUE_STRATEGY=async, failures use the queue's retry handling; default local delivery runs inline and its subscriber logs the failure without scheduling a retry. Success/error emails remain outside this pre-payment budget. Configure `RATE_LIMIT_CHECKOUT_START_EMAIL_{RECIPIENT|LINK}_{POINTS|DURATION|BLOCK_DURATION}` with the shared rate-limiter configuration. Use its Redis strategy for budgets shared across worker processes; memory strategy counts within each process. Redis-configured budgets require shared storage and never use the limiter's per-process insurance fallback during an outage. Explicitly disabling the global limiter disables these budgets too.
 
 ---
 
@@ -1959,6 +1964,16 @@ Preferred doc locations:
 
 ## Migration & Backward Compatibility
 
+The response-schema repair for #9851 documents existing payment-status and administrative checkout-link responses, including exact-decimal companion fields. It changes only OpenAPI metadata: routes, guards, serialized payloads and mutation behavior stay compatible.
+
+### Checkout email and customer-data hardening (#9159, 2026-11-15)
+
+The public submit schema and email-template interpretation are stable surfaces with intentional security narrowing. Undeclared payer fields, malformed nonempty email addresses, names over 100 characters and Markdown or multiline interpretation of variable values enabled merchant-branded email injection. Preserving those branches during a bridge release would retain the vulnerability. Route URLs, response shapes, events, database schema and exported signatures remain unchanged.
+
+The endpoint filters undeclared fields before validating collected values, retains `422` with combined field errors for invalid declared customer data, and leaves malformed request envelopes at `400`. `TC-CHKT-036` covers email/phone errors, oversized names and discarded unsolicited customer data with persisted transaction read-back; worker and limiter unit tests cover literal email rendering and shared-budget failures. The Redis dispatch integration in workers/__tests__/send-email.worker.redis.test.ts uses the existing QUEUE_TEST_REDIS_URL CI fixture, two independently initialized limiter/worker contexts, a namespaced real BullMQ queue and a test-owned TCP outage proxy. It verifies recipient/link exhaustion across contexts, tenant/organization and link isolation, inline subscriber failure handling, three actual async retry attempts with no start-mail delivery, and success/error receipts during the outage. The fixture supplies record reads, translations, delivery configuration and request containers; transport is captured and the queue factory adds a unique test namespace while retaining its real implementation. Redis, limiter, dispatch, subscriber and worker behavior remain real. Each test closes its connections/queues/proxy and deletes only its unique keys.
+
+Clients must submit only declared customer fields, use valid email addresses, and limit first/last names to 100 characters. Template authors must put formatting in the template and variables in text, rather than URL attributes. Operators rebuild/deploy checkout and worker processes together, configure the new budgets for their expected volume, and use the shared Redis limiter in multi-process deployments. Existing stored customer data is not rewritten; rendering protects queued historical records too. No database migration is required. The emergency waiver of deprecation steps 1–3 and the client/operator migration were approved by `@pkarw` on 2026-12-18 ([acknowledgment](https://github.com/open-mercato/open-mercato/pull/13058#issuecomment-7845984038)). See UPGRADE_NOTES.md.
+
 Phase A keeps core changes minimal, but it does introduce one **additive** contract surface in `payment_gateways`: a generic provider-descriptor registry/service/API for session settings, supported currencies, payment types, and presentation capabilities.
 
 - **Auto-discovery conventions**: additive only; new package/module files follow existing conventions
@@ -1972,6 +1987,30 @@ Phase A keeps core changes minimal, but it does introduce one **additive** contr
 - **Widget spots**: additive only; checkout adds new UMES spots and checkout-owned widgets
 
 Optional future enhancements to generic payment-source correlation in `payment_gateways` must be specified separately and follow the full deprecation / BC process if they alter existing contracts.
+
+### Checkout slug ownership (#9115, 2026-11-19)
+
+[Deployment and rollback guidance](../../../upgrade-notes/unreleased/2026-12-11-retired-checkout-slug-ownership.md). The Checkout privacy declaration records the reservation table as operational public URL keys and tenant/organization ownership, without payer fields or customer-subject references.
+
+The additive migration backfills reservations from live and soft-deleted checkout links. It installs a database trigger that reserves slugs in the same transaction as the link write. Existing live links keep their URLs. If records from multiple tenant and organization scopes already share a slug, the current live link keeps it until deletion or renaming. After retirement, the slug remains reserved without an owner and cannot be reused by any organization. Earlier slugs that no longer appear in any stored link row cannot be reconstructed by the migration. The allocator reads live links and scoped ownership in bounded candidate batches, keeping suffix order and the database trigger as the write-time guard.
+
+The generated tenant-boundary inventory classifies the reservation table as `mixed` because ambiguous historical ownership has a nullable tenant. This records the table without enrolling it in FORCE RLS; allocation and the database trigger retain their existing ownership checks. Restricted runtime inventory validation must accept both the physical table and its ORM metadata.
+
+Deploy the migration with the updated checkout application. Checkout link writes, including payment reservation and counter updates, wait for the backfill transaction to commit. Reverting the migration drops the reservations, including any history recorded after the upgrade.
+
+### Transaction PII search and relation labels (#12179, 2026-12-10)
+
+`checkout.viewPii` also governs transaction search matching: callers without it receive an empty page for non-UUID `search` terms, without plaintext PII predicates or token lookup. Exact transaction UUID lookup remains available with the existing masked response. Authorized transaction-list search and the global-search requirement for both `checkout.view` and `checkout.viewPii` stay unchanged.
+
+`GET /api/entities/relations/options?entityId=checkout:checkout_transaction&labelField=email` now returns `400` for every caller, including a caller with `checkout.viewPii`. The generic relation endpoint only exposes transaction IDs as labels; the default label was already `id`. Entity aliases resolving to `checkout_transactions` receive the same restriction.
+
+This changes **STABLE API behavior (§7)**. The unrestricted email label is itself a payer-data disclosure, and matching search results without PII permission is a search oracle. A bridge, flag or opt-in retaining either path would preserve that exposure. Deprecation steps 1–3 are [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/12179#issuecomment-7592754149) under the Emergency Security Exception, limited to these two paths.
+
+**Client migration:** use the relation endpoint without `labelField` (or with `labelField=id`) and render transaction IDs. Obtain payer labels only through authenticated checkout list/detail reads with `checkout.viewPii`; handle `400` for the unsafe relation selector. Without PII permission, search by exact transaction UUID rather than payer email or name. Keep the existing response-envelope handling.
+
+**Operator migration:** deploy the patched checkout and core packages together. Review affected integrations and role grants, grant `checkout.viewPii` only where payer-data access is intended, and discard cached email relation labels held by clients without that permission. Assess prior access to those labels or search results under the deployment's incident procedures. No database migration, reindex, data rewrite, credential rotation or new configuration is required. Rolling back reopens the two disclosure paths.
+
+**Coverage:** transaction route unit tests assert the non-UUID early return never calls PII/token queries and UUID lookup preserves scope and masking. Relation route unit tests reject payer field selectors and retain ID-only projection. `TC-CHKT-049-transaction-pii-gating.spec.ts` exercises global search, transaction search and relation lookup with a self-created non-PII role, including an indexed positive control for an authorized caller. A separate self-created organization and caller with PII permission verify that exact transaction UUID search, payer-email search and relation lookup cannot read another organization's transaction; their fixtures are cleaned up in `finally`.
 
 ### Public pay-link disclosure fix (#7823, 2026-10-27)
 
@@ -2101,3 +2140,21 @@ None identified.
 
 ### 2026-10-29
 - Recorded @haxiorz’s human approval of the security exception for all 18 administrative fields and acknowledgment of the client/operator migration; independent review and QA remain required.
+
+### 2026-11-15
+- Hardened email variable rendering, public customer-data validation and declared-field filtering; added recipient/link start-email budgets with regression coverage and recorded `@pkarw`'s security exception waiver on 2026-12-18 (#9159, [acknowledgment](https://github.com/open-mercato/open-mercato/pull/13058#issuecomment-7845984038)).
+
+### 2026-11-19
+- Reserved public checkout slugs for the original tenant and organization after soft-deletion or renaming and added PostgreSQL coverage for migration, restore, and competing writes (#9115).
+
+### 2026-11-25
+- Declared the existing GET/POST success response schemas for payment status and checkout links, with generated-document and serializer parity regressions (#9851).
+
+### 2026-12-10
+- Documented transaction PII search gating and ID-only relation labels, client/operator migration, regression coverage, and `@pkarw`'s Emergency Security Exception acknowledgement (`#12179#issuecomment-7592754149`).
+
+### 2026-12-11
+- Preserved the retired checkout slug ownership deployment and rollback guidance in an unreleased fragment after merging current main.
+- Registered the operational slug-reservation table in Checkout privacy coverage without expanding the historical coverage baseline.
+- Registered nullable slug ownership in the generated tenant-boundary inventory and added a regression for restricted runtime catalog and ORM validation.
+- Added a wrong-organization integration control with a PII-authorized caller for transaction search and relation lookup.

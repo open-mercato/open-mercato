@@ -1,10 +1,13 @@
 import { z } from 'zod'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import { createConnectedChannelRow, MailboxAlreadyConnectedError } from '../lib/connect-channel'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { persistChannelCredentials, type ChannelCredentialsService } from '../lib/channel-credentials'
+import { emitCommunicationChannelsEvent } from '../events'
 
 const logger = createLogger('communication_channels').child({ component: 'connect-credential-channel' })
 
@@ -39,7 +42,7 @@ export type ConnectCredentialChannelResult =
 export const COMMUNICATION_CHANNELS_CONNECT_CREDENTIAL_CHANNEL_COMMAND_ID =
   'communication_channels.channel.connect_credential'
 
-type CredentialsServiceLike = {
+type CredentialsServiceLike = Pick<ChannelCredentialsService, 'saveInstance'> & {
   save?: (
     integrationId: string,
     credentials: Record<string, unknown>,
@@ -105,6 +108,7 @@ const connectCredentialChannelCommand: CommandHandler<
 
     // Optional credential validation.
     let adapterIdentifier: string | null = null
+    let initialChannelState: Record<string, unknown> | undefined
     if (typeof adapter.validateCredentials === 'function') {
       const validation = await adapter.validateCredentials({
         providerKey: input.providerKey,
@@ -124,6 +128,7 @@ const connectCredentialChannelCommand: CommandHandler<
       if (typeof validation.externalIdentifier === 'string' && validation.externalIdentifier.length > 0) {
         adapterIdentifier = validation.externalIdentifier
       }
+      initialChannelState = validation.initialChannelState
     }
 
     // Persist credentials best-effort.
@@ -158,13 +163,25 @@ const connectCredentialChannelCommand: CommandHandler<
         : input.scope.organizationId ?? input.scope.tenantId,
       userId: effectiveUserId,
     }
+    const integrationsAvailable = !hasEnabledModulesRegistry() || isModuleEnabled('integrations')
+    let userCredentialsRef: string | null = null
+    const persistUserCredentials = effectiveUserId
+      ? async (target: { channelId: string; organizationId: string | null; em: EntityManager }) =>
+          (userCredentialsRef = await persistChannelCredentials(integrationsAvailable ? credentialsService : null, {
+            providerKey: input.providerKey,
+            channelId: target.channelId,
+            em: target.em,
+            credentials: { ...input.credentials, userId: effectiveUserId },
+            scope: { ...credentialsScope, organizationId: target.organizationId ?? input.scope.tenantId },
+          }))
+      : undefined
     let credentialsRefId: string | null = null
     let credentialsPersisted = false
-    if (credentialsService?.save) {
+    if (!effectiveUserId && credentialsService?.save) {
       try {
         await credentialsService.save(
           `channel_${input.providerKey}`,
-          { ...input.credentials, ...(effectiveUserId ? { userId: effectiveUserId } : {}) },
+          input.credentials,
           credentialsScope,
         )
         credentialsPersisted = true
@@ -172,7 +189,7 @@ const connectCredentialChannelCommand: CommandHandler<
         logger.warn('credentials persist failed for provider', { providerKey: input.providerKey, err })
       }
       // Resolve the saved row id so we can link channel.credentialsRef. Best-effort.
-      if (credentialsPersisted) {
+      if (credentialsPersisted && integrationsAvailable) {
         try {
           const { IntegrationCredentials } = await import(
             '@open-mercato/core/modules/integrations/data/entities'
@@ -222,7 +239,6 @@ const connectCredentialChannelCommand: CommandHandler<
     // channel is created in `requires_reauth` + isActive=false so workers
     // don't poll a channel that has no usable credentials. The user can
     // reconnect to recover (see review R2-H4 / F6, 2026-05-26).
-    const credentialsAvailable = credentialsRefId !== null
     let channel
     try {
       channel = await createConnectedChannelRow({
@@ -232,6 +248,7 @@ const connectCredentialChannelCommand: CommandHandler<
         displayName: input.displayName,
         externalIdentifier,
         credentialsRefId,
+        persistCredentials: persistUserCredentials,
         userId: effectiveUserId,
         // Tenant-wide channels store `organization_id = NULL` (truly tenant-scoped,
         // matching the entity's `user_id NULL` semantics) so the org-agnostic heal
@@ -242,6 +259,7 @@ const connectCredentialChannelCommand: CommandHandler<
         },
         pollIntervalSeconds: input.pollIntervalSeconds,
         adoptUnidentifiedChannel: adapterIdentifier !== null,
+        initialChannelState,
       })
     } catch (err) {
       // Same mailbox already connected via another provider — reject so we don't
@@ -256,17 +274,52 @@ const connectCredentialChannelCommand: CommandHandler<
       throw err
     }
 
+    if (channel.status === 'connected') {
+      await emitCommunicationChannelsEvent(
+        'communication_channels.channel.connected',
+        {
+          channelId: channel.id,
+          providerKey: channel.providerKey,
+          channelType: channel.channelType,
+          userId: channel.userId ?? null,
+          tenantId: input.scope.tenantId,
+          organizationId: channel.organizationId ?? null,
+        },
+        { persistent: true },
+      )
+    } else if (channel.status === 'requires_reauth') {
+      await emitCommunicationChannelsEvent(
+        'communication_channels.channel.requires_reauth',
+        {
+          channelId: channel.id,
+          providerKey: channel.providerKey,
+          channelType: channel.channelType,
+          reason: channel.lastError ?? 'credentials_persist_failed',
+          tenantId: input.scope.tenantId,
+          organizationId: channel.organizationId ?? null,
+        },
+        { persistent: true },
+      )
+    }
+
     // Spec C § Phase C5 — best-effort push registration for providers that
     // support it (Gmail). Failures persist as `pushStatus='failed'`
     // on the channel state but do NOT fail the connect — polling fallback
     // covers the channel until the operator clicks "Re-register push".
     // Imported lazily to avoid a circular module load (push-register reads
     // the channel adapter registry, which is initialised after this module).
-    if (credentialsAvailable && input.providerKey === 'gmail' && input.userId) {
+    if ((userCredentialsRef ?? credentialsRefId) && input.userId) {
       const adapterSupportsPush =
         typeof adapter.registerPush === 'function' && typeof adapter.unregisterPush === 'function'
       const organizationId = input.scope.organizationId
-      if (adapterSupportsPush && organizationId) {
+      const pushUrlAllowed =
+        typeof adapter.resolvePushNotificationUrl !== 'function' ||
+        (organizationId
+          ? adapter.resolvePushNotificationUrl({
+              scope: { tenantId: input.scope.tenantId, organizationId },
+            }) !== null
+          : false)
+      if (adapterSupportsPush && organizationId && pushUrlAllowed) {
         try {
           const { pushRegister } = await import('./push-register')
           await pushRegister({

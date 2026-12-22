@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { TZDate } from '@date-fns/tz'
 import { addDays } from 'date-fns/addDays'
 import { format } from 'date-fns/format'
 import { isSameMonth } from 'date-fns/isSameMonth'
@@ -8,6 +9,8 @@ import { isToday } from 'date-fns/isToday'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { useDateLocaleSettings, useDisplayTimeZone, useWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
+import type { FirstDayOfWeek } from '@open-mercato/shared/lib/date-locale/types'
 import { getVisibleRange } from '../../lib/calendar/range'
 import { eventDisplayTitle } from '../../lib/calendar/labels'
 import { formatTimeRangeLabel } from '../../lib/calendar/format'
@@ -30,8 +33,8 @@ function isWeekend(date: Date): boolean {
   return weekday === 0 || weekday === 6
 }
 
-function buildWeeks(anchor: Date): Date[][] {
-  const range = getVisibleRange('month', anchor, 0)
+function buildWeeks(anchor: Date, weekStartsOn: FirstDayOfWeek): Date[][] {
+  const range = getVisibleRange('month', anchor, 0, weekStartsOn)
   const weeks: Date[][] = []
   let cursor = range.from
   while (cursor.getTime() <= range.to.getTime()) {
@@ -45,11 +48,11 @@ function buildWeeks(anchor: Date): Date[][] {
   return weeks
 }
 
-function groupItemsByDay(items: CalendarItem[]): Map<string, CalendarItem[]> {
+function groupItemsByDay(items: CalendarItem[], timeZone: string): Map<string, CalendarItem[]> {
   const sorted = [...items].sort((first, second) => first.start.getTime() - second.start.getTime())
   const byDay = new Map<string, CalendarItem[]>()
   for (const item of sorted) {
-    const key = dayKeyOf(item.start)
+    const key = dayKeyOf(new TZDate(item.start.getTime(), timeZone))
     const bucket = byDay.get(key)
     if (bucket) bucket.push(item)
     else byDay.set(key, [item])
@@ -57,12 +60,16 @@ function groupItemsByDay(items: CalendarItem[]): Map<string, CalendarItem[]> {
   return byDay
 }
 
-function MonthPill({ item, onItemClick }: { item: CalendarItem; onItemClick: (item: CalendarItem) => void }) {
+function MonthPill({ item, onItemClick, conflictDescription }: { item: CalendarItem; onItemClick: (item: CalendarItem) => void; conflictDescription?: string }) {
   const t = useT()
   const locale = useLocale()
+  const dateSettings = useDateLocaleSettings()
   const canceled = item.status === 'canceled'
-  const title = eventDisplayTitle(item.title, t('customers.calendar.grid.untitled', 'Untitled'))
-  const timeLabel = item.allDay ? '' : `, ${formatTimeRangeLabel(locale, item.start, item.end)}`
+  const ext = item.external ?? null
+  const title = ext && (ext.redacted || ext.kind === 'busy')
+    ? t('customers.calendar.external.busy', 'Busy')
+    : eventDisplayTitle(item.title, t('customers.calendar.grid.untitled', 'Untitled'))
+  const timeLabel = item.allDay ? '' : `, ${formatTimeRangeLabel(locale, item.start, item.end, dateSettings)}`
   const tintStyle = item.color
     ? { backgroundColor: `${item.color}${SOFT_TINT_ALPHA}`, color: readableTypeColor(item.color) }
     : undefined
@@ -71,14 +78,18 @@ function MonthPill({ item, onItemClick }: { item: CalendarItem; onItemClick: (it
       type="button"
       variant="ghost"
       aria-label={`${title}${timeLabel}`}
+      aria-description={conflictDescription}
+      title={conflictDescription}
       onClick={(event) => {
         event.stopPropagation()
-        onItemClick(item)
+        if (!ext) onItemClick(item)
       }}
       className={cn(
         'h-4 w-full min-w-0 justify-center gap-0 rounded-full p-0 pr-2',
         !item.color && 'bg-muted text-muted-foreground',
+        ext && !ext.busy && 'border border-dashed border-border bg-transparent',
         canceled && 'opacity-60',
+        conflictDescription && 'ring-1 ring-status-warning-icon',
       )}
       style={tintStyle}
     >
@@ -106,12 +117,14 @@ function MonthDayCell({
   items,
   onItemClick,
   onDayOpen,
+  conflictDescriptions,
 }: {
   day: Date
   anchor: Date
   items: CalendarItem[]
   onItemClick: (item: CalendarItem) => void
   onDayOpen: (date: Date) => void
+  conflictDescriptions?: ReadonlyMap<string, string>
 }) {
   const t = useT()
   const locale = useLocale()
@@ -120,6 +133,7 @@ function MonthDayCell({
   const visibleItems = items.slice(0, MAX_PILLS_PER_DAY)
   const hiddenCount = items.length - visibleItems.length
   const dayLabel = fullDateLabel(locale, day)
+  const conflictDescription = items.flatMap((item) => conflictDescriptions?.get(item.id) ?? []).join(' · ') || undefined
   return (
     <div
       className={cn(
@@ -131,6 +145,8 @@ function MonthDayCell({
         type="button"
         variant="ghost"
         aria-label={dayLabel}
+        aria-description={conflictDescription}
+        title={conflictDescription}
         onClick={() => onDayOpen(day)}
         className="absolute inset-0 z-0 h-full w-full rounded-none p-0 hover:bg-muted/50"
       >
@@ -147,7 +163,7 @@ function MonthDayCell({
       )}
       <span className="relative z-20 hidden w-full flex-col gap-1 sm:flex">
         {visibleItems.map((item) => (
-          <MonthPill key={item.id} item={item} onItemClick={onItemClick} />
+          <MonthPill key={item.id} item={item} onItemClick={onItemClick} conflictDescription={conflictDescriptions?.get(item.id)} />
         ))}
         {hiddenCount > 0 ? (
           <Button
@@ -169,7 +185,11 @@ function MonthDayCell({
           {items.slice(0, 4).map((item) => (
             <span
               key={item.id}
-              className={cn('size-1.5 rounded-full', !item.color && 'bg-muted-foreground')}
+              className={cn(
+                'size-1.5 rounded-full',
+                !item.color && 'bg-muted-foreground',
+                conflictDescriptions?.has(item.id) && 'ring-1 ring-status-warning-icon',
+              )}
               style={item.color ? { backgroundColor: item.color } : undefined}
             />
           ))}
@@ -184,11 +204,13 @@ function MonthDayCell({
   )
 }
 
-export function MonthGrid({ anchor, items, onItemClick, onDayOpen }: MonthGridProps) {
+export function MonthGrid({ anchor, items, onItemClick, onDayOpen, conflictDescriptions }: MonthGridProps) {
   const t = useT()
   const locale = useLocale()
-  const weeks = React.useMemo(() => buildWeeks(anchor), [anchor])
-  const itemsByDay = React.useMemo(() => groupItemsByDay(items), [items])
+  const timeZone = useDisplayTimeZone()
+  const weekStartsOn = useWeekStartsOn()
+  const weeks = React.useMemo(() => buildWeeks(anchor, weekStartsOn), [anchor, weekStartsOn])
+  const itemsByDay = React.useMemo(() => groupItemsByDay(items, timeZone), [items, timeZone])
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden border border-border bg-background">
       <div className="flex h-9 w-full shrink-0 border-b border-border">
@@ -220,6 +242,7 @@ export function MonthGrid({ anchor, items, onItemClick, onDayOpen }: MonthGridPr
               items={itemsByDay.get(dayKeyOf(day)) ?? []}
               onItemClick={onItemClick}
               onDayOpen={onDayOpen}
+              conflictDescriptions={conflictDescriptions}
             />
           ))}
         </div>

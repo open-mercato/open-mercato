@@ -13,6 +13,8 @@ export interface AiCitationRef {
 
 export interface AiCitationsPartPayload {
   citations: AiCitationRef[]
+  read?: AiCitationRef[]
+  readTotal?: number
   title?: string
 }
 

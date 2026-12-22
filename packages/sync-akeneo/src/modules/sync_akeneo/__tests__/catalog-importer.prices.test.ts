@@ -6,6 +6,7 @@ import {
   CatalogProductVariant,
 } from '@open-mercato/core/modules/catalog/data/entities'
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
+import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import { createAkeneoImporter } from '../lib/catalog-importer'
 import {
   buildDefaultAkeneoMapping,
@@ -838,6 +839,26 @@ describe('akeneo catalog importer offer and price reconciliation', () => {
       expect(world.deletedOfferIds).toEqual([])
       expect(world.deletedPriceIds).toEqual([])
       expect(world.pricesOf('MUG')).toEqual(['regular:channel-web:USD:5'])
+    })
+
+    it('skips channel-bound prices when the module registry reports sales as disabled', async () => {
+      jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+      const isModuleEnabled = jest.spyOn(enabledModulesRegistry, 'isModuleEnabled').mockReturnValue(false)
+      try {
+        const world = createCatalogWorld()
+        const importer = await createAkeneoImporter(world.client as never, scope)
+
+        await importer.upsertProduct(buildSimpleProduct('uuid-mug', 'MUG', {
+          price: [{ scope: 'ecommerce', amount: '5.00' }],
+        }), buildMapping([WEB_REGULAR]))
+
+        expect(isModuleEnabled).toHaveBeenCalledWith('sales')
+        expect(executedCommands(world)).toEqual(expect.arrayContaining(PRODUCT_COMMANDS))
+        expect(world.offers).toEqual([])
+        expect(world.prices).toEqual([])
+      } finally {
+        jest.restoreAllMocks()
+      }
     })
 
     it('does not warn when the product carries no price mappings', async () => {

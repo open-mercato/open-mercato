@@ -17,10 +17,13 @@ const mockApiCall = jest.fn()
 const mockReadApiResultOrThrow = jest.fn()
 
 jest.mock('next/navigation', () => ({
+  usePathname: () => '/backend',
+  useSearchParams: () => new URLSearchParams(),
   useRouter: () => ({ push: jest.fn(), refresh: jest.fn() }),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => 'en',
   useT: () => (key: string, fallback?: string, params?: Record<string, string>) => {
     const template = fallback ?? key
     if (!params) return template

@@ -1,11 +1,10 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges, requireId } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { LockMode, type FilterQuery } from '@mikro-orm/core'
-import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
-import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
+import { LockMode } from '@mikro-orm/core'
 import { CustomerEntity, CustomerTag, CustomerTagAssignment } from '../data/entities'
 import {
   tagCreateSchema,
@@ -16,6 +15,10 @@ import {
   type TagAssignmentInput,
 } from '../data/validators'
 import {
+  commandScopeWhere,
+  type CommandScopeWhere,
+  buildCustomerCommandLookup,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -25,7 +28,7 @@ import {
   emitQueryIndexUpsertEvents,
 } from './shared'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
@@ -89,39 +92,18 @@ type TagAssignmentUndoPayload = {
 }
 
 function tagDeleteLookup(id: string, ctx: CommandRuntimeContext) {
-  const isSuperAdmin = ctx.auth?.isSuperAdmin === true
-  const organizationScope = ctx.organizationScope
-  const tenantId = ctx.auth ? (ctx.auth.tenantId ?? null) : (organizationScope?.tenantId ?? null)
-  if (ctx.auth && !isSuperAdmin && (!tenantId || (organizationScope && !organizationScope.tenantId))) {
-    throw forbidden()
-  }
-  let organizationIds: string[] | undefined
-  if (organizationScope) {
-    if (!isUnrestrictedOrganizationScope({ isSuperAdmin, allowedOrganizationIds: organizationScope.allowedIds })) {
-      organizationIds = organizationScope.allowedIds ?? []
-    }
-  } else if (!isSuperAdmin) {
-    const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId
-    if (organizationId) organizationIds = [organizationId]
-  }
-  return {
-    where: buildScopedWhere({ id }, {
-      tenantId: tenantId ?? undefined,
-      organizationIds,
-      softDeleteField: null,
-    }) as FilterQuery<CustomerTag>,
-    scope: { tenantId, organizationId: organizationIds?.length === 1 ? organizationIds[0] : null },
-  }
+  return buildCustomerCommandLookup({ id }, ctx)
 }
 
 async function loadTagSnapshot(
   em: EntityManager,
   id: string,
   lookup?: ReturnType<typeof tagDeleteLookup>,
+  scopeWhere: CommandScopeWhere = {},
 ): Promise<TagSnapshot | null> {
   const tag = lookup
     ? await findOneWithDecryption(em, CustomerTag, lookup.where, {}, lookup.scope)
-    : await em.findOne(CustomerTag, { id })
+    : await em.findOne(CustomerTag, { id, ...scopeWhere })
   if (!tag) return null
   return {
     id: tag.id,
@@ -160,7 +142,7 @@ async function refreshTagMemberships(
       entityId: assignment.entity.id,
       organizationId: tag.organizationId,
       tenantId: tag.tenantId,
-    }, { persistent: true })
+    }, { persistent: true, ...organizationEventScope(tag) })
   }
   await emitQueryIndexUpsertEvents(ctx, assignments.map((assignment) => ({
     entityType: E.customers.customer_entity,
@@ -182,6 +164,7 @@ const createTagCommand: CommandHandler<TagCreateInput, { tagId: string }> = {
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const duplicate = await em.findOne(CustomerTag, {
       slug: parsed.slug,
       organizationId: parsed.organizationId,
@@ -260,13 +243,13 @@ const updateTagCommand: CommandHandler<TagUpdateInput, { tagId: string }> = {
   async prepare(rawInput, ctx) {
     const parsed = tagUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadTagSnapshot(em, parsed.id)
+    const snapshot = await loadTagSnapshot(em, parsed.id, undefined, commandScopeWhere(ctx))
     return snapshot ? { before: snapshot } : {}
   },
   async execute(rawInput, ctx) {
     const parsed = tagUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tag = await em.findOne(CustomerTag, { id: parsed.id })
+    const tag = await em.findOne(CustomerTag, { id: parsed.id, ...commandScopeWhere(ctx) })
     if (!tag) throw notFound('Tag not found')
     ensureTenantScope(ctx, tag.tenantId)
     ensureOrganizationScope(ctx, tag.organizationId)
@@ -565,7 +548,7 @@ const assignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: strin
       entityId: parsed.entityId,
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
-    }, { persistent: true })
+    }, { persistent: true, ...organizationEventScope(parsed) })
 
     return { assignmentId: assignment.id }
   },
@@ -661,7 +644,7 @@ const assignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: strin
       entityId: before.entityId,
       organizationId: before.organizationId,
       tenantId: before.tenantId,
-    }, { persistent: true })
+    }, { persistent: true, ...organizationEventScope(before) })
 
     return { assignmentId: assignment.id }
   },
@@ -702,7 +685,7 @@ const unassignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: str
       entityId: parsed.entityId,
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
-    }, { persistent: true })
+    }, { persistent: true, ...organizationEventScope(parsed) })
 
     return { assignmentId: existing.id ?? null }
   },

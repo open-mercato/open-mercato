@@ -8,7 +8,7 @@ import { WebhookDeliveryEntity, WebhookEntity } from '../../data/entities'
 import { webhookDeliveryQuerySchema } from '../../data/validators'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
-import { serializeDeliveryListItem } from '../helpers'
+import { cacheWebhookSecretAccess, serializeDeliveryListItem } from '../helpers'
 
 function json(payload: unknown, init: ResponseInit = { status: 200 }) {
   return new Response(JSON.stringify(payload), {
@@ -103,11 +103,13 @@ const crud = makeCrudRoute<never, never, z.infer<typeof webhookDeliveryQuerySche
         )
         : []
       const webhookNames = new Map(webhooks.map((webhook) => [webhook.id, webhook.name]))
+      const canRevealSecrets = cacheWebhookSecretAccess(ctx.container, auth)
 
       const payload = {
-        items: items.map((item) => serializeDeliveryListItem(item, {
+        items: await Promise.all(items.map(async (item) => serializeDeliveryListItem(item, {
           webhookName: webhookNames.get(item.webhookId) ?? null,
-        })),
+          revealSecrets: await canRevealSecrets(item),
+        }))),
         total,
         page,
         pageSize,

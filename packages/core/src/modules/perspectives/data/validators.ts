@@ -1,6 +1,13 @@
 import { z } from 'zod'
 import type { PerspectiveSettings } from '@open-mercato/shared/modules/perspectives/types'
 
+export const PERSPECTIVE_MAX_PAGE_SIZE = 100
+
+const clampPageSize = (value: unknown): unknown =>
+  typeof value === 'number' && Number.isInteger(value) && value > PERSPECTIVE_MAX_PAGE_SIZE
+    ? PERSPECTIVE_MAX_PAGE_SIZE
+    : value
+
 export const perspectiveSettingsSchema: z.ZodType<PerspectiveSettings> = z.object({
   columnOrder: z.array(z.string().min(1)).max(120).optional(),
   columnVisibility: z.record(z.string(), z.boolean()).optional(),
@@ -8,12 +15,16 @@ export const perspectiveSettingsSchema: z.ZodType<PerspectiveSettings> = z.objec
   // the same [60, 900] bound the client enforces so a saved perspective cannot
   // carry a column width that collapses or blows out the table.
   columnSizing: z.record(z.string().min(1), z.number().int().min(60).max(900)).optional(),
+  recordWatch: z.object({
+    hours: z.number().int().min(1).max(8760),
+    reviewedIds: z.array(z.string().uuid()).max(10000),
+  }).optional(),
   filters: z.record(z.string(), z.unknown()).optional(),
   sorting: z
     .array(z.object({ id: z.string().min(1), desc: z.boolean().optional() }))
     .max(20)
     .optional(),
-  pageSize: z.number().int().positive().max(500).optional(),
+  pageSize: z.preprocess(clampPageSize, z.number().int().positive().max(PERSPECTIVE_MAX_PAGE_SIZE)).optional(),
   searchValue: z.string().max(200).optional(),
 })
 

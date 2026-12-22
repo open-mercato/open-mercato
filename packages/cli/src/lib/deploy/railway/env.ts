@@ -65,6 +65,7 @@ export function computeRailwayVariables(input: {
     PORT: '3000',
     OM_AI_PROVIDER: input.env.OM_AI_PROVIDER || 'openai',
     OM_AI_MODEL: input.env.OM_AI_MODEL || 'gpt-5-mini',
+    OM_MCP_MUTATION_MODE: input.env.OM_MCP_MUTATION_MODE || 'approval',
     QUEUE_STRATEGY: 'async',
     NEXT_PUBLIC_QUEUE_STRATEGY: 'async',
     AUTO_SPAWN_WORKERS: input.role === 'app' && !input.workerEnabled ? 'true' : 'false',

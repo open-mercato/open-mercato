@@ -45,7 +45,14 @@ export function buildTimeEntryListFilters(query: TimeEntryListFilterQuery): Reco
     }
   }
   if (typeof query.staffMemberId === 'string' && query.staffMemberId.length > 0) {
-    filters[STAFF_MEMBER_COLUMN] = query.staffMemberId
+    // One staff member id, or a comma-separated list: the self-scope interceptor
+    // narrows a caller to all of their own staff records in the organization.
+    const staffMemberIds = query.staffMemberId
+      .split(',')
+      .map((value) => value.trim())
+      .filter((value) => value.length > 0)
+    if (staffMemberIds.length === 1) filters[STAFF_MEMBER_COLUMN] = staffMemberIds[0]
+    else if (staffMemberIds.length > 1) filters[STAFF_MEMBER_COLUMN] = { $in: staffMemberIds }
   }
   if (typeof query.from === 'string' && query.from.length > 0 && isParseableDateFilter(query.from)) {
     filters[DATE_COLUMN] = { ...((filters[DATE_COLUMN] as Record<string, unknown>) ?? {}), $gte: query.from }

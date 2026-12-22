@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -5,7 +6,11 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { z } from 'zod'
-import { sendSignal } from '../../../../lib/signal-handler'
+import { sendSignal, SignalError } from '../../../../lib/signal-handler'
+import {
+  resolveExternalSignalErrorRefusal,
+  resolveExternalSignalInputRefusal,
+} from '../../../../lib/signal-refusal'
 import {
   workflowsTag,
   sendSignalRequestSchema,
@@ -84,6 +89,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const input = sendSignalSchema.parse(body)
 
+    const refusal = await resolveExternalSignalInputRefusal(input.signalName, input.payload)
+    if (refusal) return NextResponse.json(refusal, { status: 400 })
+
     await sendSignal(em, container, {
       instanceId: params.id,
       signalName: input.signalName,
@@ -91,6 +99,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       userId: auth.sub,
       tenantId,
       organizationId,
+      origin: 'external',
     })
 
     return NextResponse.json({
@@ -99,10 +108,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
     })
   } catch (error: any) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const refusal = await resolveExternalSignalErrorRefusal(error)
+    if (refusal) return NextResponse.json(refusal, { status: 400 })
     logger.error('Signal request failed', { component: 'signal', err: error })
 
     // Handle Zod validation errors
-    if (error.name === 'ZodError') {
+    if (error?.name === 'ZodError') {
       return NextResponse.json(
         { error: 'Invalid request body', details: error.errors },
         { status: 400 }
@@ -110,30 +121,38 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     // Handle SignalError custom errors
-    if (error.code === 'INSTANCE_NOT_FOUND') {
+    const code = error?.code
+    if (code === 'INSTANCE_NOT_FOUND') {
       return NextResponse.json({ error: error.message }, { status: 404 })
     }
-    if (error.code === 'WORKFLOW_NOT_PAUSED' || error.code === 'NOT_WAITING_FOR_SIGNAL') {
+    if (
+      code === 'WORKFLOW_NOT_PAUSED' ||
+      code === 'NOT_WAITING_FOR_SIGNAL' ||
+      code === 'NO_BRANCH_AWAITING_SIGNAL'
+    ) {
       return NextResponse.json({ error: error.message }, { status: 409 })
     }
-    if (error.code === 'SIGNAL_NAME_MISMATCH') {
+    if (code === 'SIGNAL_NAME_MISMATCH') {
       return NextResponse.json({ error: error.message }, { status: 400 })
     }
-    if (error.code === 'DEFINITION_NOT_FOUND') {
+    if (code === 'DEFINITION_NOT_FOUND') {
       return NextResponse.json({ error: error.message }, { status: 404 })
     }
-    if (error.code === 'TRANSITION_FAILED') {
-      return NextResponse.json({ error: error.message }, { status: 500 })
+    if (code === 'TRANSITION_FAILED' && error instanceof SignalError) {
+      return toRouteErrorResponse(error, {
+        request,
+        module: 'workflows',
+        code: 'workflows.instance_signal_transition_failed',
+        body: () => ({ error: error.message }),
+      })
     }
 
-    // Generic error handler
-    return NextResponse.json(
-      {
-        error: error.message || 'Failed to send signal',
-        details: error.details || undefined,
-      },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.instance_signal_failed',
+      body: (message) => ({ error: message, details: error?.details ? message : undefined }),
+    })
   }
 }
 
@@ -152,7 +171,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Signal sent successfully', schema: sendSignalResponseSchema },
       ],
       errors: [
-        { status: 400, description: 'Invalid request body or signal name mismatch', schema: workflowErrorSchema },
+        { status: 400, description: 'Invalid request body, signal name mismatch, an engine-internal signal name (`RESERVED_SIGNAL_NAME`), a payload carrying reserved workflow context keys (`RESERVED_SIGNAL_PAYLOAD_KEY`, `reservedKeys`), or a step only the engine may resume (`RESERVED_SIGNAL_TARGET`: INVOKE_AGENT / SUB_WORKFLOW)', schema: workflowErrorSchema },
         { status: 401, description: 'Unauthorized', schema: workflowErrorSchema },
         { status: 403, description: 'Insufficient permissions', schema: workflowErrorSchema },
         { status: 404, description: 'Instance or definition not found', schema: workflowErrorSchema },

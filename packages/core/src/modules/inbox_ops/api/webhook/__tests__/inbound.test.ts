@@ -1,6 +1,8 @@
 /** @jest-environment node */
 
 import { createHmac } from 'node:crypto'
+import { Webhook } from 'svix'
+import { legacyContentHash, parseInboundEmail } from '@open-mercato/core/modules/inbox_ops/lib/emailParser'
 import { POST } from '../inbound'
 import { InboxSettings, InboxEmail } from '../../../data/entities'
 
@@ -21,8 +23,10 @@ const mockEm: MockEntityManager = {
 }
 
 const mockFindOneWithDecryption = jest.fn()
+const mockFindWithDecryption = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
 }))
 
@@ -42,6 +46,11 @@ jest.mock('@open-mercato/core/modules/inbox_ops/events', () => ({
   emitInboxOpsEvent: (...args: unknown[]) => mockEmitInboxOpsEvent(...args),
 }))
 
+const mockGetResendEmail = jest.fn()
+jest.mock('resend', () => ({
+  Resend: jest.fn(() => ({ emails: { receiving: { get: mockGetResendEmail } } })),
+}))
+
 jest.mock('@open-mercato/core/modules/inbox_ops/lib/rateLimiter', () => ({
   checkRateLimit: jest.fn(() => ({ allowed: true })),
 }))
@@ -59,7 +68,7 @@ function makeSignature(body: string, timestamp: string) {
   return makeSignatureWith(WEBHOOK_SECRET, body, timestamp)
 }
 
-function makeSignedRequestWith(secret: string, payload: Record<string, unknown>) {
+function makeSignedRequestWith(secret: string, payload: Record<string, unknown>, forwardedFor?: string) {
   const body = JSON.stringify(payload)
   const timestamp = String(Math.floor(Date.now() / 1000))
   const signature = makeSignatureWith(secret, body, timestamp)
@@ -71,6 +80,7 @@ function makeSignedRequestWith(secret: string, payload: Record<string, unknown>)
       'content-length': String(body.length),
       'x-webhook-signature': signature,
       'x-webhook-timestamp': timestamp,
+      ...(forwardedFor ? { 'x-forwarded-for': forwardedFor } : {}),
     },
     body,
   })
@@ -100,6 +110,12 @@ const mockSettings = {
 describe('POST /api/inbox_ops/webhook/inbound', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockFindOneWithDecryption.mockReset()
+    mockFindWithDecryption.mockImplementation(async (em, entity, where) => {
+      const matches = await Promise.all(where.inboxAddress.$in.map((inboxAddress: string) =>
+        mockFindOneWithDecryption(em, entity, { inboxAddress })))
+      return matches.filter(Boolean)
+    })
     process.env.INBOX_OPS_WEBHOOK_SECRET = WEBHOOK_SECRET
     mockEm.fork.mockReturnValue(mockEm)
     mockEm.flush.mockResolvedValue(undefined)
@@ -255,6 +271,7 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
         tenantId: 'tenant-1',
         organizationId: 'org-1',
       }),
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
 
@@ -271,6 +288,81 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
     expect(response.status).toBe(200)
     expect(result.ok).toBe(true)
     expect(mockEm.create).not.toHaveBeenCalled()
+  })
+
+  it('compares the complete message when a historical prefix hash matches', async () => {
+    const prefix = 'Standard order details. '.repeat(40)
+    const historical = { ...validPayload, text: prefix + '10 cartons' }
+    const legacy = {
+      contentHash: legacyContentHash(parseInboundEmail(historical)),
+      rawText: historical.text, subject: historical.subject, forwardedByAddress: 'john@example.com',
+    }
+    mockFindOneWithDecryption.mockImplementation(async (_, entity, where) => {
+      if (entity === InboxSettings) return mockSettings
+      return where.contentHash === legacy.contentHash ? legacy : null
+    })
+    for (const text of [historical.text, prefix + '20 cartons']) {
+      expect((await POST(makeSignedRequest({ ...validPayload, text }))).status).toBe(200)
+    }
+    expect(mockEm.persist).toHaveBeenCalledTimes(1)
+    expect(mockEm.persist).toHaveBeenCalledWith(expect.objectContaining({ rawText: prefix + '20 cartons' }))
+    const cleared = { ...legacy, rawText: null }
+    mockFindOneWithDecryption.mockResolvedValueOnce(mockSettings).mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null).mockResolvedValueOnce(cleared)
+    await POST(makeSignedRequest(historical))
+    expect(mockEm.persist).toHaveBeenCalledTimes(2)
+  })
+
+  it('suppresses deleted delivery replays including a concurrent insert winner', async () => {
+    const winner = { id: 'winner', messageId: validPayload.messageId, deletedAt: new Date() }
+    mockFindOneWithDecryption.mockResolvedValueOnce(mockSettings).mockResolvedValueOnce(winner)
+    expect((await POST(makeSignedRequest(validPayload))).status).toBe(200)
+    expect(mockFindOneWithDecryption.mock.calls[1][2]).not.toHaveProperty('deletedAt')
+    expect(mockEm.persist).not.toHaveBeenCalled()
+    mockFindOneWithDecryption.mockResolvedValueOnce(mockSettings).mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(winner)
+    mockEm.flush.mockRejectedValueOnce(Object.assign(new Error('duplicate key'), { code: '23505' }))
+    expect((await POST(makeSignedRequest(validPayload))).status).toBe(200)
+    expect(mockEmitInboxOpsEvent.mock.calls.map(([event]) => event)).toEqual([
+      'inbox_ops.email.deduplicated', 'inbox_ops.email.deduplicated',
+    ])
+  })
+
+  it.each(['custom', 'resend'])('routes %s to exactly one configured recipient', async (provider) => {
+    const original = process.env
+    const secret = `whsec_${Buffer.from('test-resend-signing-secret').toString('base64')}`
+    process.env = { ...original, RESEND_WEBHOOK_SIGNING_SECRET: secret, RESEND_API_KEY: 'test-key' }
+    const send = async (to: string[]) => {
+      if (provider === 'custom') return POST(makeSignedRequest({ ...validPayload, to }))
+      const timestamp = new Date()
+      const body = JSON.stringify({ type: 'email.received', data: { email_id: 'email-id', to } })
+      mockGetResendEmail.mockResolvedValueOnce({ data: { ...validPayload, to: [] }, error: null })
+      return POST(new Request('http://localhost/api/inbox_ops/webhook/inbound', {
+        method: 'POST', body,
+        headers: {
+          'svix-id': 'test-id',
+          'svix-timestamp': String(Math.floor(timestamp.getTime() / 1000)),
+          'svix-signature': new Webhook(secret).sign('test-id', timestamp, body),
+        },
+      }))
+    }
+    mockFindOneWithDecryption.mockImplementation(async (_, entity, where) => {
+      if (entity !== InboxSettings) return null
+      if (where.inboxAddress === validPayload.to) return mockSettings
+      if (where.inboxAddress === 'other@example.com') return { ...mockSettings, id: 'other' }
+      return null
+    })
+    try {
+      const destination = `"Order, Ops" <${validPayload.to.toUpperCase()}>`
+      expect((await send([destination, 'first@example.com'])).status).toBe(200)
+      expect((await send(['first@example.com', destination, validPayload.to])).status).toBe(200)
+      expect((await send([])).status).toBe(400)
+      expect((await send([destination, 'other@example.com'])).status).toBe(400)
+      expect(mockEm.persist).toHaveBeenCalledTimes(2)
+      expect(mockEm.persist).toHaveBeenCalledWith(expect.objectContaining({ toAddress: validPayload.to }))
+    } finally {
+      process.env = original
+    }
   })
 
   it('handles missing signature header', async () => {
@@ -325,7 +417,47 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
     expect(response.headers.get('Retry-After')).toBe('30')
   })
 
-  it('keys the verified global bucket on the secret, not the per-request signature (issue #2698)', async () => {
+  it('uses the existing Resend and tenant quotas for a verified Resend delivery', async () => {
+    const signingSecret = `whsec_${Buffer.from('test-resend-signing-secret').toString('base64')}`
+    const timestamp = new Date()
+    const webhookId = 'resend-message-1'
+    const emailId = 'resend-email-1'
+    const body = JSON.stringify({ type: 'email.received', data: { email_id: emailId } })
+    const request = new Request('http://localhost/api/inbox_ops/webhook/inbound', {
+      method: 'POST',
+      headers: {
+        'svix-id': webhookId,
+        'svix-timestamp': String(Math.floor(timestamp.getTime() / 1000)),
+        'svix-signature': new Webhook(signingSecret).sign(webhookId, timestamp, body),
+      },
+      body,
+    })
+    const { checkRateLimit } = jest.requireMock('@open-mercato/core/modules/inbox_ops/lib/rateLimiter') as {
+      checkRateLimit: jest.Mock
+    }
+    const originalSigningSecret = process.env.RESEND_WEBHOOK_SIGNING_SECRET
+    const originalApiKey = process.env.RESEND_API_KEY
+    process.env.RESEND_WEBHOOK_SIGNING_SECRET = signingSecret
+    process.env.RESEND_API_KEY = 'test-resend-key'
+    mockGetResendEmail.mockResolvedValueOnce({ data: { ...validPayload, to: [validPayload.to] }, error: null })
+    mockFindOneWithDecryption.mockResolvedValueOnce(mockSettings).mockResolvedValueOnce(null)
+
+    try {
+      expect((await POST(request)).status).toBe(200)
+      expect(mockGetResendEmail).toHaveBeenCalledWith(emailId)
+      expect(checkRateLimit.mock.calls).toEqual([
+        [null, 'webhook:resend'],
+        [null, `webhook:tenant:${mockSettings.tenantId}`, mockSettings.tenantId],
+      ])
+    } finally {
+      if (originalSigningSecret === undefined) delete process.env.RESEND_WEBHOOK_SIGNING_SECRET
+      else process.env.RESEND_WEBHOOK_SIGNING_SECRET = originalSigningSecret
+      if (originalApiKey === undefined) delete process.env.RESEND_API_KEY
+      else process.env.RESEND_API_KEY = originalApiKey
+    }
+  })
+
+  it('keeps a stable global fallback quota for authenticated mail to unknown inboxes', async () => {
     const { checkRateLimit } = jest.requireMock('@open-mercato/core/modules/inbox_ops/lib/rateLimiter') as {
       checkRateLimit: jest.Mock
     }
@@ -339,6 +471,7 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
       .filter((key) => key.startsWith('webhook:verified:custom:'))
 
     expect(customGlobalKeys.length).toBe(2)
+    expect(customGlobalKeys[0]).toMatch(/^webhook:verified:custom:[0-9a-f]{32}$/)
     expect(customGlobalKeys[0]).toBe(customGlobalKeys[1])
   })
 
@@ -410,7 +543,7 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
     })
   })
 
-  describe('admission and verified quota isolation (issue #7600)', () => {
+  describe('admission and verified quota isolation', () => {
     const realLimiter = jest.requireActual<typeof import('../../../lib/rateLimiter')>(
       '@open-mercato/core/modules/inbox_ops/lib/rateLimiter',
     )
@@ -420,6 +553,7 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
     const tenantSecret = 'tenant-specific-webhook-secret'
     const anotherSettings = {
       ...mockSettings,
+      id: 'settings-2',
       tenantId: 'tenant-2',
       organizationId: 'org-2',
       inboxAddress: 'ops-other@inbox.mercato.local',
@@ -437,6 +571,7 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
       mockContainer.resolve.mockImplementation((token: string): unknown => {
         if (token === 'em') return mockEm
         if (token === 'cache') return cache
+        if (token === 'rateLimiterService') return { trustProxyDepth: 1 }
         return null
       })
       mockFindOneWithDecryption.mockReset()
@@ -455,11 +590,15 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
     })
 
     it.each(['shared cache', 'missing cache', 'cache read error', 'cache write error'])(
-      'bounds rotating invalid requests without exhausting verified traffic with %s',
+      'enforces a source quota before the inbox lookup with %s',
       async (cacheMode) => {
+        checkRateLimit.mockImplementation((currentCache, key, tenantId) =>
+          realLimiter.checkRateLimit(currentCache, key, tenantId, { maxPerMinute: 1, maxPerHour: 10, maxPerDay: 20 }),
+        )
         if (cacheMode !== 'shared cache') {
           mockContainer.resolve.mockImplementation((token: string): unknown => {
             if (token === 'em') return mockEm
+            if (token === 'rateLimiterService') return { trustProxyDepth: 1 }
             if (token !== 'cache') return null
             if (cacheMode === 'missing cache') throw new Error('[internal] cache unavailable')
             return {
@@ -472,56 +611,41 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
           })
         }
 
-        for (let requestIndex = 0; requestIndex < 10; requestIndex += 1) {
-          const response = await POST(makeSignedRequestWith(`invalid-secret-${requestIndex}`, {
-            ...validPayload,
-            to: `rotating-${requestIndex}@inbox.mercato.local`,
-            subject: `forged-${requestIndex}`,
-          }))
-          expect(response.status).toBe(400)
-        }
-        expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(10)
-
-        const rejected = await POST(makeSignedRequestWith('another-invalid-secret', validPayload))
+        const firstPayload = { ...validPayload, to: anotherSettings.inboxAddress }
+        const accepted = await POST(makeSignedRequestWith(WEBHOOK_SECRET, firstPayload, '192.0.2.10'))
+        expect(accepted.status).toBe(200)
+        const lookups = mockFindOneWithDecryption.mock.calls.length
+        const rejected = await POST(makeSignedRequestWith(tenantSecret, validPayload, '192.0.2.20, 192.0.2.10'))
         expect(rejected.status).toBe(429)
         expect(rejected.headers.get('Retry-After')).toBeTruthy()
-        expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(10)
-        const admissionKeys = checkRateLimit.mock.calls.map((call) => call[1])
+        expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(lookups)
 
-        const accepted = await POST(makeSignedRequest({ ...validPayload, to: anotherSettings.inboxAddress }))
-        expect(accepted.status).toBe(200)
+        const otherClient = await POST(makeSignedRequestWith(tenantSecret, validPayload, '192.0.2.20'))
+        expect(otherClient.status).toBe(200)
         expect(mockEm.create).toHaveBeenCalledWith(InboxEmail, expect.objectContaining({
-          tenantId: anotherSettings.tenantId,
-          organizationId: anotherSettings.organizationId,
+          tenantId: mockSettings.tenantId,
+          organizationId: mockSettings.organizationId,
         }))
-        expect(admissionKeys.every((key) => key === 'webhook:admission:custom:unverified')).toBe(true)
       },
     )
 
-    it('shares the verified quota across global and dedicated secrets after authentication', async () => {
-      for (let requestIndex = 0; requestIndex < 10; requestIndex += 1) {
-        const request = requestIndex % 2 === 0
-          ? makeSignedRequestWith(tenantSecret, validPayload)
-          : makeSignedRequest({ ...validPayload, to: anotherSettings.inboxAddress })
-        expect((await POST(request)).status).toBe(200)
-      }
+    it('isolates verified quota for dedicated and global-secret inboxes at the same trusted address', async () => {
+      const dedicatedBucket = `webhook:verified:custom:inbox:${mockSettings.id}`
+      const globalBucket = `webhook:verified:custom:inbox:${anotherSettings.id}`
+      cacheEntries.set(`inbox_ops:rate_limit:${dedicatedBucket}`, Array<number>(10).fill(Date.now()))
 
-      const response = await POST(makeSignedRequestWith(tenantSecret, validPayload))
+      const response = await POST(makeSignedRequestWith(tenantSecret, validPayload, '192.0.2.10'))
       expect(response.status).toBe(429)
       expect(response.headers.get('Retry-After')).toBeTruthy()
-      expect(mockEm.create).toHaveBeenCalledTimes(10)
-      expect(checkRateLimit.mock.calls.at(-1)?.[1]).toMatch(/^webhook:verified:custom:/)
-    })
+      expect(mockEm.create).not.toHaveBeenCalled()
+      expect(checkRateLimit).toHaveBeenLastCalledWith(cache, dedicatedBucket, mockSettings.tenantId)
 
-    it('does not charge dedicated-secret traffic for prior invalid signatures', async () => {
-      for (let requestIndex = 0; requestIndex < 9; requestIndex += 1) {
-        expect((await POST(makeSignedRequestWith('invalid-secret', validPayload))).status).toBe(400)
-      }
-
-      const response = await POST(makeSignedRequestWith(tenantSecret, validPayload))
-      expect(response.status).toBe(200)
-      expect(checkRateLimit.mock.calls.filter((call) => call[1].startsWith('webhook:verified:custom:'))).toHaveLength(1)
-      expect(checkRateLimit.mock.calls.filter((call) => call[1] === `webhook:tenant:${mockSettings.tenantId}`)).toHaveLength(1)
+      const secondPayload = { ...validPayload, to: anotherSettings.inboxAddress }
+      const otherInbox = await POST(makeSignedRequestWith(WEBHOOK_SECRET, secondPayload, '192.0.2.10'))
+      expect(otherInbox.status).toBe(200)
+      expect(checkRateLimit).toHaveBeenCalledWith(cache, globalBucket, anotherSettings.tenantId)
+      expect(checkRateLimit).toHaveBeenLastCalledWith(cache, `webhook:tenant:${anotherSettings.tenantId}`, anotherSettings.tenantId)
+      expect(mockEm.create).toHaveBeenCalledTimes(1)
     })
 
     it('charges no verified quota when the global secret targets a dedicated-secret inbox', async () => {
@@ -532,12 +656,26 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
       expect(mockEm.create).not.toHaveBeenCalled()
     })
 
-    it('still bounds globally signed database lookups targeting a dedicated-secret inbox', async () => {
-      for (let requestIndex = 0; requestIndex < 10; requestIndex += 1) {
-        expect((await POST(makeSignedRequest(validPayload))).status).toBe(400)
-      }
-      expect((await POST(makeSignedRequest(validPayload))).status).toBe(429)
-      expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(10)
+    it.each([
+      { depth: 0, forwarded: '192.0.2.10' },
+      { depth: 2, forwarded: '192.0.2.10' },
+      { depth: 1, forwarded: 'not-an-address' },
+    ])('preserves bounded admission without a trusted address ($depth, $forwarded)', async ({ depth, forwarded }) => {
+      mockContainer.resolve.mockImplementation((token: string): unknown => {
+        if (token === 'em') return mockEm
+        if (token === 'cache') return cache
+        if (token === 'rateLimiterService') return { trustProxyDepth: depth }
+        return null
+      })
+      cacheEntries.set('inbox_ops:rate_limit:webhook:admission:custom:unverified', Array<number>(10).fill(Date.now()))
+
+      const response = await POST(makeSignedRequestWith(tenantSecret, validPayload, forwarded))
+      expect(response.status).toBe(429)
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+
+      const secondPayload = { ...validPayload, to: anotherSettings.inboxAddress }
+      const globalFallback = await POST(makeSignedRequestWith(WEBHOOK_SECRET, secondPayload, forwarded))
+      expect(globalFallback.status).toBe(200)
     })
   })
 })

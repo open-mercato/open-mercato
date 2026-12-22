@@ -2,6 +2,8 @@ import { expect, test, type APIRequestContext, type APIResponse } from '@playwri
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures';
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-UNDO-003 (issue #2506 finding #2, invariant I6): redo of a *.create must
  * re-materialize the record with the SAME id rather than minting a new one and

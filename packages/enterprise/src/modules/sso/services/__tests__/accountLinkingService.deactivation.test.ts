@@ -14,7 +14,7 @@ jest.mock('../../events', () => ({ emitSsoEvent: jest.fn(async () => undefined) 
 jest.mock('../../lib/state-cookie', () => ({
   decryptStateCookie: jest.fn(() => ({ state: 'flow-state', configId: 'config-1' })),
 }))
-jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({ signJwt: jest.fn(() => 'signed-token') }))
+jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({ signAudienceJwt: jest.fn(() => 'signed-token') }))
 
 const config = {
   updatedAt: new Date('2026-11-15T00:00:00.000Z'),
@@ -54,6 +54,15 @@ function createFixture(overrides: Partial<SsoUserDeactivation> = {}, linked = tr
   })
   return { em, identity, user, deactivation, service: new AccountLinkingService(em as unknown as EntityManager, authorization as unknown as SsoAuthorizationService) }
 }
+
+const previousOwnershipCompat = process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+beforeAll(() => {
+  process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = 'true'
+})
+afterAll(() => {
+  if (previousOwnershipCompat === undefined) delete process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+  else process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = previousOwnershipCompat
+})
 
 describe('SCIM deactivation enforcement during account linking', () => {
   beforeEach(() => jest.mocked(findOneWithDecryption).mockReset())

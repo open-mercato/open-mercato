@@ -10,6 +10,8 @@ import {
   seedInboundMessage,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = { dependsOnModules: ['messages'] }
+
 /**
  * TC-CHANNEL-API-009 — reaction routes do not reveal messages in another user's
  * personal mailbox.
@@ -123,28 +125,19 @@ test.describe('TC-CHANNEL-API-009: reaction routes mask other users\' personal m
       channelId = seeded.channelId
       const reactionId = await addReaction(request, ownerToken, seeded.messageId)
 
-      // The scenario is a stale reaction bar: keep live events from refreshing the
-      // page before the click, so the refusal path is exercised deterministically.
-      // Install the route before login, which opens the app and starts the event
-      // stream before the message-detail navigation.
-      await page.route('**/api/events/stream**', (route) => route.abort())
       await login(page, 'admin')
       await page.context().addCookies([{ name: 'locale', value: 'pl', url: baseURL ?? 'http://localhost:3000' }])
-      const messageDetailPath = `/api/messages/${seeded.messageId}`
-      let staleDetailSnapshot: Promise<{ status: number; body: string }> | undefined
-      await page.route((url) => url.pathname === messageDetailPath, async (route) => {
-        if (route.request().method() !== 'GET') {
-          await route.continue()
-          return
-        }
-        staleDetailSnapshot ??= (async () => {
-          const response = await route.fetch()
-          expect(response.status()).toBe(200)
-          return { status: response.status(), body: await response.text() }
-        })()
-        await route.fulfill({ ...(await staleDetailSnapshot), contentType: 'application/json' })
-      })
-      await page.goto(`/backend/messages/${seeded.messageId}`)
+      const detailPath = `/backend/messages/${seeded.messageId}`
+      const appOrigin = new URL(page.url()).origin
+      const liveStream = page.waitForResponse((response) =>
+        response.request().resourceType() === 'eventsource'
+        && new URL(response.url()).origin === appOrigin
+        && new URL(page.url()).pathname === detailPath,
+      )
+      await page.goto(detailPath)
+      const stream = await liveStream
+      expect(stream.status()).toBe(200)
+      expect(stream.headers()['content-type']).toContain('text/event-stream')
       const reactionButton = page.getByRole('button', { name: /👍/ })
       await expect(reactionButton).toBeVisible()
 

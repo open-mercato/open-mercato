@@ -11,6 +11,8 @@ import {
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { readHybridMcpFile, writeHybridMcpFile } from './hybrid-mcp-file'
 import { getUserRoleIds } from './user-role-ids'
 
 export const DEFAULT_MCP_KEY_NAME = '__mcp_server__'
@@ -63,18 +65,21 @@ async function writeSecretFile(filePath: string, secret: string): Promise<void> 
  */
 export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<EnsureMcpApiKeyResult> {
   const keyName = options.keyName?.trim() || DEFAULT_MCP_KEY_NAME
-  const existingSecret = await readSecretFile(options.filePath)
+  const hybrid = parseBooleanWithDefault(process.env.OM_DEV_HYBRID_MCP, false)
+  const existingSecret = await (hybrid ? readHybridMcpFile : readSecretFile)(options.filePath)
 
-  if (existingSecret && existingSecret.startsWith('omk_') && !options.rotate) {
-    const existingKey = await findApiKeyBySecret(options.em, existingSecret)
-    if (existingKey && existingKey.name === keyName) {
-      return { status: 'valid', keyId: existingKey.id, keyPrefix: existingKey.keyPrefix }
-    }
+  const existingKey = existingSecret?.startsWith('omk_') && !options.rotate
+    ? await findApiKeyBySecret(options.em, existingSecret)
+    : null
+  if (!hybrid && existingKey?.name === keyName) {
+    return { status: 'valid', keyId: existingKey.id, keyPrefix: existingKey.keyPrefix }
   }
 
+  const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
   const ownerEmail =
     options.ownerEmail?.trim() ||
     process.env.OM_INIT_SUPERADMIN_EMAIL?.trim() ||
+    (!isProduction ? process.env.OM_INIT_DEV_FALLBACK_EMAIL?.trim() : undefined) ||
     DEFAULT_MCP_KEY_OWNER_EMAIL
   // User.email is encrypted at rest with an email_hash lookup column, and
   // findOneWithDecryption does not rewrite filters — a plaintext { email }
@@ -101,6 +106,14 @@ export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<
   }
 
   const roleIds = await getUserRoleIds(options.em, owner.id, owner.tenantId ?? null)
+  if (hybrid && existingKey?.name === keyName
+    && existingKey.createdBy === owner.id && existingKey.sessionUserId === owner.id
+    && existingKey.tenantId === owner.tenantId
+    && (existingKey.organizationId ?? null) === (owner.organizationId ?? null)
+    && existingKey.rolesJson?.length === roleIds.length
+    && existingKey.rolesJson.every((roleId) => roleIds.includes(roleId))) {
+    return { status: 'valid', keyId: existingKey.id, keyPrefix: existingKey.keyPrefix }
+  }
 
   // Scope the cleanup to the owner's tenant: keys with the same name in other
   // tenants belong to other stacks/tenants and must never be revoked here.
@@ -119,14 +132,15 @@ export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<
       name: keyName,
       description: 'MCP server key provisioned by mcp:ensure-api-key',
       tenantId: owner.tenantId ?? null,
-      organizationId: null,
+      organizationId: hybrid ? owner.organizationId ?? null : null,
+      ...(hybrid ? { sessionUserId: owner.id } : {}),
       roles: roleIds,
       createdBy: owner.id,
     },
     { rbac: options.rbac },
   )
 
-  await writeSecretFile(options.filePath, secret)
+  await (hybrid ? writeHybridMcpFile : writeSecretFile)(options.filePath, secret)
 
   return { status: 'created', keyId: record.id, keyPrefix: record.keyPrefix }
 }

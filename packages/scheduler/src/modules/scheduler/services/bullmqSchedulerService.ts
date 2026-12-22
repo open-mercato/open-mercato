@@ -1,9 +1,19 @@
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
+import { withSchedulerMaintenance } from '../lib/databaseContext.js'
 import type { EntityManager } from '@mikro-orm/core'
 import { ScheduledJob } from '../data/entities.js'
 import { recalculateNextRun } from '../lib/nextRunCalculator'
 import { parseCronExpression } from '../lib/cronParser'
 import { resolveScheduleIntervalMs } from '../lib/intervalParser'
-import { getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { isScheduleSourceModuleDisabled } from '../lib/sourceModuleAvailability'
+import { openCompatBullmqQueue } from '../lib/triggerProviderOps.js'
+import {
+  ensureSchedulerTriggerProvidersInitialized,
+  getActiveSchedulerTriggerProvider,
+  isExplicitSchedulerTriggerProviderSelected,
+  type SchedulerTimingProjection,
+} from '../../../trigger-provider.js'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('scheduler').child({ component: 'bullmq' })
@@ -70,20 +80,27 @@ export class BullMQSchedulerService {
   ) {}
 
   /**
-   * Lazy-load and return the BullMQ queue instance
+   * Lazy-load and return the BullMQ queue instance via the host trigger-provider compatibility seam
    */
   private async getQueue(): Promise<BullQueue> {
     if (!this.queue) {
-      try {
-        const { Queue } = await import('bullmq')
-        this.queue = new Queue('scheduler-execution', {
-          connection: parseRedisUrl(getRedisUrlOrThrow('QUEUE')),
-        })
-      } catch {
-        throw new Error('BullMQ is required for async scheduler. Install it with: npm install bullmq')
-      }
+      this.queue = await openCompatBullmqQueue('scheduler-execution')
     }
     return this.queue
+  }
+
+  private toTimingProjection(schedule: ScheduledJob): SchedulerTimingProjection {
+    return {
+      scheduleId: schedule.id,
+      scopeType: schedule.scopeType,
+      tenantId: schedule.tenantId ?? null,
+      organizationId: schedule.organizationId ?? null,
+      triggerRevision: (schedule as { triggerRevision?: number }).triggerRevision ?? 1,
+      scheduleType: schedule.scheduleType,
+      scheduleValue: schedule.scheduleValue,
+      timezone: schedule.timezone || 'UTC',
+      nextRunAt: schedule.nextRunAt ?? null,
+    }
   }
 
   private getScheduleJobName(scheduleId: string): string {
@@ -156,6 +173,21 @@ export class BullMQSchedulerService {
           schedule.nextRunAt = nextRun
           // Flush will be handled by the caller
         }
+      }
+
+      // If an explicit trigger provider is active (for example open-mercato/bullmq
+      // or open-mercato/postgres), delegate reconciliation through the provider contract.
+      const activeProvider = getActiveSchedulerTriggerProvider()
+      if (activeProvider) {
+        await activeProvider.reconcile({
+          kind: 'upsert',
+          schedule: this.toTimingProjection(schedule),
+        })
+        logger.debug('Registered schedule via trigger provider', {
+          providerId: activeProvider.id,
+          scheduleId: schedule.id,
+        })
+        return
       }
 
       // Build BullMQ repeat options based on schedule type
@@ -245,6 +277,15 @@ export class BullMQSchedulerService {
    */
   async unregister(scheduleId: string): Promise<void> {
     try {
+      const activeProvider = getActiveSchedulerTriggerProvider()
+      if (activeProvider) {
+        await activeProvider.reconcile({ kind: 'remove', scheduleId })
+        logger.debug('Unregistered schedule via trigger provider', {
+          providerId: activeProvider.id,
+          scheduleId,
+        })
+        return
+      }
       const queue = await this.getQueue()
       if (this.supportsJobSchedulers(queue)) {
         const jobSchedulers = await queue.getJobSchedulers()
@@ -279,7 +320,65 @@ export class BullMQSchedulerService {
    * Useful for initialization or repair
    */
   async syncAll(): Promise<void> {
+    if (isExplicitSchedulerTriggerProviderSelected()) {
+      await ensureSchedulerTriggerProvidersInitialized()
+    }
+    const activeProvider = getActiveSchedulerTriggerProvider()
+    if (activeProvider?.capabilities.activeClock) {
+      logger.debug('Skipping BullMQ repeat sync for active-clock trigger provider', {
+        providerId: activeProvider.id,
+      })
+      return
+    }
+    if (isDatabaseRuntimeEnabled()) {
+      return withSchedulerMaintenance('scheduler.bullmq-sync', async (em) => {
+        const service = new BullMQSchedulerService(() => em)
+        if (!activeProvider) {
+          service.queue = await this.getQueue()
+        }
+        await service.syncAllInContext()
+      })
+    }
+    return this.syncAllInContext()
+  }
+
+  private async syncAllInContext(): Promise<void> {
     const em = this.em().fork()
+    const activeProvider = getActiveSchedulerTriggerProvider()
+    if (activeProvider) {
+      if (activeProvider.capabilities.activeClock) {
+        logger.debug('Skipping BullMQ repeat sync for active-clock trigger provider', {
+          providerId: activeProvider.id,
+        })
+        return
+      }
+      const BATCH_SIZE = 500
+      const enabledSchedules: ScheduledJob[] = []
+      let offset = 0
+      let batch: ScheduledJob[]
+      do {
+        batch = await findWithDecryption(em as Parameters<typeof findWithDecryption>[0], ScheduledJob, {
+          isEnabled: true,
+          deletedAt: null,
+        }, { limit: BATCH_SIZE, offset })
+        enabledSchedules.push(...batch)
+        offset += BATCH_SIZE
+      } while (batch.length === BATCH_SIZE)
+
+      const dbSchedules = enabledSchedules.filter((schedule) => !isScheduleSourceModuleDisabled(schedule))
+      if (activeProvider.syncAll) {
+        await activeProvider.syncAll(dbSchedules.map((schedule) => this.toTimingProjection(schedule)))
+      } else {
+        for (const schedule of dbSchedules) {
+          await activeProvider.reconcile({ kind: 'upsert', schedule: this.toTimingProjection(schedule) })
+        }
+      }
+      logger.debug('Sync complete via trigger provider', {
+        providerId: activeProvider.id,
+        activeSchedules: dbSchedules.length,
+      })
+      return
+    }
     const queue = await this.getQueue()
     
     logger.debug('Starting full sync')
@@ -315,7 +414,7 @@ export class BullMQSchedulerService {
 
     // Get enabled schedules from database in batches to avoid unbounded loads
     const BATCH_SIZE = 500
-    const dbSchedules: ScheduledJob[] = []
+    const enabledSchedules: ScheduledJob[] = []
     let offset = 0
     let batch: ScheduledJob[]
     do {
@@ -323,10 +422,18 @@ export class BullMQSchedulerService {
         isEnabled: true,
         deletedAt: null,
       }, { limit: BATCH_SIZE, offset })
-      dbSchedules.push(...batch)
+      enabledSchedules.push(...batch)
       offset += BATCH_SIZE
     } while (batch.length === BATCH_SIZE)
 
+    const dbSchedules = enabledSchedules.filter((schedule) => {
+      if (!isScheduleSourceModuleDisabled(schedule)) return true
+      logger.info('Not registering schedule of a disabled source module', {
+        scheduleId: schedule.id,
+        sourceModule: schedule.sourceModule,
+      })
+      return false
+    })
     const dbScheduleIds = new Set(dbSchedules.map(s => s.id))
 
     // Register schedules that exist in DB but not in BullMQ
@@ -385,6 +492,10 @@ export class BullMQSchedulerService {
    */
   async getRepeatableJobs(): Promise<unknown[]> {
     try {
+      const activeProvider = getActiveSchedulerTriggerProvider()
+      if (activeProvider?.listNativeSchedules) {
+        return await activeProvider.listNativeSchedules()
+      }
       const queue = await this.getQueue()
       if (this.supportsJobSchedulers(queue)) {
         return await queue.getJobSchedulers()

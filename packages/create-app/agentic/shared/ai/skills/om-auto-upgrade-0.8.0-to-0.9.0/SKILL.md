@@ -5,7 +5,7 @@ description: Migrate downstream Open Mercato code from 0.8.0 to 0.9.0 — enable
 
 # Auto upgrade 0.8.0 to 0.9.0
 
-Apply the mechanical parts of the Open Mercato `0.8.0 → 0.9.0` upgrade to a downstream app. Treat the matching section of `UPGRADE_NOTES.md` as the source of truth and leave every intent-sensitive change as an explicit manual finding.
+Apply the mechanical parts of the Open Mercato `0.8.0 → 0.9.0` upgrade to a downstream app. Treat `upgrade-notes/versions/0.8.0-to-0.9.0.md` as the source of truth and leave every intent-sensitive change as an explicit manual finding.
 
 ## Scope
 
@@ -99,7 +99,7 @@ Report:
 - validation commands and outcomes;
 - unresolved operational work: granting the migrating role `CREATE` for `unaccent`/`pg_trgm` and migrating before deploying (catalog search and the encryption-map uniqueness index), `yarn mercato entities seed-encryption` for the new `ai_assistant` maps, the telemetry bootstrap refresh and optional-dependency check for an enabled OTLP backend, password resets after redoing a user create, re-parenting organization trees already flattened by the old `directory.organizations.update`, moving API-key SSE consumers to webhooks, and granting organization visibility to users with an empty scope.
 
-If no code changes were required, still report that all twenty-five upgrade categories ran. Recommend reviewing the complete `0.8.0 → 0.9.0` section of `UPGRADE_NOTES.md` before deployment.
+If no code changes were required, still report that all twenty-five upgrade categories ran. Recommend reviewing `upgrade-notes/versions/0.8.0-to-0.9.0.md` before deployment.
 
 ## Rules
 

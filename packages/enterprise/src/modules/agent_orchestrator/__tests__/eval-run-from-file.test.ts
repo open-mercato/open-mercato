@@ -5,6 +5,7 @@ import {
   AgentEvalCase,
   AgentEvalCaseRun,
   AgentEvalResult,
+  AgentEvalSetSnapshot,
   AgentEvalSuiteRun,
   AgentRun,
 } from '../data/entities'
@@ -16,10 +17,8 @@ import { manifestFromFile, parseEvalSetFile, type EvalSetFile } from '../lib/eva
 import { buildEvalReport } from '../lib/eval/report/buildEvalReport'
 import {
   EVAL_SET_FORMAT,
-  EVAL_SET_SUMMARY_KEY,
   deterministicAssertionId,
   deterministicCaseId,
-  readEvalSetPointer,
 } from '../lib/eval/manifest'
 import { emitAgentOrchestratorEvent } from '../events'
 
@@ -85,6 +84,11 @@ function createFakeEm(seed: Array<[unknown, Row[]]> = []) {
     async refresh() {
       return undefined
     },
+    async nativeUpdate(entity: unknown, where: Row, data: Row) {
+      const rows = storeFor(entity).filter((row) => matches(row, where))
+      for (const row of rows) Object.assign(row, data)
+      return rows.length
+    },
   }
   return { em: em as unknown as EntityManager, storeFor, queried }
 }
@@ -133,18 +137,18 @@ describe('evalRuns.start with an eval-set file', () => {
     expect(queried).not.toContain(AgentEvalCase)
     const [suite] = storeFor(AgentEvalSuiteRun)
     expect(suite.evalSetVersion).toBe(expected.version)
-    const pointer = readEvalSetPointer(suite.summary)
-    expect(pointer).toEqual(
+    const [snapshot] = storeFor(AgentEvalSetSnapshot)
+    expect(snapshot).toEqual(
       expect.objectContaining({
         version: expected.version,
         source: 'file',
         label: 'regression-set',
         caseCount: 2,
         assertionCount: 1,
-        carrierSuiteRunId: result.suiteRunId,
+        manifest: expected.manifest,
       }),
     )
-    expect(pointer?.body).toEqual(expected.manifest)
+    expect(suite).toMatchObject({ evalSetSnapshotId: snapshot.id, manifestHash: expected.version })
     const caseIds = storeFor(AgentEvalCaseRun).map((row) => row.evalCaseId)
     expect(new Set(caseIds)).toEqual(
       new Set([deterministicCaseId(AGENT, 'case-a'), deterministicCaseId(AGENT, 'case-b')]),
@@ -165,7 +169,7 @@ describe('evalRuns.start with an eval-set file', () => {
     expect(storeFor(AgentEvalCaseRun).map((row) => row.evalCaseId)).toEqual([caseA])
   })
 
-  it('reuses an earlier carrier of the same file hash instead of storing the body again', async () => {
+  it('reuses the snapshot of the same file hash instead of storing the body again', async () => {
     const { em, storeFor } = createFakeEm()
     const first = await startEvalRunCommand.execute(
       { ...SCOPE, agentDefinitionId: AGENT, evalSet: sampleFile() },
@@ -173,11 +177,11 @@ describe('evalRuns.start with an eval-set file', () => {
     )
     await startEvalRunCommand.execute({ ...SCOPE, agentDefinitionId: AGENT, evalSet: sampleFile() }, ctxFor(em))
 
+    const firstRun = storeFor(AgentEvalSuiteRun).find((row) => row.id === first.suiteRunId) as Row
     const second = storeFor(AgentEvalSuiteRun).find((row) => row.id !== first.suiteRunId) as Row
-    const pointer = readEvalSetPointer(second.summary)
-    expect(pointer?.carrierSuiteRunId).toBe(first.suiteRunId)
-    expect(pointer?.body).toBeUndefined()
-    expect(pointer?.source).toBe('file')
+    expect(storeFor(AgentEvalSetSnapshot)).toHaveLength(1)
+    expect(second.evalSetSnapshotId).toBe(firstRun.evalSetSnapshotId)
+    expect(storeFor(AgentEvalSetSnapshot)[0].source).toBe('file')
   })
 
   it('rejects an invalid file with a 422 carrying the validation issues', async () => {
@@ -256,7 +260,7 @@ describe('evalRuns.start with an eval-set file', () => {
 
     const [suite] = storeFor(AgentEvalSuiteRun)
     expect(suite.evalSetVersion).toBeNull()
-    expect(readEvalSetPointer(suite.summary)?.source).toBe('db')
+    expect(storeFor(AgentEvalSetSnapshot).find((row) => row.id === suite.evalSetSnapshotId)?.source).toBe('db')
     expect(storeFor(AgentEvalCaseRun).map((row) => row.evalCaseId)).toEqual([DB_CASE])
   })
 })
@@ -325,17 +329,9 @@ describe('report of a file-sourced suite run', () => {
             passScore: 1,
             scoreVariance: null,
             baselineSuiteRunId: null,
-            summary: {
-              [EVAL_SET_SUMMARY_KEY]: {
-                version,
-                label: manifest.label,
-                source: 'file',
-                caseCount: 2,
-                assertionCount: 1,
-                carrierSuiteRunId: 'suite-1',
-                body: manifest,
-              },
-            },
+            evalSetSnapshotId: 'snap-1',
+            manifestHash: version,
+            summary: null,
             startedAt: createdAt,
             finishedAt: createdAt,
             createdAt,
@@ -380,6 +376,22 @@ describe('report of a file-sourced suite run', () => {
         ],
       ],
       [AgentEvalAssertion, []],
+      [
+        AgentEvalSetSnapshot,
+        [
+          {
+            id: 'snap-1',
+            ...SCOPE,
+            agentDefinitionId: AGENT,
+            version,
+            label: manifest.label,
+            source: 'file',
+            caseCount: 2,
+            assertionCount: 1,
+            manifest,
+          },
+        ],
+      ],
     ])
 
     const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
@@ -404,7 +416,7 @@ describe('runEvalGate with file cases', () => {
       if (commandId === 'agent_orchestrator.evalRuns.start') {
         return { result: { suiteRunId: 'suite-file', caseRunCount: 2 } }
       }
-      return { result: { suiteRunId: 'suite-file', status: 'completed', outcome: 'passed', passScore: 1 } }
+      return { result: { suiteRunId: 'suite-file', status: 'completed', outcome: 'passed', passScore: 1, errorCount: 0 } }
     })
     replay.mockResolvedValue(undefined)
     const container = {
@@ -424,6 +436,40 @@ describe('runEvalGate with file cases', () => {
       expect(startInput.evalCaseIds).toBeUndefined()
       expect(startInput.snapshot).toBeUndefined()
       expect(result.outcome).toBe('passed')
+    } finally {
+      replay.mockRestore()
+    }
+  })
+
+  function gateContainer(completeResult: Row) {
+    const { em } = createFakeEm()
+    const execute = jest.fn(async (commandId: string) => {
+      if (commandId === 'agent_orchestrator.evalRuns.start') {
+        return { result: { suiteRunId: 'suite-file', caseRunCount: 2 } }
+      }
+      return { result: completeResult }
+    })
+    return { resolve: (name: string) => (name === 'em' ? em : { execute }) } as unknown as AwilixContainer
+  }
+
+  it('reports the error count the completing command committed', async () => {
+    const replay = jest.spyOn(replayModule, 'replaySuiteRun').mockResolvedValue(undefined)
+    const container = gateContainer({ suiteRunId: 'suite-file', status: 'completed', outcome: 'passed', passScore: 1, errorCount: 2 })
+    try {
+      const result = await runEvalGate(container, { agentDefinitionId: AGENT, scope: SCOPE, cases: parseEvalSetFile(sampleFile()) })
+      expect(result.errorCount).toBe(2)
+    } finally {
+      replay.mockRestore()
+    }
+  })
+
+  it('fails closed instead of reporting zero errors when the count is missing', async () => {
+    const replay = jest.spyOn(replayModule, 'replaySuiteRun').mockResolvedValue(undefined)
+    const container = gateContainer({ suiteRunId: 'suite-file', status: 'completed', outcome: 'passed', passScore: 1 })
+    try {
+      await expect(
+        runEvalGate(container, { agentDefinitionId: AGENT, scope: SCOPE, cases: parseEvalSetFile(sampleFile()) }),
+      ).rejects.toThrow('completed without an error count')
     } finally {
       replay.mockRestore()
     }

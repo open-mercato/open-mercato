@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { WarrantyClaim, WarrantyClaimLine } from '../data/entities'
+import { computeHeaderRollups } from '../lib/stateMachine'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -15,6 +16,7 @@ const FOREIGN_CREDIT_MEMO_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const SALES_RETURN_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const FOREIGN_TENANT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const FOREIGN_ORG_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+const SERVICE_ID = 'abababab-abab-4bab-8bab-abababababab'
 const CREDIT_MEMO_UPDATED_AT = '2026-07-17T09:30:00.000Z'
 const CLAIM_UPDATED_AT = '2026-07-17T08:00:00.000Z'
 
@@ -153,12 +155,20 @@ function scopedRow(
   return rowSatisfiesWheres(row, wheres) ? row : undefined
 }
 
+function projectColumns(row: Record<string, unknown>, columns: string[]): Record<string, unknown> {
+  return Object.fromEntries(columns.filter((column) => column in row).map((column) => [column, row[column]]))
+}
+
 function makeKysely() {
   return {
     selectFrom: (table: string) => {
       const wheres: Array<[string, string, unknown]> = []
+      let selectedColumns: string[] = []
       const builder = {
-        select: () => builder,
+        select: (columns: string[]) => {
+          selectedColumns = columns
+          return builder
+        },
         where: (column: string, op: string, value: unknown) => {
           wheres.push([column, op, value])
           return builder
@@ -167,7 +177,9 @@ function makeKysely() {
         execute: async () => {
           if (table !== 'sales_order_lines') return []
           mockSalesOrderLineBatchQueries += 1
-          return Array.from(mockSourceLineRows.values()).filter((row) => rowSatisfiesWheres(row, wheres))
+          return Array.from(mockSourceLineRows.values())
+            .filter((row) => rowSatisfiesWheres(row, wheres))
+            .map((row) => projectColumns(row, selectedColumns))
         },
         executeTakeFirst: async () => {
           const id = findIdWhere(wheres)
@@ -275,6 +287,8 @@ function sourceLine(overrides: Record<string, unknown> = {}): Record<string, unk
     id: ORDER_LINE_ID,
     order_id: ORDER_ID,
     name: 'Credited item',
+    kind: 'product',
+    service_id: null,
     currency_code: 'USD',
     quantity: '1.0000',
     unit_price_net: '100.0000',
@@ -376,9 +390,50 @@ beforeEach(() => {
 })
 
 describe('warranty_claims.claim.create_credit_memo exact amounts', () => {
+  it.each([
+    ['warranty', 10], ['vendor_recovery', 10], ['return', 12], ['core_return', 12],
+  ] as const)('settles exactly the approved %s amount including only allowed adjustments', async (claimType, amount) => {
+    seedClaim({ claimType, currencyCode: 'USD' })
+    const line = seedLine({ creditAmount: '10', coreCreditAmount: '2' })
+    seedSourceLine()
+    const header = computeHeaderRollups([line], { claimType })
+    await createCreditMemoCommand.execute(executeInput(), makeCtx())
+    expect(header.totalApprovedAmount).toBe(amount)
+    expect(Number(dispatchedLines()[0].totalGrossAmount)).toBe(header.totalApprovedAmount)
+  })
+
+  it('refuses to dispatch an explicit claim amount in a different order currency', async () => {
+    seedClaim({ currencyCode: 'EUR' })
+    seedLine({ creditAmount: '80' })
+    seedSourceLine()
+    await expect(createCreditMemoCommand.execute(executeInput(), makeCtx()))
+      .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.orderCurrencyMismatch' } })
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['line', 'header'])('compensates a stale %s once and uses current values on retry', async (edit) => {
+    const claim = seedClaim({ currencyCode: null })
+    const line = seedLine({ creditAmount: '80' })
+    seedSourceLine()
+    commandBusExecuteMock.mockImplementationOnce(async () => {
+      if (edit === 'line') line.creditAmount = '20'
+      else claim.updatedAt = new Date('2026-07-18T12:00:00Z')
+      return { result: { creditMemoId: CREDIT_MEMO_ID } }
+    })
+    await expect(createCreditMemoCommand.execute(executeInput(), makeCtx())).rejects.toMatchObject({ status: 409 })
+    expect(claim.creditMemoId).toBeNull()
+    expect(commandBusExecuteMock.mock.calls.map(([id]) => id)).toEqual(['sales.credit_memos.create', 'sales.credit_memos.delete'])
+    commandBusExecuteMock.mockClear()
+    await createCreditMemoCommand.execute(executeInput(), makeCtx())
+    expect(Number(dispatchedLines()[0].totalGrossAmount)).toBe(edit === 'line' ? 20 : 80)
+    expect(claim.creditMemoId).toBe(CREDIT_MEMO_ID)
+    await expect(createCreditMemoCommand.execute(executeInput(), makeCtx())).rejects.toMatchObject({ status: 400 })
+    expect(commandBusExecuteMock).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps claim line amounts beyond 4 decimals when the currency precision allows them', async () => {
     mockCurrencyDecimalPlaces = 18
-    seedClaim()
+    seedClaim({ claimType: 'return' })
     seedLine({
       creditAmount: '1.123456789012345678',
       restockingFee: '0.000000000000000002',
@@ -459,8 +514,8 @@ describe('warranty_claims.claim.create_credit_memo exact amounts', () => {
     })
   })
 
-  it('rounds the restocking fee and core credit before adjusting the gross', async () => {
-    seedClaim()
+  it('rounds the gross after applying restocking and core credit', async () => {
+    seedClaim({ claimType: 'core_return' })
     seedLine({ creditAmount: '61.50004', restockingFee: '1.00004', coreCreditAmount: '0.50004' })
     seedSourceLine()
 
@@ -588,7 +643,7 @@ describe('warranty_claims.claim.create_credit_memo amount contract', () => {
     ['adds a core credit', { creditAmount: '10.0000', restockingFee: null, coreCreditAmount: '2.0000' }, '12.0000'],
     ['treats null fee and core credit as zero', { creditAmount: '10.0000', restockingFee: null, coreCreditAmount: null }, '10.0000'],
   ])('%s', async (_label, lineOverrides, expectedGross) => {
-    seedClaim()
+    seedClaim({ claimType: 'return' })
     seedLine(lineOverrides)
     seedSourceLine(ORDER_LINE_ID, {
       total_net_amount: '10.0000',
@@ -711,6 +766,32 @@ describe('warranty_claims.claim.create_credit_memo amount contract', () => {
     expect(dispatchedLines()[0]).not.toHaveProperty('name')
     expect(dispatchedLines()[0].metadata).toEqual({ warrantyClaimLineId: CLAIM_LINE_ID })
   })
+
+  it('copies the service kind and catalog service reference from a service source line', async () => {
+    seedClaim()
+    seedLine()
+    seedSourceLine(ORDER_LINE_ID, { kind: 'service', service_id: SERVICE_ID, name: 'On-site repair' })
+
+    await createCreditMemoCommand.execute(executeInput(), makeCtx())
+
+    expect(dispatchedLines()[0]).toMatchObject({
+      orderLineId: ORDER_LINE_ID,
+      kind: 'service',
+      serviceId: SERVICE_ID,
+      name: 'On-site repair',
+    })
+  })
+
+  it('keeps a plain product credit memo line as a product without a service reference', async () => {
+    seedClaim()
+    seedLine()
+    seedSourceLine()
+
+    await createCreditMemoCommand.execute(executeInput(), makeCtx())
+
+    expect(dispatchedLines()[0]).toMatchObject({ kind: 'product' })
+    expect(dispatchedLines()[0]).not.toHaveProperty('serviceId')
+  })
 })
 
 describe('warranty_claims.claim.create_credit_memo guards and failure boundary', () => {
@@ -803,7 +884,7 @@ describe('warranty_claims.claim.create_credit_memo guards and failure boundary',
     })
 
     await expect(createCreditMemoCommand.execute(executeInput(), makeCtx()))
-      .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.creditMemoAlreadyLinked' } })
+      .rejects.toMatchObject({ status: 409, body: { error: 'warranty_claims.errors.creditMemoAlreadyLinked' } })
     const deleteCall = commandBusExecuteMock.mock.calls.find(([commandId]) => commandId === 'sales.credit_memos.delete')
     expect(deleteCall?.[1].input).toEqual({ id: CREDIT_MEMO_ID, organizationId: ORG_ID, tenantId: TENANT_ID })
     expect(deleteCall?.[1].ctx.request).toBeUndefined()
@@ -960,7 +1041,7 @@ describe('warranty_claims.claim.create_credit_memo undo and surfaces', () => {
   })
 
   it('emits money strings that survive a 4-decimal float round-trip', async () => {
-    seedClaim()
+    seedClaim({ claimType: 'return' })
     seedLine({ qtyClaimed: '3.0000', qtyApproved: '3.0000', qtyReceived: '2.0000', restockingFee: '10.0000' })
     seedSourceLine(ORDER_LINE_ID, {
       quantity: '4.0000',
@@ -1095,5 +1176,97 @@ describe('warranty_claims claim reference tenant scoping', () => {
     })).resolves.toBeUndefined()
 
     expect(mockSalesOrderLineBatchQueries).toBe(1)
+  })
+})
+
+describe('warranty_claims.claim.create_credit_memo redo version handling', () => {
+  const actualLockModule = jest.requireActual<typeof import('@open-mercato/shared/lib/crud/optimistic-lock-command')>(
+    '@open-mercato/shared/lib/crud/optimistic-lock-command',
+  )
+  const staleUpdatedAt = '2026-07-01T00:00:00.000Z'
+
+  beforeEach(() => {
+    ;(enforceWithGuardsMock as jest.Mock).mockImplementation(async (_container: unknown, input: Record<string, unknown>) => {
+      actualLockModule.enforceCommandOptimisticLock({
+        ...input,
+        envValue: 'all',
+      } as Parameters<typeof actualLockModule.enforceCommandOptimisticLock>[0])
+    })
+  })
+
+  it('reapplies stored input after undo without replaying its expired body updatedAt', async () => {
+    const ctx = makeCtx()
+    const claim = seedClaim({ updatedAt: new Date(staleUpdatedAt) })
+    seedLine({ updatedAt: new Date(staleUpdatedAt) })
+    seedSourceLine()
+    const input = { id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: staleUpdatedAt }
+
+    const prepared = await createCreditMemoCommand.prepare?.(input, ctx)
+    const result = await createCreditMemoCommand.execute(input, ctx)
+    const after = await createCreditMemoCommand.captureAfter?.(input, result, ctx)
+    const logEntry = {
+      payload: {
+        undo: {
+          before: prepared?.before ?? null,
+          after,
+          creditMemo: { id: result.creditMemoId, updatedAt: result.creditMemoUpdatedAt },
+        },
+      },
+    }
+
+    await createCreditMemoCommand.undo?.({ input, ctx, logEntry } as never)
+    expect(claim.creditMemoId).toBeNull()
+    expect((claim.updatedAt as Date).toISOString()).not.toBe(staleUpdatedAt)
+    await expect(createCreditMemoCommand.execute(input, ctx)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict' },
+    })
+
+    const redoCtx = makeCtx()
+    redoCtx.request = new Request('http://localhost/api/audit_logs/audit-logs/actions/redo', { method: 'POST' })
+    const redone = await createCreditMemoCommand.redo?.({ input, ctx: redoCtx, logEntry } as never)
+    expect(redone).toMatchObject({ claimId: CLAIM_ID, creditMemoId: CREDIT_MEMO_ID })
+    expect(claim.creditMemoId).toBe(CREDIT_MEMO_ID)
+  })
+
+  it('honors a current version header and rejects a stale header on redo', async () => {
+    const currentUpdatedAt = '2026-10-13T10:00:00.000Z'
+    const claim = seedClaim({ updatedAt: new Date(currentUpdatedAt) })
+    seedLine()
+    seedSourceLine()
+    const input = { id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: staleUpdatedAt }
+
+    const staleCtx = makeCtx()
+    staleCtx.request = new Request('http://localhost/api/audit_logs/audit-logs/actions/redo', {
+      method: 'POST',
+      headers: { 'x-om-ext-optimistic-lock-expected-updated-at': staleUpdatedAt },
+    })
+    await expect(createCreditMemoCommand.redo?.({ input, ctx: staleCtx, logEntry: {} } as never)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict' },
+    })
+    expect(claim.creditMemoId).toBeNull()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+
+    const currentCtx = makeCtx()
+    currentCtx.request = new Request('http://localhost/api/audit_logs/audit-logs/actions/redo', {
+      method: 'POST',
+      headers: { 'x-om-ext-optimistic-lock-expected-updated-at': currentUpdatedAt },
+    })
+    await createCreditMemoCommand.redo?.({ input, ctx: currentCtx, logEntry: {} } as never)
+    expect(claim.creditMemoId).toBe(CREDIT_MEMO_ID)
+  })
+
+  it('does not replay a claim outside the caller organization', async () => {
+    const claim = seedClaim({ organizationId: FOREIGN_ORG_ID })
+    seedLine()
+    seedSourceLine()
+    const input = { id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: staleUpdatedAt }
+
+    await expect(createCreditMemoCommand.redo?.({ input, ctx: makeCtx(), logEntry: {} } as never)).rejects.toMatchObject({
+      status: 404,
+    })
+    expect(claim.creditMemoId).toBeNull()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 })

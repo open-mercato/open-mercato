@@ -284,21 +284,22 @@ const leadTagMap: TagMap<'customer' | 'hot' | 'inactive' | 'renewal'> = {
 - Use `DataTable` as the default list view.
 - For wide list views where rightmost `rowActions` can scroll out of view, enable `stickyActionsColumn` on the host `DataTable`; keep it opt-in instead of making all actions columns sticky by default.
 - DataTable extension spots include: `data-table:<tableId>:columns`, `:row-actions`, `:bulk-actions`, `:filters`, `:search-trailing`, `:toolbar` (in addition to `:header`/`:footer`).
-- `:search-trailing` renders inside `FilterBar`, immediately to the right of the search input on the same row. Reserve it for **compact triggers** (AI assistants, saved-view shortcuts, focus-mode toggles) — full-width / multi-action toolbars belong in `:toolbar` or `:header`. The slot is suppressed automatically when the host DataTable does not render a search input. Use `Button variant="outline"` (default size, h-9, `rounded-md`) with a single leading icon plus a short caption (e.g. `AI`) so the trigger matches the search input's `h-9` row height and the rest of the toolbar's rounded-rectangle button radius. Resolve the spot ID via `DataTableInjectionSpots.searchTrailing(tableId)` from `@open-mercato/ui/backend/injection/spotIds`.
+- `:search-trailing` renders inside `FilterBar`, right of the search input on the same row. Reserve it for **compact triggers** (AI assistants, saved-view shortcuts, focus-mode toggles) — full-width / multi-action toolbars belong in `:toolbar` or `:header`. The slot is suppressed automatically when the host DataTable does not render a search input. Use `Button variant="outline"` (default size, h-9, `rounded-md`) with one leading icon plus a short caption (e.g. `AI`) to match the search row. Resolve the spot ID via `DataTableInjectionSpots.searchTrailing(tableId)` from `@open-mercato/ui/backend/injection/spotIds`.
 - Populate `columns` with explicit renderers and set `meta.truncate`/`meta.maxWidth` where truncation is needed.
 - For filters, use `FilterBar`/`FilterOverlay` with async option loaders; keep `pageSize` at or below 100.
 - Support exports using `buildCrudExportUrl` and pass `exportOptions` to `DataTable`.
 - Use `RowActions` for per-row actions; navigate via `onRowClick` or action links.
-- Keep table state (paging, sorting, filters, search) in component state and reload on scope changes.
+- Keep paging, sorting and filters in component state; `useUrlSearchState()` (`@open-mercato/ui/backend/hooks/useUrlSearchState`) for `?search=` permalinks.
+- An org/tenant switch clears React Query and remounts page content. MUST NOT cache org data in module globals or a private `QueryClient` unless keyed by `useOrganizationScopeVersion()`; chrome outside page content needs that hook.
 - Keep `extensionTableId` stable and deterministic.
 - Prefer `showSaveViewButton` for "Save view" affordances; build your own on `viewApiRef`/`onColumnsDirtyChange` only for a host with a custom `toolbar`. Never patch `DataTable`. See `apps/docs/docs/framework/admin-ui/perspectives.mdx`.
 - Render injected row actions and bulk actions through `RowActions`/bulk handlers so they follow the same guard and i18n behavior as built-ins.
-- For mutating bulk actions, show operation progress in `ProgressTopBar`: return `{ ok, progressJobId }` from server/queued actions, or use shared bulk helpers that emit client-local progress events for browser-bound loops. MUST NOT add custom per-page progress bars for DataTable bulk work.
+- Mutating bulk actions show progress in `ProgressTopBar`: return `{ ok, progressJobId }` from server actions; browser loops MUST use `runBulkDelete`/`runClientBulkOperation` (`@open-mercato/ui/backend/utils/clientBulkOperation`), which stop on an org switch. No per-page progress bars.
 - Prefer server-side `ProgressJob` + queue workers for bulk work that may exceed one second, touch many records, call external services, or should continue after navigation. Use client-local progress only for short in-page loops that intentionally preserve response-side metadata such as undo headers.
 
 ### Using DataTable in Portal Pages
 
-`DataTable` is exported from the package root (`@open-mercato/ui`) and is the recommended list view component for **customer portal pages**, not just backoffice surfaces. Build portal list views with `DataTable` directly rather than hand-rolling `<table>` markup or wrapping a custom component, so portal lists stay consistent with the rest of the product (sorting, pagination, empty states, accessibility, row-click semantics).
+`DataTable` is exported from the package root (`@open-mercato/ui`) and is the recommended list view component for **customer portal pages**, not just backoffice surfaces. Build portal lists with it, not hand-rolled `<table>` markup or a custom wrapper.
 
 Backoffice-only features are **all opt-in via props** — they do not activate unless explicitly passed. Portal pages should leave them unset:
 
@@ -437,13 +438,16 @@ The portal extensibility system lets app modules build customer-facing pages tha
 
 ### Portal Hooks (`packages/ui/src/portal/hooks/`)
 
-| Hook | Import | Purpose |
-|------|--------|---------|
-| `useCustomerAuth` | `@open-mercato/ui/portal/hooks/useCustomerAuth` | Customer auth state (user, roles, features, logout) |
-| `useTenantContext` | `@open-mercato/ui/portal/hooks/useTenantContext` | Resolve tenant/org from URL slug |
-| `usePortalInjectedMenuItems` | `@open-mercato/ui/portal/hooks/usePortalInjectedMenuItems` | Load feature-gated menu items for portal surfaces |
-| `usePortalEventBridge` | `@open-mercato/ui/portal/hooks/usePortalEventBridge` | SSE connection for portal real-time events |
-| `usePortalAppEvent` | `@open-mercato/ui/portal/hooks/usePortalAppEvent` | Listen for portal events by pattern |
+Import each from `@open-mercato/ui/portal/hooks/<hook>`.
+
+| Hook | Purpose |
+|------|---------|
+| `useCustomerAuth` | Customer auth state (user, roles, features, logout) |
+| `useTenantContext` | Resolve tenant/org from URL slug |
+| `usePortalInjectedMenuItems` | Load feature-gated menu items for portal surfaces |
+| `usePortalEventBridge` | SSE connection for portal real-time events |
+| `usePortalAppEvent` | Listen for portal events by pattern |
+| `usePortalLiveRefetch` | Refetch on matching events and on every reconnect (no replay) |
 
 ### Portal Shell (`packages/ui/src/portal/PortalShell.tsx`)
 
@@ -549,6 +553,6 @@ const events = [
   { id: 'sales.order.status_changed', label: 'Order Status Changed', portalBroadcast: true },
 ] as const
 
-import { usePortalAppEvent } from '@open-mercato/ui/portal/hooks/usePortalAppEvent'
-usePortalAppEvent('sales.order.status_changed', (event) => { refetch() })
+import { usePortalLiveRefetch } from '@open-mercato/ui/portal/hooks/usePortalLiveRefetch'
+usePortalLiveRefetch('sales.order.status_changed', refetch)
 ```

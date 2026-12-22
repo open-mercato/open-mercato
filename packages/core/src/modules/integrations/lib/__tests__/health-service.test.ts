@@ -5,8 +5,10 @@ import {
   createHealthService,
   deriveIntegrationHealthStatus,
   getEffectiveHealthCheckConfig,
+  hasHealthCheckCredentials,
   HEALTH_CHECK_TIMEOUT_MS,
 } from '../health-service'
+import { CredentialsEncryptionUnavailableError } from '../credentials-service'
 import {
   clearRegisteredIntegrations,
   registerBundle,
@@ -59,6 +61,80 @@ describe('health-service', () => {
     const service = createHealthService(container, stateService as never, logService as never)
     const result = await service.runHealthCheck('int_hc', scope)
     expect(result.status).toBe('unconfigured')
+    expect(stateService.upsert).not.toHaveBeenCalled()
+  })
+
+  it('uses the health probe’s effective credentials for the displayed status and Run Check', async () => {
+    const config = { service: 'mockHealth' }
+    registerIntegration({ id: 'int_hc', title: 'With HC', healthCheck: config })
+    const effectiveCredentials = { clientId: 'test-client', clientSecret: 'test-secret' }
+    const resolveCredentials = jest.fn(async () => effectiveCredentials)
+    const check = jest.fn(async () => ({ status: 'healthy' as const }))
+    const logger = { info: jest.fn(), warn: jest.fn() }
+    const stateService = { upsert: jest.fn() }
+    const container = {
+      hasRegistration: (name: string) => name === config.service,
+      resolve: (name: string) => {
+        if (name === config.service) return { resolveCredentials, check }
+        throw new Error(`unexpected ${name}`)
+      },
+    } as unknown as AwilixContainer
+
+    await expect(hasHealthCheckCredentials(container, config, scope, null)).resolves.toBe(true)
+    const result = await createHealthService(
+      container,
+      stateService as never,
+      { scoped: () => logger } as never,
+    ).runHealthCheck('int_hc', scope)
+
+    expect(result.status).toBe('healthy')
+    expect(result).not.toHaveProperty('details.clientSecret')
+    expect(resolveCredentials).toHaveBeenNthCalledWith(1, scope)
+    expect(resolveCredentials).toHaveBeenNthCalledWith(2, scope)
+    expect(check).toHaveBeenCalledWith(effectiveCredentials, scope)
+    expect(logger.info).toHaveBeenCalledWith('Health check passed', { status: 'healthy' })
+  })
+
+  function buildUnreadableCredentialsService(reason: 'undecryptable' | 'no-dek') {
+    registerIntegration({ id: 'int_hc', title: 'With HC', healthCheck: { service: 'mockHealth' } })
+    const stateService = { upsert: jest.fn() }
+    const warn = jest.fn()
+    const logService = { scoped: () => ({ info: jest.fn(), warn, error: jest.fn() }) }
+    const check = jest.fn()
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'integrationCredentialsService') {
+          return { resolve: jest.fn(async () => { throw new CredentialsEncryptionUnavailableError('tenant-1', reason) }) }
+        }
+        if (name === 'mockHealth') return { check }
+        throw new Error(`unexpected ${name}`)
+      },
+    } as unknown as AwilixContainer
+    const service = createHealthService(container, stateService as never, logService as never)
+    return { service, stateService, warn, check }
+  }
+
+  it('records credentials no key opens as unhealthy instead of probing with empty credentials', async () => {
+    const { service, stateService, warn, check } = buildUnreadableCredentialsService('undecryptable')
+
+    const result = await service.runHealthCheck('int_hc', scope)
+
+    expect(result.status).toBe('unhealthy')
+    expect(result.message).toContain('cannot be opened')
+    expect(check).not.toHaveBeenCalled()
+    expect(stateService.upsert).toHaveBeenCalledWith(
+      'int_hc',
+      expect.objectContaining({ lastHealthStatus: 'unhealthy', lastHealthLatencyMs: null }),
+      scope,
+    )
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('rethrows a key outage without probing or overwriting the last recorded status', async () => {
+    const { service, stateService, check } = buildUnreadableCredentialsService('no-dek')
+
+    await expect(service.runHealthCheck('int_hc', scope)).rejects.toMatchObject({ reason: 'no-dek' })
+    expect(check).not.toHaveBeenCalled()
     expect(stateService.upsert).not.toHaveBeenCalled()
   })
 

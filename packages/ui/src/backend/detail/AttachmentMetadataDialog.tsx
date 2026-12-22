@@ -19,7 +19,6 @@ import { Copy, Download, Trash2 } from 'lucide-react'
 import { useDialogKeyHandler } from '@open-mercato/ui/hooks/useDialogKeyHandler'
 import { AttachmentContentPreview } from '@open-mercato/core/modules/attachments/components/AttachmentContentPreview'
 import { buildAttachmentFileUrl, buildAttachmentImageUrl, slugifyAttachmentFileName } from '@open-mercato/core/modules/attachments/lib/imageUrls'
-import { E } from '@open-mercato/core/generated-shims/entities.ids.generated'
 import { LoadingMessage } from './LoadingMessage'
 import type { DocumentStructurePanelProps } from './DocumentStructurePanel'
 
@@ -542,6 +541,23 @@ export function AttachmentMetadataDialog({
     onCancel: () => onOpenChange(false),
   })
 
+  const dialogContentRef = React.useRef<HTMLDivElement | null>(null)
+
+  const handleSubmitShortcut = React.useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return
+      if (dialogTab !== 'details') return
+      const dialogRoot = dialogContentRef.current
+      if (!dialogRoot || !(event.target instanceof Node) || !dialogRoot.contains(event.target)) return
+      const form = dialogRoot.querySelector('form')
+      if (!form) return
+      event.preventDefault()
+      event.stopPropagation()
+      form.requestSubmit()
+    },
+    [dialogTab],
+  )
+
   const handleCopyResizedUrl = React.useCallback(async () => {
     if (!item) return
     const width = sizeWidth ? Number(sizeWidth) : undefined
@@ -577,7 +593,12 @@ export function AttachmentMetadataDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl" onKeyDown={handleKeyDown}>
+      <DialogContent
+        ref={dialogContentRef}
+        className="sm:max-w-2xl"
+        onKeyDown={handleKeyDown}
+        onKeyDownCapture={handleSubmitShortcut}
+      >
         <DialogHeader>
           <DialogTitle>{t('attachments.library.metadata.title', 'Edit attachment metadata')}</DialogTitle>
         </DialogHeader>
@@ -710,7 +731,7 @@ export function AttachmentMetadataDialog({
               <CrudForm<AttachmentMetadataFormValues>
                 embedded
                 schema={metadataSchema}
-                entityId={E.attachments.attachment}
+                entityId="attachments:attachment"
                 fields={metadataFields}
                 groups={metadataGroups}
                 initialValues={initialValues ?? undefined}

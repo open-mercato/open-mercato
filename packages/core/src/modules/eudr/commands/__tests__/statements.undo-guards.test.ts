@@ -234,7 +234,7 @@ describe('eudr.statements.create undo', () => {
     )
   })
 
-  it('still deletes an available statement inside its amendment window with no downstream references', async () => {
+  it('protects an available statement inside its amendment window with no downstream references', async () => {
     const record = buildRecord({
       status: 'available',
       referenceNumber: 'DDS-3',
@@ -244,14 +244,12 @@ describe('eudr.statements.create undo', () => {
 
     const error = await undoCreate(harness)
 
-    expect(error).toBeNull()
-    expect(harness.downstreamQuery).toHaveBeenCalledTimes(1)
-    expect(record.deletedAt).toBeInstanceOf(Date)
-    expect(harness.em.flush).toHaveBeenCalledTimes(1)
+    expect(error).toMatchObject({ status: 409 })
+    expectNothingDeleted(record, harness)
   })
 
   it.each(['draft', 'submitted', 'withdrawn'])(
-    'still deletes a referenced %s statement without checking downstream references',
+    'allows undo of creation only for a draft (%s)',
     async (status) => {
       const record = buildRecord({
         status,
@@ -262,6 +260,11 @@ describe('eudr.statements.create undo', () => {
 
       const error = await undoCreate(harness)
 
+      if (status !== 'draft') {
+        expect(error).toMatchObject({ status: 409 })
+        expectNothingDeleted(record, harness)
+        return
+      }
       expect(error).toBeNull()
       expect(harness.downstreamQuery).not.toHaveBeenCalled()
       expect(record.deletedAt).toBeInstanceOf(Date)
@@ -280,7 +283,7 @@ describe('eudr.statements.create undo', () => {
     expect(record.deletedAt).toBeInstanceOf(Date)
   })
 
-  it('still deletes an available statement without a reference number without querying downstream', async () => {
+  it('protects an available statement without a reference number without querying downstream', async () => {
     const record = buildRecord({
       status: 'available',
       referenceNumber: null,
@@ -290,9 +293,8 @@ describe('eudr.statements.create undo', () => {
 
     const error = await undoCreate(harness)
 
-    expect(error).toBeNull()
-    expect(harness.downstreamQuery).not.toHaveBeenCalled()
-    expect(record.deletedAt).toBeInstanceOf(Date)
+    expect(error).toMatchObject({ status: 409 })
+    expectNothingDeleted(record, harness)
   })
 })
 
@@ -415,7 +417,7 @@ describe('eudr.statements.update undo', () => {
     expectNothingDeleted(record, harness)
   })
 
-  it('still reverts a status change while the statement stays deletable', async () => {
+  it('protects issued identifiers within the amendment window', async () => {
     const record = buildRecord({
       status: 'available',
       referenceNumber: 'DDS-8',
@@ -429,15 +431,11 @@ describe('eudr.statements.update undo', () => {
       buildSnapshot({ status: 'available', referenceNumber: 'DDS-8', updatedAt: '2026-09-03T00:00:00.000Z' }),
     )
 
-    expect(error).toBeNull()
-    expect(record.status).toBe('submitted')
-    expect(harness.em.flush).toHaveBeenCalledTimes(1)
-    expect(harness.dataEngine.markOrmEntityChange).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'updated', entity: record }),
-    )
+    expect(error).toMatchObject({ status: 409 })
+    expectNothingDeleted(record, harness)
   })
 
-  it('still reverts a field edit on an archived statement when the status is unchanged', async () => {
+  it('protects archived fields even without a status change', async () => {
     const record = buildRecord({ status: 'archived' })
     const harness = buildHarness(record)
 
@@ -447,10 +445,8 @@ describe('eudr.statements.update undo', () => {
       buildSnapshot({ status: 'archived', notes: 'after', updatedAt: '2026-09-03T00:00:00.000Z' }),
     )
 
-    expect(error).toBeNull()
-    expect(record.status).toBe('archived')
-    expect(harness.downstreamQuery).not.toHaveBeenCalled()
-    expect(harness.em.flush).toHaveBeenCalledTimes(1)
+    expect(error).toMatchObject({ status: 409 })
+    expectNothingDeleted(record, harness)
   })
 })
 

@@ -41,15 +41,17 @@ hard-dependency consumers to read; no module writes or reads it yet.
 
 ## Overview
 
-`JournalEntryLine` (GL, #5663) already has `parentAccountId` for the
-static, single-dimension Chart-of-Accounts hierarchy, and a
+Unmerged GL core #5663 proposes a `JournalEntryLine` with a
 `contractorSnapshot` (nullable `json`) column for a denormalized,
-point-in-time audit copy of the counterparty at posting time. Neither
-can hold a second, independent, queryable dimension (e.g. a cost
-centre) on the same line, and neither is meant to: a hierarchy models
-one tree, and a snapshot is an audit copy, not a reporting dimension.
-This document adds the third, missing piece: a one-to-many table so
-one line can carry several independent dimensions simultaneously.
+point-in-time audit copy of the counterparty at posting time. Its current
+chart of accounts is flat and has no `parentAccountId`. The separate,
+unmerged [account-balances proposal](2026-09-09-general-ledger-account-balances.md)
+proposes that field on `LedgerAccount`, not `JournalEntryLine`, together
+with historical and writer prerequisites; it is not available from #5663
+alone. A future account hierarchy and the counterparty snapshot would
+not represent independent queryable dimensions such as cost centre. This
+document adds a one-to-many table so one line can carry several such
+dimensions; it does not depend on the proposed parent column.
 
 This is a schema-and-command-only document. It has no UI, no HTTP API
 surface, and (deliberately) no first consumer wired up yet — it exists
@@ -67,21 +69,21 @@ Posting Rules Engine), and a later asset transfer may need to change
 that cost centre (Fixed Assets Phase 2, `transferAsset`). Phase 1 needs
 only this one dimension, but the same line can later need a second,
 independent one at the same time. Trying to
-solve this through the chart-of-accounts hierarchy (`parentAccountId`,
-already in #5663) would explode the number of accounts — a separate
+solve this through the separately proposed chart-of-accounts hierarchy
+(`LedgerAccount.parentAccountId`, not part of #5663) would explode the number of accounts — a separate
 account for every "department × project × region" combination, which
 after a year of operation turns the chart of accounts into an
 unmanageable graveyard of dead entries.
 
-Separation of concerns: `parentAccountId` models the static,
-single-dimension Chart-of-Accounts hierarchy (e.g. `130 Rachunki
-bieżące` → `130-1 mBank`). This table models the multi-dimensional,
-contextual cross-section (who/where/which project), independent of
-the chart-of-accounts structure.
+Separation of concerns: if the separate balances proposal is implemented,
+`LedgerAccount.parentAccountId` models its single-dimension chart hierarchy
+(e.g. `130 Rachunki bieżące` → `130-1 mBank`) under that proposal's
+historical constraints. This table models the multi-dimensional contextual
+cross-section (who/where/which project), independently of that hierarchy.
 
 ## Proposed Solution
 
-A new, small, standalone module (`journal_entry_line_dimensions`) that
+A new, small, standalone module (`ledger_dimensions`) that
 owns exactly one entity. Writes go through one Command, scoped to a
 single dimension type at a time, and each consumer tags only lines of
 entries it posted itself (see Design Decisions, "Writes are scoped per
@@ -239,7 +241,7 @@ row-identity-idempotent: nothing today reads a dimension row's own
 yet — Posting Rules Engine calls `setJournalEntryLineDimension`
 synchronously as part of its own reclassification flow and needs no
 notification. Adding
-`journal_entry_line_dimensions.line_dimension_set` now, with zero
+`ledger_dimensions.line_dimension_set` now, with zero
 subscribers, would be speculative (YAGNI, same reasoning already used
 elsewhere in this document family for cross-organization sharing and
 async contractor verification). Revisit if a real asynchronous
@@ -347,7 +349,7 @@ postable account at all. Fowler's own closing line states the exact
 tradeoff this document made explicitly: "whenever we are trying to
 represent an aspect of an entry, we have a choice between an attribute
 of the entry or a new account level... If it is simply the reporting
-side, we can use an attribute." `journal_entry_line_dimensions` is
+side, we can use an attribute." `ledger_dimensions` is
 precisely that attribute-based path, generalized to more than one
 simultaneous attribute per line — the closest structural match to this
 document's design found anywhere in either book.
@@ -482,7 +484,7 @@ mechanism (`packages/shared/src/modules/registry.ts`), already used by
 import type { ModuleInfo } from '@open-mercato/shared/modules/registry'
 
 export const metadata: ModuleInfo = {
-  name: 'journal_entry_line_dimensions',
+  name: 'ledger_dimensions',
   title: 'Journal Entry Line Dimensions',
   version: '0.1.0',
   description:
@@ -520,7 +522,7 @@ no structural change needed.
 ### Commands (Command Pattern, `commands/`)
 
 - `setJournalEntryLineDimension` (command id
-  `journal_entry_line_dimensions.dimensions.set`, the repo's
+  `ledger_dimensions.dimensions.set`, the repo's
   `module.entity.action` shape; handler file
   `commands/setJournalEntryLineDimension.ts`) — replaces the dimension
   rows for one `(journalEntryLineId, dimensionType)` pair on behalf of
@@ -606,13 +608,13 @@ consumers read.
   command.
 - **Consumers (`posting_rules` now, `fixed_assets` later) — hard
   dependencies on this module.** A consumer declares `requires:
-  ['journal_entry_line_dimensions']` (alongside whatever else it
+  ['ledger_dimensions']` (alongside whatever else it
   needs). For writes, it calls
-  `container.resolve('commandBus').execute('journal_entry_line_dimensions.dimensions.set',
+  `container.resolve('commandBus').execute('ledger_dimensions.dimensions.set',
   { input, ctx })` — the same generic mechanism `workflows`'
   `UPDATE_ENTITY` already uses for a hard-dependency call by string
   `commandId`. For reads, it imports `JournalEntryLineDimension` from
-  `journal_entry_line_dimensions/data/entities` and queries it directly
+  `ledger_dimensions/data/entities` and queries it directly
   with its own `entityManager` (scoped by `tenantId`/`organizationId`),
   matching the real, verified precedent of `sales` reading `catalog`'s
   `CatalogProduct` the same way. No degradation to design for either
@@ -620,7 +622,7 @@ consumers read.
   functional meaning without it, exactly like AP without `ledger`.
 - **This module never imports or resolves anything belonging to its
   consumers.** One-way dependency direction (consumer →
-  `journal_entry_line_dimensions`), matching `packages/core/AGENTS.md`'s
+  `ledger_dimensions`), matching `packages/core/AGENTS.md`'s
   "upstream module MUST NOT import, resolve, or hard-require the
   consumer."
 
@@ -726,11 +728,26 @@ immediately actionable on its own.
 - A maximum-`dimensionIds`-per-type constraint, if a real case
   requiring "exactly one" per type ever surfaces (none identified in
   Phase 1).
+- A read API for a line's dimensions (`GET`, scoped by tenant and the
+  selected organization, behind a new `view` ACL feature) and a cost
+  centre column on the ledger journal entry detail page that uses it.
+  Phase 1 has no HTTP routes and no UI (API Contracts, Backend Pages);
+  this pair lands together with the ACL features above (raised in the
+  #6708 review, 2026-10-12).
+- Accepting a `dimensions` map in `ledger.postJournalEntry`, written in
+  the posting's own transaction. Phase 1 tags a line only after posting,
+  through `setJournalEntryLineDimension`, by one of the closed
+  `DIMENSION_WRITERS` (Design Decisions, "Writers and line ownership";
+  SPEC-024's `dimensions` map is rejected in Alternatives Considered).
+  Tagging at posting time changes the `ledger` command contract and the
+  ownership model (which writer owns a tag set by the poster), so it
+  needs its own decision and a `ledger` spec change, not a Phase 1 edit
+  (raised in the #6708 review, 2026-10-12).
 
 ## File Manifest
 
 ```
-packages/core/src/modules/journal_entry_line_dimensions/
+packages/ledger/src/modules/ledger_dimensions/
 ├── index.ts
 ├── acl.ts                          (empty features array)
 ├── setup.ts
@@ -830,7 +847,7 @@ packages/core/src/modules/journal_entry_line_dimensions/
   lifecycle bug here. A row written by direct SQL or a future code path
   that bypasses the command is outside this guarantee.
 - **Severity**: Low
-- **Affected area**: `journal_entry_line_dimensions` only
+- **Affected area**: `ledger_dimensions` only
 - **Mitigation**: line-existence check in the command; ledger's
   immutability for the rest
 - **Residual risk**: none for command-written rows
@@ -881,7 +898,7 @@ packages/core/src/modules/journal_entry_line_dimensions/
   A consumer that re-tags a line another consumer already tagged would
   replace that tag with no conflict policy and no error.
 - **Severity**: Medium — silent loss of another module's tag
-- **Affected area**: `journal_entry_line_dimensions` and every report
+- **Affected area**: `ledger_dimensions` and every report
   that reads `CostCenter` tags
 - **Mitigation**: the ownership claim enforced by the command (Design
   Decisions, "Writers and line ownership"): rows carry `writer`, and a
@@ -898,7 +915,7 @@ packages/core/src/modules/journal_entry_line_dimensions/
   same time (same writer), or two different writers claim the same
   untagged pair at once.
 - **Severity**: Low
-- **Affected area**: `journal_entry_line_dimensions` only — no
+- **Affected area**: `ledger_dimensions` only — no
   financial data, no ledger balance is affected
 - **Mitigation**: inside its transaction the command first takes a
   transaction-scoped advisory lock keyed on `(journalEntryLineId,
@@ -953,6 +970,11 @@ One new, additive table. No backfill, no default config, no
   appears (Phase 2).
 - Events for dimension changes — no identified subscriber yet (Phase
   2, revisit when one emerges).
+- A read API for a line's dimensions and a cost centre column on the
+  journal entry detail page (Phase 2, with the ACL features).
+- A `dimensions` map on `ledger.postJournalEntry`, written in the
+  posting transaction (Phase 2 candidate; needs a `ledger` spec change
+  and a decision on tag ownership).
 - A maximum-`dimensionIds`-per-type constraint — no identified need
   yet (Phase 2, if one surfaces).
 - Handing a pair's tags from one writer to another (releasing an
@@ -1015,11 +1037,17 @@ from the external review are tracked in the PR #5972 thread, not here.
 
 ### Verdict
 
-This file is the design of the `journal_entry_line_dimensions` module.
+This file is the design of the `ledger_dimensions` module.
 Review status and the resolution of each finding live in the PR #5972
 thread; the Changelog below records what changed in the design and why.
 
 ## Changelog
+
+### 2026-11-17 — clarify account hierarchy dependency
+
+- Correct the outdated parent-field claim: #5663 has a flat chart; the
+  separate account-balances proposal owns the proposed account parent.
+  Journal-line dimensions do not require that proposal.
 
 ### 2026-09-06
 
@@ -1368,6 +1396,15 @@ heads (#5663, #6015, #6014) before editing:
 - Finished the currency cleanup in Out of scope and in the README summary.
 - Removed a duplicated Fixed Assets link from the Related header.
 
+### 2026-11-20 — #6708 review requests recorded as Phase 2
+
+- Phase 2 and Out of scope now name two requests from the #6708 review
+  (2026-10-12) that Phase 1 deliberately leaves out: a read API plus a
+  cost centre column on the journal entry detail page, and a
+  `dimensions` map accepted by `ledger.postJournalEntry` in the posting
+  transaction. No change to the Phase 1 data model, command or tests.
+  Pending the reviewer's confirmation that Phase 2 is the right place.
+
 ### 2026-10-23 — currency is a column of the line
 
 - **Currency stays out of `DIMENSION_TYPES`, for a new reason.** The text said a
@@ -1378,3 +1415,7 @@ heads (#5663, #6015, #6014) before editing:
   dimension would duplicate it. The 2026-09-25 m4 entry above that gives the
   header as the reason is kept as history and superseded by this one.
 - No change to the data model, the commands or the `CostCenter` writers.
+
+### 2026-12-16 — Module id renamed to `ledger_dimensions`
+
+- Module id `journal_entry_line_dimensions` → `ledger_dimensions` (folder `packages/ledger/src/modules/ledger_dimensions/`, `metadata.name`, command id `ledger_dimensions.dimensions.set`, i18n keys). The `journal_entry_line_dimensions` table, its index and constraint names, the migration and the advisory lock key keep their names. The legacy command id stays resolvable through the command registry until 0.13.0, so undo and redo of existing audit log entries keep working; `db migrate` renames `mikro_orm_migrations_journal_entry_line_dimensions`. See `.ai/specs/2026-12-16-module-id-rename.md`.

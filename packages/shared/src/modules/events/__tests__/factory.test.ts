@@ -159,6 +159,9 @@ describe('event definition registry', () => {
       })
     })
 
+    expect(firstInstance?.getDeclaredEvent('hmr_events_test.changed')?.label).toBe('Before')
+    expect(firstInstance?.getDeclaredEvent('hmr_events_test.added')).toBeUndefined()
+
     jest.isolateModules(() => {
       secondInstance = require('../factory') as EventFactoryModule
       secondInstance.createModuleEvents({
@@ -172,6 +175,7 @@ describe('event definition registry', () => {
     })
 
     expect(firstInstance?.isBroadcastEvent('hmr_events_test.changed')).toBe(true)
+    expect(firstInstance?.getDeclaredEvent('hmr_events_test.changed')?.label).toBe('After')
     expect(firstInstance?.getAllDeclaredEventIds()).toEqual(['hmr_events_test.changed'])
     expect(firstInstance?.getDeclaredEvents()).toEqual([
       expect.objectContaining({
@@ -180,5 +184,11 @@ describe('event definition registry', () => {
         clientBroadcast: true,
       }),
     ])
+
+    secondInstance?.createModuleEvents({
+      moduleId: 'hmr_events_test',
+      events: [{ id: 'hmr_events_test.added', label: 'Added' }] as const,
+    })
+    expect(firstInstance?.getDeclaredEvent('hmr_events_test.added')?.label).toBe('Added')
   })
 })

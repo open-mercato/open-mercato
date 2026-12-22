@@ -1,10 +1,10 @@
 "use client"
 
 import * as React from 'react'
-import Link from 'next/link'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { Input } from '@open-mercato/ui/primitives/input'
+import { WidgetListRow, WidgetPageSizeField, WidgetSeeAllLink, formatWidgetRowTimestamp } from '@open-mercato/ui/backend/dashboard'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import {
   Select,
   SelectContent,
@@ -20,6 +20,8 @@ import {
   type CustomerNewCustomersSettings,
 } from './config'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
+import { EmptyStateIllustration } from '@open-mercato/ui/primitives/empty-state-illustration'
 
 const logger = createLogger('customers')
 
@@ -30,14 +32,14 @@ type NewCustomerItem = {
   createdAt: string
 }
 
-async function loadNewCustomers(settings: CustomerNewCustomersSettings): Promise<NewCustomerItem[]> {
+async function loadNewCustomers(settings: CustomerNewCustomersSettings) {
   const params = new URLSearchParams({
     limit: String(settings.pageSize),
   })
   if (settings.kind !== 'all') {
     params.set('kind', settings.kind)
   }
-  const call = await apiCall<{ items?: unknown[]; error?: string }>(
+  const call = await apiCall<{ items?: unknown[]; error?: string; meta?: { degraded: boolean } }>(
     `/api/customers/dashboard/widgets/new-customers?${params.toString()}`,
   )
   if (!call.ok) {
@@ -51,7 +53,7 @@ async function loadNewCustomers(settings: CustomerNewCustomersSettings): Promise
   const rawItems = Array.isArray((payload as { items?: unknown[] }).items)
     ? (payload as { items: unknown[] }).items
     : []
-  return rawItems
+  const items = rawItems
     .map((item: unknown): NewCustomerItem | null => {
       if (!item || typeof item !== 'object') return null
       const data = item as any
@@ -63,6 +65,7 @@ async function loadNewCustomers(settings: CustomerNewCustomersSettings): Promise
       }
     })
     .filter((item: NewCustomerItem | null): item is NewCustomerItem => !!item && !!item.id && !!item.createdAt)
+  return { items, degraded: payload.meta?.degraded === true }
 }
 
 function resolveDetailHref(item: NewCustomerItem): string | null {
@@ -72,12 +75,6 @@ function resolveDetailHref(item: NewCustomerItem): string | null {
   return null
 }
 
-function formatDate(value: string | null, locale?: string): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleString(locale ?? undefined, { dateStyle: 'medium', timeStyle: 'short' })
-}
 
 function formatKind(kind: string | null, t: (key: string) => string): string {
   if (kind === 'person') return t('customers.widgets.newCustomers.kind.person')
@@ -94,7 +91,10 @@ const CustomerNewCustomersWidget: React.FC<DashboardWidgetComponentProps<Custome
 }) => {
   const t = useT()
   const hydrated = React.useMemo(() => hydrateNewCustomersSettings(settings), [settings])
-  const [items, setItems] = React.useState<NewCustomerItem[]>([])
+  const [{ items, degraded }, setData] = React.useState<{ items: NewCustomerItem[]; degraded: boolean }>({
+    items: [],
+    degraded: false,
+  })
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [locale, setLocale] = React.useState<string | undefined>(undefined)
@@ -110,8 +110,7 @@ const CustomerNewCustomersWidget: React.FC<DashboardWidgetComponentProps<Custome
     setLoading(true)
     setError(null)
     try {
-      const data = await loadNewCustomers(hydrated)
-      setItems(data)
+      setData(await loadNewCustomers(hydrated))
     } catch (err) {
       logger.error('Failed to load new customers widget data', { err })
       setError(t('customers.widgets.newCustomers.error'))
@@ -122,29 +121,18 @@ const CustomerNewCustomersWidget: React.FC<DashboardWidgetComponentProps<Custome
   }, [hydrated, onRefreshStateChange, t])
 
   React.useEffect(() => {
+    if (mode !== 'view') return
     refresh().catch(() => {})
-  }, [refresh, refreshToken])
+  }, [mode, refresh, refreshToken])
 
   if (mode === 'settings') {
     return (
       <div className="space-y-4 text-sm">
-        <div className="space-y-1.5">
-          <label htmlFor="customer-new-customers-page-size" className="text-xs font-semibold uppercase text-muted-foreground">
-            {t('customers.widgets.newCustomers.settings.pageSize')}
-          </label>
-          <Input
-            id="customer-new-customers-page-size"
-            type="number"
-            min={1}
-            max={20}
-            className="w-24"
-            value={hydrated.pageSize}
-            onChange={(event) => {
-              const next = Number(event.target.value)
-              onSettingsChange({ ...hydrated, pageSize: Number.isFinite(next) ? next : hydrated.pageSize })
-            }}
-          />
-        </div>
+        <WidgetPageSizeField
+          label={t('customers.widgets.newCustomers.settings.pageSize')}
+          value={hydrated.pageSize}
+          onChange={(pageSize) => onSettingsChange({ ...hydrated, pageSize })}
+        />
         <div className="space-y-1.5">
           <label htmlFor="customer-new-customers-kind" className="text-xs font-semibold uppercase text-muted-foreground">
             {t('customers.widgets.newCustomers.settings.kind')}
@@ -173,6 +161,11 @@ const CustomerNewCustomersWidget: React.FC<DashboardWidgetComponentProps<Custome
 
   return (
     <div className="space-y-4">
+      {!loading && !error && degraded && (
+        <Alert status="warning">
+          <AlertDescription>{t('api.errors.serviceUnavailable')}</AlertDescription>
+        </Alert>
+      )}
       {error ? (
         <p className="text-sm text-destructive">{error}</p>
       ) : loading ? (
@@ -180,33 +173,22 @@ const CustomerNewCustomersWidget: React.FC<DashboardWidgetComponentProps<Custome
           <Spinner className="h-6 w-6 text-muted-foreground" />
         </div>
       ) : items.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('customers.widgets.newCustomers.empty')}</p>
+        <EmptyState variant="subtle" size="sm" illustration={<EmptyStateIllustration kind="mercato-records" className="size-24" />} title={t('customers.widgets.newCustomers.empty')} />
       ) : (
-        <ul className="space-y-3">
-          {items.map((item) => {
-            const href = resolveDetailHref(item)
-            const createdLabel = formatDate(item.createdAt, locale)
-            return (
-              <li key={item.id} className="rounded-md border p-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-medium">{item.displayName ?? t('customers.widgets.common.unknown')}</p>
-                    <p className="text-xs text-muted-foreground">{formatKind(item.kind, t)}</p>
-                  </div>
-                  <p className="text-xs text-muted-foreground">{createdLabel || t('customers.widgets.common.unknownDate')}</p>
-                </div>
-                {href ? (
-                  <div className="mt-2 text-xs">
-                    <Link className="text-primary hover:underline" href={href}>
-                      {t('customers.widgets.common.viewRecord')}
-                    </Link>
-                  </div>
-                ) : null}
-              </li>
-            )
-          })}
+        <ul className="space-y-0.5">
+          {items.map((item) => (
+            <WidgetListRow
+              key={item.id}
+              href={resolveDetailHref(item)}
+              title={item.displayName ?? t('customers.widgets.common.unknown')}
+              subtitle={formatKind(item.kind, t)}
+              timestamp={formatWidgetRowTimestamp(item.createdAt, locale)}
+              timestampFallback={t('customers.widgets.common.unknownDate')}
+            />
+          ))}
         </ul>
       )}
+      {!error && !loading && items.length > 0 ? <WidgetSeeAllLink href="/backend/customers/people" label={t('customers.widgets.common.viewAll')} /> : null}
     </div>
   )
 }

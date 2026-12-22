@@ -3,7 +3,9 @@ import {
   buildProductFilters,
   buildPricingContext,
   scoreProductSearchRelevance,
+  PUT,
 } from '../products/route'
+import { offerChangesHeader } from '../../lib/offerChangesProtocol'
 import { parseBooleanFlag, sanitizeSearchTerm } from '../helpers'
 import { buildCustomFieldFiltersFromQuery } from '@open-mercato/shared/lib/crud/custom-fields'
 import {
@@ -37,6 +39,19 @@ const findSearchSymbol = (where: object): symbol | undefined =>
   )
 
 describe('catalog products route helpers', () => {
+  it('rejects an unsupported offer protocol before reading the mutation body', async () => {
+    const request = new Request('http://localhost/api/catalog/products', {
+      method: 'PUT',
+      headers: { [offerChangesHeader]: 'unsupported-protocol' },
+      body: '{',
+    })
+    const readBody = jest.spyOn(request, 'json')
+    const response = await PUT(request)
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: 'extension_policy_mismatch', code: 'extension_policy_mismatch' })
+    expect(readBody).not.toHaveBeenCalled()
+  })
+
   beforeEach(() => {
     ;(warnOnEncryptedLikeFilter as jest.Mock).mockClear()
     ;(buildCustomFieldFiltersFromQuery as jest.Mock).mockResolvedValue({ custom: { $eq: 'value' } })

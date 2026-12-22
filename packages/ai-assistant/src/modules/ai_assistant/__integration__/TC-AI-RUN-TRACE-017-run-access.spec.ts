@@ -14,6 +14,7 @@ import {
   deleteAgentRunsInDb,
   deleteConversationCascadeInDb,
   seedAgentRunInDb,
+  setConversationVisibilityInDb,
 } from './helpers/aiAssistantFixtures';
 import {
   AGENT_RUNS_API,
@@ -27,13 +28,15 @@ import {
  *
  * Spec `2026-10-21-chat-run-tracing-and-citations` Phase 3. Runs are seeded in
  * the admin's tenant/organization (no LLM needed) and read by fixture users:
- *   - `runs.view` only: own runs + runs of conversations they own, participate
- *     in, or that are organization-visible; anything else is 404 (not 403) so
- *     existence is not revealed. Sharing the conversation grants access.
+ *   - `runs.view` only: own runs + runs of conversations they own or actively
+ *     participate in; organization-visible conversations do NOT grant run-trace
+ *     access without membership; anything else is 404 (not 403) so existence
+ *     is not revealed. Sharing the conversation grants access.
  *   - `runs.view` + `runs.view_all`: every run of the tenant/organization.
+ *   - cross-organization and cross-tenant runs are always 404.
  *   - no `runs.view`: 403 on every runs route.
  */
-const PASSWORD = 'Secret123!';
+const PASSWORD = 'QaSecret123!';
 
 async function listRunIds(request: APIRequestContext, token: string, agentId: string): Promise<string[]> {
   const response = await apiRequest(request, 'GET', `${AGENT_RUNS_API}?agentId=${encodeURIComponent(agentId)}`, {
@@ -52,6 +55,9 @@ test.describe('TC-AI-RUN-TRACE-017: agent run access', () => {
     const stamp = randomUUID().slice(0, 8);
     const agentId = `it_run_access.agent_${stamp}`;
     const conversationId = `it-run-access-${randomUUID()}`;
+    const orgConversationId = `it-run-access-org-${randomUUID()}`;
+    const foreignOrgId = randomUUID();
+    const foreignTenantId = randomUUID();
     const viewerEmail = `it-run-viewer-${stamp}@example.com`;
     const viewAllEmail = `it-run-viewall-${stamp}@example.com`;
     const noRunsEmail = `it-run-noruns-${stamp}@example.com`;
@@ -102,6 +108,16 @@ test.describe('TC-AI-RUN-TRACE-017: agent run access', () => {
         conversationId,
         title: 'Private run access conversation',
       });
+      await createConversationFixture(request, adminToken, {
+        agentId,
+        conversationId: orgConversationId,
+        title: 'Org-visible run access conversation',
+      });
+      await setConversationVisibilityInDb({
+        tenantId,
+        conversationId: orgConversationId,
+        visibility: 'organization',
+      });
       const adminConversationRunId = await seedAgentRunInDb({
         tenantId,
         organizationId,
@@ -110,6 +126,30 @@ test.describe('TC-AI-RUN-TRACE-017: agent run access', () => {
         conversationId,
       });
       runIds.push(adminConversationRunId);
+      const adminOrgConversationRunId = await seedAgentRunInDb({
+        tenantId,
+        organizationId,
+        userId: adminId,
+        agentId,
+        conversationId: orgConversationId,
+      });
+      runIds.push(adminOrgConversationRunId);
+      const foreignOrgRunId = await seedAgentRunInDb({
+        tenantId,
+        organizationId: foreignOrgId,
+        userId: adminId,
+        agentId,
+        channel: 'playground',
+      });
+      runIds.push(foreignOrgRunId);
+      const foreignTenantRunId = await seedAgentRunInDb({
+        tenantId: foreignTenantId,
+        organizationId: foreignOrgId,
+        userId: adminId,
+        agentId,
+        channel: 'playground',
+      });
+      runIds.push(foreignTenantRunId);
       const adminStandaloneRunId = await seedAgentRunInDb({
         tenantId,
         organizationId,
@@ -136,22 +176,36 @@ test.describe('TC-AI-RUN-TRACE-017: agent run access', () => {
         token: viewerToken,
       });
       expect(viewerOwnDetail.status(), 'a runs.view user reads their own run').toBe(200);
-      for (const foreignRunId of [adminConversationRunId, adminStandaloneRunId]) {
+      for (const foreignRunId of [adminConversationRunId, adminOrgConversationRunId, adminStandaloneRunId, foreignOrgRunId, foreignTenantRunId]) {
         const hidden = await apiRequest(request, 'GET', `${AGENT_RUNS_API}/${foreignRunId}`, { token: viewerToken });
-        expect(hidden.status(), 'another user\'s private run is 404 for runs.view').toBe(404);
+        expect(hidden.status(), 'another user\'s private/org-visible or foreign-scope run is 404 for runs.view').toBe(404);
       }
       const hiddenConversation = await apiRequest(request, 'GET', conversationRunsPath(conversationId), {
         token: viewerToken,
       });
       expect(hiddenConversation.status(), 'a private conversation is 404 for a non-participant').toBe(404);
+      const hiddenOrgConversation = await apiRequest(request, 'GET', conversationRunsPath(orgConversationId), {
+        token: viewerToken,
+      });
+      expect(hiddenOrgConversation.status(), 'an org-visible conversation is 404 for a non-participant').toBe(404);
 
-      const everyRun = [adminConversationRunId, adminStandaloneRunId, viewerOwnRunId].sort();
+      const everyRun = [adminConversationRunId, adminOrgConversationRunId, adminStandaloneRunId, viewerOwnRunId].sort();
       expect(await listRunIds(request, viewAllToken, agentId)).toEqual(everyRun);
       expect(await listRunIds(request, adminToken, agentId)).toEqual(everyRun);
       const viewAllDetail = await apiRequest(request, 'GET', `${AGENT_RUNS_API}/${adminConversationRunId}`, {
         token: viewAllToken,
       });
       expect(viewAllDetail.status(), 'runs.view_all reads any run in scope').toBe(200);
+      const viewAllOrgDetail = await apiRequest(request, 'GET', `${AGENT_RUNS_API}/${adminOrgConversationRunId}`, {
+        token: viewAllToken,
+      });
+      expect(viewAllOrgDetail.status(), 'runs.view_all reads org-visible run in scope').toBe(200);
+      for (const foreignScopeRunId of [foreignOrgRunId, foreignTenantRunId]) {
+        const foreignDenied = await apiRequest(request, 'GET', `${AGENT_RUNS_API}/${foreignScopeRunId}`, {
+          token: viewAllToken,
+        });
+        expect(foreignDenied.status(), 'runs.view_all cannot cross tenant or organization boundaries').toBe(404);
+      }
       const viewAllConversation = await apiRequest(request, 'GET', conversationRunsPath(conversationId), {
         token: viewAllToken,
       });
@@ -175,18 +229,34 @@ test.describe('TC-AI-RUN-TRACE-017: agent run access', () => {
       );
       expect(share.status(), 'sharing the conversation with the viewer').toBe(201);
 
+      const sharedOrg = await apiRequest(
+        request,
+        'POST',
+        `/api/ai_assistant/ai/conversations/${encodeURIComponent(orgConversationId)}/participants`,
+        { token: adminToken, data: { userId: viewerId } },
+      );
+      expect(sharedOrg.status(), 'sharing the org-visible conversation with the viewer').toBe(201);
+
       const sharedDetail = await apiRequest(request, 'GET', `${AGENT_RUNS_API}/${adminConversationRunId}`, {
         token: viewerToken,
       });
       expect(sharedDetail.status(), 'a participant reads the shared conversation run').toBe(200);
+      const sharedOrgDetail = await apiRequest(request, 'GET', `${AGENT_RUNS_API}/${adminOrgConversationRunId}`, {
+        token: viewerToken,
+      });
+      expect(sharedOrgDetail.status(), 'a participant reads the org-visible conversation run').toBe(200);
       const sharedConversation = await apiRequest(request, 'GET', conversationRunsPath(conversationId), {
         token: viewerToken,
       });
       expect(sharedConversation.status()).toBe(200);
       const sharedRuns = await readJsonSafe<AgentRunListBody>(sharedConversation);
       expect(sharedRuns?.items.map((item) => item.id)).toEqual([adminConversationRunId]);
+      const sharedOrgConversation = await apiRequest(request, 'GET', conversationRunsPath(orgConversationId), {
+        token: viewerToken,
+      });
+      expect(sharedOrgConversation.status()).toBe(200);
       expect(await listRunIds(request, viewerToken, agentId)).toEqual(
-        [adminConversationRunId, viewerOwnRunId].sort(),
+        [adminConversationRunId, adminOrgConversationRunId, viewerOwnRunId].sort(),
       );
       const stillHidden = await apiRequest(request, 'GET', `${AGENT_RUNS_API}/${adminStandaloneRunId}`, {
         token: viewerToken,
@@ -195,6 +265,7 @@ test.describe('TC-AI-RUN-TRACE-017: agent run access', () => {
     } finally {
       await deleteAgentRunsInDb(runIds).catch(() => undefined);
       await deleteConversationCascadeInDb({ tenantId, conversationId }).catch(() => undefined);
+      await deleteConversationCascadeInDb({ tenantId, conversationId: orgConversationId }).catch(() => undefined);
       for (const userId of [viewerId, viewAllId, noRunsId]) {
         await deleteUserAclInDb(userId ?? '').catch(() => undefined);
         await deleteUserIfExists(request, adminToken, userId);

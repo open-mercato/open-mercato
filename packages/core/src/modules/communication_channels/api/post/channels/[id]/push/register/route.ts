@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -10,6 +11,8 @@ import { ChannelAccessDeniedError, assertCanManageChannel } from '../../../../..
 import { pushRegister } from '../../../../../../commands/push-register'
 import { validateRouteMutationGuard } from '../../../../../../lib/route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('communication_channels').child({ component: 'push-register' })
 
@@ -123,18 +126,32 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     await guard.afterSuccess()
     return NextResponse.json({ ok: true, ...result }, { status: 202 })
   } catch (err) {
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     const candidate = err as CrudFormError
-    if (candidate && typeof candidate.status === 'number') {
+    if (typeof candidate?.status === 'number') {
+      if (candidate.status >= 500) {
+        return toRouteErrorResponse(err, {
+          request: req,
+          module: 'communication_channels',
+          code: 'communication_channels.push_registration_failed',
+          status: candidate.status,
+          body: (message) => ({
+            error: message,
+            fieldErrors: candidate.fieldErrors ? { channelId: message } : undefined,
+          }),
+        })
+      }
       return NextResponse.json(
         { error: candidate.message, fieldErrors: candidate.fieldErrors },
         { status: candidate.status },
       )
     }
     logger.error('push register failed for channel', { channelId: id, err })
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Failed to register push' },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'communication_channels',
+      code: 'communication_channels.push_registration_failed',
+    })
   }
 }
 

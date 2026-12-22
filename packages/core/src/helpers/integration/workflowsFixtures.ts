@@ -590,7 +590,17 @@ export type WorkInboxRowSnapshot = {
 export type WorkInboxListBody = {
   data?: WorkInboxRowSnapshot[];
   pagination?: { total?: number; limit?: number; offset?: number; hasMore?: boolean };
-  meta?: { kinds?: string[]; degradedKinds?: string[] };
+  meta?: {
+    kinds?: string[];
+    degradedKinds?: string[];
+    sourceIssues?: Array<{ moduleId?: string; kind?: string; code?: string }>;
+  };
+  diagnostics?: {
+    entityHidden?: Array<{ id?: string; reason?: string; entityType?: string | null }>;
+    entityHiddenCount?: number;
+    scope?: string;
+    candidateCount?: number;
+  };
 };
 
 export async function listWorkInbox(

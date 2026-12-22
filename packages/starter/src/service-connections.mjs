@@ -72,15 +72,11 @@ async function bounded(operation, timeoutMs) {
   } finally { clearTimeout(timer) }
 }
 
-// A Redis URL that belongs to an optional feature is only verified when that
-// feature is switched on: .env.example ships DOCUMENTS_COLLAB_REDIS_URL, but
-// realtime collaboration stays off until NEXT_PUBLIC_DOCUMENTS_COLLAB_URL is set,
-// so a machine without Redis must not fail setup on it.
-const OPTIONAL_REDIS_KEYS = { DOCUMENTS_COLLAB_REDIS_URL: 'NEXT_PUBLIC_DOCUMENTS_COLLAB_URL' }
-
 export function redisKeyInUse(key, settings) {
-  const enabledBy = OPTIONAL_REDIS_KEYS[key]
-  return !enabledBy || Boolean(settings[enabledBy]?.trim())
+  if (key !== 'DOCUMENTS_COLLAB_REDIS_URL') return true
+  const mode = settings.DOCUMENTS_COLLAB_MODE?.trim().toLowerCase()
+  if (mode) return mode === 'managed' || mode === 'external'
+  return Boolean(settings.DOCUMENTS_COLLAB_URL?.trim() || settings.NEXT_PUBLIC_DOCUMENTS_COLLAB_URL?.trim())
 }
 
 export async function verifyServiceConnections({ projectDir = process.cwd(), envFiles = [], env = process.env, timeoutMs = DEFAULT_TIMEOUT_MS, loadModule = loadClientModule, fetchImpl = fetch, log = console.log } = {}) {
@@ -103,7 +99,7 @@ export async function verifyServiceConnections({ projectDir = process.cwd(), env
     }
     try {
       await probePostgres(database)
-      log(`[setup] PostgreSQL connection verified at ${endpoint(database)}.`)
+      log(`🔌 PostgreSQL connection verified at ${endpoint(database)}.`)
     } catch (error) {
       if (error.code !== '3D000') throw error
       const maintenance = new URL(database)
@@ -124,15 +120,15 @@ export async function verifyServiceConnections({ projectDir = process.cwd(), env
     let redis
     let redisFailure
     try {
-      const module = await loadModule(projectDir, 'ioredis')
-      const Redis = module.default ?? module.Redis ?? module
+      const redisModule = await loadModule(projectDir, 'ioredis')
+      const Redis = redisModule.default ?? redisModule.Redis ?? redisModule
       redis = new Redis(target.toString(), { lazyConnect: true, connectTimeout: timeoutMs, commandTimeout: timeoutMs, maxRetriesPerRequest: 0, enableOfflineQueue: false, retryStrategy: () => null })
       redis.on('error', (error) => { redisFailure = error })
       await bounded(() => redis.connect(), timeoutMs)
       const reply = await bounded(() => redis.ping(), timeoutMs)
       if (reply !== 'PONG') throw new Error('Unexpected Redis reply')
       checked.push(key)
-      log(`[setup] Redis connection verified for ${key} at ${endpoint(target)}.`)
+      log(`🔌 Redis connection verified for ${key} at ${endpoint(target)}.`)
     } catch (error) {
       throw new ServiceConnectionError('Redis', key, endpoint(target), failureKind(redisFailure ?? error))
     } finally { redis?.disconnect() }
@@ -153,7 +149,7 @@ export async function verifyServiceConnections({ projectDir = process.cwd(), env
         const payload = await bounded(() => response.json(), timeoutMs)
         if (!payload || !Array.isArray(payload.results)) throw new Error('Unexpected Meilisearch API response')
         checked.push('MEILISEARCH_HOST')
-        log(`[setup] Meilisearch authenticated API connection verified at ${endpoint(target)}.`)
+        log(`🔌 Meilisearch authenticated API connection verified at ${endpoint(target)}.`)
       } finally {
         if (response.body && !response.bodyUsed && !response.body.locked) {
           try { await bounded(() => response.body.cancel(), Math.min(timeoutMs, 1000)) } catch {}

@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -176,10 +177,11 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
 
     logger.error('Workflow context patch failed', { component: 'instance-context', err: error })
 
-    return NextResponse.json(
-      { error: error?.message || 'Failed to update workflow context' },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.instance_context_update_failed',
+    })
   }
 }
 

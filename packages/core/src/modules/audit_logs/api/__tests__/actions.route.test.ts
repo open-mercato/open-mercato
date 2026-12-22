@@ -1,4 +1,7 @@
 /** @jest-environment node */
+import { getAuthFromRequest as getAuthFromRequestMock } from '@open-mercato/shared/lib/auth/server'
+import { resolveFeatureCheckContext as resolveFeatureCheckContextMock } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { describeReadScopeCharacterization } from './readScopeCharacterization'
 import { GET } from '@open-mercato/core/modules/audit_logs/api/audit-logs/actions/route'
 import { actionLogListSchema } from '@open-mercato/core/modules/audit_logs/data/validators'
 import {
@@ -9,7 +12,7 @@ import {
 import { registerResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-registry'
 import type { ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
 
-const mockRbac = { userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn() }
+const mockRbac = { userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn(), resolveFeatureOrganizationAccess: jest.fn() }
 const mockActionLogs = { list: jest.fn() }
 const mockEm = {}
 // Mirrors the real DI registration in `customers/di.ts` against the generic
@@ -24,6 +27,7 @@ const mockActionLogRedactionProvider = {
 // Toggled by the "customers module disabled" tests — mirrors Awilix throwing on
 // an unregistered token, which is exactly what `tryResolve` guards against.
 let customersModuleEnabled = true
+let mockActionLogRedactors: unknown = null
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -35,6 +39,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (token === 'rbacService') return mockRbac
       if (token === 'actionLogService') return mockActionLogs
       if (token === 'em') return mockEm
+      if (token === 'actionLogRedactors') return mockActionLogRedactors
       if (token === 'actionLogRedactionProvider') {
         if (!customersModuleEnabled) throw new Error('AwilixResolutionError: Could not resolve actionLogRedactionProvider')
         return mockActionLogRedactionProvider
@@ -85,7 +90,10 @@ function makeActionLogEntry(overrides: Record<string, unknown> = {}) {
 describe('GET /api/audit_logs/audit-logs/actions', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
+    mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
     customersModuleEnabled = true
+    mockActionLogRedactors = null
+    delete (mockEm as Record<string, unknown>).find
     const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
     ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
       organizationId: 'org-1',
@@ -93,7 +101,7 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
     })
     const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
     ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({
-      users: { 'user-1': 'Alice' },
+      actors: { 'action-1': 'Alice' },
       tenants: { 'tenant-1': 'Tenant' },
       organizations: { 'org-1': 'Org' },
     })
@@ -142,6 +150,52 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
     expect(listQuery.pageSize).toBeUndefined()
     expect(listQuery.limit).toBeUndefined()
     expect(listQuery.offset).toBeUndefined()
+  })
+
+  it('keeps CrudForm sink snapshots private while returning the rest of the action context', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    const snapshot = {
+      protocol: 'crud-form-section-sink/v1',
+      before: { supplierReference: 'previous-reference' },
+      after: { supplierReference: 'new-reference' },
+    }
+    const contextJson = {
+      source: 'ui',
+      extensions: {
+        example: { brand: snapshot, legacy: { displayLabel: 'Public activity' } },
+        erp: { supplier: snapshot },
+      },
+    }
+    mockActionLogs.list.mockResolvedValue({
+      items: [makeActionLogEntry({ resourceKind: 'example.todo', contextJson })],
+      total: 1, page: 1, pageSize: 50, totalPages: 1,
+    })
+
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.items[0].context).toEqual({
+      source: 'ui', extensions: { example: { legacy: { displayLabel: 'Public activity' } } },
+    })
+    expect(contextJson.extensions.example.brand).toBe(snapshot)
+    expect(contextJson.extensions.erp.supplier).toBe(snapshot)
+  })
+
+  it('keeps the in-flight redo state out of the public action log response', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    mockActionLogs.list.mockResolvedValue({
+      items: [makeActionLogEntry({ executionState: 'redoing', undoToken: null })],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      totalPages: 1,
+    })
+
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({ items: [{ executionState: 'redone', undoToken: null }] })
   })
 
   // Regression for issue #8887 — the route used to serialize decrypted CRM
@@ -193,10 +247,16 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       orgId: 'org-1',
     })
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    ;(mockEm as Record<string, unknown>).find = jest.fn(async (_entity: unknown, where: { id?: { $in?: string[] } }) =>
+      where.id?.$in?.includes('verified-interaction')
+        ? [{ id: 'verified-interaction', visibility: 'private', authorUserId: 'user-1', channelId: null, entity: 'person-1' }]
+        : [],
+    )
     mockActionLogs.list.mockResolvedValue({
       items: [
         makeActionLogEntry({
           resourceKind: 'customers.interaction',
+          resourceId: 'verified-interaction',
           snapshotBefore: {
             interaction: {
               entityId: 'person-1',
@@ -274,10 +334,16 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       orgId: 'org-1',
     })
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    ;(mockEm as Record<string, unknown>).find = jest.fn(async (_entity: unknown, where: { id?: { $in?: string[] } }) =>
+      where.id?.$in?.includes('verified-interaction')
+        ? [{ id: 'verified-interaction', visibility: 'private', authorUserId: 'user-1', channelId: null, entity: 'person-1' }]
+        : [],
+    )
     mockActionLogs.list.mockResolvedValue({
       items: [
         makeActionLogEntry({
           resourceKind: 'customers.interaction',
+          resourceId: 'verified-interaction',
           snapshotBefore: {
             interaction: {
               entityId: 'person-1',
@@ -420,9 +486,9 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       expect(data.items[0].snapshotBefore.interaction.title).toBe('Old shared subject')
     })
 
-    it('fails closed when the live-authority lookup finds nothing (interaction deleted since)', async () => {
+    it.each(['user-1', 'user-2'])('hides unverified historical ownership from viewer %s when live authority is unavailable', async (viewerUserId) => {
       const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
-      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: viewerUserId, tenantId: 'tenant-1', orgId: 'org-1' })
       mockRbac.userHasAllFeatures.mockResolvedValue(true)
       mockLiveInteraction(null)
       mockActionLogs.list.mockResolvedValue({
@@ -830,6 +896,47 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
     })
   })
 
+  // An `audit_logs.view_tenant` holder whose organization visibility list is explicitly empty
+  // resolves to no default organization, which used to drop the organization predicate and
+  // read every organization's action logs in the tenant. Deny it the way undo/redo do.
+  describe('explicitly empty organization scope', () => {
+    const emptyScopes: Array<[string, Record<string, unknown>]> = [
+      ['allowedIds: []', { selectedId: null, filterIds: null, allowedIds: [] }],
+      ['filterIds: []', { selectedId: null, filterIds: [], allowedIds: null }],
+    ]
+
+    it.each(emptyScopes)('is rejected with 403 before the action-log service is reached (%s)', async (_label, scope) => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+      ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({ organizationId: null, scope })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+
+      expect(res.status).toBe(403)
+      expect(mockActionLogs.list).not.toHaveBeenCalled()
+    })
+
+    it('keeps the unrestricted all-organizations read unnarrowed', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+      ;(resolveFeatureCheckContext as jest.Mock).mockResolvedValue({
+        organizationId: null,
+        scope: { selectedId: null, filterIds: null, allowedIds: null },
+      })
+      mockRbac.userHasAllFeatures.mockResolvedValue(true)
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+
+      expect(res.status).toBe(200)
+      expect(mockActionLogs.list).toHaveBeenCalledWith(
+        expect.objectContaining({ tenantId: 'tenant-1', organizationId: undefined, actorSubject: undefined }),
+      )
+    })
+  })
+
   it('preserves the intentional cross-tenant read for a tenant-less superadmin', async () => {
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
@@ -922,4 +1029,189 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       expect(mockRbac.getGrantedFeatures).not.toHaveBeenCalled()
     })
   })
+
+  describe('registered action-log redactors', () => {
+    const maskingRedactor = {
+      redact: jest.fn(async (entries: Array<Record<string, unknown>>) => entries.map((entry) => ({
+        ...entry,
+        snapshotAfter: entry.snapshotAfter ? { price: '••••' } : entry.snapshotAfter,
+        changesJson: { price: { from: '••••', to: '••••' } },
+      }))),
+    }
+
+    async function arrangeRedactableEntry() {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+      mockActionLogs.list.mockResolvedValue({
+        items: [makeActionLogEntry({
+          snapshotAfter: { price: 'SECRET-NEW-PRICE' },
+          changesJson: { price: { from: 'SECRET-OLD-PRICE', to: 'SECRET-NEW-PRICE' } },
+        })],
+        total: 1,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+    }
+
+    it('masks values with a registered redactor', async () => {
+      await arrangeRedactableEntry()
+      mockActionLogRedactors = [maskingRedactor]
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+
+      expect(res.status).toBe(200)
+      const text = await res.text()
+      expect(text).not.toContain('SECRET-OLD-PRICE')
+      expect(text).not.toContain('SECRET-NEW-PRICE')
+      expect(text).toContain('••••')
+      expect(maskingRedactor.redact).toHaveBeenCalledWith(
+        [expect.objectContaining({ resourceKind: 'product' })],
+        expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1', viewerUserId: 'user-1' }),
+      )
+    })
+
+    it('fails closed with a generic 500 when a redactor throws', async () => {
+      await arrangeRedactableEntry()
+      mockActionLogRedactors = [{ redact: jest.fn(async () => { throw new Error('provider down') }) }]
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+
+      expect(res.status).toBe(500)
+      const text = await res.text()
+      expect(text).not.toContain('SECRET-OLD-PRICE')
+      expect(text).not.toContain('provider down')
+      expect(JSON.parse(text)).toEqual({ error: expect.any(String), code: 'ACTION_LOG_REDACTION_FAILED' })
+    })
+
+    it('keeps the response unchanged without redactors', async () => {
+      await arrangeRedactableEntry()
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toContain('SECRET-NEW-PRICE')
+    })
+  })
+
+  it('serializes strippedAt as ISO string when present and null when absent', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+    })
+    const strippedAt = new Date('2026-12-10T15:30:00.000Z')
+    mockActionLogs.list.mockResolvedValue({
+      items: [
+        makeActionLogEntry({ id: 'action-stripped', undoToken: null, strippedAt }),
+        makeActionLogEntry({ id: 'action-active', strippedAt: null }),
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 50,
+      totalPages: 1,
+    })
+
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.items[0]).toMatchObject({
+      id: 'action-stripped',
+      undoToken: null,
+      strippedAt: strippedAt.toISOString(),
+    })
+    expect(data.items[1]).toMatchObject({
+      id: 'action-active',
+      strippedAt: null,
+    })
+  })
+
+  it('localizes stored actionLabel values into the viewer locale (#11909)', async () => {
+    const {
+      invalidateDictionaryCache,
+      registerAppDictionaryLoader,
+    } = await import('@open-mercato/shared/lib/i18n/server')
+    const prevForceLocale = process.env.OM_FORCE_LOCALE
+    try {
+      registerAppDictionaryLoader(async (locale) => {
+        if (locale === 'en') {
+          return {
+            'catalog.audit.products.update': 'Update product',
+            'audit_logs.actions.dataExport': 'Data export',
+            'workflows.tasks.complete': 'Complete task',
+          }
+        }
+        if (locale === 'pl') {
+          return {
+            'catalog.audit.products.update': 'Zaktualizuj produkt',
+            'audit_logs.actions.dataExport': 'Eksport danych',
+            'workflows.tasks.complete': 'Zakończ zadanie',
+          }
+        }
+        return {}
+      })
+      process.env.OM_FORCE_LOCALE = 'pl'
+
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      mockActionLogs.list.mockResolvedValue({
+        items: [
+          makeActionLogEntry({
+            id: 'action-en-written',
+            commandId: 'catalog.products.update',
+            actionLabel: 'Update product',
+          }),
+          makeActionLogEntry({
+            id: 'action-export-en',
+            commandId: 'data.export',
+            actionLabel: 'Data export',
+          }),
+          makeActionLogEntry({
+            id: 'action-key-stored',
+            commandId: 'workflows.tasks.complete',
+            actionLabel: 'workflows.tasks.complete',
+          }),
+        ],
+        total: 3,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.items.map((item: { actionLabel: string | null }) => item.actionLabel)).toEqual([
+        'Zaktualizuj produkt',
+        'Eksport danych',
+        'Zakończ zadanie',
+      ])
+    } finally {
+      if (prevForceLocale === undefined) delete process.env.OM_FORCE_LOCALE
+      else process.env.OM_FORCE_LOCALE = prevForceLocale
+      registerAppDictionaryLoader(async () => ({}))
+      invalidateDictionaryCache()
+    }
+  })
+})
+
+describeReadScopeCharacterization({
+  label: 'GET /api/audit_logs/audit-logs/actions',
+  handler: GET,
+  kind: 'actions',
+  path: 'actions',
+  service: mockActionLogs,
+  rbac: mockRbac,
+  setAuth: (auth) => {
+    ;(getAuthFromRequestMock as jest.Mock).mockResolvedValue(auth)
+  },
+  setFeatureContext: (context) => {
+    ;(resolveFeatureCheckContextMock as jest.Mock).mockResolvedValue(context)
+  },
+  listSchema: actionLogListSchema,
 })

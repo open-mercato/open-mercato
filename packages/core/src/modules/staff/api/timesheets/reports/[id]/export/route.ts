@@ -16,6 +16,7 @@
  * does not deny the caller their file.
  */
 
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -24,6 +25,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitStaffEvent } from '../../../../../events'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { StaffTimeReport, StaffTimeReportEvent } from '../../../../../data/entities'
+import { assertReportProjectAccess } from '../../../../../lib/timesheets-reports/reportProjectAccess'
 import { loadReportProjectIds } from '../../../../../commands/timesheets-reports'
 import { buildReportSheet } from '../../../../../lib/timesheets-reports/buildReportSheet'
 import { buildReportRows } from '../../../../../lib/timesheets-reports/reportRows'
@@ -187,6 +189,7 @@ export async function GET(req: Request) {
     }
 
     const timeProjectIds = await loadReportProjectIds(em, report.id, { tenantId, organizationId })
+    await assertReportProjectAccess(container, auth.sub ?? null, { tenantId, organizationId }, timeProjectIds, translate)
     const labels = reportSheetLabels(translate)
     const amountDecimalPlaces =
       (await resolveCurrencyDecimalPlaces(container, {
@@ -273,7 +276,7 @@ export async function GET(req: Request) {
       format,
       grouping: sheet.grouping,
       rowCount: rows.length,
-    }, { persistent: true }).catch((err) => {
+    }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
       logger.error('staff.timesheets emit time_report.exported failed', { err })
     })
 
@@ -303,6 +306,7 @@ export async function GET(req: Request) {
     return new NextResponse(new Uint8Array(file.body), {
       status: 200,
       headers: {
+        ...(intercepted.headers ?? {}),
         'content-type': contentType,
         'content-disposition': `attachment; filename="${filename}"`,
         'cache-control': 'no-store',

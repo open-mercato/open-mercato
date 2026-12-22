@@ -1,5 +1,6 @@
 import { EntityMetadata, MetadataStorage } from '@mikro-orm/core'
 import { Notification } from '@open-mercato/core/modules/notifications/data/entities'
+import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import { inAppNotificationsAvailable } from '../inAppNotifications'
 
 const warnMock = jest.fn()
@@ -48,5 +49,23 @@ describe('in-app notification availability', () => {
 
     expect(() => inAppNotificationsAvailable({ resolve: () => { throw failure } })).toThrow(failure)
     expect(warnMock).not.toHaveBeenCalled()
+  })
+
+  describe('once the enabled-modules registry is bootstrapped', () => {
+    afterEach(() => jest.restoreAllMocks())
+
+    it.each([
+      [true, true, 0],
+      [false, false, 1],
+    ])('uses isModuleEnabled (enabled=%s) without touching the entity manager', (enabled, expected, warnings) => {
+      jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+      const isModuleEnabled = jest.spyOn(enabledModulesRegistry, 'isModuleEnabled').mockReturnValue(enabled)
+      const resolve = jest.fn(() => { throw new Error('[internal] em must not be resolved') })
+
+      expect(inAppNotificationsAvailable({ resolve })).toBe(expected)
+      expect(isModuleEnabled).toHaveBeenCalledWith('notifications')
+      expect(resolve).not.toHaveBeenCalled()
+      expect(warnMock).toHaveBeenCalledTimes(warnings)
+    })
   })
 })

@@ -3,6 +3,12 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { Message, MessageObject, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
 import { registerMessageTypes } from '@open-mercato/core/modules/messages/lib/message-types-registry'
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (key: string, fallback?: string) => fallback ?? key,
+  })),
+}))
+
 describe('messages.actions.execute command', () => {
   beforeAll(() => {
     // Opt `demo.approve` into the message-action allowlist so the concurrency
@@ -19,7 +25,10 @@ describe('messages.actions.execute command', () => {
     ])
   })
 
-  it('surfaces terminal action log entries for href actions', async () => {
+  it.each([
+    { href: '/backend/messages/{messageId}', unavailable: false, outcome: 'records the successful terminal action' },
+    { href: ' ', unavailable: true, outcome: 'returns a conflict and releases an unavailable terminal action' },
+  ])('$outcome', async ({ href, unavailable }) => {
     const command = commandRegistry.get('messages.actions.execute')
     expect(command).toBeTruthy()
 
@@ -39,7 +48,7 @@ describe('messages.actions.execute command', () => {
           {
             id: 'open-link',
             label: 'Open link',
-            href: '/backend/messages/{messageId}',
+            href,
             isTerminal: true,
           },
         ],
@@ -85,7 +94,7 @@ describe('messages.actions.execute command', () => {
       }),
     }
 
-    const result = await command!.execute(
+    const execution = command!.execute(
       {
         messageId: message.id,
         actionId: 'open-link',
@@ -112,6 +121,21 @@ describe('messages.actions.execute command', () => {
       },
     )
 
+    if (unavailable) {
+      await expect(execution).rejects.toMatchObject({
+        status: 409,
+        body: { error: 'This action link is unavailable.' },
+      })
+      expect(emFork.nativeUpdate).toHaveBeenLastCalledWith(
+        Message,
+        expect.objectContaining({ id: message.id, actionTaken: 'open-link' }),
+        { actionTaken: null, actionTakenByUserId: null, actionTakenAt: null },
+      )
+      expect(nestedCommandBus.execute).not.toHaveBeenCalled()
+      return
+    }
+
+    const result = await execution
     expect(result.result).toEqual({ redirect: `/backend/messages/${message.id}` })
     expect(result.operationLogEntry).toEqual(terminalLogEntry)
     expect(nestedCommandBus.execute).toHaveBeenCalledWith(

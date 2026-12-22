@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { render, waitFor } from '@testing-library/react'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { registerCoreInjectionTables, registerCoreInjectionWidgets } from '@open-mercato/shared/modules/widgets/injection-loader'
 import EditVariantPage from '../page'
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void }
@@ -65,6 +66,11 @@ describe('EditVariantPage — parallel form loaders (#3180)', () => {
   let prices: Deferred<unknown>
   let product: Deferred<unknown>
 
+  beforeAll(() => {
+    registerCoreInjectionWidgets([])
+    registerCoreInjectionTables([])
+  })
+
   beforeEach(() => {
     jest.clearAllMocks()
     latestCrudFormProps = null
@@ -112,5 +118,78 @@ describe('EditVariantPage — parallel form loaders (#3180)', () => {
     await waitFor(() => expect(callsTo('/api/attachments')).toBe(1))
     expect(callsTo('/api/catalog/prices?variantId=')).toBe(1)
     expect(callsTo('/api/catalog/products?id=')).toBe(1)
+  })
+
+  it('hydrates CrudForm with isLoading false when price kinds return an empty list', async () => {
+    const priceKindsDeferred = createDeferred<{ items: unknown[] }>()
+    readApiResultOrThrowMock.mockImplementation((url: string) => {
+      if (url.includes('/api/catalog/price-kinds')) {
+        return priceKindsDeferred.promise
+      }
+      return Promise.resolve({ items: [] })
+    })
+
+    render(<EditVariantPage params={{ productId: 'prod-1', variantId: 'v-1' }} />)
+
+    // Variant hydration must wait until the price-kinds request settles.
+    await waitFor(() =>
+      expect(readApiResultOrThrowMock).toHaveBeenCalledWith(
+        '/api/catalog/price-kinds?pageSize=100',
+        undefined,
+        expect.any(Object),
+      ),
+    )
+    expect(callsTo('/api/catalog/variants?id=')).toBe(0)
+
+    priceKindsDeferred.resolve({ items: [] })
+
+    await waitFor(() => expect(callsTo('/api/catalog/variants?id=')).toBe(1))
+    await waitFor(() => expect(callsTo('/api/attachments')).toBe(1))
+    expect(callsTo('/api/catalog/prices?variantId=')).toBe(1)
+    expect(callsTo('/api/catalog/products?id=')).toBe(1)
+
+    attachments.resolve({ ok: true, result: { items: [] } })
+    prices.resolve({ ok: true, result: { items: [] } })
+    product.resolve({ ok: true, result: { items: [{ id: 'prod-1', title: 'Product 1' }] } })
+
+    await waitFor(() => expect(latestCrudFormProps?.isLoading).toBe(false))
+    expect(latestCrudFormProps?.initialValues).toEqual(
+      expect.objectContaining({
+        id: 'v-1',
+        name: 'Variant 1',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        prices: {},
+      }),
+    )
+  })
+
+  it('hydrates CrudForm with isLoading false when the price-kinds request rejects', async () => {
+    readApiResultOrThrowMock.mockImplementation((url: string) => {
+      if (url.includes('/api/catalog/price-kinds')) {
+        return Promise.reject(new Error('price kinds unavailable'))
+      }
+      return Promise.resolve({ items: [] })
+    })
+
+    render(<EditVariantPage params={{ productId: 'prod-1', variantId: 'v-1' }} />)
+
+    await waitFor(() => expect(callsTo('/api/catalog/variants?id=')).toBe(1))
+    await waitFor(() => expect(callsTo('/api/attachments')).toBe(1))
+    expect(callsTo('/api/catalog/prices?variantId=')).toBe(1)
+    expect(callsTo('/api/catalog/products?id=')).toBe(1)
+
+    attachments.resolve({ ok: true, result: { items: [] } })
+    prices.resolve({ ok: true, result: { items: [] } })
+    product.resolve({ ok: true, result: { items: [{ id: 'prod-1', title: 'Product 1' }] } })
+
+    await waitFor(() => expect(latestCrudFormProps?.isLoading).toBe(false))
+    expect(latestCrudFormProps?.initialValues).toEqual(
+      expect.objectContaining({
+        id: 'v-1',
+        name: 'Variant 1',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        prices: {},
+      }),
+    )
   })
 })

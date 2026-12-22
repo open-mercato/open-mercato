@@ -387,7 +387,7 @@ function isGeneratedModuleImport(relativePath: string, moduleFiles: readonly str
   if (fileName.endsWith('.d.ts') || /\.(?:test|spec)\.[jt]sx?$/.test(fileName)) return false
   const basename = stripModuleCodeExtension(fileName)
   if (segments.length === 1) {
-    return new Set(['index', 'acl', 'setup', 'cli', 'runtime', 'ce', 'search', 'events', 'notifications', 'notifications.client', 'notifications.handlers', 'translations', 'encryption', 'ai-tools', 'ai-agents', 'di', 'integration', 'vector']).has(basename)
+    return new Set(['index', 'acl', 'setup', 'cli', 'runtime', 'ce', 'search', 'events', 'notifications', 'notifications.client', 'notifications.handlers', 'translations', 'encryption', 'data-exit', 'privacy', 'ai-tools', 'ai-agents', 'di', 'integration', 'vector']).has(basename)
   }
   if (['widgets/components', 'widgets/injection-table', 'api/interceptors', 'data/extensions', 'data/fields'].includes(stripModuleCodeExtension(relativePath))) return true
   if (/^commands\//.test(relativePath)) {

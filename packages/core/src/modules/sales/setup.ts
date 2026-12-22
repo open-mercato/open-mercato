@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
+import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { SalesSettings, SalesDocumentSequence, SalesTaxRate } from './data/entities'
 import { DEFAULT_ORDER_NUMBER_FORMAT, DEFAULT_QUOTE_NUMBER_FORMAT } from './lib/documentNumberTokens'
 import { createDocumentSequence } from './services/salesDocumentNumberGenerator'
@@ -84,6 +85,7 @@ export const setup: ModuleSetupConfig = {
       )
     }
 
+    const usesCounter = isDatabaseRuntimeEnabled()
     const sequenceRows: SalesDocumentSequence[] = []
     for (const kind of ['order', 'quote', 'return', 'invoice', 'credit_memo'] as const) {
       const seq = await em.findOne(SalesDocumentSequence, {
@@ -98,6 +100,7 @@ export const setup: ModuleSetupConfig = {
             organizationId,
             documentKind: kind,
             currentValue: 0,
+            usesCounter,
             createdAt: new Date(),
             updatedAt: new Date(),
           })
@@ -113,8 +116,10 @@ export const setup: ModuleSetupConfig = {
     // over `em.getConnection()`, which runs outside the EntityManager's transaction context, so
     // a read on that connection would not see rows this hook wrote inside a transaction and the
     // loop would silently create nothing.
-    for (const row of sequenceRows) {
-      await createDocumentSequence(em, row.id)
+    if (!usesCounter) {
+      for (const row of sequenceRows) {
+        if (!row.usesCounter) await createDocumentSequence(em, row.id)
+      }
     }
   },
 

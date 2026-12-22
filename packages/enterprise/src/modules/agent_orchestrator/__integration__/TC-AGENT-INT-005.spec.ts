@@ -62,7 +62,12 @@ const englishMessages = JSON.parse(
   readFileSync(path.join(integrationDirectory, '../i18n/en.json'), 'utf8'),
 ) as Record<string, string>
 
-const POLICY_CHECK_RULE_IDS = ['quotes', 'policy-ids', 'policies-read']
+const POLICY_CHECK_RULES = [
+  { id: 'quotes', kind: 'evidence_quote', onViolation: 'drop', sourceKind: 'input' },
+  { id: 'policy-ids', kind: 'reference_exists', onViolation: 'drop', sourceKind: null },
+  { id: 'policies-read', kind: 'tool_consulted', onViolation: 'flag', sourceKind: null },
+  { id: 'confidence', kind: 'custom', onViolation: 'flag', sourceKind: null },
+]
 const INTEGRITY_OUTCOMES = ['clean', 'repaired', 'flagged', 'not_applicable', 'needs_review']
 
 type IntegritySummaryBody = {
@@ -74,7 +79,7 @@ type GuardrailCheckListBody = {
   items?: Array<{ id?: string; kind?: string; result?: string; ruleId?: string | null }>
 }
 type AgentDetailBody = {
-  integrityRules?: Array<{ id?: string; kind?: string; onViolation?: string | null; reviewRoute?: string | null }>
+  integrityRules?: Array<{ id?: string; kind?: string; onViolation?: string | null; reviewRoute?: string | null; sourceKind?: string | null }>
   integritySetVersion?: string | null
 }
 type ScorersBody = { scorers?: Array<{ scorerKey?: string; kind?: string }> }
@@ -176,8 +181,8 @@ test.describe('TC-AGENT-INT-005: integrity review and untrusted inputs', () => {
     })
     expect(policyAgent.status(), await policyAgent.text()).toBe(200)
     const policyBody = await readJsonSafe<AgentDetailBody>(policyAgent)
-    expect((policyBody?.integrityRules ?? []).map((rule) => rule.id)).toEqual(POLICY_CHECK_RULE_IDS)
-    expect((policyBody?.integrityRules ?? []).map((rule) => rule.onViolation)).toEqual(['drop', 'drop', 'flag'])
+    expect((policyBody?.integrityRules ?? []).map(({ id, kind, onViolation, sourceKind }) => ({ id, kind, onViolation, sourceKind })))
+      .toEqual(POLICY_CHECK_RULES)
     for (const rule of policyBody?.integrityRules ?? []) expect(rule.reviewRoute).toBeNull()
     expect(typeof policyBody?.integritySetVersion).toBe('string')
 
@@ -195,6 +200,16 @@ test.describe('TC-AGENT-INT-005: integrity review and untrusted inputs', () => {
     const guardrailCheck = (scorerBody?.scorers ?? []).find((scorer) => scorer.scorerKey === 'guardrail_check')
     expect(guardrailCheck, 'the guardrail_check scorer is registered').toBeTruthy()
     expect(guardrailCheck?.kind).toBe('deterministic')
+  })
+
+  test('agent configuration shows the run input source on the quotes rule', async ({ page }) => {
+    await login(page, 'admin')
+    await page.goto(`/backend/agents/${POLICY_CHECK_AGENT_ID}?tab=configuration`, { waitUntil: 'domcontentloaded' })
+    const rules = page.getByTestId('agent-integrity-rule')
+    const quoteRule = rules.filter({ has: page.getByText('quotes', { exact: true }) })
+    const sourceLabel = englishMessage('agent_orchestrator.agentDetail.integrity.sourceKind.input')
+    await expect(quoteRule.getByText(sourceLabel, { exact: true })).toBeVisible()
+    await expect(rules.getByText(sourceLabel, { exact: true })).toHaveCount(1)
   })
 
   test('the trace page renders the review hold and untrusted-input check labels', async ({ page, request }) => {
@@ -224,11 +239,12 @@ test.describe('TC-AGENT-INT-005: integrity review and untrusted inputs', () => {
       await expect(injectionRow).toBeVisible()
       await expect(injectionRow).toContainText(englishMessage('agent_orchestrator.traces.detail.guardrailPhase.input'))
 
+      const outcomeRow = page.getByTestId('guardrails-integrity-outcome')
       await expect(
-        page.getByText(englishMessage('agent_orchestrator.traces.detail.integrity.outcomeLabel'), { exact: true }),
+        outcomeRow.getByText(englishMessage('agent_orchestrator.traces.detail.integrity.outcomeLabel'), { exact: true }),
       ).toBeVisible()
       await expect(
-        page.getByText(englishMessage('agent_orchestrator.traces.detail.integrity.outcome.needs_review'), {
+        outcomeRow.getByText(englishMessage('agent_orchestrator.traces.detail.integrity.outcome.needs_review'), {
           exact: true,
         }),
       ).toBeVisible()
@@ -267,7 +283,7 @@ test.describe('TC-AGENT-INT-005: integrity review and untrusted inputs', () => {
       expect(body?.integrity, 'an agent with integrity rules returns a summary').toBeTruthy()
       expect(INTEGRITY_OUTCOMES).toContain(body?.integrity?.outcome)
       expect((body?.integrity?.checks ?? []).map((check) => check.ruleId).sort()).toEqual(
-        [...POLICY_CHECK_RULE_IDS].sort(),
+        POLICY_CHECK_RULES.map((rule) => rule.id).sort(),
       )
       expect(runBody.integrity, 'the run response carries the same summary').toEqual(body?.integrity)
       const rawOutputKey = body?.rawOutputKey ?? null
