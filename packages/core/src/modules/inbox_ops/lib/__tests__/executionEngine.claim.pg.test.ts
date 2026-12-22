@@ -14,7 +14,6 @@ import {
 import { executeAction } from '../executionEngine'
 
 jest.mock('@/.mercato/generated/inbox-actions.generated', () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const customers = require('@open-mercato/core/modules/customers/inbox-actions')
   const allActions = [...(customers.default ?? customers.inboxActions ?? [])]
   const actionTypeMap = new Map(allActions.map((definition: { type: string }) => [definition.type, definition]))

@@ -726,25 +726,63 @@ describe('executionEngine', () => {
     it('claims the action and reads it back inside one transaction', async () => {
       grantFeatures(PEOPLE_FEATURE)
       const em = createMockEm()
-      em.nativeUpdate.mockResolvedValue(1)
+      const claimTx = createMockEm()
+      claimTx.nativeUpdate.mockResolvedValue(1)
+      em.transactional.mockImplementationOnce(async (work: (transaction: unknown) => unknown) => work(claimTx))
       mockFindOneWithDecryption.mockResolvedValueOnce(makeContactAction('person', { status: 'processing' }))
       mockCommandBus.execute.mockResolvedValue({ result: { entityId: 'person-1' } })
 
       await executeAction(makeContactAction('person', { status: 'failed', executionError: 'earlier error' }), makeCtx(em))
 
-      expect(em.transactional).toHaveBeenCalledTimes(1)
-      expect(em.nativeUpdate).toHaveBeenCalledWith(
+      expect(claimTx.nativeUpdate).toHaveBeenCalledWith(
         expect.anything(),
         CLAIM_FILTER,
         { status: 'processing', executionError: null, updatedAt: expect.any(Date) },
       )
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
       expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
-        em,
+        claimTx,
         expect.anything(),
         { id: 'a-contact-type', proposalId: 'proposal-1', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null },
         undefined,
         { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
+    })
+
+    it('rolls the claim back when the claimed action is blocked by an unresolved error', async () => {
+      grantFeatures(PEOPLE_FEATURE)
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      mockFindOneWithDecryption.mockResolvedValueOnce(makeContactAction('person', { status: 'processing' }))
+      mockEligibilityErrors.mockResolvedValueOnce([
+        { actionId: 'a-contact-type', severity: 'error', resolved: false },
+      ])
+
+      const transactionOutcome = jest.fn()
+      em.transactional.mockImplementation(async (work: (transaction: unknown) => unknown) => {
+        try {
+          const value = await work(em)
+          transactionOutcome('committed')
+          return value
+        } catch (err) {
+          transactionOutcome('rolled back')
+          throw err
+        }
+      })
+
+      const result = await executeAction(makeContactAction('person', { status: 'failed', executionError: 'earlier error' }), makeCtx(em))
+
+      expect(result).toEqual({
+        success: false,
+        skipped: true,
+        error: 'Resolve errors before accepting',
+        statusCode: 422,
+      })
+      expect(transactionOutcome).toHaveBeenCalledWith('rolled back')
+      expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      expect(mockEventBus.emit).not.toHaveBeenCalled()
     })
 
     it('rolls the claim back when the claimed action needs a feature the user lacks', async () => {
