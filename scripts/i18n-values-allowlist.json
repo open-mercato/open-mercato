@@ -60,6 +60,7 @@
       "customers.audit.resources.deal.fields.status": "Status",
       "customers.audit.resources.person.fields.linked_in_url": "LinkedIn",
       "customers.audit.resources.person.fields.twitter_url": "Twitter",
+      "customers.emailSummary.sentiment.neutral": "Neutral",
       "dashboard.v2.catalog.module.eudr": "EUDR",
       "dashboard.v2.filters.add": "Filter",
       "dashboard.v2.height.auto": "Auto",
