@@ -11,7 +11,8 @@ import {
   tryRejectAction,
   tryRejectProposal,
 } from '../executionEngine'
-import type { InboxProposalAction } from '../../data/entities'
+import type { InboxActionType, InboxProposalAction } from '../../data/entities'
+import { REQUIRED_FEATURES_MAP } from '../constants'
 
 const mockRevalidateOrder = jest.fn()
 jest.mock('../revalidateOrder', () => ({
@@ -27,6 +28,12 @@ const mockFindWithDecryption = jest.fn()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => (args[3] as { lockMode?: unknown })?.lockMode ? mockLockProposal(...args) : mockFindOneWithDecryption(...args),
   findWithDecryption: (...args: unknown[]) => (args[2] as { severity?: string })?.severity === 'error' ? mockEligibilityErrors(...args) : mockFindWithDecryption(...args),
+}))
+
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 
 jest.mock('@/.mercato/generated/inbox-actions.generated', () => {
@@ -348,6 +355,7 @@ describe('executionEngine', () => {
       expect(mockEventBus.emit).toHaveBeenCalledWith(
         'inbox_ops.action.failed',
         expect.objectContaining({ actionId: freshAction.id }),
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
     })
 
@@ -371,6 +379,7 @@ describe('executionEngine', () => {
           createdEntityId: 'order-1',
           createdEntityType: 'sales_order',
         }),
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
     })
   })
@@ -393,6 +402,7 @@ describe('executionEngine', () => {
       expect(mockEventBus.emit).toHaveBeenCalledWith(
         'inbox_ops.action.rejected',
         expect.objectContaining({ actionId: 'action-1' }),
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
     })
 
@@ -429,6 +439,7 @@ describe('executionEngine', () => {
       expect(mockEventBus.emit).toHaveBeenCalledWith(
         'inbox_ops.proposal.rejected',
         expect.objectContaining({ proposalId: 'proposal-1' }),
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
     })
   })
@@ -604,8 +615,6 @@ describe('executionEngine', () => {
     })
   })
 
-<<<<<<< HEAD
-=======
   describe('executeAction — create_contact permissions follow the normalized contact type', () => {
     const PEOPLE_FEATURE = 'customers.people.manage'
     const COMPANIES_FEATURE = 'customers.companies.manage'
@@ -896,7 +905,6 @@ describe('executionEngine', () => {
     })
   })
 
->>>>>>> e8e1e8a834 (fix(inbox_ops): preserve incoming orders and make proposal retries safe (#13568) (#13576))
   describe('executeAction — draft_reply no contact', () => {
     it('fails with clear error when no contact found for draft reply', async () => {
       const em = createMockEm()

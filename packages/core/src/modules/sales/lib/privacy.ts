@@ -39,10 +39,28 @@ import {
   SalesReturn,
   SalesShipment,
 } from '../data/entities'
+import { markDocumentCreationKeysRemoved } from './documentCreationKeys'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const NON_COMMERCIAL_PAYMENT_STATUSES = new Set(['failed', 'cancelled', 'canceled'])
 const DAY_MS = 86_400_000
+
+async function markErasedDocumentCreationKeys(
+  em: EntityManager,
+  tenantId: string,
+  documentKind: 'order' | 'quote',
+  documents: ReadonlyArray<{ id: string; organizationId: string }>,
+): Promise<void> {
+  const idsByOrganization = new Map<string, string[]>()
+  for (const document of documents) {
+    const ids = idsByOrganization.get(document.organizationId) ?? []
+    ids.push(document.id)
+    idsByOrganization.set(document.organizationId, ids)
+  }
+  for (const [organizationId, documentIds] of idsByOrganization) {
+    await markDocumentCreationKeysRemoved(em, { tenantId, organizationId, documentKind, documentIds })
+  }
+}
 
 const ADDRESS_ALLOWED_KEYS = [
   'name',
@@ -1465,6 +1483,8 @@ export function createSalesPrivacyHandler(deps: SalesPrivacyHandlerDeps): Privac
           if (tagAssignments.length > 0) {
             await tx.nativeDelete(SalesDocumentTagAssignment, { ...base, id: { $in: tagAssignments.map((tag) => tag.id) } })
           }
+          await markErasedDocumentCreationKeys(tx, request.scope.tenantId, 'order', ordersToDelete)
+          await markErasedDocumentCreationKeys(tx, request.scope.tenantId, 'quote', quotesToDelete)
           if (ordersToDelete.length > 0) {
             await tx.nativeDelete(SalesOrderAdjustment, hardOrderFilter)
             await tx.nativeDelete(SalesOrderLine, hardOrderFilter)

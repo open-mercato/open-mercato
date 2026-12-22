@@ -85,6 +85,7 @@ export function buildReservationIdempotencyKey(input: {
   priorReservationCount?: number
   lotId?: string | null
   serialNumber?: string | null
+  holdId?: string | null
 }): string {
   const segments = [
     'reservation',
@@ -97,7 +98,9 @@ export function buildReservationIdempotencyKey(input: {
   if (typeof input.priorReservationCount === 'number') {
     segments.push(String(input.priorReservationCount))
   }
-  const key = segments.join('|')
+  const baseKey = segments.join('|')
+  const holdId = normalizeSegment(input.holdId)
+  const key = holdId ? `${baseKey}|hold:${holdId}` : baseKey
   const lotId = normalizeSegment(input.lotId).toLowerCase()
   const serialNumber = normalizeSegment(input.serialNumber)
   if (!lotId && !serialNumber) return key

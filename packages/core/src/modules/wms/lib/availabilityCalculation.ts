@@ -161,6 +161,78 @@ function findProfile(profiles: ProfileRow[], productId: string, variantId: strin
   return profiles.find((p) => p.catalog_product_id === productId && !p.catalog_variant_id) ?? null
 }
 
+function findVariantProfile(profiles: ProfileRow[], variantId: string): ProfileRow | null {
+  return profiles.find((profile) => profile.catalog_variant_id === variantId) ?? null
+}
+
+/** The product-level pool row (`catalog_variant_id IS NULL`), or null when the product has none. */
+function findProductPoolProfile(profiles: ProfileRow[], productId: string): ProfileRow | null {
+  return profiles.find((profile) => profile.catalog_product_id === productId && !profile.catalog_variant_id) ?? null
+}
+
+export type SellableQuantityRequest = {
+  /** Variants that need their own per-variant sellable. */
+  variantIds: string[]
+  /**
+   * Products that need a rollup sellable: the listed variants' per-variant
+   * sellable summed, minus the product-level pool once. Used for a
+   * product-level `AvailabilityItemQuery` (`catalogVariantId: null`).
+   */
+  productRollups: Array<{ productId: string; variantIds: string[] }>
+}
+
+export type SellableQuantityAggregates = {
+  /** Eligible available quantity per variant id, aggregated over every in-scope balance. */
+  balances: Map<string, number>
+  /** Every profile row covering the variants and products in scope: variant rows and pool rows alike. */
+  profiles: ProfileRow[]
+}
+
+/**
+ * The one §4.2 sellable computation (A2). Pure, no I/O: the read path supplies
+ * `balances` from `loadBalanceAggregates`, and the reservation gate is to supply
+ * the same shapes from its locked balance rows, so the two paths cannot drift.
+ *
+ *   sellable(variant) = max(0, aggregate_available(variant) - safety_stock(variant))
+ *
+ * `safety_stock` comes from the variant's own profile row, never the product pool.
+ *
+ *   sellable(product rollup) = max(0, sum of sellable(variant) over the listed
+ *     variants - safety_stock(product pool))
+ *
+ * The pool is subtracted exactly once, at the rollup, never per variant.
+ */
+export function computeSellableQuantities(
+  aggregates: SellableQuantityAggregates,
+  request: SellableQuantityRequest,
+): { perVariant: Map<string, number>; perProductRollup: Map<string, number> } {
+  const variantIdsNeeded = new Set<string>([
+    ...request.variantIds,
+    ...request.productRollups.flatMap((rollup) => rollup.variantIds),
+  ])
+
+  const perVariant = new Map<string, number>()
+  for (const variantId of variantIdsNeeded) {
+    const aggregate = aggregates.balances.get(variantId) ?? 0
+    const profile = findVariantProfile(aggregates.profiles, variantId)
+    const safetyStock = profile ? Number(profile.safety_stock ?? 0) : 0
+    perVariant.set(variantId, Math.max(0, aggregate - safetyStock))
+  }
+
+  const perProductRollup = new Map<string, number>()
+  for (const rollup of request.productRollups) {
+    const sumVariantSellable = rollup.variantIds.reduce(
+      (sum, variantId) => sum + (perVariant.get(variantId) ?? 0),
+      0,
+    )
+    const poolProfile = findProductPoolProfile(aggregates.profiles, rollup.productId)
+    const poolSafetyStock = poolProfile ? Number(poolProfile.safety_stock ?? 0) : 0
+    perProductRollup.set(rollup.productId, Math.max(0, sumVariantSellable - poolSafetyStock))
+  }
+
+  return { perVariant, perProductRollup }
+}
+
 /**
  * The open policy default used when `availability` is not installed. §5.2:
  * `is_stock_managed` defaults to `true` only when a `ProductInventoryProfile`

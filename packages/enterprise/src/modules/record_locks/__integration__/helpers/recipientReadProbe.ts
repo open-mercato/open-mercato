@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { z } from 'zod'
+import { readRecipientProbeInput } from './recipientProbeProcess'
 import { bootstrapFromAppRoot } from '@open-mercato/shared/lib/bootstrap/dynamicLoader'
 import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -16,12 +17,14 @@ const schema = z.object({
   appRoot: z.string().min(1), tenantId: z.string().uuid(), organizationId: z.string().uuid(),
   resourceKind: z.string().min(1), resourceId: z.string().uuid(), hiddenResourceId: z.string().uuid(), interactionId: z.string().uuid(), userIds: z.array(z.string().uuid()).min(2),
 })
-const input = schema.parse(JSON.parse(process.env.OM_LOCK_RECIPIENT_PROBE ?? '{}'))
+const appRoot = z.string().min(1).parse(process.env.OM_LOCK_RECIPIENT_APP_ROOT)
 if (process.env.OM_INTEGRATION_TEST !== 'true' || !process.env.DATABASE_URL) {
   throw new Error('[internal] Recipient probe requires the managed integration environment')
 }
 installNextSubpathResolveHook()
-await bootstrapFromAppRoot(input.appRoot)
+await bootstrapFromAppRoot(appRoot)
+const input = schema.parse(await readRecipientProbeInput())
+if (path.resolve(input.appRoot) !== path.resolve(appRoot)) throw new Error('[internal] Recipient probe app root changed')
 const container = await createRequestContainer()
 const em = container.resolve<EntityManager>('em')
 const rbac = container.resolve<RbacService>('rbacService')

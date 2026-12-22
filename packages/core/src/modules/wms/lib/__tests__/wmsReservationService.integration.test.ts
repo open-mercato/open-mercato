@@ -717,8 +717,6 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
     expect(state.reservations[0].metadata).toEqual(afterFirst.reservations[0].metadata)
     expect((state.reservations[0].metadata as Record<string, unknown>).releasedReason).toBe('first release')
   })
-<<<<<<< HEAD
-=======
 
   async function seedReverseOrderedBalancesFixture(): Promise<Fixture & { catalogProductId: string }> {
     const em = activeOrm().em.fork()
@@ -1035,5 +1033,4 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
       expect(balances.reduce((sum, balance) => sum + Number(balance.quantityReserved), 0)).toBe(3)
     }
   }, 90_000)
->>>>>>> 12f7ed1466 (fix(wms): refuse new reservations at inactive warehouses (#13364) (#13488))
 })

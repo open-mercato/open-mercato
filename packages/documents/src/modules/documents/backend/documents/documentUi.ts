@@ -127,8 +127,8 @@ export function normalizeDocumentContent(payload: unknown): DocumentContent {
   }
 }
 
-export function formatDateTime(value: string | null | undefined, fallback: string): string {
+export function formatDateTime(value: string | null | undefined, fallback: string, locale?: string): string {
   if (!value) return fallback
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? fallback : date.toLocaleString()
+  return Number.isNaN(date.getTime()) ? fallback : date.toLocaleString(locale)
 }
