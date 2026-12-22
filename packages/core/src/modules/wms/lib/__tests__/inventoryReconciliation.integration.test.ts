@@ -135,9 +135,10 @@ describeWithPostgres('wms verify-balances repair on PostgreSQL', () => {
     const driftRows = await verifyBalances(em, fixture.scope)
     expect(driftRows).toHaveLength(1)
     const writer = await beginWriterAddingFive(fixture)
+    let repair: Promise<number> | null = null
     try {
       let settled = false
-      const repair = repairBalanceDrift(em, fixture.scope, driftRows).finally(() => {
+      repair = repairBalanceDrift(em, fixture.scope, driftRows).finally(() => {
         settled = true
       })
       await waitUntilSomeSessionIsBlocked(() => settled)
@@ -148,6 +149,7 @@ describeWithPostgres('wms verify-balances repair on PostgreSQL', () => {
       return await repair
     } finally {
       if (writer.isInTransaction()) await writer.rollback()
+      await repair?.catch(() => undefined)
     }
   }
 
