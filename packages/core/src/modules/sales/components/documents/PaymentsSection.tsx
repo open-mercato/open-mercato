@@ -9,8 +9,8 @@ import { LoadingMessage, ErrorMessage, TabEmptyState } from '@open-mercato/ui/ba
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { deleteCrud } from '@open-mercato/ui/backend/utils/crud'
-import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
-import { handleSectionMutationError, readRowUpdatedAt } from './optimisticLock'
+import { handleSectionMutationError, readRowUpdatedAt, salesDocumentMutationVersion } from './optimisticLock'
+import { useSalesDocumentMutation } from './useSalesDocumentMutation'
 import type { SectionAction } from '@open-mercato/ui/backend/detail'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -53,7 +53,7 @@ type SalesDocumentPaymentsSectionProps = {
   tenantId?: string | null
   documentUpdatedAt?: string | null
   onActionChange?: (action: SectionAction | null) => void
-  onTotalsChange?: () => void
+  onTotalsChange?: () => void | Promise<void>
   onPaymentsChange?: (payments: PaymentRow[]) => void
 }
 
@@ -99,12 +99,7 @@ export function SalesDocumentPaymentsSection({
   const { organizationId, tenantId } = useOrganizationScopeDetail()
   const resolvedOrganizationId = orgFromProps ?? organizationId ?? null
   const resolvedTenantId = tenantFromProps ?? tenantId ?? null
-  const mutationContextId = `sales-document-payments:${orderId}`
-  const { runMutation, retryLastMutation } = useGuardedMutation({
-    contextId: mutationContextId,
-    enabled: canManagePayments,
-    blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
-  })
+  const runDocumentMutation = useSalesDocumentMutation('order', orderId, { enabled: canManagePayments })
   const [payments, setPayments] = React.useState<PaymentRow[]>([])
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -235,7 +230,7 @@ export function SalesDocumentPaymentsSection({
 
   const handlePaymentSaved = React.useCallback(
     async (_totals?: PaymentTotals | null) => {
-      onTotalsChange?.()
+      await onTotalsChange?.()
       await loadPayments()
       emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
       handleDialogChange(false)
@@ -253,38 +248,34 @@ export function SalesDocumentPaymentsSection({
         tenantId: resolvedTenantId ?? undefined,
       }
       try {
-        const result = await runMutation({
-          context: {
-            formId: mutationContextId,
-            resourceKind: 'sales.order',
-            resourceId: orderId,
-            kind: 'order',
-            retryLastMutation,
-          },
-          mutationPayload: body,
-          operation: () => withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(documentUpdatedAt ?? undefined),
+        const result = await runDocumentMutation(
+          () => withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(salesDocumentMutationVersion({ kind: 'order', id: orderId, updatedAt: documentUpdatedAt }, t)),
             () => deleteCrud<{ orderTotals?: PaymentTotals | null }>('sales/payments', {
               body,
               errorMessage: t('sales.documents.payments.errorDelete', 'Failed to delete payment.'),
             }),
           ),
-        })
+          body,
+        )
         if (result.ok) {
-          onTotalsChange?.()
+          await onTotalsChange?.()
           flash(t('sales.documents.payments.deleted', 'Payment deleted.'), 'success')
           await loadPayments()
           emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
         }
       } catch (err) {
-        if (handleSectionMutationError(err, t, () => void loadPayments())) {
+        if (handleSectionMutationError(err, t, () => {
+          void loadPayments()
+          void onTotalsChange?.()
+        })) {
           return
         }
         logger.error('sales.payments.delete', { err })
         flash(t('sales.documents.payments.errorDelete', 'Failed to delete payment.'), 'error')
       }
     },
-    [canManagePayments, documentUpdatedAt, loadPayments, mutationContextId, onTotalsChange, orderId, resolvedOrganizationId, resolvedTenantId, retryLastMutation, runMutation, t]
+    [canManagePayments, documentUpdatedAt, loadPayments, onTotalsChange, orderId, resolvedOrganizationId, resolvedTenantId, runDocumentMutation, t]
   )
 
   React.useEffect(() => {

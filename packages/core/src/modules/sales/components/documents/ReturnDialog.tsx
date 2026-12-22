@@ -13,9 +13,9 @@ import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/ba
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { computeAvailableReturnQuantity } from '@open-mercato/core/modules/sales/lib/returnQuantity'
-import { handleSectionMutationError } from './optimisticLock'
+import { handleSectionMutationError, salesDocumentMutationVersion } from './optimisticLock'
+import { useSalesDocumentMutation } from './useSalesDocumentMutation'
 
 export type ReturnOrderLine = {
   id: string
@@ -48,7 +48,7 @@ const normalizeNumber = (value: unknown): number => {
 
 export function ReturnDialog({ open, orderId, lines, documentUpdatedAt, recurrenceLocked = false, onClose, onSaved }: ReturnDialogProps) {
   const t = useT()
-  const { runMutation } = useGuardedMutation({ contextId: `sales-returns-${orderId}` })
+  const runDocumentMutation = useSalesDocumentMutation('order', orderId)
   const [reason, setReason] = React.useState('')
   const [notes, setNotes] = React.useState('')
   const [quantities, setQuantities] = React.useState<Record<string, string>>({})
@@ -107,12 +107,10 @@ export function ReturnDialog({ open, orderId, lines, documentUpdatedAt, recurren
 
     setSaving(true)
     try {
-      await runMutation({
-        context: { kind: 'order', record: { id: orderId } },
-        mutationPayload: { orderId, lines: linesForRequest, reason, notes },
-        operation: async () => {
+      await runDocumentMutation(
+        async () => {
           const response = await withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(documentUpdatedAt),
+            buildOptimisticLockHeader(salesDocumentMutationVersion({ kind: 'order', id: orderId, updatedAt: documentUpdatedAt }, t)),
             () =>
               apiCallOrThrow<{ id: string | null }>(
                 '/api/sales/returns',
@@ -131,10 +129,11 @@ export function ReturnDialog({ open, orderId, lines, documentUpdatedAt, recurren
           )
           return response.result?.id ?? null
         },
-      })
+        { orderId, lines: linesForRequest, reason, notes },
+      )
       flash(t('sales.returns.created', 'Return created.'), 'success')
-      onClose()
       await onSaved()
+      onClose()
     } catch (err) {
       if (handleSectionMutationError(err, t, () => void onSaved())) {
         onClose()
@@ -146,7 +145,7 @@ export function ReturnDialog({ open, orderId, lines, documentUpdatedAt, recurren
     } finally {
       setSaving(false)
     }
-  }, [availableLines, documentUpdatedAt, notes, onClose, onSaved, orderId, quantities, reason, recurrenceLocked, runMutation, saving, t])
+  }, [availableLines, documentUpdatedAt, notes, onClose, onSaved, orderId, quantities, reason, recurrenceLocked, runDocumentMutation, saving, t])
 
   const onKeyDown = React.useCallback(
     (e: React.KeyboardEvent) => {

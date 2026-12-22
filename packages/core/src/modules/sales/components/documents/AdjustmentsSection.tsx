@@ -15,7 +15,7 @@ import { useSalesDocumentMutation } from './useSalesDocumentMutation'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { createCrud, deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { handleSectionMutationError } from './optimisticLock'
+import { handleSectionMutationError, salesDocumentMutationVersion } from './optimisticLock'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { type DictionaryOption } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import {
@@ -46,6 +46,7 @@ type SalesDocumentAdjustmentsSectionProps = {
   tenantId?: string | null
   onActionChange?: (action: SectionAction | null) => void
   onRowsChange?: (rows: AdjustmentRow[]) => void
+  onDocumentChanged?: () => Promise<void>
   /** Withdraws adjustment writes: on an external order they would all be refused. */
   amountsReadOnly?: boolean
 }
@@ -82,6 +83,7 @@ export function SalesDocumentAdjustmentsSection({
   tenantId: tenantFromProps,
   onActionChange,
   onRowsChange,
+  onDocumentChanged,
   amountsReadOnly = false,
 }: SalesDocumentAdjustmentsSectionProps) {
   const t = useT()
@@ -353,7 +355,7 @@ export function SalesDocumentAdjustmentsSection({
       const action = values.id ? updateCrud : createCrud
       try {
         const result = await runDocumentMutation(() => withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(documentUpdatedAt),
+          buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt }, t)),
           () =>
             action(
               crudResourcePath,
@@ -368,13 +370,17 @@ export function SalesDocumentAdjustmentsSection({
         ), values.id ? { id: values.id, ...payload } : payload)
         if (result.ok) {
           await loadAdjustments()
+          if (onDocumentChanged) await onDocumentChanged()
           skipNextSelfRefreshRef.current = true
           emitSalesDocumentTotalsRefresh({ documentId, kind })
           setDialogOpen(false)
           setActiveAdjustment(null)
         }
       } catch (err) {
-        handleSectionMutationError(err, t, () => void loadAdjustments())
+        handleSectionMutationError(err, t, () => {
+          void loadAdjustments()
+          void onDocumentChanged?.()
+        })
         throw err
       }
     },
@@ -385,6 +391,7 @@ export function SalesDocumentAdjustmentsSection({
       documentUpdatedAt,
       kind,
       loadAdjustments,
+      onDocumentChanged,
       crudResourcePath,
       resolvedOrganizationId,
       resolvedTenantId,
@@ -397,7 +404,7 @@ export function SalesDocumentAdjustmentsSection({
     async (row: AdjustmentRow) => {
       try {
         const result = await runDocumentMutation(() => withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(documentUpdatedAt),
+          buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt }, t)),
           () =>
             deleteCrud(crudResourcePath, {
               body: {
@@ -411,16 +418,20 @@ export function SalesDocumentAdjustmentsSection({
         ), { id: row.id, [documentKey]: documentId })
         if (result.ok) {
           await loadAdjustments()
+          if (onDocumentChanged) await onDocumentChanged()
           skipNextSelfRefreshRef.current = true
           emitSalesDocumentTotalsRefresh({ documentId, kind })
         }
       } catch (err) {
-        if (handleSectionMutationError(err, t, () => void loadAdjustments())) return
+        if (handleSectionMutationError(err, t, () => {
+          void loadAdjustments()
+          void onDocumentChanged?.()
+        })) return
         logger.error('sales.document.adjustments.delete', { err })
         flash(t('sales.documents.adjustments.errorDelete', 'Failed to delete adjustment.'), 'error')
       }
     },
-    [crudResourcePath, documentId, documentKey, documentUpdatedAt, kind, loadAdjustments, resolvedOrganizationId, resolvedTenantId, runDocumentMutation, t]
+    [crudResourcePath, documentId, documentKey, documentUpdatedAt, kind, loadAdjustments, onDocumentChanged, resolvedOrganizationId, resolvedTenantId, runDocumentMutation, t]
   )
 
   const columns = React.useMemo<ColumnDef<AdjustmentRow>[]>(

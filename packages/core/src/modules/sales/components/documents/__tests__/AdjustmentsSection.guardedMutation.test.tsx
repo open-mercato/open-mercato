@@ -41,7 +41,10 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({ DataTable: () => null }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
-jest.mock('../optimisticLock', () => ({ handleSectionMutationError: () => false }))
+jest.mock('../optimisticLock', () => ({
+  handleSectionMutationError: () => false,
+  salesDocumentMutationVersion: ({ updatedAt }: { updatedAt?: string | null }) => updatedAt,
+}))
 
 describe('quote adjustment aggregate session', () => {
   beforeEach(() => { jest.clearAllMocks(); submitAdjustment = null })

@@ -29,6 +29,7 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
 
 jest.mock('../optimisticLock', () => ({
   handleSectionMutationError: (...args: any[]) => mockHandleSectionMutationError(...args),
+  salesDocumentMutationVersion: ({ updatedAt }: { updatedAt?: string | null }) => updatedAt,
 }))
 
 jest.mock('@open-mercato/core/modules/sales/lib/returnQuantity', () => ({

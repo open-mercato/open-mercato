@@ -43,6 +43,7 @@ type SalesReturnsSectionProps = {
   currencyCode?: string | null
   documentUpdatedAt?: string | null
   recurrenceLocked?: boolean
+  onDocumentChanged?: () => Promise<void>
 }
 
 // One date formatter for this page rather than three with incompatible semantics.
@@ -93,7 +94,7 @@ export async function collectCompleteSalesPages(
   return collected.items
 }
 
-export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, recurrenceLocked = false }: SalesReturnsSectionProps) {
+export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, recurrenceLocked = false, onDocumentChanged }: SalesReturnsSectionProps) {
   const t = useT()
   const locale = useLocale()
   const { organizationId, tenantId } = useOrganizationScopeDetail()
@@ -293,15 +294,19 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, 
             }),
         )
         if (result.ok) {
-          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
+          if (onDocumentChanged) await onDocumentChanged()
           await loadReturns()
+          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
         }
       } catch (err) {
-        if (handleSectionMutationError(err, t, () => void loadReturns())) return
+        if (handleSectionMutationError(err, t, () => {
+          void loadReturns()
+          void onDocumentChanged?.()
+        })) return
         flash(t('sales.returns.errors.delete', 'Failed to delete return.'), 'error')
       }
     },
-    [confirm, loadReturns, orderId, organizationId, tenantId, t],
+    [confirm, loadReturns, onDocumentChanged, orderId, organizationId, tenantId, t],
   )
 
   const recurrenceLockedMessage = t(
@@ -352,8 +357,9 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, 
           recurrenceLocked={recurrenceLocked}
           onClose={() => setDialogOpen(false)}
           onSaved={async () => {
-            emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
+            if (onDocumentChanged) await onDocumentChanged()
             await loadReturns()
+            emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
           }}
         />
       </div>
@@ -434,8 +440,9 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, 
         recurrenceLocked={recurrenceLocked}
         onClose={() => setDialogOpen(false)}
         onSaved={async () => {
-          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
+          if (onDocumentChanged) await onDocumentChanged()
           await loadReturns()
+          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
         }}
       />
 
@@ -448,8 +455,9 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, 
         onClose={() => setEditRecord(null)}
         onSaved={async () => {
           setEditRecord(null)
-          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
+          if (onDocumentChanged) await onDocumentChanged()
           await loadReturns()
+          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
         }}
       />
 

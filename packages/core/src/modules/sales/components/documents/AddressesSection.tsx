@@ -40,6 +40,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { asAddressValues, selectAddressValuesForCopy } from './addressCustomValueClient'
 import { handleSectionMutationError, salesDocumentMutationVersion } from './optimisticLock'
+import { useSalesDocumentMutation } from './useSalesDocumentMutation'
 
 const logger = createLogger('sales')
 
@@ -367,11 +368,11 @@ export function SalesDocumentAddressesSection({
   const editingAddressId = editingAddress?.id
   const [editingDraft, setEditingDraft] = React.useState<AddressEditorDraft>(emptyDraft)
   const [editingSaving, setEditingSaving] = React.useState(false)
+  const runDocumentMutation = useSalesDocumentMutation(kind, documentId)
   const mutationContextId = React.useMemo(
     () => `sales-document-addresses:${kind}:${documentId}`,
     [documentId, kind],
   )
-  const resourceKind = React.useMemo(() => (kind === 'order' ? 'sales.order' : 'sales.quote'), [kind])
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
     resourceKind: string
@@ -385,12 +386,12 @@ export function SalesDocumentAddressesSection({
   const mutationContext = React.useMemo(
     () => ({
       formId: mutationContextId,
-      resourceKind,
+      resourceKind: 'sales.document_address',
       resourceId: documentId,
       kind,
       retryLastMutation,
     }),
-    [documentId, kind, mutationContextId, resourceKind, retryLastMutation],
+    [documentId, kind, mutationContextId, retryLastMutation],
   )
   const runGuardedMutation = React.useCallback(
     async <T,>(operation: () => Promise<T>, mutationPayload: Record<string, unknown>) =>
@@ -1223,10 +1224,7 @@ export function SalesDocumentAddressesSection({
           purpose: shippingSnapshot.purpose ?? undefined,
           isPrimary: shippingSnapshot.isPrimary ?? undefined,
         }
-        const res = await runGuardedMutation(
-          () => createCrud<{ id?: string }>('customers/addresses', customerAddress),
-          customerAddress,
-        )
+        const res = await createCrud<{ id?: string }>('customers/addresses', customerAddress)
         if (res?.result?.id) shippingId = res.result.id
       }
 
@@ -1245,10 +1243,7 @@ export function SalesDocumentAddressesSection({
           purpose: billingSnapshot.purpose ?? undefined,
           isPrimary: billingSnapshot.isPrimary ?? undefined,
         }
-        const res = await runGuardedMutation(
-          () => createCrud<{ id?: string }>('customers/addresses', customerAddress),
-          customerAddress,
-        )
+        const res = await createCrud<{ id?: string }>('customers/addresses', customerAddress)
         if (res?.result?.id) billingId = res.result.id
       }
 
@@ -1262,7 +1257,7 @@ export function SalesDocumentAddressesSection({
       payload.billingAddressId = billingSnapshot ? null : billingId
 
       const endpoint = kind === 'order' ? '/api/sales/orders' : '/api/sales/quotes'
-      const call = await runGuardedMutation(
+      const call = await runDocumentMutation(
         () =>
           withScopedApiRequestHeaders(buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt ?? updatedAt }, t)), () =>
             apiCallOrThrow<Record<string, unknown>>(
@@ -1278,8 +1273,7 @@ export function SalesDocumentAddressesSection({
         payload,
       )
       const result = call.result ?? {}
-      if (onReload) await onReload()
-      else onUpdated?.({
+      onUpdated?.({
         shippingAddressId: (result.shippingAddressId as string | null | undefined) ?? (payload.shippingAddressId as string | null | undefined) ?? null,
         billingAddressId: (result.billingAddressId as string | null | undefined) ?? (payload.billingAddressId as string | null | undefined) ?? null,
         shippingAddressSnapshot:
@@ -1292,6 +1286,7 @@ export function SalesDocumentAddressesSection({
           null,
         ...(typeof result.updatedAt === 'string' && result.updatedAt.length > 0 ? { updatedAt: result.updatedAt } : {}),
       })
+      if (onReload) await onReload()
       if (customerId) {
         loadAddresses(customerId).catch(() => {})
       }
@@ -1346,7 +1341,7 @@ export function SalesDocumentAddressesSection({
     shippingFields,
     t,
     loadAddresses,
-    runGuardedMutation,
+    runDocumentMutation,
     useCustomBilling,
     useCustomShipping,
     updatedAt,

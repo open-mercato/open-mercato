@@ -2234,10 +2234,7 @@ export function LineItemDialog({
           buildOptimisticLockHeader(expectedUpdatedAt),
           () => action(resourcePath, requestBody, { errorMessage }),
         );
-        if (result.ok) {
-          if (onSaved) await onSaved();
-          closeDialog();
-        }
+        if (!result.ok) return;
       } catch (err) {
         const handledConflict = handleSectionMutationError(err, t, () => {
           if (onSaved) void onSaved();
@@ -3891,6 +3888,11 @@ export function LineItemDialog({
               : t("sales.documents.items.addLine", "Add item")
           }
           onSubmit={handleFormSubmit}
+          onSubmitSuccess={async () => {
+            if (onDraftSaved) return;
+            if (onSaved) await onSaved();
+            closeDialog();
+          }}
           loadingMessage={t("sales.documents.items.loading", "Loading items…")}
         />
       </DialogContent>
