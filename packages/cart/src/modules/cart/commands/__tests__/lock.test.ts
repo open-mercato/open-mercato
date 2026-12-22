@@ -79,7 +79,7 @@ import { resolveCartLockTimeoutMs } from '../../lib/sweepConfig'
 import { emitCartEvent as mockedEmitCartEvent } from '../../events'
 import { repriceCartCommand } from '../cart'
 import type { CartRepriceInput, CartRepriceResult } from '../cart'
-import { MAX_LOCK_TTL_MS, MIN_LOCK_TTL_MS } from '../lock'
+import { MAX_LOCK_TTL_MS, MIN_LOCK_TTL_MS, freshLockNeedsRouteContext } from '../lock'
 import { recordSessionBindingCaller, resolveSessionBindingCaller } from '../../lib/sessionBinding'
 import type {
   CartLockInput,
@@ -1379,11 +1379,75 @@ describe('cart.lock purpose (TC-CART-LOCK-07, D-R5-CA3)', () => {
     expect(seededCarts[0].lockPurpose).toBe('quote')
   })
 
-  it('keeps the stored purpose on an extend', async () => {
+  it('extends a live lock of the same purpose and keeps it', async () => {
     const row = seedLockedCart({ lockPurpose: 'quote' })
-    const attempt = await attemptLock({ purpose: 'order' })
+    const attempt = await attemptLock({ purpose: 'quote' })
     expect(attempt.result!.extended).toBe(true)
     expect(row.lockPurpose).toBe('quote')
+    expectNoRepriceOrVisibility(attempt)
+  })
+
+  it('extends a pre-purpose lock (null lock_purpose) whatever the requested purpose', async () => {
+    const row = seedLockedCart({ lockPurpose: null })
+    const attempt = await attemptLock({ purpose: 'quote' })
+    expect(attempt.result!.extended).toBe(true)
+    expect(row.lockPurpose).toBeNull()
+  })
+
+  it('switches order → quote with a fresh re-price, a new expiry and cart.lock.acquired (RL-62)', async () => {
+    const row = seedLockedCart({ lockPurpose: 'order' })
+    const previousExpiry = row.lockExpiresAt
+    const attempt = await attemptLock({ purpose: 'quote' })
+    expect(attempt.result!.extended).toBe(false)
+    expect(row.lockPurpose).toBe('quote')
+    expect(row.status).toBe('locked')
+    expect(row.checkoutSessionId).toBe('checkout-session-1')
+    expect(row.lockExpiresAt.getTime()).toBeGreaterThan(previousExpiry.getTime())
+    expect(attempt.catalogBuyerPricingService.resolveLinePrice).toHaveBeenCalled()
+    expect(emitCartEventMock.mock.calls.filter(([id]) => id === 'cart.lock.acquired')).toHaveLength(1)
+    expect(emitCartEventMock.mock.calls.filter(([id]) => id === 'cart.lock.extended')).toHaveLength(0)
+  })
+
+  it('an omitted purpose means order, so it switches a quote lock (RL-62)', async () => {
+    const row = seedLockedCart({ lockPurpose: 'quote' })
+    const attempt = await attemptLock({})
+    expect(attempt.result!.extended).toBe(false)
+    expect(row.lockPurpose).toBe('order')
+  })
+
+  it('extendOnly keeps the stored purpose', async () => {
+    const row = seedLockedCart({ lockPurpose: 'quote' })
+    const attempt = await attemptLock({ purpose: 'order', extendOnly: true })
+    expect(attempt.result!.extended).toBe(true)
+    expect(row.lockPurpose).toBe('quote')
+    expectNoRepriceOrVisibility(attempt)
+  })
+
+  it('a switch whose lock moved to another holder under the cart lock answers 423 and writes no purpose', async () => {
+    const row = seedLockedCart({ lockPurpose: 'quote' })
+    const em = makeEm()
+    em.refresh.mockImplementationOnce(async (target: FakeRow) => {
+      target.checkoutSessionId = 'other-session'
+      return target
+    })
+    const attempt = await attemptLock({ purpose: 'order' }, em)
+    expect(attempt.error?.status).toBe(423)
+    expect(row.lockPurpose).toBe('quote')
+  })
+
+  it('freshLockNeedsRouteContext is true for a storefront purpose switch only', () => {
+    const now = new Date()
+    const live = makeCartFixture({
+      channel: 'storefront',
+      status: 'locked',
+      checkoutSessionId: 'checkout-session-1',
+      lockExpiresAt: new Date(now.getTime() + 60_000),
+      lockPurpose: 'quote',
+    }) as unknown as Cart
+    expect(freshLockNeedsRouteContext(live, { checkoutSessionId: 'checkout-session-1', purpose: 'order' }, now)).toBe(true)
+    expect(freshLockNeedsRouteContext(live, { checkoutSessionId: 'checkout-session-1' }, now)).toBe(true)
+    expect(freshLockNeedsRouteContext(live, { checkoutSessionId: 'checkout-session-1', purpose: 'quote' }, now)).toBe(false)
+    expect(freshLockNeedsRouteContext(live, { checkoutSessionId: 'checkout-session-1', purpose: 'order', extendOnly: true }, now)).toBe(false)
   })
 })
 
@@ -2364,5 +2428,57 @@ describe('cart.lock — approval gate (§9a.3)', () => {
     expect(trace).toEqual(['lock', 'terms', 'approval'])
     expect(scopeEms).toEqual([em])
     expect(approvalFactory).toHaveBeenCalledWith(em)
+  })
+
+  describe('purpose switch on the holder\'s live lock (RL-62, LOCK-07)', () => {
+    function seedLiveQuoteLock(overrides: FakeRow = {}): FakeRow {
+      return seedLockedCart({
+        customerId: 'customer-1',
+        customerIds: ['customer-1'],
+        customerUserId: 'customer-user-1',
+        approvalId: null,
+        lockPurpose: 'quote',
+        ...overrides,
+      })
+    }
+
+    it('quote → order runs the gate and, refused, leaves the quote lock and commits the re-price', async () => {
+      const row = seedLiveQuoteLock({ requiresApproval: false })
+      const expiry = row.lockExpiresAt
+      const attempt = await attemptGatedLock({ input: { purpose: 'order' } })
+      expect(attempt.error?.body).toMatchObject({ code: 'cart_requires_approval', approval: null })
+      expect(row).toMatchObject({ status: 'locked', lockPurpose: 'quote', checkoutSessionId: 'checkout-session-1', requiresApproval: true })
+      expect(row.lockExpiresAt).toBe(expiry)
+      expect(lockAcquiredEmits()).toHaveLength(0)
+    })
+
+    it('quote → order with a qualifying approval locks as order, then converts to a sales order', async () => {
+      const row = seedLiveQuoteLock({ approvalId: APPROVAL_ID })
+      const attempt = await attemptGatedLock({ input: { purpose: 'order' }, approval: { status: 'approved', amount: '1000' } })
+      expect(attempt.result).toMatchObject({ extended: false })
+      expect(row.lockPurpose).toBe('order')
+      expect(lockAcquiredEmits()).toHaveLength(1)
+
+      const convert = getHandler<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted')
+      const converted = await convert.execute(
+        {
+          cartId: CART_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          checkoutSessionId: 'checkout-session-1',
+          salesOrderId: '00000000-0000-4000-8000-00000000a001',
+        },
+        makeCtx({ em: makeEm() }),
+      )
+      expect(converted.cart.status).toBe('converted')
+    })
+
+    it('order → quote skips the gate', async () => {
+      const row = seedLiveQuoteLock({ lockPurpose: 'order', requiresApproval: true })
+      const attempt = await attemptGatedLock({ input: { purpose: 'quote' } })
+      expect(attempt.result).toMatchObject({ extended: false })
+      expect(row.lockPurpose).toBe('quote')
+      expect(attempt.approvalReader.getApproval).not.toHaveBeenCalled()
+    })
   })
 })

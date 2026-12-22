@@ -25,8 +25,8 @@
 | 1 | 1.6 | `POST /api/cart/current/request-approval` route and coverage rows | inline | done | 99da4d7451 |
 | 2 | 2.1 | Four persistent approval subscribers on one shared handler | inline | done | 3ec8ab840f |
 | 2 | 2.2 | Post-commit withdrawals: merge source and quote conversion (RL-37 policy) | inline | done | 3ac3f974d1 |
-| 2 | 2.3 | Sweeps: stale-flag bound in abandonment, expiry and purge withdrawals, workers | inline | done | (this) |
-| 2 | 2.4 | RL-62: a same-holder lock with a different purpose switches it after fresh checks | inline | todo | — |
+| 2 | 2.3 | Sweeps: stale-flag bound in abandonment, expiry and purge withdrawals, workers | inline | done | b3ad9e4174 |
+| 2 | 2.4 | RL-62: a same-holder lock with a different purpose switches it after fresh checks | inline | done | (this) |
 | 2 | 2.5 | Live `CartView.approval`, `approvalRequest`, `awaitingApprovalSince`; admin list filter and detail | inline | todo | — |
 | 3 | 3.1 | Real-PostgreSQL suites: request approval, lifecycle, sweeps, LOCK-07 switch | inline | todo | — |
 | 3 | 3.2 | Playwright TC-CART-APR-03-11 and the BIND-01 request-approval row | inline | todo | — |
