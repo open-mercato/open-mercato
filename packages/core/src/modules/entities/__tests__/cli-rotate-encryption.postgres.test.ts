@@ -1,4 +1,4 @@
-import { createHash, pbkdf2Sync, randomUUID } from 'node:crypto'
+import { createCipheriv, createHash, pbkdf2Sync, randomBytes, randomUUID } from 'node:crypto'
 import { PostgreSqlPlatform } from '@mikro-orm/postgresql'
 import { Pool, type PoolClient } from 'pg'
 import { decryptWithAesGcm, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
@@ -454,6 +454,34 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
       await expect(run('rotate-encryption-key', ['--allow-unsafe-old-key', '--old-key', oldRoot])).rejects.toThrow('could not be rotated')
       const stored = (await pool.query('SELECT credentials::text AS raw FROM integration_credentials WHERE id = $1', ['unreadable-row'])).rows[0].raw
       expect(stored).toBe(unreadable)
+    })
+
+    test('fails without modifying a credential row whose outer JSON contains malformed UTF-8 bytes', async () => {
+      const oldKey = deriveOldKey()
+      const inner = encryptWithAesGcm('{"secret":"preserve-me"}', oldKey).raw
+      const malformedOuterBytes = Buffer.concat([
+        Buffer.from(`{"${ENCRYPTED_CREDENTIALS_BLOB_KEY}":${JSON.stringify(inner)},"meta":"`),
+        Buffer.from([0xff]),
+        Buffer.from('"}'),
+      ])
+      const iv = randomBytes(12)
+      const cipher = createCipheriv('aes-256-gcm', Buffer.from(oldKey, 'base64'), iv)
+      const ct = Buffer.concat([cipher.update(malformedOuterBytes), cipher.final()])
+      const malformedOuter = JSON.stringify([
+        iv.toString('base64'),
+        ct.toString('base64'),
+        cipher.getAuthTag().toString('base64'),
+        'v1',
+      ].join(':'))
+
+      await pool.query('INSERT INTO encryption_maps VALUES ($1, $2, $3, $4, $5, true, NULL, now())', [
+        'credential-map', 'integrations:integration_credentials', tenantId, organizationId, JSON.stringify([{ field: 'credentials' }]),
+      ])
+      await pool.query('INSERT INTO integration_credentials VALUES ($1, $2, $3, $4, $5)', ['malformed-outer-utf8', 'stripe', tenantId, organizationId, malformedOuter])
+
+      await expect(run('rotate-encryption-key', ['--allow-unsafe-old-key', '--old-key', oldRoot])).rejects.toThrow('could not be rotated')
+      const stored = (await pool.query('SELECT credentials::text AS raw FROM integration_credentials WHERE id = $1', ['malformed-outer-utf8'])).rows[0].raw
+      expect(stored).toBe(malformedOuter)
     })
 
     test('preserves v0.10.x tenant rotation exclusion for tenantless system maps alongside credential rotation', async () => {

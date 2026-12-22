@@ -862,9 +862,9 @@ const rotateEncryptionKey: ModuleCli = {
             if (result.kind === 'rotated') {
               updates[col] = formatValueForColumn(resolved?.prop, result.ciphertext)
             } else if (result.kind === 'unreadable') {
-              unrecoverableRows.push({ entityId, field: `${rule.field} (inner blob)`, rowId: row[pk] })
+              unrecoverableRows.push({ entityId, field: `${rule.field} (credential envelope)`, rowId: row[pk] })
               console.warn(
-                `Skipping the inner credential blob in ${entityId}.${rule.field} for row ${row[pk]}: the envelope could not be opened and validated with the previous or current tenant key.`,
+                `Skipping the credential envelope in ${entityId}.${rule.field} for row ${row[pk]}: the outer or inner envelope could not be opened and validated with strict UTF-8 using the previous or current tenant key.`,
               )
             } else if (result.kind === 'preview') {
               wouldRotateCredentials = true

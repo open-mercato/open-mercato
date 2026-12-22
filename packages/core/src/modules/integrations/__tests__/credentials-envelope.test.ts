@@ -145,7 +145,7 @@ describe('rotateIntegrationCredentialEnvelope', () => {
     expect(getTarget).not.toHaveBeenCalled()
   })
 
-  it('rejects invalid UTF-8 inside otherwise parseable inner and outer JSON before writes', async () => {
+  it('rejects invalid UTF-8 inside otherwise parseable inner and outer JSON as unreadable before writes', async () => {
     const getTarget = jest.fn(async () => current)
     const invalidInner = encryptBytes(Buffer.concat([Buffer.from('{"secret":"'), Buffer.from([0xff]), Buffer.from('"}')]), previous)
     const wrapper = JSON.stringify({ [ENCRYPTED_CREDENTIALS_BLOB_KEY]: invalidInner })
@@ -153,11 +153,16 @@ describe('rotateIntegrationCredentialEnvelope', () => {
       .resolves.toEqual({ kind: 'unreadable' })
 
     const validWrapper = sealCredentials(previous, null)
-    const invalidOuter = encryptBytes(Buffer.concat([
+    const invalidOuterBytes = Buffer.concat([
       Buffer.from(validWrapper.slice(0, -1) + ',"meta":"'), Buffer.from([0xff]), Buffer.from('"}'),
-    ]), previous)
-    await expect(rotateIntegrationCredentialEnvelope(invalidOuter, current, previous, getTarget))
-      .resolves.toEqual({ kind: 'unhandled' })
+    ])
+    const invalidOuterPrev = encryptBytes(invalidOuterBytes, previous)
+    await expect(rotateIntegrationCredentialEnvelope(invalidOuterPrev, current, previous, getTarget))
+      .resolves.toEqual({ kind: 'unreadable' })
+
+    const invalidOuterCur = encryptBytes(invalidOuterBytes, current)
+    await expect(rotateIntegrationCredentialEnvelope(invalidOuterCur, current, previous, getTarget))
+      .resolves.toEqual({ kind: 'unreadable' })
     expect(getTarget).not.toHaveBeenCalled()
   })
 

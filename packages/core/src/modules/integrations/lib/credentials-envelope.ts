@@ -74,10 +74,12 @@ function parseRotationFieldValue(text: string): unknown {
  *
  * Returns:
  * - `'unhandled'` when `value` is not a supported integration credential envelope wrapper
- *   (or when a ciphertext-shaped outer layer cannot be opened by either key, letting the
- *   caller's standard unrecoverable-ciphertext handling report it).
- * - `'unreadable'` when a recognized wrapper holds a malformed or undecryptable inner blob,
- *   or an inner payload that does not decode to a JSON object.
+ *   (or when a ciphertext-shaped outer layer cannot be authenticated by either key, letting
+ *   the caller's standard unrecoverable-ciphertext handling report it).
+ * - `'unreadable'` when a sealed outer layer authenticates with `currentKey` or `previousKey`
+ *   but fails strict UTF-8 decoding (preventing permissive lossy fallback), or when a recognized
+ *   wrapper holds a malformed or undecryptable inner blob, or an inner payload that does not
+ *   decode to a JSON object.
  * - `'unchanged'` when both outer and inner layers already open with `currentKey`.
  * - `'preview'` when rotation is needed and `getTargetKey` is omitted (dry-run).
  * - `'rotated'` with the new outer ciphertext when `getTargetKey` supplies the target key.
@@ -91,6 +93,16 @@ export async function rotateIntegrationCredentialEnvelope(
   const sealed = typeof value === 'string' && isEncryptedPayloadShape(value)
   const currentOuter = sealed ? decryptStrictUtf8(value, currentKey) : null
   const outer = sealed ? currentOuter ?? decryptStrictUtf8(value, previousKey) : value
+  if (sealed && outer === null) {
+    // Distinguish a rejected outer UTF-8 encoding from an unopenable ciphertext:
+    // if either key authenticates the GCM tag under non-strict decoding, returning
+    // `unhandled` would allow the caller's generic fallback to rewrite lossy U+FFFD
+    // text under the current key while leaving any inner blob on the old key.
+    const authenticatedWithInvalidUtf8 =
+      (currentKey !== undefined && decryptWithAesGcm(value, currentKey) !== null)
+      || (previousKey !== undefined && decryptWithAesGcm(value, previousKey) !== null)
+    return { kind: authenticatedWithInvalidUtf8 ? 'unreadable' : 'unhandled' }
+  }
   const wrapper = typeof outer === 'string' ? parseRotationFieldValue(outer.trimStart()) : outer
   if (!isRecord(wrapper) || !Object.hasOwn(wrapper, ENCRYPTED_CREDENTIALS_BLOB_KEY)) {
     return { kind: 'unhandled' }

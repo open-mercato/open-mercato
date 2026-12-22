@@ -667,4 +667,84 @@ describe('entities rotate-encryption-key CLI', () => {
     expect(execute.mock.calls[0][1]).toEqual(['tenant-1', 'org-1'])
   })
 
+  it('rejects malformed outer UTF-8 in integration credentials without falling back to lossy rotation', async () => {
+    const crypto = await import('node:crypto')
+    const actualAes = jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/aes')>(
+      '@open-mercato/shared/lib/encryption/aes',
+    )
+    const { ENCRYPTED_CREDENTIALS_BLOB_KEY } = await import('../../integrations/lib/credentials-envelope')
+    const rotate = cli.find((entry) => entry.command === 'rotate-encryption-key')!
+
+    const oldKey = crypto.pbkdf2Sync(
+      crypto.createHash('sha256').update('old-secret').digest(),
+      'tenant-1',
+      310_000,
+      32,
+      'sha512',
+    ).toString('base64')
+    const inner = actualAes.encryptWithAesGcm('{"apiKey":"keep-me"}', oldKey).raw
+    const malformedOuterBytes = Buffer.concat([
+      Buffer.from(`{"${ENCRYPTED_CREDENTIALS_BLOB_KEY}":${JSON.stringify(inner)},"meta":"`),
+      Buffer.from([0xff]),
+      Buffer.from('"}'),
+    ])
+    const iv = crypto.randomBytes(12)
+    const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(oldKey, 'base64'), iv)
+    const ct = Buffer.concat([cipher.update(malformedOuterBytes), cipher.final()])
+    const malformedOuterCiphertext = [
+      iv.toString('base64'),
+      ct.toString('base64'),
+      cipher.getAuthTag().toString('base64'),
+      'v1',
+    ].join(':')
+
+    ;(decryptWithAesGcm as jest.Mock).mockImplementation(actualAes.decryptWithAesGcm)
+    getAllMetadata.mockReturnValue([
+      {
+        className: 'IntegrationCredentials',
+        name: 'IntegrationCredentials',
+        tableName: 'integration_credentials',
+        primaryKeys: ['id'],
+        properties: {
+          id: { name: 'id', fieldNames: ['id'], columnTypes: ['uuid'], type: 'uuid' },
+          tenantId: { name: 'tenantId', fieldNames: ['tenant_id'], columnTypes: ['uuid'], type: 'uuid' },
+          organizationId: { name: 'organizationId', fieldNames: ['organization_id'], columnTypes: ['uuid'], type: 'uuid' },
+          credentials: { name: 'credentials', fieldNames: ['credentials'], columnTypes: ['json'], type: 'json' },
+        },
+      },
+    ])
+    find.mockImplementation(async (entity: unknown) => {
+      if (entity === EncryptionMap) {
+        return [{
+          id: 'map-creds',
+          entityId: 'integrations:integration_credentials',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          fieldsJson: [{ field: 'credentials' }],
+          isActive: true,
+          deletedAt: null,
+        }]
+      }
+      if (entity === Organization) return [{ id: 'org-1', tenantId: 'tenant-1' }]
+      return []
+    })
+    execute
+      .mockResolvedValueOnce([]) // preflight check: no unmapped integration_credentials rows
+      .mockResolvedValueOnce([{ id: 'cred-bad-utf8', credentials: JSON.stringify(malformedOuterCiphertext) }])
+      .mockResolvedValueOnce([])
+
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await expect(
+        rotate.run(['--allow-unsafe-old-key', '--old-key', 'old-secret', '--tenant', 'tenant-1', '--org', 'org-1']),
+      ).rejects.toThrow('could not be rotated')
+
+      expect(encryptEntityPayload).not.toHaveBeenCalled()
+      expect(execute.mock.calls.some(([sql]) => typeof sql === 'string' && sql.toLowerCase().includes('update '))).toBe(false)
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('cred-bad-utf8'))
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
 })
