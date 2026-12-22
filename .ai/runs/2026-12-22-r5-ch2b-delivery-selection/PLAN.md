@@ -60,7 +60,13 @@ Packages: checkout (routes, command, libs, entity + one migration, i18n, openapi
 
 ## Implementation details decided during the run
 
-(appended as they come up)
+- Cart spec rev 10.20 (main has 10.18, CA7 #13852 takes 10.19).
+- `cartService.getCheckoutPricingInput` is an optional member (`CartService` replacements without it keep compiling); it reads the basket with no lock and returns `CartSalesSnapshot` + `promotion { items, buyer, codes }` where `codes` are every entered code (zeroed codes included), `items` exclude gift and flagged lines.
+- Migration `Migration20261222150136_checkout` (single ALTER from `yarn db:generate`; unrelated core output deleted), snapshot +1 column.
+- `priceDelivery`: one `calculateDocumentTotals` over a lone shipping adjustment (net + `metadata.taxRate`) gives `costGross`; promotions get that gross as `deliveryCost`; payable = grand total gross of cart lines + cart adjustments + shipping + a gross-only `kind: 'discount'` adjustment with the same tax rate. Discount magnitudes of the selected method's effects are summed and capped at `costGross`.
+- Deviation from the part: without the cart pricing input, `costGross` is still derived by `sales` (the part says `costGross = cost`); only `deliveryDiscount = 0` and `quotedTotals = null` fall back. `sales` is always present when checkout runs, so a net cost shown as gross would be wrong for no reason. Missing `salesCalculationService` answers 503 `checkout_sessions_unavailable`.
+- `promotionsService` is resolved from `container.createScope()` with `auth: asValue({ tenantId, orgId })`; the request container never gains `auth`.
+- `runCurrentSessionWrite.buildInput` may be async and receives the container; it runs after the mutation guards, before the command.
 
 ## Risks
 

@@ -7,3 +7,7 @@
 - External skill URLs: none
 - Owner decisions applied: D-CH2b-1 = A (RL-69), D-CH2b-2 = A (RL-70).
 - Prerequisites verified on origin/main cd20585870.
+
+## 2026-12-22T15:10:24Z — checkpoint 1
+- Steps 1.1–1.5 done; checkout + cart jest and typecheck green (checkpoint-1-checks.md).
+- Decision: `costGross` is derived by `sales` even without the cart pricing input (part said `costGross = cost`); logged in PLAN.md.
