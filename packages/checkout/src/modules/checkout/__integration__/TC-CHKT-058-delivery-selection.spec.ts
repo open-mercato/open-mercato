@@ -222,7 +222,7 @@ test.describe('TC-CHKT-058: checkout delivery selection', () => {
     expect(selected.status, selected.text).toBe(200)
     const before = (selected.body as { session: SelectionSessionView }).session
 
-    const newTotal = await addCartLine(store!.hostname, cart.token, plain.productId)
+    const newTotal = await addCartLine(store!.hostname, cart.token, plain.productId, { mergesIntoExistingLine: true })
     const read = await readCurrentSession(store!.hostname, sessionToken)
 
     expect(read.quotedTotals).toBeNull()

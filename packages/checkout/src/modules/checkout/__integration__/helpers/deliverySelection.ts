@@ -50,14 +50,22 @@ export async function setStoreShipping(request: APIRequestContext, token: string
   expect(response.status(), `store shipping update should be 200 (${await response.text()})`).toBe(200)
 }
 
-/** Adds a product line and answers the cart's own gross grand total after the write. */
-export async function addCartLine(hostname: string, cartToken: string, productId: string, quantity = '1'): Promise<number> {
+/**
+ * Adds a product line and answers the cart's own gross grand total after the write. The cart
+ * answers 201 for a new line and 200 when the product merges into a line it already holds.
+ */
+export async function addCartLine(
+  hostname: string,
+  cartToken: string,
+  productId: string,
+  options: { quantity?: string; mergesIntoExistingLine?: boolean } = {},
+): Promise<number> {
   const response = await cartStorefrontRequest(hostname, CART_LINES_PATH, {
     method: 'POST',
     cartToken,
-    body: { productId, quantity },
+    body: { productId, quantity: options.quantity ?? '1' },
   })
-  expect(response.status, response.text).toBe(201)
+  expect(response.status, response.text).toBe(options.mergesIntoExistingLine ? 200 : 201)
   return (response.body as { cart: { totals: { grandTotalGrossAmount: number } } }).cart.totals.grandTotalGrossAmount
 }
 
