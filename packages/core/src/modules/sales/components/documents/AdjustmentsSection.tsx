@@ -353,45 +353,23 @@ export function SalesDocumentAdjustmentsSection({
       }
 
       const action = values.id ? updateCrud : createCrud
-      let savedOk = false
       try {
-        await runDocumentMutation(
-          async () => {
-            const result = await withScopedApiRequestHeaders(
-              buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt }, t)),
-              () =>
-                action(
-                  crudResourcePath,
-                  values.id ? { id: values.id, ...payload } : payload,
-                  {
-                    successMessage: values.id
-                      ? t('sales.documents.adjustments.updated', 'Adjustment updated.')
-                      : t('sales.documents.adjustments.created', 'Adjustment added.'),
-                    errorMessage: t('sales.documents.adjustments.errorSave', 'Failed to save adjustment.'),
-                  }
-                )
+        await withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt }, t)),
+          () =>
+            action(
+              crudResourcePath,
+              values.id ? { id: values.id, ...payload } : payload,
+              {
+                successMessage: values.id
+                  ? t('sales.documents.adjustments.updated', 'Adjustment updated.')
+                  : t('sales.documents.adjustments.created', 'Adjustment added.'),
+                errorMessage: t('sales.documents.adjustments.errorSave', 'Failed to save adjustment.'),
+              }
             )
-            savedOk = Boolean(result.ok)
-            return result
-          },
-          values.id ? { id: values.id, ...payload } : payload,
-          {
-            onSuccess: async () => {
-              if (!savedOk) return
-              await loadAdjustments()
-              if (onDocumentChanged) await onDocumentChanged()
-              skipNextSelfRefreshRef.current = true
-              emitSalesDocumentTotalsRefresh({ documentId, kind })
-              setDialogOpen(false)
-              setActiveAdjustment(null)
-            },
-          },
         )
       } catch (err) {
-        handleSectionMutationError(err, t, () => {
-          void loadAdjustments()
-          void onDocumentChanged?.()
-        })
+        handleSectionMutationError(err, t, () => void loadAdjustments())
         throw err
       }
     },
@@ -402,14 +380,21 @@ export function SalesDocumentAdjustmentsSection({
       documentUpdatedAt,
       kind,
       loadAdjustments,
-      onDocumentChanged,
       crudResourcePath,
       resolvedOrganizationId,
       resolvedTenantId,
-      runDocumentMutation,
       t,
     ]
   )
+
+  const handleFormSubmitSuccess = React.useCallback(async () => {
+    await loadAdjustments()
+    if (onDocumentChanged) await onDocumentChanged()
+    skipNextSelfRefreshRef.current = true
+    emitSalesDocumentTotalsRefresh({ documentId, kind })
+    setDialogOpen(false)
+    setActiveAdjustment(null)
+  }, [documentId, kind, loadAdjustments, onDocumentChanged])
 
   const handleDelete = React.useCallback(
     async (row: AdjustmentRow) => {
@@ -565,6 +550,7 @@ export function SalesDocumentAdjustmentsSection({
           }
         }}
         kind={kind}
+        documentId={documentId}
         currencyCode={currencyCode ?? null}
         kindOptions={kindOptions.length ? kindOptions : fallbackKindOptions}
         loadKindOptions={loadKindOptions}
@@ -576,6 +562,7 @@ export function SalesDocumentAdjustmentsSection({
         }}
         initialAdjustment={activeAdjustment}
         onSubmit={handleFormSubmit}
+        onSubmitSuccess={handleFormSubmitSuccess}
       />
     </div>
   )

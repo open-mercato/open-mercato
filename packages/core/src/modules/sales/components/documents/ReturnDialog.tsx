@@ -139,8 +139,10 @@ export function ReturnDialog({ open, orderId, lines, documentUpdatedAt, recurren
         },
       )
     } catch (err) {
-      if (handleSectionMutationError(err, t, () => void onSaved())) {
+      if (handleSectionMutationError(err, t, () => {
         onClose()
+        void onSaved()
+      }, { eagerRefresh: false })) {
         return
       }
       const normalized = normalizeCrudServerError(err)

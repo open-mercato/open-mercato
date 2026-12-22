@@ -284,4 +284,72 @@ test.describe('TC-SALES-14013: sales document tabs keep lock state and updatedAt
       await deleteSalesEntityIfExists(request, adminToken, '/api/sales/orders', orderId)
     }
   })
+
+  test('Quote parity: Addresses -> Adjustments -> Addresses succeeds without reload or false 409 conflict', async ({ page, request }) => {
+    const adminToken = await getAuthToken(request, 'admin')
+    const suffix = Date.now()
+    let quoteId: string | null = null
+
+    try {
+      const quoteRes = await apiRequest(request, 'POST', '/api/sales/quotes', {
+        token: adminToken,
+        data: {
+          currencyCode: 'PLN',
+          shippingAddressSnapshot: {
+            addressLine1: `Quote St ${suffix}`,
+            city: 'Warszawa',
+            postalCode: '00-001',
+            country: 'PL',
+          },
+          lines: [{ currencyCode: 'PLN', name: `Quote Item ${suffix}`, quantity: 1, unitPriceNet: 100, unitPriceGross: 100 }],
+        },
+      })
+      expect(quoteRes.status()).toBe(201)
+      quoteId = expectId((await quoteRes.json() as { id?: unknown }).id, 'Expected quote id')
+
+      await login(page, 'admin')
+      await page.goto(`/backend/sales/documents/${quoteId}?kind=quote`)
+      await expect(page.getByRole('button', { name: 'Addresses', exact: true })).toBeVisible({ timeout: 30_000 })
+
+      // Step 1: Save Addresses on the quote.
+      await page.getByRole('button', { name: 'Addresses', exact: true }).click()
+      await page.getByPlaceholder(/Address line 2|Additional address details/i).first().fill(`QuoteSuite1-${suffix}`)
+      const quoteAddr1 = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === '/api/sales/quotes' && response.request().method() === 'PUT',
+        { timeout: 30_000 },
+      )
+      await page.getByRole('button', { name: 'Update addresses', exact: true }).click()
+      expect((await quoteAddr1).status()).toBe(200)
+      await expect(page.getByRole('dialog', { name: /Conflict detected|Wykryto konflikt/i })).toBeHidden()
+      await expect(page.getByRole('button', { name: 'Update addresses', exact: true })).toBeEnabled()
+
+      // Step 2: Immediately switch to Adjustments (no reload) and add a quote adjustment.
+      await page.getByRole('button', { name: 'Adjustments', exact: true }).click()
+      await page.getByRole('button', { name: 'Add adjustment', exact: true }).first().click()
+      const adjDialog = page.getByRole('dialog', { name: 'Add adjustment' })
+      await adjDialog.locator('[data-crud-field-id="label"] input').fill(`QuoteFee ${suffix}`)
+      await adjDialog.locator('[data-crud-field-id="amountNet"] input').fill('15')
+      const quoteAdjSaved = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === '/api/sales/quote-adjustments' && response.request().method() === 'POST',
+        { timeout: 30_000 },
+      )
+      await adjDialog.getByRole('button', { name: 'Add adjustment', exact: true }).click()
+      expect((await quoteAdjSaved).status()).toBe(201)
+      await expect(page.getByRole('dialog', { name: /Conflict detected|Wykryto konflikt/i })).toBeHidden()
+      await expect(adjDialog).toBeHidden()
+
+      // Step 3: Immediately switch back to Addresses (no reload) and save again.
+      await page.getByRole('button', { name: 'Addresses', exact: true }).click()
+      await page.getByPlaceholder(/Address line 2|Additional address details/i).first().fill(`QuoteSuite2-${suffix}`)
+      const quoteAddr2 = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === '/api/sales/quotes' && response.request().method() === 'PUT',
+        { timeout: 30_000 },
+      )
+      await page.getByRole('button', { name: 'Update addresses', exact: true }).click()
+      expect((await quoteAddr2).status()).toBe(200)
+      await expect(page.getByRole('dialog', { name: /Conflict detected|Wykryto konflikt/i })).toBeHidden()
+    } finally {
+      await deleteSalesEntityIfExists(request, adminToken, '/api/sales/quotes', quoteId)
+    }
+  })
 })

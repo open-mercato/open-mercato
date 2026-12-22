@@ -2234,7 +2234,9 @@ export function LineItemDialog({
           buildOptimisticLockHeader(expectedUpdatedAt),
           () => action(resourcePath, requestBody, { errorMessage }),
         );
-        if (!result.ok) return;
+        if (!result.ok) {
+          throw createCrudFormError(errorMessage);
+        }
       } catch (err) {
         const handledConflict = handleSectionMutationError(err, t, () => {
           if (onSaved) void onSaved();

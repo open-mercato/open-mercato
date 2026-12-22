@@ -376,31 +376,32 @@ export function SalesDocumentAddressesSection({
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
     resourceKind: string
-    resourceId: string
+    resourceId?: string
     kind: 'order' | 'quote'
     retryLastMutation: () => Promise<boolean>
   }>({
     contextId: mutationContextId,
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
   })
-  const mutationContext = React.useMemo(
-    () => ({
-      formId: mutationContextId,
-      resourceKind: 'sales.document_address',
-      resourceId: documentId,
-      kind,
-      retryLastMutation,
-    }),
-    [documentId, kind, mutationContextId, retryLastMutation],
-  )
   const runGuardedMutation = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload: Record<string, unknown>) =>
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload: Record<string, unknown>,
+      options?: { resourceId?: string; onSuccess?: () => void | Promise<void> },
+    ) =>
       runMutation({
         operation,
         mutationPayload,
-        context: mutationContext,
+        ...(options?.onSuccess ? { onSuccess: options.onSuccess } : {}),
+        context: {
+          formId: mutationContextId,
+          resourceKind: 'sales.document_address',
+          ...(options?.resourceId ? { resourceId: options.resourceId } : {}),
+          kind,
+          retryLastMutation,
+        },
       }),
-    [mutationContext, runMutation],
+    [kind, mutationContextId, retryLastMutation, runMutation],
   )
 
   const customerRequired = !customersEnabled || !customerId
@@ -921,36 +922,42 @@ export function SalesDocumentAddressesSection({
         country: resolvedValue.country ?? undefined,
         companyName: resolvedValue.companyName ?? undefined,
       }
-      const call = await runGuardedMutation(
-        () => apiCallOrThrow<Record<string, unknown>>('/api/sales/document-addresses', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }, { errorMessage: t('sales.documents.detail.addresses.saveError', 'Failed to update addresses.') }),
-        payload,
-      )
-
-      const savedId = typeof call.result?.id === 'string' ? call.result.id : null
+      let savedId: string | null = null
       const assignedValue = resolvedValue
-
-      setDocumentAddresses((prev) => [
-        {
-          id: savedId ?? `temp-${Date.now()}`,
-          value: assignedValue,
-          summary: resolveAddressSummary(assignedValue),
-          customerAddressId: customerAddressId ?? null,
-          name: name ?? null,
-          purpose: purpose ?? null,
-          companyName: assignedValue.companyName ?? null,
+      await runGuardedMutation(
+        async () => {
+          const call = await apiCallOrThrow<Record<string, unknown>>('/api/sales/document-addresses', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          }, { errorMessage: t('sales.documents.detail.addresses.saveError', 'Failed to update addresses.') })
+          savedId = typeof call.result?.id === 'string' ? call.result.id : null
+          return call
         },
-        ...prev.filter((entry) => !savedId || entry.id !== savedId),
-      ])
-      if (additionalUseCustom || (customerAddressId && !addressOptionsMap.has(customerAddressId))) {
-        loadAddresses(customerId).catch(() => {})
-      }
-      closeAdditionalForm(true)
-      await loadDocumentAddresses()
-      flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
+        payload,
+        {
+          onSuccess: async () => {
+            setDocumentAddresses((prev) => [
+              {
+                id: savedId ?? `temp-${Date.now()}`,
+                value: assignedValue,
+                summary: resolveAddressSummary(assignedValue),
+                customerAddressId: customerAddressId ?? null,
+                name: name ?? null,
+                purpose: purpose ?? null,
+                companyName: assignedValue.companyName ?? null,
+              },
+              ...prev.filter((entry) => !savedId || entry.id !== savedId),
+            ])
+            if (additionalUseCustom || (customerAddressId && !addressOptionsMap.has(customerAddressId))) {
+              loadAddresses(customerId).catch(() => {})
+            }
+            closeAdditionalForm(true)
+            await loadDocumentAddresses()
+            flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
+          },
+        },
+      )
     } catch (err) {
       if (additionalFields.showErrors(err)) return
       const message =
@@ -1053,24 +1060,29 @@ export function SalesDocumentAddressesSection({
             ),
           ),
         payload,
+        {
+          resourceId: editingAddress.id,
+          onSuccess: async () => {
+            setDocumentAddresses((prev) =>
+              prev.map((entry) =>
+                entry.id === editingAddressId
+                  ? {
+                      ...entry,
+                      value: updatedValue,
+                      summary: resolveAddressSummary(updatedValue),
+                      name: nameValue,
+                      purpose: purposeValue,
+                      companyName: updatedValue.companyName ?? null,
+                    }
+                  : entry
+              )
+            )
+            await loadDocumentAddresses()
+            flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
+            handleCancelEdit()
+          },
+        },
       )
-      setDocumentAddresses((prev) =>
-        prev.map((entry) =>
-          entry.id === editingAddressId
-            ? {
-                ...entry,
-                value: updatedValue,
-                summary: resolveAddressSummary(updatedValue),
-                name: nameValue,
-                purpose: purposeValue,
-                companyName: updatedValue.companyName ?? null,
-              }
-            : entry
-        )
-      )
-      await loadDocumentAddresses()
-      flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
-      handleCancelEdit()
     } catch (err) {
       if (surfaceRecordConflict(err, t, { onRefresh: () => {
         handleCancelEdit()
@@ -1127,12 +1139,17 @@ export function SalesDocumentAddressesSection({
               ),
             ),
           payload,
+          {
+            resourceId: id,
+            onSuccess: () => {
+              setDocumentAddresses((prev) => prev.filter((item) => item.id !== id))
+              if (editingAddressId === id) {
+                handleCancelEdit()
+              }
+              flash(t('sales.documents.detail.addresses.removed', 'Address unassigned.'), 'success')
+            },
+          },
         )
-        setDocumentAddresses((prev) => prev.filter((entry) => entry.id !== id))
-        if (editingAddressId === id) {
-          handleCancelEdit()
-        }
-        flash(t('sales.documents.detail.addresses.removed', 'Address unassigned.'), 'success')
       } catch (err) {
         if (surfaceRecordConflict(err, t, { onRefresh: loadDocumentAddresses })) return
         const addressNotFoundMessage = t(ADDRESS_NOT_FOUND_KEY, ADDRESS_NOT_FOUND_FALLBACK)

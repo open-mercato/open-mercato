@@ -141,16 +141,34 @@ describe('ReturnDialog error surfacing', () => {
     expect(mockFlash).toHaveBeenCalledWith(GENERIC_FALLBACK, 'error')
   })
 
-  it('defers to the optimistic-lock handler without flashing a create error', async () => {
+  it('defers to the optimistic-lock handler without flashing a create error or closing prematurely', async () => {
     mockHandleSectionMutationError.mockReturnValue(true)
     mockApiCallOrThrow.mockRejectedValue(
       Object.assign(new Error('conflict'), { status: 409 }),
     )
+    const onClose = jest.fn()
+    const onSaved = jest.fn().mockResolvedValue(undefined)
 
-    renderDialog()
+    render(
+      <ReturnDialog
+        open
+        orderId="order-1"
+        lines={baseLines}
+        documentUpdatedAt={null}
+        onClose={onClose}
+        onSaved={onSaved}
+      />,
+    )
     enterQuantityAndSubmit()
 
-    await waitFor(() => expect(mockHandleSectionMutationError).toHaveBeenCalled())
+    await waitFor(() => expect(mockHandleSectionMutationError).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 409 }),
+      expect.any(Function),
+      expect.any(Function),
+      { eagerRefresh: false },
+    ))
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onSaved).not.toHaveBeenCalled()
     expect(mockFlash).not.toHaveBeenCalledWith(SERVER_MESSAGE, 'error')
     expect(mockFlash).not.toHaveBeenCalledWith(GENERIC_FALLBACK, 'error')
   })

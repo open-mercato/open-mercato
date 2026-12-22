@@ -324,9 +324,23 @@ jest.mock('@open-mercato/ui/backend/RowActions', () => ({
 }))
 
 let capturedAdjustmentSubmit: ((values: Record<string, unknown>) => Promise<void>) | null = null
+let capturedAdjustmentSubmitSuccess: (() => Promise<void> | void) | null = null
+let capturedAdjustmentDocumentId: string | null | undefined
 jest.mock('../AdjustmentDialog', () => ({
-  AdjustmentDialog: ({ open, onSubmit }: { open?: boolean; onSubmit: (values: Record<string, unknown>) => Promise<void> }) => {
+  AdjustmentDialog: ({
+    open,
+    documentId,
+    onSubmit,
+    onSubmitSuccess,
+  }: {
+    open?: boolean
+    documentId?: string | null
+    onSubmit: (values: Record<string, unknown>) => Promise<void>
+    onSubmitSuccess?: () => Promise<void> | void
+  }) => {
+    capturedAdjustmentDocumentId = documentId
     capturedAdjustmentSubmit = onSubmit
+    capturedAdjustmentSubmitSuccess = onSubmitSuccess ?? null
     return open ? <div data-testid="adjustment-dialog-open" /> : null
   },
 }))
@@ -378,6 +392,8 @@ describe('sales document tab lock & version synchronization (#14013)', () => {
     crudFormMountCount = 0
     capturedCrudFormProps = null
     capturedAdjustmentSubmit = null
+    capturedAdjustmentSubmitSuccess = null
+    capturedAdjustmentDocumentId = undefined
     capturedLineSaved = null
     nextMutationBlockError = null
     capturedRetryMutation = null
@@ -486,12 +502,12 @@ describe('sales document tab lock & version synchronization (#14013)', () => {
     )
 
     await waitFor(() => expect(capturedAdjustmentSubmit).not.toBeNull())
+    expect(capturedAdjustmentDocumentId).toBe(ORDER_ID)
     let submitDone = false
     let pending: Promise<void> = Promise.resolve()
     await act(async () => {
-      pending = Promise.resolve(
-        capturedAdjustmentSubmit?.({ kind: 'custom', label: 'Handling', amountNet: 10, amountGross: 12.3 }),
-      ).then(() => {
+      await capturedAdjustmentSubmit?.({ kind: 'custom', label: 'Handling', amountNet: 10, amountGross: 12.3 })
+      pending = Promise.resolve(capturedAdjustmentSubmitSuccess?.()).then(() => {
         submitDone = true
       })
       await Promise.resolve()
@@ -506,6 +522,87 @@ describe('sales document tab lock & version synchronization (#14013)', () => {
       await pending
     })
     expect(submitDone).toBe(true)
+  })
+
+  it('keeps quote tabs (Addresses, Adjustments, Items) bound to canonical record-lock:sales.quote:<id>', async () => {
+    const QUOTE_ID = 'quote-14013'
+    const onUpdated = jest.fn()
+    const onReload = jest.fn().mockResolvedValue(undefined)
+    render(
+      <SalesDocumentAddressesSection
+        documentId={QUOTE_ID}
+        kind="quote"
+        customerId="cust-1"
+        documentUpdatedAt={V1}
+        shippingAddressSnapshot={{ addressLine1: 'Quote St 1', city: 'Warsaw' }}
+        onUpdated={onUpdated}
+        onReload={onReload}
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText('Address line 1'), { target: { value: 'Quote St 2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Update addresses' }))
+
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1))
+    expect(mockRunMutation).toHaveBeenCalledWith(
+      expect.objectContaining({ contextId: `record-lock:sales.quote:${QUOTE_ID}` }),
+      expect.objectContaining({
+        context: expect.objectContaining({
+          formId: `record-lock:sales.quote:${QUOTE_ID}`,
+          resourceKind: 'sales.quote',
+          resourceId: QUOTE_ID,
+        }),
+      }),
+    )
+    expect(onUpdated).toHaveBeenCalledWith(expect.objectContaining({ updatedAt: V2 }))
+    expect(onReload).toHaveBeenCalledTimes(1)
+  })
+
+  it('AddressesSection additional address delete passes the address row id (not parent documentId) as resourceId', async () => {
+    const EXTRA_ADDR_ID = 'doc-addr-99'
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/sales/document-addresses')) {
+        return {
+          ok: true,
+          result: {
+            items: [
+              {
+                id: EXTRA_ADDR_ID,
+                name: 'Warehouse',
+                address_line1: 'Dock 5',
+                city: 'Gdansk',
+                updated_at: V1,
+              },
+            ],
+          },
+        }
+      }
+      return { ok: true, result: { items: [] } }
+    })
+
+    render(
+      <SalesDocumentAddressesSection
+        documentId={ORDER_ID}
+        kind="order"
+        customerId="cust-1"
+        documentUpdatedAt={V1}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('Warehouse')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Remove address' }))
+
+    await waitFor(() =>
+      expect(mockRunMutation).toHaveBeenCalledWith(
+        expect.objectContaining({ contextId: `sales-document-addresses:order:${ORDER_ID}` }),
+        expect.objectContaining({
+          context: expect.objectContaining({
+            resourceKind: 'sales.document_address',
+            resourceId: EXTRA_ADDR_ID,
+          }),
+        }),
+      ),
+    )
   })
 
   it('ItemsSection awaits onDocumentChanged on line save and delete', async () => {

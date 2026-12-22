@@ -3867,8 +3867,9 @@ function ScopedSalesDocumentDetail({
   const handleConvert = React.useCallback(async () => {
     if (!record || kind !== 'quote' || isCancelledOrderStatus(record.status)) return
     setConverting(true)
+    let convertedOrderId = record.id
     try {
-      const orderId = await runMutation({
+      await runMutation({
         operation: async () => {
           const call = await apiCallOrThrow<{ orderId?: string }>(
             '/api/sales/quotes/convert',
@@ -3882,13 +3883,16 @@ function ScopedSalesDocumentDetail({
             },
             { errorMessage: t('sales.documents.detail.convertError', 'Failed to convert quote.') },
           )
-          return call.result?.orderId ?? record.id
+          convertedOrderId = call.result?.orderId ?? record.id
+          return convertedOrderId
         },
         context: { ...detailInjectionContext, operation: 'delete' },
         mutationPayload: { quoteId: record.id },
+        onSuccess: () => {
+          flash(t('sales.documents.detail.convertSuccess', 'Quote converted to order.'), 'success')
+          router.replace(`/backend/sales/orders/${convertedOrderId}`)
+        },
       })
-      flash(t('sales.documents.detail.convertSuccess', 'Quote converted to order.'), 'success')
-      router.replace(`/backend/sales/orders/${orderId}`)
     } catch (err) {
       logger.error('sales.documents.convert', { err })
       handleQuoteActionError(err, t, () => setReloadKey((prev) => prev + 1),
@@ -3901,27 +3905,36 @@ function ScopedSalesDocumentDetail({
   const handleSendQuote = React.useCallback(async (cc: string[]) => {
     if (!record || kind !== 'quote' || !canSendQuote) return
     setSending(true)
+    let emailDelivered = false
     try {
-      await runMutationWithContext(async () => {
-        const call = await apiCall<{ quoteSent?: boolean }>('/api/sales/quotes/send', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: record.id, updatedAt: record.updatedAt }, t)),
+      await runMutationWithContext(
+        async () => {
+          const call = await apiCall<{ quoteSent?: boolean }>('/api/sales/quotes/send', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: record.id, updatedAt: record.updatedAt }, t)),
+            },
+            body: JSON.stringify({ quoteId: record.id, validForDays, cc }),
+          })
+          if (!call.ok && call.result?.quoteSent !== true) {
+            await raiseCrudError(call.response, t('sales.quotes.send.failed', 'Failed to send quote.'))
+          }
+          emailDelivered = Boolean(call.ok)
+        },
+        { quoteId: record.id, validForDays, cc },
+        {
+          onSuccess: () => {
+            if (emailDelivered) {
+              flash(t('sales.quotes.send.success', 'Quote sent.'), 'success')
+            } else {
+              flash(t('sales.quotes.send.emailFailed', 'Quote marked as sent, but the email could not be delivered.'), 'error')
+            }
+            setSendOpen(false)
+            setReloadKey((prev) => prev + 1)
           },
-          body: JSON.stringify({ quoteId: record.id, validForDays, cc }),
-        })
-        if (!call.ok && call.result?.quoteSent !== true) {
-          await raiseCrudError(call.response, t('sales.quotes.send.failed', 'Failed to send quote.'))
-        }
-        if (call.ok) {
-          flash(t('sales.quotes.send.success', 'Quote sent.'), 'success')
-        } else {
-          flash(t('sales.quotes.send.emailFailed', 'Quote marked as sent, but the email could not be delivered.'), 'error')
-        }
-        setSendOpen(false)
-        setReloadKey((prev) => prev + 1)
-      }, { quoteId: record.id, validForDays, cc })
+        },
+      )
     } catch (err) {
       logger.error('sales.quotes.send', { err })
       try {
@@ -4011,10 +4024,12 @@ function ScopedSalesDocumentDetail({
         ),
         context: { ...detailInjectionContext, operation: 'delete' },
         mutationPayload: { id: record.id },
+        onSuccess: () => {
+          flash(t('sales.documents.detail.deleted', 'Document deleted.'), 'success')
+          const listPath = kind === 'order' ? '/backend/sales/orders' : '/backend/sales/quotes'
+          router.push(listPath)
+        },
       })
-      flash(t('sales.documents.detail.deleted', 'Document deleted.'), 'success')
-      const listPath = kind === 'order' ? '/backend/sales/orders' : '/backend/sales/quotes'
-      router.push(listPath)
     } catch (err) {
       logger.error('sales.documents.delete', { err })
       if (!handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) {
@@ -4636,6 +4651,7 @@ function ScopedSalesDocumentDetail({
         return
       }
       const endpoint = kind === 'order' ? '/api/sales/orders' : '/api/sales/quotes'
+      let failedInitialAttempt = false
       let freshUpdatedAt: string | undefined
       try {
         await runMutationWithContext(
@@ -4660,7 +4676,7 @@ function ScopedSalesDocumentDetail({
           },
           { id: record.id, customFields: customPayload },
           {
-            onSuccess: () => {
+            onSuccess: async () => {
               setRecord((prev) =>
                 prev
                   ? {
@@ -4671,11 +4687,15 @@ function ScopedSalesDocumentDetail({
                     }
                   : prev,
               )
+              if (failedInitialAttempt) {
+                await refreshDocumentTotals()
+              }
               flash(t('ui.forms.flash.saveSuccess', 'Saved successfully.'), 'success')
             },
           },
         )
       } catch (err) {
+        failedInitialAttempt = true
         if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const { message: helperMessage, fieldErrors } = mapCrudServerErrorToFormErrors(err)
         const mappedErrors = fieldErrors
@@ -4692,7 +4712,7 @@ function ScopedSalesDocumentDetail({
         throw error
       }
     },
-    [kind, record, runMutationWithContext, t],
+    [kind, record, refreshDocumentTotals, runMutationWithContext, t],
   )
 
   const loadTagOptions = React.useCallback(
@@ -4764,6 +4784,7 @@ function ScopedSalesDocumentDetail({
       if (!record) return
       const endpoint = kind === 'order' ? '/api/sales/orders' : '/api/sales/quotes'
       const tagIds = Array.from(new Set(next.map((tag) => tag.id)))
+      let failedInitialAttempt = false
       let freshUpdatedAt: string | undefined
       try {
         await runMutationWithContext(
@@ -4788,19 +4809,23 @@ function ScopedSalesDocumentDetail({
           },
           { id: record.id, tags: tagIds },
           {
-            onSuccess: () => {
+            onSuccess: async () => {
               setRecord((prev) => (prev ? { ...prev, ...(freshUpdatedAt ? { updatedAt: freshUpdatedAt } : {}), tags: next } : prev))
               setTags(next)
+              if (failedInitialAttempt) {
+                await refreshDocumentTotals()
+              }
               flash(t('sales.documents.detail.tags.success', 'Tags updated.'), 'success')
             },
           },
         )
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
+        failedInitialAttempt = true
+        handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))
         throw err
       }
     },
-    [kind, record, runMutationWithContext, t],
+    [kind, record, refreshDocumentTotals, runMutationWithContext, t],
   )
 
   if (loading) {
