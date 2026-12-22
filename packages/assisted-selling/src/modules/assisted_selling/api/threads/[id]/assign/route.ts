@@ -1,3 +1,4 @@
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -29,7 +30,7 @@ export const metadata = {
 
 export async function POST(req: Request, routeCtx?: StaffRouteContext) {
   try {
-    const caller = await resolveStaffCaller(req, routeCtx)
+    const caller = await resolveStaffCaller(req, routeCtx, await createRequestContainer())
     const threadId = await parseThreadIdParam(routeCtx)
     const parsed = assistedSellingThreadAssignRequestSchema.parse(await readJsonSafe<unknown>(req, {}))
     const scope = { tenantId: caller.tenantId, organizationIds: caller.organizationIds }

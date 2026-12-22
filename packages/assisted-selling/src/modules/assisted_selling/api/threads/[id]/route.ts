@@ -1,3 +1,4 @@
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -86,7 +87,7 @@ function childWhere(thread: AssistedSellingThread) {
 
 export async function GET(req: Request, routeCtx?: StaffRouteContext) {
   try {
-    const caller = await resolveStaffCaller(req, routeCtx)
+    const caller = await resolveStaffCaller(req, routeCtx, await createRequestContainer())
     const threadId = await parseThreadIdParam(routeCtx)
     const em = caller.container.resolve<EntityManager>('em').fork()
     const thread = await resolveThreadForCaller(em, { tenantId: caller.tenantId, organizationIds: caller.organizationIds }, threadId)

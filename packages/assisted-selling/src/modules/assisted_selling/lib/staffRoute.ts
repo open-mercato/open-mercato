@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager, EntityName } from '@mikro-orm/postgresql'
-import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
@@ -27,12 +27,11 @@ export type StaffCaller = {
 }
 
 /** The staff principal from the dispatcher (`routeCtx.auth`) and its organizations (S9). */
-export async function resolveStaffCaller(req: Request, routeCtx: StaffRouteContext | undefined): Promise<StaffCaller> {
+export async function resolveStaffCaller(req: Request, routeCtx: StaffRouteContext | undefined, container: AppContainer): Promise<StaffCaller> {
   const auth = routeCtx?.auth ?? null
   if (!auth?.sub || !auth.tenantId) {
     throw new CrudHttpError(401, { error: 'assisted_selling.errors.unauthorized' })
   }
-  const container = await createRequestContainer()
   const organizationIds = await resolveAssistedSellingOrganizationIds({ container, auth, request: req })
   return { container, auth, userId: auth.sub, tenantId: auth.tenantId, organizationIds }
 }

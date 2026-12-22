@@ -1,3 +1,4 @@
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -46,7 +47,7 @@ function uniqueIds(values: Array<string | null | undefined>): string[] {
 
 export async function GET(req: Request, routeCtx?: RouteContext) {
   try {
-    const { container, userId, tenantId, organizationIds } = await resolveStaffCaller(req, routeCtx)
+    const { container, userId, tenantId, organizationIds } = await resolveStaffCaller(req, routeCtx, await createRequestContainer())
     const url = new URL(req.url)
     const query = assistedSellingThreadListQuerySchema.parse(Object.fromEntries(url.searchParams.entries()))
     const page = query.page ?? 1
@@ -129,7 +130,7 @@ async function readBasketForCaller(caller: StaffCaller, cartId: string): Promise
 
 export async function POST(req: Request, routeCtx?: RouteContext) {
   try {
-    const caller = await resolveStaffCaller(req, routeCtx)
+    const caller = await resolveStaffCaller(req, routeCtx, await createRequestContainer())
     const parsed = assistedSellingThreadOpenRequestSchema.parse(await readJsonSafe<unknown>(req, {}))
     const cart = await readBasketForCaller(caller, parsed.cartId)
 
