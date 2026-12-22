@@ -83,17 +83,16 @@ export function resolveCartApprovalServiceBestEffort(container: SoftResolver): C
 /**
  * §9a.4, I9: after the caller's own commit, withdraws the cart's pending approval and, once it is
  * settled, clears `awaiting_approval_since`. Best effort: failures are reported, never thrown.
- * `true` when the approval is settled. The service is resolved only for a cart with an approval.
+ * `true` when the approval is settled.
  */
-export async function withdrawAndClearCartApproval(
-  container: SoftResolver,
+export async function settleCartApproval(
+  approvalService: Pick<CartApprovalService, 'withdrawApproval'> | null | undefined,
   em: EntityManager,
   cart: { id: string; tenantId: string; organizationId: string; approvalId?: string | null },
   reason: CartApprovalWithdrawReason,
 ): Promise<boolean> {
   const approvalId = cart.approvalId
   if (!approvalId) return false
-  const approvalService = resolveCartApprovalServiceBestEffort(container)
   if (!(await withdrawPendingCartApproval(approvalService, cart, reason))) return false
   try {
     await clearAwaitingApproval(em, cart, approvalId)
@@ -101,6 +100,17 @@ export async function withdrawAndClearCartApproval(
     reportTelemetryError(error, { module: 'cart', code: CART_APPROVAL_FLAG_CLEAR_FAILED })
   }
   return true
+}
+
+/** `settleCartApproval` for a command: the service is resolved, best effort, only for a cart with an approval. */
+export async function withdrawAndClearCartApproval(
+  container: SoftResolver,
+  em: EntityManager,
+  cart: { id: string; tenantId: string; organizationId: string; approvalId?: string | null },
+  reason: CartApprovalWithdrawReason,
+): Promise<boolean> {
+  if (!cart.approvalId) return false
+  return settleCartApproval(resolveCartApprovalServiceBestEffort(container), em, cart, reason)
 }
 
 export type CartQuoteConversionApprovalDecision = 'withdraw' | 'keep'

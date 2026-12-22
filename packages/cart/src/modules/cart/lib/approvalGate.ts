@@ -94,6 +94,25 @@ export function normalizeApprovalExpiryDays(value: unknown): number {
   return typeof days === 'number' && Number.isFinite(days) && days > 0 ? days : DEFAULT_APPROVAL_EXPIRY_DAYS
 }
 
+type ApprovalExpiryConfigReader = {
+  getValue<T = unknown>(
+    moduleId: string,
+    name: string,
+    options?: { defaultValue?: T | null; scope?: { tenantId?: string | null } },
+  ): Promise<T | null>
+}
+
+/** The tenant's approval expiry in days, read by name; no `moduleConfigService` → the default. */
+export async function readApprovalExpiryDays(container: SoftResolver, tenantId: string): Promise<number> {
+  const configs = tryResolve<ApprovalExpiryConfigReader>(container, 'moduleConfigService')
+  if (!configs || typeof configs.getValue !== 'function') return DEFAULT_APPROVAL_EXPIRY_DAYS
+  const raw = await configs.getValue<unknown>(APPROVAL_EXPIRY_CONFIG_MODULE_ID, APPROVAL_EXPIRY_CONFIG_NAME, {
+    defaultValue: DEFAULT_APPROVAL_EXPIRY_DAYS,
+    scope: { tenantId },
+  })
+  return normalizeApprovalExpiryDays(raw)
+}
+
 const APPROVAL_SERVICE_ERROR_NAME = 'CustomerPurchaseApprovalServiceError'
 
 /** Recognises a `customer_groups` approval-service error by its shape, never by `instanceof`. */
