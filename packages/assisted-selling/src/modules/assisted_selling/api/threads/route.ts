@@ -1,15 +1,13 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import type { EntityManager, EntityName } from '@mikro-orm/postgresql'
-import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
-import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { AssistedSellingThread } from '../../data/entities'
 import {
@@ -18,6 +16,7 @@ import {
 } from '../../data/validators'
 import { resolveStaffNames } from '../../lib/participants'
 import {
+  resolveCustomerNames,
   resolveStaffCaller,
   respondWithStaffRouteError,
   type StaffCaller,
@@ -40,29 +39,6 @@ export const metadata = {
 }
 
 type RouteContext = StaffRouteContext
-
-type CustomerNameRow = { id: string; tenantId: string; organizationId: string; deletedAt?: Date | null; displayName?: string | null }
-
-async function resolveCustomerNames(
-  container: AppContainer,
-  em: EntityManager,
-  tenantId: string,
-  decryptionOrganizationId: string | null,
-  customerIds: string[],
-  organizationIds: string[],
-): Promise<Map<string, string | null>> {
-  if (customerIds.length === 0 || organizationIds.length === 0) return new Map()
-  const customerEntity = tryResolve<EntityName<CustomerNameRow>>(container, 'CustomerEntity')
-  if (!customerEntity) return new Map()
-  const customers = await findWithDecryption(
-    em,
-    customerEntity,
-    { id: { $in: customerIds }, tenantId, organizationId: { $in: organizationIds }, deletedAt: null },
-    { fields: ['id', 'displayName'] },
-    { tenantId, organizationId: decryptionOrganizationId },
-  )
-  return new Map(customers.map((customer) => [customer.id, customer.displayName ?? null]))
-}
 
 function uniqueIds(values: Array<string | null | undefined>): string[] {
   return Array.from(new Set(values.filter((value): value is string => typeof value === 'string' && value.length > 0)))

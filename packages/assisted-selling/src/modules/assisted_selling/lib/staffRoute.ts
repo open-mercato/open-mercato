@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import type { EntityManager, EntityName } from '@mikro-orm/postgresql'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
@@ -58,4 +61,28 @@ export async function respondWithStaffRouteError(err: unknown, fallbackKey: stri
   logger.error(`${code} failed`, { err })
   getTelemetryRuntime()?.reportError(err, { module: 'assisted_selling', code })
   return NextResponse.json({ error: translate(fallbackKey) }, { status: 500 })
+}
+
+type CustomerNameRow = { id: string; tenantId: string; organizationId: string; deletedAt?: Date | null; displayName?: string | null }
+
+/** Customer display names through the soft-optional `CustomerEntity` DI token; absent → no names. */
+export async function resolveCustomerNames(
+  container: AppContainer,
+  em: EntityManager,
+  tenantId: string,
+  decryptionOrganizationId: string | null,
+  customerIds: string[],
+  organizationIds: string[],
+): Promise<Map<string, string | null>> {
+  if (customerIds.length === 0 || organizationIds.length === 0) return new Map()
+  const customerEntity = tryResolve<EntityName<CustomerNameRow>>(container, 'CustomerEntity')
+  if (!customerEntity) return new Map()
+  const customers = await findWithDecryption(
+    em,
+    customerEntity,
+    { id: { $in: customerIds }, tenantId, organizationId: { $in: organizationIds }, deletedAt: null },
+    { fields: ['id', 'displayName'] },
+    { tenantId, organizationId: decryptionOrganizationId },
+  )
+  return new Map(customers.map((customer) => [customer.id, customer.displayName ?? null]))
 }
