@@ -22,6 +22,10 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 }))
 
 type MockCrudFormProps = {
+  entityId?: string
+  injectionSpotId?: string
+  resourceKind?: string
+  resourceId?: string
   disableInitialFocus?: boolean
   readOnly?: boolean
   readOnlyOverlay?: React.ReactNode
@@ -35,7 +39,7 @@ type MockCrudFormProps = {
     description?: React.ReactNode
     component?: (props: { values?: Record<string, unknown> }) => React.ReactNode
   }>
-  onSubmit?: (values: Record<string, unknown>) => Promise<void>
+  onSubmit?: (values: Record<string, unknown>) => Promise<unknown>
 }
 
 let lastFormProps: MockCrudFormProps | null = null
@@ -514,5 +518,57 @@ describe('CustomerGroupTermsSection inherited terms on a child group', () => {
     expect(screen.getByTestId('customer-group-terms-inherited-minOrderValue').textContent).toBe(
       'Inherited: 0 (from Parent group)',
     )
+  })
+})
+
+describe('CustomerGroupTermsSection form extensibility wiring', () => {
+  const updateCrudMock = updateCrud as jest.Mock
+
+  beforeEach(() => {
+    updateCrudMock.mockReset()
+    updateCrudMock.mockResolvedValue({ result: { terms: storedTerms } })
+    lastFormProps = null
+  })
+
+  it('passes entityId, injectionSpotId, resourceKind, and resourceId to CrudForm', () => {
+    const { unmount } = renderSection(null, true)
+    fireEvent.click(screen.getByRole('button', { name: 'Set terms for this group' }))
+    expect(lastFormProps?.entityId).toBe('customer_groups:customer_group_terms')
+    expect(lastFormProps?.injectionSpotId).toBe('crud-form:customer_groups.customer_group_terms')
+    expect(lastFormProps?.resourceKind).toBe('customer_groups:customer_group_terms')
+    expect(lastFormProps?.resourceId).toBeUndefined()
+    expect(lastFormProps?.initialValues).toMatchObject({ groupId: 'group-1' })
+    expect(lastFormProps?.initialValues?.id).toBeUndefined()
+    unmount()
+
+    renderSection(storedTerms, true)
+    expect(lastFormProps?.entityId).toBe('customer_groups:customer_group_terms')
+    expect(lastFormProps?.injectionSpotId).toBe('crud-form:customer_groups.customer_group_terms')
+    expect(lastFormProps?.resourceKind).toBe('customer_groups:customer_group_terms')
+    expect(lastFormProps?.resourceId).toBe(storedTerms.id)
+    expect(lastFormProps?.initialValues).toMatchObject({ id: storedTerms.id, groupId: 'group-1' })
+  })
+
+  it('returns the saved resourceId from onSubmit and preserves hidden fields omitted from values', async () => {
+    const existingWithScope: CustomerGroupTermsDTO = {
+      ...storedTerms,
+      allowQuoteRequests: true,
+      termsCurrencyCode: 'EUR',
+      assortmentScope: { categoryIds: ['cat-1'], tagIds: ['tag-1'] },
+    }
+    renderSection(existingWithScope, true)
+    const parsed = lastFormProps?.schema?.safeParse({
+      paymentTermsDays: 60,
+      categoryIds: ['cat-2'],
+    })
+    expect(parsed?.success).toBe(true)
+    const result = await lastFormProps?.onSubmit?.(parsed?.data ?? {})
+    expect(result).toEqual({ resourceId: storedTerms.id })
+    await waitFor(() => expect(updateCrudMock).toHaveBeenCalledTimes(1))
+    const payload = updateCrudMock.mock.calls[0][1] as Record<string, unknown>
+    expect(payload.paymentTermsDays).toBe(60)
+    expect(Object.prototype.hasOwnProperty.call(payload, 'allowQuoteRequests')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(payload, 'termsCurrencyCode')).toBe(false)
+    expect(payload.assortmentScope).toEqual({ categoryIds: ['cat-2'], tagIds: ['tag-1'] })
   })
 })
