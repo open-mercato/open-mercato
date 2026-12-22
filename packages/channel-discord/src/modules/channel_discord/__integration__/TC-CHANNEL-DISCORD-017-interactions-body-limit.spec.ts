@@ -130,7 +130,7 @@ async function sendRawHttpPost(
     const req = http.request(
       {
         hostname: url.hostname,
-        port: Number(url.port) || 80,
+        port: Number(url.port) || (url.protocol === 'https:' ? 443 : 80),
         path: `${url.pathname}${url.search}`,
         method: 'POST',
         headers: requestHeaders,
@@ -163,6 +163,11 @@ async function sendRawHttpPost(
           if (settled) return
           settled = true
           reject(err)
+        })
+        res.on('close', () => {
+          if (settled || res.complete) return
+          settled = true
+          reject(new Error(`[internal] HTTP response closed before completing for ${targetUrl}`))
         })
       },
     )
@@ -436,17 +441,22 @@ test.describe('TC-CHANNEL-DISCORD-017: signed interactions body-limit HTTP harde
         try {
           if (orgId) {
             await deleteIntegrationCredentialsInDb(orgId)
-            await withClient(async (client) => {
-              await client.query(
-                'delete from encryption_maps where tenant_id = $1 and organization_id = $2',
-                [tenantId, orgId],
-              )
-            })
           }
         } finally {
-          await deleteUserIfExists(request, superadminToken, operatorId)
-          await deleteRoleIfExists(request, superadminToken, roleId)
-          await deleteOrganizationIfExists(request, superadminToken, orgId)
+          try {
+            if (orgId) {
+              await withClient(async (client) => {
+                await client.query(
+                  'delete from encryption_maps where tenant_id = $1 and organization_id = $2',
+                  [tenantId, orgId],
+                )
+              })
+            }
+          } finally {
+            await deleteUserIfExists(request, superadminToken, operatorId)
+            await deleteRoleIfExists(request, superadminToken, roleId)
+            await deleteOrganizationIfExists(request, superadminToken, orgId)
+          }
         }
       }
     }

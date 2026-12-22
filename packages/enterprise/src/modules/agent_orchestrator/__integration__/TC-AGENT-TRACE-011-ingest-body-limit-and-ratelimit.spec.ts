@@ -161,7 +161,7 @@ async function sendRawHttpPost(
     const req = http.request(
       {
         hostname: url.hostname,
-        port: Number(url.port) || 80,
+        port: Number(url.port) || (url.protocol === 'https:' ? 443 : 80),
         path: `${url.pathname}${url.search}`,
         method: 'POST',
         headers: requestHeaders,
@@ -194,6 +194,11 @@ async function sendRawHttpPost(
           if (settled) return
           settled = true
           reject(err)
+        })
+        res.on('close', () => {
+          if (settled || res.complete) return
+          settled = true
+          reject(new Error(`[internal] HTTP response closed before completing for ${targetUrl}`))
         })
       },
     )
@@ -254,9 +259,12 @@ test.describe('TC-AGENT-TRACE-011: signed trace ingest body-limit and rate-limit
 
   test('enforces exact/overflow multibyte caps, live chunked bounds, HMAC/body/limiter precedence, and scoped DB persistence', async ({
     request,
-  }) => {
+  }, testInfo) => {
     test.slow()
     if (!app) throw new Error('[internal] isolated app instance did not start')
+
+    const retryIpOffset = (testInfo.retry % 10) * 20
+    const clientIpFor = (slot: number) => `198.51.100.${10 + retryIpOffset + slot}`
 
     const superadminToken = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenContext(superadminToken)
@@ -301,7 +309,7 @@ test.describe('TC-AGENT-TRACE-011: signed trace ingest body-limit and rate-limit
 
       const firstIngest = await sendRawHttpPost(targetUrl, {
         rawBody: declaredExactBody,
-        headers: buildSignedTraceHeaders(scope, declaredExactBody, { clientIp: '198.51.100.11' }),
+        headers: buildSignedTraceHeaders(scope, declaredExactBody, { clientIp: clientIpFor(1) }),
         mode: 'content-length',
       })
       expect(firstIngest.status, firstIngest.text).toBe(202)
@@ -322,7 +330,7 @@ test.describe('TC-AGENT-TRACE-011: signed trace ingest body-limit and rate-limit
 
       const replayIngest = await sendRawHttpPost(targetUrl, {
         rawBody: declaredExactBody,
-        headers: buildSignedTraceHeaders(scope, declaredExactBody, { clientIp: '198.51.100.11' }),
+        headers: buildSignedTraceHeaders(scope, declaredExactBody, { clientIp: clientIpFor(1) }),
         mode: 'content-length',
       })
       expect(replayIngest.status, replayIngest.text).toBe(202)
@@ -354,7 +362,7 @@ test.describe('TC-AGENT-TRACE-011: signed trace ingest body-limit and rate-limit
       const chunkedExactBody = buildMultibyteTraceBody(chunkedRunKey, CONFIGURED_LIMIT_BYTES)
       const chunkedIngest = await sendRawHttpPost(targetUrl, {
         rawBody: chunkedExactBody,
-        headers: buildSignedTraceHeaders(scope, chunkedExactBody, { clientIp: '198.51.100.12' }),
+        headers: buildSignedTraceHeaders(scope, chunkedExactBody, { clientIp: clientIpFor(2) }),
         mode: 'chunked',
       })
       expect(chunkedIngest.status, chunkedIngest.text).toBe(202)
@@ -367,7 +375,7 @@ test.describe('TC-AGENT-TRACE-011: signed trace ingest body-limit and rate-limit
       const overflowDeclaredBody = buildMultibyteTraceBody(overflowDeclaredKey, CONFIGURED_LIMIT_BYTES + 1)
       const overflowDeclaredRes = await sendRawHttpPost(targetUrl, {
         rawBody: overflowDeclaredBody,
-        headers: buildSignedTraceHeaders(scope, overflowDeclaredBody, { clientIp: '198.51.100.13' }),
+        headers: buildSignedTraceHeaders(scope, overflowDeclaredBody, { clientIp: clientIpFor(3) }),
         mode: 'content-length',
       })
       expect(overflowDeclaredRes.status, 'declared 1025B overflow must return 413').toBe(413)
@@ -377,7 +385,7 @@ test.describe('TC-AGENT-TRACE-011: signed trace ingest body-limit and rate-limit
       const overflowChunkedBody = buildMultibyteTraceBody(overflowChunkedKey, CONFIGURED_LIMIT_BYTES + 1)
       const overflowChunkedRes = await sendRawHttpPost(targetUrl, {
         rawBody: overflowChunkedBody,
-        headers: buildSignedTraceHeaders(scope, overflowChunkedBody, { clientIp: '198.51.100.13' }),
+        headers: buildSignedTraceHeaders(scope, overflowChunkedBody, { clientIp: clientIpFor(3) }),
         mode: 'chunked',
       })
       expect(overflowChunkedRes.status, 'chunked 1025B overflow must return 413').toBe(413)
@@ -389,7 +397,7 @@ test.describe('TC-AGENT-TRACE-011: signed trace ingest body-limit and rate-limit
       for (const mode of ['content-length', 'chunked'] as const) {
         const res = await sendRawHttpPost(targetUrl, {
           rawBody: oversizedUnsignedBody,
-          headers: { 'x-forwarded-for': '198.51.100.14' },
+          headers: { 'x-forwarded-for': clientIpFor(4) },
           mode,
         })
         expect(res.status, `oversized unsigned (${mode}) must return 413 before HMAC 401`).toBe(413)
@@ -401,7 +409,7 @@ test.describe('TC-AGENT-TRACE-011: signed trace ingest body-limit and rate-limit
       const tamperedRes = await sendRawHttpPost(targetUrl, {
         rawBody: tamperedBody,
         headers: buildSignedTraceHeaders(scope, tamperedBody, {
-          clientIp: '198.51.100.15',
+          clientIp: clientIpFor(5),
           tamperSignature: true,
         }),
         mode: 'content-length',
@@ -414,7 +422,7 @@ test.describe('TC-AGENT-TRACE-011: signed trace ingest body-limit and rate-limit
       const unsignedSmallRes = await sendRawHttpPost(targetUrl, {
         rawBody: unsignedSmallBody,
         headers: {
-          'x-forwarded-for': '198.51.100.15',
+          'x-forwarded-for': clientIpFor(5),
           [TRACE_INGEST_HEADERS.tenant]: scope.tenantId,
           [TRACE_INGEST_HEADERS.organization]: scope.organizationId,
         },
@@ -424,7 +432,7 @@ test.describe('TC-AGENT-TRACE-011: signed trace ingest body-limit and rate-limit
       expect(unsignedSmallRes.json).toEqual({ error: 'Trace ingest verification failed' })
 
       // 5. Real configured rate limiter precedes both body cap (413) and HMAC (401).
-      const rateLimitedIp = '198.51.100.99'
+      const rateLimitedIp = clientIpFor(9)
       for (let attempt = 0; attempt < CONFIGURED_RATE_LIMIT_POINTS; attempt += 1) {
         const probeBody = buildMultibyteTraceBody(`trace-rl-probe-${attempt}-${stamp}`)
         const probeRes = await sendRawHttpPost(targetUrl, {
