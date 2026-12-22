@@ -155,7 +155,7 @@ export function parseReportPreview(payload: unknown): ReportPreview | null {
     showRates: row.showRates === true,
     projects: Array.isArray(row.projects)
       ? row.projects
-          .map((entry) => {
+          .map((entry): PreviewProjectRow | null => {
             if (!entry || typeof entry !== 'object') return null
             const project = entry as Record<string, unknown>
             const id = readString(project.id)
