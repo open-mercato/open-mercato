@@ -254,6 +254,7 @@ jest.mock('#generated/entities.ids.generated', () => ({
   E: { sales: { sales_payment: 'sales:sales_payment', sales_return: 'sales:sales_return' } },
 }))
 
+let crudFormMountCount = 0
 let capturedCrudFormProps: {
   formId?: string
   resourceKind?: string
@@ -265,6 +266,9 @@ let capturedCrudFormProps: {
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   CrudForm: (props: typeof capturedCrudFormProps) => {
     capturedCrudFormProps = props
+    React.useEffect(() => {
+      crudFormMountCount += 1
+    }, [])
     return <form id={props?.formId} />
   },
 }))
@@ -345,6 +349,7 @@ describe('sales document tab lock & version synchronization (#14013)', () => {
     jest.clearAllMocks()
     scopedHeaders = {}
     recordedScopedHeaders.length = 0
+    crudFormMountCount = 0
     capturedCrudFormProps = null
     capturedAdjustmentSubmit = null
     capturedLineSaved = null
@@ -567,6 +572,60 @@ describe('sales document tab lock & version synchronization (#14013)', () => {
     })
     expect(onSaved).toHaveBeenCalledTimes(1)
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('PaymentDialog does not remount CrudForm when lookup options finish loading asynchronously', async () => {
+    let resolveMethods: ((value: unknown) => void) | null = null
+    let resolvePaymentStatuses: ((value: unknown) => void) | null = null
+    let resolveOrderStatuses: ((value: unknown) => void) | null = null
+
+    mockApiCall.mockImplementation((url: string) => {
+      if (url.startsWith('/api/sales/payment-methods')) {
+        return new Promise((resolve) => {
+          resolveMethods = resolve
+        })
+      }
+      if (url.startsWith('/api/sales/payment-statuses')) {
+        return new Promise((resolve) => {
+          resolvePaymentStatuses = resolve
+        })
+      }
+      if (url.startsWith('/api/sales/order-statuses')) {
+        return new Promise((resolve) => {
+          resolveOrderStatuses = resolve
+        })
+      }
+      return Promise.resolve({ ok: true, result: { items: [] } })
+    })
+
+    render(
+      <PaymentDialog
+        open
+        mode="create"
+        currencyCode="PLN"
+        orderId={ORDER_ID}
+        organizationId="org-1"
+        tenantId="tenant-1"
+        documentUpdatedAt={V1}
+        onOpenChange={jest.fn()}
+        onSaved={jest.fn().mockResolvedValue(undefined)}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(resolveMethods).not.toBeNull()
+      expect(resolvePaymentStatuses).not.toBeNull()
+      expect(resolveOrderStatuses).not.toBeNull()
+    })
+    const mountsBeforeLookups = crudFormMountCount
+
+    await act(async () => {
+      resolveMethods?.({ ok: true, result: { items: [{ id: 'pm-1', name: 'Card', code: 'card' }] } })
+      resolvePaymentStatuses?.({ ok: true, result: { items: [{ id: 'ps-1', value: 'paid', label: 'Paid' }] } })
+      resolveOrderStatuses?.({ ok: true, result: { items: [{ id: 'os-1', value: 'paid', label: 'Paid' }] } })
+    })
+
+    expect(crudFormMountCount).toBe(mountsBeforeLookups)
   })
 
   it('PaymentsSection registers canonical record-lock:sales.order:<id> guard context', async () => {

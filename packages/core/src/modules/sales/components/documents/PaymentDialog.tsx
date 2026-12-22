@@ -94,6 +94,7 @@ export function PaymentDialog({
   const t = useT()
   const locale = useLocale()
   const dialogContentRef = React.useRef<HTMLDivElement | null>(null)
+  const initializedDialogKeyRef = React.useRef<string | null>(null)
   const lastSavedTotalsRef = React.useRef<PaymentTotals | null>(null)
   const [formResetKey, setFormResetKey] = React.useState(0)
   const [paymentMethods, setPaymentMethods] = React.useState<PaymentMethodOption[]>([])
@@ -278,7 +279,13 @@ export function PaymentDialog({
   }, [])
 
   React.useEffect(() => {
-    if (!open) return
+    if (!open) {
+      initializedDialogKeyRef.current = null
+      return
+    }
+    const dialogKey = `${orderId}:${mode}:${payment?.id ?? 'new'}`
+    if (initializedDialogKeyRef.current === dialogKey) return
+    initializedDialogKeyRef.current = dialogKey
     setFormResetKey((prev) => prev + 1)
     if (!paymentMethods.length) {
       void loadPaymentMethods()
@@ -298,6 +305,7 @@ export function PaymentDialog({
     loadPaymentMethods,
     mode,
     open,
+    orderId,
     payment?.id,
     paymentStatuses.length,
     paymentMethods.length,
@@ -615,7 +623,6 @@ export function PaymentDialog({
               await onSaved(lastSavedTotalsRef.current)
             }
             lastSavedTotalsRef.current = null
-            setFormResetKey((prev) => prev + 1)
             onOpenChange(false)
           }}
           loadingMessage={t('sales.documents.payments.loading', 'Loading payments…')}
