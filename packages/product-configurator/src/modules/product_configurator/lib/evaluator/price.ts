@@ -1,10 +1,16 @@
+import {
+  addMoney,
+  multiplyMoney,
+  restoreMoney,
+  roundMoney,
+  zeroMoney,
+  type MoneyRounding,
+} from '@open-mercato/shared/lib/money'
 import { hashConfiguration } from '../hash'
 import {
   canonicalDecimal,
-  formatScaled,
   PRICE_SCALE,
   QUANTITY_SCALE,
-  rescale,
   toScaled,
   toScaledExact,
 } from '../money'
@@ -27,8 +33,13 @@ export function totalQuantitiesBySku(bom: readonly StructureBomLine[]): SkuQuant
 
 export function evaluatePrice(input: PriceInput): PriceResult {
   const { structure, unitPrices, currencyExponent } = input
-  const lineScale = PRICE_SCALE + QUANTITY_SCALE
-  let netPrice = 0n
+  const currency = restoreMoney({
+    amount: '0',
+    currencyCode: structure.currencyCode,
+    currencyDecimalPlaces: currencyExponent,
+  }).currency
+  const rounding: MoneyRounding = { decimalPlaces: currencyExponent, mode: 'halfUp' }
+  let netPrice = zeroMoney(currency)
   const bom: PricedBomLine[] = []
   const hashedBom: { sku: string; quantity: string; unitPrice: string; total: string }[] = []
 
@@ -40,20 +51,29 @@ export function evaluatePrice(input: PriceInput): PriceResult {
       missing.add(line.sku)
       continue
     }
-    const unitPrice = toScaledExact(rawUnitPrice, PRICE_SCALE)
-    const quantity = toScaledExact(line.quantity, QUANTITY_SCALE)
-    const total = rescale(unitPrice * quantity, lineScale, currencyExponent)
-    netPrice += total
+    const unitPriceScaled = toScaledExact(rawUnitPrice, PRICE_SCALE)
+    const quantityScaled = toScaledExact(line.quantity, QUANTITY_SCALE)
+    const unitMoney = restoreMoney({
+      amount: canonicalDecimal(unitPriceScaled, PRICE_SCALE),
+      currencyCode: structure.currencyCode,
+      currencyDecimalPlaces: currencyExponent,
+    })
+    const lineTotalMoney = roundMoney(
+      multiplyMoney(unitMoney, canonicalDecimal(quantityScaled, QUANTITY_SCALE)),
+      rounding,
+    )
+    const totalScaled = toScaledExact(lineTotalMoney.amount.toFixed(currencyExponent), currencyExponent)
+    netPrice = addMoney(netPrice, lineTotalMoney)
     bom.push({
       ...line,
-      unitPrice: canonicalDecimal(unitPrice, PRICE_SCALE),
-      total: formatScaled(total, currencyExponent),
+      unitPrice: canonicalDecimal(unitPriceScaled, PRICE_SCALE),
+      total: lineTotalMoney.amount.toFixed(currencyExponent),
     })
     hashedBom.push({
       sku: line.sku,
-      quantity: quantity.toString(),
-      unitPrice: unitPrice.toString(),
-      total: total.toString(),
+      quantity: quantityScaled.toString(),
+      unitPrice: unitPriceScaled.toString(),
+      total: totalScaled.toString(),
     })
   }
 
@@ -69,7 +89,7 @@ export function evaluatePrice(input: PriceInput): PriceResult {
     currencyExponent,
     bom,
     skuQuantities: totalQuantitiesBySku(structure.bom),
-    netPrice: formatScaled(netPrice, currencyExponent),
+    netPrice: netPrice.amount.toFixed(currencyExponent),
     hash: hashConfiguration({
       modelVersionId: structure.modelVersionId,
       modelVersionHash: structure.modelVersionHash,

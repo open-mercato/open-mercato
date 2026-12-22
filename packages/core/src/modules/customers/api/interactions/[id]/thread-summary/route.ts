@@ -11,7 +11,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveSupportedLocalesForRequest } from '@open-mercato/shared/lib/i18n/locale-registry'
-import { detectLocale } from '@open-mercato/shared/lib/i18n/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
@@ -97,8 +97,8 @@ const ANCHOR_FIELDS = [
   'interactionType',
 ] as const
 
-function notFound(): Response {
-  return NextResponse.json({ error: 'Email not found' }, { status: 404 })
+async function notFound(translate: (key: string, fallback?: string) => string): Promise<Response> {
+  return NextResponse.json({ error: translate('customers.emailSummary.errors.notFound', 'Email not found') }, { status: 404 })
 }
 
 const EMAIL_CONTENT_PROBE = 'readable'
@@ -135,17 +135,23 @@ function reportStoreFailure(shape: { code: string | null; reason: string | null;
 }
 
 export async function POST(req: Request, context: RouteContext): Promise<Response> {
+  const { translate, locale: resolvedLocale } = await resolveTranslations({
+    supportedLocales: await resolveSupportedLocalesForRequest(),
+  })
   const { id } = await context.params
   if (!z.string().uuid().safeParse(id).success) {
-    return NextResponse.json({ error: 'Invalid interaction id' }, { status: 400 })
+    return NextResponse.json(
+      { error: translate('customers.emailSummary.errors.invalidInteractionId', 'Invalid interaction id') },
+      { status: 400 },
+    )
   }
 
   const auth = context.auth !== undefined ? context.auth : await getAuthFromRequest(req)
   if (!auth?.sub || !auth?.tenantId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: translate('customers.emailSummary.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
   if (auth.isApiKey) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    return NextResponse.json({ error: translate('customers.emailSummary.errors.apiKeyForbidden', 'Forbidden') }, { status: 403 })
   }
   const tenantId = auth.tenantId
   const viewerUserId = auth.sub
@@ -164,21 +170,21 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     { fields: ANCHOR_FIELDS },
     { tenantId, organizationId: resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null },
   )) as AnchorInteraction | null
-  if (!interaction) return notFound()
+  if (!interaction) return notFound(translate)
 
   const organizationId = interaction.organizationId ?? null
   const entityId = interaction.entity?.id ?? null
   const externalMessageId = interaction.externalMessageId ?? null
-  if (!organizationId || !entityId || !externalMessageId) return notFound()
-  if (!isOrganizationReadAccessAllowed({ scope: organizationScope, auth, organizationId })) return notFound()
+  if (!organizationId || !entityId || !externalMessageId) return notFound(translate)
+  if (!isOrganizationReadAccessAllowed({ scope: organizationScope, auth, organizationId })) return notFound(translate)
 
   const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
   const [interactionReadable, entityReadable] = await Promise.all([
     recordAccess.canRead(E.customers.customer_interaction, id),
     recordAccess.canRead(E.customers.customer_entity, entityId),
   ])
-  if (!interactionReadable || !entityReadable) return notFound()
-  if (!(await mayReadEmailContent(recordAccess))) return notFound()
+  if (!interactionReadable || !entityReadable) return notFound(translate)
+  if (!(await mayReadEmailContent(recordAccess))) return notFound(translate)
 
   const dataScope = { tenantId, organizationId }
   const [sharedConversations, sharedChannelIds] = await Promise.all([
@@ -195,7 +201,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     channelId: interaction.channelId,
     sharedChannelIds,
   })
-  if (anchorHidden) return notFound()
+  if (anchorHidden) return notFound(translate)
 
   const membership = await resolveEmailThreadMembership(em, {
     anchor: { entityId, externalMessageId },
@@ -209,13 +215,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     windowSize: EMAIL_THREAD_SUMMARY_WINDOW_SIZE,
   })
   if (!membership.ok) {
-    if (membership.reason === 'not_found') return notFound()
+    if (membership.reason === 'not_found') return notFound(translate)
     return refusal('unavailable')
   }
   if (membership.window.length === 0) return refusal('empty')
 
   const messageSetDigest = computeMessageSetDigest(membership.window)
-  const locale = await detectLocale({ supportedLocales: await resolveSupportedLocalesForRequest() })
+  const locale = resolvedLocale
   const summaryKey = {
     tenantId,
     organizationId,

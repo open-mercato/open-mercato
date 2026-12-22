@@ -8,7 +8,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { ConfigurationModelVersion } from '../../data/entities'
 import { modelVersionsQuerySchema } from '../../data/validators'
 import { findLiveModel, modelNotFound } from '../../commands/shared'
-import { resolveRouteContext, routeErrorResponse } from '../helpers'
+import { resolveRouteContext, routeErrorResponse, type RouteHandlerContext } from '../helpers'
 import { errorResponseSchema, opaqueDefinitionSchema, productConfiguratorTag, validationReportSchema } from '../openapi'
 
 export const metadata = {
@@ -28,9 +28,9 @@ async function versionNotFound(): Promise<CrudHttpError> {
   })
 }
 
-export async function GET(req: Request): Promise<Response> {
+export async function GET(req: Request, routeCtx?: RouteHandlerContext): Promise<Response> {
   try {
-    const context = await resolveRouteContext(req)
+    const context = await resolveRouteContext(req, routeCtx)
     if (context instanceof Response) return context
     const params = Object.fromEntries(new URL(req.url).searchParams)
     const query = modelVersionsQuerySchema.parse(params)

@@ -6,16 +6,16 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { modelIdSchema, type ModelIdInput } from '../../../data/validators'
 import { MODEL_GUARD_RESOURCE_KIND } from '../../../commands/shared'
 import type { ModelPublishResult } from '../../../commands/models'
-import { readJsonObject, resolveRouteContext, routeErrorResponse } from '../../helpers'
+import { readJsonObject, resolveRouteContext, routeErrorResponse, type RouteHandlerContext } from '../../helpers'
 import { errorResponseSchema, productConfiguratorTag, validationReportSchema } from '../../openapi'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['product_configurator.models.manage', 'catalog.products.view'] },
 }
 
-export async function POST(req: Request): Promise<Response> {
+export async function POST(req: Request, routeCtx?: RouteHandlerContext): Promise<Response> {
   try {
-    const context = await resolveRouteContext(req)
+    const context = await resolveRouteContext(req, routeCtx)
     if (context instanceof Response) return context
     const input = modelIdSchema.parse(await readJsonObject(req))
     const guard = await runRouteMutationGuards({

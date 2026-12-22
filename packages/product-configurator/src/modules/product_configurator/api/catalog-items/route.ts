@@ -6,7 +6,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { CATALOG_ITEMS_MAX_SKUS, catalogItemsQuerySchema } from '../../data/validators'
-import { resolveRouteContext, routeErrorResponse } from '../helpers'
+import { resolveRouteContext, routeErrorResponse, type RouteHandlerContext } from '../helpers'
 import { errorResponseSchema, productConfiguratorTag } from '../openapi'
 
 export const metadata = {
@@ -16,9 +16,9 @@ export const metadata = {
   },
 }
 
-export async function GET(req: Request): Promise<Response> {
+export async function GET(req: Request, routeCtx?: RouteHandlerContext): Promise<Response> {
   try {
-    const context = await resolveRouteContext(req)
+    const context = await resolveRouteContext(req, routeCtx)
     if (context instanceof Response) return context
     const { skus } = catalogItemsQuerySchema.parse({ skus: new URL(req.url).searchParams.get('skus') ?? '' })
     if (skus.length > CATALOG_ITEMS_MAX_SKUS) {

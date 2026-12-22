@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
+import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -14,6 +15,11 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ModelScope } from '../commands/shared'
 
 const logger = createLogger('product_configurator.api')
+
+export type RouteHandlerContext = {
+  auth?: AuthContext | null
+  container?: AppContainer | null
+}
 
 export type RouteContext = {
   ctx: CommandRuntimeContext
@@ -24,14 +30,18 @@ export type RouteContext = {
 /**
  * Custom routes act on one organization. "All organizations" (no single selected organization)
  * answers 400 `organization_scope_required`, never 401, so the client does not loop on refresh.
+ * Reuses the dispatcher's auth and request-scoped container when present.
  */
-export async function resolveRouteContext(req: Request): Promise<RouteContext | Response> {
-  const container = await createRequestContainer()
-  const rawAuth = await getAuthFromRequest(req)
+export async function resolveRouteContext(
+  req: Request,
+  routeCtx?: RouteHandlerContext,
+): Promise<RouteContext | Response> {
+  const rawAuth = routeCtx?.auth !== undefined ? routeCtx.auth : await getAuthFromRequest(req)
   if (!rawAuth?.sub || (rawAuth.tenantId && !z.string().uuid().safeParse(rawAuth.tenantId).success)) {
     const { translate } = await resolveTranslations()
     return NextResponse.json({ error: translate('product_configurator.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
+  const container = routeCtx?.container ?? (getRequestScopeContainer() as AppContainer | null) ?? (await createRequestContainer())
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth: rawAuth, request: req })
   const tenantId = organizationScope.tenantId ?? rawAuth.tenantId ?? null
   const organizationId = organizationScope.selectionRejected ? null : (organizationScope.selectedId ?? null)

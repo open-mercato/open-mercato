@@ -4,7 +4,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { modelIdSchema } from '../../../data/validators'
 import { findLiveModel, modelNotFound } from '../../../commands/shared'
 import { validateModelDraft } from '../../../lib/modelValidation'
-import { readJsonObject, resolveRouteContext, routeErrorResponse } from '../../helpers'
+import { readJsonObject, resolveRouteContext, routeErrorResponse, type RouteHandlerContext } from '../../helpers'
 import { errorResponseSchema, productConfiguratorTag, validationReportSchema } from '../../openapi'
 
 export const metadata = {
@@ -12,9 +12,9 @@ export const metadata = {
 }
 
 /** Runs the publication checks on the saved draft. Read-only, so no mutation guards run. */
-export async function POST(req: Request): Promise<Response> {
+export async function POST(req: Request, routeCtx?: RouteHandlerContext): Promise<Response> {
   try {
-    const context = await resolveRouteContext(req)
+    const context = await resolveRouteContext(req, routeCtx)
     if (context instanceof Response) return context
     const { id } = modelIdSchema.parse(await readJsonObject(req))
     const em = (context.ctx.container.resolve('em') as EntityManager).fork()
