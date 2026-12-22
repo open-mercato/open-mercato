@@ -21,7 +21,7 @@
 | 1 | 1.3 | checkout plumbing: payment_method_unavailable, select schemas, Money view shapes, invalidation_reason column, async buildInput | inline | done | 4a14857a67 |
 | 1 | 1.4 | checkout lib/deliveryPricing.ts and lib/promotionsDeliveryEvaluation.ts | inline | done | 493983437d |
 | 1 | 1.5 | GET delivery-options gains costGross and deliveryDiscount | inline | done | f3bf6bd86f |
-| 2 | 2.1 | POST /sessions/current/delivery through checkout.session.update | inline | todo | — |
+| 2 | 2.1 | POST /sessions/current/delivery through checkout.session.update | inline | done | 0ebca597e4 |
 | 2 | 2.2 | §5.2 invalidation: address change, cart change on GET, review entry re-pricing | inline | todo | — |
 | 2 | 2.3 | Payment methods listing and POST /sessions/current/payment | inline | todo | — |
 | 2 | 2.4 | Guards, generate and the upgrade-notes fragment | inline | todo | — |

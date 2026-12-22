@@ -3,7 +3,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import {
+  buildOptimisticLockConflictBody,
+  enforceCommandOptimisticLockWithGuards,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   CheckoutSession,
@@ -16,6 +19,7 @@ import { assertCartCheckoutViewAvailable, canBuyerAccessCart, readCartCheckoutVi
 import { assertCartReadyForCheckout } from '../lib/cartSessionConsistency'
 import { emitAfterCommit, writeSessionEvent, type PendingCheckoutEvent } from '../lib/sessionEvents'
 import { assertValidCheckoutSessionTransition } from '../lib/session-status-machine'
+import type { StoredQuotedTotals, StoredShippingMethod } from '../lib/sessionView'
 import { validateStepMove } from '../lib/sessionSteps'
 import { generateCheckoutSessionToken } from '../lib/sessionToken'
 
@@ -299,11 +303,21 @@ const createSessionCommand: CommandHandler<CheckoutSessionCreateCommandInput, Ch
   },
 }
 
+/** A delivery selection priced by the route before the row lock (§5.3, §5.4). */
+export type CheckoutSessionDeliverySelection = {
+  shippingMethod: StoredShippingMethod
+  quotedTotals: StoredQuotedTotals | null
+  /** The session `updatedAt` the route priced against; another write in between answers `409`. */
+  pricedAgainstUpdatedAt: string
+}
+
 export type CheckoutSessionUpdateCommandInput = SessionScope & {
   sessionId: string
   patch: CheckoutSessionUpdateInput
   /** Navigation of `POST /sessions/current/step` (§5.2); not part of the PATCH body. */
   step?: CheckoutSessionStep
+  /** `POST /sessions/current/delivery`: the selected method and its quoted totals. */
+  delivery?: CheckoutSessionDeliverySelection
 }
 
 export type CheckoutSessionUpdateResult = { session: CheckoutSession }
@@ -345,6 +359,27 @@ function applySessionPatch(session: CheckoutSession, patch: CheckoutSessionUpdat
   return changedKeys
 }
 
+function toIsoVersion(value: Date | string | null | undefined): string | null {
+  if (!value) return null
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
+/** A figure computed outside the row lock is stored only when no write landed since (§5.4, C20). */
+function assertPricedAgainstCurrent(row: CheckoutSession, pricedAgainstUpdatedAt: string | undefined): void {
+  if (pricedAgainstUpdatedAt === undefined) return
+  const current = toIsoVersion(row.updatedAt)
+  const expected = toIsoVersion(pricedAgainstUpdatedAt)
+  if (current === null || current === expected) return
+  throw new CrudHttpError(409, buildOptimisticLockConflictBody(current, expected ?? pricedAgainstUpdatedAt))
+}
+
+function applyDeliverySelection(row: CheckoutSession, delivery: CheckoutSessionDeliverySelection): void {
+  row.shippingMethod = delivery.shippingMethod
+  row.quotedTotals = delivery.quotedTotals
+  row.invalidationReason = null
+}
+
 function stepsIncompleteError(steps: CheckoutSessionStep[]): CrudHttpError {
   return new CrudHttpError(422, {
     error: '[internal] a checkout step before the target is incomplete',
@@ -355,7 +390,8 @@ function stepsIncompleteError(steps: CheckoutSessionStep[]): CrudHttpError {
 
 /**
  * Contact, addresses, consent and terms of an `open` session (§9.3 `PATCH /sessions/current`),
- * and step navigation (`POST /sessions/current/step`, §5.2). Token resolution and the live-cart
+ * step navigation (`POST /sessions/current/step`, §5.2) and the delivery selection
+ * (`POST /sessions/current/delivery`, §5.3). Token resolution and the live-cart
  * binding (§9.0) run in the route before this command.
  */
 const updateSessionCommand: CommandHandler<CheckoutSessionUpdateCommandInput, CheckoutSessionUpdateResult> = {
@@ -382,7 +418,9 @@ const updateSessionCommand: CommandHandler<CheckoutSessionUpdateCommandInput, Ch
         current: row.updatedAt ?? null,
         request: ctx.request ?? null,
       })
+      assertPricedAgainstCurrent(row, input.delivery?.pricedAgainstUpdatedAt)
       const changedKeys = applySessionPatch(row, input.patch)
+      if (input.delivery) applyDeliverySelection(row, input.delivery)
       const fromStep = row.step
       const toStep = input.step
       if (toStep !== undefined) {
@@ -391,8 +429,30 @@ const updateSessionCommand: CommandHandler<CheckoutSessionUpdateCommandInput, Ch
       }
       const stepChanged = toStep !== undefined && toStep !== fromStep
       if (stepChanged) row.step = toStep
-      if (changedKeys.length === 0 && !stepChanged) return row
+      if (changedKeys.length === 0 && !stepChanged && !input.delivery) return row
       await tx.flush()
+      if (input.delivery) {
+        await writeSessionEvent(tx, {
+          ...scope,
+          sessionId: row.id,
+          kind: 'rate_quoted',
+          actor: 'buyer',
+          payload: {
+            deliveryMethodCode: input.delivery.shippingMethod.deliveryMethodCode,
+            source: input.delivery.shippingMethod.source,
+          },
+        })
+        const promotionIds = input.delivery.quotedTotals?.appliedPromotionIds ?? []
+        if (promotionIds.length > 0) {
+          await writeSessionEvent(tx, {
+            ...scope,
+            sessionId: row.id,
+            kind: 'promotions_evaluated',
+            actor: 'system',
+            payload: { promotionIds },
+          })
+        }
+      }
       if (changedKeys.length > 0) {
         await writeSessionEvent(tx, {
           ...scope,

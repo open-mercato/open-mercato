@@ -7,6 +7,7 @@ import { openApi as stepOpenApi } from '../current/step/route'
 import { openApi as cancelOpenApi } from '../current/cancel/route'
 import { openApi as detailOpenApi } from '../[id]/route'
 import { openApi as deliveryOptionsOpenApi } from '../current/delivery-options/route'
+import { openApi as deliveryOpenApi } from '../current/delivery/route'
 
 type Operation = { responses: Record<string, { description?: string }> }
 
@@ -27,6 +28,7 @@ describe('checkout session buyer routes document their refusals', () => {
     { name: 'PATCH /current', doc: currentOpenApi, path: '/api/checkout/sessions/current', method: 'PATCH' as const, success: '200', extra: [] },
     { name: 'POST /current/step', doc: stepOpenApi, path: '/api/checkout/sessions/current/step', method: 'POST' as const, success: '200', extra: ['422'] },
     { name: 'POST /current/cancel', doc: cancelOpenApi, path: '/api/checkout/sessions/current/cancel', method: 'POST' as const, success: '200', extra: [] },
+    { name: 'POST /current/delivery', doc: deliveryOpenApi, path: '/api/checkout/sessions/current/delivery', method: 'POST' as const, success: '200', extra: ['422'] },
   ])('$name lists 400, 404, 409, 429 and 503', ({ doc, path, method, success, extra }) => {
     const operation = operationFor(doc, path, method)
     for (const status of [success, '400', '404', '409', '429', '503', ...extra]) {

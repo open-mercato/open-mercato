@@ -26,6 +26,11 @@ jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
   runRouteMutationGuards: (...args: unknown[]) => mockRunRouteMutationGuards(...args),
 }))
 
+const mockResolveSessionDeliveryOptions = jest.fn()
+jest.mock('../../../lib/sessionDeliveryOptions', () => ({
+  resolveSessionDeliveryOptions: (...args: unknown[]) => mockResolveSessionDeliveryOptions(...args),
+}))
+
 type Row = Record<string, unknown>
 let sessions: Row[] = []
 
@@ -34,12 +39,15 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
     sessions.find((row) => Object.entries(where).every(([key, value]) => (key === 'deletedAt' ? row.deletedAt == null : row[key] === value))) ?? null,
 }))
 
+import { DefaultSalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import { hashCheckoutSessionToken } from '../../../lib/sessionToken'
 import { POST as createSession } from '../route'
 import { GET as getCurrent, PATCH as patchCurrent } from '../current/route'
 import { POST as stepCurrent } from '../current/step/route'
 import { POST as cancelCurrent } from '../current/cancel/route'
+import { POST as deliveryCurrent } from '../current/delivery/route'
 
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
 const ORG_ID = '33333333-3333-4333-8333-333333333333'
@@ -101,6 +109,7 @@ function makeContainer() {
     em,
     cartService,
     commandBus: { execute },
+    salesCalculationService: new DefaultSalesCalculationService(),
     rateLimiterService: { trustProxyDepth, consume },
     ...(storeContextService ? { storeContextService } : {}),
   })
@@ -131,6 +140,7 @@ const writeRoutes: WriteRoute[] = [
   { name: 'PATCH /current', body: { email: 'new@example.com' }, call: (headers = withToken(), body = { email: 'new@example.com' }) => patchCurrent(request('/current', { method: 'PATCH', headers, body })) },
   { name: 'POST /current/step', body: { to: 'contact' }, call: (headers = withToken(), body = { to: 'contact' }) => stepCurrent(request('/current/step', { method: 'POST', headers, body })) },
   { name: 'POST /current/cancel', body: {}, call: (headers = withToken(), body = {}) => cancelCurrent(request('/current/cancel', { method: 'POST', headers, body })) },
+  { name: 'POST /current/delivery', body: { deliveryMethodCode: 'flat_rate' }, call: (headers = withToken(), body = { deliveryMethodCode: 'flat_rate' }) => deliveryCurrent(request('/current/delivery', { method: 'POST', headers, body })) },
 ]
 
 beforeEach(() => {
@@ -155,6 +165,17 @@ beforeEach(() => {
   mockRunRouteMutationGuards.mockResolvedValue({ ok: true, runAfterSuccess })
   mockGetCustomerAuthFromRequest.mockResolvedValue(null)
   mockCreateRequestContainer.mockImplementation(async () => makeContainer())
+  mockResolveSessionDeliveryOptions.mockResolvedValue([{
+    deliveryMethodCode: 'flat_rate',
+    providerKey: null,
+    serviceCode: null,
+    label: 'checkout.delivery.flatRateLabel',
+    labelKey: 'checkout.delivery.flatRateLabel',
+    cost: restoreMoney({ amount: '9.90', currencyCode: 'EUR', currencyDecimalPlaces: 2 }),
+    estimatedDays: null,
+    source: 'flat_rate',
+    taxRate: null,
+  }])
 })
 
 describe('POST /api/checkout/sessions', () => {

@@ -10,6 +10,7 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () =>
 
 const mockEnforceOptimisticLock = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock('@open-mercato/shared/lib/crud/optimistic-lock-command', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/crud/optimistic-lock-command'),
   enforceCommandOptimisticLockWithGuards: (...args: unknown[]) => mockEnforceOptimisticLock(...args),
 }))
 
@@ -565,6 +566,73 @@ describe('checkout.session.update — step navigation (§5.2)', () => {
       .rejects.toEqual(expect.objectContaining({ status: 409 }))
     expect(row.step).toBe('payment')
     expect(mockEmitCheckoutEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe('checkout.session.update — delivery selection (§5.3, §5.4)', () => {
+  const eur = (amount: string) => ({ amount, currencyCode: 'EUR', currencyDecimalPlaces: 2 })
+  const shippingMethod = {
+    deliveryMethodCode: 'flat_rate', providerKey: null, serviceCode: null, label: 'Standard delivery',
+    cost: eur('10'), estimatedDays: null, quotedAt: '2026-12-22T10:00:00.000Z', source: 'flat_rate' as const, taxRate: '23',
+  }
+  const quotedTotals = {
+    goodsGross: eur('123'), deliveryCost: eur('12.3'), deliveryDiscount: eur('12.3'), payableGross: eur('123'),
+    currencyCode: 'EUR', appliedPromotionIds: ['promo-free'], cartUpdatedAt: '2026-12-22T09:00:00.000Z', evaluatedAt: '2026-12-22T10:00:00.000Z',
+  }
+
+  it('stores the method and the totals, clears the invalidation reason and records rate_quoted and promotions_evaluated', async () => {
+    const row = seedSession({ status: 'open', step: 'delivery', invalidationReason: 'address_changed' })
+
+    const { session } = await updateSessionCommand.execute(
+      { sessionId: row.id, ...scope, patch: {}, delivery: { shippingMethod, quotedTotals, pricedAgainstUpdatedAt: '2026-12-14T09:00:00.000Z' } },
+      makeCtx(makeEm()),
+    )
+
+    expect(session).toEqual(expect.objectContaining({ shippingMethod, quotedTotals, invalidationReason: null, step: 'delivery' }))
+    expect(events).toEqual([
+      expect.objectContaining({ kind: 'rate_quoted', actor: 'buyer', payload: { deliveryMethodCode: 'flat_rate', source: 'flat_rate' } }),
+      expect.objectContaining({ kind: 'promotions_evaluated', actor: 'system', payload: { promotionIds: ['promo-free'] } }),
+    ])
+    expect(mockEmitCheckoutEvent).not.toHaveBeenCalled()
+  })
+
+  it('records no promotions_evaluated without an applied delivery promotion or without totals', async () => {
+    const row = seedSession({ status: 'open', step: 'delivery' })
+
+    await updateSessionCommand.execute(
+      { sessionId: row.id, ...scope, patch: {}, delivery: { shippingMethod, quotedTotals: null, pricedAgainstUpdatedAt: '2026-12-14T09:00:00.000Z' } },
+      makeCtx(makeEm()),
+    )
+
+    expect(row.quotedTotals).toBeNull()
+    expect(events.map((event) => event.kind)).toEqual(['rate_quoted'])
+  })
+
+  it('answers the platform optimistic-lock 409 when the session changed after the route priced it', async () => {
+    const row = seedSession({ status: 'open', step: 'delivery', updatedAt: new Date('2026-12-14T09:05:00.000Z') })
+
+    await expect(updateSessionCommand.execute(
+      { sessionId: row.id, ...scope, patch: {}, delivery: { shippingMethod, quotedTotals, pricedAgainstUpdatedAt: '2026-12-14T09:00:00.000Z' } },
+      makeCtx(makeEm()),
+    )).rejects.toEqual(expect.objectContaining({
+      status: 409,
+      body: expect.objectContaining({
+        code: 'optimistic_lock_conflict',
+        currentUpdatedAt: '2026-12-14T09:05:00.000Z',
+        expectedUpdatedAt: '2026-12-14T09:00:00.000Z',
+      }),
+    }))
+    expect(row.shippingMethod).toBeUndefined()
+    expect(events).toEqual([])
+  })
+
+  it('refuses a selection on a session that is not open', async () => {
+    const row = seedSession({ status: 'awaiting_approval', step: 'review' })
+
+    await expect(updateSessionCommand.execute(
+      { sessionId: row.id, ...scope, patch: {}, delivery: { shippingMethod, quotedTotals, pricedAgainstUpdatedAt: '2026-12-14T09:00:00.000Z' } },
+      makeCtx(makeEm()),
+    )).rejects.toEqual(httpError(409, 'session_not_open'))
   })
 })
 
