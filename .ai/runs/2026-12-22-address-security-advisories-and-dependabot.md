@@ -58,6 +58,8 @@ Resolve all remaining unaddressed Dependabot security alerts, open Dependabot PR
 
 ## Progress
 
+PR: #14049
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Dependabot alerts & open Dependabot PRs
@@ -73,3 +75,5 @@ Resolve all remaining unaddressed Dependabot security alerts, open Dependabot PR
 - [x] 2.3 Wire customer portal auth helpers and routes — 0fefdb5a2f
 - [x] 2.4 Document OM_SESSION_COOKIE_PREFIX and sync create-app template — 04f31f84b9
 - [x] 2.5 Add unit tests for cookie prefixing and duplicate cookie rejection — 2d2ca1113b
+- [x] Post-validation fix: align CookieStoreLike.getAll signature with ReadonlyRequestCookies — 3a3ed29361
+- [x] Post-review test: cover __Host- cookie clearing in API dispatcher — 14e0eab9b3
