@@ -9,6 +9,7 @@ import { getAllOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optim
 import { createCommandOptimisticLockGuardService } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { createRecordLockService } from './lib/recordLockService'
 import type { RecordLockService } from './lib/recordLockService'
+import { createRecordAccess } from './lib/recordReadAccess'
 import { createRecordLockCrudMutationGuardService } from './lib/crudMutationGuardService'
 
 export function register(container: AppContainer) {
@@ -24,6 +25,7 @@ export function register(container: AppContainer) {
         moduleConfigService: cradle.moduleConfigService ?? null,
         actionLogService: cradle.actionLogService ?? null,
         rbacService: cradle.rbacService ?? null,
+        resolveRecordAccess: () => createRecordAccess(),
       }),
     ).scoped().proxy(),
     // CRUD guard decorator: chains the OSS `updated_at` floor first (built here
