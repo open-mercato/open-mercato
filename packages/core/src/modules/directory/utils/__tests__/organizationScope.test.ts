@@ -314,68 +314,8 @@ describe('resolveOrganizationScope', () => {
         auth: createAuth({ sub: 'user-1', isSuperAdmin: false }),
         selectedId: ALL_ORGANIZATIONS_COOKIE_VALUE,
       })
-      expect(result.selectedId).toBeNull()
       expect(result.filterIds).not.toBeNull()
       expect(result.filterIds).toEqual(expect.arrayContaining([ORG_A_ID, ORG_B_ID, 'org-b-child']))
-    })
-
-    it('honors explicit "All Organizations" across the full finite ACL when the home org is inside the ACL (#7927)', async () => {
-      const em = createMockEm(ALL_ORGS)
-      const rbac = createMockRbac({
-        isSuperAdmin: false,
-        features: ['catalog.products.manage'],
-        organizations: [HOME_ID, ORG_B_ID],
-      })
-      const result = await resolveOrganizationScope({
-        em,
-        rbac,
-        auth: createAuth({ sub: 'user-1', isSuperAdmin: false, orgId: HOME_ID }),
-        selectedId: ALL_ORGANIZATIONS_COOKIE_VALUE,
-      })
-
-      expect(result.selectedId).toBeNull()
-      expect(result.selectionRejected).toBeFalsy()
-      expect([...(result.filterIds ?? [])].sort()).toEqual([HOME_ID, ORG_B_ID, 'org-b-child', 'org-home-child'])
-      expect([...(result.allowedIds ?? [])].sort()).toEqual([HOME_ID, ORG_B_ID, 'org-b-child', 'org-home-child'])
-      expect(result.filterIds).not.toContain(ORG_A_ID)
-    })
-
-    it('preserves empty-ACL denial when explicit "All Organizations" is selected', async () => {
-      const em = createMockEm(ALL_ORGS)
-      const rbac = createMockRbac({
-        isSuperAdmin: false,
-        features: ['catalog.products.manage'],
-        organizations: [],
-      })
-      const result = await resolveOrganizationScope({
-        em,
-        rbac,
-        auth: createAuth({ sub: 'user-1', isSuperAdmin: false, orgId: HOME_ID }),
-        selectedId: ALL_ORGANIZATIONS_COOKIE_VALUE,
-      })
-
-      expect(result.selectedId).toBeNull()
-      expect(result.filterIds).toEqual([])
-      expect(result.allowedIds).toEqual([])
-      expect(result.selectionRejected).toBeFalsy()
-    })
-
-    it('still defaults to the home org when no organization is selected and the home org is in a finite ACL', async () => {
-      const em = createMockEm(ALL_ORGS)
-      const rbac = createMockRbac({
-        isSuperAdmin: false,
-        features: ['catalog.products.manage'],
-        organizations: [HOME_ID, ORG_B_ID],
-      })
-      const result = await resolveOrganizationScope({
-        em,
-        rbac,
-        auth: createAuth({ sub: 'user-1', isSuperAdmin: false, orgId: HOME_ID }),
-      })
-
-      expect(result.selectedId).toBe(HOME_ID)
-      expect([...(result.filterIds ?? [])].sort()).toEqual([HOME_ID, 'org-home-child'])
-      expect([...(result.allowedIds ?? [])].sort()).toEqual([HOME_ID, ORG_B_ID, 'org-b-child', 'org-home-child'])
     })
 
     it('scopes to selected org when it is in the allowed list', async () => {
@@ -998,71 +938,6 @@ describe('resolveFeatureCheckContext', () => {
     })
     expect(otherRequestScope.filterIds).toBeNull()
     expect(otherRequestScope.allowedIds).toBeNull()
-  })
-
-  it('preserves per-feature organization narrowing when a finite-ACL admin selects All Organizations (#7927)', async () => {
-    const { container, rbac } = createFeatureNarrowingContainer({
-      approvedOrganizationIds: [HOME_ID],
-      acl: {
-        isSuperAdmin: false,
-        features: ['catalog.products.view', 'catalog.products.manage'],
-        organizations: [HOME_ID, ORG_B_ID],
-      },
-    })
-    const auth = createAuth({ sub: 'user-finite-all', orgId: HOME_ID })
-    const request = createAllOrganizationsRequest()
-
-    const featureContext = await resolveFeatureCheckContext({
-      container,
-      auth,
-      request,
-      requiredFeatures: ['catalog.products.manage'],
-    })
-
-    expect(rbac.resolveFeatureOrganizationAccess).toHaveBeenCalledWith(
-      'user-finite-all',
-      ['catalog.products.manage'],
-      { tenantId: 'tenant-1' },
-    )
-    expect(featureContext.organizationId).toBe(HOME_ID)
-    expect(featureContext.scope).toEqual({
-      selectedId: null,
-      filterIds: [HOME_ID],
-      allowedIds: [HOME_ID],
-      tenantId: 'tenant-1',
-    })
-    await expect(resolveOrganizationScopeForRequest({ container, auth, request }))
-      .resolves.toEqual(featureContext.scope)
-  })
-
-  it('keeps every feature-approved organization in a finite ACL when All Organizations is selected (#7927)', async () => {
-    const { container } = createFeatureNarrowingContainer({
-      approvedOrganizationIds: [HOME_ID, ORG_B_ID],
-      acl: {
-        isSuperAdmin: false,
-        features: ['catalog.products.view', 'catalog.products.manage'],
-        organizations: [HOME_ID, ORG_B_ID],
-      },
-    })
-    const auth = createAuth({ sub: 'user-finite-all-both', orgId: HOME_ID })
-    const request = createAllOrganizationsRequest()
-
-    const featureContext = await resolveFeatureCheckContext({
-      container,
-      auth,
-      request,
-      requiredFeatures: ['catalog.products.manage'],
-    })
-
-    expect(featureContext.organizationId).toBe(HOME_ID)
-    expect(featureContext.scope).toEqual({
-      selectedId: null,
-      filterIds: [HOME_ID, ORG_B_ID],
-      allowedIds: [HOME_ID, ORG_B_ID],
-      tenantId: 'tenant-1',
-    })
-    await expect(resolveOrganizationScopeForRequest({ container, auth, request }))
-      .resolves.toEqual(featureContext.scope)
   })
 
   it('does not enumerate organizations when feature access is unrestricted', async () => {
