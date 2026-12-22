@@ -253,7 +253,7 @@ export function TagsInput({
               disabled={disabled}
               onRemove={() => removeTag(tag)}
               removeAriaLabel={t('ui.inputs.tagsInput.removeTag', 'Remove {label}', { label })}
-              className="max-w-full"
+              className="h-auto min-h-6 max-w-full py-0.5"
             >
               <span className="flex min-w-0 flex-col items-start leading-tight">
                 <span className="wrap-anywhere">{label}</span>
