@@ -217,6 +217,13 @@ test('merge snapshot note rolls back with a failing merge transaction', async ()
   expect(em.commit).not.toHaveBeenCalled()
   expect(effects).not.toHaveBeenCalled()
 })
+test.each([[true, false], [false, true]])('keeps contact suppression from either person (survivor %s, source %s)', async (onSurvivor, onSource) => {
+  const { ctx, input, records } = harness()
+  Object.assign(records[0].profile, { doNotContact: onSurvivor, doNotEmail: onSource })
+  Object.assign(records[1].profile, { doNotContact: onSource, doNotEmail: onSurvivor })
+  await mergePeopleCommand.execute(input, ctx)
+  expect(records[0].profile).toMatchObject({ doNotContact: true, doNotEmail: true })
+})
 test('invalidates survivor child list caches after commit so the merge note and moved records are listed', async () => {
   const { ctx, input, em } = harness()
   invalidate.mockImplementation(async () => expect(em.commit).toHaveBeenCalledTimes(1))

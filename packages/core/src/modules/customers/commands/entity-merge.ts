@@ -32,9 +32,15 @@ import {
   stageCompanyRelationshipTypeReplacement,
 } from '../lib/companyRelationshipTypes'
 import { lockCompanyHierarchy } from '../lib/companyHierarchy'
+import { applyRelationshipHealth } from '../lib/relationshipHealth'
+import { resolveCompanyRelationshipHealthBridge } from '../lib/relationshipHealthBridge'
+import { RELATIONSHIP_HEALTH_LEGACY_CF_KEY } from '../lib/relationshipHealthConstants'
 import { syncLegacyPrimaryCompanyLink } from '../lib/personCompanies'
 import { enqueueDealMergeEffects, hasDealMergeEffectsConsumer, markDealMergeEffects, readDealMergeMovedVersion, type DealMergeMovedRecords } from '../lib/dealMergeEffects'
 import { emitQueryIndexUpsertEvents, emitQueryIndexDeleteEvents } from './shared'
+import { emitCompanyIdentifierEffects } from './companyCommit'
+import { mergeCompanyIdentifiers } from './companyIdentifierMirror'
+import { identifierScope } from './companyIdentifierRecords'
 import { emitCustomersEvent } from '../events'
 
 const logger = createLogger('customers').child({ component: 'entity.merge' })
@@ -72,6 +78,7 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
       let movedVersion: string | null = null
       let childIndexChanges: Array<{ entityType: string; recordId: string; tenantId: string; organizationId: string }> = []
       let indexChanges: Array<{ entityType: string; recordId: string; tenantId: string; organizationId: string }> = []
+      let identifierChanges: Awaited<ReturnType<typeof mergeCompanyIdentifiers>> = []
       const participantResults: Record<string, EntityMergeParticipantResult> = {}
       const profileEntityId = customerMergeProfileEntityId(kind)
       const chosenCompanyId = 'companyEntityId' in input.values ? input.values.companyEntityId : null
@@ -137,6 +144,9 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
             const person = personMergeRequestSchema.parse(input).values
             const profile = survivor.profile as CustomerPersonProfile
             for (const key of ['firstName', 'lastName', 'preferredName', 'jobTitle', 'department', 'seniority', 'timezone', 'linkedInUrl', 'twitterUrl'] as const) profile[key] = person[key]
+            const sourceProfile = source.profile as CustomerPersonProfile
+            profile.doNotContact = profile.doNotContact || sourceProfile.doNotContact
+            profile.doNotEmail = profile.doNotEmail || sourceProfile.doNotEmail
           } else {
             const company = companyMergeRequestSchema.parse(input).values
             const profile = survivor.profile as CustomerCompanyProfile
@@ -172,6 +182,12 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
             stageCompanyRelationshipTypeReplacement(em, survivor.entity, tokens, rows[0])
             survivor.relationshipTypes = tokens
             for (const key of ['bankName', 'bankAccountMasked', 'paymentTerms', 'preferredCurrency'] as const) billing[key] = company[key]
+            const health = Object.entries(input.customFields).find(([key]) => key.replace(/^cf_/, '') === RELATIONSHIP_HEALTH_LEGACY_CF_KEY)
+            const { native } = resolveCompanyRelationshipHealthBridge({
+              nativePresent: false, nativeValue: undefined, legacyPresent: health !== undefined, legacyValue: health?.[1],
+              storedMirror: survivorBefore.customFields[RELATIONSHIP_HEALTH_LEGACY_CF_KEY], legacyDefinitionPresent: true, allowedLegacyOptions: null,
+            })
+            if (native.write) applyRelationshipHealth(survivor.entity, native.value)
             em.persist(billing)
             survivor.billing = billing
           }
@@ -189,6 +205,11 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
             ...refs.changedDeals.map((recordId) => ({ entityType: 'customers:customer_deal', recordId, ...scope })),
             ...refs.changedPeople.map((recordId) => ({ entityType: 'customers:customer_person_profile', recordId, ...scope })),
           ]
+          if (kind === 'company') {
+            identifierChanges = await mergeCompanyIdentifiers(
+              em, identifierScope(survivor.entity), source.entity.id, (survivor.profile as CustomerCompanyProfile).taxId ?? null, ctx,
+            )
+          }
           if (kind === 'person') await syncLegacyPrimaryCompanyLink(em, survivor.entity, survivor.profile as CustomerPersonProfile, chosenCompanyId)
         },
         async () => {
@@ -244,6 +265,7 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
             buildPayload: () => ({ id: record.profile.id, entityId: record.entity.id, ...scope }) },
         })
       }
+      for (const { row, action } of identifierChanges) await emitCompanyIdentifierEffects(ctx, engine, row, action)
       await emitCrudSideEffects({
         dataEngine: engine,
         action: 'created',
