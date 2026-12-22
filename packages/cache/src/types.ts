@@ -106,6 +106,23 @@ export type CacheStrategy = {
   close?(): Promise<void>
 }
 
+export type CacheRecordSealer = {
+  seal(tenantId: string, plaintext: string): Promise<string | null>
+  open(tenantId: string, ciphertext: string): Promise<string | null>
+}
+
+/**
+ * A persistent fill that was not sealed (and so not stored) or a sealed record
+ * that could not be opened (and so became a miss). Carries no keys, tenant ids
+ * or values; `error` is set only when the sealer threw.
+ */
+export type CacheSealingIssue = {
+  operation: 'seal' | 'open'
+  reason: 'unscoped' | 'key_unavailable' | 'too_large' | 'unreadable' | 'error'
+  strategy: string
+  error?: unknown
+}
+
 export type CacheServiceOptions = {
   strategy?: 'memory' | 'redis' | 'sqlite' | 'jsonfile'
   redisUrl?: string
@@ -120,4 +137,17 @@ export type CacheServiceOptions = {
    * disables the cap.
    */
   maxEntries?: number
+  recordSealer?: CacheRecordSealer
+  /**
+   * Logical key patterns (`*` / `?` globs) that keep the legacy, unsealed format
+   * when written with no cache tenant while `CACHE_PERSISTENCE_ENCRYPTION_MODE`
+   * is `write`. Other unscoped writes are skipped. List only callers whose
+   * values carry no personal or tenant business data.
+   */
+  unsealedGlobalKeyPatterns?: string[]
+  /**
+   * Called for every skipped seal and failed open on a persistent backend while
+   * `CACHE_PERSISTENCE_ENCRYPTION_MODE` is not `off`. A throwing hook is ignored.
+   */
+  onSealingIssue?(issue: CacheSealingIssue): void
 }

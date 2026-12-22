@@ -7,6 +7,17 @@ import { runPostGenerateStructuralInvalidation } from '../post-generate-invalida
 jest.mock('@open-mercato/shared/lib/cache/maintenance', () => ({
   purgeConfiguredCachePatternsAcrossTenantScopes: jest.fn(),
 }))
+jest.mock('@open-mercato/shared/lib/encryption/kms', () => ({
+  createKmsService: jest.fn(() => ({
+    getTenantDek: jest.fn(async () => null),
+    createTenantDek: jest.fn(async () => null),
+    isHealthy: () => true,
+  })),
+}))
+jest.mock('@open-mercato/shared/lib/db/mikro', () => ({
+  getOrm: jest.fn(async () => { throw new Error('must not open DB') }),
+  registerOrmEntities: jest.fn(),
+}))
 
 const purgeCache = jest.mocked(purgeConfiguredCachePatternsAcrossTenantScopes)
 
@@ -33,7 +44,7 @@ describe('runPostGenerateStructuralInvalidation', () => {
         'nav:*',
         'crud|*|*|*/admin/nav|*',
         'crud|*|*|*/portal/nav|*',
-      ])
+      ], { recordSealer: expect.any(Object) })
       expect(result).toEqual({
         cacheEntriesDeleted: 3,
         generatedFilesTouched: [generatedChecksum, generatedTs],
@@ -88,6 +99,28 @@ describe('runPostGenerateStructuralInvalidation', () => {
       expect(result.generatedFilesTouched).toEqual([generatedTs])
       expect(result.generatedFilesError).toBeNull()
     } finally {
+      fs.rmSync(appDir, { recursive: true, force: true })
+    }
+  })
+
+  it('resolves tenant keys directly from KMS without opening the ORM or database', async () => {
+    const priorEncryption = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const { createKmsService } = jest.requireMock('@open-mercato/shared/lib/encryption/kms')
+    const { getOrm } = jest.requireMock('@open-mercato/shared/lib/db/mikro')
+    const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'post-generate-invalidation-keys-'))
+    try {
+      await runPostGenerateStructuralInvalidation(appDir)
+      const [, options] = purgeCache.mock.calls[0]
+      const sealer = options?.recordSealer
+      if (!sealer) throw new Error('expected a record sealer')
+
+      await expect(sealer.seal('c801ef04-baca-4ac0-a6a4-4aebccbc760d', '{}')).resolves.toBeNull()
+      expect(createKmsService).toHaveBeenCalledTimes(1)
+      expect(getOrm).not.toHaveBeenCalled()
+    } finally {
+      if (priorEncryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = priorEncryption
       fs.rmSync(appDir, { recursive: true, force: true })
     }
   })
