@@ -1,3 +1,4 @@
+import { checkoutQuotedTotalsDocSchema, checkoutShippingMethodDocSchema } from '../openapi'
 import { buildOpenApiDocument } from '@open-mercato/shared/lib/openapi/generator'
 import type { Module, ModuleApiRouteFile } from '@open-mercato/shared/modules/registry'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
@@ -59,5 +60,19 @@ describe('checkout session buyer routes document their refusals', () => {
     for (const status of ['200', '400', '401', '403']) expect(listOperation.responses[status]).toBeDefined()
     const detailOperation = operationFor(detailOpenApi, '/api/checkout/sessions/{id}', 'GET')
     for (const status of ['200', '401', '403', '404']) expect(detailOperation.responses[status]).toBeDefined()
+  })
+})
+
+
+describe('checkout amount response compatibility', () => {
+  it('accepts legacy fields without requiring the additive Money fields', () => {
+    expect(checkoutShippingMethodDocSchema.safeParse({
+      deliveryMethodCode: 'flat_rate', providerKey: null, serviceCode: null, label: 'Standard delivery',
+      cost: '10.00', currencyCode: 'EUR', estimatedDays: null, quotedAt: '2026-12-22T10:00:00.000Z', source: 'flat_rate',
+    }).success).toBe(true)
+    expect(checkoutQuotedTotalsDocSchema.safeParse({
+      goodsGross: '100.00', deliveryCost: '12.30', deliveryDiscount: '0.00', payableGross: '112.30',
+      currencyCode: 'EUR', appliedPromotionIds: [], cartUpdatedAt: '2026-12-22T09:00:00.000Z', evaluatedAt: '2026-12-22T10:00:00.000Z',
+    }).success).toBe(true)
   })
 })

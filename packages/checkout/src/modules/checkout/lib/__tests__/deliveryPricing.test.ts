@@ -239,6 +239,18 @@ describe('loadPricingInput', () => {
 })
 
 describe('stored shipping method', () => {
+  it('re-prices a legacy decimal-string method using the resolved currency', () => {
+    const stored = {
+      deliveryMethodCode: 'flat_rate', providerKey: null, serviceCode: null, label: 'Standard delivery',
+      cost: '10.00', currencyCode: 'EUR', estimatedDays: null, quotedAt: NOW.toISOString(), source: 'flat_rate' as const, taxRate: null,
+    }
+
+    const option = toPricedOption(stored, EUR)
+
+    expect(option.cost.amount.toFixed(2)).toBe('10.00')
+    expect(option.cost.currency).toBe(EUR)
+  })
+
   it('stores the net cost as a MoneySnapshot with the shown label and the internal tax rate, and restores it for re-pricing', () => {
     const stored = toStoredShippingMethod(flatRate('23'), 'Standard delivery', NOW)
 

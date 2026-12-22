@@ -69,6 +69,7 @@ let runAfterSuccess: jest.Mock
 let trustProxyDepth: number
 let storeContextService: Record<string, unknown> | undefined
 let sqlExecute: jest.Mock
+const mockGetCurrency = jest.fn()
 
 function sessionRow(overrides: Row = {}): Row {
   return {
@@ -117,6 +118,7 @@ function makeContainer() {
       listResolved: jest.fn(async () => [{ providerKey: 'stripe', label: 'Stripe', isConfigured: true, sessionConfig: { supportedCurrencies: '*' } }]),
     },
     rateLimiterService: { trustProxyDepth, consume },
+    currencyPrecisionService: { getCurrency: mockGetCurrency },
     ...(storeContextService ? { storeContextService } : {}),
   })
   return {
@@ -152,6 +154,7 @@ const writeRoutes: WriteRoute[] = [
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockGetCurrency.mockResolvedValue({ code: 'EUR', decimalPlaces: 2, symbol: null })
   sessions = [sessionRow()]
   consume = jest.fn(async () => allowed)
   limiterRegistered = true
@@ -359,7 +362,7 @@ describe('GET /api/checkout/sessions/current', () => {
 
     const body = await (await get()).json()
 
-    expect(body.session.quotedTotals).toEqual(expect.objectContaining({ payableGross: { amount: '133', currencyCode: 'EUR' } }))
+    expect(body.session.quotedTotals).toEqual(expect.objectContaining({ payableGross: '133', payableGrossMoney: { amount: '133', currencyCode: 'EUR' } }))
     expect(body.session.invalidation).toBeNull()
     expect(sqlExecute).not.toHaveBeenCalled()
   })
@@ -549,6 +552,19 @@ describe('POST /api/checkout/sessions/current/step to review (§5.2 review entry
       }),
       pricedAgainstUpdatedAt: '2026-12-18T09:30:00.000Z',
     })
+  })
+
+  it('re-prices a legacy method with currency precision resolved in the session scope', async () => {
+    sessions = [sessionRow({
+      step: 'payment', shippingAddress: address, billingSameAsShipping: true,
+      shippingMethod: { ...shippingMethod, cost: '10.00', currencyCode: 'EUR' }, paymentMethodCode: 'stripe',
+    })]
+    cartService = { ...cartService, getCheckoutPricingInput: jest.fn(async () => pricingInput) }
+
+    expect((await toReview()).status).toBe(200)
+    expect(mockGetCurrency).toHaveBeenCalledWith({ code: 'EUR', tenantId: TENANT_ID, organizationId: ORG_ID })
+    const input = (execute.mock.calls[0][1] as { input: Record<string, unknown> }).input
+    expect(input.quotedTotals).toMatchObject({ value: { deliveryCost: { amount: '10', currencyCode: 'EUR', currencyDecimalPlaces: 2 } } })
   })
 
   it('sends no totals without a stored method, so the command answers 422', async () => {

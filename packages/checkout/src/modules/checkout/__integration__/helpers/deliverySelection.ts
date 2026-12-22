@@ -28,10 +28,14 @@ export const deliveryShippingAddress = {
 export type MoneyBody = { amount: string; currencyCode: string }
 
 export type QuotedTotalsBody = {
-  goodsGross: MoneyBody
-  deliveryCost: MoneyBody
-  deliveryDiscount: MoneyBody
-  payableGross: MoneyBody
+  goodsGross: string
+  goodsGrossMoney: MoneyBody
+  deliveryCost: string
+  deliveryCostMoney: MoneyBody
+  deliveryDiscount: string
+  deliveryDiscountMoney: MoneyBody
+  payableGross: string
+  payableGrossMoney: MoneyBody
   currencyCode: string
   appliedPromotionIds: string[]
   cartUpdatedAt: string
@@ -39,7 +43,7 @@ export type QuotedTotalsBody = {
 }
 
 export type SelectionSessionView = SessionView & {
-  shippingMethod: (Record<string, unknown> & { deliveryMethodCode: string; cost: MoneyBody }) | null
+  shippingMethod: (Record<string, unknown> & { deliveryMethodCode: string; cost: string; costMoney: MoneyBody }) | null
   quotedTotals: QuotedTotalsBody | null
   invalidation: { reason: string } | null
   paymentMethodCode: string | null

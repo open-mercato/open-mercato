@@ -11,7 +11,7 @@ import {
   type DeliveryEvaluationScope,
   type DeliveryPromotionContext,
 } from './promotionsDeliveryEvaluation'
-import type { StoredQuotedTotals, StoredShippingMethod } from './sessionView'
+import type { ReadableShippingMethod, StoredQuotedTotals, StoredShippingMethod } from './sessionView'
 
 /** `cartService.getCheckoutPricingInput`'s answer (cart §3.1a rev 10.20), declared locally (D-R5-18). */
 export type CheckoutPricingInput = {
@@ -212,10 +212,10 @@ export function toStoredShippingMethod(
 }
 
 /** The stored method as a pricing option again, for the review-entry re-pricing (§5.2). */
-export function toPricedOption(stored: StoredShippingMethod, currency: Currency): PricedDeliveryOption {
+export function toPricedOption(stored: ReadableShippingMethod, currency: Currency): PricedDeliveryOption {
   return {
     deliveryMethodCode: stored.deliveryMethodCode,
-    cost: createMoney(stored.cost.amount, currency),
+    cost: createMoney(typeof stored.cost === 'string' ? stored.cost : stored.cost.amount, currency),
     taxRate: stored.taxRate,
   }
 }

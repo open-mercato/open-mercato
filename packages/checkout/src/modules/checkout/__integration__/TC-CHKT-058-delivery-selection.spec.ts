@@ -130,14 +130,19 @@ test.describe('TC-CHKT-058: checkout delivery selection', () => {
     const session = (priced.body as { session: SelectionSessionView }).session
     expect(session.shippingMethod).toEqual(expect.objectContaining({
       deliveryMethodCode: 'flat_rate',
-      cost: { amount: '10', currencyCode: 'EUR' },
+      cost: '10',
+      costMoney: { amount: '10', currencyCode: 'EUR' },
       source: 'flat_rate',
     }))
     expect(session.shippingMethod).not.toHaveProperty('taxRate')
-    expect(Number(session.quotedTotals?.goodsGross.amount)).toBe(cartTotal)
-    expect(session.quotedTotals?.deliveryCost).toEqual({ amount: '12.3', currencyCode: 'EUR' })
-    expect(session.quotedTotals?.deliveryDiscount).toEqual({ amount: '0', currencyCode: 'EUR' })
-    expect(Number(session.quotedTotals?.payableGross.amount)).toBeCloseTo(cartTotal + 12.3, 2)
+    expect(Number(session.quotedTotals?.goodsGrossMoney.amount)).toBe(cartTotal)
+    expect(session.quotedTotals?.deliveryCostMoney).toEqual({ amount: '12.3', currencyCode: 'EUR' })
+    expect(session.quotedTotals?.deliveryDiscountMoney).toEqual({ amount: '0', currencyCode: 'EUR' })
+    expect(Number(session.quotedTotals?.payableGrossMoney.amount)).toBeCloseTo(cartTotal + 12.3, 2)
+    expect(session.quotedTotals?.goodsGross).toBe(session.quotedTotals?.goodsGrossMoney.amount)
+    expect(session.quotedTotals?.deliveryCost).toBe('12.3')
+    expect(session.quotedTotals?.deliveryDiscount).toBe('0')
+    expect(session.quotedTotals?.payableGross).toBe(session.quotedTotals?.payableGrossMoney.amount)
     expect(session.invalidation).toBeNull()
   })
 
@@ -158,9 +163,9 @@ test.describe('TC-CHKT-058: checkout delivery selection', () => {
     const priced = await selectDelivery(store!.hostname, sessionToken, 'flat_rate')
     expect(priced.status, priced.text).toBe(200)
     const totals = (priced.body as { session: SelectionSessionView }).session.quotedTotals
-    expect(totals?.deliveryDiscount).toEqual({ amount: '5', currencyCode: 'EUR' })
+    expect(totals?.deliveryDiscountMoney).toEqual({ amount: '5', currencyCode: 'EUR' })
     expect(totals?.appliedPromotionIds).toEqual(promotionIds.slice(-1))
-    expect(Number(totals?.payableGross.amount)).toBeCloseTo(cartTotal + 12.3 - 5, 2)
+    expect(Number(totals?.payableGrossMoney.amount)).toBeCloseTo(cartTotal + 12.3 - 5, 2)
   })
 
   test('a free-shipping promotion gated by a code applied to the cart applies at selection', async ({ request }) => {
@@ -190,8 +195,8 @@ test.describe('TC-CHKT-058: checkout delivery selection', () => {
 
     expect(priced.status, priced.text).toBe(200)
     const totals = (priced.body as { session: SelectionSessionView }).session.quotedTotals
-    expect(totals?.deliveryDiscount).toEqual({ amount: '12.3', currencyCode: 'EUR' })
-    expect(Number(totals?.payableGross.amount)).toBeCloseTo(cartTotal, 2)
+    expect(totals?.deliveryDiscountMoney).toEqual({ amount: '12.3', currencyCode: 'EUR' })
+    expect(Number(totals?.payableGrossMoney.amount)).toBeCloseTo(cartTotal, 2)
   })
 
   test('a new shipping address clears the method and moves the session back to delivery', async ({ request }) => {
@@ -242,7 +247,7 @@ test.describe('TC-CHKT-058: checkout delivery selection', () => {
     const session = (review.body as { session: SelectionSessionView }).session
     expect(session.step).toBe('review')
     expect(session.invalidation).toBeNull()
-    expect(Number(session.quotedTotals?.goodsGross.amount)).toBe(newTotal)
+    expect(Number(session.quotedTotals?.goodsGrossMoney.amount)).toBe(newTotal)
   })
 
   test('an unknown token and another tenant\'s session token answer the same 404 without a price', async ({ request }) => {

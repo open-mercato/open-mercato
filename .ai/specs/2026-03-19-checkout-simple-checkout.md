@@ -196,8 +196,8 @@ Standard scoped columns (`id`, `tenant_id`, `organization_id`, `created_at`, `up
 | `shipping_address` | jsonb, nullable | Encrypted at rest |
 | `billing_address` | jsonb, nullable | Encrypted at rest |
 | `billing_same_as_shipping` | boolean | |
-| `shipping_method` | jsonb, nullable | Snapshot: `providerKey`, service, `deliveryMethodCode`, price, ETA, `quotedAt`, `source: 'carrier' \| 'flat_rate'`. Stored as a JSON object whose `cost` is a `MoneySnapshot` (net, §5.3); the HTTP view serializes it with `serializeMoney` as `{ amount, currencyCode }` (2026-12-22, CH2b). |
-| `quoted_totals` | jsonb, nullable | The totals the buyer saw at review: `{ goodsGross, deliveryCost, deliveryDiscount, payableGross, currencyCode, appliedPromotionIds, cartUpdatedAt, evaluatedAt }`. Amounts are computed by `sales` (D-R5-CH6) and stored as `MoneySnapshot`s; the view serializes them as `{ amount, currencyCode }`. `deliveryDiscount` is a non-negative magnitude, `0` when no delivery promotion applies (2026-12-22, CH2b). Written at delivery selection and on entering `review`; cleared when the cart's `updatedAt` differs from `cartUpdatedAt` on a session read, and when the address, delivery method or payment method changes. Compared at submit (§7.2 step 2) |
+| `shipping_method` | jsonb, nullable | Snapshot: `providerKey`, service, `deliveryMethodCode`, price, ETA, `quotedAt`, `source: 'carrier' \| 'flat_rate'`. Stored as a JSON object whose `cost` is a `MoneySnapshot` (net, §5.3); the HTTP view keeps legacy `cost` as a decimal string and adds optional `costMoney` serialized as `{ amount, currencyCode }` (2026-12-22, CH2b). |
+| `quoted_totals` | jsonb, nullable | The totals the buyer saw at review: `{ goodsGross, deliveryCost, deliveryDiscount, payableGross, currencyCode, appliedPromotionIds, cartUpdatedAt, evaluatedAt }`. Amounts are computed by `sales` (D-R5-CH6) and stored as `MoneySnapshot`s; the view keeps the existing amount fields as decimal strings and adds optional `goodsGrossMoney`, `deliveryCostMoney`, `deliveryDiscountMoney`, and `payableGrossMoney` as `{ amount, currencyCode }`. `deliveryDiscount` is a non-negative magnitude, `0` when no delivery promotion applies (2026-12-22, CH2b). Written at delivery selection and on entering `review`; cleared when the cart's `updatedAt` differs from `cartUpdatedAt` on a session read, and when the address, delivery method or payment method changes. Compared at submit (§7.2 step 2) |
 | `invalidation_reason` | text, nullable | `address_changed \| cart_changed`. Set when §5.2 clears `shipping_method` or `quoted_totals`, cleared by the next write that stores `quoted_totals`. Read into `CheckoutSessionView.invalidation` (2026-12-22, CH2b, D-CH2b-1). |
 | `delivery_window_id` | uuid, nullable | `sales.SalesDeliveryWindow.id` |
 | `payment_method_code` | text, nullable | A gateway `providerKey`, `on_account` or `request_quote` (D-R5-20). Set by `POST /sessions/current/payment` (§5.5, D-R5-CH2) |
@@ -1095,11 +1095,12 @@ type Address = {
 }
 type ShippingMethodSnapshot = {
   deliveryMethodCode: string; providerKey: string | null; serviceCode: string | null
-  label: string; cost: Money /* net, §5.3 */; currencyCode: string
+  label: string; cost: string /* legacy net amount, §5.3 */; costMoney?: MoneyInput; currencyCode: string
   estimatedDays: number | null; quotedAt: string; source: 'carrier' | 'flat_rate'
 }
 type QuotedTotals = {
-  goodsGross: Money; deliveryCost: Money; deliveryDiscount: Money; payableGross: Money
+  goodsGross: string; deliveryCost: string; deliveryDiscount: string; payableGross: string
+  goodsGrossMoney?: MoneyInput; deliveryCostMoney?: MoneyInput; deliveryDiscountMoney?: MoneyInput; payableGrossMoney?: MoneyInput
   currencyCode: string; appliedPromotionIds: string[]; cartUpdatedAt: string; evaluatedAt: string
 }
 type CheckoutSessionView = {
@@ -1124,7 +1125,7 @@ type PaymentHandoff = {
 }
 ```
 
-`ShippingMethodSnapshot.cost` and the `QuotedTotals` amounts are `{ amount, currencyCode }` in responses (2026-12-22, CH2b).
+`ShippingMethodSnapshot.cost` and the existing `QuotedTotals` amount fields remain decimal strings. Newly stored Money snapshots additionally populate optional `costMoney`, `goodsGrossMoney`, `deliveryCostMoney`, `deliveryDiscountMoney`, and `payableGrossMoney` fields as `{ amount, currencyCode }`. Legacy stored decimal-string snapshots remain readable and omit these optional fields; repricing resolves their currency through the scoped currency service (2026-12-22, CH2b compatibility bridge).
 
 `CheckoutSessionView` never contains `token_hash`, the reservation or idempotency keys, `payment_intent_ref` or `failure_detail`.
 
@@ -1379,6 +1380,8 @@ Phase A keeps its behaviour except for the three changes of §3.2: `CheckoutLink
 ---
 
 ## 14a) Migration & Backward Compatibility
+
+The CH2b amount bridge preserves the existing exported string field types and HTTP amount shapes. Each legacy field is deprecated in favor of its optional `Money`-suffixed field with `earliest-removal=0.13.0`; removal still requires the normal compatibility protocol. No data migration is required: reads accept existing string snapshots alongside new `MoneySnapshot` state, while new writes and calculations use Money. Integration coverage asserts both the legacy response strings and additive Money fields; unit tests cover legacy persisted snapshots and OpenAPI compatibility, and a typecheck consumer covers the existing exported string types.
 
 Checkout's session surface is new or additive. Phase A changes in four rows (14–17), each approved under the Ask First rules of `packages/checkout/AGENTS.md`. The contract changes in other modules are specified in their own specs; this table is the checklist they must match.
 
@@ -1878,7 +1881,7 @@ Every refusal names what went wrong and what the buyer can do instead (§9.2).
 - **Delivery promotions.** `promotionsService` is resolved from a child DI scope carrying `auth` for the session's tenant and organization; the request container gains no `auth`. Only `DELIVERY_DISCOUNT` effects of the selected method count, summed and capped at the gross delivery cost. A missing service or a thrown evaluation (reported) gives no discount.
 - **§5.2 invalidation (D-CH2b-1 = A).** New nullable column `checkout_sessions.invalidation_reason`. A different shipping address on a session with a method clears the method and the totals (`address_changed`) and moves a session past `delivery` back to it. `GET /current` clears totals priced against another cart version with one conditional update pinned to the stale `cartUpdatedAt` that leaves `updated_at` unchanged (`cart_changed`). A payment method change clears the totals. `POST /step` to `review` re-prices from the stored method and clears the reason.
 - **§5.5 (D-CH2b-2 = A).** `GET …/payment-methods` answers `{ methods }` with gateway entries only: every configured descriptor that supports the session currency, narrowed to the link's provider for a link session. `POST …/payment` takes `{ paymentMethodCode }` and refuses an unlisted code, `on_account` and `request_quote` with `422 payment_method_unavailable`. The §12.1 activation gate is CH5a's.
-- **Money.** `shippingMethod.cost` and the `quotedTotals` amounts are stored as `MoneySnapshot`s and answered as `{ amount, currencyCode }`; a stored value of another shape reads as `null`.
+- **Money.** New `shippingMethod.cost` and `quotedTotals` amounts are stored as `MoneySnapshot`s. Existing response fields remain strings with deprecated compatibility types; optional `*Money` fields carry `{ amount, currencyCode }`. Existing decimal-string snapshots stay readable; incomplete or malformed snapshots read as `null`.
 - **Records.** Migration `Migration20261222150136_checkout`; upgrade note `2026-12-22-checkout-delivery-selection.md`. Proofs: `lib/__tests__/{deliveryPricing,promotionsDeliveryEvaluation,paymentMethods,quotedTotalsInvalidation,sessionView}.test.ts`, `commands/__tests__/session.test.ts`, the route tests, on PostgreSQL `commands/__tests__/session.quotedTotals.integration.test.ts`; Playwright `TC-CHKT-058-delivery-selection.spec.ts`, `TC-CHKT-059-payment-methods.spec.ts`.
 - **Plan gaps.** `deliveryWindowId` is rejected until a `sales` delivery-window read exists. Stores have no gateway selection, so a storefront session lists every configured gateway of the organization.
 

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isDecimalInput } from '@open-mercato/shared/lib/decimal'
 import { moneySnapshotSchema, restoreMoney, serializeMoney, type MoneyInput, type MoneySnapshot } from '@open-mercato/shared/lib/money'
 import type { CheckoutSession, CheckoutSessionInvalidationReason, CheckoutSessionStatus, CheckoutSessionStep } from '../data/entities'
 import type { CheckoutSessionAddress } from '../data/validators'
@@ -33,14 +34,29 @@ export const storedQuotedTotalsSchema = z.object({
 
 export type StoredQuotedTotals = z.infer<typeof storedQuotedTotalsSchema>
 
-/** A stored value of any other shape reads as `null`, never as a half-parsed object. */
-export function readStoredShippingMethod(value: unknown): StoredShippingMethod | null {
-  const parsed = storedShippingMethodSchema.safeParse(value)
+const legacyAmountSchema = z.string().refine(isDecimalInput)
+const legacyShippingMethodSchema = storedShippingMethodSchema.extend({
+  cost: legacyAmountSchema,
+  currencyCode: z.string().min(1),
+  taxRate: z.string().nullable().default(null),
+})
+const legacyQuotedTotalsSchema = storedQuotedTotalsSchema.extend({
+  goodsGross: legacyAmountSchema,
+  deliveryCost: legacyAmountSchema,
+  deliveryDiscount: legacyAmountSchema,
+  payableGross: legacyAmountSchema,
+})
+
+export type ReadableShippingMethod = StoredShippingMethod | z.infer<typeof legacyShippingMethodSchema>
+export type ReadableQuotedTotals = StoredQuotedTotals | z.infer<typeof legacyQuotedTotalsSchema>
+
+export function readStoredShippingMethod(value: unknown): ReadableShippingMethod | null {
+  const parsed = z.union([storedShippingMethodSchema, legacyShippingMethodSchema]).safeParse(value)
   return parsed.success ? parsed.data : null
 }
 
-export function readStoredQuotedTotals(value: unknown): StoredQuotedTotals | null {
-  const parsed = storedQuotedTotalsSchema.safeParse(value)
+export function readStoredQuotedTotals(value: unknown): ReadableQuotedTotals | null {
+  const parsed = z.union([storedQuotedTotalsSchema, legacyQuotedTotalsSchema]).safeParse(value)
   return parsed.success ? parsed.data : null
 }
 
@@ -49,7 +65,9 @@ export type CheckoutShippingMethodSnapshot = {
   providerKey: string | null
   serviceCode: string | null
   label: string
-  cost: MoneyInput
+  /** @deprecated Use costMoney; earliest-removal=0.13.0. */
+  cost: string
+  costMoney?: MoneyInput
   currencyCode: string
   estimatedDays: number | null
   quotedAt: string
@@ -57,10 +75,18 @@ export type CheckoutShippingMethodSnapshot = {
 }
 
 export type CheckoutQuotedTotals = {
-  goodsGross: MoneyInput
-  deliveryCost: MoneyInput
-  deliveryDiscount: MoneyInput
-  payableGross: MoneyInput
+  /** @deprecated Use goodsGrossMoney; earliest-removal=0.13.0. */
+  goodsGross: string
+  goodsGrossMoney?: MoneyInput
+  /** @deprecated Use deliveryCostMoney; earliest-removal=0.13.0. */
+  deliveryCost: string
+  deliveryCostMoney?: MoneyInput
+  /** @deprecated Use deliveryDiscountMoney; earliest-removal=0.13.0. */
+  deliveryDiscount: string
+  deliveryDiscountMoney?: MoneyInput
+  /** @deprecated Use payableGrossMoney; earliest-removal=0.13.0. */
+  payableGross: string
+  payableGrossMoney?: MoneyInput
   currencyCode: string
   appliedPromotionIds: string[]
   cartUpdatedAt: string
@@ -79,8 +105,9 @@ function toShippingMethodView(value: unknown): CheckoutShippingMethodSnapshot | 
     providerKey: stored.providerKey,
     serviceCode: stored.serviceCode,
     label: stored.label,
-    cost: serializeSnapshot(stored.cost),
-    currencyCode: stored.cost.currencyCode,
+    cost: typeof stored.cost === 'string' ? stored.cost : serializeSnapshot(stored.cost).amount,
+    ...(typeof stored.cost === 'string' ? {} : { costMoney: serializeSnapshot(stored.cost) }),
+    currencyCode: 'currencyCode' in stored ? stored.currencyCode : stored.cost.currencyCode,
     estimatedDays: stored.estimatedDays,
     quotedAt: stored.quotedAt,
     source: stored.source,
@@ -91,10 +118,14 @@ function toQuotedTotalsView(value: unknown): CheckoutQuotedTotals | null {
   const stored = readStoredQuotedTotals(value)
   if (!stored) return null
   return {
-    goodsGross: serializeSnapshot(stored.goodsGross),
-    deliveryCost: serializeSnapshot(stored.deliveryCost),
-    deliveryDiscount: serializeSnapshot(stored.deliveryDiscount),
-    payableGross: serializeSnapshot(stored.payableGross),
+    goodsGross: typeof stored.goodsGross === 'string' ? stored.goodsGross : serializeSnapshot(stored.goodsGross).amount,
+    ...(typeof stored.goodsGross === 'string' ? {} : { goodsGrossMoney: serializeSnapshot(stored.goodsGross) }),
+    deliveryCost: typeof stored.deliveryCost === 'string' ? stored.deliveryCost : serializeSnapshot(stored.deliveryCost).amount,
+    ...(typeof stored.deliveryCost === 'string' ? {} : { deliveryCostMoney: serializeSnapshot(stored.deliveryCost) }),
+    deliveryDiscount: typeof stored.deliveryDiscount === 'string' ? stored.deliveryDiscount : serializeSnapshot(stored.deliveryDiscount).amount,
+    ...(typeof stored.deliveryDiscount === 'string' ? {} : { deliveryDiscountMoney: serializeSnapshot(stored.deliveryDiscount) }),
+    payableGross: typeof stored.payableGross === 'string' ? stored.payableGross : serializeSnapshot(stored.payableGross).amount,
+    ...(typeof stored.payableGross === 'string' ? {} : { payableGrossMoney: serializeSnapshot(stored.payableGross) }),
     currencyCode: stored.currencyCode,
     appliedPromotionIds: [...stored.appliedPromotionIds],
     cartUpdatedAt: stored.cartUpdatedAt,

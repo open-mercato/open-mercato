@@ -1,4 +1,4 @@
-import { restoreMoney } from '@open-mercato/shared/lib/money'
+import { resolveCurrency, restoreMoney } from '@open-mercato/shared/lib/money'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { updateSessionCommand, type CheckoutSessionUpdateCommandInput } from '../../../../commands/session'
 import { checkoutSessionStepSchema } from '../../../../data/validators'
@@ -31,7 +31,9 @@ async function repriceForReview(
 ): Promise<CheckoutSessionUpdateCommandInput['quotedTotals']> {
   const stored = readStoredShippingMethod(session.shippingMethod)
   if (!stored || validateStepMove(session, 'review').incomplete.length > 0) return undefined
-  const currency = restoreMoney(stored.cost).currency
+  const currency = typeof stored.cost === 'string'
+    ? await resolveCurrency(container, { code: session.currencyCode, ...scope })
+    : restoreMoney(stored.cost).currency
   const pricingInput = await loadPricingInput(container, scope, session.cartId)
   const price = await priceDelivery(container, {
     pricingInput,

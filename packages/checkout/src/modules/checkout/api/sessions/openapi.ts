@@ -12,7 +12,8 @@ export const checkoutShippingMethodDocSchema = z.object({
   providerKey: z.string().nullable(),
   serviceCode: z.string().nullable(),
   label: z.string(),
-  cost: moneyInputSchema,
+  cost: z.string(),
+  costMoney: moneyInputSchema.optional(),
   currencyCode: z.string(),
   estimatedDays: z.number().nullable(),
   quotedAt: z.string(),
@@ -20,10 +21,14 @@ export const checkoutShippingMethodDocSchema = z.object({
 })
 
 export const checkoutQuotedTotalsDocSchema = z.object({
-  goodsGross: moneyInputSchema,
-  deliveryCost: moneyInputSchema,
-  deliveryDiscount: moneyInputSchema,
-  payableGross: moneyInputSchema,
+  goodsGross: z.string(),
+  goodsGrossMoney: moneyInputSchema.optional(),
+  deliveryCost: z.string(),
+  deliveryCostMoney: moneyInputSchema.optional(),
+  deliveryDiscount: z.string(),
+  deliveryDiscountMoney: moneyInputSchema.optional(),
+  payableGross: z.string(),
+  payableGrossMoney: moneyInputSchema.optional(),
   currencyCode: z.string(),
   appliedPromotionIds: z.array(z.string()),
   cartUpdatedAt: z.string(),

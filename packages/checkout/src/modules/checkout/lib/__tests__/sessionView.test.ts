@@ -133,16 +133,35 @@ describe('toCheckoutSessionView', () => {
 
     expect(view.shippingMethod).toEqual({
       deliveryMethodCode: 'flat_rate', providerKey: null, serviceCode: null, label: 'Standard delivery',
-      cost: { amount: '10', currencyCode: 'EUR' }, currencyCode: 'EUR', estimatedDays: null,
+      cost: '10', costMoney: { amount: '10', currencyCode: 'EUR' }, currencyCode: 'EUR', estimatedDays: null,
       quotedAt: '2026-12-22T10:00:00.000Z', source: 'flat_rate',
     })
     expect(view.quotedTotals).toEqual({
-      goodsGross: { amount: '100', currencyCode: 'EUR' },
-      deliveryCost: { amount: '12.3', currencyCode: 'EUR' },
-      deliveryDiscount: { amount: '12.3', currencyCode: 'EUR' },
-      payableGross: { amount: '100', currencyCode: 'EUR' },
+      goodsGross: '100',
+      goodsGrossMoney: { amount: '100', currencyCode: 'EUR' },
+      deliveryCost: '12.3',
+      deliveryCostMoney: { amount: '12.3', currencyCode: 'EUR' },
+      deliveryDiscount: '12.3',
+      deliveryDiscountMoney: { amount: '12.3', currencyCode: 'EUR' },
+      payableGross: '100',
+      payableGrossMoney: { amount: '100', currencyCode: 'EUR' },
       currencyCode: 'EUR', appliedPromotionIds: ['promo-1'], cartUpdatedAt: '2026-12-22T09:00:00.000Z', evaluatedAt: '2026-12-22T10:00:00.000Z',
     })
+  })
+
+  it('preserves legacy decimal-string snapshots without inventing currency precision', () => {
+    const shippingMethod = {
+      deliveryMethodCode: 'flat_rate', providerKey: null, serviceCode: null, label: 'Standard delivery',
+      cost: '10.00', currencyCode: 'EUR', estimatedDays: null, quotedAt: '2026-12-22T10:00:00.000Z', source: 'flat_rate',
+    }
+    const quotedTotals = {
+      goodsGross: '100.00', deliveryCost: '12.30', deliveryDiscount: '0.00', payableGross: '112.30',
+      currencyCode: 'EUR', appliedPromotionIds: [], cartUpdatedAt: '2026-12-22T09:00:00.000Z', evaluatedAt: '2026-12-22T10:00:00.000Z',
+    }
+    const view = toCheckoutSessionView({ ...buildSession(), shippingMethod, quotedTotals } as CheckoutSession, { includePii: false })
+
+    expect(view.shippingMethod).toEqual(shippingMethod)
+    expect(view.quotedTotals).toEqual(quotedTotals)
   })
 
   it('reads a stored value of another shape as null', () => {

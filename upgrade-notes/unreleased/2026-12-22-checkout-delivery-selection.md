@@ -27,7 +27,7 @@ All are buyer routes without staff auth. They read the session token from the `X
 ### Response changes
 
 - `GET …/delivery-options`: every option gains `costGross` (the gross shipping charge from `sales`) and `deliveryDiscount` (a non-negative magnitude, `0` when no delivery promotion applies), both `{ amount, currencyCode }`.
-- The session view's `shippingMethod.cost` and every `quotedTotals` amount (`goodsGross`, `deliveryCost`, `deliveryDiscount`, `payableGross`) are `{ amount, currencyCode }`. Both fields were always `null` before this change.
+- The session view preserves `shippingMethod.cost` and every existing `quotedTotals` amount (`goodsGross`, `deliveryCost`, `deliveryDiscount`, `payableGross`) as decimal strings. New Money snapshots additionally populate optional `costMoney`, `goodsGrossMoney`, `deliveryCostMoney`, `deliveryDiscountMoney`, and `payableGrossMoney` fields with `{ amount, currencyCode }`. New consumers should prefer those fields; existing fields are deprecated with `earliest-removal=0.13.0` and remain available through at least one minor release. Reads retain legacy stored decimal-string snapshots without a database migration; their optional Money fields remain absent until repricing resolves the tenant currency. New state and calculations continue to use Money shapes.
 - `invalidation` is `{ reason: 'address_changed' | 'cart_changed' }` after the quote was cleared, else `null`:
   - a new shipping address clears `shippingMethod` and `quotedTotals`, and a session past `delivery` goes back to `delivery`;
   - a cart change clears `quotedTotals` on the next `GET /current` without changing `updatedAt`;
