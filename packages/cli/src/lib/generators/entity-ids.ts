@@ -142,11 +142,16 @@ function resolveExistingFile(candidates: string[]): string | null {
   return null
 }
 
+function isWorkspaceOwnedPackage(resolver: PackageResolver, packageName: string): boolean {
+  if (typeof resolver.isWorkspacePackage === 'function') return resolver.isWorkspacePackage(packageName)
+  return resolver.isMonorepo()
+}
+
 function loadStandaloneGeneratedPackageEntities(
   resolver: PackageResolver,
   entry: ModuleEntry,
 ): { entityNames: string[]; entityFieldMap: EntityFieldMap } | null {
-  if (resolver.isMonorepo() || !entry.from || entry.from === '@app') return null
+  if (!entry.from || entry.from === '@app' || isWorkspaceOwnedPackage(resolver, entry.from)) return null
 
   const packageRoot = resolver.getPackageRoot(entry.from)
   const generatedRoot = fs.existsSync(path.join(packageRoot, 'generated'))
@@ -446,7 +451,7 @@ export async function generateEntityIds(options: EntityIdsOptions): Promise<Gene
   // Write per-group outputs
   const groups = Object.keys(grouped) as GroupKey[]
   for (const g of groups) {
-    if (!resolver.isMonorepo() && g !== '@app') {
+    if (g !== '@app' && !isWorkspaceOwnedPackage(resolver, g)) {
       continue
     }
 
