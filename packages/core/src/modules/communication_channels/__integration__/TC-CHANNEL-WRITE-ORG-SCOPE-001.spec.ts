@@ -28,11 +28,12 @@ import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integr
  *    organization B cannot be mutated/deleted/read by a multi-org admin whose
  *    selected org is A (all return 404, leaving org B records intact).
  * 3. Denied-organization, feature-denied & localized error boundaries: a
- *    principal lacking access to organization B gets 403
- *    (`organization_outside_scope`) on `om_selected_org=B` and 404
+ *    principal lacking access to organization B gets localized 400
+ *    (`Nieprawidłowy zakres organizacji`) from `resolveChannelRequestOrgScope`
+ *    on `om_selected_org=B` (both admin delete and connect routes) and 404
  *    (`Nie znaleziono kanału`) on default org A; a principal allowed in org B
  *    without route features (`admin`, `assign`, `share_own_channel`) gets 403;
- *    malformed `om_selected_org` with `locale=pl` returns localized 400
+ *    malformed `om_selected_org` with `locale=pl` also returns localized 400
  *    (`Nieprawidłowy zakres organizacji`).
  * 4. Allowed cross-organization write: the multi-org admin (home org A, ACL
  *    [A, B]) selecting `om_selected_org=B` can reassign the org B thread (200)
@@ -329,7 +330,8 @@ test.describe('TC-CHANNEL-WRITE-ORG-SCOPE-001: channel write routes enforce sele
         expect(res.status(), `wrong-org ${check.method} ${check.path} should return 404`).toBe(404)
       }
 
-      // 2. Denied-org boundary: home-only user selecting org B is refused with 403 by the dispatcher.
+      // 2. Denied-org boundary: home-only user selecting org B triggers `selectionRejected`
+      //    and fails closed with localized 400 from `resolveChannelRequestOrgScope`.
       const deniedHeaders = { Cookie: `locale=pl; om_selected_org=${otherOrgId}` }
       const deniedDelete = await apiRequest(
         request,
@@ -337,9 +339,10 @@ test.describe('TC-CHANNEL-WRITE-ORG-SCOPE-001: channel write routes enforce sele
         `/api/communication_channels/admin/channels/${otherSharedChannelId}`,
         { token: homeOnlyToken, headers: deniedHeaders },
       )
-      expect(deniedDelete.status(), 'home-only actor selecting org B should return 403').toBe(403)
-      const deniedBody = await readJsonSafe<{ code?: string }>(deniedDelete)
-      expect(deniedBody?.code).toBe('organization_outside_scope')
+      expect(deniedDelete.status(), 'home-only actor selecting org B should return 400').toBe(400)
+      expect(await readJsonSafe<{ error?: string }>(deniedDelete)).toMatchObject({
+        error: 'Nieprawidłowy zakres organizacji',
+      })
 
       for (const connectPath of [
         '/api/communication_channels/channels/connect/credentials',
@@ -350,7 +353,10 @@ test.describe('TC-CHANNEL-WRITE-ORG-SCOPE-001: channel write routes enforce sele
           headers: deniedHeaders,
           data: { providerKey: 'imap', displayName: 'Denied', credentials: {} },
         })
-        expect(deniedConnect.status(), `denied connect ${connectPath} should return 403`).toBe(403)
+        expect(deniedConnect.status(), `denied connect ${connectPath} should return 400`).toBe(400)
+        expect(await readJsonSafe<{ error?: string }>(deniedConnect)).toMatchObject({
+          error: 'Nieprawidłowy zakres organizacji',
+        })
       }
 
       // Malformed om_selected_org with locale=pl returns localized 400 from the route helper.
