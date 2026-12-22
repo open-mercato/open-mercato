@@ -10,3 +10,8 @@
 ## 2026-12-22T10:51:18Z — checkpoint 1
 - Phase 1 (Steps 1.1–1.6) landed; cart typecheck + full cart jest green, core coverage guards green. No UI.
 - Decision: `COMMAND_GUARD_CEILING` 35 → 36 for the new request-approval allowlist row (same reason as the sibling cart routes, #12237).
+
+## 2026-12-22T11:10:23Z — checkpoint 2
+- Phase 2 (Steps 2.1–2.5) landed; cart typecheck + full cart jest green, core guards green after syncing the core compat copy of the cart migration snapshot, module coupling 0 new pairs. No UI.
+- Pre-existing: customer-groups `CustomerGroupTermsSection.test.tsx` decimal-separator case fails on this machine's Polish locale (untouched file).
+- Decision: the admin detail route tests check that the top-level `approval` mirrors the envelope's live `cart.approval`; the null-without-service and foreign-subject cases are proven in `lib/__tests__/cartView.test.ts` (the route test mocks the envelope builder).
