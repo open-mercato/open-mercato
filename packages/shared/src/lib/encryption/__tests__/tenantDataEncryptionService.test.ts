@@ -6,6 +6,8 @@ import {
   hashForLookup,
   isEncryptedPayloadShape,
 } from '../aes'
+import { EncryptionUnavailableError } from '../encryptionUnavailableError'
+import { isCrudHttpError } from '../../crud/errors'
 import {
   TenantDataEncryptionService,
   parseDecryptedFieldValue,
@@ -881,5 +883,280 @@ describe('TenantDataEncryptionService map read failures (issue #6334)', () => {
 
     await expect(owner).rejects.toThrow('statement timeout')
     expect(execute).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('TenantDataEncryptionService requireEncryption fail-closed writes (issue #2241)', () => {
+  const originalToggle = process.env.TENANT_DATA_ENCRYPTION
+  const tenantId = 'tenant-2241'
+  const organizationId = 'org-2241'
+  const fixedKey = Buffer.alloc(32, 7).toString('base64')
+
+  beforeEach(() => {
+    delete process.env.TENANT_DATA_ENCRYPTION
+  })
+
+  afterEach(() => {
+    if (originalToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = originalToggle
+    jest.restoreAllMocks()
+  })
+
+  function makeService({
+    entityId,
+    fields = [{ field: 'secret' }],
+    healthy = true,
+    dek = null,
+    createTenantDek = jest.fn(async () => null),
+  }: {
+    entityId: string
+    fields?: Array<{ field: string; hashField?: string }>
+    healthy?: boolean
+    dek?: { tenantId: string; key: string; fetchedAt: number } | null
+    createTenantDek?: jest.Mock
+  }) {
+    const getTenantDek = jest.fn(async () => dek)
+    const execute = jest.fn(async () => (
+      fields.length
+        ? [{
+            entity_id: entityId,
+            tenant_id: tenantId,
+            organization_id: organizationId,
+            fields_json: fields,
+          }]
+        : []
+    ))
+    const service = new TenantDataEncryptionService(
+      { execute } as never,
+      {
+        kms: {
+          getTenantDek,
+          createTenantDek,
+          isHealthy: () => healthy,
+        },
+      } as never,
+    )
+    service.invalidateDek(tenantId)
+    return { service, execute, getTenantDek, createTenantDek }
+  }
+
+  it('rejects protected writes with EncryptionUnavailableError when KMS is unhealthy', async () => {
+    const entityId = 'test:fail_closed_unhealthy'
+    const { service, getTenantDek, createTenantDek } = makeService({ entityId, healthy: false })
+
+    let caught: unknown
+    try {
+      await service.encryptEntityPayload(
+        entityId,
+        { secret: 'sensitive-value' },
+        tenantId,
+        organizationId,
+        { requireEncryption: true },
+      )
+    } catch (err) {
+      caught = err
+    }
+
+    expect(caught).toBeInstanceOf(EncryptionUnavailableError)
+    expect(isCrudHttpError(caught)).toBe(true)
+    expect((caught as EncryptionUnavailableError).status).toBe(503)
+    expect((caught as EncryptionUnavailableError).code).toBe('ENCRYPTION_UNAVAILABLE')
+    expect((caught as EncryptionUnavailableError).body).toEqual({
+      error: 'api.errors.serviceUnavailable',
+      code: 'ENCRYPTION_UNAVAILABLE',
+    })
+    expect((caught as Error).message).not.toContain('sensitive-value')
+    expect(getTenantDek).not.toHaveBeenCalled()
+    expect(createTenantDek).not.toHaveBeenCalled()
+  })
+
+  it('rejects protected writes with EncryptionUnavailableError when KMS returns a null DEK', async () => {
+    const entityId = 'test:fail_closed_null_dek'
+    const { service, getTenantDek, createTenantDek } = makeService({ entityId, healthy: true, dek: null })
+
+    await expect(
+      service.encryptEntityPayload(
+        entityId,
+        { secret: 'sensitive-value' },
+        tenantId,
+        organizationId,
+        { requireEncryption: true },
+      ),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    expect(getTenantDek).toHaveBeenCalledWith(tenantId)
+    expect(createTenantDek).toHaveBeenCalledWith(tenantId)
+  })
+
+  it('preserves unprotected entities without a matching policy during KMS outage', async () => {
+    const entityId = 'test:fail_closed_unprotected'
+    const { service } = makeService({ entityId, fields: [], healthy: false })
+    const payload = { secret: 'unprotected-value' }
+
+    await expect(
+      service.encryptEntityPayload(entityId, payload, tenantId, organizationId, { requireEncryption: true }),
+    ).resolves.toBe(payload)
+  })
+
+  it('preserves explicit operator opt-out via TENANT_DATA_ENCRYPTION=false', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const entityId = 'test:fail_closed_opt_out'
+    const { service, execute } = makeService({ entityId, healthy: false })
+    const payload = { secret: 'plain-value' }
+
+    await expect(
+      service.encryptEntityPayload(entityId, payload, tenantId, organizationId, { requireEncryption: true }),
+    ).resolves.toBe(payload)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('preserves null/undefined values and GDPR-erased empty objects on soft-deleted rows', async () => {
+    const entityId = 'test:fail_closed_null_and_erased'
+    const { service } = makeService({
+      entityId,
+      fields: [{ field: 'secret' }, { field: 'notes' }, { field: 'metadata' }],
+      healthy: false,
+    })
+    const nullPayload = { secret: null, notes: undefined }
+    await expect(
+      service.encryptEntityPayload(entityId, nullPayload, tenantId, organizationId, { requireEncryption: true }),
+    ).resolves.toBe(nullPayload)
+
+    const erasedPayload = { deletedAt: new Date(), secret: null, metadata: {} }
+    await expect(
+      service.encryptEntityPayload(entityId, erasedPayload, tenantId, organizationId, { requireEncryption: true }),
+    ).resolves.toBe(erasedPayload)
+
+    const liveEmptyObject = { secret: null, metadata: {} }
+    await expect(
+      service.encryptEntityPayload(entityId, liveEmptyObject, tenantId, organizationId, { requireEncryption: true }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    const snakeCaseErasedPayload = { deleted_at: new Date(), secret: null, metadata: {} }
+    await expect(
+      service.encryptEntityPayload(entityId, snakeCaseErasedPayload, tenantId, organizationId, { requireEncryption: true }),
+    ).resolves.toBe(snakeCaseErasedPayload)
+
+    const snakeCaseNonEmptyPayload = { deleted_at: new Date(), secret: null, metadata: { note: 'kept' } }
+    await expect(
+      service.encryptEntityPayload(entityId, snakeCaseNonEmptyPayload, tenantId, organizationId, { requireEncryption: true }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+
+  it('still fails closed for falsy non-null mapped values', async () => {
+    const entityId = 'test:fail_closed_falsy'
+    const { service } = makeService({ entityId, healthy: false })
+
+    for (const value of ['', 0, false]) {
+      await expect(
+        service.encryptEntityPayload(entityId, { secret: value }, tenantId, organizationId, { requireEncryption: true }),
+      ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    }
+  })
+
+  it('fails closed when keyScope is system and KMS is unavailable or returns null DEK', async () => {
+    const entityId = 'test:fail_closed_system'
+    const execute = jest.fn(async () => [])
+    const defaultEncryptionMaps = [{ entityId, keyScope: 'system' as const, fields: [{ field: 'secret' }] }]
+
+    const unhealthyService = new TenantDataEncryptionService(
+      { execute } as never,
+      {
+        defaultEncryptionMaps,
+        kms: {
+          getTenantDek: jest.fn(async () => null),
+          createTenantDek: jest.fn(async () => null),
+          isHealthy: () => false,
+        },
+      } as never,
+    )
+    await expect(
+      unhealthyService.encryptEntityPayload(entityId, { secret: 'sys-secret' }, null, null, { requireEncryption: true }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    const nullDekService = new TenantDataEncryptionService(
+      { execute } as never,
+      {
+        defaultEncryptionMaps,
+        kms: {
+          getTenantDek: jest.fn(async () => null),
+          createTenantDek: jest.fn(async () => null),
+          isHealthy: () => true,
+        },
+      } as never,
+    )
+    await expect(
+      nullDekService.encryptEntityPayload(entityId, { secret: 'sys-secret' }, null, null, { requireEncryption: true }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+
+  it('fails closed for a tenant-less payload matching a non-system global policy', async () => {
+    const entityId = 'test:fail_closed_tenantless_global'
+    const execute = jest.fn(async () => [{
+      entity_id: entityId,
+      tenant_id: null,
+      organization_id: null,
+      fields_json: [{ field: 'secret' }],
+    }])
+    const service = new TenantDataEncryptionService(
+      { execute } as never,
+      {
+        kms: {
+          getTenantDek: jest.fn(async () => null),
+          createTenantDek: jest.fn(async () => null),
+          isHealthy: () => true,
+        },
+      } as never,
+    )
+
+    await expect(
+      service.encryptEntityPayload(entityId, { secret: 'global-secret' }, null, null, { requireEncryption: true }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+
+  it('still fails closed when both requireEncryption and createMissingDek: false are passed without a DEK', async () => {
+    const entityId = 'test:fail_closed_no_create'
+    const { service, createTenantDek } = makeService({ entityId, healthy: true, dek: null })
+
+    await expect(
+      service.encryptEntityPayload(
+        entityId,
+        { secret: 'sensitive-value' },
+        tenantId,
+        organizationId,
+        { requireEncryption: true, createMissingDek: false },
+      ),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    expect(createTenantDek).not.toHaveBeenCalled()
+  })
+
+  it('preserves read-only preview behavior when requireEncryption is omitted and createMissingDek is false', async () => {
+    const entityId = 'test:fail_closed_preview'
+    const { service, createTenantDek } = makeService({ entityId, healthy: true, dek: null })
+    const payload = { secret: 'preview-value' }
+
+    await expect(
+      service.encryptEntityPayload(entityId, payload, tenantId, organizationId, { createMissingDek: false }),
+    ).resolves.toBe(payload)
+    expect(createTenantDek).not.toHaveBeenCalled()
+  })
+
+  it('encrypts normally when requireEncryption is true and KMS provides a DEK', async () => {
+    const entityId = 'test:fail_closed_healthy'
+    const { service } = makeService({
+      entityId,
+      healthy: true,
+      dek: { tenantId, key: fixedKey, fetchedAt: Date.now() },
+    })
+
+    const encrypted = await service.encryptEntityPayload(
+      entityId,
+      { secret: 'plain-value' },
+      tenantId,
+      organizationId,
+      { requireEncryption: true },
+    )
+
+    expect(encrypted.secret).not.toBe('plain-value')
+    expect(decryptWithAesGcm(encrypted.secret as string, fixedKey)).toBe('plain-value')
   })
 })

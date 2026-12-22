@@ -149,6 +149,62 @@ describe('encryption/indexDoc', () => {
       expect.any(Object),
       't1',
       'org1',
+      { requireEncryption: true },
+    )
+  })
+
+  test('encryptIndexDocForStorage delegates to encryptEntityPayload with requireEncryption even when service.isEnabled() is false', async () => {
+    const err = new Error('encryption unavailable')
+    const service = {
+      isEnabled: () => false,
+      encryptEntityPayload: jest.fn(async () => {
+        throw err
+      }),
+    }
+
+    await expect(
+      encryptIndexDocForStorage(
+        'vector:vector_search',
+        { resultTitle: 'plain' },
+        { tenantId: 't1', organizationId: 'org1' },
+        service as any,
+      ),
+    ).rejects.toBe(err)
+
+    expect(service.encryptEntityPayload).toHaveBeenCalledWith(
+      'vector:vector_search',
+      expect.any(Object),
+      't1',
+      'org1',
+      { requireEncryption: true },
+    )
+  })
+
+  test('encryptIndexDocForStorage fails closed on the secondary customers:customer_entity call', async () => {
+    const err = new Error('encryption unavailable')
+    const service = {
+      isEnabled: () => false,
+      encryptEntityPayload: jest.fn(async (entityId: string, payload: Record<string, unknown>) => {
+        if (entityId === 'customers:customer_entity') throw err
+        return payload
+      }),
+    }
+
+    await expect(
+      encryptIndexDocForStorage(
+        'customers:customer_person_profile',
+        { display_name: 'Acme' },
+        { tenantId: 't1', organizationId: 'org1' },
+        service as any,
+      ),
+    ).rejects.toBe(err)
+
+    expect(service.encryptEntityPayload).toHaveBeenCalledWith(
+      'customers:customer_entity',
+      expect.any(Object),
+      't1',
+      'org1',
+      { requireEncryption: true },
     )
   })
 })
