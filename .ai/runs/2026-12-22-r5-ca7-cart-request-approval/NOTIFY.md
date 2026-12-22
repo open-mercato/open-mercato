@@ -15,3 +15,8 @@
 - Phase 2 (Steps 2.1–2.5) landed; cart typecheck + full cart jest green, core guards green after syncing the core compat copy of the cart migration snapshot, module coupling 0 new pairs. No UI.
 - Pre-existing: customer-groups `CustomerGroupTermsSection.test.tsx` decimal-separator case fails on this machine's Polish locale (untouched file).
 - Decision: the admin detail route tests check that the top-level `approval` mirrors the envelope's live `cart.approval`; the null-without-service and foreign-subject cases are proven in `lib/__tests__/cartView.test.ts` (the route test mocks the envelope builder).
+
+## 2026-12-22T13:10:00Z — final gate
+- Every Tasks row done (3.3 at `94b6cedd7e`). Full `validation.commands` gate run in local mode; see `final-gate-checks.md`. Only pre-existing / environmental test failures (Polish locale, bwrap, CPU-time caps); locale ones pass under en_US.
+- Skipped: Playwright locally (no running app; CI first run); design-system pass (no UI).
+- Deviations recorded in PLAN Differences rows 17–19.
