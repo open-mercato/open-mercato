@@ -39,6 +39,70 @@ export type CartApprovalReader = {
 
 type CartApprovalReaderFactory = (em: EntityManager) => CartApprovalReader
 
+export type CartApprovalScope = { tenantId: string; organizationId: string }
+
+export type CartApprovalRequester = { actorType: 'customer_user'; actorId: string; customerEntityId: string }
+
+export type CartApprovalSystemWithdrawReason =
+  | 'cart_merged'
+  | 'cart_expired'
+  | 'cart_purged'
+  | 'cart_converted_as_quote'
+
+export type CartApprovalWithdrawActor =
+  | { actorType: 'system'; reason: CartApprovalSystemWithdrawReason }
+  | CartApprovalRequester
+
+export type CartApprovalRequestEligibility = { eligible: true } | { eligible: false; reason: 'company_required' }
+
+/**
+ * The part of `customer_groups`' request-root purchase-approval service the cart calls with no
+ * cart lock held (§9a.4, D-CA7-1): it emits its own events. Never call it under the cart lock
+ * (#8414); use `tryResolveTransactionBoundApprovalService` there.
+ */
+export type CartApprovalService = CartApprovalReader & {
+  requestApproval(input: {
+    scope: CartApprovalScope
+    buyer: { customerIds: string[] }
+    requestedBy: CartApprovalRequester
+    subjectType: 'cart'
+    subjectId: string
+    amountGross: Money
+  }): Promise<{ approval: CartGateApprovalView & { customerId: string }; created: boolean }>
+  withdrawApproval(input: {
+    scope: CartApprovalScope
+    approvalId: string
+    actor: CartApprovalWithdrawActor
+  }): Promise<unknown>
+  checkRequestEligibility?(input: {
+    scope: CartApprovalScope
+    buyer: { customerIds: string[] }
+    requestedBy: { actorType: 'customer_user'; actorId: string }
+  }): Promise<CartApprovalRequestEligibility>
+}
+
+/**
+ * The tenant's approval expiry setting, read by name through `moduleConfigService` (§9a.5).
+ * Invariant: these must equal `customer_groups`' `APPROVAL_EXPIRY_CONFIG_*` constants.
+ */
+export const APPROVAL_EXPIRY_CONFIG_MODULE_ID = 'customer_groups'
+export const APPROVAL_EXPIRY_CONFIG_NAME = 'approval_expiry_days'
+export const DEFAULT_APPROVAL_EXPIRY_DAYS = 14
+
+export function normalizeApprovalExpiryDays(value: unknown): number {
+  const days = typeof value === 'string' && value.trim() !== '' ? Number(value) : value
+  return typeof days === 'number' && Number.isFinite(days) && days > 0 ? days : DEFAULT_APPROVAL_EXPIRY_DAYS
+}
+
+const APPROVAL_SERVICE_ERROR_NAME = 'CustomerPurchaseApprovalServiceError'
+
+/** Recognises a `customer_groups` approval-service error by its shape, never by `instanceof`. */
+export function isApprovalServiceError(error: unknown, code: string): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { name?: unknown; code?: unknown }
+  return candidate.name === APPROVAL_SERVICE_ERROR_NAME && candidate.code === code
+}
+
 export type CartForApprovalGate = Pick<
   Cart,
   'tenantId' | 'organizationId' | 'customerId' | 'customerIds' | 'currencyCode'
@@ -79,9 +143,19 @@ export function computeRequiresApproval(input: {
 }
 
 /**
- * §9a.3 step 3: approved, in the cart currency, and covering the goods gross. The currency code
- * is compared first, so comparing the amounts cannot throw on a precision change.
+ * In the cart currency and covering the goods gross, whatever the status. The currency code is
+ * compared first, so comparing the amounts cannot throw on a precision change.
  */
+export function approvalCovers(
+  approval: Pick<CartGateApprovalView, 'amountGross'>,
+  cartCurrencyCode: string,
+  goodsGrossExact: string,
+): boolean {
+  if (approval.amountGross.currency.code !== cartCurrencyCode) return false
+  return compareDecimals(serializeMoney(approval.amountGross).amount, goodsGrossExact) >= 0
+}
+
+/** §9a.3 step 3: approved, in the cart currency, and covering the goods gross. */
 export function approvalQualifies(input: {
   approval: Pick<CartGateApprovalView, 'status' | 'amountGross'> | null
   cartCurrencyCode: string
@@ -89,8 +163,7 @@ export function approvalQualifies(input: {
 }): boolean {
   const { approval, cartCurrencyCode, goodsGrossExact } = input
   if (!approval || approval.status !== 'approved') return false
-  if (approval.amountGross.currency.code !== cartCurrencyCode) return false
-  return compareDecimals(serializeMoney(approval.amountGross).amount, goodsGrossExact) >= 0
+  return approvalCovers(approval, cartCurrencyCode, goodsGrossExact)
 }
 
 export type CartTermsReaderHandle = {
@@ -152,10 +225,6 @@ export async function resolveCartRequiresApproval(
 }
 
 /**
- * The approval reader bound to the lock's `em` (§9a.3). There is no fallback to the
- * request-root service: it would take a second pooled connection under the lock (#8414).
- */
-/**
  * §9a.4: only this cart's own approval counts. An approval of another subject, read through a
  * stale or foreign `approvalId`, is treated as no approval.
  */
@@ -167,10 +236,19 @@ export function approvalForCart(
   return approval.subjectType === 'cart' && approval.subjectId === cartId ? approval : null
 }
 
+/**
+ * The approval reader bound to the lock's `em` (§9a.3). There is no fallback to the
+ * request-root service: it would take a second pooled connection under the lock (#8414).
+ */
 export function tryResolveTransactionBoundApprovalService(
   container: SoftResolver,
   em: EntityManager,
 ): CartApprovalReader | null {
   const factory = tryResolve<CartApprovalReaderFactory>(container, 'customerPurchaseApprovalServiceFactory')
   return factory ? factory(em) : null
+}
+
+/** The request-root approval service (§9a.4, §9a.5), for callers that hold no cart lock. */
+export function tryResolveCustomerPurchaseApprovalService(container: SoftResolver): CartApprovalService | null {
+  return tryResolve<CartApprovalService>(container, 'customerPurchaseApprovalService') ?? null
 }
