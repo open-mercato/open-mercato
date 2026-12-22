@@ -1351,6 +1351,21 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['customers.companies.view'],
     },
     {
+      entityId: 'customers:customer_email_thread_summary',
+      enabled: false,
+      shouldIndex: () => false,
+      fieldPolicy: {
+        excluded: ['summary'],
+      },
+      aclFeatures: ['customers.interactions.view'],
+    },
+    {
+      entityId: 'customers:customer_email_thread_summary_epoch',
+      enabled: false,
+      shouldIndex: () => false,
+      aclFeatures: ['customers.interactions.view'],
+    },
+    {
       entityId: 'customers:customer_entity',
       enabled: false,
       fieldPolicy: {

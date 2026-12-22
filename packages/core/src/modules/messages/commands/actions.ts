@@ -531,7 +531,11 @@ const executeActionCommand: CommandHandler<
           tenantId: input.tenantId,
           organizationId: input.organizationId,
         },
-        { persistent: true }
+        {
+          persistent: true,
+          tenantId: message.tenantId,
+          organizationId: message.organizationId ?? null,
+        }
       )
     }
 

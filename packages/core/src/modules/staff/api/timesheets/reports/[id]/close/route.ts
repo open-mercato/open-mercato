@@ -196,7 +196,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Missing staff.timesheets.lock, or refused by a registered report approval policy' },
         { status: 404, description: 'Report not found or not accessible' },
-        { status: 409, description: 'Report is already closed (report_closed)' },
+        {
+          status: 409,
+          description:
+            'Report is already closed (report_closed) or covers an entry with a running timer (report_has_running_timer)',
+        },
         { status: 422, description: 'Report covers no entries (report_empty)' },
       ],
     },

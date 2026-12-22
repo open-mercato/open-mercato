@@ -499,7 +499,7 @@ export async function seedStaffTimeTrackingExamples(
   const users = await findWithDecryption(
     em,
     User,
-    { tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+    { tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null, kind: 'human' },
     { limit: 10 },
     scope,
   )

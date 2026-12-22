@@ -84,6 +84,13 @@ function makeAuthoringCtx(overrides: {
     'ai_assistant.view',
   ]
   const rbacService = {
+    loadOrganizationAcls: jest.fn(async (_userId: string, _tenantId: string, organizationIds: readonly string[] | null) => new Map(
+      (organizationIds ?? ['org-1']).map((organizationId) => [organizationId, {
+        isSuperAdmin: false,
+        organizations: overrides.allowedOrganizationIds ?? null,
+        features: userFeatures,
+      }]),
+    )),
     loadAcl: jest.fn().mockResolvedValue({
       isSuperAdmin: false,
       organizations: overrides.allowedOrganizationIds ?? null,

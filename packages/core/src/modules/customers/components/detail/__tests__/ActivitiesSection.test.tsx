@@ -115,6 +115,27 @@ describe('Customer ActivitiesSection wrapper', () => {
     confirmMock.mockResolvedValue(true)
   })
 
+  it('loads only legacy history and omits completion for an activities-only role', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ items: [] })
+    renderWithProviders(
+      <CustomerActivitiesSection
+        entityId="company-123"
+        canViewInteractions={false}
+        canMarkDone={false}
+        addActionLabel="Log activity"
+        emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+      />,
+    )
+    await waitFor(() => {
+      expect(readApiResultOrThrowMock).toHaveBeenCalledWith(expect.stringContaining('/api/customers/activities?'))
+    })
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(expect.stringContaining('/api/customers/interactions?'))
+    expect(activityTimelineFiltersMock.mock.calls.at(-1)?.[0].canViewInteractions).toBe(false)
+    const calls = activityTimelineMock.mock.calls as unknown as Array<[{ onMarkDone?: unknown }]>
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls.at(-1)?.[0].onMarkDone).toBeUndefined()
+  })
+
   it('loads canonical interactions without hitting the legacy activities route', async () => {
     readApiResultOrThrowMock.mockResolvedValue({ items: [] })
     const props = {
@@ -566,6 +587,24 @@ describe('Customer ActivitiesSection wrapper', () => {
       })
 
       expect(onDataRefresh).toHaveBeenCalledTimes(1)
+    })
+
+    it('hands the guarded mutation runner to the timeline for the email summary toggle', async () => {
+      const runGuardedMutation = jest.fn(async (operation: () => Promise<unknown>) => operation())
+      await renderSection({ runGuardedMutation })
+
+      await waitFor(() => {
+        const timelineProps = activityTimelineMock.mock.calls.at(-1)?.[0] as { runMutation?: unknown } | undefined
+        expect(timelineProps?.runMutation).toBe(runGuardedMutation)
+      })
+    })
+
+    it('leaves the timeline without a runner in read-only contexts that provide none', async () => {
+      await renderSection({})
+
+      await waitFor(() => expect(activityTimelineMock).toHaveBeenCalled())
+      const timelineProps = activityTimelineMock.mock.calls.at(-1)?.[0] as { runMutation?: unknown }
+      expect(timelineProps.runMutation).toBeUndefined()
     })
   })
 

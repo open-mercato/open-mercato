@@ -506,7 +506,8 @@ describe('cart.merge — §7.1 policy rows', () => {
     const unionLine = seededCartLines.find((row) => row.cartId === 'cart-target' && row.productId === 'product-2')
     expect(unionLine).toBeDefined()
     expect(unionLine!.quantity).toBe('5')
-    expect(unionLine!.addedByActorType).toBe('merge')
+    expect(unionLine!.addedByActorType).toBe('buyer')
+    expect(unionLine!.addedByActorId).toBeNull()
     expect(result.mergeSummary.lines).toContainEqual({
       sourceLineId: 'line-guest-2',
       targetLineId: unionLine!.id,
@@ -524,6 +525,95 @@ describe('cart.merge — §7.1 policy rows', () => {
     expect(configs.sort()).toEqual(['A', 'B'])
 
     expect(seededMergeLogs[0].outcome).toHaveLength(3)
+  })
+
+  it('preserves source actor attribution on merged union and conflict lines, leaves summed/capped target actors unchanged, and keeps original actors across undo (#8554)', async () => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token') }),
+    ]
+    seededCartLines = [
+      makeLineFixture({ id: 'line-target-sum', cartId: 'cart-target', productId: 'product-1', quantity: '2', lineNumber: 1, addedByActorType: 'buyer', addedByActorId: 'buyer-user-1' }),
+      makeLineFixture({ id: 'line-target-cap', cartId: 'cart-target', productId: 'product-4', quantity: '8', lineNumber: 2, addedByActorType: 'buyer', addedByActorId: 'buyer-user-1' }),
+      makeLineFixture({ id: 'line-target-conflict', cartId: 'cart-target', productId: 'product-3', configuration: { engraving: 'A' }, quantity: '1', lineNumber: 3, addedByActorType: 'buyer', addedByActorId: 'buyer-user-1' }),
+      makeLineFixture({ id: 'line-source-sum', cartId: 'cart-guest', productId: 'product-1', quantity: '3', lineNumber: 1, addedByActorType: 'rep', addedByActorId: 'rep-user-1' }),
+      makeLineFixture({ id: 'line-source-cap', cartId: 'cart-guest', productId: 'product-4', quantity: '5', lineNumber: 2, addedByActorType: 'rep', addedByActorId: 'rep-user-1' }),
+      makeLineFixture({ id: 'line-source-union', cartId: 'cart-guest', productId: 'product-2', quantity: '1', lineNumber: 3, addedByActorType: 'rep', addedByActorId: 'rep-user-1' }),
+      makeLineFixture({ id: 'line-source-conflict', cartId: 'cart-guest', productId: 'product-3', configuration: { engraving: 'B' }, quantity: '1', lineNumber: 4, addedByActorType: 'ai_agent', addedByActorId: 'agent-user-1' }),
+    ]
+    seededProducts = [
+      makeProductFixture({ id: 'product-1' }),
+      makeProductFixture({ id: 'product-2' }),
+      makeProductFixture({ id: 'product-3' }),
+      makeProductFixture({ id: 'product-4', maxOrderQty: 10 }),
+    ]
+
+    const em = makeEm()
+    const ctx = makeCtx({ em })
+    await getMergeHandler().execute(
+      { targetCartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, sourceToken: 'guest-plain-token', routeContext: makeRouteContext() },
+      ctx,
+    )
+
+    const unionLine = seededCartLines.find((row) => row.cartId === 'cart-target' && row.productId === 'product-2')!
+    expect(unionLine.addedByActorType).toBe('rep')
+    expect(unionLine.addedByActorId).toBe('rep-user-1')
+
+    const conflictLine = seededCartLines.find((row) => row.cartId === 'cart-target' && row.productId === 'product-3' && row.configuration?.engraving === 'B')!
+    expect(conflictLine.addedByActorType).toBe('ai_agent')
+    expect(conflictLine.addedByActorId).toBe('agent-user-1')
+
+    const summedTarget = seededCartLines.find((row) => row.id === 'line-target-sum')!
+    expect(summedTarget.quantity).toBe('5')
+    expect(summedTarget.addedByActorType).toBe('buyer')
+    expect(summedTarget.addedByActorId).toBe('buyer-user-1')
+
+    const cappedTarget = seededCartLines.find((row) => row.id === 'line-target-cap')!
+    expect(cappedTarget.quantity).toBe('10')
+    expect(cappedTarget.addedByActorType).toBe('buyer')
+    expect(cappedTarget.addedByActorId).toBe('buyer-user-1')
+
+    seededMergeLogs[0].createdAt = new Date()
+    await getUndoHandler().execute({ cartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, routeContext: makeRouteContext() }, ctx)
+
+    expect(unionLine.deletedAt).not.toBeNull()
+    expect(unionLine.addedByActorType).toBe('rep')
+    expect(unionLine.addedByActorId).toBe('rep-user-1')
+    expect(conflictLine.deletedAt).not.toBeNull()
+    expect(conflictLine.addedByActorType).toBe('ai_agent')
+    expect(conflictLine.addedByActorId).toBe('agent-user-1')
+    expect(summedTarget.quantity).toBe('2')
+    expect(summedTarget.addedByActorType).toBe('buyer')
+    expect(summedTarget.addedByActorId).toBe('buyer-user-1')
+    expect(cappedTarget.quantity).toBe('8')
+    expect(cappedTarget.addedByActorType).toBe('buyer')
+    expect(cappedTarget.addedByActorId).toBe('buyer-user-1')
+
+    const sourceUnion = seededCartLines.find((row) => row.id === 'line-source-union')!
+    expect(sourceUnion.addedByActorType).toBe('rep')
+    expect(sourceUnion.addedByActorId).toBe('rep-user-1')
+  })
+
+  it('preserves source actor attribution when adopting a non-empty guest cart into an empty target (#8554)', async () => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token') }),
+    ]
+    seededCartLines = [
+      makeLineFixture({ id: 'line-source-rep', cartId: 'cart-guest', productId: 'product-1', quantity: '1', lineNumber: 1, addedByActorType: 'rep', addedByActorId: 'rep-user-1' }),
+    ]
+    seededProducts = [makeProductFixture({ id: 'product-1' })]
+
+    const result = await getMergeHandler().execute(
+      { targetCartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, sourceToken: 'guest-plain-token', routeContext: makeRouteContext() },
+      makeCtx({ em: makeEm() }),
+    )
+
+    expect(result.mergeSummary.strategy).toBe('replace')
+    expect(result.mergeSummary.adopted).toBe(true)
+    const adoptedLine = seededCartLines.find((row) => row.id === 'line-source-rep')!
+    expect(adoptedLine.addedByActorType).toBe('rep')
+    expect(adoptedLine.addedByActorId).toBe('rep-user-1')
   })
 
   it.each([
