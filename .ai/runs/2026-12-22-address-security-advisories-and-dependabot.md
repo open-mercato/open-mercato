@@ -68,8 +68,8 @@ Resolve all remaining unaddressed Dependabot security alerts, open Dependabot PR
 
 ### Phase 2: Session cookie prefix hardening & duplicate session-cookie rejection
 
-- [ ] 2.1 Add shared session cookie helper in @open-mercato/shared
-- [ ] 2.2 Wire staff auth, dispatcher, onboarding, and Enterprise MFA/SSO routes
-- [ ] 2.3 Wire customer portal auth helpers and routes
-- [ ] 2.4 Document OM_SESSION_COOKIE_PREFIX and sync create-app template
-- [ ] 2.5 Add unit tests for cookie prefixing and duplicate cookie rejection
+- [x] 2.1 Add shared session cookie helper in @open-mercato/shared — d8df12058d
+- [x] 2.2 Wire staff auth, dispatcher, onboarding, and Enterprise MFA/SSO routes — 6b0abfbd0f
+- [x] 2.3 Wire customer portal auth helpers and routes — 0fefdb5a2f
+- [x] 2.4 Document OM_SESSION_COOKIE_PREFIX and sync create-app template — 04f31f84b9
+- [x] 2.5 Add unit tests for cookie prefixing and duplicate cookie rejection — 2d2ca1113b
