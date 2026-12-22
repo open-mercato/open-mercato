@@ -741,6 +741,34 @@ describe('checkout.session.update — §5.2 invalidation and review entry', () =
   })
 })
 
+describe('checkout.session.update — payment method (§5.5)', () => {
+  const eur = (amount: string) => ({ amount, currencyCode: 'EUR', currencyDecimalPlaces: 2 })
+  const quotedTotals = {
+    goodsGross: eur('1'), deliveryCost: eur('1'), deliveryDiscount: eur('0'), payableGross: eur('2'),
+    currencyCode: 'EUR', appliedPromotionIds: [], cartUpdatedAt: '2026-12-22T09:00:00.000Z', evaluatedAt: '2026-12-22T10:00:00.000Z',
+  }
+
+  it('stores a new code and clears the quoted totals', async () => {
+    const row = seedSession({ status: 'open', step: 'payment', paymentMethodCode: 'tpay', quotedTotals })
+
+    const { session } = await updateSessionCommand.execute({ sessionId: row.id, ...scope, patch: {}, paymentMethodCode: 'stripe' }, makeCtx(makeEm()))
+
+    expect(session).toEqual(expect.objectContaining({ paymentMethodCode: 'stripe', quotedTotals: null }))
+    expect(events).toEqual([expect.objectContaining({ kind: 'field_updated', payload: { changedKeys: ['paymentMethodCode', 'quotedTotals'] } })])
+  })
+
+  it('treats the same code as a no-op', async () => {
+    const row = seedSession({ status: 'open', step: 'payment', paymentMethodCode: 'stripe', quotedTotals })
+    const em = makeEm()
+
+    await updateSessionCommand.execute({ sessionId: row.id, ...scope, patch: {}, paymentMethodCode: 'stripe' }, makeCtx(em))
+
+    expect(row.quotedTotals).toEqual(quotedTotals)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(events).toEqual([])
+  })
+})
+
 describe('checkout.session.cancel', () => {
   it.each(['open', 'awaiting_approval'])('cancels a %s session and emits checkout.session.cancelled once', async (status) => {
     const row = seedSession({ status })

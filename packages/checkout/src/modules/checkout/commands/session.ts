@@ -320,6 +320,8 @@ export type CheckoutSessionUpdateCommandInput = SessionScope & {
   delivery?: CheckoutSessionDeliverySelection
   /** `POST /sessions/current/step` to `review`: totals re-priced from the stored method (§5.2). */
   quotedTotals?: { value: StoredQuotedTotals; pricedAgainstUpdatedAt: string }
+  /** `POST /sessions/current/payment`: a code the route found in the session's listing (§5.5). */
+  paymentMethodCode?: string
 }
 
 export type CheckoutSessionUpdateResult = { session: CheckoutSession }
@@ -409,6 +411,15 @@ function stepAfterAddressChange(row: CheckoutSession): CheckoutSessionStep | und
   return CHECKOUT_SESSION_STEPS.indexOf(row.step) > deliveryIndex ? 'delivery' : undefined
 }
 
+/** §5.2 payment method change: a different code clears the totals; the same code is a no-op. */
+function applyPaymentMethod(row: CheckoutSession, code: string | undefined): string[] {
+  if (code === undefined || code === row.paymentMethodCode) return []
+  row.paymentMethodCode = code
+  if (!row.quotedTotals) return ['paymentMethodCode']
+  row.quotedTotals = null
+  return ['paymentMethodCode', 'quotedTotals']
+}
+
 function applyDeliverySelection(row: CheckoutSession, delivery: CheckoutSessionDeliverySelection): void {
   row.shippingMethod = delivery.shippingMethod
   row.quotedTotals = delivery.quotedTotals
@@ -425,8 +436,8 @@ function stepsIncompleteError(steps: CheckoutSessionStep[]): CrudHttpError {
 
 /**
  * Contact, addresses, consent and terms of an `open` session (§9.3 `PATCH /sessions/current`),
- * step navigation (`POST /sessions/current/step`, §5.2) and the delivery selection
- * (`POST /sessions/current/delivery`, §5.3). Token resolution and the live-cart
+ * step navigation (`POST /sessions/current/step`, §5.2), the delivery selection
+ * (`POST /sessions/current/delivery`, §5.3) and the payment method (`POST …/payment`, §5.5). Token resolution and the live-cart
  * binding (§9.0) run in the route before this command.
  */
 const updateSessionCommand: CommandHandler<CheckoutSessionUpdateCommandInput, CheckoutSessionUpdateResult> = {
@@ -459,6 +470,7 @@ const updateSessionCommand: CommandHandler<CheckoutSessionUpdateCommandInput, Ch
       const changedKeys = applySessionPatch(row, input.patch)
       const invalidatedKeys = invalidateDeliveryOnAddressChange(row, input.patch, previousShippingAddress)
       changedKeys.push(...invalidatedKeys)
+      changedKeys.push(...applyPaymentMethod(row, input.paymentMethodCode))
       if (input.delivery) applyDeliverySelection(row, input.delivery)
       const fromStep = row.step
       const toStep = input.step ?? (invalidatedKeys.length > 0 ? stepAfterAddressChange(row) : undefined)

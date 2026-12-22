@@ -89,6 +89,16 @@ export const checkoutDeliveryOptionsResponseDocSchema = z.object({
   evaluatedAt: z.string(),
 })
 
+export const checkoutPaymentMethodDocSchema = z.object({
+  kind: z.literal('gateway'),
+  providerKey: z.string(),
+  label: z.string(),
+})
+
+export const checkoutPaymentMethodsResponseDocSchema = z.object({
+  methods: z.array(checkoutPaymentMethodDocSchema),
+})
+
 export const checkoutSessionErrorDocSchema = z.object({
   error: z.string(),
   message: z.string(),

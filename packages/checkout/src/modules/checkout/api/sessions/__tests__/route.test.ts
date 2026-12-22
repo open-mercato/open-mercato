@@ -48,6 +48,7 @@ import { GET as getCurrent, PATCH as patchCurrent } from '../current/route'
 import { POST as stepCurrent } from '../current/step/route'
 import { POST as cancelCurrent } from '../current/cancel/route'
 import { POST as deliveryCurrent } from '../current/delivery/route'
+import { POST as paymentCurrent } from '../current/payment/route'
 
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
 const ORG_ID = '33333333-3333-4333-8333-333333333333'
@@ -112,6 +113,9 @@ function makeContainer() {
     cartService,
     commandBus: { execute },
     salesCalculationService: new DefaultSalesCalculationService(),
+    paymentGatewayDescriptorService: {
+      listResolved: jest.fn(async () => [{ providerKey: 'stripe', label: 'Stripe', isConfigured: true, sessionConfig: { supportedCurrencies: '*' } }]),
+    },
     rateLimiterService: { trustProxyDepth, consume },
     ...(storeContextService ? { storeContextService } : {}),
   })
@@ -142,6 +146,7 @@ const writeRoutes: WriteRoute[] = [
   { name: 'PATCH /current', body: { email: 'new@example.com' }, call: (headers = withToken(), body = { email: 'new@example.com' }) => patchCurrent(request('/current', { method: 'PATCH', headers, body })) },
   { name: 'POST /current/step', body: { to: 'contact' }, call: (headers = withToken(), body = { to: 'contact' }) => stepCurrent(request('/current/step', { method: 'POST', headers, body })) },
   { name: 'POST /current/cancel', body: {}, call: (headers = withToken(), body = {}) => cancelCurrent(request('/current/cancel', { method: 'POST', headers, body })) },
+  { name: 'POST /current/payment', body: { paymentMethodCode: 'stripe' }, call: (headers = withToken(), body = { paymentMethodCode: 'stripe' }) => paymentCurrent(request('/current/payment', { method: 'POST', headers, body })) },
   { name: 'POST /current/delivery', body: { deliveryMethodCode: 'flat_rate' }, call: (headers = withToken(), body = { deliveryMethodCode: 'flat_rate' }) => deliveryCurrent(request('/current/delivery', { method: 'POST', headers, body })) },
 ]
 
@@ -552,6 +557,32 @@ describe('POST /api/checkout/sessions/current/step to review (§5.2 review entry
     await toReview()
 
     expect((execute.mock.calls[0][1] as { input: Record<string, unknown> }).input).not.toHaveProperty('quotedTotals')
+  })
+})
+
+describe('POST /api/checkout/sessions/current/payment (§5.5)', () => {
+  const pay = (paymentMethodCode: string) => paymentCurrent(request('/current/payment', { method: 'POST', headers: withToken(), body: { paymentMethodCode } }))
+
+  it('sends a listed gateway code to the command', async () => {
+    expect((await pay('stripe')).status).toBe(200)
+    expect(execute).toHaveBeenCalledWith('checkout.session.update', expect.objectContaining({
+      input: { sessionId: SESSION_ID, tenantId: TENANT_ID, organizationId: ORG_ID, patch: {}, paymentMethodCode: 'stripe' },
+    }))
+  })
+
+  it.each(['on_account', 'request_quote', 'tpay'])('refuses %s with 422 payment_method_unavailable before the command', async (code) => {
+    const response = await pay(code)
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual({
+      error: 'payment_method_unavailable',
+      message: 't(checkout.sessions.errors.payment_method_unavailable)',
+    })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('rejects a purchase order number until CH6a', async () => {
+    const response = await paymentCurrent(request('/current/payment', { method: 'POST', headers: withToken(), body: { paymentMethodCode: 'stripe', purchaseOrderNumber: 'PO-1' } }))
+    expect(response.status).toBe(400)
   })
 })
 
