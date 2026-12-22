@@ -18,6 +18,7 @@ import ts from 'typescript-js'
 import type { PackageResolver, ModuleEntry } from '../../resolver'
 import { generateModuleRegistry, generateModuleRegistryApp, generateModuleRegistryCli } from '../module-registry'
 import { generateModuleDi } from '../module-di'
+import { generateModuleInstrumentation } from '../module-instrumentation'
 import { generateModuleEntities } from '../module-entities'
 import { generateEntityIds } from '../entity-ids'
 
@@ -270,6 +271,7 @@ describe('auto-generated header', () => {
     const resolver = createMockResolver(enabled)
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
 
@@ -292,6 +294,7 @@ describe('TypeScript syntax validity', () => {
     const resolver = createMockResolver(enabled)
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
 
@@ -349,6 +352,22 @@ describe('di.generated.ts', () => {
     const content = readGenerated('di.generated.ts')
 
     expect(content).toContain('.filter(Boolean)')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// instrumentation-hooks.generated.ts
+// ---------------------------------------------------------------------------
+
+describe('instrumentation-hooks.generated.ts', () => {
+  it('exports an empty moduleInstrumentationHooks array with zero imports when no module provides instrumentation', async () => {
+    const enabled = scaffoldFixture()
+    const resolver = createMockResolver(enabled)
+    await generateModuleInstrumentation({ resolver, quiet: true })
+    const content = readGenerated('instrumentation-hooks.generated.ts')
+
+    expect(content).toContain('export const moduleInstrumentationHooks: ReadonlyArray<() => void | Promise<void>> = []')
+    expect(content).not.toContain('import ')
   })
 })
 

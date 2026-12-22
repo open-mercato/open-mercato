@@ -229,7 +229,7 @@ export async function GET(req: Request) {
       organizationId,
       organizationName: organizationId ? organizationNameById.get(organizationId) ?? null : null,
       createdAt: user.createdAt,
-      updatedAt: user.updatedAt || null,
+      updatedAt: user.updatedAt ?? user.createdAt ?? null,
       roles: rolesByUserId.get(user.id) ?? [],
     }
   })

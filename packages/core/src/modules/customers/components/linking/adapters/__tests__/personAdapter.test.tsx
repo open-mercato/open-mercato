@@ -1,6 +1,8 @@
 /**
  * @jest-environment jsdom
  */
+import * as React from 'react'
+import { render, screen } from '@testing-library/react'
 import { createPersonLinkAdapter } from '../personAdapter'
 import type { LinkEntityOption } from '../../LinkEntityDialog'
 
@@ -69,5 +71,59 @@ describe('createPersonLinkAdapter role filters', () => {
     expect(adapter.filters?.clientFilter?.(person, 'decision_maker')).toBe(true)
     expect(adapter.filters?.clientFilter?.(person, 'budget_holder')).toBe(false)
     expect(adapter.filters?.clientFilter?.(person, 'all')).toBe(true)
+  })
+})
+
+describe('createPersonLinkAdapter link settings labels (#8113)', () => {
+  it('renders caller-supplied localized link settings labels', () => {
+    const adapter = createPersonLinkAdapter({
+      ...baseOptions,
+      showLinkSettings: true,
+      roleOptions: localizedRoleOptions,
+      linkSettingsLabels: {
+        roleLabel: 'Rola w firmie',
+        primaryLabel: 'Ustaw jako GŁÓWNY kontakt',
+        primaryHint: 'Pojawi się na górze listy kontaktów firmy',
+      },
+    })
+
+    render(
+      <>
+        {adapter.renderLinkSettings?.(
+          { role: null, isPrimary: false },
+          () => undefined,
+          { id: 'person-1', label: 'Ada Lovelace' },
+        )}
+      </>,
+    )
+
+    expect(screen.getByText('Rola w firmie')).toBeInTheDocument()
+    expect(screen.getByText('Ustaw jako GŁÓWNY kontakt')).toBeInTheDocument()
+    expect(screen.getByText('Pojawi się na górze listy kontaktów firmy')).toBeInTheDocument()
+    expect(screen.queryByText('Role at company')).not.toBeInTheDocument()
+    expect(screen.queryByText('Set as PRIMARY contact')).not.toBeInTheDocument()
+    expect(screen.queryByText('Will appear at the top of company contacts')).not.toBeInTheDocument()
+  })
+
+  it('falls back to English link settings labels when omitted', () => {
+    const adapter = createPersonLinkAdapter({
+      ...baseOptions,
+      showLinkSettings: true,
+      roleOptions: localizedRoleOptions,
+    })
+
+    render(
+      <>
+        {adapter.renderLinkSettings?.(
+          { role: null, isPrimary: false },
+          () => undefined,
+          { id: 'person-1', label: 'Ada Lovelace' },
+        )}
+      </>,
+    )
+
+    expect(screen.getByText('Role at company')).toBeInTheDocument()
+    expect(screen.getByText('Set as PRIMARY contact')).toBeInTheDocument()
+    expect(screen.getByText('Will appear at the top of company contacts')).toBeInTheDocument()
   })
 })

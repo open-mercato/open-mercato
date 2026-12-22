@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 
 import {
@@ -9,6 +13,7 @@ import {
   formatSummaryMarkdown,
   isAllowedLogin,
   isEnterprisePath,
+  main,
   type CommitInfo,
   type PrAuthor,
 } from '../ci/enterprise-contribution-guard.ts'
@@ -279,4 +284,286 @@ test('buildGithubDeps fails closed on truncated PR file/commit lists and paginat
   const commitFiles = await deps.getCommitFiles('abc')
   assert.equal(commitFiles.length, 302)
   assert.ok(commitFiles.includes('packages/enterprise-storage-gcs/src/index.ts'))
+})
+
+test('skips getCommitFiles for allowlisted authors (case-insensitive) so large merge-from-main commits pass', async () => {
+  const fetchedShas: string[] = []
+  const result = await evaluate({
+    prAuthor: { login: 'pat-lewczuk', type: 'User' },
+    listFiles: async () => ['packages/enterprise/src/modules/access_scopes/index.ts'],
+    listCommits: async () => [
+      { sha: 'merge-main-large', authorLogin: 'pat-lewczuk', authorType: 'User', authorEmail: 'pat@example.com' },
+      { sha: 'case-allowlisted', authorLogin: 'PKarw', authorType: 'User', authorEmail: 'piotr@example.com' },
+    ],
+    getCommitFiles: async (sha: string) => {
+      fetchedShas.push(sha)
+      throw new Error(`GitHub commit ${sha} file list reached API cap (3000 files); refusing to pass enterprise guard.`)
+    },
+    allowedLogins: ALLOWED_LOGINS,
+  })
+  assert.deepEqual(fetchedShas, [])
+  assert.equal(result.touchesEnterprise, true)
+  assert.equal(result.prAuthorViolation, null)
+  assert.deepEqual(result.violations, [])
+})
+
+test('skips getCommitFiles for Bot commits so large bot commits pass on allowlisted or bot PRs', async () => {
+  const fetchedShas: string[] = []
+  const result = await evaluate({
+    prAuthor: { login: 'dependabot[bot]', type: 'Bot' },
+    listFiles: async () => ['packages/enterprise/package.json'],
+    listCommits: async () => [
+      { sha: 'bot-large-commit', authorLogin: 'dependabot[bot]', authorType: 'Bot', authorEmail: null },
+    ],
+    getCommitFiles: async (sha: string) => {
+      fetchedShas.push(sha)
+      throw new Error(`GitHub commit ${sha} file list reached API cap (3000 files); refusing to pass enterprise guard.`)
+    },
+    allowedLogins: ALLOWED_LOGINS,
+  })
+  assert.deepEqual(fetchedShas, [])
+  assert.equal(result.touchesEnterprise, true)
+  assert.equal(result.prAuthorViolation, null)
+  assert.deepEqual(result.violations, [])
+})
+
+test('still rejects non-allowlisted PR opener spoofing allowlisted or bot commits without fetching allowlisted commit files', async () => {
+  const fetchedShas: string[] = []
+  const result = await evaluate({
+    prAuthor: { login: 'octocat', type: 'User' },
+    listFiles: async () => ['packages/enterprise/src/modules/sso/index.ts'],
+    listCommits: async () => [
+      { sha: 'spoofed-maintainer', authorLogin: 'pkarw', authorType: 'User', authorEmail: 'pkarw@example.com' },
+      { sha: 'spoofed-bot', authorLogin: 'dependabot[bot]', authorType: 'Bot', authorEmail: null },
+    ],
+    getCommitFiles: async (sha: string) => {
+      fetchedShas.push(sha)
+      throw new Error(`Should not fetch commit files for ${sha}`)
+    },
+    allowedLogins: ALLOWED_LOGINS,
+  })
+  assert.deepEqual(fetchedShas, [])
+  assert.equal(result.touchesEnterprise, true)
+  assert.equal(result.prAuthorViolation, '@octocat')
+  assert.deepEqual(result.violations, [])
+})
+
+test('skips large allowlisted merge commit while still catching a non-allowlisted commit touching enterprise files', async () => {
+  const fetchedShas: string[] = []
+  const result = await evaluate({
+    prAuthor: { login: 'pat-lewczuk', type: 'User' },
+    listFiles: async () => [
+      'packages/enterprise/src/modules/access_scopes/index.ts',
+      'packages/enterprise-storage-kit/src/driver.ts',
+    ],
+    listCommits: async () => [
+      { sha: 'merge-main-large', authorLogin: 'pat-lewczuk', authorType: 'User', authorEmail: null },
+      { sha: 'external-commit', authorLogin: 'octocat', authorType: 'User', authorEmail: 'octo@example.com' },
+    ],
+    getCommitFiles: async (sha: string) => {
+      fetchedShas.push(sha)
+      if (sha === 'merge-main-large') {
+        throw new Error(`GitHub commit ${sha} file list reached API cap (3000 files); refusing to pass enterprise guard.`)
+      }
+      return ['packages/enterprise-storage-kit/src/driver.ts']
+    },
+    allowedLogins: ALLOWED_LOGINS,
+  })
+  assert.deepEqual(fetchedShas, ['external-commit'])
+  assert.equal(result.touchesEnterprise, true)
+  assert.equal(result.prAuthorViolation, null)
+  assert.deepEqual(result.violations, [
+    {
+      sha: 'external-commit',
+      identity: '@octocat',
+      files: ['packages/enterprise-storage-kit/src/driver.ts'],
+    },
+  ])
+})
+
+test('fails closed when a non-allowlisted or unlinked-email commit hits the 3000-file API cap', async () => {
+  const capCommits: CommitInfo[] = [
+    { sha: 'external-cap', authorLogin: 'octocat', authorType: 'User', authorEmail: 'octo@example.com' },
+    { sha: 'unlinked-cap', authorLogin: null, authorType: null, authorEmail: 'dev@laptop.local' },
+  ]
+  for (const commit of capCommits) {
+    const deps = buildGithubDeps({
+      owner: 'open-mercato',
+      repo: 'open-mercato',
+      prNumber: 13090,
+      token: 'tok',
+      apiUrl: 'https://api.github.com',
+      request: async (apiPath) => {
+        if (apiPath.includes('/pulls/13090/files')) {
+          return [{ filename: 'packages/enterprise/src/index.ts', status: 'modified' }]
+        }
+        if (apiPath.includes('/pulls/13090/commits')) {
+          return [
+            { sha: 'allowlisted-merge', author: { login: 'pat-lewczuk', type: 'User' }, commit: { author: { email: 'pat@example.com' } } },
+            {
+              sha: commit.sha,
+              author: commit.authorLogin ? { login: commit.authorLogin, type: commit.authorType } : null,
+              commit: { author: { email: commit.authorEmail } },
+            },
+          ]
+        }
+        if (apiPath.includes(`/commits/${commit.sha}`)) {
+          return {
+            files: Array.from({ length: 300 }, (_, index) => ({ filename: `packages/core/file-${index}.ts` })),
+          }
+        }
+        throw new Error(`Unexpected commit fetch: ${apiPath}`)
+      },
+    })
+
+    await assert.rejects(
+      () => evaluate({ prAuthor: { login: 'pat-lewczuk', type: 'User' }, ...deps, allowedLogins: ALLOWED_LOGINS }),
+      new RegExp(`GitHub commit ${commit.sha} file list reached API cap \\(3000 files\\)`),
+    )
+  }
+})
+
+test('main() integration: passes allowlisted PR with >3000-file merge-from-main commit and fails closed on non-allowlisted violations or cap', async () => {
+  const requestedPaths: string[] = []
+  let scenario: 'allowlisted-large-merge' | 'mixed-external-violation' | 'external-opener' | 'external-hits-cap' = 'allowlisted-large-merge'
+
+  const server = http.createServer((request, response) => {
+    const urlPath = request.url || ''
+    requestedPaths.push(urlPath)
+    response.writeHead(200, { 'content-type': 'application/json', connection: 'close' })
+
+    if (urlPath.startsWith('/repos/open-mercato/open-mercato/pulls/12281/files')) {
+      response.end(JSON.stringify([
+        { filename: 'packages/enterprise/src/modules/access_scopes/index.ts', status: 'added' },
+        { filename: 'packages/core/src/modules/customers/lib/new-helper.ts', status: 'added' },
+      ]))
+      return
+    }
+
+    if (urlPath.startsWith('/repos/open-mercato/open-mercato/pulls/12281/commits')) {
+      if (scenario === 'allowlisted-large-merge' || scenario === 'external-opener') {
+        response.end(JSON.stringify([
+          { sha: '9615e702ca000000000000000000000000000001', author: { login: 'pat-lewczuk', type: 'User' }, commit: { author: { email: 'pat@example.com' } } },
+          { sha: '9615e702ca000000000000000000000000000002', author: { login: 'dependabot[bot]', type: 'Bot' }, commit: { author: { email: 'bot@example.com' } } },
+        ]))
+        return
+      }
+      if (scenario === 'mixed-external-violation') {
+        response.end(JSON.stringify([
+          { sha: '9615e702ca000000000000000000000000000001', author: { login: 'pat-lewczuk', type: 'User' }, commit: { author: { email: 'pat@example.com' } } },
+          { sha: 'deadbeef00000000000000000000000000000003', author: { login: 'octocat', type: 'User' }, commit: { author: { email: 'octo@example.com' } } },
+        ]))
+        return
+      }
+      response.end(JSON.stringify([
+        { sha: '9615e702ca000000000000000000000000000001', author: { login: 'pat-lewczuk', type: 'User' }, commit: { author: { email: 'pat@example.com' } } },
+        { sha: 'cafebabe00000000000000000000000000000004', author: { login: 'octocat', type: 'User' }, commit: { author: { email: 'octo@example.com' } } },
+      ]))
+      return
+    }
+
+    if (urlPath.startsWith('/repos/open-mercato/open-mercato/commits/deadbeef00000000000000000000000000000003')) {
+      response.end(JSON.stringify({
+        files: [{ filename: 'packages/enterprise/src/modules/access_scopes/index.ts', status: 'added' }],
+      }))
+      return
+    }
+
+    if (urlPath.startsWith('/repos/open-mercato/open-mercato/commits/')) {
+      response.end(JSON.stringify({
+        files: Array.from({ length: 300 }, (_, index) => ({ filename: `packages/core/generated-${index}.ts`, status: 'modified' })),
+      }))
+      return
+    }
+
+    response.end(JSON.stringify([]))
+  })
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const apiUrl = `http://127.0.0.1:${address.port}`
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'enterprise-guard-test-'))
+
+  const runScenario = async (prUserLogin: string) => {
+    const eventPath = path.join(tempDir, `${scenario}-event.json`)
+    const summaryPath = path.join(tempDir, `${scenario}-summary.md`)
+    fs.writeFileSync(eventPath, JSON.stringify({
+      pull_request: {
+        number: 12281,
+        changed_files: 2,
+        commits: 2,
+        user: { login: prUserLogin, type: 'User' },
+      },
+    }))
+    fs.writeFileSync(summaryPath, '')
+    requestedPaths.length = 0
+    const loggedLines: string[] = []
+    const originalConsoleLog = console.log
+    console.log = (...args: unknown[]) => {
+      loggedLines.push(args.map((arg) => String(arg)).join(' '))
+    }
+    let exitCode: number
+    try {
+      exitCode = await main({
+        env: {
+          GITHUB_TOKEN: 'test-token',
+          GITHUB_API_URL: apiUrl,
+          GITHUB_REPOSITORY: 'open-mercato/open-mercato',
+          GITHUB_EVENT_PATH: eventPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+        },
+      })
+    } finally {
+      console.log = originalConsoleLog
+    }
+    return {
+      exitCode,
+      loggedLines,
+      summary: fs.readFileSync(summaryPath, 'utf8'),
+      commitRequests: requestedPaths.filter((entry) => entry.includes('/commits/')),
+    }
+  }
+
+  try {
+    scenario = 'allowlisted-large-merge'
+    const passRun = await runScenario('pat-lewczuk')
+    assert.equal(passRun.exitCode, 0)
+    assert.deepEqual(passRun.commitRequests, [])
+    assert.equal(passRun.summary, '')
+    assert.equal(passRun.loggedLines.some((line) => line.startsWith('::error')), false)
+
+    scenario = 'mixed-external-violation'
+    const mixedRun = await runScenario('pat-lewczuk')
+    assert.equal(mixedRun.exitCode, 1)
+    assert.equal(mixedRun.commitRequests.length, 1)
+    assert.match(mixedRun.commitRequests[0], /\/commits\/deadbeef00000000000000000000000000000003\?/)
+    assert.match(mixedRun.summary, /deadbee by @octocat/)
+    assert.ok(mixedRun.loggedLines.some((line) => line.includes('::error::Commit deadbee by @octocat')))
+
+    scenario = 'external-opener'
+    const openerRun = await runScenario('octocat')
+    assert.equal(openerRun.exitCode, 1)
+    assert.deepEqual(openerRun.commitRequests, [])
+    assert.match(openerRun.summary, /opened by @octocat/)
+    assert.ok(openerRun.loggedLines.some((line) => line.includes('::error::PR opened by @octocat')))
+
+    scenario = 'external-hits-cap'
+    await assert.rejects(
+      () => runScenario('pat-lewczuk'),
+      /GitHub commit cafebabe00000000000000000000000000000004 file list reached API cap \(3000 files\)/,
+    )
+    assert.equal(
+      requestedPaths.filter((entry) => entry.includes('/commits/9615e702ca000000000000000000000000000001')).length,
+      0,
+    )
+    assert.equal(
+      requestedPaths.filter((entry) => entry.includes('/commits/cafebabe00000000000000000000000000000004')).length,
+      10,
+    )
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
 })

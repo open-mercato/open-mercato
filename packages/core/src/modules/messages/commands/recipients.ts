@@ -122,7 +122,11 @@ async function emitRecipientMutationEvent(
       tenantId: input.tenantId,
       organizationId: input.organizationId,
     },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId ?? null,
+    },
   )
 }
 

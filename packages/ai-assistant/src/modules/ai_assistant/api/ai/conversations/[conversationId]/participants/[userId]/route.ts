@@ -134,6 +134,7 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
           organizationId: auth.orgId ?? null,
           ownerUserId: auth.sub,
           participantUserId: parseResult.data.userId,
+          recipientUserIds: [auth.sub, parseResult.data.userId],
         },
         { persistent: false },
       )

@@ -16,6 +16,7 @@ const SESSION_ERROR_MESSAGE_KEYS = {
   cart_locked: 'checkout.sessions.errors.cart_locked',
   submit_in_progress: 'checkout.sessions.errors.submit_in_progress',
   cart_already_ordered: 'checkout.sessions.errors.cart_already_ordered',
+  delivery_unavailable: 'checkout.sessions.errors.delivery_unavailable',
 } as const
 
 export type CheckoutSessionErrorCode = keyof typeof SESSION_ERROR_MESSAGE_KEYS

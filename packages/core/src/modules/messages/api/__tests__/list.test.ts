@@ -34,6 +34,7 @@ jest.mock('@open-mercato/core/modules/messages/lib/searchLookup', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/messages/lib/message-types-registry', () => ({
+  getAllMessageTypes: jest.fn(() => []),
   getMessageType: jest.fn(() => null),
 }))
 
