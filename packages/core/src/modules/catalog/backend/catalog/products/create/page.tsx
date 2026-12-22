@@ -2,10 +2,10 @@
 
 import { useCatalogCommercialLookups } from "@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups";
 import { ErrorMessage } from "@open-mercato/ui/backend/detail";
-import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+import { InboxActionHandoff, type InboxFormDraft } from "@open-mercato/core/helpers/inbox/InboxActionHandoff";
 import * as React from "react";
 import { extensionPoints } from "@open-mercato/core/modules/catalog/extension-points";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Page, PageBody } from "@open-mercato/ui/backend/Page";
 import {
   CrudForm,
@@ -51,6 +51,10 @@ import {
 } from "@open-mercato/core/modules/catalog/components/products/ProductMediaManager";
 import { ProductCategorizeSection } from "@open-mercato/core/modules/catalog/components/products/ProductCategorizeSection";
 import { VariantPriceInput } from "@open-mercato/core/modules/catalog/components/products/VariantPriceInput";
+import {
+  resolveVariantSkuErrorMessage,
+  validateVariantSkuInput,
+} from "@open-mercato/core/modules/catalog/components/products/variantForm";
 import {
   PRODUCT_FORM_STEPS,
   type PriceKindSummary,
@@ -219,24 +223,6 @@ function resolveBooleanFlag(value: unknown): boolean {
 }
 
 
-interface InboxProductDraft {
-  actionId: string;
-  proposalId: string;
-  payload: Record<string, unknown>;
-}
-
-function readInboxProductDraft(): InboxProductDraft | null {
-  try {
-    const raw = sessionStorage.getItem("inbox_ops.productDraft");
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as InboxProductDraft;
-    if (!parsed.actionId || !parsed.proposalId || !parsed.payload) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 type VariantPriceEdits = Map<string, Map<string, string>>;
 
 function applyVariantPriceEdits(variants: VariantDraft[], edits: VariantPriceEdits): VariantDraft[] {
@@ -256,6 +242,14 @@ function applyVariantPriceEdits(variants: VariantDraft[], edits: VariantPriceEdi
 }
 
 export default function CreateCatalogProductPage() {
+  return (
+    <InboxActionHandoff kind="product">
+      {(draft) => <CreateProduct inboxDraft={draft} />}
+    </InboxActionHandoff>
+  );
+}
+
+function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
   const t = useT();
   const { taxRatesPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups();
   const locale = useLocale();
@@ -264,14 +258,6 @@ export default function CreateCatalogProductPage() {
     [locale],
   );
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const inboxEnabled = useModuleEnabled("inbox_ops")
-  const fromInboxAction = inboxEnabled === false ? null : searchParams.get("fromInboxAction");
-
-  const inboxDraft = React.useMemo<InboxProductDraft | null>(() => {
-    if (!fromInboxAction) return null;
-    return readInboxProductDraft();
-  }, [fromInboxAction]);
 
   const initialValuesRef = React.useRef<ProductFormValues | null>(null);
   const variantPriceEditsRef = React.useRef<VariantPriceEdits>(new Map());
@@ -284,6 +270,7 @@ export default function CreateCatalogProductPage() {
     if (inboxDraft?.payload) {
       const p = inboxDraft.payload;
       if (typeof p.title === "string" && p.title.trim()) initial.title = p.title.trim();
+      if (typeof p.sku === "string" && p.sku.trim()) initial.sku = p.sku.trim();
       if (typeof p.description === "string" && p.description.trim()) initial.description = p.description.trim();
     }
     initialValuesRef.current = initial;
@@ -671,6 +658,18 @@ export default function CreateCatalogProductPage() {
                   ],
               variantPriceEditsRef.current,
             );
+            const variantSkuErrors: Record<string, string> = {};
+            variantDrafts.forEach((variant, index) => {
+              const skuError = validateVariantSkuInput(variant.sku);
+              if (skuError) {
+                variantSkuErrors[`variants.${index}.sku`] =
+                  resolveVariantSkuErrorMessage(skuError, t);
+              }
+            });
+            if (Object.keys(variantSkuErrors).length) {
+              const firstMessage = Object.values(variantSkuErrors)[0];
+              throw createCrudFormError(firstMessage, variantSkuErrors);
+            }
             const priceRequests: VariantPriceRequest[] = [];
             for (const variant of variantDrafts) {
               const { resolvedVariantTaxRateId, resolvedVariantTaxRate } =
@@ -721,6 +720,7 @@ export default function CreateCatalogProductPage() {
               }
             }
 
+            await inboxDraft?.beforeCreate();
             const cleanupState: {
               productId: string | null;
               variantIds: string[];
@@ -826,31 +826,8 @@ export default function CreateCatalogProductPage() {
                 });
               }
 
-              if (inboxDraft) {
-                try {
-                  sessionStorage.removeItem("inbox_ops.productDraft");
-                } catch { /* ignore */ }
-                try {
-                  await apiCall(
-                    `/api/inbox_ops/proposals/${inboxDraft.proposalId}/actions/${inboxDraft.actionId}/complete`,
-                    {
-                      method: "PATCH",
-                      body: JSON.stringify({
-                        createdEntityId: productId,
-                        createdEntityType: "catalog_product",
-                      }),
-                    },
-                  );
-                } catch {
-                  flash(
-                    t(
-                      "inbox_ops.flash.complete_failed",
-                      "Product created but failed to update inbox action status.",
-                    ),
-                    "warning",
-                  );
-                }
-              }
+              // A link failure leaves a complete product. Never run create cleanup or create it again.
+              if (inboxDraft && !(await inboxDraft.complete(productId))) return;
 
               if (mediaTransfer.failedCount > 0) {
                 flash(
@@ -871,17 +848,16 @@ export default function CreateCatalogProductPage() {
                 );
               }
               if (inboxDraft) {
-                router.push(
-                  `/backend/inbox-ops/proposals/${encodeURIComponent(inboxDraft.proposalId)}`,
-                );
+                router.push(inboxDraft.proposalHref);
               } else {
                 router.push(`/backend/catalog/products/${productId}`);
               }
             } catch (err) {
-              await cleanupFailedProduct(
+              const rolledBack = await cleanupFailedProduct(
                 cleanupState.productId,
                 cleanupState.variantIds,
               );
+              await inboxDraft?.createFailed(err, rolledBack);
               throw err;
             }
           }}
@@ -894,7 +870,7 @@ export default function CreateCatalogProductPage() {
 async function cleanupFailedProduct(
   productId: string | null,
   variantIds: string[],
-): Promise<void> {
+): Promise<boolean | undefined> {
   if (!productId && variantIds.length === 0) return;
   if (variantIds.length) {
     const variantDeletes = variantIds.map((variantId) =>
@@ -905,9 +881,10 @@ async function cleanupFailedProduct(
     await Promise.allSettled(variantDeletes);
   }
   if (productId) {
-    await apiCall(`/api/catalog/products?id=${encodeURIComponent(productId)}`, {
+    const result = await apiCall(`/api/catalog/products?id=${encodeURIComponent(productId)}`, {
       method: "DELETE",
     }).catch(() => null);
+    return result?.ok === true;
   }
 }
 
@@ -1734,7 +1711,10 @@ function ProductBuilder({
                           isDefault: true,
                         }),
                       ]
-                  ).map((variant) => (
+                  ).map((variant, variantIndex) => {
+                    const variantSkuError =
+                      errors[`variants.${variantIndex}.sku`];
+                    return (
                     <tr key={variant.id} className="border-t">
                       <td className="px-3 py-2">
                         <label className="inline-flex items-center gap-1 text-xs">
@@ -1785,7 +1765,13 @@ function ProductBuilder({
                             "catalog.products.create.variantsBuilder.skuPlaceholder",
                             "e.g., SKU-001",
                           )}
+                          aria-invalid={Boolean(variantSkuError)}
                         />
+                        {variantSkuError ? (
+                          <p role="alert" className="mt-1 text-xs text-status-error-text">
+                            {variantSkuError}
+                          </p>
+                        ) : null}
                       </td>
                       <td className="px-3 py-2">
                         <Select
@@ -1827,6 +1813,7 @@ function ProductBuilder({
                             </span>
                             <VariantPriceInput
                               amount={variant.prices?.[kind.id]?.amount ?? ""}
+                              currencyCode={kind.currencyCode}
                               onAmountChange={(amount) =>
                                 setVariantPrice(variant.id, kind.id, amount)
                               }
@@ -1883,7 +1870,8 @@ function ProductBuilder({
                         />
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2038,7 +2026,7 @@ function ProductMetaSection({
         <p className="text-xs text-muted-foreground">
           {t(
             "catalog.products.create.skuHelp",
-            "Unique product identifier. Letters, numbers, hyphens, underscores, periods.",
+            "Unique product identifier. Use visible characters and spaces.",
           )}
         </p>
         {errors.sku ? (

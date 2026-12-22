@@ -353,6 +353,10 @@ describe('SearchIndexer deterministic id pagination across reindex paths (#9070)
     })
 
     assertDeterministicPaginationCalls(paginatedCalls, [1, 2, 3])
+    for (const call of paginatedCalls) {
+      expect(call.options.fields).toEqual(['id'])
+      expect(call.options.decryptEncryptedFields).toBe(false)
+    }
     expect(result).toMatchObject({
       success: true,
       entitiesProcessed: 1,

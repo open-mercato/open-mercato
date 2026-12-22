@@ -84,11 +84,6 @@ export function useTemplateInstantiation({ open, folderId, presetContext, onOpen
     resourceId: string
     retryLastMutation: () => Promise<boolean>
   }>({ contextId: mutationContextId, blockedMessage: t('ui.forms.flash.saveBlocked') })
-  const changeTemplateSearch = React.useCallback((value: string) => {
-    setIsLoading(true)
-    setLoadError(null)
-    setTemplateSearch(value)
-  }, [])
 
   React.useEffect(() => {
     if (!open) return
@@ -245,7 +240,7 @@ export function useTemplateInstantiation({ open, folderId, presetContext, onOpen
   }, [effectiveDate, folderId, locale, missingRequired, mutationContextId, onOpenChange, preview, retryLastMutation, router, runMutation, selectedTemplate, slotsPayload, t, title])
 
   return {
-    templates: rankedTemplates, templateSearch, setTemplateSearch: changeTemplateSearch, selectedTemplate, selectedTemplateId,
+    templates: rankedTemplates, templateSearch, setTemplateSearch, selectedTemplate, selectedTemplateId,
     setSelectedTemplateId, title, setTitle, selections, setSelections, isLoading, loadError,
     preview, isPreviewLoading, previewError, isSubmitting, missingRequired, submit,
     retryTemplates, retryPreview,

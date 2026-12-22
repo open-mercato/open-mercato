@@ -1374,6 +1374,12 @@ Existing relation arrays remain present and return empty arrays when the caller 
 
 The company detail page uses the presence of the server-authorized Active deals count to render the Active deals and Customer value cards and the completed-deals caption. The component's `canViewDeals` prop is optional and defaults to `true` for existing consumers; the company page always passes the server-authorized value explicitly. `TC-CRM-9335-company-kpi-permissions.spec.ts` covers card visibility for users with and without deal access, including a company with zero deals.
 
+### Legacy person and company details (2026-12-21, #12690)
+
+The legacy details hide record editors and deletion until the matching manage grant is available and the record permits edits. The opt-in `DetailReadOnly` boundary applies to inline fields and custom data, including nested editors. Revoking access closes open editors. Message composition requires `messages.compose`. Each related tab uses its own view and manage grants independently of the parent record. Hidden tabs fall back to the first available section. The legacy task adapter remains readable with `customers.view` in compatibility mode. The Activities tab requests canonical history only with `customers.interactions.view`. Completion requires `customers.interactions.manage`. Viewers can read an unreconciled relationship health warning without controls for applying or clearing it.
+
+`TC-CRM-12690-detail-access.spec.ts` covers both routes with tenant-scoped viewers and managers, including task visibility, missing activities access and inline editing. Server permissions and API contracts remain unchanged.
+
 ### People backoffice permission checks (2026-11-26, #9349)
 
 The People list shows create and delete actions for `customers.people.manage` and loads owner options for `customers.roles.view`. People export follows the list endpoint's existing `customers.people.view` grant.
@@ -1474,6 +1480,8 @@ Third-party modules need no migration to keep working. Consumers that want to:
 
 | Date | Change |
 | ---- | ------ |
+| 2026-12-21 | #12690 applies read-only controls to legacy person and company details. |
+| 2026-12-18 | Enhancement 7: the email `Summarize` / `Show email` placeholder chips become one toggle backed by an AI thread summary with sentiment — see `.ai/specs/2026-12-18-crm-email-thread-summary.md` |
 | 2026-11-26 | #9349 aligns People list and detail controls, related tabs, and Messages inbox actions with existing backoffice permissions. |
 | 2026-11-21 | #9149 applies related-data view permissions to person and company detail rows, counts, previews, KPIs, and cached responses. |
 | 2026-11-21 | #9335 uses the scoped company detail response to control the visibility of deal KPIs. |

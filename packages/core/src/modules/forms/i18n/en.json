@@ -291,6 +291,8 @@
   "forms.runner.actions.submitted": "Submitted",
   "forms.runner.completion.download_pdf": "Download PDF copy",
   "forms.runner.completion.download_pdf_failed": "We could not download the PDF copy. Please try again.",
+  "forms.runner.completion.download_pdf_not_ready": "The PDF copy is not ready yet.",
+  "forms.runner.completion.download_pdf_unauthorized": "Your session for this form has expired.",
   "forms.runner.completion.download_pdf_unavailable": "Available after PDF snapshot feature ships.",
   "forms.runner.completion.redirecting": "Redirecting…",
   "forms.runner.completion.return_home": "Back to portal home",
