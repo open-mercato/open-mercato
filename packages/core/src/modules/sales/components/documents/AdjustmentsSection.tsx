@@ -229,7 +229,6 @@ export function SalesDocumentAdjustmentsSection({
             label: typeof item.label === 'string' ? item.label : null,
             code: typeof item.code === 'string' ? item.code : null,
             kind: kindValue,
-            scope: typeof item.scope === 'string' ? item.scope : undefined,
             calculatorKey:
               typeof (item as any).calculator_key === 'string'
                 ? (item as any).calculator_key

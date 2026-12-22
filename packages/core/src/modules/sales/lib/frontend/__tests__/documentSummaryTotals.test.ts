@@ -1,132 +1,114 @@
 import { resolveDocumentSummarySubtotals } from '../documentSummaryTotals'
 
 describe('resolveDocumentSummarySubtotals (#5494)', () => {
-  it('recovers the pre-adjustment line subtotal for SO-DEMO-2004 (discount + shipping)', () => {
+  it('prefers the authoritative pre-adjustment line subtotal for computed documents (SO-DEMO-2004)', () => {
     const result = resolveDocumentSummarySubtotals({
       record: {
+        currencyCode: 'USD',
         subtotalNetAmount: 549.9,
         subtotalNetAmountExact: '549.9000',
         subtotalGrossAmount: 549.9,
         subtotalGrossAmountExact: '549.9000',
-        grandTotalNetAmount: 549.9,
-        grandTotalNetAmountExact: '549.9000',
-        grandTotalGrossAmount: 549.9,
-        grandTotalGrossAmountExact: '549.9000',
+        lineSubtotalNet: { amount: '570', currencyCode: 'USD' },
+        lineSubtotalGross: { amount: '570', currencyCode: 'USD' },
         totalsMode: 'computed',
       },
-      adjustments: [
-        { kind: 'discount', scope: 'order', amountNet: 45, amountNetExact: '45.0000', amountGross: 45, amountGrossExact: '45.0000' },
-        { kind: 'shipping', scope: 'order', amountNet: 24.9, amountNetExact: '24.9000', amountGross: 24.9, amountGrossExact: '24.9000' },
-      ],
     })
 
-    expect(result.subtotalNet).toBe('570')
-    expect(result.subtotalGross).toBe('570')
+    expect(result).toEqual({
+      subtotalNet: '570',
+      subtotalGross: '570',
+    })
   })
 
-  it('handles taxed order discounts, surcharges, tax adjustments, custom kinds, and line-scoped returns', () => {
+  it('keeps the exact line subtotal when an order discount clamps the balance before shipping', () => {
+    // 100 line subtotal, 150 order discount (clamped to 0), +10 shipping => persisted grand total 10
     const result = resolveDocumentSummarySubtotals({
       record: {
-        subtotalNetAmountExact: '105.0000',
-        subtotalGrossAmountExact: '139.1500',
-        grandTotalNetAmountExact: '105.0000',
-        grandTotalGrossAmountExact: '139.1500',
+        currencyCode: 'USD',
+        subtotalNetAmount: 10,
+        subtotalNetAmountExact: '10.0000',
+        subtotalGrossAmount: 10,
+        subtotalGrossAmountExact: '10.0000',
+        lineSubtotalNet: { amount: '100', currencyCode: 'USD' },
+        lineSubtotalGross: { amount: '100', currencyCode: 'USD' },
         totalsMode: 'computed',
       },
-      adjustments: [
-        { kind: 'discount', scope: 'order', amountNetExact: '10.0000', amountGrossExact: '12.3000' },
-        { kind: 'surcharge', scope: 'order', amountNetExact: '5.0000', amountGrossExact: '6.1500' },
-        { kind: 'tax', scope: 'order', amountNetExact: '0.0000', amountGrossExact: '10.0000' },
-        { kind: 'return', scope: 'line', amountNetExact: '-20.0000', amountGrossExact: '-24.6000' },
-        { kind: 'custom', scope: 'order', amountNetExact: '30.0000', amountGrossExact: '36.9000' },
-        { kind: 'discount', scope: 'line', amountNetExact: '99.0000', amountGrossExact: '99.0000' },
-      ],
     })
 
-    // 105 - (-10 + 5 - 20 + 30) = 100
-    // 139.15 - (-12.30 + 6.15 + 10 - 24.60 + 36.90) = 123
-    expect(result.subtotalNet).toBe('100')
-    expect(result.subtotalGross).toBe('123')
+    expect(result).toEqual({
+      subtotalNet: '100',
+      subtotalGross: '100',
+    })
   })
 
-  it('falls back to persisted values for external-amounts mode, truncated lists, or missing scope', () => {
-    const record = {
-      subtotalNetAmountExact: '549.9000',
-      subtotalGrossAmountExact: '549.9000',
-      grandTotalNetAmountExact: '549.9000',
-      grandTotalGrossAmountExact: '549.9000',
-    }
-    const adjustments = [{ kind: 'discount', scope: 'order', amountNetExact: '45.0000', amountGrossExact: '45.0000' }]
+  it('preserves high-precision currencies with more than 4 decimal places without rounding', () => {
+    const result = resolveDocumentSummarySubtotals({
+      record: {
+        currencyCode: 'XQA',
+        subtotalNetAmountExact: '0.00027035',
+        subtotalGrossAmountExact: '0.00027035',
+        lineSubtotalNet: { amount: '0.00037035', currencyCode: 'XQA' },
+        lineSubtotalGross: { amount: '0.00037035', currencyCode: 'XQA' },
+        totalsMode: 'computed',
+      },
+    })
+
+    expect(result).toEqual({
+      subtotalNet: '0.00037035',
+      subtotalGross: '0.00037035',
+    })
+  })
+
+  it('preserves caller-supplied persisted subtotals when totalsMode is external', () => {
+    const result = resolveDocumentSummarySubtotals({
+      record: {
+        currencyCode: 'USD',
+        subtotalNetAmount: 88.5,
+        subtotalNetAmountExact: '88.5000',
+        subtotalGrossAmount: 108.86,
+        subtotalGrossAmountExact: '108.8600',
+        lineSubtotalNet: { amount: '100', currencyCode: 'USD' },
+        lineSubtotalGross: { amount: '123', currencyCode: 'USD' },
+        totalsMode: 'external',
+      },
+    })
+
+    expect(result).toEqual({
+      subtotalNet: '88.5000',
+      subtotalGross: '108.8600',
+    })
+  })
+
+  it('falls back to persisted subtotal when lineSubtotal is absent or carries a mismatched currency', () => {
+    expect(
+      resolveDocumentSummarySubtotals({
+        record: {
+          currencyCode: 'USD',
+          subtotalNetAmountExact: '549.9000',
+          subtotalGrossAmountExact: '549.9000',
+          totalsMode: 'computed',
+        },
+      }),
+    ).toEqual({
+      subtotalNet: '549.9000',
+      subtotalGross: '549.9000',
+    })
 
     expect(
       resolveDocumentSummarySubtotals({
-        record: { ...record, totalsMode: 'external' },
-        adjustments,
+        record: {
+          currencyCode: 'USD',
+          subtotalNetAmountExact: '549.9000',
+          subtotalGrossAmountExact: '549.9000',
+          lineSubtotalNet: { amount: '570', currencyCode: 'EUR' },
+          lineSubtotalGross: { amount: '570', currencyCode: 'EUR' },
+          totalsMode: 'computed',
+        },
       }),
-    ).toEqual({ subtotalNet: '549.9000', subtotalGross: '549.9000' })
-
-    expect(
-      resolveDocumentSummarySubtotals({
-        record: { ...record, totalsMode: 'computed' },
-        adjustments,
-        adjustmentsTruncated: true,
-      }),
-    ).toEqual({ subtotalNet: '549.9000', subtotalGross: '549.9000' })
-
-    expect(
-      resolveDocumentSummarySubtotals({
-        record: { ...record, totalsMode: 'computed' },
-        adjustments: [{ kind: 'discount', amountNetExact: '45.0000', amountGrossExact: '45.0000' }],
-      }),
-    ).toEqual({ subtotalNet: '549.9000', subtotalGross: '549.9000' })
-  })
-
-  it('does not double-reverse when persisted subtotal already differs from grand total', () => {
-    const result = resolveDocumentSummarySubtotals({
-      record: {
-        subtotalNetAmountExact: '570.0000',
-        subtotalGrossAmountExact: '570.0000',
-        grandTotalNetAmountExact: '549.9000',
-        grandTotalGrossAmountExact: '549.9000',
-        totalsMode: 'computed',
-      },
-      adjustments: [{ kind: 'discount', scope: 'order', amountNetExact: '45.0000', amountGrossExact: '45.0000' }],
+    ).toEqual({
+      subtotalNet: '549.9000',
+      subtotalGross: '549.9000',
     })
-
-    expect(result).toEqual({ subtotalNet: '570.0000', subtotalGross: '570.0000' })
-  })
-
-  it('falls back instead of producing a negative subtotal when adjustments clamp', () => {
-    const result = resolveDocumentSummarySubtotals({
-      record: {
-        subtotalNetAmountExact: '0.0000',
-        subtotalGrossAmountExact: '0.0000',
-        grandTotalNetAmountExact: '0.0000',
-        grandTotalGrossAmountExact: '0.0000',
-        totalsMode: 'computed',
-      },
-      adjustments: [{ kind: 'shipping', scope: 'order', amountNetExact: '10.0000', amountGrossExact: '10.0000' }],
-    })
-
-    expect(result).toEqual({ subtotalNet: '0.0000', subtotalGross: '0.0000' })
-  })
-
-  it('falls back to amountNet/amountGross for surcharge and tax when the paired field is zero', () => {
-    const result = resolveDocumentSummarySubtotals({
-      record: {
-        subtotalNetAmountExact: '105.0000',
-        subtotalGrossAmountExact: '115.0000',
-        grandTotalNetAmountExact: '105.0000',
-        grandTotalGrossAmountExact: '115.0000',
-        totalsMode: 'computed',
-      },
-      adjustments: [
-        { kind: 'surcharge', scope: 'order', amountNetExact: '5.0000', amountGrossExact: '0.0000' },
-        { kind: 'tax', scope: 'order', amountNetExact: '10.0000', amountGrossExact: '0.0000' },
-      ],
-    })
-
-    expect(result.subtotalNet).toBe('100')
-    expect(result.subtotalGross).toBe('100')
   })
 })

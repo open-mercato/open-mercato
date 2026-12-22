@@ -65,7 +65,6 @@ export type AdjustmentRowData = {
   label: string | null
   code: string | null
   kind: SalesAdjustmentKind
-  scope?: string | null
   calculatorKey: string | null
   rate: number | null
   amountNet: number | null
