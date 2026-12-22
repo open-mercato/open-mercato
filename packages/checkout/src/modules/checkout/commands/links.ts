@@ -35,7 +35,7 @@ import {
   toTemplateOrLinkMutationInput,
   validateDescriptorCurrencies,
 } from '../lib/utils'
-import { roundCheckoutConfiguredAmounts, toStoredCheckoutAmounts } from '../lib/amountPrecision'
+import { roundCheckoutConfiguredAmountsWithReport, toStoredCheckoutAmounts, type CheckoutRoundedAmount } from '../lib/amountPrecision'
 import {
   captureLinkSnapshot,
   createLinkFromSnapshot,
@@ -72,7 +72,7 @@ async function resolveRestoredLinkSlug(
   )
 }
 
-const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; slug: string }> = {
+const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; slug: string; roundedAmounts?: CheckoutRoundedAmount[] }> = {
   id: 'checkout.link.create',
   async execute(rawInput, ctx) {
     const { parsed, customFields } = parseCheckoutInput(rawInput, createLinkSchema.parse)
@@ -117,7 +117,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
       sourceValues.slug ?? null,
       sourceValues.title ?? sourceValues.name,
     )
-    const roundedValues = await roundCheckoutConfiguredAmounts(ctx.container, scope, sourceValues)
+    const { values: roundedValues, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(ctx.container, scope, sourceValues)
     const link = em.create(CheckoutLink, {
       ...roundedValues,
       organizationId: scope.organizationId,
@@ -154,7 +154,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
         organizationId: scope.organizationId,
       }).catch(() => undefined)
     }
-    return { id: link.id, slug: link.slug }
+    return { id: link.id, slug: link.slug, ...(roundedAmounts.length > 0 ? { roundedAmounts } : {}) }
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -258,7 +258,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
   },
 }
 
-const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slug: string }> = {
+const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slug: string; roundedAmounts?: CheckoutRoundedAmount[] }> = {
   id: 'checkout.link.update',
   async prepare(rawInput, ctx) {
     const { parsed } = parseCheckoutInput(rawInput, updateLinkSchema.parse)
@@ -318,7 +318,7 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
       : link.slug
     const passwordHash = parsed.password !== undefined ? await hashCheckoutPassword(parsed.password) : link.passwordHash
     const previousStatus = link.status
-    const roundedValues = await roundCheckoutConfiguredAmounts(ctx.container, scope, nextValues)
+    const { values: roundedValues, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(ctx.container, scope, nextValues)
     Object.assign(link, {
       ...parsed,
       ...toStoredCheckoutAmounts(roundedValues),
@@ -351,7 +351,7 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
         organizationId: scope.organizationId,
       }).catch(() => undefined)
     }
-    return { ok: true, slug: link.slug }
+    return { ok: true, slug: link.slug, ...(roundedAmounts.length > 0 ? { roundedAmounts } : {}) }
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
