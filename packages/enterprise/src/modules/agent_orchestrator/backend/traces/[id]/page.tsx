@@ -18,6 +18,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useCoalescedReload } from '../../../components/useCoalescedReload'
 import {
@@ -308,6 +309,7 @@ function ReasoningCard({
 function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   if (proposals.length === 0) return null
   return (
     <InspectorCard title={t('agent_orchestrator.traces.detail.disposition')}>
@@ -330,7 +332,7 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
                 </StatusBadge>
                 <span className="font-mono text-xs text-muted-foreground">{proposal.id.slice(0, 8)}</span>
                 <span className="ml-auto text-xs text-muted-foreground">
-                  {formatDateTime(proposal.updatedAt, locale) ?? ''}
+                  {formatDateTime(proposal.updatedAt, locale, dateLocaleSettings) ?? ''}
                 </span>
               </div>
               <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 text-sm">
@@ -391,6 +393,7 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
 export default function AgentRunTracePage({ params }: { params?: { id?: string } }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
   const lastScopeVersionRef = React.useRef(scopeVersion)
@@ -763,7 +766,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                                   >
                                     <span className="truncate font-mono text-xs">{proposal.id.slice(0, 8)}</span>
                                     <span className="shrink-0 text-xs text-muted-foreground">
-                                      {formatDateTime(proposal.createdAt, locale) ?? ''}
+                                      {formatDateTime(proposal.createdAt, locale, dateLocaleSettings) ?? ''}
                                     </span>
                                   </button>
                                 ))}
@@ -898,7 +901,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                     <MetricItem
                       icon={Play}
                       label={t('agent_orchestrator.traces.detail.started')}
-                      value={formatDateTime(run.createdAt, locale) ?? '—'}
+                      value={formatDateTime(run.createdAt, locale, dateLocaleSettings) ?? '—'}
                     />
                     <MetricItem
                       icon={Timer}

@@ -74,7 +74,6 @@ const ROUTES_WITH_UNCAUGHT_COMMAND_BUS_CALLS = [
   'packages/core/src/modules/auth/api/roles/acl/route.ts',
   'packages/core/src/modules/auth/api/users/acl/route.ts',
   'packages/core/src/modules/communication_channels/api/delete/admin/channels/[id]/route.ts',
-  'packages/core/src/modules/communication_channels/api/delete/channels/[id]/route.ts',
   'packages/core/src/modules/communication_channels/api/delete/messages/[messageId]/reactions/[reactionId]/route.ts',
   'packages/core/src/modules/communication_channels/api/post/channels/[id]/set-primary/route.ts',
   'packages/core/src/modules/communication_channels/api/post/channels/connect/credentials/route.ts',
@@ -100,7 +99,10 @@ const ROUTES_WITH_UNCAUGHT_COMMAND_BUS_CALLS = [
  * They are exempt rather than "covered": a route-level mapper branch here would
  * be unreachable for bus rejections and would make both the code and this guard
  * claim a coverage that does not exist behaviourally. `eudr/api/plots/import`'s
- * behavioural test pins what these routes actually do.
+ * synchronous path keeps the per-item
+ * catch in the route handler and its behavioural test pins what it does. Eligible
+ * opt-in imports enqueue the `eudr-plot-import` worker, which handles
+ * per-item failures inside the worker loop.
  *
  * The test below re-derives the property from the AST — every bus call must sit
  * behind at least one `catch` nested inside the route-level one — so a route that

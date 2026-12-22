@@ -25,6 +25,54 @@ afterEach(() => {
   process.env = { ...originalEnv }
 })
 
+describe.each([
+  { app: 'monorepo', requestProxy: proxy },
+  { app: 'standalone', requestProxy: templateProxy },
+])('$app proxy frame policy', ({ requestProxy }) => {
+  const allowedOrigin = 'https://studio.example.com:8443'
+  const bothFlags = {
+    GUIDED_TOUR_ENABLED: 'true',
+    GUIDED_TOUR_EMBEDDED_ENABLED: 'true',
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it.each([
+    { scenario: 'default settings', settings: {}, expected: "'self'" },
+    { scenario: 'only guided tours enabled', settings: { GUIDED_TOUR_ENABLED: 'true' }, expected: "'self'" },
+    { scenario: 'only embedding enabled', settings: { GUIDED_TOUR_EMBEDDED_ENABLED: 'true' }, expected: "'self'" },
+    { scenario: 'both flags with an empty allowlist', settings: { ...bothFlags, GUIDED_TOUR_ALLOWED_ORIGINS: '' }, expected: "'self'" },
+    { scenario: 'both flags with an allowlist', settings: bothFlags, expected: `'self' ${allowedOrigin}` },
+    {
+      scenario: 'the allowlist and development loopback framing',
+      settings: { ...bothFlags, OM_DEV_SERVER_LOOPBACK_FRAMING: '1' },
+      expected: `'self' http://localhost:* http://127.0.0.1:* ${allowedOrigin}`,
+    },
+  ])('uses the same nonce policy on both sides with $scenario', async ({ settings, expected }) => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'production',
+      GUIDED_TOUR_ENABLED: 'false',
+      GUIDED_TOUR_EMBEDDED_ENABLED: 'false',
+      GUIDED_TOUR_ALLOWED_ORIGINS: allowedOrigin,
+      OM_DEV_SERVER_LOOPBACK_FRAMING: '0',
+      ...settings,
+    })
+
+    const response = await requestProxy(new NextRequest('https://mercato.example.com/backend/customers/people'))
+    const contentSecurityPolicy = response.headers.get('content-security-policy')
+    const nonce = response.headers.get('x-middleware-request-x-nonce')
+
+    expect(contentSecurityPolicy?.split('; ').find((directive) => directive.startsWith('frame-ancestors ')))
+      .toBe(`frame-ancestors ${expected}`)
+    expect(response.headers.get('x-middleware-request-content-security-policy')).toBe(contentSecurityPolicy)
+    expect(nonce).toBeTruthy()
+    expect(contentSecurityPolicy).toContain(`'nonce-${nonce}'`)
+  })
+})
+
 describe('proxy request gate', () => {
   it('passes pages through when no gate is registered', async () => {
     const response = await proxy(new NextRequest('http://localhost/backend'))

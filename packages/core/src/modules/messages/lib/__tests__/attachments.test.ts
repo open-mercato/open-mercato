@@ -2,19 +2,27 @@ import {
   copyAttachmentsForForwardMessages,
   copyAttachmentsForForward,
   getMessageAttachments,
+  getMessageEmailAttachments,
   linkLibraryAttachmentsToMessage,
   linkAttachmentsToMessage,
 } from '../attachments'
-
-class Attachment {}
+import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { assertMessageAttachmentSources } from '../attachmentAccess'
 
 jest.mock('@open-mercato/core/modules/attachments/data/entities', () => ({
-  Attachment,
+  Attachment: class Attachment {},
+}))
+jest.mock('../attachmentAccess', () => ({
+  ...jest.requireActual('../attachmentAccess'),
+  assertMessageAttachmentSources: jest.fn(async () => undefined),
+}))
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (em: { find: (...args: unknown[]) => unknown }, ...args: unknown[]) => em.find(...args.slice(0, 3)),
 }))
 
 type AttachmentLike = {
   id: string
-  tenantId: string
+  tenantId: string | null
   organizationId: string | null
   fileName: string
   fileSize: number
@@ -27,6 +35,11 @@ type AttachmentLike = {
   storageMetadata?: Record<string, unknown> | null
   partitionCode?: string | null
 }
+
+const access = {
+  auth: { sub: 'actor-1', tenantId: 'tenant-1', orgId: 'org-1' },
+  container: {},
+} as never
 
 function createEm(overrides: Partial<Record<'find' | 'findOne' | 'create' | 'persist' | 'flush', jest.Mock>> = {}) {
   const lockQuery = {
@@ -50,6 +63,8 @@ function createEm(overrides: Partial<Record<'find' | 'findOne' | 'create' | 'per
 }
 
 describe('messages attachments helpers', () => {
+  beforeEach(() => jest.clearAllMocks())
+
   it('skips linking when attachment list is empty', async () => {
     const em = createEm()
 
@@ -65,10 +80,12 @@ describe('messages attachments helpers', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
-  it('links attachments with org scope fallback and flushes', async () => {
+  it('links own library staging with exact organization scope and flushes', async () => {
     const attachments: AttachmentLike[] = [
       {
         id: 'att-1',
+        entityId: 'attachments:library',
+        recordId: 'messages-composer:temp-1',
         tenantId: 'tenant-1',
         organizationId: 'org-1',
         fileName: 'a.pdf',
@@ -88,6 +105,7 @@ describe('messages attachments helpers', () => {
       ['att-1'],
       'org-1',
       'tenant-1',
+      access,
     )
 
     expect(em.find).toHaveBeenCalledWith(
@@ -95,16 +113,17 @@ describe('messages attachments helpers', () => {
       expect.objectContaining({
         id: { $in: ['att-1'] },
         tenantId: 'tenant-1',
-        $or: [{ organizationId: 'org-1' }, { organizationId: null }],
+        organizationId: 'org-1',
       }),
       expect.objectContaining({ refresh: true, lockMode: expect.anything() }),
     )
+    expect(assertMessageAttachmentSources).toHaveBeenCalled()
     expect(attachments[0].entityId).toBe('messages:message')
     expect(attachments[0].recordId).toBe('message-1')
     expect(em.flush).toHaveBeenCalledTimes(1)
   })
 
-  it('returns mapped attachments for message', async () => {
+  it('returns mapped attachments for message with exact organization scope', async () => {
     const em = createEm({
       find: jest.fn(async () => [
         {
@@ -144,7 +163,46 @@ describe('messages attachments helpers', () => {
     ])
   })
 
-  it('links library attachments by temporary record id', async () => {
+  it('includes attachmentId in email attachment descriptors', async () => {
+    const em = createEm({
+      find: jest.fn(async () => [
+        {
+          id: 'att-1',
+          fileName: 'invoice.pdf',
+          fileSize: 1024,
+          mimeType: 'application/pdf',
+          partitionCode: 'privateAttachments',
+          storagePath: 'private/invoice.pdf',
+          storageDriver: 'local',
+        },
+      ]),
+    })
+
+    const result = await getMessageEmailAttachments(em as never, 'message-1', 'org-1', 'tenant-1')
+
+    expect(em.find).toHaveBeenCalledWith(
+      Attachment,
+      expect.objectContaining({
+        entityId: 'messages:message',
+        recordId: 'message-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      }),
+    )
+    expect(result).toEqual([
+      {
+        attachmentId: 'att-1',
+        fileName: 'invoice.pdf',
+        fileSize: 1024,
+        mimeType: 'application/pdf',
+        partitionCode: 'privateAttachments',
+        storagePath: 'private/invoice.pdf',
+        storageDriver: 'local',
+      },
+    ])
+  })
+
+  it('links library attachments by temporary record id under exact org scope', async () => {
     const attachments: AttachmentLike[] = [
       {
         id: 'att-1',
@@ -169,6 +227,7 @@ describe('messages attachments helpers', () => {
       'messages-composer:temp-1',
       'org-1',
       'tenant-1',
+      access,
     )
 
     expect(em.find).toHaveBeenCalledWith(
@@ -177,18 +236,21 @@ describe('messages attachments helpers', () => {
         entityId: 'attachments:library',
         recordId: 'messages-composer:temp-1',
         tenantId: 'tenant-1',
-        $or: [{ organizationId: 'org-1' }, { organizationId: null }],
+        organizationId: 'org-1',
       }),
       expect.objectContaining({ refresh: true, lockMode: expect.anything() }),
     )
+    expect(assertMessageAttachmentSources).toHaveBeenCalled()
     expect(attachments[0].entityId).toBe('messages:message')
     expect(attachments[0].recordId).toBe('message-1')
     expect(em.flush).toHaveBeenCalledTimes(1)
   })
 
-  it('copies attachments for forward and persists clones', async () => {
+  it('copies attachments for forward with fresh id and download url while locking sources', async () => {
     const sourceAttachment = {
       id: 'att-1',
+      entityId: 'messages:message',
+      recordId: 'source-msg',
       tenantId: 'tenant-1',
       organizationId: 'org-1',
       fileName: 'contract.pdf',
@@ -197,7 +259,7 @@ describe('messages attachments helpers', () => {
       storageDriver: 'local',
       storagePath: '/tmp/contract.pdf',
       storageMetadata: { key: 'v' },
-      url: '/f/contract.pdf',
+      url: '/api/attachments/file/att-1',
       partitionCode: 'messages',
     }
 
@@ -216,22 +278,45 @@ describe('messages attachments helpers', () => {
       'source-msg',
       'target-msg',
       'tenant-1',
+      access,
     )
 
     expect(copiedCount).toBe(1)
-    expect(em.create).toHaveBeenCalledWith(
-      Attachment,
-      expect.objectContaining({
-        entityId: 'messages:message',
-        recordId: 'target-msg',
-        organizationId: 'org-1',
-        tenantId: 'tenant-1',
-        fileName: 'contract.pdf',
-      }),
+    expect(assertMessageAttachmentSources).toHaveBeenCalledWith(
+      em,
+      [sourceAttachment],
+      'org-1',
+      'tenant-1',
+      access,
+      'read',
+      [expect.objectContaining({ entityId: 'messages:message', recordId: 'target-msg' })],
     )
+    const created = em.create.mock.calls[0][1] as { id: string; url: string; storageMetadata: Record<string, unknown> }
+    expect(created.id).not.toBe('att-1')
+    expect(created.url).toBe(`/api/attachments/file/${created.id}`)
+    expect(created).toMatchObject({
+      entityId: 'messages:message',
+      recordId: 'target-msg',
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+      fileName: 'contract.pdf',
+      storageMetadata: {
+        key: 'v',
+        __openMercatoUpload: {
+          principalId: 'actor-1',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+        },
+      },
+    })
     expect(em.persist).toHaveBeenCalledTimes(1)
     expect(em.flush).toHaveBeenCalledTimes(1)
-    const sourceFilter = { entityId: 'messages:message', recordId: { $in: ['source-msg'] }, tenantId: 'tenant-1' }
+    const sourceFilter = {
+      entityId: 'messages:message',
+      recordId: { $in: ['source-msg'] },
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    }
     expect(em.find).toHaveBeenNthCalledWith(2, Attachment, {
       $and: [sourceFilter, { id: { $in: ['att-1'] } }],
     }, { refresh: true })
@@ -249,7 +334,7 @@ describe('messages attachments helpers', () => {
     em.isInTransaction.mockReturnValue(false)
     em.transactional.mockImplementation(async (run) => run(tx))
 
-    await expect(copyAttachmentsForForward(em as never, 'source-msg', 'target-msg', 'tenant-1')).resolves.toBe(0)
+    await expect(copyAttachmentsForForward(em as never, 'source-msg', 'target-msg', 'tenant-1', access)).resolves.toBe(0)
 
     expect(em.transactional).toHaveBeenCalledTimes(1)
     expect(em.find).not.toHaveBeenCalled()
@@ -262,6 +347,8 @@ describe('messages attachments helpers', () => {
   it('inherits the source attachment scope pair rather than a caller-supplied org', async () => {
     const globalAttachment = {
       id: 'att-global',
+      entityId: 'messages:message',
+      recordId: 'source-msg',
       tenantId: null,
       organizationId: null,
       fileName: 'global.pdf',
@@ -283,6 +370,7 @@ describe('messages attachments helpers', () => {
       'source-msg',
       'target-msg',
       'tenant-1',
+      access,
     )
 
     expect(copiedCount).toBe(1)
@@ -300,6 +388,8 @@ describe('messages attachments helpers', () => {
   it('skips partial-null source rows instead of propagating an invalid scope', async () => {
     const partialNullAttachment = {
       id: 'att-bad',
+      entityId: 'messages:message',
+      recordId: 'source-msg',
       tenantId: 'tenant-1',
       organizationId: null,
       fileName: 'orphan.pdf',
@@ -321,6 +411,7 @@ describe('messages attachments helpers', () => {
       'source-msg',
       'target-msg',
       'tenant-1',
+      access,
     )
 
     expect(copiedCount).toBe(0)
@@ -332,6 +423,8 @@ describe('messages attachments helpers', () => {
   it('copies and deduplicates attachments for forward across thread slice message ids', async () => {
     const firstAttachment = {
       id: 'att-1',
+      entityId: 'messages:message',
+      recordId: 'source-1',
       tenantId: 'tenant-1',
       organizationId: 'org-1',
       fileName: 'one.txt',
@@ -365,6 +458,7 @@ describe('messages attachments helpers', () => {
       ['source-1', 'source-2'],
       'target-msg',
       'tenant-1',
+      access,
     )
 
     expect(copiedCount).toBe(2)
@@ -375,12 +469,13 @@ describe('messages attachments helpers', () => {
         entityId: 'messages:message',
         recordId: { $in: ['source-1', 'source-2'] },
         tenantId: 'tenant-1',
+        organizationId: 'org-1',
       }),
       { fields: ['id', 'partitionCode', 'storagePath'] },
     )
     expect(em.lockQuery.forUpdate).toHaveBeenCalledTimes(1)
     expect(em.lockQuery.execute).toHaveBeenCalledTimes(1)
-    expect(em.lockQuery.orderBy.mock.calls).toEqual([['partition_code'], ['storage_path'], ['id']])
+    expect(em.lockQuery.orderBy.mock.calls).toEqual([['id']])
     expect(em.persist.mock.calls.map(([copy]) => copy.storagePath)).toEqual([firstAttachment.storagePath, secondAttachment.storagePath])
     expect(em.persist).toHaveBeenCalledTimes(2)
     expect(em.flush).toHaveBeenCalledTimes(1)
@@ -389,6 +484,7 @@ describe('messages attachments helpers', () => {
   it('rewrites source messages:message assignments to the forwarded target message while preserving other metadata', async () => {
     const sourceAttachment = {
       id: 'att-1',
+      entityId: 'messages:message',
       recordId: 'source-msg',
       tenantId: 'tenant-1',
       organizationId: 'org-1',
@@ -417,6 +513,7 @@ describe('messages attachments helpers', () => {
       'source-msg',
       'target-msg',
       'tenant-1',
+      access,
     )
 
     expect(copiedCount).toBe(1)
@@ -425,20 +522,25 @@ describe('messages attachments helpers', () => {
       expect.objectContaining({
         entityId: 'messages:message',
         recordId: 'target-msg',
-        storageMetadata: {
+        storageMetadata: expect.objectContaining({
           tags: ['confidential'],
           assignments: [
             { type: 'messages:message', id: 'target-msg', label: 'Original' },
             { type: 'customers:customer_company', id: 'company-1' },
           ],
-        },
+          __openMercatoUpload: {
+            principalId: 'actor-1',
+            tenantId: 'tenant-1',
+            organizationId: 'org-1',
+          },
+        }),
       }),
     )
     // Source attachment metadata must not be mutated in place
     expect(sourceAttachment.storageMetadata.assignments[0].id).toBe('source-msg')
   })
 
-  it('rewrites a stale messages:message assignment when moving an attachment between messages', async () => {
+  it('copies a readable message attachment with fresh id, url, and rewritten assignment without mutating the source', async () => {
     const attachments: AttachmentLike[] = [
       {
         id: 'att-1',
@@ -450,6 +552,9 @@ describe('messages attachments helpers', () => {
         fileSize: 4,
         mimeType: 'text/plain',
         url: '/api/attachments/file/att-1',
+        partitionCode: 'privateAttachments',
+        storageDriver: 'local',
+        storagePath: 'private/a.txt',
         storageMetadata: {
           assignments: [{ type: 'messages:message', id: 'old-message' }],
         },
@@ -457,12 +562,30 @@ describe('messages attachments helpers', () => {
     ]
     const em = createEm({ find: jest.fn(async () => attachments) })
 
-    await linkAttachmentsToMessage(em as never, 'new-message', ['att-1'], 'org-1', 'tenant-1')
+    await linkAttachmentsToMessage(em as never, 'new-message', ['att-1'], 'org-1', 'tenant-1', access)
 
     expect(attachments[0].entityId).toBe('messages:message')
-    expect(attachments[0].recordId).toBe('new-message')
-    expect(attachments[0].storageMetadata).toEqual({
+    expect(attachments[0].recordId).toBe('old-message')
+    expect(attachments[0].url).toBe('/api/attachments/file/att-1')
+    const created = em.create.mock.calls[0][1] as {
+      id: string
+      url: string
+      entityId: string
+      recordId: string
+      storageMetadata: Record<string, unknown>
+    }
+    expect(created.id).not.toBe('att-1')
+    expect(created.url).toBe(`/api/attachments/file/${created.id}`)
+    expect(created.entityId).toBe('messages:message')
+    expect(created.recordId).toBe('new-message')
+    expect(created.storageMetadata).toEqual({
+      __openMercatoMessageSource: 'att-1',
       assignments: [{ type: 'messages:message', id: 'new-message' }],
+      __openMercatoUpload: {
+        principalId: 'actor-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      },
     })
   })
 })

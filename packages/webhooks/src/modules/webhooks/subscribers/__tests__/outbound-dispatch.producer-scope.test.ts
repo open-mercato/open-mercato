@@ -11,7 +11,7 @@
 
 import { registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
+import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/di/container'),
@@ -73,6 +73,7 @@ import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_
 import { eventScopeProvenanceVersion, organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { POST as submitPayLink } from '@open-mercato/checkout/modules/checkout/api/pay/[slug]/submit/route'
 import '@open-mercato/checkout/modules/checkout/commands/transactions'
+import '@open-mercato/core/modules/customer_accounts/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { emitOrderLifecycleEventsForTransition } from '@open-mercato/core/modules/sales/lib/orderLifecycleEvents'
@@ -313,7 +314,11 @@ describe('outbound dispatch through a real producer', () => {
   ] as const)('routes a %s tenant-only queued event to its authorized webhook subscriptions', async (kind, stamp, expectedWebhooks) => {
     const tenantId = 'tenant-1'
     const event = 'test.tenant.announced'
-    const payload = { organizationId: 'outside-org', scopeProvenance: eventScopeProvenanceVersion }
+    const payload = {
+      organizationId: 'outside-org',
+      organizationIds: ['outside-org'],
+      scopeProvenance: eventScopeProvenanceVersion,
+    }
     const bus = setUpIsolatedSubscriptions({ tenantId, organizationId: 'org-1' })
     const otherSubscriber = jest.fn()
     bus.on(event, otherSubscriber, { persistent: true })
@@ -333,6 +338,37 @@ describe('outbound dispatch through a real producer', () => {
     expect(otherSubscriber).toHaveBeenCalledWith(payload, expect.objectContaining({ tenantId, organizationId: null }))
     expect(jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => delivery.webhook.id).sort()).toEqual(expectedWebhooks)
     expect(enqueueWebhookDelivery).toHaveBeenCalledTimes(expectedWebhooks.length)
+  })
+
+  it.each(['inline', 'queued'])('withholds %s webhook delivery when scope has only an organization list', async (mode) => {
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const event = 'test.organization.announced'
+    const payload = { id: 'notice' }
+    const options = { tenantId: scope.tenantId, organizationIds: [scope.organizationId, 'org-2'] }
+    const bus = setUpIsolatedSubscriptions(scope)
+    const otherSubscriber = jest.fn()
+    bus.on(event, otherSubscriber, { persistent: true })
+
+    if (mode === 'inline') {
+      await bus.emit(event, payload, options)
+    } else {
+      const services: Record<string, unknown> = { eventBus: bus, em: createDispatchEntityManagers().rootEm }
+      await handleQueuedEvent({
+        id: 'organization-event',
+        createdAt: new Date().toISOString(),
+        payload: { event, payload, options, scopeProvenance: eventScopeProvenanceVersion },
+      }, {
+        jobId: 'organization-event',
+        queueName: 'events',
+        attemptNumber: 1,
+        resolve: <T,>(name: string) => services[name] as T,
+      })
+    }
+
+    expect(otherSubscriber).toHaveBeenCalledWith(payload, expect.objectContaining({ tenantId: scope.tenantId }))
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(createWebhookDelivery).not.toHaveBeenCalled()
+    expect(enqueueWebhookDelivery).not.toHaveBeenCalled()
   })
 
   it.each(['single', 'bulk'])('routes %s notification reads only by persisted organization', async (mode) => {
@@ -456,15 +492,23 @@ describe('outbound dispatch through a real producer', () => {
     ['portal', deletePortalUser],
   ] as const)('delivers customer deletion from the %s route only in the deleted account scope', async (_role, remove) => {
     const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
-    const user = { ...scope, id: 'user', email: 'user@example.test' }
+    const user = { ...scope, id: '33333333-3333-4333-8333-333333333333', email: 'user@example.test' }
     const identity = { tenantId: scope.tenantId, orgId: scope.organizationId, sub: 'admin', customerEntityId: 'company' }
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue(identity)
     ;(getCustomerAuthFromRequest as jest.Mock).mockResolvedValue(identity)
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(user)
     const services = {
+      commandBus: new CommandBus(),
+      actionLogService: { log: jest.fn(async () => null) },
       em: { findOne: jest.fn(async () => user) },
-      rbacService: { userHasAllFeatures: jest.fn(async () => true) },
-      customerRbacService: { loadAcl: jest.fn(async () => ({ isPortalAdmin: true })) },
+      rbacService: {
+        userHasAllFeatures: jest.fn(async () => true),
+        getGrantedFeatures: jest.fn(async () => ['customer_accounts.*']),
+      },
+      customerRbacService: {
+        loadAcl: jest.fn(async () => ({ isPortalAdmin: true })),
+        invalidateUserCache: jest.fn(),
+      },
       customerUserService: { softDelete: jest.fn() },
       customerSessionService: { revokeAllUserSessions: jest.fn() },
     }

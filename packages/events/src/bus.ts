@@ -85,9 +85,11 @@ function hasTrustedTenantScope(options?: EmitOptions): boolean {
 
 function readSubscriberEventScope(options?: EmitOptions): SubscriberContext['eventScope'] {
   if (options?.tenantId === undefined) return undefined
+  const hasOrganizationList = Array.isArray(options.organizationIds) && options.organizationIds.length > 0
   return {
     tenantId: options.tenantId,
     organizationId: options.organizationId,
+    ...(hasOrganizationList ? { hasOrganizationList: true } : {}),
     ...(options.tenantId === null && options.allowAllTenants === true ? { allowAllTenants: true } : {}),
   }
 }

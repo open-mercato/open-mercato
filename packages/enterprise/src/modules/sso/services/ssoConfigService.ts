@@ -768,7 +768,7 @@ export class SsoConfigService {
 
   private async lockKeys(em: EntityManager, lockKeys: string[]): Promise<void> {
     for (const lockKey of lockKeys) {
-      await em.getConnection().execute('select pg_advisory_xact_lock(hashtext(?::text))', [lockKey])
+      await em.execute('select pg_advisory_xact_lock(hashtext(?::text))', [lockKey])
     }
   }
 

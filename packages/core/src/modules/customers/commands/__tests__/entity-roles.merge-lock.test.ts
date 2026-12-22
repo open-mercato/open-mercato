@@ -12,6 +12,7 @@ jest.mock('../shared', () => ({
   requireCustomerEntity: (...args: unknown[]) => mockRequireEntity(...args),
 }))
 import '../entity-roles'
+import { CustomerEntityRole } from '../../data/entities'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 
 const scope = { tenantId: '11111111-1111-4111-8111-111111111111', organizationId: '22222222-2222-4222-8222-222222222222' }
@@ -28,6 +29,9 @@ function harness() {
       active = true
       try { return await run(em) } finally { active = false }
     },
+    begin: async () => { active = true },
+    commit: async () => { active = false },
+    rollback: async () => { active = false },
     flush: jest.fn(async () => { expect(active).toBe(true) }),
     create: jest.fn((_entity: unknown, data: object) => ({ id, ...data })),
     persist: jest.fn(),
@@ -44,7 +48,7 @@ beforeEach(() => {
 
 it('locks the customer before creating a role and publishes after commit', async () => {
   const { em, ctx } = harness()
-  mockRead.mockResolvedValue(null)
+  mockRead.mockImplementation(async (_em: unknown, entity: unknown) => (entity === CustomerEntityRole ? null : { id }))
   const command = commandRegistry.get('customers.entityRoles.create')!
   await command.execute(role, ctx as never)
   expect(mockLock).toHaveBeenCalledWith(em, expect.objectContaining(scope), [entityId])

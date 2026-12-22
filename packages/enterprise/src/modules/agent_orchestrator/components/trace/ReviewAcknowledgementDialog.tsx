@@ -22,6 +22,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { RUN_REVIEW_NOTE_MAX_LENGTH } from '../../data/validators'
 import {
   formatDateTime,
@@ -51,8 +52,9 @@ export function RunReviewSummaryBlock({
 }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const reviewer = review.reviewedByName ?? review.reviewedByUserId
-  const reviewedAt = formatDateTime(review.reviewedAt, locale) ?? review.reviewedAt
+  const reviewedAt = formatDateTime(review.reviewedAt, locale, dateLocaleSettings) ?? review.reviewedAt
   return (
     <div
       className="space-y-2 rounded-lg border border-border bg-muted/30 p-3"

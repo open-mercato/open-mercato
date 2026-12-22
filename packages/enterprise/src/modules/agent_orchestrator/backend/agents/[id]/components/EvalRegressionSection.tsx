@@ -14,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime } from '../../../../components/types'
 import { evalSuiteOutcomeVariant, formatPassScore } from '../../../../components/evalRunTypes'
@@ -41,6 +42,7 @@ export type EvalRegressionSectionProps = {
 export default function EvalRegressionSection({ agentId, active, reloadToken = 0 }: EvalRegressionSectionProps) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
   const lastScopeVersionRef = React.useRef(scopeVersion)
@@ -116,12 +118,12 @@ export default function EvalRegressionSection({ agentId, active, reloadToken = 0
   const chartData = React.useMemo(
     () =>
       points.map((point) => ({
-        run: `${formatDateTime(point.createdAt, locale) ?? point.createdAt} · ${
+        run: `${formatDateTime(point.createdAt, locale, dateLocaleSettings) ?? point.createdAt} · ${
           point.agentVersions.map((version) => version ?? '?').join(', ') || '—'
         }`,
         passScore: point.passScore === null ? null : Math.round(point.passScore * 100),
       })),
-    [points, locale],
+    [points, locale, dateLocaleSettings],
   )
 
   const recent = React.useMemo(() => [...points].reverse(), [points])
@@ -159,12 +161,13 @@ export default function EvalRegressionSection({ agentId, active, reloadToken = 0
         },
         {
           locale,
+          dateLocaleSettings,
           unknownVersionLabel: t('agent_orchestrator.evalRegression.version.unknown'),
           noVersionLabel: t('agent_orchestrator.evalRegression.version.none'),
           unpinnedDatasetLabel: t('agent_orchestrator.evalRegression.dataset.unpinned'),
         },
       ),
-    [locale, t],
+    [locale, dateLocaleSettings, t],
   )
 
   const canCompareSelected = Boolean(baseRunId && headRunId && baseRunId !== headRunId)
@@ -366,7 +369,7 @@ export default function EvalRegressionSection({ agentId, active, reloadToken = 0
                     )}
                   </TableCell>
                   <TableCell className="text-sm tabular-nums text-muted-foreground">
-                    {formatDateTime(version.lastSeenAt, locale) ?? '—'}
+                    {formatDateTime(version.lastSeenAt, locale, dateLocaleSettings) ?? '—'}
                   </TableCell>
                 </TableRow>
               ))}
@@ -394,7 +397,7 @@ export default function EvalRegressionSection({ agentId, active, reloadToken = 0
               {recent.map((point) => (
                 <TableRow key={point.suiteRunId} data-testid={`eval-regression-run-${point.suiteRunId}`}>
                   <TableCell className="text-sm tabular-nums text-muted-foreground">
-                    {formatDateTime(point.createdAt, locale) ?? '—'}
+                    {formatDateTime(point.createdAt, locale, dateLocaleSettings) ?? '—'}
                   </TableCell>
                   <TableCell>
                     <AgentVersionsLabel versions={point.agentVersions} />

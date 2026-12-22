@@ -227,55 +227,48 @@ export async function reconcileVendorRecoverySourceClaim(
   )
   if (!recoveryClaim || recoveryClaim.claimType !== 'vendor_recovery' || !recoveryClaim.sourceClaimId) return
 
-  const sourceClaim = await findOneWithDecryption(
-    em,
-    WarrantyClaim,
-    { id: recoveryClaim.sourceClaimId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-    {},
-    scope,
-  )
-  if (!sourceClaim) return
-
-  const resolvedChildren = await findWithDecryption(
-    em,
-    WarrantyClaim,
-    {
-      sourceClaimId: sourceClaim.id,
-      claimType: 'vendor_recovery',
-      status: { $in: ['resolved', 'closed'] },
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      deletedAt: null,
-    },
-    {},
-    scope,
-  )
-  const childLines = resolvedChildren.length
-    ? await findWithDecryption(
-        em,
-        WarrantyClaimLine,
-        {
-          claim: { $in: resolvedChildren.map((child) => child.id) },
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          deletedAt: null,
-        },
-        {},
-        scope,
-      )
-    : []
-  const recoveredTotal = computeHeaderRollups(childLines).totalApprovedAmountExact
+  const sourceId = recoveryClaim.sourceClaimId
+  let updatedSource: WarrantyClaim | undefined
   await withAtomicFlush(
     em,
     [
-      () => {
-        sourceClaim.totalRecoveredAmount = recoveredTotal
+      async () => {
+        const sourceClaim = await loadScopedClaim(em, sourceId, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        if (!sourceClaim) return
+        const resolvedChildren = await findWithDecryption(
+          em,
+          WarrantyClaim,
+          {
+            ...scope,
+            sourceClaimId: sourceId,
+            claimType: 'vendor_recovery',
+            $or: [{ status: 'resolved' }, { status: 'closed', resolvedAt: { $ne: null } }],
+            deletedAt: null,
+          },
+          { fields: ['id'] },
+          scope,
+        )
+        const childLines = resolvedChildren.length
+          ? await findWithDecryption(
+              em,
+              WarrantyClaimLine,
+              { ...scope, claim: { $in: resolvedChildren.map((child) => child.id) }, deletedAt: null },
+              {},
+              scope,
+            )
+          : []
+        const totals = computeHeaderRollups(childLines, { claimType: 'vendor_recovery' })
+        if (sourceClaim.totalRecoveredAmount === totals.totalApprovedAmountExact) return
+        sourceClaim.totalRecoveredAmount = totals.totalApprovedAmountExact
         sourceClaim.updatedAt = new Date()
+        updatedSource = sourceClaim
       },
     ],
     { transaction: true, label: 'warranty_claims.vendor_recovery.reconciliation' },
   )
 
+  const sourceClaim = updatedSource
+  if (!sourceClaim) return
   const dataEngine = ctx.resolve<DataEngine>('dataEngine')
   await emitCrudSideEffects({
     dataEngine,

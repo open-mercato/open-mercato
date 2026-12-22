@@ -114,6 +114,8 @@ export type QueryExtensionsConfig = {
 export type QueryOptions = {
   fields?: FieldSelector[] // base fields and/or 'cf:<key>' for custom fields
   includeExtensions?: boolean | string[] // include all registered extensions or only specific ones by entity id
+  /** Request the bounded total in the page statement when supported. */
+  inlineListCount?: boolean
   includeCustomFields?: boolean | string[] // include all CFs or specific keys
   /** Restrict custom selectors to active keys by entity and disable legacy unprefixed document reads. */
   authorizedCustomFields?: Readonly<Record<string, readonly string[]>>

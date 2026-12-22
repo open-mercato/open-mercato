@@ -2,6 +2,7 @@ import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { CustomerCompanyProfile, CustomerEntity } from '../../data/entities'
+import { companyTransactionFixture } from './companyTransactionFixture'
 import '../companies'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -58,6 +59,8 @@ function sourceLog(saved: ReturnType<typeof snapshot>) {
 }
 
 class CompanyStore {
+  private transaction = companyTransactionFixture()
+  getContext = this.transaction.getContext
   entity: Row | null = null
   profile: Row | null = null
   childCount = 0
@@ -74,11 +77,15 @@ class CompanyStore {
   fork = () => this
   isInTransaction = () => this.checkpoint !== undefined
   begin = jest.fn(async () => { this.checkpoint = structuredClone({ entity: this.entity, profile: this.profile }) })
-  commit = jest.fn(async () => { this.checkpoint = undefined })
+  commit = jest.fn(async () => {
+    this.checkpoint = undefined
+    await this.transaction.complete('commit')
+  })
   rollback = jest.fn(async () => {
     Object.assign(this, this.checkpoint)
     this.checkpoint = undefined
     this.drafts = []
+    await this.transaction.complete('rollback')
   })
   transactional = async (run: (em: CompanyStore) => Promise<unknown>) => {
     await this.begin()

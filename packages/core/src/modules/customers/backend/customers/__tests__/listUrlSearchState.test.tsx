@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, waitFor } from '@testing-library/react'
+import { act, render, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
@@ -288,6 +288,46 @@ describe('customer list URL search state', () => {
       result: { items: [], total: 0, page: 1, totalPages: 1 },
       cacheStatus: null,
     })
+  })
+
+  it.each([
+    ['people', CustomersPeoplePage],
+    ['companies', CustomersCompaniesPage],
+    ['deals', CustomersDealsPage],
+  ] as const)('preserves all three last contacted states in the optional %s column', async (listName, ListPage) => {
+    activePathname = `/backend/customers/${listName}`
+    activeQuery = ''
+    const contactedAt = '2026-03-16T12:00:00.000Z'
+    const items = [
+      { id: 'visible', last_contacted_at: contactedAt },
+      { id: 'empty', last_contacted_at: null },
+      { id: 'denied' },
+    ]
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      result: { items, total: items.length, totalPages: 1 },
+      cacheStatus: null,
+    })
+    renderWithProviders(<ListPage />)
+    await waitFor(() => expect(dataTablePropsCapture.current?.data).toHaveLength(items.length))
+    const rows = dataTablePropsCapture.current?.data as Record<string, unknown>[]
+    const columns = dataTablePropsCapture.current?.columns as Array<{
+      accessorKey?: string
+      cell: (context: { row: { original: Record<string, unknown> } }) => React.ReactNode
+    }>
+    const column = columns.find((candidate) => candidate.accessorKey === 'last_contacted_at')
+    expect(column).toMatchObject({
+      header: 'Last contacted',
+      enableSorting: false,
+      meta: { hidden: true, filterable: false },
+    })
+    expect(rows[2]).not.toHaveProperty('last_contacted_at')
+    const cells = rows.map((original) => render(<>{column?.cell({ row: { original } })}</>).container.textContent)
+    expect(cells).toEqual([
+      new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(new Date(contactedAt)),
+      '—',
+      '',
+    ])
   })
 
   it.each([

@@ -15,6 +15,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime } from '../../../components/types'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
@@ -118,6 +119,7 @@ function MetaRow({ label, value }: { label: string; value: React.ReactNode }) {
 export default function EvalCaseDetailPage({ params }: { params?: { id?: string } }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
   const agentLabels = useAgentLabelMap()
@@ -444,11 +446,11 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
                 />
                 <MetaRow
                   label={t('agent_orchestrator.evalCases.col.created')}
-                  value={formatDateTime(detail.createdAt, locale) ?? '—'}
+                  value={formatDateTime(detail.createdAt, locale, dateLocaleSettings) ?? '—'}
                 />
                 <MetaRow
                   label={t('agent_orchestrator.evalCases.detail.updated')}
-                  value={formatDateTime(detail.updatedAt, locale) ?? '—'}
+                  value={formatDateTime(detail.updatedAt, locale, dateLocaleSettings) ?? '—'}
                 />
               </div>
             </section>

@@ -609,4 +609,109 @@ describe('storageProviderService.forProvider("s3", { scope }) Marketplace creden
       expect(downloaded.buffer.toString('utf8')).toBe('a,b\n1,2\n')
     })
   })
+
+  it('keeps operator-managed manifest S3 partitions with workload_identity and credentialsEnvPrefix working when no marketplace credentials exist', async () => {
+    resetStorageProviderManifestForTests()
+    resetStorageHostForTests()
+
+    const s3Reg = defineStorageProviderRegistration({
+      packageMetadata: packageJson,
+      load: async () => s3StorageDriverDefinition,
+      settings: () => ({
+        bucket: 'operator-bucket',
+        region: 'eu-central-1',
+      }),
+    })
+    registerStorageProviderManifest([s3Reg])
+
+    const root = createContainer()
+    await getProcessDiRegistrar(registerStorageS3Di)!(root)
+    runProcessActivations(root)
+
+    const resolveCredentials = jest.fn(async () => null)
+    const requestScope = root.createScope().register({
+      integrationCredentialsService: asValue({ resolve: resolveCredentials }),
+    })
+
+    const envWithOperatorPrefix = {
+      ...baseEnv,
+      OPERATOR_S3_ACCESS_KEY_ID: 'OP_AKIA',
+      OPERATOR_S3_SECRET_ACCESS_KEY: 'OP_SECRET',
+    }
+    const prevKey = process.env.OPERATOR_S3_ACCESS_KEY_ID
+    const prevSecret = process.env.OPERATOR_S3_SECRET_ACCESS_KEY
+    process.env.OPERATOR_S3_ACCESS_KEY_ID = 'OP_AKIA'
+    process.env.OPERATOR_S3_SECRET_ACCESS_KEY = 'OP_SECRET'
+
+    try {
+      const service = createStorageProviderService({ env: envWithOperatorPrefix })
+      await runWithRequestScopeContainer(requestScope, async () => {
+        const workloadClient = await service.forProvider('s3', { scope })
+        expect(resolveCredentials).toHaveBeenCalledWith('storage_s3', scope)
+        expect(s3ClientConfigs.at(-1)?.credentials).toBeUndefined()
+        await expect(workloadClient.probe()).resolves.toEqual({ ok: true })
+
+        const envPrefixClient = await service.forProvider('s3', {
+          scope,
+          config: { credentialsEnvPrefix: 'OPERATOR_S3' },
+        })
+        expect(s3ClientConfigs.at(-1)?.credentials).toEqual({
+          accessKeyId: 'OP_AKIA',
+          secretAccessKey: 'OP_SECRET',
+        })
+        await expect(envPrefixClient.probe()).resolves.toEqual({ ok: true })
+      })
+    } finally {
+      if (prevKey === undefined) delete process.env.OPERATOR_S3_ACCESS_KEY_ID
+      else process.env.OPERATOR_S3_ACCESS_KEY_ID = prevKey
+      if (prevSecret === undefined) delete process.env.OPERATOR_S3_SECRET_ACCESS_KEY
+      else process.env.OPERATOR_S3_SECRET_ACCESS_KEY = prevSecret
+    }
+  })
+
+  it.each([
+    { bucket: 'tenant-bucket', region: 'eu-central-1', authMode: 'ambient' },
+    { bucket: 'tenant-bucket', region: 'eu-central-1', credentialsEnvPrefix: 'OPERATOR_S3' },
+    { bucket: 'tenant-bucket', region: 'eu-central-1', accessKeyId: '', secretAccessKey: '' },
+    { bucket: 'tenant-bucket', region: 'eu-central-1', accessKeyId: 'AKIA', secretAccessKey: 'SECRET', pathPrefix: 'injected/' },
+  ])('fails closed under legacy policy when tenant marketplace credentials are unsafe: %j', async (unsafeCreds) => {
+    const previousPolicy = process.env.OM_ATTACHMENT_STORAGE_POLICY
+    process.env.OM_ATTACHMENT_STORAGE_POLICY = 'legacy'
+    resetStorageProviderManifestForTests()
+    resetStorageHostForTests()
+
+    const s3Reg = defineStorageProviderRegistration({
+      packageMetadata: packageJson,
+      load: async () => s3StorageDriverDefinition,
+      settings: () => ({
+        bucket: 'operator-bucket',
+        region: 'eu-central-1',
+        authMode: 'ambient',
+      }),
+    })
+    registerStorageProviderManifest([s3Reg])
+
+    const root = createContainer()
+    await getProcessDiRegistrar(registerStorageS3Di)!(root)
+    runProcessActivations(root)
+
+    const resolveCredentials = jest.fn(async () => unsafeCreds)
+    const requestScope = root.createScope().register({
+      integrationCredentialsService: asValue({ resolve: resolveCredentials }),
+    })
+
+    try {
+      const service = createStorageProviderService({ env: baseEnv })
+      await runWithRequestScopeContainer(requestScope, async () => {
+        await expect(service.forProvider('s3', { scope })).rejects.toMatchObject({
+          code: 'invalid_config',
+        })
+      })
+      expect(s3ClientConfigs).toHaveLength(0)
+      expect(mockSend).not.toHaveBeenCalled()
+    } finally {
+      if (previousPolicy === undefined) delete process.env.OM_ATTACHMENT_STORAGE_POLICY
+      else process.env.OM_ATTACHMENT_STORAGE_POLICY = previousPolicy
+    }
+  })
 })

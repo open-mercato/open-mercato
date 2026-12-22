@@ -387,7 +387,8 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
         }
       }
 
-      const job = em.create(ProgressJob, {
+      const targetEm = ctx.em ?? em
+      const job = targetEm.create(ProgressJob, {
         jobType: input.jobType,
         name: input.name,
         description: input.description,
@@ -403,13 +404,21 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
         status: 'pending',
       })
 
-      await em.persist(job).flush()
+      await targetEm.persist(job).flush()
 
-      await eventBus.emit(PROGRESS_EVENTS.JOB_CREATED, {
-        ...buildJobPayload(job),
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-      }, organizationEventScope(job))
+      const emitCreated = async () => {
+        await eventBus.emit(PROGRESS_EVENTS.JOB_CREATED, {
+          ...buildJobPayload(job),
+          tenantId: ctx.tenantId,
+          organizationId: ctx.organizationId,
+        }, organizationEventScope(job))
+      }
+
+      if (ctx.deferAfterCommit) {
+        ctx.deferAfterCommit(emitCreated)
+      } else {
+        await emitCreated()
+      }
 
       return job
     },

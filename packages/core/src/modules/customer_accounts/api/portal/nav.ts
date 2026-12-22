@@ -35,7 +35,7 @@ const navResponseSchema = z.object({
 const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
 
 export async function GET(req: Request) {
-  const auth = await getCustomerAuthFromRequest(req)
+  const auth = await getCustomerAuthFromRequest(req, { throwOnPortalUnavailable: true })
   if (!auth) {
     return NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }

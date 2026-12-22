@@ -79,7 +79,9 @@ export async function openCacheRecord(
     }
     return { value: 'value' in decoded ? decoded.value : null }
   } catch (error) {
-    report?.({ operation: 'open', reason: 'error', error })
+    const unavailable = typeof error === 'object' && error !== null && 'code' in error
+      && error.code === 'ENCRYPTION_UNAVAILABLE'
+    report?.({ operation: 'open', reason: unavailable ? 'key_unavailable' : 'error', error })
     return null
   }
 }

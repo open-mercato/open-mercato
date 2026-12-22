@@ -361,6 +361,7 @@ export type CrudBuiltinField = CrudFieldBase & {
   displayFormat?: string
   closeOnSelect?: boolean
   locale?: Locale
+  parseValue?: (raw: string, locale?: string) => number | string | undefined
 }
 
 export type CrudCustomFieldRenderProps = {
@@ -626,6 +627,8 @@ export type CrudFormGroup = {
   component?: (ctx: CrudFormGroupComponentProps) => React.ReactNode
   // When kind === 'customFields', the group renders form-editable custom fields
   kind?: 'customFields'
+  // Keys omitted from the legacy custom-fields group; a section policy's ownership decides instead
+  hiddenCustomFieldKeys?: readonly string[]
   // When true, render component output inline without wrapping group chrome
   bare?: boolean
 }
@@ -1085,7 +1088,18 @@ function CrudFormImpl<
     surface: acceptedSectionPolicy.surface, descriptors: acceptedSectionPolicy.descriptors,
     definitions: loadedCfDefinitions, entityIds: resolvedEntityIds, definitionSets: sectionCustomFieldDefinitionSets,
   }), [acceptedSectionPolicy, loadedCfDefinitions, resolvedEntityIds, sectionCustomFieldDefinitionSets])
-  const cfDefinitions = sectionCustomFields?.definitions ?? loadedCfDefinitions
+  const filterFormDefinitions = React.useCallback((definitions: CustomFieldDefDto[]) => {
+    const hidden = groups?.flatMap((group) => group.kind === 'customFields' ? group.hiddenCustomFieldKeys ?? [] : [])
+    return hidden?.length ? definitions.filter((definition) => !hidden.includes(definition.key)) : definitions
+  }, [groups])
+  const cfDefinitions = React.useMemo(
+    () => sectionCustomFields?.definitions ?? filterFormDefinitions(loadedCfDefinitions),
+    [sectionCustomFields, filterFormDefinitions, loadedCfDefinitions],
+  )
+  const bareCustomFieldIds = React.useMemo(
+    () => customEntity ? new Set(cfDefinitions.map((definition) => definition.key)) : null,
+    [customEntity, cfDefinitions],
+  )
   const sectionDefinitionsKey = sectionCustomFields?.needsDefinitions && resolvedEntityIds.length
     ? JSON.stringify([resolvedEntityIdsKey, customFieldDefsVersion, customEntity]) : undefined
   const sectionDefinitionsPending = Boolean(sectionDefinitionsKey && sectionDefinitionsSettled?.key !== sectionDefinitionsKey)
@@ -3670,9 +3684,9 @@ function CrudFormImpl<
     if (resolvedEntityIds.length) {
       try {
         const needsCreateDefaults = !acceptedSectionPolicy && !isLoading && !initialValuesHasId && !cfDefaultsAppliedRef.current
-        submitDefinitions = acceptedSectionPolicy || cfDefinitions.length
+        submitDefinitions = acceptedSectionPolicy || loadedCfDefinitions.length
           ? cfDefinitions
-          : await import('./utils/customFieldDefs').then((mod) => mod.fetchCustomFieldDefs(resolvedEntityIds))
+          : filterFormDefinitions(await import('./utils/customFieldDefs').then((mod) => mod.fetchCustomFieldDefs(resolvedEntityIds)))
         const { validateValuesAgainstDefs } = await import('@open-mercato/shared/modules/entities/validation')
         const currentValues = valuesRef.current
         const initialized = needsCreateDefaults
@@ -4289,6 +4303,7 @@ function CrudFormImpl<
               markRequired={widgetRequiredFieldIds.has(f.id)}
               formId={formId}
               accessLevel={recordAccess?.fields?.[f.id]}
+              bareCustomField={bareCustomFieldIds?.has(f.id) ?? false}
             />
           )
         })}
@@ -4727,7 +4742,10 @@ function CrudFormImpl<
           )
         } else {
           nodes.push(
-            <div key={g.id} className={`rounded-lg border bg-card ${densityGroupCardPadding} ${densityStackMd}`}>
+            <div
+              key={g.id}
+              className={`rounded-lg border bg-card ${groupErrorCount > 0 ? 'border-status-error-border' : ''} ${densityGroupCardPadding} ${densityStackMd}`}
+            >
               {g.title ? (
                 <div className="text-sm font-medium">{t(g.title, g.title)}</div>
               ) : null}
@@ -4931,6 +4949,7 @@ function CrudFormImpl<
                     markRequired={widgetRequiredFieldIds.has(f.id)}
                     formId={formId}
                     accessLevel={recordAccess?.fields?.[f.id]}
+                    bareCustomField={bareCustomFieldIds?.has(f.id) ?? false}
                   />
                 )
               })}
@@ -5158,6 +5177,7 @@ function NumberInput({
   autoFocus,
   onSubmit,
   exact = false,
+  parseValue,
   disabled,
   readOnly,
   bubbleModifiedEnter,
@@ -5169,6 +5189,7 @@ function NumberInput({
   autoFocus?: boolean
   onSubmit?: () => void
   exact?: boolean
+  parseValue?: (raw: string, locale?: string) => number | string | undefined
   disabled?: boolean
   readOnly?: boolean
   bubbleModifiedEnter?: boolean
@@ -5187,9 +5208,10 @@ function NumberInput({
   const parse = React.useCallback(
     (raw: string): number | string | undefined => {
       if (raw === '') return undefined
+      if (parseValue) return parseValue(raw, locale)
       return (exact ? parseLocaleDecimal(raw, locale) : parseLocaleNumber(raw, locale)) ?? raw
     },
-    [exact, locale],
+    [exact, locale, parseValue],
   )
   const commitIfChanged = React.useCallback(() => {
     if (local === serializedValue) return
@@ -5223,7 +5245,12 @@ function NumberInput({
       e.preventDefault()
       // Binary floating point puts 8.2 - 1 at 7.199999999999999; the native spinner
       // re-serialized against the step rather than committing that to form state.
-      const base = (exact ? parseLocaleDecimal(local, locale) : parseLocaleNumber(local, locale)) ?? 0
+      const parsedBase = parse(local)
+      const base = exact
+        ? (isDecimalInput(parsedBase) ? parsedBase : 0)
+        : (typeof parsedBase === 'number' && Number.isFinite(parsedBase)
+            ? parsedBase
+            : (parseLocaleNumber(local, locale) ?? 0))
       const step = e.key === 'ArrowUp' ? 1 : -1
       const stepped = exact
         ? decimalToString(addDecimals(base, step))
@@ -5474,6 +5501,7 @@ type FieldControlProps = {
   formId: string
   accessLevel?: FieldAccessLevel
   embeddedField?: boolean
+  bareCustomField?: boolean
 }
 
 const ignoreEmbeddedFieldEvent = () => {}
@@ -5692,11 +5720,18 @@ const FieldControl = React.memo(function FieldControlImpl({
   formId,
   accessLevel,
   embeddedField,
+  bareCustomField = false,
 }: FieldControlProps) {
   const { t, label, options } = useCrudFieldPresentation(field, presentedOptions)
   const fieldSetValue = React.useCallback(
     (nextValue: unknown) => setValue(field.id, nextValue),
     [setValue, field.id]
+  )
+  const isCustomFieldId = bareCustomField || field.id.startsWith('cf_') || field.id.startsWith('cf:')
+  const numberFieldSetValue = React.useCallback(
+    (nextValue: number | string | undefined) =>
+      setValue(field.id, nextValue === undefined && isCustomFieldId ? null : nextValue),
+    [setValue, field.id, isCustomFieldId],
   )
   const setFormValue = React.useCallback(
     (targetId: string, nextValue: unknown) => setValue(targetId, nextValue),
@@ -5935,10 +5970,11 @@ const FieldControl = React.memo(function FieldControlImpl({
           id={controlId}
           value={typeof value === 'number' || typeof value === 'string' ? value : null}
           placeholder={placeholder}
-          onChange={fieldSetValue}
+          onChange={numberFieldSetValue}
           autoFocus={autoFocusField}
           onSubmit={onSubmitRequest}
           exact={field.type === 'decimal'}
+          parseValue={builtin?.parseValue}
           disabled={disabled}
           readOnly={readOnly}
           bubbleModifiedEnter={embeddedField}

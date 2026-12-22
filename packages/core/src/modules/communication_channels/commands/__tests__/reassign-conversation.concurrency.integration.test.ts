@@ -132,6 +132,7 @@ describeWithPostgres('reassign-conversation against concurrent reassignments on 
       container: {
         resolve: (name: string) => {
           if (name === 'em') return root
+          if (name === 'messagesClearChannelInboxStates') return { clearForThread: jest.fn().mockResolvedValue(undefined) }
           if (name === 'rbacService') {
             return { loadAcl: async () => ({ isSuperAdmin: false, features: ['communication_channels.assign'] }) }
           }

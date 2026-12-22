@@ -82,7 +82,10 @@ jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
-  useGuardedMutation: () => ({ runMutation: jest.fn(), retryLastMutation: jest.fn() }),
+  useGuardedMutation: () => ({
+    runMutation: ({ operation }: { operation: () => unknown }) => operation(),
+    retryLastMutation: jest.fn(),
+  }),
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
@@ -156,20 +159,54 @@ function menuItemNames(): string[] {
   return screen.getAllByRole('menuitem').map((item) => item.textContent?.trim() ?? '')
 }
 
-async function mountPage() {
+async function mountPage(items: ChannelRow[] = []) {
   capturedColumns = []
   capturedRowActions = null
-  apiCallMock.mockResolvedValue({ ok: true, result: { items: [] } } as never)
+  apiCallMock.mockResolvedValue({ ok: true, result: { items } } as never)
   await act(async () => {
     render(<ProfileCommunicationChannelsPage />)
   })
   await waitFor(() => expect(capturedColumns.length).toBeGreaterThan(0))
 }
 
+it('explains mailbox sync and offers the history import path for a connected Gmail account', async () => {
+  const channel = buildRow({ providerKey: 'gmail', channelType: 'email', supportsRealtimePush: false })
+  await mountPage([channel])
+
+  expect(screen.getByText(/Email sync brings in new messages from CRM contacts/)).toHaveTextContent(
+    'To bring in older email, choose “Import history” in the mailbox actions.',
+  )
+  openRowActions(channel)
+  expect(screen.getByRole('menuitem', { name: 'Import history' })).toBeVisible()
+})
+
 describe('profile communication channels — push column and poll action', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
     await mountPage()
+  })
+
+  it('explains polling failures even while the mailbox remains connected', () => {
+    renderCell('status', buildRow({
+      providerKey: 'gmail',
+      channelType: 'email',
+      lastError: 'Gmail API GET /gmail/v1/users/me/history timed out',
+    }))
+
+    expect(screen.getByText('Connected')).toBeVisible()
+    expect(screen.getByText('The mailbox did not respond in time.')).toBeVisible()
+  })
+
+  it('shows a disabled provider API without exposing raw diagnostics', () => {
+    renderCell('status', buildRow({
+      providerKey: 'gmail',
+      channelType: 'email',
+      status: 'error',
+      lastError: 'Gmail API has not been used in project 123456789 before or it is disabled.',
+    }))
+
+    expect(screen.getByText('The provider API is disabled. Enable it in the provider settings.')).toBeVisible()
+    expect(screen.queryByText(/123456789/)).not.toBeInTheDocument()
   })
 
   it('titles the column "Push", not the "Push active" status string', () => {
@@ -260,7 +297,7 @@ describe('profile communication channels — push column and poll action', () =>
     )
     expect(
       screen.getByText('Push expired — re-register to resume delivery').closest('[data-slot="tag"]'),
-    ).toHaveClass('max-w-60')
+    ).toHaveClass('max-w-60', 'h-auto', 'min-h-6', 'whitespace-normal')
     unmount()
 
     renderCell(
@@ -272,7 +309,7 @@ describe('profile communication channels — push column and poll action', () =>
         pushStatus: 'failed',
       }),
     )
-    expect(screen.getByText('Push failed — using polling').closest('[data-slot="tag"]')).toHaveClass('max-w-60')
+    expect(screen.getByText('Push failed — using polling').closest('[data-slot="tag"]')).toHaveClass('max-w-60', 'h-auto', 'min-h-6', 'whitespace-normal')
   })
 
   it('keeps a live Gmail watch as "Push active" without a re-register action', () => {
@@ -358,12 +395,33 @@ describe('profile communication channels — row actions menu', () => {
     expect(capturedRowActions).toBeInstanceOf(Function)
   })
 
-  it('always offers Disconnect, and marks it destructive', () => {
+  it('offers Disconnect on a connected channel and marks it destructive', () => {
     openRowActions(buildRow({}))
 
     const disconnect = screen.getByRole('menuitem', { name: 'Disconnect' })
     expect(disconnect).toBeInTheDocument()
     expect(disconnect.className).toMatch(/text-destructive/)
+  })
+
+  it('uses the non-deleting disconnect operation for a connected channel', async () => {
+    openRowActions(buildRow({ visibility: 'shared' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Disconnect' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect', exact: true }))
+
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledWith(
+      '/api/communication_channels/channels/channel-1/disconnect', { method: 'POST' },
+    ))
+  })
+
+  it('offers separate removal on a disconnected channel', async () => {
+    openRowActions(buildRow({ status: 'disconnected', isActive: false }))
+    expect(screen.queryByRole('menuitem', { name: 'Disconnect' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove channel' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove channel' }))
+
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledWith(
+      '/api/communication_channels/channels/channel-1', { method: 'DELETE' },
+    ))
   })
 
   it('omits "Set as primary" on a channel that already is primary', () => {

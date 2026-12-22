@@ -209,6 +209,34 @@ describe('CommandBus', () => {
     expect(persistedJson).not.toContain('passwordHash')
   })
 
+  it('keeps explicit audit metadata without logging non-undoable command input', async () => {
+    const commandId = 'test.password.change'
+    const log = jest.fn(async (entry: Record<string, unknown>) => ({ id: 'log-password-change', ...entry }))
+    registerCommand({
+      id: commandId,
+      execute: jest.fn(async () => ({ ok: true })),
+      buildLog: () => ({ payload: { reason: 'password changed' } }),
+    })
+
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    container.register({ actionLogService: asValue({ log }) })
+    await new CommandBus().execute(commandId, {
+      input: { currentPassword: 'fixture-current', newPassword: 'fixture-new' },
+      ctx: {
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+      },
+    })
+
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({
+      commandPayload: { reason: 'password changed' },
+    }))
+    expect(JSON.stringify(log.mock.calls[0]?.[0])).not.toMatch(/fixture-current|fixture-new|__redoInput/)
+  })
+
   it('persists a redacted redoInput without dropping the undo token', async () => {
     // A credential-bearing create must keep the secret out of `action_logs`
     // WITHOUT losing undo: undoing a create only deletes the row, so suppressing
@@ -403,6 +431,39 @@ describe('CommandBus', () => {
 
     expect(result).toEqual({ ok: true })
     expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('runs the edited command after HMR re-registers its loader in development (#12447)', async () => {
+    const originalNodeEnv = process.env.NODE_ENV
+    process.env.NODE_ENV = 'development'
+    try {
+      const registerVersion = (version: number) => registerCommandLoaders([
+        {
+          moduleId: 'test',
+          id: 'test.command.hmr_echo',
+          key: 'test:commands:hmr_echo',
+          load: async () => {
+            registerCommand({ id: 'test.command.hmr_echo', execute: async () => ({ version }) })
+          },
+        },
+      ])
+      const bus = new CommandBus()
+      const ctx = {
+        container: createContainer({ injectionMode: InjectionMode.CLASSIC }),
+        auth: { sub: 'user-3', tenantId: 'tenant-3', orgId: null },
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+      }
+
+      registerVersion(1)
+      expect((await bus.execute('test.command.hmr_echo', { input: {}, ctx })).result).toEqual({ version: 1 })
+
+      registerVersion(2)
+      expect((await bus.execute('test.command.hmr_echo', { input: {}, ctx })).result).toEqual({ version: 2 })
+    } finally {
+      process.env.NODE_ENV = originalNodeEnv
+    }
   })
 
   it('merges command interceptor beforeExecute returned metadata.logContext into logged context with correct precedence', async () => {

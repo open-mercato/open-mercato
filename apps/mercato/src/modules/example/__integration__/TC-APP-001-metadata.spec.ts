@@ -30,6 +30,13 @@ test.describe('TC-APP-001: App metadata', () => {
     )
   })
 
+  test('public frontend module pages apply their generateMetadata title', async ({ page, baseURL }) => {
+    await setGermanLocale(page, baseURL)
+    await page.goto('/blog/1', { waitUntil: 'domcontentloaded' })
+
+    await expect(page).toHaveTitle('Überschriebener Blogbeitrag')
+  })
+
   test('backend pages resolve translated and direct titles', async ({ page, request, baseURL }) => {
     const token = await getAuthToken(request, 'admin')
     const { tenantId, organizationId } = getTokenContext(token)

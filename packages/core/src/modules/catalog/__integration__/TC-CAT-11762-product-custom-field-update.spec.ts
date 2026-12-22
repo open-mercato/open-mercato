@@ -32,12 +32,13 @@ async function readPersistedProduct(token: string, id: string, fieldKey: string)
   })
 }
 
-test('TC-CAT-11762: product updates preserve both values on custom field rejection', async ({ request }) => {
+test('TC-CAT-11762: product writes are atomic on custom field rejection', async ({ request }) => {
   const token = await getAuthToken(request, 'admin')
   const stamp = randomUUID().replaceAll('-', '').slice(0, 12)
   const key = `qa_product_label_${stamp}`
   const field = `cf_${key}`
   const title = `QA product ${stamp}`
+  const sku = `QA-${stamp}`
   const message = 'Choose a label other than Reserved'
   let productId: string | null = null
   let createdDefinition = false
@@ -54,7 +55,23 @@ test('TC-CAT-11762: product updates preserve both values on custom field rejecti
     })
     expect(definition.status()).toBe(200)
     createdDefinition = true
-    productId = await createProductFixture(request, token, { title, sku: `QA-${stamp}` })
+    const rejectedCreate = await apiRequest(request, 'POST', PRODUCTS_PATH, {
+      token,
+      data: { title, sku, description: 'A catalog product for the custom field transaction test.', [field]: 'Reserved' },
+    })
+    const { organizationId, tenantId } = getTokenContext(token)
+    productId = await withClient(async (client) => {
+      const { rows } = await client.query<{ id: string }>(
+        `select id from catalog_products where sku = $1 and tenant_id = $2 and organization_id = $3`,
+        [sku, tenantId, organizationId],
+      )
+      return rows[0]?.id ?? null
+    })
+    expect(rejectedCreate.status()).toBe(400)
+    expect(await readJsonSafe(rejectedCreate)).toMatchObject({ fields: { [field]: message } })
+    expect(productId).toBeNull()
+
+    productId = await createProductFixture(request, token, { title, sku })
     const initialUpdate = await apiRequest(request, 'PUT', PRODUCTS_PATH, {
       token,
       data: { id: productId, [field]: 'Original label' },

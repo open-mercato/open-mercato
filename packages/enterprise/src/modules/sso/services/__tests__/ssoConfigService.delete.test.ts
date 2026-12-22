@@ -26,7 +26,7 @@ function fixture() {
   const transaction = {
     findOne: jest.fn().mockResolvedValue(config),
     flush: jest.fn().mockResolvedValue(undefined),
-    getConnection: jest.fn().mockReturnValue({ execute: jest.fn().mockResolvedValue([]) }),
+    execute: jest.fn().mockResolvedValue([]),
   }
   const em = {
     findOne: jest.fn().mockResolvedValue(config),
@@ -59,8 +59,10 @@ describe('SsoConfigService.delete', () => {
     expect(transaction.flush).toHaveBeenCalled()
     expect(config.deletedAt).toBeInstanceOf(Date)
     expect(releaseDomainProofs).toHaveBeenCalledWith(transaction, expect.objectContaining({ ssoConfigId: 'config-1', reason: 'config_deleted' }))
-    const lockedKeys = transaction.getConnection().execute.mock.calls.map((call: unknown[]) => (call[1] as string[])[0])
-    expect(lockedKeys).toEqual(['sso:sso_config:config-1', 'sso:allowed_domain:example.com'])
+    const lockQuery = 'select pg_advisory_xact_lock(hashtext(?::text))'
+    expect(transaction.execute).toHaveBeenNthCalledWith(1, lockQuery, ['sso:sso_config:config-1'])
+    expect(transaction.execute).toHaveBeenNthCalledWith(2, lockQuery, ['sso:allowed_domain:example.com'])
+    expect(transaction.execute.mock.invocationCallOrder[1]).toBeLessThan(transaction.flush.mock.invocationCallOrder[0])
     const eventScope = { tenantId: config.tenantId, organizationId: config.organizationId }
     expect(emitSsoEvent).toHaveBeenCalledWith('sso.config.deleted', { id: 'config-1', ...eventScope }, eventScope)
   })

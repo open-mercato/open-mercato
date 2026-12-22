@@ -20,7 +20,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('../../lib/embedding-config', () => ({
-  resolveEmbeddingConfig: jest.fn().mockResolvedValue(null),
+  resolveEmbeddingRuntimeConfig: jest.fn().mockResolvedValue({ config: null, source: 'env' }),
 }))
 
 import type { EntityId } from '@open-mercato/shared/modules/entities'

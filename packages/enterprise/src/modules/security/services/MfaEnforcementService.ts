@@ -183,6 +183,20 @@ export async function resolveEffectivePortalPolicy(
   return tenantPolicy ?? findPolicyByScope(em, EnforcementScope.PLATFORM, undefined, undefined, audience)
 }
 
+export async function resolveEffectiveBackofficeEnforcement(
+  em: EntityManager,
+  tenantId: string,
+  orgId?: string | null,
+) {
+  const audience = EnforcementAudience.BACKOFFICE
+  const [organizationPolicy, tenantPolicy, platformPolicy] = await Promise.all([
+    orgId ? findPolicyByScope(em, EnforcementScope.ORGANISATION, tenantId, orgId, audience) : Promise.resolve(null),
+    findPolicyByScope(em, EnforcementScope.TENANT, tenantId, undefined, audience),
+    findPolicyByScope(em, EnforcementScope.PLATFORM, undefined, undefined, audience),
+  ])
+  return resolveEffectiveEnforcement([platformPolicy, tenantPolicy, organizationPolicy])
+}
+
 export class MfaEnforcementService {
   constructor(
     private readonly em: EntityManager,
@@ -599,12 +613,7 @@ export class MfaEnforcementService {
       return resolveEffectivePortalPolicy(em, tenantId, orgId)
     }
 
-    const [organizationPolicy, tenantPolicy, platformPolicy] = await Promise.all([
-      orgId ? this.findPolicyByScope(EnforcementScope.ORGANISATION, tenantId, orgId, audience, em) : Promise.resolve(null),
-      this.findPolicyByScope(EnforcementScope.TENANT, tenantId, undefined, audience, em),
-      this.findPolicyByScope(EnforcementScope.PLATFORM, undefined, undefined, audience, em),
-    ])
-    const effective = resolveEffectiveEnforcement([platformPolicy, tenantPolicy, organizationPolicy])
+    const effective = await resolveEffectiveBackofficeEnforcement(em, tenantId, orgId)
     const policy = effective.policy
     if (!policy || !effective.enforced) return policy
 

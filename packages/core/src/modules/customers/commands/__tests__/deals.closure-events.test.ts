@@ -138,6 +138,7 @@ function createHarness(deal: CustomerDeal): { ctx: CommandRuntimeContext; emitCa
 
   const container = {
     resolve: (token: string) => {
+      if (token === 'moduleConfigService') return undefined
       switch (token) {
         case 'em':
           return em

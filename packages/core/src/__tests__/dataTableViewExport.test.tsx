@@ -8,10 +8,16 @@ import { CustomerTodosTable } from '../modules/customers/components/CustomerTodo
 import RecordsPage from '../modules/entities/backend/entities/user/[entityId]/records/page'
 
 const mockRead = jest.fn()
+const mockApiCall = jest.fn()
 const mockDefinitions = [
   { key: 'name', label: 'Name', kind: 'text', listVisible: true },
   { key: 'status', label: 'Status', kind: 'text', listVisible: true },
 ]
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
+  useBackendChrome: () => ({ payload: { grantedFeatures: ['entities.records.manage'] } }),
+}))
 
 jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({
   useInjectionDataWidgets: () => ({ widgets: [], isLoading: false }),
@@ -25,7 +31,7 @@ jest.mock('next/navigation', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
-  apiCall: jest.fn(async () => ({ ok: true, status: 200, result: {} })),
+  apiCall: (...args: unknown[]) => mockApiCall(...args),
   readApiResultOrThrow: (...args: unknown[]) => mockRead(...args),
 }))
 
@@ -87,6 +93,7 @@ describe('current-view CSV from saved DataTable perspectives', () => {
   beforeEach(() => {
     localStorage.clear()
     mockRead.mockReset()
+    mockApiCall.mockReset().mockResolvedValue({ ok: true, status: 200, result: {} })
   })
 
   it('exports reordered Customer Tasks columns and keeps the full export independent', async () => {
@@ -120,14 +127,17 @@ describe('current-view CSV from saved DataTable perspectives', () => {
     expect(screen.queryByText('Hidden name')).not.toBeInTheDocument()
     expect(await readDownload('view')).toBe('Status,ID\nReady,record-1')
 
-    const open = jest.spyOn(window, 'open').mockImplementation(() => null)
-    try {
-      selectCsv('full')
-      const url = new URL(String(open.mock.calls[0][0]), 'http://localhost')
-      expect(url.pathname).toBe('/api/entities/records')
-      expect(Object.fromEntries(url.searchParams)).toMatchObject({ entityId, format: 'csv', all: 'true', exportScope: 'full' })
-    } finally {
-      open.mockRestore()
-    }
+    const csv = 'ID,Name,Status\nrecord-1,Hidden name,Ready'
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      status: 200,
+      response: { headers: new Headers(), blob: async () => new Blob([csv], { type: 'text/csv' }) },
+    })
+    await expect(readDownload('full')).resolves.toBe(csv)
+    const [requestUrl, requestInit] = mockApiCall.mock.lastCall ?? []
+    expect(requestUrl).toBeInstanceOf(URL)
+    expect(requestUrl.pathname).toBe('/api/entities/records')
+    expect(Object.fromEntries(requestUrl.searchParams)).toMatchObject({ entityId, format: 'csv', all: 'true', exportScope: 'full' })
+    expect(requestInit).toMatchObject({ mode: 'same-origin', redirect: 'manual' })
   })
 })

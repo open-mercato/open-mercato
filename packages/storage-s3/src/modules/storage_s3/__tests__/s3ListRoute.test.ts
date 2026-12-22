@@ -5,8 +5,12 @@ const orgId = 'org-1'
 const listObjectsMock = jest.fn()
 const credentialsResolveMock = jest.fn()
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId: string } }) => auth.orgId,
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: async () => ({ tenantId, orgId, sub: null }),
+  getAuthFromRequest: async () => ({ tenantId, orgId, sub: 'user-1' }),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -36,7 +40,12 @@ import { GET } from '../api/get/storage-providers/s3/list'
 
 beforeEach(() => {
   jest.clearAllMocks()
-  credentialsResolveMock.mockResolvedValue({ bucket: 'bucket', region: 'eu-central-1' })
+  credentialsResolveMock.mockResolvedValue({
+    bucket: 'bucket',
+    region: 'eu-central-1',
+    accessKeyId: 'tenant-key',
+    secretAccessKey: 'tenant-secret',
+  })
   listObjectsMock.mockResolvedValue({
     files: [],
     truncated: false,

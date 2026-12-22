@@ -137,10 +137,12 @@ describe('catalog.products.delete', () => {
     const dataEngine = {
       markOrmEntityChange: jest.fn(),
     }
+    const stockGuard = jest.fn().mockResolvedValue(undefined)
     const container = {
       resolve: jest.fn((token: string) => {
         if (token === 'em') return em
         if (token === 'dataEngine') return dataEngine
+        if (token === 'catalogDeleteStockGuard') return stockGuard
         return undefined
       }),
     }
@@ -153,6 +155,11 @@ describe('catalog.products.delete', () => {
     }
 
     await deleteCommand.execute({ id: 'prod-1' }, ctx)
+    expect(stockGuard).toHaveBeenCalledWith(
+      em, 'product', { tenantId: 'tenant-1', organizationId: 'org-1' }, ['variant-1', 'variant-2'],
+    )
+    expect(stockGuard.mock.invocationCallOrder[0]).toBeGreaterThan(em.begin.mock.invocationCallOrder[0])
+    expect(stockGuard.mock.invocationCallOrder[0]).toBeLessThan(em.remove.mock.invocationCallOrder[0])
 
     expect(emitCatalogQueryIndexEvent).toHaveBeenCalledTimes(variants.length)
     const payloads = emitCatalogQueryIndexEvent.mock.calls.map(([, payload]) => payload)

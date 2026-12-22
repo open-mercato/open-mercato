@@ -11,6 +11,8 @@ import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { KpiCard, Sparkline } from '@open-mercato/ui/backend/charts'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { cn } from '@open-mercato/shared/lib/utils'
 import type { KpiWindow } from '../../lib/processes/kpis/indicators'
@@ -148,6 +150,7 @@ export function ProcessKpiPanel({ definitionId, goal, hasKpis, canEdit, onEdit, 
   const agentLabels = useAgentLabelMap()
   const agentLabel = React.useCallback((agentId: string) => agentLabelProp?.(agentId) ?? agentLabelFor(agentLabels, agentId), [agentLabelProp, agentLabels])
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const [window, setWindow] = React.useState<KpiWindow>('30d')
   const [snapshot, setSnapshot] = React.useState<ProcessKpiSnapshotView | null>(null)
   const [loading, setLoading] = React.useState(true)
@@ -326,11 +329,16 @@ export function ProcessKpiPanel({ definitionId, goal, hasKpis, canEdit, onEdit, 
               ))}
             </ul>
           )}
-          {snapshot ? (
-            <p className="text-xs text-muted-foreground">
-              {t('agent_orchestrator.kpi.computedAt', 'Computed {date}', { date: new Date(snapshot.computedAt).toLocaleString(locale) })}
-            </p>
-          ) : null}
+          {snapshot ? (() => {
+            const computedAtLabel = formatDisplayDateTime(snapshot.computedAt, locale, dateLocaleSettings)
+            return computedAtLabel ? (
+              <p className="text-xs text-muted-foreground">
+                {t('agent_orchestrator.kpi.computedAt', 'Computed {date}', {
+                  date: computedAtLabel,
+                })}
+              </p>
+            ) : null
+          })() : null}
         </div>
       ) : null}
     </section>

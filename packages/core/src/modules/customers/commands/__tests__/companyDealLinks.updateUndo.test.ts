@@ -90,7 +90,7 @@ function makeSnapshot(deals: DealLinkSnapshot[]) {
 }
 
 function makeEm(options: { liveDealIds: string[]; currentLinks: CurrentLink[] }) {
-  const company = { id: COMPANY_ID, organizationId: ORG_ID, tenantId: TENANT_ID, kind: 'company' }
+  const company = { id: COMPANY_ID, organizationId: ORG_ID, tenantId: TENANT_ID, kind: 'company', updatedAt: new Date('2026-11-03T10:00:00.000Z') }
   const profile = { id: 'profile-1' }
   const em = {
     fork: jest.fn(() => em),

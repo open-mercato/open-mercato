@@ -20,6 +20,8 @@ import {
   buildPersonCitationLabel,
 } from './lib/recordLinks'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { isCustomerProfileParentVerifiedActive } from '@open-mercato/core/modules/query_index/lib/document'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { defaultEncryptionMaps } from './encryption'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -60,6 +62,7 @@ const MAX_CONTEXT_ENTITY_CACHE_ENTRIES = 64
 // once the SearchBuildContext completes. Null lookups are never cached.
 const entityIdCache = new WeakMap<SearchBuildContext, Map<string, LoadedCustomerEntity>>()
 const profileEntityCache = new WeakMap<SearchBuildContext, Partial<Record<CustomerProfileKind, LoadedCustomerEntity>>>()
+const profileParentGoneCache = new WeakMap<Record<string, unknown>, Partial<Record<CustomerProfileKind, boolean>>>()
 const todoCache = new WeakMap<Record<string, unknown>, unknown>()
 
 function buildEntityCacheKey(ctx: SearchContext, entityId: string): string {
@@ -371,6 +374,70 @@ async function hydrateProfileContext(ctx: SearchContext, kind: CustomerProfileKi
     profileCustomFields,
     entityCustomFields,
     entityOnlyCustomFields,
+  }
+}
+
+async function loadProfileParentId(ctx: SearchContext, kind: CustomerProfileKind): Promise<string | null> {
+  const profileId = ctx.record.id != null ? String(ctx.record.id) : ''
+  if (!ctx.queryEngine || !profileId) return null
+  const result = await ctx.queryEngine.query(`customers:customer_${kind}_profile`, {
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId ?? undefined,
+    accessSubject: searchAccessSubject(ctx),
+    filters: { id: { $eq: profileId } },
+    fields: ['id', 'entity_id'],
+    page: { page: 1, pageSize: 1 },
+  })
+  const profile = result.items[0] as Record<string, unknown> | undefined
+  return profile ? resolveCustomerEntityId(profile) : null
+}
+
+async function resolveProfileParentGone(ctx: SearchContext, kind: CustomerProfileKind): Promise<boolean> {
+  if (isCustomerProfileParentVerifiedActive(ctx.record)) return false
+  const preloaded = profileEntityCache.get(ctx)?.[kind]
+  if (preloaded?.entity) return preloaded.entity.deleted_at != null
+  if (!ctx.queryEngine) return false
+  const entityId = resolveCustomerEntityId(ctx.record) ?? (await loadProfileParentId(ctx, kind))
+  if (!entityId) return false
+  const result = await ctx.queryEngine.query('customers:customer_entity', {
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId ?? undefined,
+    accessSubject: searchAccessSubject(ctx),
+    filters: { id: { $eq: entityId } },
+    fields: ['id', 'deleted_at'],
+    withDeleted: true,
+    page: { page: 1, pageSize: 1 },
+  })
+  const parent = result.items[0] as Record<string, unknown> | undefined
+  return !parent || parent.deleted_at != null
+}
+
+async function isProfileParentGone(ctx: SearchBuildContext, kind: CustomerProfileKind): Promise<boolean> {
+  assertTenantContext(ctx)
+  let cache = profileParentGoneCache.get(ctx.record)
+  if (!cache) {
+    cache = {}
+    profileParentGoneCache.set(ctx.record, cache)
+  }
+  const cached = cache[kind]
+  if (cached !== undefined) return cached
+  const gone = await resolveProfileParentGone(ctx, kind)
+  cache[kind] = gone
+  return gone
+}
+
+async function shouldSkipProfileSource(ctx: SearchBuildContext, kind: CustomerProfileKind): Promise<boolean> {
+  try {
+    return await isProfileParentGone(ctx, kind)
+  } catch (error) {
+    logger.warn('Failed to check the parent customer entity of a profile; not building its search source', {
+      component: 'search',
+      kind,
+      recordId: ctx.record.id,
+      err: error,
+    })
+    getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.search_profile_parent_check_failed', attributes: { kind } })
+    throw error
   }
 }
 
@@ -714,8 +781,11 @@ export const searchConfig: SearchModuleConfig = {
       strategies: ['fulltext', 'tokens'],
       priority: 10,
 
+      shouldIndex: async (ctx: SearchBuildContext) => !(await isProfileParentGone(ctx, 'person')),
+
       buildSource: async (ctx: SearchBuildContext): Promise<SearchIndexSource | null> => {
         assertTenantContext(ctx)
+        if (await shouldSkipProfileSource(ctx, 'person')) return null
         const { t } = await resolveTranslations()
         const lines: string[] = []
         const record = ctx.record
@@ -839,8 +909,11 @@ export const searchConfig: SearchModuleConfig = {
       strategies: ['fulltext', 'tokens'],
       priority: 10,
 
+      shouldIndex: async (ctx: SearchBuildContext) => !(await isProfileParentGone(ctx, 'company')),
+
       buildSource: async (ctx: SearchBuildContext): Promise<SearchIndexSource | null> => {
         assertTenantContext(ctx)
+        if (await shouldSkipProfileSource(ctx, 'company')) return null
         const { t } = await resolveTranslations()
         const lines: string[] = []
         const record = ctx.record
@@ -1268,6 +1341,15 @@ export const searchConfig: SearchModuleConfig = {
     // =========================================================================
     // Policy-Only Entities (excluded from global Cmd+K / fulltext / vector)
     // =========================================================================
+    {
+      entityId: 'customers:customer_company_identifier',
+      enabled: false,
+      shouldIndex: () => false,
+      fieldPolicy: {
+        excluded: ['value', 'raw_value', 'rawValue', 'value_hash', 'valueHash'],
+      },
+      aclFeatures: ['customers.companies.view'],
+    },
     {
       entityId: 'customers:customer_entity',
       enabled: false,

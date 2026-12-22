@@ -17,6 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { formatDateTime } from '../../../components/types'
@@ -59,6 +60,7 @@ function Stat({ label, children, testId }: { label: string; children: React.Reac
 function RunCard({ title, run }: { title: string; run: RunSummary }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   return (
     <section className="min-w-0 rounded-xl border border-border bg-card p-4 shadow-sm">
       <div className="flex items-center justify-between gap-2">
@@ -98,7 +100,7 @@ function RunCard({ title, run }: { title: string; run: RunSummary }) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <dt className="text-muted-foreground">{t('agent_orchestrator.evalRuns.col.when')}</dt>
-          <dd className="tabular-nums text-foreground">{formatDateTime(run.finishedAt ?? run.createdAt, locale) ?? '—'}</dd>
+          <dd className="tabular-nums text-foreground">{formatDateTime(run.finishedAt ?? run.createdAt, locale, dateLocaleSettings) ?? '—'}</dd>
         </div>
       </dl>
     </section>
@@ -123,6 +125,7 @@ function verdictLabel(t: ReturnType<typeof useT>, value: boolean | null): string
 export default function EvalRunComparePage() {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
   const searchParams = useSearchParams()
   const scopeVersion = useOrganizationScopeVersion()
@@ -249,11 +252,12 @@ export default function EvalRunComparePage() {
     (run: EvalRunOptionSummary) =>
       formatEvalRunOptionLabel(run, {
         locale,
+        dateLocaleSettings,
         unknownVersionLabel: t('agent_orchestrator.evalRegression.version.unknown'),
         noVersionLabel: t('agent_orchestrator.evalRegression.version.none'),
         unpinnedDatasetLabel: t('agent_orchestrator.evalRegression.dataset.unpinned'),
       }),
-    [locale, t],
+    [locale, dateLocaleSettings, t],
   )
 
   const handleBaseChange = React.useCallback(

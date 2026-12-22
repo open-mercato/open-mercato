@@ -128,6 +128,7 @@ function createHarness(input: { pipelines?: Row[]; stages?: Row[]; dictionary?: 
   const eventBus = { emitEvent: jest.fn(async () => {}) }
   const container = {
     resolve: (name: string) => {
+      if (name === 'moduleConfigService') return undefined
       if (name === 'em') return em
       if (name === 'dataEngine') return {}
       if (name === 'eventBus') return eventBus

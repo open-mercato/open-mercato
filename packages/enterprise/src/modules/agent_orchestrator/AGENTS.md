@@ -37,7 +37,7 @@ Enterprise module (`packages/enterprise/src/modules/agent_orchestrator/`, gated 
 ## Never
 
 - Never let a file-agent script or local tool touch `fs`, net, `require`, or `process`, mutate domain state, or escape `isolated-vm` (30s / 32 MB cap).
-- Never reference an app-module `defineAiTool` (`apps/mercato/src/modules/**`) from a file agent's `tools:` — the standalone MCP server loads compiled package ESM and one failed import drops all tools.
+- Never reference an app-module `defineAiTool` (`apps/<app>/src/modules/**`) from a file agent's `tools:` unless it is Node-safe (no UI/Next.js imports), read-only (`isMutation: false`), and declares `requiredFeatures`.
 - Never include `agents/**/scripts/**` or `agents/**/tools/**` in `tsconfig.json` builds — keep them excluded.
 - Never hand-edit `generated/file-agents.generated.ts` or `docker/opencode/{agents,skills}/*`.
 - Never trust model-reported active agent/skill/outcome — resolve via DB-backed `agentRunSessionStore` keyed by session token.

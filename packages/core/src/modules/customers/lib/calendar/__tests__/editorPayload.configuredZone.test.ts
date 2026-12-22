@@ -55,4 +55,13 @@ describe('createDefaultFormState under a configured display time zone', () => {
 
     expect(state).toMatchObject({ date: '2026-06-12', startTime: '23:00', endDate: '2026-06-13', endTime: '00:30' })
   })
+
+  it('rolls today defaultDate over midnight in the configured zone during 23:xx', () => {
+    setClientDateLocaleSettings(resolveDateLocaleSettings({ tenant: { timeZone: 'UTC' }, env: noEnv }))
+
+    const state = createDefaultFormState(new Date(2026, 11, 16), new Date('2026-12-16T23:07:00.000Z'))
+
+    expect(state).toMatchObject({ date: '2026-12-17', startTime: '00:00', endDate: '2026-12-17', endTime: '01:30' })
+    expect(state.repeatDays).toEqual([false, false, false, true, false, false, false])
+  })
 })

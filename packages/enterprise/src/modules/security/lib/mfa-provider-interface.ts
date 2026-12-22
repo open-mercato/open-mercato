@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type React from 'react'
 
 export type MfaMethodRecord = {
@@ -9,6 +10,11 @@ export type MfaMethodRecord = {
   organizationId?: string | null
   secret?: string | null
   providerMetadata?: Record<string, unknown> | null
+}
+
+export type MfaProviderSetupResult = {
+  setupId: string
+  clientData: Record<string, unknown>
 }
 
 export type MfaProviderConfirmResult = {
@@ -27,6 +33,7 @@ export type MfaProviderWebAuthnOverride = {
 
 export type MfaProviderRuntimeContext = {
   request?: Request
+  commandContext?: Pick<CommandRuntimeContext, 'auth' | 'container'>
   audience?: MfaProviderAudience
   webauthn?: MfaProviderWebAuthnOverride
 }
@@ -60,11 +67,16 @@ export interface MfaProviderInterface {
   readonly verifySchema: z.ZodSchema
 
   resolveSetupPayload?(user: MfaProviderUser, payload: unknown): Promise<unknown> | unknown
+  prepareSetup?(
+    userId: string,
+    payload: unknown,
+    context?: MfaProviderRuntimeContext,
+  ): Promise<() => MfaProviderSetupResult>
   setup(
     userId: string,
     payload: unknown,
     context?: MfaProviderRuntimeContext,
-  ): Promise<{ setupId: string; clientData: Record<string, unknown> }>
+  ): Promise<MfaProviderSetupResult>
   confirmSetup(
     userId: string,
     setupId: string,
@@ -134,6 +146,7 @@ export function createMfaProviderSetup(
     setupSchema: provider.setupSchema,
     verifySchema: provider.verifySchema,
     resolveSetupPayload: provider.resolveSetupPayload?.bind(provider),
+    ...(provider.prepareSetup ? { prepareSetup: provider.prepareSetup.bind(provider) } : {}),
     setup: provider.setup.bind(provider),
     confirmSetup: provider.confirmSetup.bind(provider),
     prepareChallenge: provider.prepareChallenge.bind(provider),

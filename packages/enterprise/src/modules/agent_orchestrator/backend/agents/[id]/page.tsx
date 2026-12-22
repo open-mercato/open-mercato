@@ -12,6 +12,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
   mapAgentDetail,
@@ -57,6 +58,7 @@ export default function AgentDetailPage({ params }: { params?: { id?: string } }
 function ScopedAgentDetail({ agentId }: { agentId: string }) {
   const t = useT()
   const locale = useLocale()
+  const { timeZone } = useDateLocaleSettings()
   const searchParams = useSearchParams()
 
   const initialTab = ((): WorkspaceTab => {
@@ -230,7 +232,7 @@ function ScopedAgentDetail({ agentId }: { agentId: string }) {
     [agent, runMutation, retryLastMutation, t],
   )
 
-  const metrics = React.useMemo(() => computeAgentMetrics(runs, proposals), [runs, proposals])
+  const metrics = React.useMemo(() => computeAgentMetrics(runs, proposals, timeZone), [runs, proposals, timeZone])
   const runtimeTokens = React.useMemo(() => computeRuntimeTokens(runs), [runs])
 
   const selectTab = React.useCallback((tab: WorkspaceTab, section?: EvalSection) => {

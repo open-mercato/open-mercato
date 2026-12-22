@@ -937,13 +937,17 @@ export class DefaultDataEngine implements DataEngine {
           : {
               entityType: indexer.entityType,
               recordId: ctx.identifiers.id,
-              organizationId: ctx.identifiers.organizationId,
-              tenantId: ctx.identifiers.tenantId,
+              organizationId: ctx.identifiers.organizationId ?? null,
+              tenantId: ctx.identifiers.tenantId ?? null,
             }
         const enrichedPayload = payload as Record<string, unknown>
         enrichedPayload.crudAction = action
         if (coverageBaseDelta !== undefined) enrichedPayload.coverageBaseDelta = coverageBaseDelta
         if (ctx.syncOrigin) enrichedPayload.syncOrigin = ctx.syncOrigin
+        const deleteScopeOptions = {
+          tenantId: ctx.identifiers.tenantId ?? null,
+          organizationId: ctx.identifiers.organizationId ?? null,
+        }
         // Await the index update so query-index reads (the `customValues`/scalar
         // projection that list endpoints serve) are consistent the moment the write
         // returns. The subscriber removes the projection row + tokens synchronously and
@@ -951,9 +955,12 @@ export class DefaultDataEngine implements DataEngine {
         // Errors are logged, not thrown — index drift never fails the originating write.
         // Always-consistent mode rethrows so drift is loud and retryable.
         if (alwaysConsistent) {
-          await bus.emitEvent('query_index.delete_one', enrichedPayload, { rethrowHandlerErrors: true })
+          await bus.emitEvent('query_index.delete_one', enrichedPayload, {
+            ...deleteScopeOptions,
+            rethrowHandlerErrors: true,
+          })
         } else {
-          await bus.emitEvent('query_index.delete_one', enrichedPayload).catch((err: unknown) => {
+          await bus.emitEvent('query_index.delete_one', enrichedPayload, deleteScopeOptions).catch((err: unknown) => {
             logger.error('query_index.delete_one emit failed', { err })
           })
         }

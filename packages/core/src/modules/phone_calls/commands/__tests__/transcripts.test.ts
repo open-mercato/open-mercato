@@ -169,7 +169,7 @@ describe('phone_calls.transcript.record', () => {
       segmentCount: 2,
       tenantId,
       organizationId,
-    })
+    }, { tenantId, organizationId })
   })
 
   it('treats identical content as a no-op and new content as the next version', async () => {
@@ -307,7 +307,7 @@ describe('phone_calls.transcript.erase', () => {
       versionCount: 2,
       tenantId,
       organizationId,
-    })
+    }, { tenantId, organizationId })
 
     const log = await eraseTranscriptsCommand.buildLog!({
       input: { tenantId, organizationId, phoneCallId },

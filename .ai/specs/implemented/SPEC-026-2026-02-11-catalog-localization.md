@@ -489,13 +489,32 @@ No code changes needed to add new entities — just PUT translations via the API
 
 ### Commands / Undo
 
-Entity commands **do not** touch translations. Translations have a separate data lifecycle:
-- Creating a product does not create translations
-- Updating a product does not update translations
-- Undoing a product update does not affect translations
-- Deleting a product triggers cleanup of its translation row (via event subscriber)
+Translations have their own save and delete commands. Undoing a translation save
+restores the previous values or removes the row created by the save. Undoing a
+translation delete restores the row. Each committed save, delete, or undo that
+changes a row records a coalesced reindex intent in the transactional outbox
+(`entity_translation_reindex_outbox`) inside the same database transaction and
+dispatches the existing translation event post-commit. A conflict, rollback, or
+idempotent restore commits no outbox row and emits no reindex event. If initial
+queue enqueue fails, the committed outbox row retains bounded exponential backoff
+and is replayed by the `translations-reindex-outbox` worker (`60s` per-tenant
+schedule).
 
-If undo for translations is needed in the future, the translation CRUD can be wrapped in its own command. This is optional for Phase 1.
+The worker refreshes the projection only for a live ORM owner in the trusted
+event scope. Pre-upgrade unscoped or database-inferred queued reindex jobs are
+reconciled automatically during rolling upgrades against the authoritative owner
+row scope in the database (rejecting conflicting payloads and ignoring missing
+owners). Each refresh acquires a per-record transaction-scoped advisory lock
+(`om:qi:refresh:...`) before locking the live owner (`FOR SHARE`) and reading
+translations, serializing overlapping refreshes so an earlier delivery cannot
+overwrite a newer undo or resurrect a deleted owner. Owner restoration triggers
+the regular indexing path. Projection errors propagate to the event worker for
+retry after the translation write has committed.
+
+The owner lifecycle controls visibility. A soft delete removes the searchable
+projection and retains the scoped translation row. Undo restores owner visibility
+and rebuilds its projection with those translations. Hard delete purges the row
+when the owner command captures translations or emits a cleanup event.
 
 ### Custom Fields
 
@@ -535,9 +554,9 @@ The `decorateItemsWithCustomFields()` function in `packages/shared/src/lib/crud/
 
 ### Events
 
-- `translations.updated` event emitted when PUT creates/updates a translation record
-- `translations.deleted` event emitted when DELETE removes a translation record
-- Generic entity delete events (e.g., `catalog.product.deleted`) trigger a cleanup subscriber that removes the corresponding translation row — same pattern as `entity_indexes` cleanup
+- `translations.translation.updated` is emitted when a translation is saved or undo restores its values (with transactional outbox recovery on enqueue failure).
+- `translations.translation.deleted` is emitted when a translation is deleted or undo removes a newly created translation (with transactional outbox recovery on enqueue failure).
+- `query_index.delete_one` triggers scoped cleanup of translations whose owner is physically gone, requiring matching authoritative tenant and organization event scope at the `cleanup` subscriber boundary (all `query_index.delete_one` producers attach authoritative scope). If cleanup fails, the module schedules `translations.translation.cleanup_requested` for the event worker to retry against the current owner state; the retry strictly requires matching trusted tenant and organization scope before it can delete a row.
 
 ### Audit Trail
 
@@ -681,7 +700,34 @@ One generic table, one row per entity, JSONB stores all locale translations. Thi
 
 ---
 
+## Migration & Backward Compatibility
+
+### Translation lifecycle after delete and undo (#8328, #9101)
+
+| Surface | Behavior | Classification |
+|---|---|---|
+| `GET /api/translations/:entityType/:entityId` | Uses the existing scoped owner authorization from #9970. Missing and soft-deleted owners return `404`, including when the translation row exists. | STABLE |
+| Translation storage | Keeps scoped translations while an owner exists, including during soft delete. Hard-delete cleanup purges orphaned rows. Adds technical outbox table `entity_translation_reindex_outbox`. | Data-preserving / ADDITIVE-ONLY |
+| Translation events | Save, delete, and undo record a transactional outbox intent and emit the existing updated/deleted events after commit. The cleanup retry event and `translations-reindex-outbox` worker queue are additive. Pre-upgrade unscoped queued reindex jobs are reconciled automatically via authoritative DB owner scope. | ADDITIVE-ONLY |
+
+Client and operator guidance is in the [translation retention upgrade note](../../../upgrade-notes/unreleased/2026-12-16-translation-retention-and-undo.md).
+
+### Regression coverage
+
+- `TC-TRANS-025-owner-undo.spec.ts` covers the resource delete and audit undo APIs, including queued translation undo during soft delete and indexing after restoration. It also covers hard-delete purge, orphaned rows and field definitions across org and tenant boundaries.
+- `TC-TRANS-026-translation-undo-reindex.spec.ts` exercises translation PUT and DELETE followed by audit undo and verifies the indexed value. It also injects a transient projection write error and verifies that the worker retries and publishes the committed translation change.
+- Translation and `query_index` unit tests cover transactional outbox recovery and CAS guards, rolling-upgrade legacy job reconciliation, authoritative cleanup scope validation across all `query_index.delete_one` producers, serialized concurrent refresh locking (`pg_advisory_xact_lock`), rollback, idempotent restoration, and concurrent mutation conflicts.
+
+---
+
 ## Changelog
+
+### 2026-12-16
+- Retain and restore translations with soft-deleted owners, retry orphan cleanup, and refresh the translated search projection after undo.
+- Add transactional reindex outbox (`entity_translation_reindex_outbox`) with scheduled reconciliation for durable enqueue-failure recovery.
+- Enforce authoritative event scope on both `cleanup` and `cleanup-retry` subscribers (and forward authoritative scope from all `query_index.delete_one` producers).
+- Automatically reconcile pre-upgrade unscoped queued translation reindex jobs via authoritative owner scope during rolling upgrades.
+- Serialize concurrent `query_index` refreshes with a per-record `pg_advisory_xact_lock` before reading translations or locking live owners.
 
 ### 2026-02-13 (v3)
 - Complete rewrite per pkarw direction (issue #527, Feb 12 comment)

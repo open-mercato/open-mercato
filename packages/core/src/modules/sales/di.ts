@@ -5,6 +5,7 @@ import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CacheStrategy } from '@open-mercato/cache'
 import type { EventBus } from '@open-mercato/events'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { createGenericOptimisticLockReader, type OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
@@ -216,6 +217,8 @@ export function register(container: AppContainer) {
           container.resolve<SalesPrivacyAttachmentServiceLike>('attachmentService', { allowUnregistered: true }) ?? null,
         moduleConfigService:
           container.resolve<SalesPrivacyModuleConfigServiceLike>('moduleConfigService', { allowUnregistered: true }) ?? null,
+        cache:
+          container.resolve<CacheStrategy>('cache', { allowUnregistered: true }) ?? null,
       }),
     ),
     'attachmentAssignmentLinks.sales': asValue(salesAttachmentAssignmentLinks),

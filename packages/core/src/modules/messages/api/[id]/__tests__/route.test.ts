@@ -18,6 +18,11 @@ const resolveMessageContextMock = jest.fn()
 const hasOrganizationAccessMock = jest.fn(() => true)
 const findWithDecryptionMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
+const ensureChannelInboxRecipientMock = jest.fn(async (..._args: unknown[]) => null as unknown)
+
+jest.mock('@open-mercato/core/modules/messages/lib/channelInboxRecipient', () => ({
+  ensureChannelInboxRecipient: (...args: unknown[]) => ensureChannelInboxRecipientMock(...args),
+}))
 
 jest.mock('@open-mercato/core/modules/messages/lib/routeHelpers', () => ({
   // Only the request-context entry points are stubbed. `canUseChannelThreadFallback`
@@ -557,6 +562,45 @@ describe('messages /api/messages/[id] PATCH', () => {
     jest.clearAllMocks()
   })
 
+  it('returns a validation error before executing a malformed draft update', async () => {
+    const resolve = jest.fn()
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container: { resolve }, auth: null },
+      scope: { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' },
+    })
+    const request = new Request('https://example.test/api/messages/draft', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        subject: 'Updated subject',
+        actionData: { actions: [{ id: 'open', label: 'Open', href: false }] },
+      }),
+    })
+
+    const response = await PATCH(request, { params: { id: 'draft' } })
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Invalid message payload',
+      details: [expect.objectContaining({ path: ['actionData', 'actions', 0, 'href'] })],
+    })
+    expect(resolve).not.toHaveBeenCalledWith('commandBus')
+  })
+
+  it('rejects invalid JSON without executing a draft update', async () => {
+    const resolve = jest.fn()
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container: { resolve }, auth: null },
+      scope: { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' },
+    })
+    const response = await PATCH(new Request('https://example.test/api/messages/draft', {
+      method: 'PATCH',
+      body: '{',
+    }), { params: { id: 'draft' } })
+
+    expect(response.status).toBe(400)
+    expect(resolve).not.toHaveBeenCalledWith('commandBus')
+  })
+
   it('accepts a draft update with an empty body and forwards it to the command bus', async () => {
     const tenantId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
     const organizationId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
@@ -1074,6 +1118,91 @@ describe('messages /api/messages/[id] DELETE authorization', () => {
   })
 })
 
+describe('messages /api/messages/[id] DELETE on a channel-inbox message (#6106)', () => {
+  const tenantId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+  const organizationId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+  const actorUserId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const systemUserId = '00000000-0000-0000-0000-000000000000'
+  const messageId = '22222222-2222-4222-8222-222222222222'
+
+  function setup() {
+    const em = {
+      fork: jest.fn().mockReturnThis(),
+      findOne: jest.fn(async (entity: unknown) => (entity === Message
+        ? { id: messageId, tenantId, organizationId, senderUserId: systemUserId, deletedAt: null, updatedAt: new Date('2026-02-24T10:00:00.000Z') }
+        : null)),
+    }
+    const commandBus = { execute: jest.fn().mockResolvedValue({ result: { ok: true }, logEntry: null }) }
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        if (name === 'commandBus') return commandBus
+        return null
+      },
+    }
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container, auth: null },
+      scope: { tenantId, organizationId, userId: actorUserId },
+    })
+    return { em, commandBus, container }
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    hasOrganizationAccessMock.mockReturnValue(true)
+    findOneWithDecryptionMock.mockResolvedValue(null)
+    ensureChannelInboxRecipientMock.mockResolvedValue(null)
+  })
+
+  it('saves channel state on first delete, so the action no longer answers 403', async () => {
+    const { em, commandBus, container } = setup()
+    ensureChannelInboxRecipientMock.mockResolvedValueOnce({ id: 'recipient-1', messageId, recipientUserId: actorUserId })
+
+    const response = await DELETE(
+      new Request(`https://example.test/api/messages/${messageId}`, { method: 'DELETE' }),
+      { params: { id: messageId } },
+    )
+
+    expect(response.status).toBe(200)
+    expect(ensureChannelInboxRecipientMock).toHaveBeenCalledWith(
+      container,
+      em,
+      { tenantId, organizationId, userId: actorUserId },
+      messageId,
+    )
+    expect(commandBus.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('still answers 403 when the message is not a channel-inbox message for the caller', async () => {
+    const { commandBus } = setup()
+
+    const response = await DELETE(
+      new Request(`https://example.test/api/messages/${messageId}`, { method: 'DELETE' }),
+      { params: { id: messageId } },
+    )
+
+    expect(response.status).toBe(403)
+    expect(ensureChannelInboxRecipientMock).toHaveBeenCalledTimes(1)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('does not materialise a row for the sender', async () => {
+    const { em, commandBus } = setup()
+    em.findOne.mockImplementation(async (entity: unknown) => (entity === Message
+      ? { id: messageId, tenantId, organizationId, senderUserId: actorUserId, deletedAt: null, updatedAt: new Date('2026-02-24T10:00:00.000Z') }
+      : null))
+
+    const response = await DELETE(
+      new Request(`https://example.test/api/messages/${messageId}`, { method: 'DELETE' }),
+      { params: { id: messageId } },
+    )
+
+    expect(response.status).toBe(200)
+    expect(ensureChannelInboxRecipientMock).not.toHaveBeenCalled()
+    expect(commandBus.execute).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('messages /api/messages/[id] optimistic locking', () => {
   const tenantId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
   const organizationId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
@@ -1254,6 +1383,7 @@ describe('messages /api/messages/[id] GET on a channel-linked thread (#5535)', (
       anchor?: unknown
       /** `false` drops `rbacService` from the container entirely. */
       rbac?: boolean
+      commandBus?: { execute: jest.Mock }
     } = {},
   ) {
     const thread = options.thread ?? threadMessages
@@ -1292,6 +1422,7 @@ describe('messages /api/messages/[id] GET on a channel-linked thread (#5535)', (
           resolve: (name: string) => {
             if (name === 'em') return em
             if (name === 'rbacService') return options.rbac === false ? null : rbacService
+            if (name === 'commandBus') return options.commandBus ?? null
             if (name === 'communicationChannelsResolveChannelThreadAccess') {
               return options.registered === false ? null : resolveChannelThreadAccess
             }
@@ -1320,6 +1451,54 @@ describe('messages /api/messages/[id] GET on a channel-linked thread (#5535)', (
       { params: { id: anchorId } },
     )
   }
+
+  describe('first open saves channel state (#6106)', () => {
+    const openMessage = () => GET(
+      new Request(`http://localhost/api/messages/${anchorId}`),
+      { params: { id: anchorId } },
+    )
+
+    it('creates the row on a real open and marks the message read for the caller', async () => {
+      const commandBus = { execute: jest.fn().mockResolvedValue({ result: { ok: true }, logEntry: null }) }
+      setupHarness(grantedThread, { commandBus })
+      ensureChannelInboxRecipientMock.mockResolvedValueOnce({
+        messageId: anchorId,
+        recipientUserId: operatorUserId,
+        status: 'unread',
+        readAt: null,
+        deletedAt: null,
+      })
+
+      const response = await openMessage()
+
+      expect(response.status).toBe(200)
+      expect(ensureChannelInboxRecipientMock).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        { tenantId, organizationId, userId: operatorUserId },
+        anchorId,
+        'create',
+      )
+      expect(commandBus.execute).toHaveBeenCalledWith(
+        'messages.recipients.mark_read',
+        expect.objectContaining({ input: expect.objectContaining({ messageId: anchorId, userId: operatorUserId }) }),
+      )
+    })
+
+    it('does not create a row on a skipMarkRead peek', async () => {
+      const commandBus = { execute: jest.fn() }
+      setupHarness(grantedThread, { commandBus })
+      ensureChannelInboxRecipientMock.mockResolvedValueOnce({ status: 'unread', readAt: null })
+
+      const response = await getDetail()
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ isRead: false, canArchive: true, isArchived: false, recipients: [] })
+      expect(commandBus.execute).not.toHaveBeenCalled()
+      expect(ensureChannelInboxRecipientMock).toHaveBeenCalledWith(
+        expect.anything(), expect.anything(), expect.anything(), anchorId, 'preview',
+      )
+    })
+  })
 
   it('lets an operator open a message the channel behind its thread grants access to', async () => {
     const { resolveChannelThreadAccess, rbacService } = setupHarness(grantedThread)

@@ -1,5 +1,6 @@
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
+  SalesDocumentCreationKey,
   SalesOrder,
   SalesOrderLine,
   SalesPaymentOperationKey,
@@ -37,9 +38,11 @@ function stubReads(options: {
   headers?: (entity: unknown, where: Row) => Row | null
   lines?: Row[]
   ledger?: Row | null
+  creationKey?: Row | null
 }) {
   findOneMock.mockImplementation(async (_em, entity, where) => {
     if (entity === SalesPaymentOperationKey) return (options.ledger ?? null) as never
+    if (entity === SalesDocumentCreationKey) return (options.creationKey ?? null) as never
     return (options.headers?.(entity, where as Row) ?? null) as never
   })
   findManyMock.mockImplementation(async () => (options.lines ?? []) as never)
@@ -282,6 +285,75 @@ describe('salesDocumentLookupService', () => {
     })
   })
 
+  describe('findDocumentByCreationKey', () => {
+    it('returns a created order key with the order projection', async () => {
+      stubReads({
+        creationKey: { documentKind: 'order', documentId: ORDER_ID, state: 'created' },
+        headers: (entity) => (entity === SalesOrder ? orderHeader() : null),
+        lines: [{ id: 'line-1', metadata: { cartLineId: 'cart-line-1' } }],
+      })
+      const service = createSalesDocumentLookupService({ em })
+      const result = await service.findDocumentByCreationKey({ ...scope, creationKey: '  checkout:attempt-1  ' })
+      expect(result).toMatchObject({
+        documentKind: 'order',
+        state: 'created',
+        document: { id: ORDER_ID, number: 'SO-1', currencyCode: 'EUR', lines: [{ id: 'line-1', cartLineId: 'cart-line-1' }] },
+      })
+      expect(findOneMock).toHaveBeenCalledWith(
+        em,
+        SalesDocumentCreationKey,
+        { ...scope, creationKey: 'checkout:attempt-1' },
+        { disableIdentityMap: true },
+        scope,
+      )
+    })
+
+    it('returns a created quote key with the quote projection', async () => {
+      stubReads({
+        creationKey: { documentKind: 'quote', documentId: QUOTE_ID, state: 'created' },
+        headers: (entity) => (entity === SalesQuote ? quoteHeader() : null),
+      })
+      const service = createSalesDocumentLookupService({ em })
+      const result = await service.findDocumentByCreationKey({ ...scope, creationKey: 'checkout:attempt-1' })
+      expect(result).toMatchObject({ documentKind: 'quote', state: 'created', document: { id: QUOTE_ID, number: 'SQ-1' } })
+    })
+
+    it.each(['removed', 'retired'] as const)('returns a %s key with no document and no document read', async (state) => {
+      stubReads({ creationKey: { documentKind: 'order', documentId: state === 'removed' ? ORDER_ID : null, state } })
+      const service = createSalesDocumentLookupService({ em })
+      await expect(service.findDocumentByCreationKey({ ...scope, creationKey: 'k' })).resolves.toEqual({
+        documentKind: 'order',
+        state,
+        document: null,
+      })
+      expect(findOneMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('returns document null for a created key whose document cannot be loaded', async () => {
+      stubReads({ creationKey: { documentKind: 'order', documentId: ORDER_ID, state: 'created' } })
+      const service = createSalesDocumentLookupService({ em })
+      await expect(service.findDocumentByCreationKey({ ...scope, creationKey: 'k' })).resolves.toEqual({
+        documentKind: 'order',
+        state: 'created',
+        document: null,
+      })
+    })
+
+    it('answers null for a key that was never recorded', async () => {
+      stubReads({})
+      const service = createSalesDocumentLookupService({ em })
+      await expect(service.findDocumentByCreationKey({ ...scope, creationKey: 'k' })).resolves.toBeNull()
+    })
+
+    it('answers null for a blank key without a read and requires the scope', async () => {
+      const service = createSalesDocumentLookupService({ em })
+      await expect(service.findDocumentByCreationKey({ ...scope, creationKey: '   ' })).resolves.toBeNull()
+      await expect(service.findDocumentByCreationKey({ ...scope, creationKey: null } as never)).resolves.toBeNull()
+      expect(findOneMock).not.toHaveBeenCalled()
+      await expect(service.findDocumentByCreationKey({ tenantId: TENANT_ID, organizationId: '', creationKey: 'k' })).rejects.toThrow('[internal]')
+    })
+  })
+
   it('scopes every entity read by tenant and organization and bypasses the identity map', async () => {
     stubReads({
       headers: (entity, where) => {
@@ -291,14 +363,16 @@ describe('salesDocumentLookupService', () => {
       },
       lines: [{ id: 'line-1', metadata: null }],
       ledger: { paymentId: PAYMENT_ID, originalPaymentId: PAYMENT_ID },
+      creationKey: { documentKind: 'order', documentId: ORDER_ID, state: 'created' },
     })
     const service = createSalesDocumentLookupService({ em })
     await service.findOrderByExternalReference({ ...scope, externalReference: 'ref' })
     await service.findQuoteByExternalReference({ ...scope, externalReference: 'ref' })
     await service.findPaymentByOperationKey({ ...scope, orderId: ORDER_ID, operationKey: 'key' })
+    await service.findDocumentByCreationKey({ ...scope, creationKey: 'key' })
 
     const clauses = allWhereClauses()
-    expect(clauses).toHaveLength(7)
+    expect(clauses).toHaveLength(10)
     for (const clause of clauses) expect(clause).toMatchObject(scope)
     for (const options of allReadOptions()) expect(options).toMatchObject({ disableIdentityMap: true })
   })

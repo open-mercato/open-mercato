@@ -4,9 +4,11 @@ import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/communication_channels/extension-points'
 import { getImportHistoryLimits } from '@open-mercato/core/modules/communication_channels/lib/import-history-limits'
 import { OAUTH_RESULT_QUERY_PARAM, stripOAuthResultParams } from '@open-mercato/core/modules/communication_channels/lib/oauth-result'
+import { isCalendarOnlyChannelType } from '@open-mercato/core/modules/communication_channels/lib/provider-policy'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -35,10 +37,7 @@ import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { OAuthProviderSetupHint } from '../../../components/OAuthProviderSetupHint'
 import { ConnectChannelMenu } from './ConnectChannelMenu'
 import { InboundSourcesDialog } from './InboundSourcesDialog'
-import {
-  isInboundSourceIssueError,
-  parseInboundSourceIssueError,
-} from '@open-mercato/core/modules/communication_channels/lib/inbound-sources'
+import { parseInboundSourceIssueError } from '@open-mercato/core/modules/communication_channels/lib/inbound-sources'
 
 type ChannelRow = {
   id: string
@@ -82,6 +81,7 @@ type ChannelRow = {
 const PROFILE_CHANNELS_MUTATION_CONTEXT_ID = 'communication-channels-profile'
 const IMPORT_HISTORY_MUTATION_CONTEXT_ID = 'communication-channels-import-history'
 const DISCONNECT_MUTATION_CONTEXT_ID = 'communication-channels-disconnect'
+const PUSH_TAG_CLASS = 'h-auto min-h-6 max-w-60 whitespace-normal py-1'
 
 type ChannelMutationContext = {
   formId: string
@@ -190,8 +190,21 @@ export default function ProfileCommunicationChannelsPage() {
     }
   }, [reloadKey, t])
 
-  const reauthRows = rows.filter((r) => r.status === 'requires_reauth')
-  const showAutomaticSyncOff = !automaticSyncEnabled && rows.some((r) => !r.supportsRealtimePush)
+  // Filter calendar-only channels out of Communication Channels at the
+  // presentation boundary — they are managed in their own dedicated hub.
+  const visibleRows = React.useMemo(
+    () => rows.filter((row) => !isCalendarOnlyChannelType(row.channelType)),
+    [rows],
+  )
+  const hasCalendarChannels = React.useMemo(
+    () => rows.some((row) => isCalendarOnlyChannelType(row.channelType)),
+    [rows],
+  )
+  const profileNoticeSpotId = extensionPoints.hosts.profileNotice.spotId
+  const profileNoticeContext = React.useMemo(() => ({ hasCalendarChannels }), [hasCalendarChannels])
+  const reauthRows = visibleRows.filter((r) => r.status === 'requires_reauth')
+  const showAutomaticSyncOff = !automaticSyncEnabled && visibleRows.some((r) => !r.supportsRealtimePush)
+  const hasConnectedEmail = visibleRows.some((row) => row.channelType === 'email' && row.isActive && row.status === 'connected')
 
   const reloadChannels = React.useCallback(() => setReloadKey((k) => k + 1), [])
 
@@ -384,7 +397,7 @@ export default function ProfileCommunicationChannelsPage() {
       flash(
         t(
           'communication_channels.profile.actions.pollNowSuccess',
-          'Poll triggered — new messages will appear on linked Person timelines in a few seconds.',
+          'Channel sync queued.',
         ),
         'success',
       )
@@ -456,21 +469,30 @@ export default function ProfileCommunicationChannelsPage() {
       {
         header: t('communication_channels.columns.status', 'Status'),
         accessorKey: 'status',
+        meta: { truncate: false },
         cell: ({ row }) => {
-          const sourceIssues = isInboundSourceIssueError(row.original.lastError)
-            ? parseInboundSourceIssueError(row.original.lastError)
-            : []
-          if (sourceIssues.length === 0) return statusTag(row.original.status, t)
+          const channel = row.original
+          const sourceIssues = parseInboundSourceIssueError(channel.lastError)
+          const showMailboxError = channel.channelType === 'email'
+            && channel.isActive
+            && (channel.status === 'error' || (channel.status === 'connected' && channel.lastError))
+          if (sourceIssues.length === 0 && !showMailboxError) return statusTag(channel.status, t)
           return (
             <div className="flex flex-col items-start gap-1">
-              {statusTag(row.original.status, t)}
-              <Tag variant="warning" dot className="max-w-60">
-                {t(
-                  'communication_channels.profile.inboundSources.unavailable',
-                  'Source not found or unreadable: {sources}. Update the inbound sources.',
-                  { sources: sourceIssues.join(', ') },
-                )}
-              </Tag>
+              {statusTag(channel.status, t)}
+              {sourceIssues.length > 0 ? (
+                <Tag variant="warning" shape="square" className="h-auto min-h-6 max-w-60 whitespace-normal py-1">
+                  {t(
+                    'communication_channels.profile.inboundSources.unavailable',
+                    'Source not found or unreadable: {sources}. Update the inbound sources.',
+                    { sources: sourceIssues.join(', ') },
+                  )}
+                </Tag>
+              ) : (
+                <Tag variant={channel.status === 'error' ? 'error' : 'warning'} shape="square" className="h-auto min-h-6 max-w-60 whitespace-normal py-1">
+                  {mailboxSyncIssue(channel.lastError, t)}
+                </Tag>
+              )}
             </div>
           )
         },
@@ -502,7 +524,7 @@ export default function ProfileCommunicationChannelsPage() {
             }
             if (ps === 'failed') {
               return (
-                <Tag variant="error" dot title={errorTitle} className="max-w-60">
+                <Tag variant="error" dot title={errorTitle} className={PUSH_TAG_CLASS}>
                   {t('communication_channels.push.status.pushDrivenFailed', 'Push connection failed')}
                 </Tag>
               )
@@ -513,6 +535,7 @@ export default function ProfileCommunicationChannelsPage() {
             return (
               <Tag
                 variant="success"
+                className={PUSH_TAG_CLASS}
                 dot
                 title={t(
                   'communication_channels.profile.actions.pollNowPushDriven',
@@ -525,21 +548,21 @@ export default function ProfileCommunicationChannelsPage() {
           }
           if (ps === 'active' && row.original.pushExpired) {
             return (
-              <Tag variant="warning" dot className="max-w-60">
+              <Tag variant="warning" dot className={PUSH_TAG_CLASS}>
                 {t('communication_channels.push.status.expired', 'Push expired — re-register to resume delivery')}
               </Tag>
             )
           }
           if (ps === 'active') {
             return (
-              <Tag variant="success" dot>
+              <Tag variant="success" dot className={PUSH_TAG_CLASS}>
                 {t('communication_channels.push.status.active', 'Push active')}
               </Tag>
             )
           }
           if (ps === 'failed') {
             return (
-              <Tag variant="error" dot title={errorTitle} className="max-w-60">
+              <Tag variant="error" dot title={errorTitle} className={PUSH_TAG_CLASS}>
                 {t('communication_channels.push.status.failed', 'Push failed — using polling')}
               </Tag>
             )
@@ -663,9 +686,12 @@ export default function ProfileCommunicationChannelsPage() {
         })
       }
 
+      const disconnected = channel.status === 'disconnected'
       items.push({
-        id: 'disconnect',
-        label: t('communication_channels.profile.actions.disconnect', 'Disconnect'),
+        id: disconnected ? 'remove' : 'disconnect',
+        label: disconnected
+          ? t('communication_channels.profile.remove.confirm', 'Remove channel')
+          : t('communication_channels.profile.actions.disconnect', 'Disconnect'),
         destructive: true,
         onSelect: () => setDisconnectChannel(channel),
       })
@@ -686,7 +712,7 @@ export default function ProfileCommunicationChannelsPage() {
             <p className="text-sm text-muted-foreground">
               {t(
                 'communication_channels.profile.subtitle',
-                'Connect your communication channels so outbound messages come from your own account and inbound messages land in your unified inbox.',
+                'Manage the accounts you use for sending and receiving messages in Open Mercato.',
               )}
             </p>
           </div>
@@ -733,6 +759,14 @@ export default function ProfileCommunicationChannelsPage() {
           </Alert>
         ) : null}
 
+        {hasConnectedEmail ? (
+          <Alert status="information" className="mb-4">
+            <AlertDescription>{t('communication_channels.profile.alerts.emailSync')}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        <InjectionSpot spotId={profileNoticeSpotId} context={profileNoticeContext} data={{}} />
+
         <DataTable<ChannelRow>
           title={t('communication_channels.profile.tableTitle', 'Your channels')}
           titleHeadingLevel={2}
@@ -746,7 +780,7 @@ export default function ProfileCommunicationChannelsPage() {
           // scrolls the Channel column away — so you could no longer see which
           // channel the open menu belonged to (#6717).
           stickyActionsColumn
-          data={rows}
+          data={visibleRows}
           isLoading={isLoading}
           error={errorMessage}
           emptyState={t(
@@ -1039,6 +1073,10 @@ function DisconnectChannelDialog({
 }: DisconnectChannelDialogProps): React.JSX.Element {
   const t = useT()
   const [submitting, setSubmitting] = React.useState(false)
+  const removing = channel?.status === 'disconnected'
+  const failureMessage = removing
+    ? t('communication_channels.profile.remove.failed', 'Failed to remove channel.')
+    : t('communication_channels.profile.actions.disconnectFailed', 'Failed to disconnect channel')
   const { runMutation, retryLastMutation } = useGuardedMutation<ChannelMutationContext>({
     contextId: DISCONNECT_MUTATION_CONTEXT_ID,
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
@@ -1060,8 +1098,8 @@ function DisconnectChannelDialog({
         // keyed by channel id; there is no concurrent-edit lost-update window to
         // guard, and the row carries no client-surfaced `updatedAt` round-trip.
         operation: () => apiCall(
-          `/api/communication_channels/channels/${encodeURIComponent(channel.id)}`,
-          { method: 'DELETE' },
+          `/api/communication_channels/channels/${encodeURIComponent(channel.id)}${removing ? '' : '/disconnect'}`,
+          { method: removing ? 'DELETE' : 'POST' },
         ),
         context: {
           formId: DISCONNECT_MUTATION_CONTEXT_ID,
@@ -1069,14 +1107,12 @@ function DisconnectChannelDialog({
           resourceId: channel.id,
           retryLastMutation,
         },
-        mutationPayload: { action: 'disconnect' },
+        mutationPayload: { action: removing ? 'remove' : 'disconnect' },
       })
     } catch (err) {
       setSubmitting(false)
       flash(
-        err instanceof Error
-          ? err.message
-          : t('communication_channels.profile.actions.disconnectFailed', 'Failed to disconnect channel'),
+        err instanceof Error ? err.message : failureMessage,
         'error',
       )
       return
@@ -1085,21 +1121,19 @@ function DisconnectChannelDialog({
     if (!response.ok) {
       const body = response.result as { error?: string } | undefined
       flash(
-        body?.error ??
-          t('communication_channels.profile.actions.disconnectFailed', 'Failed to disconnect channel'),
+        body?.error ?? failureMessage,
         'error',
       )
       return
     }
     flash(
-      t(
-        'communication_channels.profile.actions.disconnectSuccess',
-        'Channel disconnected. You can reconnect it anytime.',
-      ),
+      removing
+        ? t('communication_channels.profile.remove.success', 'Channel removed.')
+        : t('communication_channels.profile.actions.disconnectSuccess', 'Channel disconnected. You can reconnect it anytime.'),
       'success',
     )
     onDisconnected()
-  }, [channel, submitting, runMutation, retryLastMutation, t, onDisconnected])
+  }, [channel, failureMessage, removing, submitting, runMutation, retryLastMutation, t, onDisconnected])
 
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent) => {
@@ -1116,13 +1150,17 @@ function DisconnectChannelDialog({
       <DialogContent onKeyDown={handleKeyDown}>
         <DialogHeader>
           <DialogTitle>
-            {t('communication_channels.profile.disconnect.title', 'Disconnect channel')}
+            {removing
+              ? t('communication_channels.profile.remove.confirm', 'Remove channel')
+              : t('communication_channels.profile.disconnect.title', 'Disconnect channel')}
           </DialogTitle>
           <DialogDescription>
-            {t(
-              'communication_channels.profile.disconnect.description',
-              'This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime, but mail received while disconnected may not be imported automatically.',
-            )}
+            {removing
+              ? t('communication_channels.profile.remove.description', 'Removing this channel takes its shared emails off your team’s timelines.')
+              : t(
+                  'communication_channels.profile.disconnect.description',
+                  'This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime, but mail received while disconnected may not be imported automatically.',
+                )}
           </DialogDescription>
         </DialogHeader>
 
@@ -1138,14 +1176,35 @@ function DisconnectChannelDialog({
             {t('communication_channels.profile.disconnect.cancel', 'Cancel')}
           </Button>
           <Button type="button" variant="destructive-solid" onClick={() => void handleConfirm()} disabled={submitting}>
-            {submitting
-              ? t('communication_channels.profile.disconnect.submitting', 'Disconnecting…')
-              : t('communication_channels.profile.disconnect.confirm', 'Disconnect')}
+            {removing
+              ? submitting
+                ? t('communication_channels.profile.remove.submitting', 'Removing…')
+                : t('communication_channels.profile.remove.confirm', 'Remove channel')
+              : submitting
+                ? t('communication_channels.profile.disconnect.submitting', 'Disconnecting…')
+                : t('communication_channels.profile.disconnect.confirm', 'Disconnect')}
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
   )
+}
+
+function mailboxSyncIssue(lastError: string | null, t: (key: string) => string): string {
+  const reason = lastError ?? ''
+  if (/api.*(?:is disabled|has not been used)/i.test(reason)) {
+    return t('communication_channels.profile.syncIssue.apiDisabled')
+  }
+  if (/\btimed?\s*out\b|\btimeout\b/i.test(reason)) {
+    return t('communication_channels.profile.syncIssue.timeout')
+  }
+  if (/rate.?limit|too many requests/i.test(reason)) {
+    return t('communication_channels.profile.syncIssue.rateLimited')
+  }
+  if (/permission|insufficient.*scope|forbidden/i.test(reason)) {
+    return t('communication_channels.profile.syncIssue.permission')
+  }
+  return t('communication_channels.profile.syncIssue.failed')
 }
 
 function statusTag(

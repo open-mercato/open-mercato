@@ -45,6 +45,7 @@ import postgresTriggerMetadata from '../../scheduler-provider-postgres/package.j
 import { postgresSchedulerTriggerProvider } from '../../scheduler-provider-postgres/dist/index.js'
 import kafkaMetadata from '../package.json' with { type: 'json' }
 import { queueDriver } from '../dist/index.js'
+import { waitForKafkaGroupCoordinator } from './kafka-group-readiness.mjs'
 
 const KAFKA_IMAGE = process.env.OM_KAFKA_TEST_IMAGE || 'apache/kafka:3.9.1'
 const POSTGRES_IMAGE = process.env.OM_PG_TEST_IMAGE || 'postgres:17-alpine'
@@ -233,10 +234,13 @@ describe('Enterprise Kafka Redis-free Scheduler Execution qualification (Phase 3
     const schedDlt = `om.test.sched.dlt.${suffix}`
     const targetWork = `om.test.target.work.${suffix}`
     const targetDlt = `om.test.target.dlt.${suffix}`
+    const schedulerGroup = `om.test.sched.workers.${suffix}`
+    const targetGroup = `om.test.target.workers.${suffix}`
     await createTopic(schedWork, 2)
     await createTopic(schedDlt, 1)
     await createTopic(targetWork, 2)
     await createTopic(targetDlt, 1)
+    await waitForKafkaGroupCoordinator(admin, [schedulerGroup, targetGroup])
 
     await resetSchedulerTriggerProviderRuntimeForTests()
     await resetQueueHost()
@@ -253,7 +257,7 @@ describe('Enterprise Kafka Redis-free Scheduler Execution qualification (Phase 3
           tls: false,
           topic: schedWork,
           deadLetterTopic: schedDlt,
-          consumerGroup: `om.test.sched.workers.${suffix}`,
+          consumerGroup: schedulerGroup,
           partitionKey: 'tenant-id',
         },
         'example-todos-bulk-complete': {
@@ -262,7 +266,7 @@ describe('Enterprise Kafka Redis-free Scheduler Execution qualification (Phase 3
           tls: false,
           topic: targetWork,
           deadLetterTopic: targetDlt,
-          consumerGroup: `om.test.target.workers.${suffix}`,
+          consumerGroup: targetGroup,
           partitionKey: 'tenant-id',
         },
       },

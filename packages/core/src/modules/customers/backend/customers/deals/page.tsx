@@ -5,7 +5,8 @@ import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { useQueryClient } from '@tanstack/react-query'
+import { pipelinesQueryOptions } from '../../../components/pipelineQueries'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
@@ -19,7 +20,8 @@ import {
   readHasExpectedCloseAtParam,
 } from '../../../lib/dealsListHref'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
-import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -37,6 +39,8 @@ import { Tag } from '@open-mercato/ui/primitives/tag'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { Briefcase, AlertTriangle, GitMerge, X } from 'lucide-react'
 import { isLostDealStatus, isWonDealStatus } from '../../../lib/dealStatus'
+import { useDealStatusVocabulary } from '../../../components/hooks/useDealStatusVocabulary'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { formatRelativeTime } from '@open-mercato/shared/lib/time'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import {
@@ -148,6 +152,7 @@ type DealRow = {
   valueCurrency?: string | null
   probability?: number | null
   expectedCloseAt?: string | null
+  last_contacted_at?: string | null
   createdAt?: string | null
   updatedAt?: string | null
   ownerUserId?: string | null
@@ -208,6 +213,8 @@ function formatGroupedAmount(amount: number | null | undefined): string | null {
 
 export default function CustomersDealsPage() {
   const t = useT()
+  const { payload: chrome } = useBackendChrome()
+  const canManageDeals = hasFeature(chrome?.grantedFeatures, 'customers.deals.manage')
   // Resolved through the component registry so downstream apps can hide a view
   // (or replace the whole switcher) without forking this page.
   const DealsViewTabsRow = useRegisteredComponent<ViewTabsRowProps>(
@@ -220,6 +227,7 @@ export default function CustomersDealsPage() {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const scopeVersion = useOrganizationScopeVersion()
+  const { vocabulary: dealStatusVocabulary, isLoading: vocabularyLoading, isError: vocabularyError } = useDealStatusVocabulary()
   const { data: customFieldDefs = [], isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefs([E.customers.customer_deal], {
     keyExtras: [scopeVersion],
   })
@@ -286,7 +294,6 @@ export default function CustomersDealsPage() {
   const [selectedPersonIds, setSelectedPersonIds] = React.useState<string[]>(initialPersonIds)
   const [selectedCompanyIds, setSelectedCompanyIds] = React.useState<string[]>(initialCompanyIds)
 
-  const [pipelineNames, setPipelineNames] = React.useState<Record<string, string>>({})
   const [dictionaryState, setDictionaryState] = React.useState<{
     scopeVersion: number
     data: Partial<Record<DictionaryKey, CustomerDictionaryQueryData>>
@@ -346,25 +353,14 @@ export default function CustomersDealsPage() {
     }
   }, [dictionaryMaps])
 
-  React.useEffect(() => {
-    let cancelled = false
-    async function loadPipelines() {
-      try {
-        const call = await apiCall<{ items?: Array<{ id: string; name: string }> }>('/api/customers/pipelines')
-        if (cancelled || !call.ok) return
-        const items = Array.isArray(call.result?.items) ? call.result.items : []
-        const map: Record<string, string> = {}
-        items.forEach((p) => { if (p.id && p.name) map[p.id] = p.name })
-        setPipelineNames(map)
-      } catch (err) {
-        logger.warn('failed to load pipelines', { component: 'deals.list', err })
-      }
+  const pipelinesQuery = useQuery(pipelinesQueryOptions<{ id: string; name: string }>(scopeVersion))
+  const pipelineNames = React.useMemo(() => {
+    const map: Record<string, string> = {}
+    for (const pipeline of pipelinesQuery.data ?? []) {
+      if (pipeline.id && pipeline.name) map[pipeline.id] = pipeline.name
     }
-    loadPipelines().catch((err) => {
-      logger.warn('loadPipelines threw', { component: 'deals.list', err })
-    })
-    return () => { cancelled = true }
-  }, [reloadToken, scopeVersion])
+    return map
+  }, [pipelinesQuery.data])
 
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value.trim())
@@ -408,22 +404,23 @@ export default function CustomersDealsPage() {
   }), [currentParams])
 
   React.useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     async function load() {
       setIsLoading(true)
       setCacheStatus(null)
       try {
         const fallback: DealsResponse = { items: [], total: 0, totalPages: 1 }
-        const call = await apiCall<DealsResponse>(`/api/customers/deals?${queryParams}`, undefined, { fallback })
+        const call = await apiCall<DealsResponse>(`/api/customers/deals?${queryParams}`, { signal }, { fallback })
         if (!call.ok) {
-          if (cancelled) return
+          if (signal.aborted) return
           setLoadFailed(true)
           const payload = call.result as { error?: string } | undefined
           flash(typeof payload?.error === 'string' ? payload.error : t('customers.deals.list.error.load'), 'error')
           return
         }
         const payload = call.result ?? fallback
-        if (cancelled) return
+        if (signal.aborted) return
         setLoadFailed(false)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
@@ -435,16 +432,16 @@ export default function CustomersDealsPage() {
         setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : 1)
         setTotalIsCapped(payload.totalIsCapped === true)
       } catch (err) {
-        if (!cancelled) {
+        if (!signal.aborted) {
           setLoadFailed(true)
           flash(err instanceof Error ? err.message : t('customers.deals.list.error.load'), 'error')
         }
       } finally {
-        if (!cancelled) setIsLoading(false)
+        if (!signal.aborted) setIsLoading(false)
       }
     }
     load()
-    return () => { cancelled = true }
+    return () => { controller.abort() }
   }, [queryParams, reloadToken, scopeVersion, t])
 
   React.useEffect(() => {
@@ -1088,11 +1085,11 @@ export default function CustomersDealsPage() {
             subtitle = (
               <span className="text-xs text-status-error-text">{t('customers.deals.list.close.overdue')}</span>
             )
-          } else if (isWonDealStatus(row.original.status)) {
+          } else if (!vocabularyLoading && !vocabularyError && isWonDealStatus(row.original.status, dealStatusVocabulary)) {
             subtitle = (
               <span className="text-xs text-muted-foreground">{t('customers.deals.list.close.won')}</span>
             )
-          } else if (isLostDealStatus(row.original.status)) {
+          } else if (!vocabularyLoading && !vocabularyError && isLostDealStatus(row.original.status, dealStatusVocabulary)) {
             subtitle = (
               <span className="text-xs text-muted-foreground">{t('customers.deals.list.close.lost')}</span>
             )
@@ -1207,6 +1204,20 @@ export default function CustomersDealsPage() {
         },
       },
       {
+        accessorKey: 'last_contacted_at',
+        header: t('customers.lastContacted.label', 'Last contacted'),
+        enableSorting: false,
+        meta: {
+          hidden: true,
+          filterable: false,
+          columnChooserGroup: t('customers.columnGroups.dates', 'Dates'),
+        },
+        cell: ({ row }) => {
+          const value = row.original.last_contacted_at
+          return value === undefined ? null : formatDateValue(value, '—', locale)
+        },
+      },
+      {
         accessorKey: 'createdAt',
         header: t('customers.deals.list.columns.createdAt'),
         meta: {
@@ -1238,7 +1249,7 @@ export default function CustomersDealsPage() {
       },
       ...customColumns,
     ]
-  }, [customFieldDefs, dealTypeFilterOptions, dictionaryMaps, dictionaryOptions, isDealOverdue, loadOwnerFilterOptions, locale, ownerNames, pipelineNames, resolvedOwnerFilterOptions, t])
+  }, [customFieldDefs, dealTypeFilterOptions, dealStatusVocabulary, dictionaryMaps, dictionaryOptions, isDealOverdue, loadOwnerFilterOptions, locale, ownerNames, pipelineNames, resolvedOwnerFilterOptions, t, vocabularyError, vocabularyLoading])
 
   const { advancedFilterFields } = useAutoDiscoveredFields({ columns, customFieldDefs })
 
@@ -1312,6 +1323,9 @@ export default function CustomersDealsPage() {
     <Page>
       <PageBody>
         <DealsViewTabsRow active="list" className="mb-4" />
+        {vocabularyError ? (
+          <ErrorMessage label={t('customers.settings.dealStatusVocabulary.errorLoad', 'Failed to load deal status vocabulary.')} />
+        ) : null}
         <DealsKpiStrip
           ownerNames={ownerNames}
           stageDictionary={dictionaryMaps['pipeline-stages'] ?? {}}
@@ -1327,13 +1341,13 @@ export default function CustomersDealsPage() {
           actionsColumnAlign="center"
           title={t('customers.deals.list.title')}
           titleHeadingLevel={1}
-          actions={(
+          actions={canManageDeals ? (
             <Button asChild>
               <Link href="/backend/customers/deals/create">
                 {t('customers.deals.list.actions.new', 'New deal')}
               </Link>
             </Button>
-          )}
+          ) : undefined}
           columns={columns}
           columnChooser={{ auto: true }}
           data={rows}
@@ -1536,7 +1550,7 @@ export default function CustomersDealsPage() {
           emptyState={(
             <ListEmptyState
               entityName={t('customers.deals.entityPlural', 'deals')}
-              createHref="/backend/customers/deals/create"
+              createHref={canManageDeals ? '/backend/customers/deals/create' : undefined}
               createLabel={t('customers.deals.list.actions.new', 'New deal')}
             />
           )}
@@ -1639,6 +1653,9 @@ function mapDeal(item: Record<string, unknown>): DealRow | null {
     valueCurrency,
     probability,
     expectedCloseAt,
+    ...(typeof item.last_contacted_at === 'string' || item.last_contacted_at === null
+      ? { last_contacted_at: item.last_contacted_at }
+      : {}),
     createdAt,
     updatedAt,
     ownerUserId,
