@@ -71,7 +71,7 @@ describe('ActivityTypeEditor', () => {
     renderWithProviders(<ActivityTypeEditor title="Activity types" description="Manage activity types" />)
 
     const region = await screen.findByRole('region', { name: 'Activity types' })
-    expect(region).toHaveClass('w-full', 'min-w-0', 'max-w-full', 'overflow-x-auto')
+    expect(region).toHaveClass('w-full', 'min-w-0', 'max-w-full', 'overflow-x-auto', '[&_div:has(>table)]:overflow-visible')
     expect(region).toHaveAttribute('tabindex', '0')
     expect(within(region).getByTestId('data-table')).toHaveAttribute('data-embedded', 'true')
     expect(await within(region).findByText('meeting')).toBeInTheDocument()

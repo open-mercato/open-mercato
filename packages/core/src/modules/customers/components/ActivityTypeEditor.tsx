@@ -218,7 +218,7 @@ export function ActivityTypeEditor({ title, description }: { title: string; desc
           role="region"
           aria-label={title}
           tabIndex={0}
-          className="w-full min-w-0 max-w-full overflow-x-auto focus-visible:outline-none focus-visible:shadow-focus"
+          className="w-full min-w-0 max-w-full overflow-x-auto focus-visible:outline-none focus-visible:shadow-focus [&_div:has(>table)]:overflow-visible"
         >
           <DataTable<ScopedCalendarEventType> embedded columns={columns} data={items} isLoading={status === 'loading'}
             title={title} titleHeadingLevel={2} emptyState={t('customers.config.activityTypes.empty', 'No activity types available.')}

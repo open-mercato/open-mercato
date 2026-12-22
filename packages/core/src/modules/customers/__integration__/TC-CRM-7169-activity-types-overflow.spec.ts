@@ -1,4 +1,4 @@
-import { expect, test as base, type Page } from '@playwright/test'
+import { expect, test as base, type Locator, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
@@ -34,6 +34,11 @@ type OrgFixture = {
   tenantId: string
   organizationId: string
   headers: Record<string, string>
+}
+
+type CreatedDictionaryEntry = {
+  id: string
+  updatedAt: string | null
 }
 
 function scopeHeaders(tenantId: string, organizationId: string) {
@@ -102,51 +107,72 @@ async function assertNoPageOverflow(page: Page, sectionSelector: string) {
   expect(scrolledX, 'the customers settings page must not scroll horizontally').toBe(0)
 }
 
+async function assertKeyboardHorizontalScroll(page: Page, region: Locator) {
+  const containerState = await region.evaluate((el) => {
+    const style = window.getComputedStyle(el)
+    const tableWrapper = el.querySelector('table')?.parentElement
+    const tableWrapperOverflowX = tableWrapper ? window.getComputedStyle(tableWrapper).overflowX : null
+    el.scrollLeft = 0
+    return {
+      overflowX: style.overflowX,
+      tabIndex: el.getAttribute('tabindex'),
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      tableWrapperOverflowX,
+    }
+  })
+
+  expect(['auto', 'scroll']).toContain(containerState.overflowX)
+  expect(containerState.tabIndex).toBe('0')
+  expect(containerState.tableWrapperOverflowX).toBe('visible')
+  expect(
+    containerState.scrollWidth,
+    `expected focused region itself to own horizontal overflow (${containerState.scrollWidth} vs ${containerState.clientWidth})`,
+  ).toBeGreaterThan(containerState.clientWidth)
+
+  await region.focus()
+  const isFocused = await region.evaluate((el) => document.activeElement === el)
+  expect(isFocused, 'the named scroll region must accept keyboard focus').toBe(true)
+
+  for (let step = 0; step < 5; step += 1) {
+    await page.keyboard.press('ArrowRight')
+  }
+  await expect
+    .poll(() => region.evaluate((el) => el.scrollLeft), {
+      message: 'ArrowRight on the focused region must scroll the table horizontally',
+    })
+    .toBeGreaterThan(0)
+
+  for (let step = 0; step < 8; step += 1) {
+    await page.keyboard.press('ArrowLeft')
+  }
+  await expect
+    .poll(() => region.evaluate((el) => el.scrollLeft), {
+      message: 'ArrowLeft on the focused region must scroll back horizontally',
+    })
+    .toBe(0)
+}
+
 /**
  * #7169: ActivityTypeEditor renders <DataTable embedded /> whose inner wrapper
- * switches to `md:overflow-visible` at >= 768px. Wrapping it in a dedicated
- * `overflow-x-auto` region keeps the table scrollable inside its card at both
- * phone (390px) and desktop (1280px+) widths.
+ * switches to `md:overflow-visible` at >= 768px while keeping `overflow-x-auto`
+ * below `md`. Wrapping it in a dedicated `overflow-x-auto` region and forcing
+ * the inner table wrapper to `overflow-visible` ensures the single named,
+ * keyboard-focusable region owns horizontal scrolling at both phone (390px)
+ * and desktop (1280px+) widths.
  */
 test.describe('TC-CRM-7169: activity types table scrolls inside its card (#7169)', () => {
-  test('at 390px, the default activity types table scrolls inside its card without page overflow', async ({ page, org }) => {
+  test('at 390px, the default activity types table scrolls by keyboard inside its card without page overflow', async ({ page, org }) => {
     test.slow()
     const { region } = await openActivityTypesSettings(page, org, 390, 844)
 
     await assertNoPageOverflow(page, SECTION_SELECTOR)
-
-    const regionScroll = await region.evaluate((el) => {
-      const style = window.getComputedStyle(el)
-      return {
-        overflowX: style.overflowX,
-        tabIndex: el.getAttribute('tabindex'),
-      }
-    })
-    expect(['auto', 'scroll']).toContain(regionScroll.overflowX)
-    expect(regionScroll.tabIndex).toBe('0')
-
-    const scrollable = await region.evaluate((el) => {
-      const candidates = [el, ...Array.from(el.querySelectorAll<HTMLElement>('*'))]
-      const target = candidates.find((node) => {
-        const overflowX = window.getComputedStyle(node).overflowX
-        return (overflowX === 'auto' || overflowX === 'scroll') && node.scrollWidth > node.clientWidth
-      })
-      if (!target) return { found: false, scrollLeft: 0, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }
-      target.scrollLeft = 200
-      return {
-        found: true,
-        scrollLeft: target.scrollLeft,
-        scrollWidth: target.scrollWidth,
-        clientWidth: target.clientWidth,
-      }
-    })
-    expect(scrollable.found, `expected an overflow-x scroll container inside the card (${scrollable.scrollWidth} vs ${scrollable.clientWidth})`).toBe(true)
-    expect(scrollable.scrollLeft).toBeGreaterThan(0)
+    await assertKeyboardHorizontalScroll(page, region)
   })
 
-  test('at 1280px, custom activity types with long labels scroll inside the card region without page overflow', async ({ page, request, org }) => {
+  test('at 1280px, custom activity types with long labels scroll by keyboard inside the card region without page overflow', async ({ page, request, org }) => {
     test.slow()
-    const createdIds: string[] = []
+    const createdEntries: CreatedDictionaryEntry[] = []
 
     try {
       for (const item of CUSTOM_TYPES) {
@@ -175,47 +201,32 @@ test.describe('TC-CRM-7169: activity types table scrolls inside its card (#7169)
           },
         })
         expect(created.status(), await created.text()).toBe(201)
-        const entry = await created.json() as { id: string }
-        createdIds.push(entry.id)
+        const entry = await created.json() as { id: string; updatedAt?: string | null }
+        createdEntries.push({ id: entry.id, updatedAt: entry.updatedAt ?? null })
       }
 
       const { region } = await openActivityTypesSettings(page, org, 1280, 800)
       await expect(region.getByRole('cell', { name: CUSTOM_TYPES[0].value, exact: true })).toBeVisible({ timeout: 30_000 })
 
       await assertNoPageOverflow(page, SECTION_SELECTOR)
-
-      const regionState = await region.evaluate((el) => {
-        const style = window.getComputedStyle(el)
-        const overflow = el.scrollWidth > el.clientWidth
-        if (overflow) el.scrollLeft = 200
-        return {
-          overflowX: style.overflowX,
-          tabIndex: el.getAttribute('tabindex'),
-          scrollWidth: el.scrollWidth,
-          clientWidth: el.clientWidth,
-          scrollLeft: el.scrollLeft,
-        }
-      })
-      expect(['auto', 'scroll']).toContain(regionState.overflowX)
-      expect(regionState.tabIndex).toBe('0')
-      expect(regionState.scrollWidth).toBeGreaterThan(regionState.clientWidth)
-      expect(regionState.scrollLeft).toBeGreaterThan(0)
+      await assertKeyboardHorizontalScroll(page, region)
     } finally {
-      if (createdIds.length > 0) {
-        const current = await apiRequest(request, 'GET', DICTIONARY_PATH, { token: org.token, headers: org.headers })
-        if (current.ok()) {
-          const { items } = await current.json() as { items: Array<{ id: string; updatedAt: string | null }> }
-          for (const id of createdIds) {
-            const owned = items.find((item) => item.id === id)
-            const deleteHeaders = owned?.updatedAt ? { ...org.headers, [LOCK_HEADER]: owned.updatedAt } : org.headers
-            const deleted = await apiRequest(request, 'DELETE', `${DICTIONARY_PATH}/${id}`, {
-              token: org.token,
-              headers: deleteHeaders,
-            })
-            expect(deleted.status(), await deleted.text()).toBe(200)
+      const teardownErrors: string[] = []
+      for (const entry of createdEntries) {
+        try {
+          const deleteHeaders = entry.updatedAt ? { ...org.headers, [LOCK_HEADER]: entry.updatedAt } : org.headers
+          const deleted = await apiRequest(request, 'DELETE', `${DICTIONARY_PATH}/${entry.id}`, {
+            token: org.token,
+            headers: deleteHeaders,
+          })
+          if (deleted.status() !== 200) {
+            teardownErrors.push(`DELETE ${entry.id} failed with ${deleted.status()}: ${await deleted.text()}`)
           }
+        } catch (err) {
+          teardownErrors.push(`DELETE ${entry.id} threw: ${err instanceof Error ? err.message : String(err)}`)
         }
       }
+      expect(teardownErrors, teardownErrors.join('\n')).toEqual([])
     }
   })
 })
