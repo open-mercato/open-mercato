@@ -23,8 +23,8 @@
 | 2 | 2.5 | Join, leave, assign and messages routes with guards in the thread organization | inline | done | a8c4b215e6 |
 | 2 | 2.6 | Thread detail route with labels, assignee name and priced proposals | inline | done | db5396ab64 |
 | 3 | 3.1 | Playwright TC-ASSIST-006 staff thread actions | inline | done | cbb66643ea |
-| 3 | 3.2 | Playwright TC-ASSIST-007 thread action races | inline | done | pending |
-| 3 | 3.3 | Upgrade note fragment assisted-selling-thread-actions | inline | todo | — |
+| 3 | 3.2 | Playwright TC-ASSIST-007 thread action races | inline | done | 57ae5b1e29 |
+| 3 | 3.3 | Upgrade note fragment assisted-selling-thread-actions | inline | done | pending |
 
 ## Goal
 
