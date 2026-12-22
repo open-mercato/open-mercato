@@ -6,6 +6,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import Link from 'next/link'
 import { hasFeature, matchFeature } from '@open-mercato/shared/security/features'
 import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { FeatureDescriptor } from '@open-mercato/shared/security/aclDependencies'
 import { AclDependencyDiagnosticsPanel } from './AclDependencyDiagnosticsPanel'
 
@@ -253,8 +254,10 @@ export function AclEditor({
         const items = call.result?.items
         const details = call.ok && Array.isArray(items) ? buildRoleSummaries(items, request.names) : null
         setRoleResult({ request, details })
-      } catch {
-        if (!cancelled) setRoleResult({ request, details: null })
+      } catch (error) {
+        if (cancelled) return
+        reportTelemetryError(error, { module: 'auth', code: 'auth.assigned_roles_load_failed' })
+        setRoleResult({ request, details: null })
       }
     }
     loadRoleDetails(roleRequest)
