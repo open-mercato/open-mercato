@@ -4,6 +4,7 @@ import { headers } from 'next/headers'
 import './globals.css'
 import './theme.css'
 import '@/lib/i18n/register-dictionary-loader'
+import { serializeDictionary } from '@open-mercato/shared/lib/i18n/dictionary-payload'
 import { AppProviders } from '@/components/AppProviders'
 
 import { THEME_INIT_SCRIPT } from '@open-mercato/ui/theme/theme-init-script'
@@ -47,7 +48,7 @@ async function renderRootLayout({ children }: RootLayoutProps) {
       </head>
       <body className="antialiased" suppressHydrationWarning data-gramm="false">
         <script id="om-theme-init" nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-        <AppProviders nonce={nonce} locale={locale} dict={dict} localeLocked={localeLocked} supportedLocales={supportedLocales} noticeBarsEnabled={noticeBarsEnabled}>
+        <AppProviders nonce={nonce} locale={locale} dict={serializeDictionary(dict)} localeLocked={localeLocked} supportedLocales={supportedLocales} noticeBarsEnabled={noticeBarsEnabled}>
           {devRuntime.enabled ? <DevRuntimeReporter /> : null}
           {devRuntime.bannerEnabled ? <DevRuntimeDiagnosticsBanner /> : null}
           {children}

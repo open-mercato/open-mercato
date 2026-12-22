@@ -14,7 +14,8 @@ import { AppShell } from '@open-mercato/ui/backend/AppShell'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveSupportedLocalesForServerRender } from '@open-mercato/shared/lib/i18n/server-render'
 import { resolveForcedLocale } from '@open-mercato/shared/lib/i18n/locale'
-import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import { serializeDictionary } from '@open-mercato/shared/lib/i18n/dictionary-payload'
+import { AppI18nProvider } from '@/components/AppProviders'
 import { profilePathPrefixes } from '@open-mercato/core/modules/auth/lib/profile-sections'
 import { APP_VERSION } from '@open-mercato/shared/lib/version'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
@@ -140,7 +141,7 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
   const browserTelemetryConfig = resolveBrowserTelemetryConfig({ cookieHeader: cookieStore.toString() })
 
   return (
-    <I18nProvider locale={locale} dict={dict} localeLocked={resolveForcedLocale(process.env) !== null} supportedLocales={supportedLocales}>
+    <AppI18nProvider locale={locale} dict={serializeDictionary(dict)} localeLocked={resolveForcedLocale(process.env) !== null} supportedLocales={supportedLocales}>
       <TenantBrandStyle branding={tenantBranding} nonce={nonce} />
       <AppShell
         productName={productName}
@@ -176,7 +177,7 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
         {demoModeEnabled ? <DemoFeedbackWidget demoModeEnabled={demoModeEnabled} /> : null}
         <BrowserTelemetry config={browserTelemetryConfig} />
       </AppShell>
-    </I18nProvider>
+    </AppI18nProvider>
   )
 }
 

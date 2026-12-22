@@ -106,6 +106,7 @@ describe('RootLayout', () => {
 
     // The client bundle can read neither the app registry nor tenant config, so
     // the set has to travel down as a prop.
+    expect(appProviders?.props.dict).toEqual(['{"":{"common":"value"}}'])
     expect(appProviders?.props.supportedLocales).toEqual(['en', 'pl', 'es', 'de', 'ko'])
     expect(i18nServer.detectLocale).toHaveBeenCalledWith({
       supportedLocales: ['en', 'pl', 'es', 'de', 'ko'],

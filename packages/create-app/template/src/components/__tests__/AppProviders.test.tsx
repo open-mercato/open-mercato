@@ -4,16 +4,14 @@
 
 import '@testing-library/jest-dom'
 import { render, screen } from '@testing-library/react'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { serializeDictionary, type DictionaryPayload } from '@open-mercato/shared/lib/i18n/dictionary-payload'
 import { AppProviders } from '../AppProviders'
 
 let mockPathname = '/login'
 
 jest.mock('next/navigation', () => ({
   usePathname: () => mockPathname,
-}))
-
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  I18nProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }))
 
 jest.mock('@open-mercato/ui/theme/ThemeProvider', () => ({
@@ -53,6 +51,24 @@ jest.mock('@/components/GlobalNoticeBars', () => ({
 
 describe('AppProviders', () => {
   const localeProps = { locale: 'en', dict: { test: 'value' }, localeLocked: false, supportedLocales: ['en'] } as const
+
+  it('renders locale changes from serialized server dictionaries', () => {
+    function Greeting() {
+      const t = useT()
+      return <span>{t('extensions.test.greeting', { name: 'Ada' })}</span>
+    }
+
+    const renderGreeting = (locale: 'pl' | 'en', greeting: string) => {
+      const payload = serializeDictionary({ 'extensions.test.greeting': greeting })
+      const received: DictionaryPayload = [payload[0]]
+      return <AppProviders {...localeProps} locale={locale} dict={received} noticeBarsEnabled={false}><Greeting /></AppProviders>
+    }
+
+    const { rerender } = render(renderGreeting('pl', 'Witaj, {name}'))
+    expect(screen.getByText('Witaj, Ada')).toBeInTheDocument()
+    rerender(renderGreeting('en', 'Hello, {name}'))
+    expect(screen.getByText('Hello, Ada')).toBeInTheDocument()
+  })
 
   it('opts out of the shared footer on the redesigned login page', () => {
     render(<AppProviders {...localeProps} noticeBarsEnabled={false}>{null}</AppProviders>)

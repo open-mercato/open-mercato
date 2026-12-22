@@ -102,6 +102,7 @@ describe('Backend layout served locale set', () => {
 
     expect(tree.props).toMatchObject({
       locale: 'pl',
+      dict: ['{}'],
       supportedLocales: ['en', 'pl', 'de'],
       localeLocked: false,
     })
