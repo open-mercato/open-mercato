@@ -28,7 +28,6 @@ import {
   documentTitleSchema,
 } from '../data/validators'
 import { DOCUMENTS_ENTITY_IDS } from '../lib/constants'
-import { materializeDocumentHtml } from '../lib/collabMaterializer'
 import {
   advanceDocumentCollaborationGeneration,
   mutateDocumentContentState,
@@ -364,6 +363,7 @@ const duplicateDocumentCommand: CommandHandler<DuplicateDocumentCommandInput, Du
     assertCommandFeature(features, 'documents.create')
     assertCommandFeature(features, 'documents.edit')
 
+    const { materializeDocumentHtml } = await import('../lib/collabMaterializer')
     let copyDocument: Document | null = null
     let sourceAttachments: DocumentAttachment[] = []
     let sourceTitleForLog = ''

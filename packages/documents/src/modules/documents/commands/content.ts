@@ -14,7 +14,6 @@ import {
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { DocumentContent } from '../data/entities'
 import { documentContentPutSchema } from '../data/validators'
-import { materializeDocumentContentReplacement } from '../lib/collabMaterializer'
 import {
   advanceDocumentCollaborationGeneration,
   mutateDocumentContentState,
@@ -186,6 +185,7 @@ const replaceDocumentContentCommand: CommandHandler<
     const actorUserId = resolveDocumentsCommandActor(ctx)
     const requestEm = ctx.container.resolve('em') as EntityManager
     const em = ctx.transactionalEm ?? requestEm.fork()
+    const { materializeDocumentContentReplacement } = await import('../lib/collabMaterializer')
     let content: DocumentContent | null = null
     let before: ContentAuditSnapshot | null = null
     let writeUpdatedAt!: string

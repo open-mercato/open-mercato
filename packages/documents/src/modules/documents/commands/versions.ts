@@ -16,7 +16,6 @@ import {
   advanceDocumentCollaborationGeneration,
   mutateDocumentContentState,
 } from '../lib/contentService'
-import { materializeDocumentVersion } from '../lib/versionContent'
 import { sanitizeDocumentVersionLabel } from '../lib/versionLabels'
 import {
   assertDocumentContentResourceLimits,
@@ -386,6 +385,7 @@ const restoreVersionCommand: CommandHandler<RestoreVersionCommandInput, RestoreV
       throw new CrudHttpError(403, { error: 'Forbidden' })
     }
 
+    const { materializeDocumentVersion } = await import('../lib/versionContent')
     let currentContent: DocumentContent | null = null
     let before: ContentState | null = null
     let targetVersion: DocumentVersion | null = null

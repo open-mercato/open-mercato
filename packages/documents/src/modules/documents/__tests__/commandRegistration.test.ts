@@ -2,6 +2,10 @@ import { commandRegistry, type CommandRuntimeContext } from '@open-mercato/share
 import type { LinkCreateCommandInput } from '../commands/links'
 import '../commands'
 
+jest.mock('../lib/collabMaterializer', () => {
+  throw new Error('Document command registration loaded the collaborative editor')
+})
+
 describe('documents command registration', () => {
   it.each([
     'documents.link.create',
@@ -9,6 +13,7 @@ describe('documents command registration', () => {
     'documents.document.create',
     'documents.document.update',
     'documents.document.delete',
+    'documents.document.duplicate',
     'documents.document.instantiate',
     'documents.folder.create',
     'documents.folder.update',

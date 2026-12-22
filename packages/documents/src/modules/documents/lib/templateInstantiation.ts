@@ -8,7 +8,7 @@ import {
 import { getEntityRegistryEntry, getEntityTokenFieldNames } from './entityRegistry'
 import { isDocumentEntityRegistryModuleEnabled } from './entityRegistryAvailability.server'
 import { verifyEntityRegistrySelections } from './entityRegistry.server'
-import { materializeDocumentHtml, type MaterializedDocumentHtml } from './collabMaterializer'
+import type { MaterializedDocumentHtml } from './collabMaterializer'
 import { renderTemplateTokens, replaceBracedTemplateTokens, type TemplateRenderResult } from './templateFill'
 import {
   canonicalizeTemplatePreviewInput,
@@ -198,6 +198,7 @@ export async function prepareTemplateRender(
     })
   }
 
+  const { materializeDocumentHtml } = await import('./collabMaterializer')
   const content = materializeDocumentHtml(tokenRender.html)
   if (!content) {
     throw new CrudHttpError(400, { error: 'documents.templates.invalidContent' })
