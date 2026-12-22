@@ -90,13 +90,20 @@ export function ReserveInventoryDialog({
   const [lotId, setLotId] = React.useState('')
   const committedLotIdRef = React.useRef('')
   const lotDraftRef = React.useRef<string | null>(null)
+  const rejectedLotInputRef = React.useRef<string | null>(null)
   const commitLotId = React.useCallback((next: string) => {
     committedLotIdRef.current = next
     lotDraftRef.current = null
     setLotId(next)
   }, [])
   const trackLotDraft = React.useCallback((event: React.FormEvent<HTMLDivElement>) => {
-    if (event.target instanceof HTMLInputElement) lotDraftRef.current = event.target.value
+    if (event.target instanceof HTMLInputElement) {
+      lotDraftRef.current = event.target.value
+      if (rejectedLotInputRef.current !== null && event.target.value.trim() !== rejectedLotInputRef.current) {
+        rejectedLotInputRef.current = null
+        setFieldErrors((e) => (e.lotId ? { ...e, lotId: '' } : e))
+      }
+    }
   }, [])
   // Plain refs (not state): these caches only memoize already-resolved labels
   // for the async `resolveLabel`/`loadSuggestions` callbacks below. Mutating
@@ -121,6 +128,7 @@ export function ReserveInventoryDialog({
     setWarehouseId(initialWarehouseId)
     setCatalogVariantId(initialCatalogVariantId)
     lotLabelCacheRef.current = {}
+    rejectedLotInputRef.current = null
     commitLotId('')
     setSerialNumber('')
     setQuantity('1')
@@ -274,6 +282,7 @@ export function ReserveInventoryDialog({
           }
           if (lotLookup.status === 'found') resolvedLotId = lotLookup.lotId
           if (!resolvedLotId) {
+            rejectedLotInputRef.current = lotInput
             setFieldErrors({
               lotId: t(
                 'wms.backend.inventory.reserve.errors.lotNotFound',
@@ -418,9 +427,10 @@ export function ReserveInventoryDialog({
                 onChange={(next) => {
                   setCatalogVariantId(next.trim())
                   lotLabelCacheRef.current = {}
+                  rejectedLotInputRef.current = null
                   commitLotId('')
                   setSerialNumber('')
-                  setFieldErrors((e) => ({ ...e, catalogVariantId: '' }))
+                  setFieldErrors((e) => ({ ...e, catalogVariantId: '', lotId: '' }))
                 }}
                 loadSuggestions={loadVariantSuggestions}
                 resolveLabel={resolveVariantComboboxLabel}
@@ -486,8 +496,12 @@ export function ReserveInventoryDialog({
                   <ComboboxInput
                     value={lotId}
                     onChange={(next) => {
-                      commitLotId(next.trim())
-                      setFieldErrors((e) => ({ ...e, lotId: '' }))
+                      const trimmed = next.trim()
+                      commitLotId(trimmed)
+                      if (trimmed !== rejectedLotInputRef.current) {
+                        rejectedLotInputRef.current = null
+                        setFieldErrors((e) => (e.lotId ? { ...e, lotId: '' } : e))
+                      }
                     }}
                     loadSuggestions={loadLotSuggestions}
                     resolveLabel={resolveLotComboboxLabel}

@@ -447,6 +447,45 @@ describe('ReserveInventoryDialog', () => {
     expect(mockRunMutation).not.toHaveBeenCalled()
   })
 
+  it('keeps the lot field error visible when a delayed blur commit fires for the same unknown text', async () => {
+    mockedLookupLotIdByNumber.mockResolvedValue({ status: 'not_found' })
+
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    fireEvent.input(screen.getByLabelText('uncommitted Any lot (system selects)…'), {
+      target: { value: 'LOT-MISSING' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    expect(
+      await screen.findByText('No lot with this number exists for the selected variant.'),
+    ).toBeTruthy()
+
+    // Simulate ComboboxInput's delayed blur commit firing after validation already failed
+    fireEvent.change(screen.getByPlaceholderText('Any lot (system selects)…'), {
+      target: { value: 'LOT-MISSING' },
+    })
+    expect(
+      screen.getByText('No lot with this number exists for the selected variant.'),
+    ).toBeTruthy()
+
+    // Editing to a different value clears the error
+    fireEvent.change(screen.getByPlaceholderText('Any lot (system selects)…'), {
+      target: { value: 'LOT-B' },
+    })
+    expect(
+      screen.queryByText('No lot with this number exists for the selected variant.'),
+    ).toBeNull()
+  })
+
   it('reports a failed lot lookup as a reservation failure instead of a missing lot', async () => {
     const failedResponse = new Response(null, { status: 500 })
     mockedLookupLotIdByNumber.mockResolvedValue({ status: 'failed', response: failedResponse })

@@ -279,9 +279,14 @@ test.describe('TC-WMS-12676: Reserve dialog typed lot number', () => {
         await lotInput.press('Tab')
 
         await dialog.getByRole('button', { name: /^Reserve/ }).click()
-        await expect(
-          dialog.getByText('No lot with this number exists for the selected variant.'),
-        ).toBeVisible()
+        const notFoundError = dialog.getByText(
+          'No lot with this number exists for the selected variant.',
+        )
+        await expect(notFoundError).toBeVisible()
+        // Wait past ComboboxInput's blur-close commit timer (250–1000ms) so a delayed
+        // commit of the same rejected text cannot erase the inline validation error.
+        await page.waitForTimeout(1200)
+        await expect(notFoundError).toBeVisible()
         await expect(dialog).toBeVisible()
         expect(reserveRequests).toEqual([])
       } finally {
