@@ -14,6 +14,14 @@ it('keeps the incomplete submission on page two in the evidence used by the map 
   expect(call.mock.calls[1][0]).toContain('statementId=dds&sortField=id&sortDir=asc&page=2')
 })
 
+it('counts all locally loaded rows even when the API caps its page count', async () => {
+  const items = Array.from({ length: 100 }, (_, id) => ({ id }))
+  call.mockResolvedValueOnce({ ok: true, result: { items, totalPages: 1, totalIsCapped: true } })
+    .mockResolvedValueOnce({ ok: true, result: { items: [{ id: 100 }], totalPages: 1, totalIsCapped: true } })
+  expect(await loadStatementEvidence('dds')).toHaveLength(101)
+  expect(call).toHaveBeenCalledTimes(2)
+})
+
 it.each(['plots', 'product-mappings'] as const)('loads 200 distinct %s in bounded batches', async (path) => {
   const ids = Array.from({ length: 200 }, (_, id) => String(id))
   call.mockImplementation(async (url: string) => ({

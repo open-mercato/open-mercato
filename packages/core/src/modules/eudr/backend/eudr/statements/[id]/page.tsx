@@ -677,6 +677,8 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
               page: evidencePage,
               pageSize: 100,
               total: submissionRows.length,
+              // loadStatementEvidence drains capped pages before publishing rows.
+              totalIsCapped: false,
               totalPages: Math.max(1, Math.ceil(submissionRows.length / 100)),
               onPageChange: setEvidencePage,
             }}
