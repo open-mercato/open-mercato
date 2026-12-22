@@ -29,8 +29,8 @@
 | 2 | 2.4 | RL-62: a same-holder lock with a different purpose switches it after fresh checks | inline | done | 0ddedb56c0 |
 | 2 | 2.5 | Live `CartView.approval`, `approvalRequest`, `awaitingApprovalSince`; admin list filter and detail | inline | done | 1c4de4d685 |
 | 3 | 3.1 | Real-PostgreSQL suites: request approval, lifecycle, sweeps, LOCK-07 switch | inline | done | c4657532b8 |
-| 3 | 3.2 | Playwright TC-CART-APR-03-11 and the BIND-01 request-approval row | inline | done | (this) |
-| 3 | 3.3 | Module AGENTS.md, module-dependencies docs page, upgrade note | inline | todo | — |
+| 3 | 3.2 | Playwright TC-CART-APR-03-11 and the BIND-01 request-approval row | inline | done | 03c1975f3b |
+| 3 | 3.3 | Module AGENTS.md, module-dependencies docs page, upgrade note | inline | done | (this) |
 
 `Exec` is `inline` for every Step: the run is itself a delegated session and the Steps share `lib/approvalGate.ts`, `lib/approvalLifecycle.ts`, `commands/lock.ts` and the race harness.
 
