@@ -154,6 +154,12 @@ test('HIER-UI-002 preserves, changes and clears a parent, and reports a cycle in
 
   await page.goto(`${detailPath(initial.id)}?tab=hierarchy`)
   await expect(page.getByText('This company has no parent or child companies.')).toBeVisible()
+  await page.getByRole('button', { name: 'Set parent company' }).press('Enter')
+  const search = page.getByRole('combobox', { name: 'Parent company' })
+  await expect(search).toBeFocused()
+  await search.press('Escape')
+  await expect(parentTrigger(page)).toBeFocused()
+  expect(await companies.parentOf(initial)).toBeNull()
 
   await page.goto(detailPath(child.id))
   await revealField(page, 'Business profile', parentTrigger(page))

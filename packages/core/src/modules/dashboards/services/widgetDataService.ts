@@ -53,8 +53,11 @@ import {
   isSafeIdentifier,
   readOwnProperty,
 } from '../lib/identifiers'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featurePolicy'
 import type { AnalyticsRegistry } from './analyticsRegistry'
 import type { BaseCurrencyResolver } from '../lib/optionalBaseCurrency'
+import { resolveEntityApprovedOrganizationScope } from '../lib/widgetDataBatch'
 import { compileRowAccessPredicatePositional, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 
 const logger = createLogger('dashboards').child({ component: 'widget-data-service' })
@@ -76,6 +79,17 @@ export class WidgetDataValidationError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'WidgetDataValidationError'
+  }
+}
+
+/**
+ * Raised when the caller does not hold the target entity type's required RBAC features.
+ * Enforced inside `WidgetDataService.fetchWidgetData()` before cache reads and SQL execution.
+ */
+export class WidgetDataForbiddenError extends Error {
+  constructor(message = 'Forbidden') {
+    super(message)
+    this.name = 'WidgetDataForbiddenError'
   }
 }
 
@@ -315,6 +329,18 @@ export function buildWidgetDataCachePartitionKey(input: {
     .slice(0, 16)
 }
 
+export type WidgetDataFeatureAccess =
+  | {
+      /** Checks whether the caller holds every feature in `features` (must respect RBAC wildcard matching and overrides). */
+      checkFeatures: (features: string[]) => boolean | Promise<boolean>
+    }
+  | {
+      /** Enforces entity `requiredFeatures` (including legacy feature sets and multi-org narrowing) via `rbacService`. */
+      rbacService: Pick<RbacService, 'userHasAllFeatures'> & Partial<Pick<RbacService, 'resolveFeatureOrganizationAccess'>>
+      subject: string
+      rbacOrganizationId?: string | null
+    }
+
 export type WidgetDataServiceOptions = {
   em: EntityManager
   scope: WidgetDataScope
@@ -322,6 +348,12 @@ export type WidgetDataServiceOptions = {
   cache?: CacheStrategy
   baseCurrencyResolver?: BaseCurrencyResolver
   recordAccess?: RecordReadGuard
+  /**
+   * Optional entity-level RBAC enforcement executed inside `fetchWidgetData()` before
+   * cache reads, record-access hooks, and SQL execution. Omitting this preserves
+   * backward compatibility for trusted internal callers that enforce access elsewhere.
+   */
+  featureAccess?: WidgetDataFeatureAccess
 }
 
 export class WidgetDataService {
@@ -332,6 +364,7 @@ export class WidgetDataService {
   private baseCurrencyResolver?: BaseCurrencyResolver
   private baseCurrencyPromise?: Promise<string | null>
   private recordAccess?: RecordReadGuard
+  private featureAccess?: WidgetDataFeatureAccess
 
   constructor(options: WidgetDataServiceOptions) {
     this.em = options.em
@@ -340,6 +373,76 @@ export class WidgetDataService {
     this.cache = options.cache
     this.baseCurrencyResolver = options.baseCurrencyResolver
     this.recordAccess = options.recordAccess
+    this.featureAccess = options.featureAccess
+  }
+
+  private async assertEntityFeatureAccess(entityType: string): Promise<WidgetDataScope> {
+    const featureAccess = this.featureAccess
+    if (!featureAccess) return this.scope
+
+    const requiredFeatures = this.registry.getRequiredFeatures(entityType)
+    if (!requiredFeatures) {
+      throw new WidgetDataForbiddenError()
+    }
+    if (requiredFeatures.length === 0) {
+      return this.scope
+    }
+
+    const legacyFeatureSets = this.registry.getLegacyRequiredFeatures?.(entityType)
+
+    if ('checkFeatures' in featureAccess) {
+      if (typeof featureAccess.checkFeatures !== 'function') {
+        throw new WidgetDataForbiddenError()
+      }
+      if (Array.isArray(this.scope.organizationIds) && this.scope.organizationIds.length === 0) {
+        throw new WidgetDataForbiddenError()
+      }
+      const allowed = await checkFeatureSetsWithLegacy(
+        requiredFeatures,
+        legacyFeatureSets,
+        (features) => featureAccess.checkFeatures(features),
+      )
+      if (!allowed) {
+        throw new WidgetDataForbiddenError()
+      }
+      return this.scope
+    }
+
+    if (!featureAccess.rbacService || typeof featureAccess.rbacService.userHasAllFeatures !== 'function') {
+      throw new WidgetDataForbiddenError()
+    }
+    if (typeof featureAccess.subject !== 'string' || !featureAccess.subject.trim()) {
+      throw new WidgetDataForbiddenError()
+    }
+    if (typeof this.scope.tenantId !== 'string' || !this.scope.tenantId.trim()) {
+      throw new WidgetDataForbiddenError()
+    }
+
+    const rbacOrganizationId =
+      featureAccess.rbacOrganizationId !== undefined
+        ? featureAccess.rbacOrganizationId
+        : this.resolveOrganizationId()
+    const entityOrgAccess = await resolveEntityApprovedOrganizationScope({
+      em: this.em,
+      rbacService: featureAccess.rbacService,
+      subject: featureAccess.subject,
+      tenantId: this.scope.tenantId,
+      organizationIds: this.scope.organizationIds,
+      rbacOrganizationId,
+      requiredFeatures,
+      legacyFeatureSets,
+    })
+    if (!entityOrgAccess.allowed) {
+      throw new WidgetDataForbiddenError()
+    }
+
+    const sameOrgs =
+      entityOrgAccess.organizationIds === this.scope.organizationIds
+      || (Array.isArray(entityOrgAccess.organizationIds)
+        && Array.isArray(this.scope.organizationIds)
+        && entityOrgAccess.organizationIds.length === this.scope.organizationIds.length
+        && entityOrgAccess.organizationIds.every((id, index) => id === this.scope.organizationIds?.[index]))
+    return sameOrgs ? this.scope : { ...this.scope, organizationIds: entityOrgAccess.organizationIds }
   }
 
   private resolveRecordEntityId(entityType: string): string | null {
@@ -385,14 +488,14 @@ export class WidgetDataService {
     return this.recordAccess?.isActive ? undefined : this.cache
   }
 
-  private buildCacheKey(request: WidgetDataRequest): string {
+  private buildCacheKey(request: WidgetDataRequest, scope: WidgetDataScope = this.scope): string {
     const hash = createHash('sha256')
     const cacheScope = {
-      tenantId: this.scope.tenantId,
-      organizationIds: this.scope.organizationIds,
-      actorUserId: this.scope.actorUserId ?? null,
-      cachePartitionKey: this.scope.cachePartitionKey ?? null,
-      weekStartsOn: this.scope.weekStartsOn,
+      tenantId: scope.tenantId,
+      organizationIds: scope.organizationIds,
+      actorUserId: scope.actorUserId ?? null,
+      cachePartitionKey: scope.cachePartitionKey ?? null,
+      weekStartsOn: scope.weekStartsOn,
     }
     hash.update(JSON.stringify({ request, scope: cacheScope }))
     return `widget-data:v4:${hash.digest('hex').slice(0, 16)}`
@@ -415,6 +518,12 @@ export class WidgetDataService {
   }
 
   async fetchWidgetData(requested: WidgetDataRequest): Promise<WidgetDataResponse> {
+    if (!this.registry.isValidEntityType(requested.entityType)) {
+      throw new WidgetDataValidationError(`Invalid entity type: ${requested.entityType}`)
+    }
+
+    const scope = await this.assertEntityFeatureAccess(requested.entityType)
+
     this.validateRequest(requested)
 
     const request = await this.applyRecordAccess(requested)
@@ -429,7 +538,7 @@ export class WidgetDataService {
 
     const cache = this.resolveCache()
     if (cache) {
-      const cacheKey = this.buildCacheKey(request)
+      const cacheKey = this.buildCacheKey(request, scope)
       try {
         const cached = await cache.get(cacheKey)
         if (cached && typeof cached === 'object' && 'value' in (cached as object)) {
@@ -445,7 +554,7 @@ export class WidgetDataService {
 
     if (request.dateRange) {
       dateRangeResolved = isPresetDateRange(request.dateRange)
-        ? resolveDateRange(request.dateRange.preset, now, { weekStartsOn: this.scope.weekStartsOn })
+        ? resolveDateRange(request.dateRange.preset, now, { weekStartsOn: scope.weekStartsOn })
         : resolveCustomDateRange(request.dateRange.from, request.dateRange.to)
       if (request.comparison) {
         if (request.comparison.type === 'previous_year') {
@@ -464,11 +573,11 @@ export class WidgetDataService {
       shouldFetchComparison && comparisonRange ? [dateRangeResolved, comparisonRange] : [dateRangeResolved]
 
     const [mainResult, comparisonResult, currency] = await Promise.all([
-      this.executeQuery(request, declared.conditions, dateRangeResolved),
+      this.executeQuery(request, declared.conditions, dateRangeResolved, scope),
       shouldFetchComparison && comparisonRange
-        ? this.executeQuery(request, declared.conditions, comparisonRange)
+        ? this.executeQuery(request, declared.conditions, comparisonRange, scope)
         : Promise.resolve(undefined),
-      this.resolveCurrencyLabel(request, declared.conditions, aggregatedRanges),
+      this.resolveCurrencyLabel(request, declared.conditions, aggregatedRanges, scope),
     ])
 
     const response: WidgetDataResponse = {
@@ -495,7 +604,7 @@ export class WidgetDataService {
     }
 
     if (cache && !hasRoutedReadsInScope()) {
-      const cacheKey = this.buildCacheKey(request)
+      const cacheKey = this.buildCacheKey(request, scope)
       const tags = this.getCacheTags(request.entityType)
       try {
         await cache.set(cacheKey, response, { ttl: WIDGET_DATA_CACHE_TTL, tags })
@@ -526,13 +635,14 @@ export class WidgetDataService {
     request: WidgetDataRequest,
     declaredConditions: DeclaredCondition[],
     aggregatedRanges: Array<{ start: Date; end: Date } | undefined>,
+    scope: WidgetDataScope = this.scope,
   ): Promise<string | null> {
-    const baseCurrency = await this.resolveBaseCurrency()
+    const baseCurrency = await this.resolveBaseCurrency(scope)
     if (!baseCurrency) return null
 
     try {
       for (const range of aggregatedRanges) {
-        const uniform = await this.rowsShareCurrency(request, declaredConditions, range, baseCurrency)
+        const uniform = await this.rowsShareCurrency(request, declaredConditions, range, baseCurrency, scope)
         if (!uniform) return null
       }
       return baseCurrency
@@ -558,6 +668,7 @@ export class WidgetDataService {
     declaredConditions: DeclaredCondition[],
     dateRange: { start: Date; end: Date } | undefined,
     expectedCode: string,
+    scope: WidgetDataScope = this.scope,
   ): Promise<boolean> {
     const query = buildDistinctCurrencyQuery({
       entityType: request.entityType,
@@ -565,7 +676,7 @@ export class WidgetDataService {
       filters: request.filters,
       declaredConditions,
       authorizationPredicate: request.authorizationPredicate,
-      scope: this.scope,
+      scope,
       registry: this.registry,
     })
 
@@ -593,17 +704,20 @@ export class WidgetDataService {
    * base currency, or an unavailable currencies module all resolve to `null`, and the
    * widgets then render unlabelled numbers rather than a wrong currency.
    */
-  private resolveBaseCurrency(): Promise<string | null> {
-    if (!this.baseCurrencyPromise) {
-      const organizationIds = [...new Set(this.scope.organizationIds ?? [])]
+  private resolveBaseCurrency(scope: WidgetDataScope = this.scope): Promise<string | null> {
+    const resolve = () => {
+      const organizationIds = [...new Set(scope.organizationIds ?? [])]
       if (!this.baseCurrencyResolver || organizationIds.length === 0) {
-        this.baseCurrencyPromise = Promise.resolve(null)
-      } else {
-        this.baseCurrencyPromise = this.baseCurrencyResolver
-          .resolveBaseCurrency({ tenantId: this.scope.tenantId, organizationIds })
-          .then((result) => result.status === 'resolved' ? result.code : null)
-          .catch(() => null)
+        return Promise.resolve(null)
       }
+      return this.baseCurrencyResolver
+        .resolveBaseCurrency({ tenantId: scope.tenantId, organizationIds })
+        .then((result) => result.status === 'resolved' ? result.code : null)
+        .catch(() => null)
+    }
+    if (scope !== this.scope) return resolve()
+    if (!this.baseCurrencyPromise) {
+      this.baseCurrencyPromise = resolve()
     }
     return this.baseCurrencyPromise
   }
@@ -711,11 +825,12 @@ export class WidgetDataService {
     request: WidgetDataRequest,
     declaredConditions: DeclaredCondition[],
     dateRange?: { start: Date; end: Date },
+    scope: WidgetDataScope = this.scope,
   ): Promise<WidgetQueryResult> {
     if (request.groupBy) {
-      const encryptedSource = await this.resolveEncryptedGroupSource(request.entityType, request.groupBy)
+      const encryptedSource = await this.resolveEncryptedGroupSource(request.entityType, request.groupBy, scope)
       if (encryptedSource) {
-        return this.executeEncryptedGroupQuery(request, declaredConditions, request.groupBy, encryptedSource, dateRange)
+        return this.executeEncryptedGroupQuery(request, declaredConditions, request.groupBy, encryptedSource, dateRange, scope)
       }
     }
 
@@ -723,12 +838,12 @@ export class WidgetDataService {
       entityType: request.entityType,
       metric: request.metric,
       groupBy: request.groupBy,
-      weekStartsOn: this.scope.weekStartsOn,
+      weekStartsOn: scope.weekStartsOn,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
       declaredConditions,
       authorizationPredicate: request.authorizationPredicate,
-      scope: this.scope,
+      scope,
       registry: this.registry,
     })
 
@@ -745,7 +860,7 @@ export class WidgetDataService {
         value: row.value !== null ? Number(row.value) : null,
       }))
 
-      return this.finishGroupedQuery(request, declaredConditions, request.groupBy, data, dateRange)
+      return this.finishGroupedQuery(request, declaredConditions, request.groupBy, data, dateRange, scope)
     }
 
     const singleValue = results[0]?.value !== undefined ? Number(results[0].value) : null
@@ -760,6 +875,7 @@ export class WidgetDataService {
   private async resolveEncryptedGroupSource(
     entityType: string,
     groupBy: NonNullable<WidgetDataRequest['groupBy']>,
+    scope: WidgetDataScope = this.scope,
   ): Promise<EncryptedGroupSource | null> {
     // Encryption is not configured for this deployment, so no column can hold ciphertext and the
     // database may group the source directly.
@@ -783,14 +899,14 @@ export class WidgetDataService {
       )
     }
 
-    const organizationId = this.resolveOrganizationId()
+    const organizationId = this.resolveOrganizationId(scope)
     let encryptedFields: string[]
     try {
       // Deliberately independent of KMS health: the map describes how the rows were written, and
       // an unhealthy KMS must not be read as "this column is plaintext" (#4622).
       encryptedFields = await encryptionService.getEncryptedFieldNames(
         entityId,
-        this.scope.tenantId,
+        scope.tenantId,
         organizationId,
         { ignoreRuntimeHealth: true },
       )
@@ -828,6 +944,7 @@ export class WidgetDataService {
     groupBy: NonNullable<WidgetDataRequest['groupBy']>,
     source: EncryptedGroupSource,
     dateRange?: { start: Date; end: Date },
+    scope: WidgetDataScope = this.scope,
   ): Promise<WidgetQueryResult> {
     const query = buildGroupSourceRowsQuery({
       entityType: request.entityType,
@@ -836,7 +953,7 @@ export class WidgetDataService {
       filters: request.filters,
       declaredConditions,
       authorizationPredicate: request.authorizationPredicate,
-      scope: this.scope,
+      scope,
       registry: this.registry,
       groupColumn: source.dbColumn,
       rowLimit: ENCRYPTED_GROUP_SCAN_LIMIT,
@@ -858,7 +975,7 @@ export class WidgetDataService {
     const encryptionService = resolveTenantEncryptionService(this.em)
     let deks: TenantDek[] = []
     try {
-      deks = encryptionService ? await encryptionService.getReadDeks(this.scope.tenantId) : []
+      deks = encryptionService ? await encryptionService.getReadDeks(scope.tenantId) : []
     } catch (err) {
       logger.error('Failed to resolve the tenant DEK for widget grouping', { err, entityId: source.entityId })
       deks = []
@@ -910,7 +1027,7 @@ export class WidgetDataService {
           : compareWidgetDataItemsByValueDesc,
       )
 
-    return this.finishGroupedQuery(request, declaredConditions, groupBy, data, dateRange)
+    return this.finishGroupedQuery(request, declaredConditions, groupBy, data, dateRange, scope)
   }
 
   private async finishGroupedQuery(
@@ -919,19 +1036,20 @@ export class WidgetDataService {
     groupBy: NonNullable<WidgetDataRequest['groupBy']>,
     buckets: WidgetDataItem[],
     dateRange?: { start: Date; end: Date },
+    scope: WidgetDataScope = this.scope,
   ): Promise<WidgetQueryResult> {
     const calendarRange = Boolean(groupBy.granularity && dateRange && request.dateRange?.field === groupBy.field)
     const limit = resolveWidgetGroupLimit(groupBy.limit, calendarRange)
     const truncated = groupBy.limit === undefined && buckets.length > limit
     const visible = buckets.slice(0, limit)
     const labelled = groupBy.resolveLabels
-      ? await this.resolveGroupLabels(visible, request.entityType, groupBy.field)
+      ? await this.resolveGroupLabels(visible, request.entityType, groupBy.field, scope)
       : visible
     const data = groupBy.sort?.by === 'label' && !this.isTimeSeriesGroup(request)
       ? sortGroupsByLabel(labelled, groupBy.sort.direction)
       : labelled
     const value = truncated
-      ? (await this.executeQuery({ ...request, groupBy: undefined }, declaredConditions, dateRange)).value
+      ? (await this.executeQuery({ ...request, groupBy: undefined }, declaredConditions, dateRange, scope)).value
       : visible.reduce((sum, item) => sum + (item.value ?? 0), 0)
     return { value, data, ...(truncated ? { truncated } : {}) }
   }
@@ -970,6 +1088,7 @@ export class WidgetDataService {
     data: WidgetDataItem[],
     entityType: string,
     groupByField: string,
+    scope: WidgetDataScope = this.scope,
   ): Promise<WidgetDataItem[]> {
     const config = this.registry.getLabelResolverConfig(entityType, groupByField)
 
@@ -1007,7 +1126,7 @@ export class WidgetDataService {
       ? null
       : assertSafeIdentifier(fallbackColumnRaw, 'fallback label column')
     const scopeToOrganizations = readOwnProperty(config, 'tenantScoped') !== true
-      && Boolean(this.scope.organizationIds && this.scope.organizationIds.length > 0)
+      && Boolean(scope.organizationIds && scope.organizationIds.length > 0)
 
     const meta = this.resolveEntityMetadata(table)
     const idProp = meta ? this.resolveEntityPropertyName(meta, idColumn) : null
@@ -1024,10 +1143,10 @@ export class WidgetDataService {
     if (meta && idProp && labelProp && tenantProp && entityName) {
       const where: Record<string, unknown> = {
         [idProp]: { $in: uniqueIds },
-        [tenantProp]: this.scope.tenantId,
+        [tenantProp]: scope.tenantId,
       }
       if (organizationProp && scopeToOrganizations) {
-        where[organizationProp] = { $in: this.scope.organizationIds }
+        where[organizationProp] = { $in: scope.organizationIds }
       }
 
       try {
@@ -1036,11 +1155,11 @@ export class WidgetDataService {
           entityName,
           where,
           { fields: [idProp, labelProp, fallbackProp, tenantProp, organizationProp].filter(Boolean) },
-          { tenantId: this.scope.tenantId, organizationId: this.resolveOrganizationId() },
+          { tenantId: scope.tenantId, organizationId: this.resolveOrganizationId(scope) },
         )
 
         const encryptionService = resolveTenantEncryptionService(this.em as any)
-        const deks = isEncryptedReadEnabled(encryptionService) ? await encryptionService.getReadDeks(this.scope.tenantId) : []
+        const deks = isEncryptedReadEnabled(encryptionService) ? await encryptionService.getReadDeks(scope.tenantId) : []
         let hasEncryptedLabels = false
         let hasDecryptedLabels = false
 
@@ -1084,11 +1203,11 @@ export class WidgetDataService {
     }
 
     const clauses = [`"${idColumn}" = ANY(?::uuid[])`, 'tenant_id = ?']
-    const params: unknown[] = [`{${uniqueIds.join(',')}}`, this.scope.tenantId]
+    const params: unknown[] = [`{${uniqueIds.join(',')}}`, scope.tenantId]
 
     if (scopeToOrganizations) {
       clauses.push('organization_id = ANY(?::uuid[])')
-      params.push(`{${(this.scope.organizationIds ?? []).join(',')}}`)
+      params.push(`{${(scope.organizationIds ?? []).join(',')}}`)
     }
 
     const fallbackSelect = fallbackColumn ? `, "${fallbackColumn}" as fallback_label` : ''
@@ -1100,8 +1219,8 @@ export class WidgetDataService {
       const labelRows = await this.em.getConnection('read').execute(sql, params)
       const entityId = this.resolveEntityId(meta)
       const encryptionService = resolveTenantEncryptionService(this.em as any)
-      const organizationId = this.resolveOrganizationId()
-      const deks = isEncryptedReadEnabled(encryptionService) ? await encryptionService.getReadDeks(this.scope.tenantId) : []
+      const organizationId = this.resolveOrganizationId(scope)
+      const deks = isEncryptedReadEnabled(encryptionService) ? await encryptionService.getReadDeks(scope.tenantId) : []
 
       const readColumn = async (column: string, raw: string | null | undefined, rowOrgId: string | null): Promise<string | null> => {
         let value = raw ?? null
@@ -1109,7 +1228,7 @@ export class WidgetDataService {
           const decrypted = await encryptionService.decryptEntityPayload(
             entityId,
             { [column]: value },
-            this.scope.tenantId,
+            scope.tenantId,
             rowOrgId,
           )
           const resolved = decrypted[column]
@@ -1152,9 +1271,9 @@ export class WidgetDataService {
     }
   }
 
-  private resolveOrganizationId(): string | null {
-    if (!this.scope.organizationIds || this.scope.organizationIds.length !== 1) return null
-    return this.scope.organizationIds[0] ?? null
+  private resolveOrganizationId(scope: WidgetDataScope = this.scope): string | null {
+    if (!scope.organizationIds || scope.organizationIds.length !== 1) return null
+    return scope.organizationIds[0] ?? null
   }
 
   private resolveEntityMetadata(tableName: string): Record<string, any> | null {
@@ -1223,6 +1342,7 @@ export function createWidgetDataService(
   cache?: CacheStrategy,
   baseCurrencyResolver?: BaseCurrencyResolver,
   recordAccess?: RecordReadGuard,
+  featureAccess?: WidgetDataFeatureAccess,
 ): WidgetDataService {
-  return new WidgetDataService({ em, scope, registry, cache, baseCurrencyResolver, recordAccess })
+  return new WidgetDataService({ em, scope, registry, cache, baseCurrencyResolver, recordAccess, featureAccess })
 }

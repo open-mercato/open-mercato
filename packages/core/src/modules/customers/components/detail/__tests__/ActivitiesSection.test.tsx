@@ -567,6 +567,24 @@ describe('Customer ActivitiesSection wrapper', () => {
 
       expect(onDataRefresh).toHaveBeenCalledTimes(1)
     })
+
+    it('hands the guarded mutation runner to the timeline for the email summary toggle', async () => {
+      const runGuardedMutation = jest.fn(async (operation: () => Promise<unknown>) => operation())
+      await renderSection({ runGuardedMutation })
+
+      await waitFor(() => {
+        const timelineProps = activityTimelineMock.mock.calls.at(-1)?.[0] as { runMutation?: unknown } | undefined
+        expect(timelineProps?.runMutation).toBe(runGuardedMutation)
+      })
+    })
+
+    it('leaves the timeline without a runner in read-only contexts that provide none', async () => {
+      await renderSection({})
+
+      await waitFor(() => expect(activityTimelineMock).toHaveBeenCalled())
+      const timelineProps = activityTimelineMock.mock.calls.at(-1)?.[0] as { runMutation?: unknown }
+      expect(timelineProps.runMutation).toBeUndefined()
+    })
   })
 
   it('deletes an activity after confirmation with the optimistic-lock header', async () => {

@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { AgentRun, AgentSpan } from '../../data/entities'
+import { AGENT_RUN_ACTIVE_STATUSES, AgentRun, AgentSpan } from '../../data/entities'
 import { costMicrosToColumns, type CostCurrencyResolver } from './costMoney'
 import { GEN_AI_ATTRIBUTES } from '../trace/genAiAttributes'
 import { computeRunCost } from './runCost'
@@ -54,7 +54,7 @@ export function requestsFromSpans(spans: Array<{ attributes?: Record<string, unk
 }
 
 export async function recomputeRunCosts(em: EntityManager, options: RecomputeOptions = {}): Promise<RecomputeSummary> {
-  const where: Record<string, unknown> = { deletedAt: null, status: { $ne: 'running' } }
+  const where: Record<string, unknown> = { deletedAt: null, status: { $nin: [...AGENT_RUN_ACTIVE_STATUSES] } }
   if (options.tenantId) where.tenantId = options.tenantId
   if (options.organizationId) where.organizationId = options.organizationId
   if (options.since) where.createdAt = { $gte: options.since }
