@@ -1,5 +1,7 @@
 # CRM company enrichment
 
+> ⚠️ Superseded by `.ai/specs/2026-12-09-company-registry-lookup.md` (2026-12-16) — sections: Architecture (provider registry and descriptor contract, core-owned provider seam), API Contracts (`GET /api/customers/company-data-providers`). Current state: see the new spec.
+
 ## 📝 TLDR
 
 Let a company manager fetch provider suggestions for a saved identifier, inspect a field-by-field diff and explicitly apply selected changes. This optional capability of [issue #7700](https://github.com/open-mercato/open-mercato/issues/7700) builds on [company identifiers](2026-10-22-crm-company-identifiers.md), while manual identifiers remain usable without it. Core owns the provider seam and transactional preview/apply flow; provider packages own external services.
