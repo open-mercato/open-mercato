@@ -275,4 +275,17 @@ describe('SCIM authority boundaries', () => {
     ], scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
     expect(em.flush).not.toHaveBeenCalled()
   })
+
+  it('refuses linking or patching an existing user holding a reserved internal email via SCIM (#13873)', async () => {
+    const { service, scope, user, em } = fixture({ existingUser: true, existingIdentity: true })
+    user.email = 'system+communication_channels@tenant-1.local'
+    await expect(service.createUser({
+      userName: 'normal-new@example.com',
+      externalId: 'staff-id',
+    }, scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
+    await expect(service.patchUser('identity-1', [
+      { op: 'replace', path: 'displayName', value: 'Changed' },
+    ], scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
 })

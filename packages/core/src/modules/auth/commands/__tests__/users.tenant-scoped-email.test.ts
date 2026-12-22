@@ -78,6 +78,8 @@ function buildContext() {
         case 'rbacService': return {
           invalidateUserCache: jest.fn(async () => {}),
           loadAcl: jest.fn(async () => ({ isSuperAdmin: false, features: [], organizations: null })),
+          loadAclWithEntityManager: jest.fn(async () => ({ isSuperAdmin: true, features: ['*'], organizations: null })),
+          userHasAllFeaturesWithEntityManager: jest.fn(async () => true),
         }
         case 'cache': return { deleteByTags: jest.fn(async () => {}) }
         case 'notificationService': return { create: jest.fn(async () => ({})) }
@@ -221,5 +223,82 @@ describe('auth.users.update — email uniqueness is scoped to the user tenant (#
       id: targetUserId,
       email: reservedEmail,
     }, ctx)).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('refuses restoring a reserved internal email on auth.users.update undo (#13873)', async () => {
+    const { ctx } = buildContext()
+    const undo = handler.undo
+    expect(undo).toBeDefined()
+
+    await expect(undo!({
+      input: { id: targetUserId, email: 'normal@example.com' },
+      ctx,
+      logEntry: {
+        commandPayload: {
+          undo: {
+            before: {
+              id: targetUserId,
+              email: `system+communication_channels@${tenantId}.local`,
+              organizationId: orgId,
+              tenantId,
+              name: 'Squatter',
+              isConfirmed: true,
+              timezone: null,
+              roles: [],
+              acls: [],
+            },
+          },
+        },
+      },
+    } as any)).rejects.toMatchObject({ status: 400 })
+  })
+})
+
+describe('auth.users.delete undo — reserved email protection (#13873)', () => {
+  const deleteHandler = commandRegistry.get<Record<string, unknown>, User>('auth.users.delete') as CommandHandler<Record<string, unknown>, User>
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('refuses resurrecting a deleted human user with a reserved internal email on undo', async () => {
+    const { ctx, em, dataEngine } = buildContext()
+    em.transactional = jest.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb(em))
+    ctx.auth = { ...ctx.auth, isSuperAdmin: true } as any
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === User) return null
+      return { id: orgId, tenant: { id: tenantId }, deletedAt: null }
+    })
+
+    const undo = deleteHandler.undo
+    expect(undo).toBeDefined()
+
+    await expect(undo!({
+      input: { query: { id: targetUserId } },
+      ctx,
+      logEntry: {
+        id: 'log-1',
+        tenantId,
+        organizationId: orgId,
+        actorUserId: ctx.auth?.sub,
+        commandPayload: {
+          undo: {
+            before: {
+              id: targetUserId,
+              email: `system+communication_channels@${tenantId}.local`,
+              organizationId: orgId,
+              tenantId,
+              name: 'Squatter',
+              isConfirmed: true,
+              timezone: null,
+              roles: [],
+              acls: [],
+            },
+          },
+        },
+      },
+    } as any)).rejects.toMatchObject({ status: 400 })
+
+    expect(dataEngine.createOrmEntity).not.toHaveBeenCalled()
   })
 })

@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { CommunicationChannel } from './data/entities'
 import { isAutomaticSyncAvailable, pollTickScheduleId, stableScheduleUuid } from './lib/automatic-sync'
@@ -182,6 +183,11 @@ export const setup: ModuleSetupConfig = {
         err: error,
         tenantId,
       })
+      reportTelemetryError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.system_user_provision_failed',
+        attributes: { tenantId },
+      })
     }
   },
 
@@ -195,6 +201,11 @@ export const setup: ModuleSetupConfig = {
       logger.warn('Failed to provision communication_channels system user during seedDefaults', {
         err: error,
         tenantId,
+      })
+      reportTelemetryError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.system_user_provision_failed',
+        attributes: { tenantId },
       })
     }
 

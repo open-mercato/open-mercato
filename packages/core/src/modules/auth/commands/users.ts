@@ -1109,6 +1109,16 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           )
         }
         const currentTenantId = current?.tenantId ? String(current.tenantId) : null
+        const effectiveRestoredEmail = 'email' in replayInput ? before.email : String(current?.email ?? '')
+        const effectiveRestoredTenantId = 'organizationId' in replayInput ? restoredTenantId : currentTenantId
+        if (
+          current
+          && current.kind !== 'service'
+          && current.kind !== 'agent'
+          && isReservedInternalEmail(effectiveRestoredEmail, effectiveRestoredTenantId)
+        ) {
+          await throwReservedEmailError()
+        }
 
         await enforceProtectedRoleFloor(
           em,
@@ -1329,6 +1339,13 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
         })
         const emailHash = computeEmailHash(before.email)
         user = await findOneWithDecryption(em, User, { id: before.id }, {}, { tenantId: null, organizationId: null })
+        const restoredTenantId = before.tenantId ? String(before.tenantId) : null
+        if (
+          (!user || (user.kind !== 'service' && user.kind !== 'agent'))
+          && isReservedInternalEmail(before.email, restoredTenantId)
+        ) {
+          await throwReservedEmailError()
+        }
         if (user) {
           if (user.deletedAt) {
             user.deletedAt = null

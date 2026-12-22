@@ -56,10 +56,14 @@ export class ScimService {
             { tenantId: scope.tenantId ?? '', organizationId: scope.organizationId },
           )
           if (existingUser) {
+            const effectiveTenantId = existingUser.tenantId ?? scope.tenantId ?? null
             if (existingUser.kind && existingUser.kind !== 'human') {
               throw new ScimServiceError(400, 'Cannot provision or link a non-human system account via SCIM')
             }
-            if (emailCandidates.some((candidate) => isReservedInternalEmail(candidate, existingUser.tenantId ?? scope.tenantId ?? null))) {
+            if (
+              isReservedInternalEmail(existingUser.email, effectiveTenantId)
+              || emailCandidates.some((candidate) => isReservedInternalEmail(candidate, effectiveTenantId))
+            ) {
               throw new ScimServiceError(400, 'This email address is reserved for internal system use')
             }
             await authorization.assertAccount(txEm, scope.config, existingUser, scope.actorUserId ?? null)
@@ -88,10 +92,14 @@ export class ScimService {
       )
 
       if (existingUser) {
+        const effectiveTenantId = existingUser.tenantId ?? scope.tenantId ?? null
         if (existingUser.kind && existingUser.kind !== 'human') {
           throw new ScimServiceError(400, 'Cannot provision or link a non-human system account via SCIM')
         }
-        if (emailCandidates.some((candidate) => isReservedInternalEmail(candidate, existingUser.tenantId ?? scope.tenantId ?? null))) {
+        if (
+          isReservedInternalEmail(existingUser.email, effectiveTenantId)
+          || emailCandidates.some((candidate) => isReservedInternalEmail(candidate, effectiveTenantId))
+        ) {
           throw new ScimServiceError(400, 'This email address is reserved for internal system use')
         }
         await authorization.assertAccount(txEm, scope.config, existingUser, scope.actorUserId ?? null)
@@ -281,10 +289,13 @@ export class ScimService {
       if (!user) throw new ScimServiceError(404, 'User not found')
 
       await authorization.assertAccount(txEm, scope.config, user, scope.actorUserId ?? null)
+      const effectiveTenantId = scope.tenantId ?? user.tenantId ?? null
       if (user.kind && user.kind !== 'human') {
         throw new ScimServiceError(400, 'Cannot provision or link a non-human system account via SCIM')
       }
-      const effectiveTenantId = scope.tenantId ?? user.tenantId ?? null
+      if (isReservedInternalEmail(user.email, effectiveTenantId)) {
+        throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+      }
 
       for (const op of operations) {
         const normalizedOp = op.op.toLowerCase()

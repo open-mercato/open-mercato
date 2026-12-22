@@ -183,7 +183,12 @@ export async function isNonHumanSenderUser(
       { fields: ['id', 'kind'] },
     )
     return user?.kind === 'service' || user?.kind === 'agent'
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'messages',
+      code: 'messages.non_human_sender_lookup_failed',
+      attributes: { tenantId },
+    })
     return false
   }
 }

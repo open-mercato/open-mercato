@@ -175,7 +175,7 @@ describe('communication_channels system-user helper', () => {
     })
 
     it('refuses to adopt an existing human user holding the convention address', async () => {
-      const { em } = makeProvisionEm({
+      const { em, execute } = makeProvisionEm({
         queryRows: [[{ id: 'human-hijacker-id', kind: 'human' }]],
       })
 
@@ -184,6 +184,8 @@ describe('communication_channels system-user helper', () => {
       expect(id).toBeNull()
       expect(em.create).not.toHaveBeenCalled()
       expect(em.persist).not.toHaveBeenCalled()
+      const [sql] = execute.mock.calls[0]
+      expect(sql).toMatch(/ORDER\s+BY\s+CASE\s+WHEN\s+kind\s+IN\s*\(\s*'service'\s*,\s*'agent'\s*\)/i)
     })
 
     it('recovers from a concurrent 23505 race by returning the winning service user', async () => {
@@ -197,16 +199,16 @@ describe('communication_channels system-user helper', () => {
       expect(id).toBe('race-winner-service')
     })
 
-    it('provisions on demand when resolveCommunicationChannelsSystemUserId is called with ensure=true', async () => {
-      const { em } = makeProvisionEm({
-        // 1st query: non-human lookup misses; 2nd query: ensure pre-check misses -> creates service user
-        queryRows: [[], []],
+    it('provisions on demand in a single lookup when resolveCommunicationChannelsSystemUserId is called with ensure=true', async () => {
+      const { em, execute } = makeProvisionEm({
+        queryRows: [[]],
         createdId: 'on-demand-service-id',
       })
 
       const id = await resolveCommunicationChannelsSystemUserId(em, tenantId, null, { ensure: true })
 
       expect(id).toBe('on-demand-service-id')
+      expect(execute).toHaveBeenCalledTimes(1)
     })
   })
 })

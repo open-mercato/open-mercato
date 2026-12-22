@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { User } from '../../auth/data/entities'
 
 const logger = createLogger('communication_channels').child({ component: 'system-user' })
@@ -39,10 +40,13 @@ async function querySystemUserRow(
 ): Promise<SystemUserRow | undefined> {
   const placeholders = emailHashes.map(() => '?').join(', ')
   const kindClause = nonHumanOnly ? " AND kind IN ('service', 'agent')" : ''
+  const orderClause = nonHumanOnly
+    ? ''
+    : " ORDER BY CASE WHEN kind IN ('service', 'agent') THEN 0 ELSE 1 END"
   const rows = await em
     .getConnection()
     .execute<Array<SystemUserRow>>(
-      `SELECT id, kind FROM users WHERE email_hash IN (${placeholders}) AND tenant_id = ?${kindClause} AND deleted_at IS NULL LIMIT 1`,
+      `SELECT id, kind FROM users WHERE email_hash IN (${placeholders}) AND tenant_id = ?${kindClause} AND deleted_at IS NULL${orderClause} LIMIT 1`,
       [...emailHashes, tenantId],
     )
   return Array.isArray(rows) ? rows[0] : undefined
@@ -80,7 +84,12 @@ export async function ensureCommunicationChannelsSystemUser(
       })
       return null
     }
-  } catch {
+  } catch (err) {
+    reportTelemetryError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.system_user_lookup_failed',
+      attributes: { tenantId },
+    })
     return null
   }
 
@@ -92,6 +101,7 @@ export async function ensureCommunicationChannelsSystemUser(
   if (typeof emAny.getMetadata !== 'function' || !emAny.getMetadata()?.find?.(User)) return null
 
   try {
+    // Isolate service-user insert and 23505 rollback from the caller's UoW/transaction.
     const forked = emAny.fork()
     const createInEm = async (trx: EntityManager): Promise<string | null> => {
       const user = trx.create(User, {
@@ -127,10 +137,20 @@ export async function ensureCommunicationChannelsSystemUser(
           })
           return null
         }
-      } catch {
-        // fail-soft
+      } catch (requeryErr) {
+        reportTelemetryError(requeryErr, {
+          module: 'communication_channels',
+          code: 'communication_channels.system_user_lookup_failed',
+          attributes: { tenantId },
+        })
       }
+      return null
     }
+    reportTelemetryError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.system_user_provision_failed',
+      attributes: { tenantId },
+    })
     return null
   }
 }
@@ -190,21 +210,26 @@ export async function resolveCommunicationChannelsSystemUserId(
     // by claiming the convention address (#13873).
     const emailHashes = lookupHashCandidates(expectedEmail)
 
-    const row = await querySystemUserRow(em, tenantId, emailHashes, true)
-    const id = row?.id
-    if (
-      typeof id === 'string'
-      && id.length > 0
-      && (!('kind' in (row ?? {})) || isNonHumanUserKind(row?.kind))
-    ) {
-      return id
-    }
     if (options?.ensure) {
       const ensuredId = await ensureCommunicationChannelsSystemUser(em, tenantId)
       if (ensuredId) return ensuredId
+    } else {
+      const row = await querySystemUserRow(em, tenantId, emailHashes, true)
+      const id = row?.id
+      if (
+        typeof id === 'string'
+        && id.length > 0
+        && (!('kind' in (row ?? {})) || isNonHumanUserKind(row?.kind))
+      ) {
+        return id
+      }
     }
-  } catch {
-    // ignore — fall through to fallback
+  } catch (err) {
+    reportTelemetryError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.system_user_lookup_failed',
+      attributes: { tenantId },
+    })
   }
   if (typeof fallbackId === 'string' && fallbackId.length > 0) return fallbackId
   return COMMUNICATION_CHANNELS_SYSTEM_USER_ID
