@@ -779,6 +779,30 @@ describe('time tracking settings page', () => {
     expect(mockFlash).not.toHaveBeenCalledWith('Settings saved.', 'success')
   })
 
+  it('requests switcher sync instead of reloading settings directly when a 200 save lands after another tab changed tenant cookies', async () => {
+    mockScope = { tenantId: 'tenant-a', organizationId: 'org-a' }
+    document.cookie = 'om_selected_tenant=tenant-a; path=/; max-age=3600'
+    mockRequestOrganizationScopeSync.mockReturnValue(true)
+    renderPage()
+    const dailyHours = await screen.findByLabelText('Daily hours target')
+    fireEvent.change(dailyHours, { target: { value: '7' } })
+
+    let releasePut: () => void = () => undefined
+    putGate = new Promise<void>((resolve) => { releasePut = resolve })
+    fireEvent.click(screen.getByTestId('save-settings'))
+    await waitFor(() => expect(putBodies).toHaveLength(1))
+
+    // Cookie flips to tenant B while the tenant-a PUT resolves 200 OK.
+    document.cookie = 'om_selected_tenant=tenant-b; path=/; max-age=3600'
+    await act(async () => { releasePut() })
+
+    await waitFor(() => expect(mockRequestOrganizationScopeSync).toHaveBeenCalledTimes(1))
+    expect(mockFlash).not.toHaveBeenCalledWith('Settings saved.', 'success')
+    const settingsGets = mockApiCall.mock.calls.filter(([url, init]) =>
+      String(url).endsWith('/timesheets/settings') && init?.method !== 'PUT')
+    expect(settingsGets).toHaveLength(1)
+  })
+
   it('re-seeds a pristine form when the organization scope changes', async () => {
     const view = renderPage()
     await waitFor(() => expect(screen.getByTestId('rounding-examples')).toBeInTheDocument())

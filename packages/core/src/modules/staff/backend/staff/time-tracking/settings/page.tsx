@@ -470,6 +470,11 @@ export default function TimeTrackingSettingsPage() {
             )
           : (currentTenantId !== saveScope.tenantId || currentCookieTenant !== null))
       if (tenantMoved) {
+        if (currentCookieTenant !== null && currentCookieTenant !== currentTenantId) {
+          discardDraftOnNextLoadRef.current = true
+          syncScopeFromServer()
+          return
+        }
         void loadSettings()
         return
       }
