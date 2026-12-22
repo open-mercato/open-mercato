@@ -23,3 +23,4 @@ Change the tracked review-skill overrides for the Open Mercato repository on `re
 
 - [x] 1.1 Document the trusted metadata and static-review path in both overrides (backport of #10807)
 - [x] 1.2 Verify links, tracker/config alignment on `release/v0.9.x`, and absence of duplicate v0.9.x PRs
+- [x] 1.3 Add reproducible trust-preflight evaluation fixtures (`.ai/skills/om-auto-review-pr/evals/pr-trust-preflight.fixtures.json`) and executable regression tests (`scripts/__tests__/pr-review-trust-preflight.test.mjs`) covering trusted, cross-repo, excluded-association, missing-metadata, legacy-tracker, and direct `om-code-review` scenarios
