@@ -209,6 +209,7 @@
   "auth.acl.features.customers.deals.view": "Wyświetl szanse sprzedaży",
   "auth.acl.features.customers.email.compose": "Twórz i wysyłaj wiadomości e-mail z CRM",
   "auth.acl.features.customers.email.share_conversation": "Udostępnij własną konwersację e-mailową zespołowi",
+  "auth.acl.features.customers.email.summarize": "Generuj podsumowania AI wątków e-mail",
   "auth.acl.features.customers.email.view_private": "Wyświetl prywatne wiadomości e-mail innych użytkowników (zarezerwowane — nieaktywne w wersji 1)",
   "auth.acl.features.customers.interactions.manage": "Zarządzaj interakcjami",
   "auth.acl.features.customers.interactions.view": "Wyświetl interakcje",
