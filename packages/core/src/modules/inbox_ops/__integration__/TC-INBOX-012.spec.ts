@@ -50,6 +50,10 @@ async function seedPendingAction(scope: Scope, status: 'pending' | 'failed' = 'p
 async function deleteFixtures(fixtures: Fixture[]): Promise<void> {
   if (fixtures.length === 0) return
   await withClient(async (client) => {
+    await client.query(
+      'delete from action_logs where resource_kind = $1 and resource_id = any($2::text[])',
+      ['inbox_ops.create_order', fixtures.map((item) => item.actionId)],
+    )
     await client.query('delete from inbox_proposal_actions where id = any($1::uuid[])', [fixtures.map((item) => item.actionId)])
     await client.query('delete from inbox_proposals where id = any($1::uuid[])', [fixtures.map((item) => item.proposalId)])
     await client.query('delete from inbox_emails where id = any($1::uuid[])', [fixtures.map((item) => item.emailId)])
@@ -148,6 +152,21 @@ test.describe('TC-INBOX-012: complete action claims the transition exactly once'
         expect(stored.created_entity_id).toBe(winners[0])
         expect(stored.executed_by_user_id).toBeTruthy()
         expect(stored.executed_by_user_id).toBe(scope.userId)
+
+        const auditEntries = await withClient(async (client) => {
+          const result = await client.query(
+            `select actor_user_id, organization_id, tenant_id, resource_kind from action_logs
+              where resource_id = $1`,
+            [fixture.actionId],
+          )
+          return result.rows
+        })
+        expect(auditEntries).toEqual([{
+          actor_user_id: scope.userId,
+          organization_id: scope.organizationId,
+          tenant_id: scope.tenantId,
+          resource_kind: 'inbox_ops.create_order',
+        }])
       }
     } finally {
       await deleteFixtures(fixtures)

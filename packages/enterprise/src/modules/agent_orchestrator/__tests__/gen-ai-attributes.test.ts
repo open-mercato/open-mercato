@@ -1,7 +1,7 @@
 import {
   GEN_AI_ATTRIBUTES,
   GEN_AI_SEMCONV_VERSION,
-  LEGACY_LLM_ATTRIBUTES,
+  buildLlmUsageAttributes,
   OM_LLM_ATTRIBUTES,
   STOP_SEQUENCES_MAX_COUNT,
   STOP_SEQUENCE_MAX_CHARS,
@@ -15,9 +15,6 @@ const toolsHash = 'b'.repeat(64)
 
 function fullAttributes(): Record<string, unknown> {
   return {
-    [LEGACY_LLM_ATTRIBUTES.inputTokens]: 120,
-    [LEGACY_LLM_ATTRIBUTES.outputTokens]: 30,
-    [LEGACY_LLM_ATTRIBUTES.finishReason]: 'stop',
     [GEN_AI_ATTRIBUTES.operationName]: 'chat',
     [GEN_AI_ATTRIBUTES.providerName]: 'openai',
     [GEN_AI_ATTRIBUTES.requestModel]: 'gpt-4o-mini',
@@ -111,13 +108,21 @@ describe('readLlmSpanMetadata', () => {
     })
   })
 
-  it('tolerates legacy-only spans', () => {
-    const metadata = readLlmSpanMetadata({ inputTokens: 10, outputTokens: 5, finishReason: 'tool-calls' })
+  it('reports a usage-only span (capture level off) with the usage source', () => {
+    const metadata = readLlmSpanMetadata(buildLlmUsageAttributes({ inputTokens: 10, outputTokens: 5 }, 'tool-calls'))
     expect(metadata).toEqual({
-      source: 'legacy',
+      source: 'usage',
       params: {},
       usage: { inputTokens: 10, outputTokens: 5 },
       finishReasons: ['tool-calls'],
+    })
+  })
+
+  it('no longer reads the retired bare usage keys', () => {
+    expect(readLlmSpanMetadata({ inputTokens: 10, outputTokens: 5, finishReason: 'stop' })).toEqual({
+      source: 'none',
+      params: {},
+      usage: {},
     })
   })
 
@@ -164,7 +169,7 @@ describe('readLlmSpanMetadata', () => {
     expect(metadata.contentRequestSha256).toBeUndefined()
   })
 
-  it('prefers gen_ai usage over legacy keys and ignores unknown keys', () => {
+  it('reads gen_ai usage only and ignores unknown keys', () => {
     const metadata = readLlmSpanMetadata({
       inputTokens: 1,
       [GEN_AI_ATTRIBUTES.usageInputTokens]: 2,
@@ -203,30 +208,17 @@ describe('normalizeGenAiAttributes', () => {
     })
   })
 
-  it('backfills legacy keys from gen_ai usage and finish reasons', () => {
+  it('does not dual-write the retired bare usage keys', () => {
     const normalized = normalizeGenAiAttributes({
       [GEN_AI_ATTRIBUTES.usageInputTokens]: 9,
       [GEN_AI_ATTRIBUTES.usageOutputTokens]: 4,
       [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['stop', 'length'],
     })
-    expect(normalized).toMatchObject({ inputTokens: 9, outputTokens: 4, finishReason: 'stop' })
-  })
-
-  it('backfills gen_ai keys from legacy keys', () => {
-    const normalized = normalizeGenAiAttributes({ inputTokens: 7, outputTokens: 3, finishReason: 'stop' })
     expect(normalized).toEqual({
-      inputTokens: 7,
-      outputTokens: 3,
-      finishReason: 'stop',
-      [GEN_AI_ATTRIBUTES.usageInputTokens]: 7,
-      [GEN_AI_ATTRIBUTES.usageOutputTokens]: 3,
-      [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['stop'],
+      [GEN_AI_ATTRIBUTES.usageInputTokens]: 9,
+      [GEN_AI_ATTRIBUTES.usageOutputTokens]: 4,
+      [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['stop', 'length'],
     })
-  })
-
-  it('does not overwrite present legacy keys', () => {
-    const normalized = normalizeGenAiAttributes({ inputTokens: 1, [GEN_AI_ATTRIBUTES.usageInputTokens]: 2 })
-    expect(normalized).toEqual({ inputTokens: 1, [GEN_AI_ATTRIBUTES.usageInputTokens]: 2 })
   })
 
   it('wraps a single finish reason string and caps stop sequences', () => {
@@ -261,9 +253,21 @@ describe('hasGenAiVocabularyKey', () => {
     expect(hasGenAiVocabularyKey({ [OM_LLM_ATTRIBUTES.captureFidelity]: 'exact' })).toBe(true)
   })
 
-  it('is false for legacy-only, unknown-key and non-record attributes', () => {
+  it('is false for bare-key, unknown-key and non-record attributes', () => {
     expect(hasGenAiVocabularyKey({ inputTokens: 1, finishReason: 'stop', 'vendor.key': 1 })).toBe(false)
     expect(hasGenAiVocabularyKey(null)).toBe(false)
     expect(hasGenAiVocabularyKey(['gen_ai.request.model'])).toBe(false)
+  })
+})
+
+describe('buildLlmUsageAttributes', () => {
+  it('writes only the gen_ai usage keys that are present', () => {
+    expect(buildLlmUsageAttributes({ inputTokens: 3, outputTokens: 2 }, 'stop')).toEqual({
+      [GEN_AI_ATTRIBUTES.usageInputTokens]: 3,
+      [GEN_AI_ATTRIBUTES.usageOutputTokens]: 2,
+      [GEN_AI_ATTRIBUTES.responseFinishReasons]: ['stop'],
+    })
+    expect(buildLlmUsageAttributes({ inputTokens: 3 })).toEqual({ [GEN_AI_ATTRIBUTES.usageInputTokens]: 3 })
+    expect(buildLlmUsageAttributes(null, null)).toEqual({})
   })
 })

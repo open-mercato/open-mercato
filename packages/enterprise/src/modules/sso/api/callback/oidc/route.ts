@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { toAbsoluteUrl } from '@open-mercato/shared/lib/url'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { SsoService } from '../../../services/ssoService'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { SsoLoginMfaAdmissionPort, SsoService } from '../../../services/ssoService'
 import { emitSsoEvent } from '../../../events'
 import { sanitizeReturnUrl } from '../../../lib/return-url'
 import { resolveSsoCallbackErrorCode } from '../../../lib/errors'
@@ -59,7 +60,24 @@ async function handleCallback(req: Request): Promise<NextResponse> {
     const container = await createRequestContainer()
     const ssoService = container.resolve<SsoService>('ssoService')
 
-    const result = await ssoService.handleOidcCallback(callbackParams, stateCookie, redirectUri)
+    const mfaAdmission = tryResolve<SsoLoginMfaAdmissionPort>(container, 'loginMfaAdmissionService') ?? null
+
+    const result = await ssoService.handleOidcCallback(callbackParams, stateCookie, redirectUri, { mfaAdmission })
+
+    if (result.mfaChallenge) {
+      const challengeUrl = `/login?mfa=sso&challengeId=${encodeURIComponent(result.mfaChallenge.challengeId)}`
+      const pending = NextResponse.redirect(toAbsoluteUrl(req, challengeUrl))
+      pending.cookies.set('auth_token', result.token, {
+        httpOnly: true,
+        path: '/',
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV !== 'development',
+        maxAge: 10 * 60,
+      })
+      pending.cookies.set('session_token', '', { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV !== 'development', maxAge: 0 })
+      pending.cookies.set('sso_state', '', { path: '/', maxAge: 0 })
+      return pending
+    }
 
     const res = NextResponse.redirect(toAbsoluteUrl(req, sanitizeReturnUrl(result.redirectUrl)))
 
@@ -79,6 +97,8 @@ async function handleCallback(req: Request): Promise<NextResponse> {
       expires: result.sessionExpiresAt,
     })
 
+    res.cookies.set('om_selected_org', '', { path: '/', maxAge: 0 })
+    res.cookies.set('om_selected_tenant', '', { path: '/', maxAge: 0 })
     res.cookies.set('sso_state', '', { path: '/', maxAge: 0 })
 
     return res
@@ -106,7 +126,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Handle OIDC callback (GET)',
-      description: 'Receives the authorization code from the IdP, exchanges it for tokens, resolves the user, and issues auth cookies.',
+      description: 'Receives the authorization code from the IdP, exchanges it for tokens, resolves the user, and issues auth cookies. When the account has an enrolled local MFA factor (and the configuration does not accept the IdP-asserted assurance), only a short-lived MFA-pending token is issued and the browser is sent to the login MFA challenge.',
       tags: ['SSO'],
       responses: [
         { status: 302, description: 'Redirect to application with auth cookies set', mediaType: 'text/html' },

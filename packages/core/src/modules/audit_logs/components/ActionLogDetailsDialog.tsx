@@ -4,19 +4,22 @@ import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import type { ActionLogItem } from './AuditLogsActions'
 import {
   ChangedFieldsTable,
   CollapsibleJsonSection,
   extractChangeRows,
+  formatActionLabel,
   formatDate,
   formatResource,
 } from '../lib/display-helpers'
 
 export function ActionLogDetailsDialog({ item, onClose }: { item: ActionLogItem; onClose: () => void }) {
   const t = useT()
+  const locale = useLocale()
   const noneLabel = t('audit_logs.common.none')
+  const actionLabel = formatActionLabel(item, t)
   const [mounted, setMounted] = React.useState(false)
 
   React.useEffect(() => {
@@ -72,10 +75,10 @@ export function ActionLogDetailsDialog({ item, onClose }: { item: ActionLogItem;
               {t('audit_logs.actions.details.title')}
             </p>
             <h2 id="action-log-details-heading" className="truncate text-lg font-semibold">
-              {item.actionLabel || item.commandId}
+              {actionLabel}
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              {formatDate(item.createdAt)}
+              {formatDate(item.createdAt, locale)}
             </p>
           </div>
           <Button
@@ -94,14 +97,14 @@ export function ActionLogDetailsDialog({ item, onClose }: { item: ActionLogItem;
                 <dt className="text-xs uppercase tracking-wide text-muted-foreground">
                   {t('audit_logs.actions.columns.action')}
                 </dt>
-                <dd className="text-sm">{item.actionLabel || item.commandId}</dd>
+                <dd className="text-sm">{actionLabel}</dd>
               </div>
               <div>
                 <dt className="text-xs uppercase tracking-wide text-muted-foreground">
                   {t('audit_logs.actions.columns.resource')}
                 </dt>
                 <dd className="text-sm break-words">
-                  {formatResource(item, noneLabel)}
+                  {formatResource(item, noneLabel, t)}
                 </dd>
               </div>
               <div>
@@ -119,7 +122,7 @@ export function ActionLogDetailsDialog({ item, onClose }: { item: ActionLogItem;
             </dl>
           </section>
 
-          <ChangedFieldsTable changeRows={changeRows} noneLabel={noneLabel} t={t} />
+          <ChangedFieldsTable changeRows={changeRows} resourceKind={item.resourceKind} noneLabel={noneLabel} t={t} />
 
           {hasContext ? (
             <section>

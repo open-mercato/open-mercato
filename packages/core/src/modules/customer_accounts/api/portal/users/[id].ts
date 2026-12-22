@@ -1,9 +1,15 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getCustomerAuthFromRequest, requireCustomerFeature } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CustomerRole, CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import {
+  findActiveTargetUserRoles,
+  resolvePortalUserMutationDenialMessage,
+} from '@open-mercato/core/modules/customer_accounts/lib/portalRoleGuard'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
@@ -12,7 +18,7 @@ import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_a
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
-  const auth = await getCustomerAuthFromRequest(req)
+  const auth = await getCustomerAuthFromRequest(req, { throwOnPortalUnavailable: true })
   if (!auth) {
     return NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }
@@ -42,21 +48,51 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     id: params.id,
     customerEntityId: auth.customerEntityId,
     tenantId: auth.tenantId,
+    ...(auth.orgId ? { organizationId: auth.orgId } : {}),
     deletedAt: null,
   })
   if (!targetUser) {
     return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
   }
 
-  await customerUserService.softDelete(targetUser.id)
+  const rbacScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  const callerAcl = await customerRbacService.loadAcl(auth.sub, rbacScope)
+  if (!callerAcl.isPortalAdmin) {
+    const targetUserRoles = await findActiveTargetUserRoles(em, targetUser.id, rbacScope)
+    const holdsProtectedRole = targetUserRoles.some((link) => {
+      const role = link.role as InstanceType<typeof CustomerRole> | null | undefined
+      return Boolean(role && (role.slug === 'portal_admin' || !role.customerAssignable))
+    })
+    if (holdsProtectedRole) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_delete_protected_user', translate) },
+        { status: 403 },
+      )
+    }
+    const targetAcl = await customerRbacService.loadAcl(targetUser.id, rbacScope)
+    if (targetAcl.isPortalAdmin) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_delete_portal_admin', translate) },
+        { status: 403 },
+      )
+    }
+  }
+
+  await customerUserService.softDelete(targetUser.id, {
+    tenantId: targetUser.tenantId,
+    organizationId: targetUser.organizationId,
+  })
   await customerSessionService.revokeAllUserSessions(targetUser.id)
+  await customerRbacService.invalidateUserCache(targetUser.id)
 
   void emitCustomerAccountsEvent('customer_accounts.user.deleted', {
     id: targetUser.id,
     email: targetUser.email,
     tenantId: auth.tenantId,
     organizationId: auth.orgId,
-  }).catch(() => undefined)
+  }, organizationEventScope(targetUser)).catch(() => undefined)
 
   return NextResponse.json({ ok: true })
 }
@@ -66,7 +102,7 @@ const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Delete a company portal user',
-  description: 'Soft deletes a portal user and revokes all their sessions.',
+  description: 'Anonymizes and soft deletes a portal user and revokes all their sessions.',
   tags: ['Customer Portal'],
   responses: [{ status: 200, description: 'User deleted', schema: successSchema }],
   errors: [

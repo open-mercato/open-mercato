@@ -4,6 +4,8 @@ import type { Notification } from '../data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NOTIFICATION_ACTION_FORBIDDEN_ERROR_CODE } from '@open-mercato/shared/modules/notifications/types'
 import type { NotificationTypeDefinition } from '@open-mercato/shared/modules/notifications/types'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
+import type { RawBuilder } from 'kysely'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
@@ -34,6 +36,7 @@ const guardedType: NotificationTypeDefinition = {
       labelKey: 'tests.guarded.approve',
       commandId: 'tests.guarded.approve',
       requiredFeatures: ['tests.guarded.manage'],
+      mutationGuard: { resourceKind: 'tests.guarded' },
     },
     {
       id: 'view',
@@ -56,11 +59,12 @@ const optionalType: NotificationTypeDefinition = {
       labelKey: 'tests.optional.complete',
       commandId: 'tests.optional.complete',
       requiredFeatures: ['tests.optional.complete'],
+      mutationGuard: { resourceKind: 'tests.guarded' },
     },
   ],
 }
 
-const buildEm = () => {
+const buildEm = (storedActionData?: unknown) => {
   const claimUpdates: unknown[] = []
   const em = {
     fork: jest.fn(),
@@ -72,9 +76,19 @@ const buildEm = () => {
     updateTable: () => ({
       set: (values: unknown) => {
         claimUpdates.push(values)
-        const chain: { where: () => typeof chain; executeTakeFirst: () => Promise<{ numUpdatedRows: bigint }> } = {
-          where: () => chain,
-          executeTakeFirst: async () => ({ numUpdatedRows: BigInt(1) }),
+        let matchesSnapshot = true
+        const chain = {
+          where: (...conditions: unknown[]) => {
+            const condition = conditions[0]
+            if (storedActionData !== undefined && typeof condition === 'object' && condition !== null && 'toOperationNode' in condition) {
+              const parameter = (condition as RawBuilder<boolean>).toOperationNode().parameters[0]
+              matchesSnapshot = parameter.kind === 'ValueNode'
+                && 'value' in parameter
+                && parameter.value === JSON.stringify(storedActionData)
+            }
+            return chain
+          },
+          executeTakeFirst: async () => ({ numUpdatedRows: matchesSnapshot ? BigInt(1) : BigInt(0) }),
         }
         return chain
       },
@@ -93,6 +107,7 @@ const buildNotification = (type: string, actions: Array<Record<string, unknown>>
     status: 'unread',
     readAt: null,
     actionedAt: null,
+    sourceEntityType: 'tests:guarded',
     sourceEntityId,
     actionData: { actions },
   }) as unknown as Notification
@@ -111,6 +126,158 @@ describe('notification action authorization', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+  })
+
+  afterEach(() => {
+    registerMutationGuards([])
+  })
+
+  it.each(['stored source ID', 'declared guard kind'] as const)(
+    'rejects a custom command without a %s before claiming or dispatching',
+    async (missingTarget) => {
+      const notificationType = {
+        ...guardedType,
+        type: 'tests.target-missing',
+        actions: missingTarget === 'declared guard kind'
+          ? [{ ...guardedType.actions[0], mutationGuard: undefined }]
+          : guardedType.actions,
+      }
+      registerNotificationTypes([notificationType])
+      const { em, claimUpdates } = buildEm()
+      const commandBus = { execute: jest.fn() }
+      const service = createNotificationService({
+        em: em as never,
+        eventBus: { emit: jest.fn() },
+        commandBus,
+        container: buildContainer(jest.fn().mockResolvedValue(true)),
+      })
+      const notification = buildNotification(notificationType.type, [
+        { id: 'approve', label: 'Approve', commandId: 'tests.guarded.approve' },
+      ])
+      if (missingTarget === 'stored source ID') notification.sourceEntityId = null
+      jest.mocked(findOneWithDecryption).mockResolvedValue(notification)
+
+      await expect(service.executeAction(notification.id, { actionId: 'approve' }, ctx)).rejects.toMatchObject({
+        status: 403,
+        body: { code: NOTIFICATION_ACTION_FORBIDDEN_ERROR_CODE },
+      })
+      expect(claimUpdates).toHaveLength(0)
+      expect(commandBus.execute).not.toHaveBeenCalled()
+    },
+  )
+
+  it('uses the registered target operation, never a stored or client-supplied override', async () => {
+    const explicitType: NotificationTypeDefinition = {
+      ...guardedType,
+      type: 'tests.explicit-target',
+      actions: [{ ...guardedType.actions[0], mutationGuard: { resourceKind: 'tests.target', operation: 'delete' } }],
+    }
+    registerNotificationTypes([explicitType])
+    const validate = jest.fn().mockResolvedValue({ ok: false, status: 423, body: { code: 'target_locked' } })
+    registerMutationGuards([{ moduleId: 'tests', guards: [{
+      id: 'tests.target.lock', targetEntity: 'tests.target', operations: ['delete'], validate,
+    }] }])
+    const { em, claimUpdates } = buildEm()
+    const commandBus = { execute: jest.fn() }
+    const service = createNotificationService({
+      em: em as never,
+      eventBus: { emit: jest.fn() },
+      commandBus,
+      container: buildContainer(jest.fn().mockResolvedValue(true)),
+    })
+    const notification = buildNotification(explicitType.type, [{
+      id: 'approve', label: 'Approve', commandId: 'tests.guarded.approve',
+      mutationGuard: { resourceKind: 'tests.bypass', operation: 'create' },
+    }])
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(notification)
+
+    await expect(service.executeAction(notification.id, {
+      actionId: 'approve', payload: { id: 'other-id', resourceKind: 'tests.bypass' },
+    }, ctx)).rejects.toMatchObject({ status: 423, body: { code: 'target_locked' } })
+    expect(validate).toHaveBeenCalledWith(expect.objectContaining({
+      resourceKind: 'tests.target', resourceId: sourceEntityId, operation: 'delete',
+      tenantId: ctx.tenantId, organizationId: ctx.organizationId, userId: ctx.userId,
+      mutationPayload: expect.objectContaining({ id: sourceEntityId }),
+    }))
+    expect(claimUpdates).toEqual([
+      expect.objectContaining({ action_taken: 'approve', status: 'actioned' }),
+      expect.objectContaining({ action_taken: null, actioned_at: null }),
+    ])
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('runs a legacy create guard for a declared custom create target', async () => {
+    const notificationType: NotificationTypeDefinition = {
+      ...guardedType,
+      type: 'tests.custom-create-target',
+      actions: [{ ...guardedType.actions[0], mutationGuard: { resourceKind: 'tests.target', operation: 'create' } }],
+    }
+    registerNotificationTypes([notificationType])
+    const notification = buildNotification(notificationType.type, [
+      { id: 'approve', label: 'Approve', commandId: 'tests.guarded.approve' },
+    ])
+    jest.mocked(findOneWithDecryption).mockResolvedValue(notification)
+    const validateMutation = jest.fn().mockResolvedValue({ ok: false, status: 422, body: { code: 'create_blocked' } })
+    const { em, claimUpdates } = buildEm()
+    const commandBus = { execute: jest.fn() }
+    const service = createNotificationService({
+      em: em as never,
+      eventBus: { emit: jest.fn() },
+      commandBus,
+      container: {
+        resolve: (name) => {
+          if (name === 'crudMutationGuardService') return { validateMutation, afterMutationSuccess: jest.fn() }
+          if (name === 'rbacService') return { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
+          return undefined
+        },
+      },
+    })
+
+    await expect(service.executeAction(notification.id, { actionId: 'approve' }, ctx)).rejects.toMatchObject({
+      status: 422,
+      body: { code: 'create_blocked' },
+    })
+    expect(validateMutation).toHaveBeenCalledWith(expect.objectContaining({
+      operation: 'create', resourceKind: 'tests.target', resourceId: sourceEntityId,
+    }))
+    expect(claimUpdates).toEqual([
+      expect.objectContaining({ action_taken: 'approve', status: 'actioned' }),
+      expect.objectContaining({ action_taken: null, actioned_at: null }),
+    ])
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it.each(['create', 'delete'] as const)('rejects a built-in update registered as a %s guard', async (operation) => {
+    const notificationType: NotificationTypeDefinition = {
+      ...guardedType,
+      type: 'tests.staff-target-operation',
+      actions: [{
+        ...guardedType.actions[0],
+        commandId: 'staff.leave-requests.accept',
+        mutationGuard: { resourceKind: 'staff.leave_request', operation },
+      }],
+    }
+    registerNotificationTypes([notificationType])
+    const notification = buildNotification(notificationType.type, [
+      { id: 'approve', label: 'Approve', commandId: 'staff.leave-requests.accept' },
+    ])
+    notification.sourceEntityType = 'staff:leave_request'
+    jest.mocked(findOneWithDecryption).mockResolvedValue(notification)
+    const { em, claimUpdates } = buildEm()
+    const commandBus = { execute: jest.fn() }
+    const service = createNotificationService({
+      em: em as never,
+      eventBus: { emit: jest.fn() },
+      commandBus,
+      container: buildContainer(jest.fn().mockResolvedValue(true)),
+    })
+
+    await expect(service.executeAction(notification.id, { actionId: 'approve' }, ctx)).rejects.toMatchObject({
+      status: 403,
+      body: { code: NOTIFICATION_ACTION_FORBIDDEN_ERROR_CODE },
+    })
+    expect(claimUpdates).toHaveLength(0)
+    expect(commandBus.execute).not.toHaveBeenCalled()
   })
 
   it('refuses a declared action when the clicker lacks its required features, before claiming the row', async () => {
@@ -174,6 +341,27 @@ describe('notification action authorization', () => {
     )
     expect(result.result).toEqual({ ok: true })
     expect(notification.status).toBe('actioned')
+  })
+
+  it('refuses a stale click when cleanup removed its stored command before the atomic claim', async () => {
+    const { em } = buildEm({ actions: [] })
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const commandBus = { execute: jest.fn().mockResolvedValue({ result: { ok: true } }) }
+    const service = createNotificationService({
+      em: em as never, eventBus, commandBus,
+      container: buildContainer(jest.fn().mockResolvedValue(true)),
+    })
+    const notification = buildNotification(guardedType.type, [
+      { id: 'approve', label: 'Approve', commandId: 'tests.guarded.approve' },
+    ])
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(notification)
+
+    await expect(service.executeAction(notification.id, { actionId: 'approve' }, ctx)).rejects.toMatchObject({
+      status: 409,
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(eventBus.emit).not.toHaveBeenCalled()
+    expect(notification.status).toBe('unread')
   })
 
   it('refuses a stored command that differs from the command the type declares for that action', async () => {

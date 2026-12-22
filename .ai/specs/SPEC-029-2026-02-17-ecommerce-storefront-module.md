@@ -63,7 +63,7 @@ Concretely:
 
 ### 3.1 Module
 
-`packages/core/src/modules/ecommerce/` — three entities, one service, admin CRUD, admin UI. No cart, no checkout, no order creation, no product domain model.
+`packages/ecommerce/src/modules/ecommerce/` — three entities, one service, admin CRUD, admin UI. No cart, no checkout, no order creation, no product domain model.
 
 ### 3.2 Principles
 
@@ -194,6 +194,10 @@ type EcommerceStoreSettings = {
     defaultMetaDescription?: string
     googleSiteVerification?: string
     robotsTxt?: string
+  }
+  shipping?: {
+    flatRate?: MoneySnapshot | null  // { amount, currencyCode, currencyDecimalPlaces }; written as MoneyInput, resolved by the store route; checkout's delivery fallback for storefront carts (checkout §5.3, D-R5-35)
+    taxRate?: string | null                                      // shipping tax rate in percent; unset = untaxed
   }
 }
 ```
@@ -624,7 +628,7 @@ Both are delivered by a subscriber through `NotificationService.createForFeature
 ## 10) Module File Structure
 
 ```
-packages/core/src/modules/ecommerce/
+packages/ecommerce/src/modules/ecommerce/
 ├── index.ts
 ├── acl.ts
 ├── setup.ts                      # default store on tenant creation (idempotent), role features
@@ -1009,6 +1013,14 @@ Open:
 ---
 
 ## 21) Changelog
+
+### 2026-12-19 — store shipping settings (checkout CH2a)
+
+§5.1.1: optional `settings.shipping` with `flatRate` and `taxRate`. `flatRate` is sent as a `MoneyInput` (store create and update) (`{ amount, currencyCode }`, amount a decimal string), resolved against the organization's active currency (`resolveMoney`; an unknown currency or too many decimal places answers `400`) and stored as a `MoneySnapshot` (`snapshotMoney`). The object is written through `PUT /api/ecommerce/stores` as a full-object replace and returned by the store responses and the storefront context. Rows without the key parse unchanged. Checkout reads it from the resolved store context (checkout §5.3).
+
+### 2026-12-07 — eCommerce package move
+
+- Updated module paths after the eCommerce modules moved out of @open-mercato/core into their own packages.
 
 ### 2026-11-23 — v4.15 (lock refresh with the cart's store)
 

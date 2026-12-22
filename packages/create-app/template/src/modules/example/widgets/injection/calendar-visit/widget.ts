@@ -1,5 +1,5 @@
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
-import type { CalendarEventTypeDefinition, CalendarEventTypeWidget } from '@open-mercato/core/modules/customers/calendar-event-types'
+import type { CalendarEventTypeDefinition, CalendarEventTypeWidget } from '../../../lib/calendarEventTypeContract'
 
 const visit: CalendarEventTypeDefinition = {
   key: 'visit',

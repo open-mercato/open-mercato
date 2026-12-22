@@ -19,7 +19,8 @@ import {
   Wand2,
   Wrench,
 } from 'lucide-react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -49,6 +50,7 @@ import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useAiShortcuts } from '@open-mercato/ui/ai'
+import { isRuntimeOverrideConflict, writeRuntimeOverride } from '../../../../lib/runtime-override-client'
 
 // The agent picker is deliberately duplicated between the playground and this
 // settings page. Duplicated markup is under the 50-line threshold, so extraction
@@ -1036,6 +1038,7 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
 
   const [selectedProviderId, setSelectedProviderId] = React.useState('')
   const [selectedModelId, setSelectedModelId] = React.useState('')
+  const [expectedUpdatedAt, setExpectedUpdatedAt] = React.useState<string | null>(null)
   const [allowedProviders, setAllowedProviders] = React.useState<string[] | null>(null)
   const [allowedModelsByProvider, setAllowedModelsByProvider] = React.useState<Record<string, string[]>>({})
   const [allowlistDirty, setAllowlistDirty] = React.useState(false)
@@ -1061,6 +1064,7 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
     const override = agentResolution?.override
     setSelectedProviderId(override?.providerId ?? '')
     setSelectedModelId(override?.modelId ?? '')
+    setExpectedUpdatedAt(override?.updatedAt ?? null)
     setAllowedProviders(agentResolution?.runtimeOverrideAllowlist.tenant?.allowedProviders ?? null)
     setAllowedModelsByProvider({
       ...(agentResolution?.runtimeOverrideAllowlist.tenant?.allowedModelsByProvider ?? {}),
@@ -1071,6 +1075,7 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
     agent.id,
     agentResolution?.override?.modelId,
     agentResolution?.override?.providerId,
+    agentResolution?.override?.updatedAt,
     agentResolution?.runtimeOverrideAllowlist.tenant,
   ])
 
@@ -1104,24 +1109,12 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
     setState({ kind: 'idle' })
     try {
       await runSaveModelOverrideMutation({
-        operation: async () => {
-          const { ok, status, result } = await apiCall<{ error?: string; code?: string }>(
-            '/api/ai_assistant/settings',
-            {
-              method: 'PUT',
-              headers: { 'content-type': 'application/json' },
-              credentials: 'include',
-              body: JSON.stringify({
-                agentId: agent.id,
-                providerId: selectedProviderId,
-                modelId: selectedModelId,
-              }),
-            },
-          )
-          if (!ok) {
-            throw new Error(result?.error ?? `Failed to save model override (${status}).`)
-          }
-        },
+        operation: () => writeRuntimeOverride(
+          'PUT',
+          { agentId: agent.id, providerId: selectedProviderId, modelId: selectedModelId },
+          expectedUpdatedAt,
+          t('ai_assistant.settings.saveError', 'Failed to save override.'),
+        ),
         context: {},
       })
       const successMessage = t('ai_assistant.agents.model_override.saved', 'Model override saved.')
@@ -1131,13 +1124,14 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
         queryKey: ['ai_assistant', 'agent_settings', 'runtime_settings'],
       })
     } catch (err) {
+      if (isRuntimeOverrideConflict(err)) return
       const message = err instanceof Error ? err.message : String(err)
       setState({ kind: 'error', message })
       flash(message, 'error')
     } finally {
       setIsSaving(false)
     }
-  }, [agent.id, isSaving, queryClient, runSaveModelOverrideMutation, selectedModelId, selectedProviderId, t])
+  }, [agent.id, expectedUpdatedAt, isSaving, queryClient, runSaveModelOverrideMutation, selectedModelId, selectedProviderId, t])
 
   const clear = React.useCallback(async () => {
     if (isClearing) return
@@ -1145,20 +1139,12 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
     setState({ kind: 'idle' })
     try {
       await runClearModelOverrideMutation({
-        operation: async () => {
-          const { ok, status, result } = await apiCall<{ error?: string }>(
-            '/api/ai_assistant/settings',
-            {
-              method: 'DELETE',
-              headers: { 'content-type': 'application/json' },
-              credentials: 'include',
-              body: JSON.stringify({ agentId: agent.id }),
-            },
-          )
-          if (!ok) {
-            throw new Error(result?.error ?? `Failed to clear model override (${status}).`)
-          }
-        },
+        operation: () => writeRuntimeOverride(
+          'DELETE',
+          { agentId: agent.id },
+          expectedUpdatedAt,
+          t('ai_assistant.settings.clearAgentError', 'Failed to clear agent override.'),
+        ),
         context: {},
       })
       setSelectedProviderId('')
@@ -1173,13 +1159,14 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
         queryKey: ['ai_assistant', 'agent_settings', 'runtime_settings'],
       })
     } catch (err) {
+      if (isRuntimeOverrideConflict(err)) return
       const message = err instanceof Error ? err.message : String(err)
       setState({ kind: 'error', message })
       flash(message, 'error')
     } finally {
       setIsClearing(false)
     }
-  }, [agent.id, isClearing, queryClient, runClearModelOverrideMutation, t])
+  }, [agent.id, expectedUpdatedAt, isClearing, queryClient, runClearModelOverrideMutation, t])
 
   const toggleAllowedProvider = React.useCallback(
     (providerId: string, next: boolean) => {
@@ -1229,24 +1216,16 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
     setState({ kind: 'idle' })
     try {
       await runSaveModelAllowlistMutation({
-        operation: async () => {
-          const { ok, status, result } = await apiCall<{ error?: string }>(
-            '/api/ai_assistant/settings',
-            {
-              method: 'PUT',
-              headers: { 'content-type': 'application/json' },
-              credentials: 'include',
-              body: JSON.stringify({
-                agentId: agent.id,
-                allowedOverrideProviders: allowedProviders,
-                allowedOverrideModelsByProvider: allowedModelsByProvider,
-              }),
-            },
-          )
-          if (!ok) {
-            throw new Error(result?.error ?? `Failed to save chat override allowlist (${status}).`)
-          }
-        },
+        operation: () => writeRuntimeOverride(
+          'PUT',
+          {
+            agentId: agent.id,
+            allowedOverrideProviders: allowedProviders,
+            allowedOverrideModelsByProvider: allowedModelsByProvider,
+          },
+          expectedUpdatedAt,
+          t('ai_assistant.settings.saveError', 'Failed to save override.'),
+        ),
         context: {},
       })
       setAllowlistDirty(false)
@@ -1260,13 +1239,14 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
         queryKey: ['ai_assistant', 'agent_settings', 'runtime_settings'],
       })
     } catch (err) {
+      if (isRuntimeOverrideConflict(err)) return
       const message = err instanceof Error ? err.message : String(err)
       setState({ kind: 'error', message })
       flash(message, 'error')
     } finally {
       setIsSavingAllowlist(false)
     }
-  }, [agent.id, allowedModelsByProvider, allowedProviders, isSavingAllowlist, queryClient, runSaveModelAllowlistMutation, t])
+  }, [agent.id, allowedModelsByProvider, allowedProviders, expectedUpdatedAt, isSavingAllowlist, queryClient, runSaveModelAllowlistMutation, t])
 
   const busy = isSaving || isClearing || isSavingAllowlist
 
@@ -1950,6 +1930,7 @@ function LoopPolicySection({ agent }: { agent: AgentSettings }) {
 
 function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
   const t = useT()
+  const locale = useLocale()
   const queryClient = useQueryClient()
   const [overrideFlags, setOverrideFlags] = React.useState<Record<PromptSectionId, boolean>>(() => ({
     role: false,
@@ -2431,7 +2412,7 @@ function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
                     {t('ai_assistant.agents.override.versionLabel', 'Version')} {entry.version}
                   </span>
                   <span className="truncate text-xs text-muted-foreground">
-                    {new Date(entry.updatedAt).toLocaleString()}
+                    {formatDisplayDateTime(entry.updatedAt, locale)}
                   </span>
                 </div>
                 <Badge variant="neutral" className="font-mono text-xs">

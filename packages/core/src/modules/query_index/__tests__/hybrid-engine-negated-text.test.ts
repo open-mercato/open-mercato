@@ -44,11 +44,12 @@ describe('HybridQueryEngine negation parity', () => {
     ]
     for (const [pathIndex, query] of compiled.entries()) {
       if (encryptedFields.length) {
-        expect(query.sql).toContain('and not exists (')
+        expect(query.sql).toMatch(/and not \("[^"]+"\."[^"]+"::text in \(\s*select entity_id from search_tokens/)
+        expect(query.sql).toContain('group by entity_id')
         expect(query.sql).toContain('and exists (select 1 from search_tokens')
         expect(query.sql).not.toContain('not ilike')
         const scopeAlias = pathIndex === 5 ? 'ei' : 'base'
-        expect(query.sql.split(`organization_id is not distinct from "${scopeAlias}"."organization_id"`).length - 1).toBe(2)
+        expect(query.sql.split(`organization_id is not distinct from "${scopeAlias}"."organization_id"`).length - 1).toBe(1)
         expect(query.parameters).toEqual(expect.arrayContaining(['tenant-1', 'org-1', 'display_name', 2]))
       } else {
         expect(query.sql).toContain('not ilike')

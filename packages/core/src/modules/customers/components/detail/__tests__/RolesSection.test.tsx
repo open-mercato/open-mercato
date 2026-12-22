@@ -5,24 +5,33 @@ import * as React from 'react'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { RolesSection } from '../RolesSection'
 
 const readApiResultOrThrowMock = jest.fn()
 const apiCallOrThrowMock = jest.fn()
 const apiCallMock = jest.fn()
 const reportErrorMock = jest.fn()
+const scopedHeadersLog: Array<Record<string, string>> = []
 let mockGrantedFeatures: string[]
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({
-    reportError: (...args: unknown[]) => reportErrorMock(...args),
-  }),
+  reportTelemetryError: (...args: unknown[]) => reportErrorMock(...args),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
   apiCallOrThrow: (...args: unknown[]) => apiCallOrThrowMock(...args),
   readApiResultOrThrow: (...args: unknown[]) => readApiResultOrThrowMock(...args),
+  withScopedApiRequestHeaders: async (headers: Record<string, string>, run: () => Promise<unknown>) => {
+    scopedHeadersLog.push(headers)
+    return run()
+  },
+}))
+
+jest.mock('@open-mercato/ui/backend/conflicts', () => ({
+  surfaceRecordConflict: jest.fn(() => false),
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
@@ -59,12 +68,14 @@ jest.mock('../AssignRoleDialog', () => ({
     editingAssignment,
     onAssign,
     onReassign,
+    onClose,
   }: {
     open: boolean
     roleTypes: Array<{ value: string; label: string }>
     editingAssignment?: { id: string; roleType: string; userId: string; userName?: string } | null
     onAssign?: (roleType: string, userId: string) => Promise<void>
     onReassign?: (assignmentId: string, userId: string) => Promise<void>
+    onClose?: () => void
   }) => {
     if (!open) return null
     return (
@@ -77,7 +88,11 @@ jest.mock('../AssignRoleDialog', () => ({
             <span>{`Currently: ${editingAssignment.userName}`}</span>
             <button
               type="button"
-              onClick={() => { onReassign?.(editingAssignment.id, 'user-2').catch(() => undefined) }}
+              onClick={() => {
+                onReassign?.(editingAssignment.id, 'user-2')
+                  .then(() => onClose?.())
+                  .catch(() => undefined)
+              }}
             >
               {`reassign-${editingAssignment.id}`}
             </button>
@@ -85,7 +100,11 @@ jest.mock('../AssignRoleDialog', () => ({
         ) : (
           <button
             type="button"
-            onClick={() => { onAssign?.('account_manager', 'user-2').catch(() => undefined) }}
+            onClick={() => {
+              onAssign?.('account_manager', 'user-2')
+                .then(() => onClose?.())
+                .catch(() => undefined)
+            }}
           >
             create-mode
           </button>
@@ -99,6 +118,9 @@ describe('RolesSection', () => {
   beforeEach(() => {
     mockGrantedFeatures = ['customers.roles.view', 'customers.people.view', 'customers.roles.manage', 'customers.settings.manage']
     reportErrorMock.mockReset()
+    scopedHeadersLog.length = 0
+    jest.mocked(surfaceRecordConflict).mockReset()
+    jest.mocked(surfaceRecordConflict).mockReturnValue(false)
     jest.mocked(flash).mockClear()
     apiCallOrThrowMock.mockReset()
     apiCallOrThrowMock.mockResolvedValue({})
@@ -221,12 +243,11 @@ describe('RolesSection', () => {
     expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith('/api/customers/dictionaries/person-company-roles')
   })
 
-  it('shows a config CTA instead of fallback role types when the dictionary is empty', async () => {
+  it.each(['company', 'person'] as const)('shows one configuration link when the role type dictionary is empty for a %s', async (entityType) => {
     renderWithProviders(
       <RolesSection
-        entityType="company"
-        entityId="company-1"
-        entityName="Acme Corp"
+        entityType={entityType}
+        entityId={`${entityType}-1`}
       />,
     )
 
@@ -236,12 +257,39 @@ describe('RolesSection', () => {
         )
     })
 
-    expect(await screen.findByText('No role types configured')).toBeInTheDocument()
-    expect(screen.getAllByRole('link', { name: 'Configure role types' })[0]).toHaveAttribute(
-      'href',
-      '/backend/config/customers',
-    )
+    const emptyState = (await screen.findByText('No role types configured')).closest('[data-slot="empty-state"]')
+    const configureLink = screen.getByRole('link', { name: 'Configure role types' })
+
+    expect(emptyState).toContainElement(configureLink)
+    expect(configureLink).toHaveAttribute('href', '/backend/config/customers')
     expect(screen.queryByRole('button', { name: 'Assign role' })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { canManageRoleTypes: false, expectedLinks: 0 },
+    { canManageRoleTypes: true, expectedLinks: 1 },
+  ])('shows $expectedLinks configuration links for an assignment without a configured role type', async ({
+    canManageRoleTypes,
+    expectedLinks,
+  }) => {
+    if (!canManageRoleTypes) {
+      mockGrantedFeatures = mockGrantedFeatures.filter((feature) => feature !== 'customers.settings.manage')
+    }
+    readApiResultOrThrowMock.mockImplementation(async (path: string) => ({
+      items: path === '/api/customers/companies/company-1/roles'
+        ? [{ id: 'role-1', roleType: 'account_manager', userId: 'user-1' }]
+        : [],
+    }))
+
+    renderWithProviders(<RolesSection entityType="company" entityId="company-1" />)
+
+    expect(await screen.findByRole('button', { name: 'change-role-1' })).toBeInTheDocument()
+    const configureLinks = screen.queryAllByRole('link', { name: 'Configure role types' })
+    expect(configureLinks).toHaveLength(expectedLinks)
+    for (const link of configureLinks) {
+      expect(link).toHaveAttribute('href', '/backend/config/customers')
+    }
+    expect(screen.queryByText('No role types configured')).not.toBeInTheDocument()
   })
 
   it('renders the person-scoped group title "My roles with {name}"', async () => {
@@ -392,5 +440,170 @@ describe('RolesSection', () => {
       expect(flash).toHaveBeenCalledWith('Failed to assign role', 'error')
     })
     expect(reportErrorMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the server 409 reason, refreshes the cards, and closes the dialog on stale assign (#8880)', async () => {
+    let rolesFetches = 0
+    readApiResultOrThrowMock.mockImplementation(async (path: string) => {
+      if (path === '/api/customers/companies/company-1/roles') {
+        rolesFetches += 1
+        return {
+          items: rolesFetches === 1
+            ? []
+            : [{ id: 'role-1', roleType: 'account_manager', userId: 'user-other', userName: 'Priya Nair' }],
+        }
+      }
+      if (path === '/api/customers/dictionaries/person-company-roles') {
+        return {
+          items: [
+            { id: 'rt-1', value: 'account_manager', label: 'Account manager' },
+            { id: 'rt-2', value: 'service_owner', label: 'Service owner' },
+          ],
+        }
+      }
+      return { items: [] }
+    })
+    apiCallOrThrowMock.mockRejectedValueOnce(
+      Object.assign(new Error('Role type already assigned for this entity'), { status: 409 }),
+    )
+
+    renderWithProviders(<RolesSection entityType="company" entityId="company-1" entityName="Acme" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Assign role' }))
+    fireEvent.click(await screen.findByText('create-mode'))
+
+    await waitFor(() => {
+      expect(flash).toHaveBeenCalledWith(
+        'Role type already assigned for this entity. Showing the latest assignments.',
+        'error',
+      )
+    })
+    expect(await screen.findByText('Priya Nair')).toBeInTheDocument()
+    expect(screen.queryByText('create-mode')).not.toBeInTheDocument()
+    expect(rolesFetches).toBe(2)
+  })
+
+  it('shows the server 404 reason, refreshes the cards, and closes the dialog on stale reassign (#8880)', async () => {
+    let rolesFetches = 0
+    readApiResultOrThrowMock.mockImplementation(async (path: string) => {
+      if (path === '/api/customers/companies/company-1/roles') {
+        rolesFetches += 1
+        return {
+          items: rolesFetches === 1
+            ? [{ id: 'role-1', roleType: 'account_manager', userId: 'user-1', userName: 'Ada Lovelace' }]
+            : [],
+        }
+      }
+      if (path === '/api/customers/dictionaries/person-company-roles') {
+        return {
+          items: [{ id: 'rt-1', value: 'account_manager', label: 'Account manager' }],
+        }
+      }
+      return { items: [] }
+    })
+    apiCallOrThrowMock.mockRejectedValueOnce(
+      Object.assign(new Error('Role not found'), { status: 404 }),
+    )
+
+    renderWithProviders(<RolesSection entityType="company" entityId="company-1" entityName="Acme" />)
+
+    fireEvent.click(await screen.findByText('change-role-1'))
+    fireEvent.click(await screen.findByText('reassign-role-1'))
+
+    await waitFor(() => {
+      expect(flash).toHaveBeenCalledWith(
+        'Role not found. Showing the latest assignments.',
+        'error',
+      )
+    })
+    await waitFor(() => {
+      expect(screen.queryByText('Ada Lovelace')).not.toBeInTheDocument()
+    })
+    expect(screen.queryByText('reassign-role-1')).not.toBeInTheDocument()
+    expect(rolesFetches).toBe(2)
+  })
+
+  it('surfaces the server 400 validation reason and keeps the dialog open (#8880)', async () => {
+    let rolesFetches = 0
+    readApiResultOrThrowMock.mockImplementation(async (path: string) => {
+      if (path === '/api/customers/companies/company-1/roles') {
+        rolesFetches += 1
+        return { items: [] }
+      }
+      if (path === '/api/customers/dictionaries/person-company-roles') {
+        return { items: [{ id: 'rt-1', value: 'account_manager', label: 'Account manager' }] }
+      }
+      return { items: [] }
+    })
+    apiCallOrThrowMock.mockRejectedValueOnce(
+      Object.assign(new Error('Validation failed'), {
+        status: 400,
+        fieldErrors: { roleType: 'Role type is not configured in the dictionary' },
+      }),
+    )
+
+    renderWithProviders(<RolesSection entityType="company" entityId="company-1" entityName="Acme" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Assign role' }))
+    fireEvent.click(await screen.findByText('create-mode'))
+
+    await waitFor(() => {
+      expect(flash).toHaveBeenCalledWith('Role type is not configured in the dictionary', 'error')
+    })
+    expect(screen.getByText('create-mode')).toBeInTheDocument()
+    expect(rolesFetches).toBe(1)
+  })
+
+  it('sends the dialog-open updatedAt snapshot on reassign and surfaces 409 conflicts via the conflict bar while refreshing (#8869)', async () => {
+    const initialVersion = '2026-12-01T10:00:00.000Z'
+    const refreshedVersion = '2026-12-01T10:00:05.000Z'
+    let rolesFetches = 0
+    readApiResultOrThrowMock.mockImplementation(async (path: string) => {
+      if (path === '/api/customers/companies/company-1/roles') {
+        rolesFetches += 1
+        return {
+          items: [
+            rolesFetches === 1
+              ? { id: 'role-1', roleType: 'account_manager', userId: 'user-1', userName: 'Priya Nair', updatedAt: initialVersion }
+              : { id: 'role-1', roleType: 'account_manager', userId: 'user-3', userName: 'Marta Lopez', updatedAt: refreshedVersion },
+          ],
+        }
+      }
+      if (path === '/api/customers/dictionaries/person-company-roles') {
+        return { items: [{ id: 'rt-1', value: 'account_manager', label: 'Account manager' }] }
+      }
+      return { items: [] }
+    })
+    const conflict = Object.assign(new Error('record_modified'), {
+      status: 409,
+      body: {
+        error: 'record_modified',
+        code: 'optimistic_lock_conflict',
+        currentUpdatedAt: refreshedVersion,
+        expectedUpdatedAt: initialVersion,
+      },
+    })
+    apiCallOrThrowMock.mockRejectedValueOnce(conflict)
+    jest.mocked(surfaceRecordConflict).mockReturnValueOnce(true)
+
+    renderWithProviders(<RolesSection entityType="company" entityId="company-1" entityName="Acme" />)
+
+    fireEvent.click(await screen.findByText('change-role-1'))
+    fireEvent.click(await screen.findByText('reassign-role-1'))
+
+    await waitFor(() => {
+      expect(scopedHeadersLog).toContainEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: initialVersion })
+    })
+    await waitFor(() => {
+      expect(surfaceRecordConflict).toHaveBeenCalledWith(
+        conflict,
+        expect.any(Function),
+        expect.objectContaining({ onRefresh: expect.any(Function) }),
+      )
+    })
+    expect(await screen.findByText('Marta Lopez')).toBeInTheDocument()
+    expect(screen.queryByText('reassign-role-1')).not.toBeInTheDocument()
+    expect(flash).not.toHaveBeenCalled()
+    expect(rolesFetches).toBe(2)
   })
 })

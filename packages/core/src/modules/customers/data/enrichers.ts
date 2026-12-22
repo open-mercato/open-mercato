@@ -6,6 +6,7 @@ import { TERMINAL_INTERACTION_STATUS_LIST } from '../lib/interactionStatus'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { listGrantsForViewer, listSharedChannelIds } from '../lib/conversationShares'
 import { applyEmailHiddenFilter, isEmailHiddenFrom } from '../lib/visibilityFilter'
+import { createRecordAccessFixtureEnrichers } from '../lib/testing/recordAccessFixture'
 
 type DealRecord = Record<string, unknown> & {
   id: string
@@ -512,4 +513,9 @@ export const interactionEmailCardEnricher: ResponseEnricher<
   },
 }
 
-export const enrichers: ResponseEnricher[] = [dealPipelineEnricher, privateEmailCountEnricher, interactionEmailCardEnricher]
+export const enrichers: ResponseEnricher[] = [
+  dealPipelineEnricher,
+  privateEmailCountEnricher,
+  interactionEmailCardEnricher,
+  ...createRecordAccessFixtureEnrichers(),
+]

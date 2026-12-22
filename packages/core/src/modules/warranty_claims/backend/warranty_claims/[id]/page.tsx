@@ -9,8 +9,9 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import type { TranslateFn, TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { formatDateTime, formatRelativeTime } from '@open-mercato/shared/lib/time'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { formatRelativeTime } from '@open-mercato/shared/lib/time'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
@@ -65,7 +66,11 @@ import {
   computeEntitlementPreview,
   type ClaimProductPick,
 } from '../../components/productLookup'
-import { AiAssessButtons } from '../../components/AiAssessButtons'
+import {
+  AiAssessButtons,
+  hasSavedLineAssessment,
+  type AiAssessAttachmentItem,
+} from '../../components/AiAssessButtons'
 import { useUserDisplayNames } from '../../components/useUserDisplayNames'
 import { ReceivingPanel } from '../../components/ReceivingPanel'
 import { loadClaimLines } from '../../../lib/claimLines'
@@ -151,6 +156,7 @@ type ClaimRecord = {
   totalApprovedAmount: string | null
   totalRecoveredAmount: string | null
   slaDueAt: string | null
+  slaAtRiskAt: string | null
   slaPausedAt: string | null
   submittedAt: string | null
   assigneeUserId: string | null
@@ -359,6 +365,19 @@ function normalizeRiskSignal(value: unknown): ClaimRiskSignal | null {
   }
 }
 
+function normalizeClaimAttachments(items: unknown): AiAssessAttachmentItem[] {
+  if (!Array.isArray(items)) return []
+  const normalized: AiAssessAttachmentItem[] = []
+  for (const item of items) {
+    if (!isRecord(item)) continue
+    const id = toStringOrNull(item.id)
+    const fileName = toStringOrNull(item.fileName)
+    if (!id || !fileName) continue
+    normalized.push({ id, fileName })
+  }
+  return normalized
+}
+
 function normalizeRiskAssessment(value: unknown): ClaimRiskAssessment {
   if (!isRecord(value)) return EMPTY_RISK_ASSESSMENT
   const level = toStringOrNull(value.level)
@@ -438,6 +457,25 @@ function formatTimelineBody(event: ClaimEvent, t: TranslateFn, userNames: Record
   if (event.kind === 'system' && action === 'credit_memo_created') return t('warranty_claims.timeline.creditMemoCreated')
   if (event.kind === 'system' && action === 'credit_memo_orphaned') return t('warranty_claims.timeline.creditMemoOrphaned')
   if (event.kind === 'system' && action === 'undo_credit_memo_created') return t('warranty_claims.timeline.undoCreditMemoCreated')
+  if (event.kind === 'system' && action === 'return_delivery_ambiguous') {
+    const trackingNumber = payload ? toStringOrNull(payload.trackingNumber) : null
+    const claimNumbers = Array.isArray(payload?.claimNumbers)
+      ? payload.claimNumbers.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).join(', ')
+      : ''
+    return t('warranty_claims.timeline.returnDeliveryAmbiguous', {
+      trackingNumber: trackingNumber ?? '',
+      claimNumbers,
+    })
+  }
+  if (event.kind === 'system' && action === 'return_delivery_not_applied') {
+    const trackingNumber = payload ? toStringOrNull(payload.trackingNumber) : null
+    const claimStatus = payload ? toStringOrNull(payload.claimStatus) : null
+    const statusLabel = claimStatus ? t(`warranty_claims.status.${claimStatus}`, claimStatus) : ''
+    return t('warranty_claims.timeline.returnDeliveryNotApplied', {
+      trackingNumber: trackingNumber ?? '',
+      status: statusLabel,
+    })
+  }
   if (event.kind === 'assignment') {
     const assigneeUserId = payload ? toStringOrNull(payload.assigneeUserId) : null
     if (!assigneeUserId) return t('warranty_claims.timeline.unassigned')
@@ -502,6 +540,7 @@ function normalizeClaim(value: unknown): ClaimRecord | null {
     totalApprovedAmount: toStringOrNull(value.totalApprovedAmount),
     totalRecoveredAmount: toStringOrNull(value.totalRecoveredAmount),
     slaDueAt: toStringOrNull(value.slaDueAt),
+    slaAtRiskAt: toStringOrNull(value.slaAtRiskAt),
     slaPausedAt: toStringOrNull(value.slaPausedAt),
     submittedAt: toStringOrNull(value.submittedAt),
     assigneeUserId: toStringOrNull(value.assigneeUserId),
@@ -773,7 +812,13 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
   const [claim, setClaim] = React.useState<ClaimRecord | null>(null)
   const [lines, setLines] = React.useState<ClaimLine[]>([])
   const [events, setEvents] = React.useState<ClaimEvent[]>([])
+  const [eventsCursor, setEventsCursor] = React.useState<string | null>(null)
+  const [loadingOlder, setLoadingOlder] = React.useState(false)
+  const dataRequestSequence = React.useRef(0)
   const [attachmentCount, setAttachmentCount] = React.useState(0)
+  const [claimAttachments, setClaimAttachments] = React.useState<AiAssessAttachmentItem[]>([])
+  const [claimAttachmentsLoading, setClaimAttachmentsLoading] = React.useState(false)
+  const [attachmentRefreshTick, setAttachmentRefreshTick] = React.useState(0)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [notFound, setNotFound] = React.useState(false)
@@ -868,7 +913,6 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
   const [draftReplyLoading, setDraftReplyLoading] = React.useState(false)
   const [draftReplyHidden, setDraftReplyHidden] = React.useState(false)
   const [riskAssessment, setRiskAssessment] = React.useState<ClaimRiskAssessment>(EMPTY_RISK_ASSESSMENT)
-  const [slaAtRiskThresholdPct, setSlaAtRiskThresholdPct] = React.useState<number | undefined>(undefined)
   const [assignDialogOpen, setAssignDialogOpen] = React.useState(false)
   const [assignSearch, setAssignSearch] = React.useState('')
   const [assignOptions, setAssignOptions] = React.useState<AssignableStaffMember[]>([])
@@ -923,24 +967,53 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
       }))
   }, [t])
 
+  const loadEvents = React.useCallback(async (cursor?: string) => {
+    const suffix = cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
+    const result = await readApiResultOrThrow<{ items?: unknown[]; nextCursor?: string | null }>(
+      `/api/warranty_claims/events?claimId=${encodeURIComponent(id)}&pageSize=50${suffix}`,
+      undefined,
+      { fallback: { items: [] }, errorMessage: t('warranty_claims.detail.error.loadEvents') },
+    )
+    return {
+      items: (result.items ?? []).map(normalizeEvent).filter((item): item is ClaimEvent => item !== null),
+      nextCursor: result.nextCursor ?? null,
+    }
+  }, [id, t])
+
+  const loadOlderEvents = async () => {
+    if (!eventsCursor || loadingOlder) return
+    const sequence = dataRequestSequence.current
+    setLoadingOlder(true)
+    try {
+      const page = await loadEvents(eventsCursor)
+      if (sequence !== dataRequestSequence.current) return
+      setEvents((current) => [...page.items, ...current])
+      setEventsCursor(page.nextCursor)
+    } catch (error) {
+      if (sequence !== dataRequestSequence.current) return
+      reportTelemetryError(error, { module: 'warranty_claims', code: 'warranty_claims.older_events_load_failed' })
+      flash(t('warranty_claims.detail.error.loadEvents'), 'error')
+    } finally {
+      if (sequence === dataRequestSequence.current) setLoadingOlder(false)
+    }
+  }
+
   const loadData = React.useCallback(async () => {
     if (!id) return
+    const sequence = ++dataRequestSequence.current
+    setLoadingOlder(false)
     setLoading(true)
     setError(null)
     setNotFound(false)
     try {
-      const [claimPayload, linesPayload, eventsPayload, riskPayload, statsPayload] = await Promise.all([
+      const [claimPayload, linesPayload, eventsPayload, riskPayload] = await Promise.all([
         readApiResultOrThrow<{ items?: unknown[] }>(
           `/api/warranty_claims?ids=${encodeURIComponent(id)}&page=1&pageSize=1`,
           undefined,
           { fallback: { items: [] }, errorMessage: t('warranty_claims.detail.error.load') },
         ),
         loadClaimLines(id, t('warranty_claims.detail.error.loadLines')),
-        readApiResultOrThrow<{ items?: unknown[] }>(
-          `/api/warranty_claims/events?claimId=${encodeURIComponent(id)}`,
-          undefined,
-          { fallback: { items: [] }, errorMessage: t('warranty_claims.detail.error.loadEvents') },
-        ),
+        loadEvents(),
         readApiResultOrThrow<RiskApiResponse>(
           `/api/warranty_claims/risk?claimId=${encodeURIComponent(id)}`,
           undefined,
@@ -949,43 +1022,48 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
             errorMessage: t('warranty_claims.detail.error.loadRisk'),
           },
         ),
-        readApiResultOrThrow<{ ok?: boolean; result?: { slaAtRiskThresholdPct?: number } }>(
-          '/api/warranty_claims/stats',
-          undefined,
-          { fallback: { ok: true, result: {} } },
-        ),
       ])
+      if (sequence !== dataRequestSequence.current) return
       const nextClaim = (claimPayload.items ?? []).map(normalizeClaim).find((item): item is ClaimRecord => item !== null) ?? null
       if (!nextClaim) {
         setClaim(null)
         setLines([])
         setEvents([])
+        setEventsCursor(null)
         setAttachmentCount(0)
+        setClaimAttachments([])
         setRiskAssessment(EMPTY_RISK_ASSESSMENT)
         setNotFound(true)
         return
       }
       setClaim(nextClaim)
       setLines((linesPayload.items ?? []).map(normalizeLine).filter((item): item is ClaimLine => item !== null))
-      setEvents((eventsPayload.items ?? []).map(normalizeEvent).filter((item): item is ClaimEvent => item !== null))
+      setEvents(eventsPayload.items)
+      setEventsCursor(eventsPayload.nextCursor)
       setRiskAssessment(normalizeRiskResponse(riskPayload))
-      const nextThreshold = statsPayload?.result?.slaAtRiskThresholdPct
-      setSlaAtRiskThresholdPct(typeof nextThreshold === 'number' ? nextThreshold : undefined)
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('warranty_claims.detail.error.load'))
+      if (sequence === dataRequestSequence.current) setError(err instanceof Error ? err.message : t('warranty_claims.detail.error.load'))
     } finally {
-      setLoading(false)
+      if (sequence === dataRequestSequence.current) setLoading(false)
     }
-  }, [id, scopeVersion, t])
+  }, [id, loadEvents, scopeVersion, t])
 
   React.useEffect(() => {
     void loadData()
   }, [loadData])
 
   React.useEffect(() => {
-    let cancelled = false
     setAttachmentCount(0)
-    if (!claim || claim.id !== id || !featureAccess.attachmentsView) return
+    setClaimAttachments([])
+  }, [claim?.id, featureAccess.attachmentsView, id, scopeVersion])
+
+  React.useEffect(() => {
+    let cancelled = false
+    if (!claim || claim.id !== id || !featureAccess.attachmentsView) {
+      setClaimAttachmentsLoading(false)
+      return
+    }
+    setClaimAttachmentsLoading(true)
     void apiCall<{ items?: unknown[] }>(
       `/api/attachments?entityId=${encodeURIComponent('warranty_claims:warranty_claim')}&recordId=${encodeURIComponent(claim.id)}`,
       { headers: { 'x-om-forbidden-redirect': '0' } },
@@ -993,18 +1071,23 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
     )
       .then((call) => {
         if (cancelled || !call.ok) return
-        setAttachmentCount(Array.isArray(call.result?.items) ? call.result.items.length : 0)
+        const items = Array.isArray(call.result?.items) ? call.result.items : []
+        setAttachmentCount(items.length)
+        setClaimAttachments(normalizeClaimAttachments(items))
       })
       .catch((error) => {
-        getTelemetryRuntime()?.reportError(error, {
+        reportTelemetryError(error, {
           module: 'warranty_claims',
           code: 'warranty_claims.attachment_count_failed',
         })
       })
+      .finally(() => {
+        if (!cancelled) setClaimAttachmentsLoading(false)
+      })
     return () => {
       cancelled = true
     }
-  }, [claim, featureAccess.attachmentsView, id, scopeVersion])
+  }, [attachmentRefreshTick, claim, featureAccess.attachmentsView, id, scopeVersion])
 
   useAppEvent('warranty_claims.claim.*', (event) => {
     const eventClaimId = toStringOrNull(event.payload.claimId)
@@ -1209,7 +1292,11 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
         operation: async () => {
           const response = await withScopedApiRequestHeaders(
             buildOptimisticLockHeader(claim.updatedAt),
-            () => apiCall<{ replacementOrderId?: string; skippedLineIds?: string[] }>('/api/warranty_claims/replacement-order', {
+            () => apiCall<{
+              replacementOrderId?: string
+              skippedLineIds?: string[]
+              unavailableServiceLines?: Array<{ id: string; lineNo: number }>
+            }>('/api/warranty_claims/replacement-order', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify(payload),
@@ -1222,10 +1309,18 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
         mutationPayload: payload,
       })
       flash(t('warranty_claims.detail.createReplacementOrderSuccess'), 'success')
-      const skippedCount = call?.result?.skippedLineIds?.length ?? 0
-      if (skippedCount > 0) {
-        flash(t('warranty_claims.detail.createReplacementOrderSkipped', undefined, { count: skippedCount }), 'info')
+      const unavailableServiceLines = call?.result?.unavailableServiceLines ?? []
+      const otherSkippedCount = (call?.result?.skippedLineIds?.length ?? 0) - unavailableServiceLines.length
+      const skippedMessages: string[] = []
+      if (otherSkippedCount > 0) {
+        skippedMessages.push(t('warranty_claims.detail.createReplacementOrderSkipped', undefined, { count: otherSkippedCount }))
       }
+      if (unavailableServiceLines.length > 0) {
+        skippedMessages.push(t('warranty_claims.detail.createReplacementOrderServiceUnavailable', undefined, {
+          lines: unavailableServiceLines.map((line) => line.lineNo).join(', '),
+        }))
+      }
+      if (skippedMessages.length > 0) flash(skippedMessages.join(' '), 'info')
       await loadData()
     } catch (err) {
       if (surfaceRecordConflict(err, t, { onRefresh: loadData })) return
@@ -1471,7 +1566,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
       await loadData()
     } catch (err) {
       if (surfaceRecordConflict(err, t, { onRefresh: loadData })) return
-      getTelemetryRuntime()?.reportError(err, {
+      reportTelemetryError(err, {
         module: 'warranty_claims',
         code: 'warranty_claims.line_delete_failed',
         attributes: { claimId: claim.id, lineId: line.id },
@@ -1929,13 +2024,17 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
 
   const tabs: Array<{ id: TabId; label: string; count?: number }> = [
     { id: 'lines', label: t('warranty_claims.detail.tabs.lines'), count: lines.length },
-    { id: 'timeline', label: t('warranty_claims.detail.tabs.timeline'), count: events.length },
+    { id: 'timeline', label: t('warranty_claims.detail.tabs.timeline'), count: eventsCursor ? undefined : events.length },
     ...(featureAccess.attachmentsView
       ? [{ id: 'attachments' as const, label: t('warranty_claims.detail.tabs.attachments'), count: attachmentCount }]
       : []),
     { id: 'ai', label: t('warranty_claims.detail.tabs.ai') },
   ]
   const approvedLineCount = lines.filter((line) => line.lineStatus === 'approved').length
+  const canAssessLines = featureAccess.claimManage && claimMutable
+  const assessableLines = canAssessLines
+    ? lines
+    : lines.filter((line) => hasSavedLineAssessment(line.assessmentPayload))
   return (
     <Page>
       <PageBody>
@@ -2035,7 +2134,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
               </div>
               <div>
                 <p className="text-xs text-muted-foreground">{t('warranty_claims.detail.opened')}</p>
-                <p className="mt-1 text-sm font-medium text-foreground" title={formatDateTime(claim.createdAt) ?? undefined}>
+                <p className="mt-1 text-sm font-medium text-foreground" title={formatDisplayDateTime(claim.createdAt) ?? undefined}>
                   {formatRelativeTime(claim.createdAt, { locale }) ?? noValue}
                 </p>
               </div>
@@ -2045,9 +2144,8 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
                   <ClaimSlaIndicator
                     slaDueAt={claim.slaDueAt}
                     slaPausedAt={claim.slaPausedAt}
-                    submittedAt={claim.submittedAt}
+                    slaAtRiskAt={claim.slaAtRiskAt}
                     status={claim.status}
-                    atRiskThresholdPct={slaAtRiskThresholdPct}
                   />
                 </div>
               </div>
@@ -2071,7 +2169,13 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
             <ClaimStageProgress status={claim.status} />
           <Tabs
             value={activeTab === 'attachments' && !featureAccess.attachmentsView ? 'lines' : activeTab}
-            onValueChange={(value) => setActiveTab(value as TabId)}
+            onValueChange={(value) => {
+              const nextTab = value as TabId
+              setActiveTab(nextTab)
+              if (nextTab === 'ai') {
+                setAttachmentRefreshTick((current) => current + 1)
+              }
+            }}
             variant="underline"
           >
             <TabsList className="h-auto w-full flex-wrap gap-1 px-7" aria-label={t('warranty_claims.detail.tabs.label', 'Claim sections')}>
@@ -2232,6 +2336,11 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
                       ))}
                     </SegmentedControl>
                   ) : null}
+                  {eventsCursor ? (
+                    <Button type="button" variant="outline" disabled={loadingOlder} onClick={loadOlderEvents}>
+                      {t('warranty_claims.detail.timeline.loadOlder')}
+                    </Button>
+                  ) : null}
                   {filteredTimelineEvents.length ? filteredTimelineEvents.map((event) => {
                     const Icon = eventIcon(event.kind)
                     const body = formatTimelineBody(event, t, userNames)
@@ -2250,7 +2359,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
                                 ? t('warranty_claims.detail.visibility.customer')
                                 : t('warranty_claims.detail.visibility.internal')}
                             </StatusBadge>
-                            <span className="text-xs text-muted-foreground">{formatDateTime(event.createdAt) ?? noValue}</span>
+                            <span className="text-xs text-muted-foreground">{formatDisplayDateTime(event.createdAt) ?? noValue}</span>
                           </div>
                           {body ? <p className="text-sm">{body}</p> : null}
                         </div>
@@ -2388,26 +2497,47 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
                     />
                   </React.Suspense>
                 </div>
-                {lines.length ? (
-                  <div className="space-y-3 xl:col-span-2">
-                    {lines.map((line) => (
-                      <div key={line.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-4">
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium text-foreground">
-                            {line.productName ?? line.sku ?? t('warranty_claims.detail.lines.unnamed', 'Unnamed line')}
-                          </p>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            {[line.sku, line.serialNumber].filter(Boolean).join(' / ') || noValue}
-                          </p>
-                        </div>
-                        <AiAssessButtons
-                          claimId={claim.id}
-                          line={line}
-                          canManage={featureAccess.claimManage && claimMutable}
-                          onRefresh={loadData}
-                        />
-                      </div>
-                    ))}
+                {assessableLines.length ? (
+                  <div className="rounded-lg border border-border bg-card p-4 xl:col-span-2">
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-semibold text-foreground">
+                        {t('warranty_claims.ai.assess.panelTitle', 'Line AI assessments')}
+                      </h3>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        {t(
+                          'warranty_claims.ai.assess.panelSubtitle',
+                          'Analyze damage photos and extract proof of purchase from claim attachments for each line.',
+                        )}
+                      </p>
+                    </div>
+                    <div className="mt-4 divide-y divide-border">
+                      {assessableLines.map((line) => {
+                        const lineSubtitle = [line.sku, line.serialNumber].filter(Boolean).join(' / ')
+                        return (
+                          <div key={line.id} className="flex flex-wrap items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-medium text-foreground" title={line.productName ?? undefined}>
+                                {line.productName ?? noValue}
+                              </p>
+                              {lineSubtitle ? (
+                                <p className="mt-1 text-xs text-muted-foreground">
+                                  {lineSubtitle}
+                                </p>
+                              ) : null}
+                            </div>
+                            <AiAssessButtons
+                              claimId={claim.id}
+                              line={line}
+                              canManage={canAssessLines}
+                              canViewAttachments={featureAccess.attachmentsView}
+                              claimAttachments={claimAttachments}
+                              claimAttachmentsLoading={claimAttachmentsLoading}
+                              onRefresh={loadData}
+                            />
+                          </div>
+                        )
+                      })}
+                    </div>
                   </div>
                 ) : null}
               </div>

@@ -6,19 +6,29 @@ import { registerCommand, type CommandBus, type CommandHandler, type CommandRunt
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readSafeDecryptedString } from '../lib/decryptionSafety'
 import { isInitialReplacementOrderApproval } from '../lib/replacementOrderUndo'
-import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import {
+  AUTO_RECEIVED_SYSTEM_NOTE,
+  COMPETING_RETURN_CLAIM_STATUSES,
+  RETURN_TRACKING_AMBIGUOUS_ERROR_CODE,
+  buildNormalizedTrackingMatchSql,
+  buildReturnTrackingLockKey,
+  normalizeReturnTrackingNumber,
+  type ReturnTrackingDb,
+} from '../lib/returnTracking'
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_CONFLICT_ERROR } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { E } from '#generated/entities.ids.generated'
 import {
   WarrantyClaim,
   WarrantyClaimLine,
+  WarrantyClaimReturnLabelOperation,
 } from '../data/entities'
 import {
   CLAIM_FULFILLMENT_UPDATE_FIELDS,
@@ -56,10 +66,13 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isAssignableStaffUser } from '../lib/assigneeNames'
 import { WarrantyClaimNumberGenerator } from '../services/claimNumberGenerator'
 import { emitWarrantyClaimsEvent } from '../events'
-import { assertTransition, canResolveWithLineStatuses, computeHeaderRollups } from '../lib/stateMachine'
+import { assertTransition, canResolveWithLineStatuses, computeHeaderRollups, approvedLineAmount } from '../lib/stateMachine'
+import { assertDispositionAllowedForType, claimTypeAllowsLineFinancialAdjustments } from '../lib/claimTypeConfig'
+import { canAutomaticallyRecoverWarranty } from '../lib/vendorPolicyRecovery'
 import { assertOrderBelongsToCustomer } from '../lib/orderOwnership'
 import { addBusinessMillis, businessMillisBetween } from '../lib/businessHours'
 import { resolveEffectiveWarrantyClaimSettings, type WarrantyClaimEffectiveSettings } from '../lib/settings'
+import { computeWarrantySnapshot } from '../lib/coverage'
 import { evaluateClaimRisk } from '../lib/risk'
 import type { WarrantyAdjudicationEvaluator } from '../services/adjudicationEvaluator'
 import type { WarrantyEntitlementInput, WarrantyEntitlementResolver } from '../services/entitlementResolver'
@@ -71,6 +84,7 @@ import {
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
+  loadScopedClaim,
   requireScopedClaim,
   throwUndoRefusal,
   type WarrantyClaimScope,
@@ -126,6 +140,8 @@ const claimDeleteSchema = z
 
 const submitClaimSchema = claimDeleteSchema.extend({
   actorCustomerId: z.string().uuid().optional(),
+  systemNote: transitionClaimInputSchema.shape.systemNote,
+  updatedAt: z.union([z.date(), z.string().datetime()]).optional(),
 })
 const escalateClaimInputSchema = z
   .object({
@@ -243,6 +259,7 @@ type ClaimSnapshot = {
   deletedAt: string | null
   updatedAt: string | null
   lines: ClaimLineSnapshot[]
+  releasedLinks?: RecoveryLinks
 }
 
 type ClaimUndoPayload = {
@@ -265,6 +282,7 @@ type ClaimEventPayload = {
 type ReferenceLookupResult = 'missing' | 'unknown'
 
 type ReferenceValidationInput = {
+  customerId?: string | null
   orderId?: string | null
   salesReturnId?: string | null
   replacementOrderId?: string | null
@@ -341,27 +359,6 @@ function nullableAmountString(value: number | string | null | undefined): string
   return amountString(value, '0')
 }
 
-function addMonths(date: Date, months: number): Date {
-  const target = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + months, 1))
-  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate()
-  const copy = new Date(date.getTime())
-  copy.setUTCDate(1)
-  copy.setUTCFullYear(target.getUTCFullYear(), target.getUTCMonth(), Math.min(date.getUTCDate(), lastDay))
-  return copy
-}
-
-function computeWarrantyDates(
-  purchaseDate: Date | null | undefined,
-  warrantyMonths: number | null | undefined,
-): { warrantyExpiresAt: Date | null; warrantyStatus: WarrantyClaimWarrantyStatus } {
-  if (!purchaseDate || warrantyMonths === null || warrantyMonths === undefined) {
-    return { warrantyExpiresAt: null, warrantyStatus: 'unknown' }
-  }
-  const warrantyExpiresAt = addMonths(purchaseDate, warrantyMonths)
-  const warrantyStatus = warrantyExpiresAt.getTime() >= Date.now() ? 'in_warranty' : 'out_of_warranty'
-  return { warrantyExpiresAt, warrantyStatus }
-}
-
 function buildCreateEntitlementInput(input: ClaimCreateInput): WarrantyEntitlementInput | null {
   const lines = input.lines ?? []
   const sourceLine = lines.find((line) => typeof line.serialNumber === 'string' && line.serialNumber.trim().length > 0)
@@ -421,9 +418,18 @@ function buildInitialLineData(
   createdAt: Date
   updatedAt: Date
 } {
+  const createdAt = new Date()
   const purchaseDate = input.purchaseDate ?? null
   const warrantyMonths = input.warrantyMonths ?? null
-  const computedWarranty = computeWarrantyDates(purchaseDate, warrantyMonths)
+  const computedWarranty = computeWarrantySnapshot(
+    {
+      purchaseDate,
+      warrantyMonths,
+      warrantyExpiresAt: input.warrantyExpiresAt ?? null,
+      warrantyStatus: input.warrantyStatus ?? null,
+    },
+    createdAt,
+  )
   return {
     id: randomUUID(),
     claim,
@@ -439,7 +445,7 @@ function buildInitialLineData(
     lotNumber: input.lotNumber ?? null,
     purchaseDate,
     warrantyMonths,
-    warrantyExpiresAt: input.warrantyExpiresAt ?? computedWarranty.warrantyExpiresAt,
+    warrantyExpiresAt: computedWarranty.warrantyExpiresAt,
     warrantyStatus: input.warrantyStatus ?? computedWarranty.warrantyStatus,
     faultCode: input.faultCode ?? null,
     faultDescription: input.faultDescription ?? null,
@@ -455,8 +461,8 @@ function buildInitialLineData(
     restockingFee: nullableAmountString(exactMoneyInput(input, 'restockingFee')),
     coreChargeAmount: nullableAmountString(exactMoneyInput(input, 'coreChargeAmount')),
     coreCreditAmount: nullableAmountString(exactMoneyInput(input, 'coreCreditAmount')),
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt,
+    updatedAt: createdAt,
   }
 }
 
@@ -714,10 +720,19 @@ async function restoreSnapshot(em: EntityManager, before: ClaimSnapshot, after: 
   }
   for (const projected of projectedLines) {
     if (projected.deletedAt || !projected.changesNumber) continue
-    await assertUniqueClaimLineNumbers([
-      projected.lineNo,
-      ...projectedLines.filter((line) => !line.deletedAt && line.id !== projected.id && line.lineNo === projected.lineNo).map((line) => line.lineNo),
-    ])
+    try {
+      await assertUniqueClaimLineNumbers([
+        projected.lineNo,
+        ...projectedLines.filter((line) => !line.deletedAt && line.id !== projected.id && line.lineNo === projected.lineNo).map((line) => line.lineNo),
+      ])
+    } catch (error) {
+      if (!claim.deletedAt || !isCrudHttpError(error) || error.status !== 409 || error.body.code !== 'warranty_claims.errors.duplicateLineNo') throw error
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(error.status, {
+        ...error.body,
+        error: translate('warranty_claims.errors.duplicateLineNoRestore', 'This deleted claim contains duplicate line numbers. Ask an administrator to repair the saved line numbers, then retry undo.'),
+      })
+    }
   }
   restoreClaimDelta(claim, before, after)
   for (const line of lines) {
@@ -897,6 +912,7 @@ type SalesReferenceDb = {
     order_id: string
     product_id: string | null
     product_variant_id: string | null
+    service_id: string | null
     name: string | null
     kind: 'product' | 'service' | 'shipping' | 'discount' | 'adjustment'
     currency_code: string
@@ -984,6 +1000,63 @@ async function querySalesOrderLineReferences(
     const rows = await db
       .selectFrom('sales_order_lines')
       .select(select as never[])
+      .where('id', 'in', ids)
+      .where('tenant_id', '=', scope.tenantId)
+      .where('organization_id', '=', scope.organizationId)
+      .where('deleted_at', 'is', null)
+      .execute()
+    return rows as Record<string, unknown>[]
+  } catch (err) {
+    if (isMissingReferenceTableError(err)) return undefined
+    throw err
+  }
+}
+
+type CatalogReferenceDb = {
+  catalog_services: {
+    id: string
+    tenant_id: string | null
+    organization_id: string | null
+    deleted_at: Date | null
+  }
+}
+
+async function queryLiveCatalogServiceIds(
+  ctx: CommandRuntimeContext,
+  scope: WarrantyClaimScope,
+  ids: string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set()
+  const em = (ctx.container.resolve('em') as EntityManager).fork()
+  const db = em.getKysely<CatalogReferenceDb>()
+  try {
+    const rows = await db
+      .selectFrom('catalog_services')
+      .select(['id'])
+      .where('id', 'in', ids)
+      .where('tenant_id', '=', scope.tenantId)
+      .where('organization_id', '=', scope.organizationId)
+      .where('deleted_at', 'is', null)
+      .execute()
+    return new Set(rows.map((row) => row.id))
+  } catch (err) {
+    if (isMissingReferenceTableError(err)) return new Set()
+    throw err
+  }
+}
+
+async function querySalesOrderCustomers(
+  ctx: CommandRuntimeContext,
+  scope: WarrantyClaimScope,
+  ids: string[],
+): Promise<Record<string, unknown>[] | undefined> {
+  if (ids.length === 0) return []
+  const em = (ctx.container.resolve('em') as EntityManager).fork()
+  const db = em.getKysely<SalesReferenceDb>()
+  try {
+    const rows = await db
+      .selectFrom('sales_orders')
+      .select(['id', 'customer_entity_id'])
       .where('id', 'in', ids)
       .where('tenant_id', '=', scope.tenantId)
       .where('organization_id', '=', scope.organizationId)
@@ -1226,16 +1299,25 @@ async function resolveCustomerName(
   return readSafeDecryptedString(readCustomerName(customer)) ?? fallback ?? null
 }
 
-async function resolveOrderNumber(
+function assertOrderCurrency(claimCurrency: string | null | undefined, orderCurrency: string | null): void {
+  if (claimCurrency && orderCurrency && claimCurrency !== orderCurrency) {
+    throw new CrudHttpError(400, { error: 'warranty_claims.errors.orderCurrencyMismatch' })
+  }
+}
+
+async function resolveLinkedOrder(
   ctx: CommandRuntimeContext,
   orderId: string | null | undefined,
   scope: WarrantyClaimScope,
   fallback: string | null | undefined,
-): Promise<string | null> {
-  if (!orderId) return null
-  const row = await querySalesReferenceRow(ctx, 'sales_orders', scope, orderId, ['id', 'order_number'])
-  if (!row) return fallback ?? null
-  return readString(row, 'order_number') ?? fallback ?? null
+): Promise<{ orderNumber: string | null; currencyCode: string | null }> {
+  const row = orderId
+    ? await querySalesReferenceRow(ctx, 'sales_orders', scope, orderId, ['id', 'order_number', 'currency_code'])
+    : null
+  return {
+    orderNumber: (row && readString(row, 'order_number')) ?? fallback ?? null,
+    currencyCode: row ? readString(row, 'currency_code') : null,
+  }
 }
 
 type CustomerUsersDb = {
@@ -1338,11 +1420,14 @@ function applySlaResume(
   // a claim already past due when paused stays past due.
   if (claim.slaDueAt && claim.slaDueAt.getTime() > claim.slaPausedAt.getTime()) {
     const remainingBusinessMillis = businessMillisBetween(claim.slaPausedAt, claim.slaDueAt, effectiveSettings.businessHours)
-    claim.slaDueAt = addBusinessMillis(now, remainingBusinessMillis, effectiveSettings.businessHours)
+    const resumedDueAt = addBusinessMillis(now, remainingBusinessMillis, effectiveSettings.businessHours)
+    if (resumedDueAt.getTime() !== claim.slaDueAt.getTime()) {
+      claim.slaDueAt = resumedDueAt
+      claim.slaAtRiskNotifiedAt = null
+      claim.slaBreachedNotifiedAt = null
+    }
   }
   claim.slaPausedAt = null
-  claim.slaAtRiskNotifiedAt = null
-  claim.slaBreachedNotifiedAt = null
   appendClaimEvent(em, claim, 'system', {
     visibility: 'customer',
     payload: { action: 'sla_resumed' },
@@ -1414,6 +1499,25 @@ export async function validateClaimReferences(
     }
     if (lineRef.orderId && readString(result, 'order_id') !== lineRef.orderId) {
       throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidReference' })
+    }
+  }
+  if (!input.customerId) return
+  const missingParentOrderAllowed = new Map<string, boolean>()
+  for (const lineRef of lineRefs) {
+    const row = lineRowsById.get(lineRef.orderLineId)
+    const orderId = row ? readString(row, 'order_id') : null
+    if (orderId) missingParentOrderAllowed.set(orderId, (missingParentOrderAllowed.get(orderId) ?? true) && lineRef.allowMissing === true)
+  }
+  const orders = await querySalesOrderCustomers(ctx, scope, Array.from(missingParentOrderAllowed.keys()))
+  if (orders === undefined) return
+  const ordersById = new Map(orders.map((order) => [readString(order, 'id'), order]))
+  for (const [orderId, allowMissing] of missingParentOrderAllowed) {
+    const order = ordersById.get(orderId)
+    if (!order && allowMissing) continue
+    if (!order) throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidReference' })
+    const orderCustomerId = readString(order, 'customer_entity_id')
+    if (orderCustomerId && orderCustomerId !== input.customerId) {
+      throw new CrudHttpError(400, { error: 'warranty_claims.errors.customerOrderMismatch' })
     }
   }
 }
@@ -1551,15 +1655,36 @@ async function buildClaimLog(
   }
 }
 
+export function assertLineAdjustmentsAllowed(claimType: string, line: {
+  restockingFee?: number | null
+  coreChargeAmount?: number | null
+  coreCreditAmount?: number | null
+}): void {
+  if (!claimTypeAllowsLineFinancialAdjustments(claimType)
+    && (line.restockingFee != null || line.coreChargeAmount != null || line.coreCreditAmount != null)) {
+    throw new CrudHttpError(400, { error: 'warranty_claims.errors.adjustmentTypeConflict' })
+  }
+}
+
 const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> = {
   id: 'warranty_claims.claim.create',
   isUndoable: true,
   async execute(rawInput, ctx) {
     const input = parseCommandInput(claimCreateSchema, rawInput)
+    input.lines?.forEach((line, lineIndex) => {
+      try {
+        assertDispositionAllowedForType(input.claimType, line.disposition)
+        assertLineAdjustmentsAllowed(input.claimType, line)
+      } catch (error) {
+        if (!isCrudHttpError(error)) throw error
+        throw new CrudHttpError(error.status, { ...error.body, lineIndex })
+      }
+    })
     await assertUniqueClaimLineNumbers((input.lines ?? []).map((line, index) => line.lineNo ?? index + 1))
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await validateClaimReferences(ctx, scope, {
+      customerId: input.customerId ?? null,
       orderId: input.orderId ?? null,
       salesReturnId: input.salesReturnId ?? null,
       replacementOrderId: input.replacementOrderId ?? null,
@@ -1569,6 +1694,8 @@ const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> 
         .map((line) => ({ orderLineId: line.orderLineId, orderId: input.orderId ?? null })),
     })
     await assertOrderBelongsToCustomer(em, scope, input.orderId ?? null, input.customerId ?? null)
+    const { orderNumber, currencyCode } = await resolveLinkedOrder(ctx, input.orderId, scope, input.orderNumber)
+    assertOrderCurrency(input.currencyCode, currencyCode)
     const pendingLines = (input.lines ?? []).map((line) => ({
       orderLineId: line.orderLineId ?? null,
       qtyClaimed: amountString(line.qtyClaimed, '1') ?? '1',
@@ -1587,12 +1714,6 @@ const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> 
       organizationId: scope.organizationId,
     })
     const customerName = await resolveCustomerName(ctx, input.customerId, scope, input.customerName, { strict: true })
-    // A linked order derives its number from the order itself (falling back to any supplied
-    // reference); without a linked order, persist the free-text reference as the display number
-    // so the portal "my order isn't listed" path is captured (WQA-002).
-    const orderNumber = input.orderId
-      ? await resolveOrderNumber(ctx, input.orderId, scope, input.orderNumber ?? null)
-      : (input.orderNumber ?? null)
     const claimId = randomUUID()
     let claim!: WarrantyClaim
     let createdLines: WarrantyClaimLine[] = []
@@ -1628,7 +1749,7 @@ const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> 
           rejectionReasonCode: input.rejectionReasonCode ?? null,
           resolutionSummary: input.resolutionSummary ?? null,
           notes: input.notes ?? null,
-          currencyCode: input.currencyCode ?? null,
+          currencyCode: currencyCode ?? input.currencyCode ?? null,
           totalClaimedAmount: '0',
           totalApprovedAmount: '0',
           totalRecoveredAmount: '0',
@@ -1721,19 +1842,20 @@ const updateClaimCommand: CommandHandler<ClaimUpdateInput, { claimId: string }> 
     const customerName = shouldRefreshCustomerName
       ? await resolveCustomerName(ctx, effectiveCustomerId, scope, customerChanged ? input.customerName : (input.customerName ?? claim.customerName), { strict: customerChanged })
       : claim.customerName ?? null
-    const orderNumber = hasOwn(input, 'orderId')
-      ? await resolveOrderNumber(ctx, input.orderId, scope, (input.orderId ?? null) === (claim.orderId ?? null) ? claim.orderNumber : null)
-      : claim.orderNumber ?? null
+    const { orderNumber, currencyCode } = hasOwn(input, 'orderId')
+      ? await resolveLinkedOrder(ctx, input.orderId, scope, orderChanged ? null : claim.orderNumber)
+      : { orderNumber: claim.orderNumber ?? null, currencyCode: null }
     await withAtomicFlush(em, [
       async () => {
-        if (!hasOwn(input, 'orderId')) return
         await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
         await enforceWarrantyClaimOptimisticLock(ctx, claim)
         assertClaimUpdateFields(claim, input)
+        if (!hasOwn(input, 'orderId') && !customerChanged) return
+        assertOrderCurrency(claim.currencyCode, currencyCode)
         await assertOrderBelongsToCustomer(
           em, scope, input.orderId ?? null, hasOwn(input, 'customerId') ? (input.customerId ?? null) : (claim.customerId ?? null),
         )
-        if ((input.orderId ?? null) === (claim.orderId ?? null)) return
+        if (!customerChanged && (input.orderId ?? null) === (claim.orderId ?? null)) return
         const retainedLines = await findWithDecryption(
           em,
           WarrantyClaimLine,
@@ -1742,14 +1864,17 @@ const updateClaimCommand: CommandHandler<ClaimUpdateInput, { claimId: string }> 
           scope,
         )
         const lineOrderRefs = retainedLines.flatMap((line) => line.orderLineId
-          ? [{ orderLineId: line.orderLineId, orderId: input.orderId ?? null }]
+          ? [{ orderLineId: line.orderLineId, orderId: effectiveOrderId }]
           : [])
-        if (lineOrderRefs.length > 0 && !input.orderId) {
+        if (lineOrderRefs.length > 0 && orderChanged && !effectiveOrderId) {
           throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidReference' })
         }
-        await validateClaimReferences(ctx, scope, { lineOrderRefs })
+        await validateClaimReferences(ctx, scope, { lineOrderRefs, customerId: effectiveCustomerId })
       },
-      () => applyClaimUpdate(claim, input, customerName, orderNumber),
+      () => {
+        applyClaimUpdate(claim, input, customerName, orderNumber)
+        if (currencyCode) claim.currencyCode = currencyCode
+      },
     ], { transaction: true, label: 'warranty_claims.claim.update' })
     await emitClaimCrud(ctx, 'updated', claim)
     return { claimId: claim.id }
@@ -1778,7 +1903,65 @@ const updateClaimCommand: CommandHandler<ClaimUpdateInput, { claimId: string }> 
   },
 }
 
-const deleteClaimCommand: CommandHandler<ClaimDeleteInput, { claimId: string }> = {
+function claimConflict(current: WarrantyClaim | null, expectedUpdatedAt: string | null): never {
+  throw new CrudHttpError(409, {
+    code: OPTIMISTIC_LOCK_CONFLICT_CODE,
+    error: OPTIMISTIC_LOCK_CONFLICT_ERROR,
+    currentUpdatedAt: toIso(current?.updatedAt),
+    expectedUpdatedAt,
+  })
+}
+
+// Keep the observed version separate from MikroORM's managed instance. Refresh
+// overwrites that instance in place, including the version seen before waiting.
+async function lockObservedClaim(
+  em: EntityManager, ctx: CommandRuntimeContext, scope: WarrantyClaimScope, id: string, version: string | null,
+): Promise<WarrantyClaim> {
+  const current = await loadScopedClaim(em, id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+  if (!current || toIso(current.updatedAt) !== version) claimConflict(current, version)
+  await enforceWarrantyClaimOptimisticLock(ctx, current)
+  return current
+}
+
+async function lockClaimLines(em: EntityManager, id: string, scope: WarrantyClaimScope): Promise<WarrantyClaimLine[]> {
+  return findWithDecryption(em, WarrantyClaimLine,
+    { claim: id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } }, scope)
+}
+
+// The relation is stored only on the source line. Retain the exact released
+// pairs for undo, since order references and line numbers aren't unique keys.
+export type RecoveryLinks = Record<string, string>
+
+export async function changeRecoveryLinks(
+  em: EntityManager, claim: WarrantyClaim, operation: { remove: string[] } | { restore: RecoveryLinks },
+): Promise<{ lines: WarrantyClaimLine[]; links: RecoveryLinks }> {
+  const links: RecoveryLinks = {}
+  const ids = 'remove' in operation ? operation.remove : Object.keys(operation.restore)
+  if (claim.claimType !== 'vendor_recovery' || !claim.sourceClaimId || !ids.length) return { lines: [], links }
+  const scope = { tenantId: claim.tenantId, organizationId: claim.organizationId }
+  const options = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
+  const parent = await loadScopedClaim(em, claim.sourceClaimId, scope, options)
+  if (!parent) {
+    if ('restore' in operation) return throwClaimUndoConflict()
+    return { lines: [], links }
+  }
+  const lines = await findWithDecryption(em, WarrantyClaimLine, {
+    ...scope, claim: parent.id, deletedAt: null,
+    ...('remove' in operation ? { vendorClaimLineId: { $in: ids } } : { id: { $in: ids } }),
+  }, { ...options, orderBy: { id: 'asc' } }, scope)
+  if ('restore' in operation && (lines.length !== ids.length || lines.some((line) => line.vendorClaimLineId))) {
+    return throwClaimUndoConflict()
+  }
+  for (const line of lines) {
+    if (line.vendorClaimLineId) links[line.id] = line.vendorClaimLineId
+    line.vendorClaimLineId = 'restore' in operation ? operation.restore[line.id] : null
+    line.updatedAt = new Date()
+  }
+  return { lines, links }
+}
+
+const deleteClaimCommand: CommandHandler<ClaimDeleteInput, { claimId: string; releasedLinks?: RecoveryLinks }> = {
   id: 'warranty_claims.claim.delete',
   isUndoable: true,
   prepare: async (rawInput, ctx) => {
@@ -1791,20 +1974,18 @@ const deleteClaimCommand: CommandHandler<ClaimDeleteInput, { claimId: string }> 
     const input = parseCommandInput(claimDeleteSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const claim = await requireScopedClaim(em, input.id, scope)
-    await enforceWarrantyClaimOptimisticLock(ctx, claim)
-    if (!deletableStatuses.has(claim.status)) {
-      throw new CrudHttpError(400, { error: 'warranty_claims.errors.deleteNotAllowed' })
-    }
-    const lines = await findWithDecryption(
-      em,
-      WarrantyClaimLine,
-      { claim: claim.id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-      {},
-      scope,
-    )
+    let claim = await requireScopedClaim(em, input.id, scope)
+    const version = toIso(claim.updatedAt)
+    let lines: WarrantyClaimLine[] = []
+    let released!: Awaited<ReturnType<typeof changeRecoveryLinks>>
     await withAtomicFlush(em, [
-      () => {
+      async () => {
+        claim = await lockObservedClaim(em, ctx, scope, input.id, version)
+        if (!deletableStatuses.has(claim.status)) {
+          throw new CrudHttpError(400, { error: 'warranty_claims.errors.deleteNotAllowed' })
+        }
+        lines = await lockClaimLines(em, claim.id, scope)
+        released = await changeRecoveryLinks(em, claim, { remove: lines.map((line) => line.id) })
         const now = new Date()
         claim.deletedAt = now
         claim.updatedAt = now
@@ -1816,13 +1997,16 @@ const deleteClaimCommand: CommandHandler<ClaimDeleteInput, { claimId: string }> 
     ], { transaction: true, label: 'warranty_claims.claim.delete' })
     await emitClaimCrud(ctx, 'deleted', claim)
     await Promise.all(lines.map((line) => emitLineCrud(ctx, 'deleted', line)))
-    return { claimId: claim.id }
+    await Promise.all(released.lines.map((line) => emitLineCrud(ctx, 'updated', line)))
+    return { claimId: claim.id, ...(released.lines.length ? { releasedLinks: released.links } : {}) }
   },
   captureAfter: async (rawInput, result, ctx) => {
     const input = parseCommandInput(claimDeleteSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return loadClaimSnapshot(em, result.claimId, scope)
+    const snapshot = await loadClaimSnapshot(em, result.claimId, scope)
+    if (snapshot && result.releasedLinks) snapshot.releasedLinks = result.releasedLinks
+    return snapshot
   },
   buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.delete', 'Delete claim', result.claimId, snapshots),
   undo: async ({ logEntry, ctx }) => {
@@ -1833,11 +2017,16 @@ const deleteClaimCommand: CommandHandler<ClaimDeleteInput, { claimId: string }> 
     if (!after) return throwClaimUndoConflict()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let claim!: WarrantyClaim
+    let relinked: WarrantyClaimLine[] = []
     await withAtomicFlush(em, [
       async () => {
         claim = await restoreSnapshot(em, before, after)
       },
+      async () => {
+        if (after.releasedLinks) relinked = (await changeRecoveryLinks(em, claim, { restore: after.releasedLinks })).lines
+      },
     ], { transaction: true, label: 'warranty_claims.claim.delete.undo' })
+    await Promise.all(relinked.map((line) => emitLineUndoCrud(ctx, 'updated', line)))
     await emitClaimUndoCrud(ctx, 'created', claim)
     const restoredLines = await findWithDecryption(
       em,
@@ -1856,16 +2045,18 @@ const submitClaimCommand: CommandHandler<SubmitClaimInput, { claimId: string }> 
     const input = parseCommandInput(submitClaimSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const claim = await requireScopedClaim(em, input.id, scope)
-    await enforceWarrantyClaimOptimisticLock(ctx, claim)
-    if (claim.status !== 'draft') {
-      throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidTransition' })
-    }
-    const fromStatus = claim.status
+    let claim = await requireScopedClaim(em, input.id, scope)
+    const version = toIso(claim.updatedAt)
+    const fromStatus = 'draft'
+    let lines: WarrantyClaimLine[] = []
     let autoApproved = false
     let effectiveSettings: WarrantyClaimEffectiveSettings | null = null
     await withAtomicFlush(em, [
       async () => {
+        claim = await lockObservedClaim(em, ctx, scope, input.id, version)
+        if (input.updatedAt && toIso(input.updatedAt) !== version) claimConflict(claim, toIso(input.updatedAt))
+        assertTransition(claim.status, 'submitted')
+        lines = await lockClaimLines(em, claim.id, scope)
         effectiveSettings = await resolveEffectiveWarrantyClaimSettings(em, scope)
         const submittedAt = new Date()
         claim.status = 'submitted'
@@ -1876,24 +2067,12 @@ const submitClaimCommand: CommandHandler<SubmitClaimInput, { claimId: string }> 
         claim.updatedAt = submittedAt
         appendClaimEvent(em, claim, 'status_changed', {
           visibility: 'customer',
-          payload: { from: fromStatus, to: 'submitted' },
+          payload: { from: fromStatus, to: 'submitted', ...(input.systemNote ? { systemNote: input.systemNote } : {}) },
           actorUserId: input.actorCustomerId ? null : (ctx.auth?.sub ?? null),
           actorCustomerId: input.actorCustomerId ?? null,
         })
       },
       async () => {
-        const lines = await findWithDecryption(
-          em,
-          WarrantyClaimLine,
-          {
-            claim: claim.id,
-            tenantId: claim.tenantId,
-            organizationId: claim.organizationId,
-            deletedAt: null,
-          },
-          {},
-          scope,
-        )
         const risk = await evaluateClaimRisk(em, claim, lines)
         const settings = effectiveSettings ?? await resolveEffectiveWarrantyClaimSettings(em, scope)
         const evaluator = ctx.container.resolve<WarrantyAdjudicationEvaluator>('warrantyAdjudicationEvaluator')
@@ -1905,6 +2084,7 @@ const submitClaimCommand: CommandHandler<SubmitClaimInput, { claimId: string }> 
           container: ctx.container,
           em,
           scope,
+          now: claim.submittedAt ?? new Date(),
         })
         if (decision === 'auto_approve') {
           claim.status = 'approved'
@@ -1946,50 +2126,78 @@ const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: st
   },
   async execute(rawInput, ctx) {
     const input = parseCommandInput(transitionClaimInputSchema, rawInput)
+    if (input.toStatus === 'submitted') {
+      return submitClaimCommand.execute({ id: input.id, actorCustomerId: input.actorCustomerId, systemNote: input.systemNote }, ctx)
+    }
     const scope = resolveScope(ctx, {})
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const claim = await requireScopedClaim(em, input.id, scope)
-    await enforceWarrantyClaimOptimisticLock(ctx, claim)
-    const fromStatus = claim.status
-    assertTransition(fromStatus, input.toStatus)
-    if (input.toStatus === 'cancelled' && !preReceivedStatuses.has(fromStatus)) {
+    let activeClaim = await requireScopedClaim(em, input.id, scope)
+    const version = toIso(activeClaim.updatedAt)
+    const isAutoReceive = input.toStatus === 'received' && input.systemNote === AUTO_RECEIVED_SYSTEM_NOTE
+    const expectedNormalizedTracking = normalizeReturnTrackingNumber(input.expectedReturnTrackingNumber)
+    if (isAutoReceive && !expectedNormalizedTracking) {
       throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidTransition' })
     }
-    if (input.toStatus === 'rejected' && !input.rejectionReasonCode) {
-      throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidTransition' })
-    }
-    const lines = input.toStatus === 'resolved'
-      ? await findWithDecryption(
-        em,
-        WarrantyClaimLine,
-        {
-          claim: claim.id,
-          tenantId: claim.tenantId,
-          organizationId: claim.organizationId,
-          deletedAt: null,
-        },
-        {},
-        { tenantId: claim.tenantId, organizationId: claim.organizationId },
-      )
-      : []
-    if (input.toStatus === 'resolved') assertCanResolve(lines)
+    let fromStatus!: WarrantyClaimStatus
     await withAtomicFlush(em, [
       async () => {
+        activeClaim = await lockObservedClaim(em, ctx, scope, input.id, version)
+        fromStatus = activeClaim.status
+        assertTransition(fromStatus, input.toStatus)
+        if ((input.toStatus === 'cancelled' && !preReceivedStatuses.has(fromStatus))
+          || (input.toStatus === 'rejected' && !input.rejectionReasonCode)) {
+          throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidTransition' })
+        }
+        if (input.toStatus === 'resolved') assertCanResolve(await lockClaimLines(em, activeClaim.id, scope))
+        if (isAutoReceive) {
+          if (activeClaim.status !== 'awaiting_return') {
+            throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidTransition' })
+          }
+          const lockedTracking = normalizeReturnTrackingNumber(activeClaim.returnTrackingNumber)
+          if (!lockedTracking || lockedTracking !== expectedNormalizedTracking) {
+            throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidTransition' })
+          }
+          await em.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+            buildReturnTrackingLockKey(scope, lockedTracking),
+          ])
+          const competing = await em
+            .getKysely<ReturnTrackingDb>()
+            .selectFrom('warranty_claims')
+            .select('id')
+            .where('tenant_id', '=', scope.tenantId)
+            .where('organization_id', '=', scope.organizationId)
+            .where('deleted_at', 'is', null)
+            .where('id', '!=', activeClaim.id)
+            .where('status', 'in', [...COMPETING_RETURN_CLAIM_STATUSES])
+            .where('return_tracking_number', 'is not', null)
+            .where(buildNormalizedTrackingMatchSql('return_tracking_number', lockedTracking))
+            .limit(1)
+            .executeTakeFirst()
+          if (competing) {
+            throw new CrudHttpError(409, {
+              error: 'warranty_claims.errors.invalidTransition',
+              code: RETURN_TRACKING_AMBIGUOUS_ERROR_CODE,
+            })
+          }
+        }
         const effectiveSettings = await resolveEffectiveWarrantyClaimSettings(em, scope)
         const now = new Date()
-        claim.status = input.toStatus
-        if (input.toStatus === 'rejected') claim.rejectionReasonCode = input.rejectionReasonCode ?? null
+        activeClaim.status = input.toStatus
+        if (input.toStatus === 'rejected') activeClaim.rejectionReasonCode = input.rejectionReasonCode ?? null
         if (input.toStatus === 'resolved') {
-          claim.resolvedAt = now
-          if (hasOwn(input, 'resolutionSummary')) claim.resolutionSummary = input.resolutionSummary ?? null
+          activeClaim.resolvedAt = now
+          if (hasOwn(input, 'resolutionSummary')) activeClaim.resolutionSummary = input.resolutionSummary ?? null
         }
-        if (input.toStatus === 'closed') claim.closedAt = now
-        else if (fromStatus === 'closed') claim.closedAt = null
-        applySlaResume(em, claim, fromStatus, input.toStatus, now, effectiveSettings)
-        applySlaPause(em, claim, fromStatus, input.toStatus, now, effectiveSettings)
-        claim.awaitingStaffReply = false
-        claim.updatedAt = now
-        appendClaimEvent(em, claim, 'status_changed', {
+        if (input.toStatus === 'closed') activeClaim.closedAt = now
+        else if (fromStatus === 'closed') {
+          activeClaim.closedAt = null
+          activeClaim.resolvedAt = null
+        }
+        applySlaResume(em, activeClaim, fromStatus, input.toStatus, now, effectiveSettings)
+        applySlaPause(em, activeClaim, fromStatus, input.toStatus, now, effectiveSettings)
+        activeClaim.awaitingStaffReply = false
+        activeClaim.updatedAt = now
+        appendClaimEvent(em, activeClaim, 'status_changed', {
           visibility: 'customer',
           payload: {
             from: fromStatus,
@@ -2001,22 +2209,27 @@ const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: st
         })
       },
     ], { transaction: true, label: 'warranty_claims.claim.transition' })
-    await emitClaimCrud(ctx, 'updated', claim)
-    await emitClaimStatusChanged(ctx, claim, fromStatus, input.toStatus)
-    return { claimId: claim.id }
+    await emitClaimCrud(ctx, 'updated', activeClaim)
+    await emitClaimStatusChanged(ctx, activeClaim, fromStatus, input.toStatus)
+    return { claimId: activeClaim.id }
   },
   captureAfter: async (_rawInput, result, ctx) => {
     const scope = resolveScope(ctx, {})
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return loadClaimSnapshot(em, result.claimId, scope)
   },
-  buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.transition', 'Change claim status', result.claimId, snapshots),
+  buildLog: async ({ input, result, snapshots }) => ({
+    ...await buildClaimLog('warranty_claims.audit.claim.transition', 'Change claim status', result.claimId, snapshots),
+    ...(input.toStatus === 'submitted' ? { replayable: false } : {}),
+  }),
   undo: async ({ logEntry, ctx }) => {
     const payload = extractUndoPayload<ClaimUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
     const after = payload?.after
-    if (!after) return throwClaimUndoConflict()
+    // Issued submission notifications and adjudication cannot be reversed by a
+    // status snapshot. Also refuse old transition logs that have an undo token.
+    if (!after || (before.status === 'draft' && after.status !== 'cancelled')) return throwClaimUndoConflict()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let claim!: WarrantyClaim
     await withAtomicFlush(em, [
@@ -2059,6 +2272,7 @@ const assignClaimCommand: CommandHandler<AssignClaimInput, { claimId: string }> 
 const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetReturnLabelResult> = {
   id: 'warranty_claims.claim.set_return_label',
   isUndoable: true,
+  redo: ({ input, ctx }) => setReturnLabelCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimSetReturnLabelSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -2069,10 +2283,126 @@ const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetRe
     const input = parseCommandInput(claimSetReturnLabelSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const claim = await requireScopedClaim(em, input.id, scope)
-    await enforceWarrantyClaimOptimisticLock(ctx, claim, WARRANTY_CLAIM_RESOURCE_KIND, input.updatedAt ?? undefined)
+    let claim = await requireScopedClaim(em, input.id, scope)
 
     await withAtomicFlush(em, [
+      async () => {
+        claim = await requireScopedClaim(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        let operation: WarrantyClaimReturnLabelOperation | null = null
+        if (input.operationId) {
+          operation = await findOneWithDecryption(
+            em,
+            WarrantyClaimReturnLabelOperation,
+            {
+              id: input.operationId,
+              claimId: claim.id,
+              tenantId: scope.tenantId,
+              organizationId: scope.organizationId,
+            },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            scope,
+          )
+          if (
+            !operation
+            || !input.operationLeaseToken
+            || operation.leaseToken !== input.operationLeaseToken
+            || (operation.status !== 'reserved' && operation.status !== 'reconciling')
+          ) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(409, {
+              error: translate(
+                'warranty_claims.errors.returnLabelInProgress',
+                'A return label operation is already in progress for this claim.',
+              ),
+              code: 'warranty_claims.errors.returnLabelInProgress',
+            })
+          }
+          if (claim.status !== 'approved' && claim.status !== 'awaiting_return') {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(409, {
+              error: translate(
+                'warranty_claims.errors.returnLabelReconciling',
+                'A previous return label attempt requires reconciliation before creating another label.',
+              ),
+              code: 'warranty_claims.errors.returnLabelReconciling',
+              operationId: operation.id,
+            })
+          }
+          if (
+            operation.expectedUpdatedAt
+            && claim.updatedAt
+            && claim.updatedAt.getTime() !== operation.expectedUpdatedAt.getTime()
+          ) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(409, {
+              error: translate(
+                'warranty_claims.errors.returnLabelReconciling',
+                'A previous return label attempt requires reconciliation before creating another label.',
+              ),
+              code: 'warranty_claims.errors.returnLabelReconciling',
+              operationId: operation.id,
+            })
+          }
+        }
+        await enforceWarrantyClaimOptimisticLock(
+          ctx,
+          claim,
+          WARRANTY_CLAIM_RESOURCE_KIND,
+          input.updatedAt ?? operation?.expectedUpdatedAt ?? undefined,
+        )
+        if (operation) {
+          const now = new Date()
+          operation.status = 'completed'
+          operation.labelUrl = input.labelUrl ?? operation.labelUrl ?? null
+          operation.trackingNumber = input.trackingNumber ?? operation.trackingNumber ?? null
+          operation.carrier = input.carrier ?? operation.carrier ?? null
+          if (input.externalLabelId !== undefined) {
+            operation.externalLabelId = input.externalLabelId
+          }
+          operation.leaseToken = null
+          operation.leaseExpiresAt = null
+          operation.lastErrorCode = null
+          operation.completedAt = now
+          operation.updatedAt = now
+        } else {
+          // Manual entry: never race an in-flight provider lease; supersede stale/reconciling ops atomically.
+          const activeOp = await findOneWithDecryption(
+            em,
+            WarrantyClaimReturnLabelOperation,
+            {
+              claimId: claim.id,
+              tenantId: scope.tenantId,
+              organizationId: scope.organizationId,
+              status: { $in: ['reserved', 'reconciling'] },
+            },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            scope,
+          )
+          if (activeOp) {
+            const now = new Date()
+            const leaseLive = Boolean(
+              activeOp.leaseToken
+              && activeOp.leaseExpiresAt
+              && activeOp.leaseExpiresAt.getTime() > now.getTime(),
+            )
+            if (leaseLive) {
+              const { translate } = await resolveTranslations()
+              throw new CrudHttpError(409, {
+                error: translate(
+                  'warranty_claims.errors.returnLabelInProgress',
+                  'A return label operation is already in progress for this claim.',
+                ),
+                code: 'warranty_claims.errors.returnLabelInProgress',
+              })
+            }
+            activeOp.status = 'superseded'
+            activeOp.lastErrorCode = 'superseded_by_manual'
+            activeOp.leaseToken = null
+            activeOp.leaseExpiresAt = null
+            activeOp.updatedAt = now
+          }
+        }
+      },
       () => {
         if (input.labelUrl !== undefined) claim.returnLabelUrl = input.labelUrl
         if (input.trackingNumber !== undefined) claim.returnTrackingNumber = input.trackingNumber
@@ -2084,6 +2414,7 @@ const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetRe
             action: 'return_label_created',
             carrier: claim.returnCarrier ?? null,
             trackingNumber: claim.returnTrackingNumber ?? null,
+            ...(input.operationId ? { operationId: input.operationId } : {}),
           },
           actorUserId: ctx.auth?.sub ?? null,
         })
@@ -2116,6 +2447,8 @@ const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetRe
   },
   buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.set_return_label', 'Set return label', result.claimId, snapshots),
   undo: async ({ logEntry, ctx }) => {
+    // Completed provider operation records remain immutable as historical audit evidence:
+    // undoing local claim fields does not void an externally created carrier label.
     const payload = extractUndoPayload<ClaimUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
@@ -2206,11 +2539,12 @@ const commentClaimCommand: CommandHandler<CommentClaimInput, { claimId: string }
     const input = parseCommandInput(commentClaimInputSchema, rawInput)
     const scope = resolveScope(ctx, {})
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const claim = await requireScopedClaim(em, input.claimId, scope)
-    await enforceWarrantyClaimOptimisticLock(ctx, claim)
+    let claim = await requireScopedClaim(em, input.claimId, scope)
+    const version = toIso(claim.updatedAt)
     let autoResumed = false
     await withAtomicFlush(em, [
       async () => {
+        claim = await lockObservedClaim(em, ctx, scope, input.claimId, version)
         const fromStatus = claim.status
         appendClaimEvent(em, claim, 'comment', {
           visibility: input.visibility,
@@ -2246,10 +2580,14 @@ const commentClaimCommand: CommandHandler<CommentClaimInput, { claimId: string }
   },
 }
 
-const createVendorRecoveryCommand: CommandHandler<VendorRecoveryInput, { claimId: string }> = {
+// Internal subscriber option. The public recovery endpoint retains its strict
+// manual input schema and can still recover eligible lines independently.
+const recoveryCommandSchema = vendorRecoveryInputSchema.extend({ automatic: z.literal(true).optional() })
+
+const createVendorRecoveryCommand: CommandHandler<VendorRecoveryInput & { automatic?: true }, { claimId: string }> = {
   id: 'warranty_claims.claim.create_vendor_recovery',
   async execute(rawInput, ctx) {
-    const input = parseCommandInput(vendorRecoveryInputSchema, rawInput)
+    const input = parseCommandInput(recoveryCommandSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const sourceClaim = await requireScopedClaim(em, input.claimId, scope)
@@ -2279,7 +2617,11 @@ const createVendorRecoveryCommand: CommandHandler<VendorRecoveryInput, { claimId
     let updatedSourceLines: WarrantyClaimLine[] = []
 
     await em.transactional(async (tx) => {
-      const lockedSource = await requireScopedClaim(tx, sourceClaim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE })
+      const lockedSource = await requireScopedClaim(tx, sourceClaim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+      await enforceWarrantyClaimOptimisticLock(ctx, lockedSource)
+      if (input.automatic && !canAutomaticallyRecoverWarranty(lockedSource)) {
+        throw new CrudHttpError(400, { error: 'warranty_claims.errors.vendorRecoveryNeedsResolvedLines' })
+      }
       const lockedLines = await findWithDecryption(
         tx,
         WarrantyClaimLine,
@@ -2290,7 +2632,7 @@ const createVendorRecoveryCommand: CommandHandler<VendorRecoveryInput, { claimId
           organizationId: scope.organizationId,
           deletedAt: null,
         },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         scope,
       )
       assertVendorRecoveryLines(lockedLines, input.lineIds)
@@ -2348,9 +2690,6 @@ const createVendorRecoveryCommand: CommandHandler<VendorRecoveryInput, { claimId
             disposition: sourceLine.disposition ?? null,
             lineStatus: 'pending',
             creditAmount: sourceLine.creditAmount ?? null,
-            restockingFee: sourceLine.restockingFee ?? null,
-            coreChargeAmount: sourceLine.coreChargeAmount ?? null,
-            coreCreditAmount: sourceLine.coreCreditAmount ?? null,
             createdAt: new Date(),
             updatedAt: new Date(),
           })
@@ -2359,7 +2698,7 @@ const createVendorRecoveryCommand: CommandHandler<VendorRecoveryInput, { claimId
           tx.persist(copiedLine)
           return copiedLine
         })
-      const totals = computeHeaderRollups(copiedLines)
+      const totals = computeHeaderRollups(copiedLines, { claimType: recoveryClaim.claimType })
       recoveryClaim.totalClaimedAmount = totals.totalClaimedAmountExact
       recoveryClaim.totalApprovedAmount = totals.totalApprovedAmountExact
       appendClaimEvent(tx, lockedSource, 'system', {
@@ -2409,6 +2748,28 @@ function scrubbedDispatchContext(ctx: CommandRuntimeContext): CommandRuntimeCont
   return { ...ctx, request: undefined }
 }
 
+// Sales runs in a separate transaction. Capture values (not ORM references),
+// including skipped rows that may become eligible while Sales is working.
+function salesInputs(claim: WarrantyClaim, lines: readonly WarrantyClaimLine[]) {
+  const rows = [...lines].sort((a, b) => a.id.localeCompare(b.id)).map((line) => [
+    line.id, toIso(line.updatedAt), line.orderLineId, line.lineStatus, line.disposition,
+    line.qtyClaimed, line.qtyApproved, line.qtyReceived, line.creditAmount, line.restockingFee, line.coreCreditAmount,
+  ])
+  return {
+    version: toIso(claim.updatedAt),
+    signature: JSON.stringify([claim.claimType, claim.status, claim.orderId, claim.currencyCode, rows]),
+  }
+}
+
+async function lockSalesInputs(
+  tx: EntityManager, ctx: CommandRuntimeContext, scope: WarrantyClaimScope, id: string, expected: ReturnType<typeof salesInputs>,
+): Promise<WarrantyClaim> {
+  const locked = await lockObservedClaim(tx, ctx, scope, id, expected.version)
+  const lines = await lockClaimLines(tx, id, scope)
+  if (salesInputs(locked, lines).signature !== expected.signature) claimConflict(locked, expected.version)
+  return locked
+}
+
 function isSalesQuantityRejection(err: unknown): boolean {
   if (!(err instanceof CrudHttpError) || err.status !== 400) return false
   const body = err.body as { error?: unknown } | null
@@ -2435,6 +2796,7 @@ async function dispatchSalesReturnDelete(
 const createSalesReturnCommand: CommandHandler<ClaimCreateSalesReturnInput, ClaimCreateSalesReturnResult> = {
   id: 'warranty_claims.claim.create_sales_return',
   isUndoable: true,
+  redo: ({ input, ctx }) => createSalesReturnCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateSalesReturnSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -2466,6 +2828,8 @@ const createSalesReturnCommand: CommandHandler<ClaimCreateSalesReturnInput, Clai
       {},
       scope,
     )
+    const observed = salesInputs(claim, lines)
+    const originalOrderId = claim.orderId
     const eligibleLines: Array<{ orderLineId: string; quantity: string }> = []
     const skippedLineIds: string[] = []
     for (const line of lines) {
@@ -2520,9 +2884,9 @@ const createSalesReturnCommand: CommandHandler<ClaimCreateSalesReturnInput, Clai
         ? new Date(createdReturnRow.updated_at as string | Date).toISOString()
         : null
       await em.transactional(async (tx) => {
-        const lockedClaim = await requireScopedClaim(tx, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        const lockedClaim = await lockSalesInputs(tx, ctx, scope, claim.id, observed)
         if (lockedClaim.salesReturnId) {
-          throw new CrudHttpError(400, { error: 'warranty_claims.errors.salesReturnAlreadyLinked' })
+          throw new CrudHttpError(409, { error: 'warranty_claims.errors.salesReturnAlreadyLinked' })
         }
         lockedClaim.salesReturnId = salesReturnId
         lockedClaim.updatedAt = new Date()
@@ -2537,7 +2901,7 @@ const createSalesReturnCommand: CommandHandler<ClaimCreateSalesReturnInput, Clai
       })
     } catch (err) {
       try {
-        await dispatchSalesReturnDelete(ctx, scope, salesReturnId, claim.orderId)
+        await dispatchSalesReturnDelete(ctx, scope, salesReturnId, originalOrderId)
       } catch (compensationErr) {
         salesReturnBridgeLogger.error('warranty_claims.claim.create_sales_return compensation failed — orphaned sales return', {
           err: compensationErr,
@@ -2649,6 +3013,8 @@ type CreditMemoLineInput = {
   totalGrossAmount: string
   metadata: { warrantyClaimLineId: string }
   name?: string
+  kind?: SalesOrderLineKind
+  serviceId?: string
 }
 
 type CreditMemoCreateInput = {
@@ -2692,6 +3058,7 @@ function minimumUnits(left: bigint, right: bigint): bigint {
 
 function prepareCreditMemoLine(
   claimLine: WarrantyClaimLine,
+  claimType: string,
   sourceLine: Record<string, unknown>,
   creditedQuantityUnits: bigint,
   currencyCode: string,
@@ -2720,13 +3087,7 @@ function prepareCreditMemoLine(
   }
   const proratedGrossAmount = divideAmount(multiplyDecimals(sourceGrossAmount, creditedQuantity), orderQuantity, amountDecimalPlaces)
   const proratedNetAmount = divideAmount(multiplyDecimals(netBasisAmount, creditedQuantity), orderQuantity, amountDecimalPlaces)
-  const parsedCreditAmount = parseDecimal(claimLine.creditAmount)
-  const creditAmount = parsedCreditAmount === null ? null : roundDecimal(parsedCreditAmount, amountDecimalPlaces)
-  const restockingFee = roundDecimal(parseDecimal(claimLine.restockingFee) ?? 0, amountDecimalPlaces)
-  const coreCreditAmount = roundDecimal(parseDecimal(claimLine.coreCreditAmount) ?? 0, amountDecimalPlaces)
-  const baseGrossAmount = creditAmount ?? proratedGrossAmount
-  const adjustedGrossAmount = addDecimals(subtractDecimals(baseGrossAmount, restockingFee), coreCreditAmount)
-  const grossAmount = compareDecimals(adjustedGrossAmount, 0) > 0 ? adjustedGrossAmount : toDecimal(0)
+  const grossAmount = roundDecimal(approvedLineAmount(claimLine, claimType, proratedGrossAmount), amountDecimalPlaces)
   let netAmount = decimalsEqual(grossAmount, proratedGrossAmount)
     ? proratedNetAmount
     : netAmountFromGross(grossAmount, taxRate, amountDecimalPlaces)
@@ -2748,6 +3109,10 @@ function prepareCreditMemoLine(
   }
   const name = readString(sourceLine, 'name')
   if (name) input.name = name
+  const kind = readSalesOrderLineKind(sourceLine.kind)
+  if (kind) input.kind = kind
+  const serviceId = readString(sourceLine, 'service_id')
+  if (serviceId) input.serviceId = serviceId
   return { input, netAmount, grossAmount, taxAmount }
 }
 
@@ -2769,6 +3134,7 @@ async function dispatchCreditMemoDelete(
 const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimCreateCreditMemoResult> = {
   id: 'warranty_claims.claim.create_credit_memo',
   isUndoable: true,
+  redo: ({ input, ctx }) => createCreditMemoCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateCreditMemoSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -2806,6 +3172,7 @@ const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimC
       throw new CrudHttpError(400, { error: 'warranty_claims.errors.creditMemoRequiresOrder' })
     }
 
+    assertOrderCurrency(claim.currencyCode, orderCurrencyCode)
     const claimLines = await findWithDecryption(
       em,
       WarrantyClaimLine,
@@ -2813,11 +3180,23 @@ const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimC
       {},
       scope,
     )
+    const observed = salesInputs(claim, claimLines)
     const sourceLineRows = await querySalesOrderLineReferences(
       ctx,
       scope,
       Array.from(new Set(claimLines.flatMap((line) => line.orderLineId ? [line.orderLineId] : []))),
-      ['id', 'order_id', 'name', 'currency_code', 'quantity', 'total_net_amount', 'total_gross_amount', 'tax_rate'],
+      [
+        'id',
+        'order_id',
+        'name',
+        'kind',
+        'service_id',
+        'currency_code',
+        'quantity',
+        'total_net_amount',
+        'total_gross_amount',
+        'tax_rate',
+      ],
     )
     const sourceLinesById = new Map((sourceLineRows ?? []).map((row) => [readString(row, 'id'), row]))
     const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
@@ -2852,6 +3231,7 @@ const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimC
       }
       const preparedLine = prepareCreditMemoLine(
         claimLine,
+        claim.claimType,
         sourceLine,
         creditedQuantityUnits,
         orderCurrencyCode,
@@ -2907,9 +3287,9 @@ const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimC
         ? new Date(createdCreditMemoRow.updated_at as string | Date).toISOString()
         : null
       await em.transactional(async (tx) => {
-        const lockedClaim = await requireScopedClaim(tx, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        const lockedClaim = await lockSalesInputs(tx, ctx, scope, claim.id, observed)
         if (lockedClaim.creditMemoId) {
-          throw new CrudHttpError(400, { error: 'warranty_claims.errors.creditMemoAlreadyLinked' })
+          throw new CrudHttpError(409, { error: 'warranty_claims.errors.creditMemoAlreadyLinked' })
         }
         lockedClaim.creditMemoId = creditMemoId
         lockedClaim.updatedAt = new Date()
@@ -3054,6 +3434,7 @@ type ReplacementOrderLineInput = {
   unitPriceGross: string
   productId?: string
   productVariantId?: string
+  serviceId?: string
   name?: string
   taxRate?: string
 }
@@ -3080,6 +3461,7 @@ type ClaimCreateReplacementOrderResult = {
   replacementOrderId: string
   replacementOrderUpdatedAt: string | null
   skippedLineIds: string[]
+  unavailableServiceLines: Array<{ id: string; lineNo: number }>
   pricing: 'zero' | 'original'
 }
 
@@ -3160,6 +3542,7 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       throw new CrudHttpError(400, { error: 'warranty_claims.errors.replacementOrderRequiresOrder' })
     }
 
+    assertOrderCurrency(claim.currencyCode, orderCurrencyCode)
     const lines = await findWithDecryption(
       em,
       WarrantyClaimLine,
@@ -3167,6 +3550,7 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       {},
       scope,
     )
+    const observed = salesInputs(claim, lines)
     const sourceLineRows = await querySalesOrderLineReferences(
       ctx,
       scope,
@@ -3176,6 +3560,7 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
         'order_id',
         'product_id',
         'product_variant_id',
+        'service_id',
         'name',
         'kind',
         'currency_code',
@@ -3185,8 +3570,17 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       ],
     )
     const sourceLinesById = new Map((sourceLineRows ?? []).map((row) => [readString(row, 'id'), row]))
+    const liveServiceIds = await queryLiveCatalogServiceIds(
+      ctx,
+      scope,
+      Array.from(new Set((sourceLineRows ?? []).flatMap((row) => {
+        const referencedServiceId = readString(row, 'service_id')
+        return referencedServiceId ? [referencedServiceId] : []
+      }))),
+    )
     const replacementLines: ReplacementOrderLineInput[] = []
     const skippedLineIds: string[] = []
+    const unavailableServiceLines: Array<{ id: string; lineNo: number }> = []
     for (const line of lines) {
       const effectiveQty = line.qtyApproved ?? line.qtyClaimed
       const quantityUnits = claimedQuantityUnits(effectiveQty) ?? 0n
@@ -3203,6 +3597,7 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       const sourceLine = sourceLinesById.get(line.orderLineId) ?? null
       const productId = sourceLine ? readString(sourceLine, 'product_id') : null
       const productVariantId = sourceLine ? readString(sourceLine, 'product_variant_id') : null
+      const serviceId = sourceLine ? readString(sourceLine, 'service_id') : null
       const name = sourceLine ? readString(sourceLine, 'name') : null
       const kind = sourceLine ? readSalesOrderLineKind(sourceLine.kind) : null
       const currencyCode = sourceLine ? readString(sourceLine, 'currency_code') : null
@@ -3214,12 +3609,17 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       if (
         !sourceLine
         || sourceLine.order_id !== claim.orderId
-        || (!productId && !productVariantId && !name)
+        || (!productId && !productVariantId && !serviceId && !name)
         || !kind
-        || !currencyCode
+        || currencyCode !== orderCurrencyCode
         || originalPricingIncomplete
       ) {
         skippedLineIds.push(line.id)
+        continue
+      }
+      if (serviceId && !liveServiceIds.has(serviceId)) {
+        skippedLineIds.push(line.id)
+        unavailableServiceLines.push({ id: line.id, lineNo: line.lineNo })
         continue
       }
 
@@ -3232,12 +3632,17 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       }
       if (productId) replacementLine.productId = productId
       if (productVariantId) replacementLine.productVariantId = productVariantId
+      if (serviceId) replacementLine.serviceId = serviceId
       if (name) replacementLine.name = name
       if (input.pricing === 'original') replacementLine.taxRate = taxRate as string
       replacementLines.push(replacementLine)
     }
     if (replacementLines.length === 0) {
-      throw new CrudHttpError(400, { error: 'warranty_claims.errors.replacementNoEligibleLines' })
+      throw new CrudHttpError(400, {
+        error: unavailableServiceLines.length > 0
+          ? 'warranty_claims.errors.replacementServicesUnavailable'
+          : 'warranty_claims.errors.replacementNoEligibleLines',
+      })
     }
 
     const orderInput: ReplacementOrderCreateInput = {
@@ -3274,9 +3679,9 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
         ? new Date(createdOrderRow.updated_at as string | Date).toISOString()
         : null
       await em.transactional(async (tx) => {
-        const lockedClaim = await requireScopedClaim(tx, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        const lockedClaim = await lockSalesInputs(tx, ctx, scope, claim.id, observed)
         if (lockedClaim.replacementOrderId) {
-          throw new CrudHttpError(400, { error: 'warranty_claims.errors.replacementAlreadyLinked' })
+          throw new CrudHttpError(409, { error: 'warranty_claims.errors.replacementAlreadyLinked' })
         }
         lockedClaim.replacementOrderId = replacementOrderId
         if (ADVANCE_REPLACEMENT_CLAIM_STATUSES.has(lockedClaim.status as WarrantyClaimStatus)) {
@@ -3337,6 +3742,7 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       replacementOrderId,
       replacementOrderUpdatedAt,
       skippedLineIds,
+      unavailableServiceLines,
       pricing: input.pricing,
     }
   },

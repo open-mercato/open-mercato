@@ -1,7 +1,8 @@
 /** @jest-environment node */
 
 import { CustomerActivity, CustomerInteraction } from '../../../data/entities'
-import { PUT, DELETE } from '../route'
+import { POST, PUT, DELETE } from '../route'
+import { LEGACY_ACTIVITY_WRITE } from '../../../lib/interactionCompatibility'
 
 const ORG_ID = '123e4567-e89b-41d3-a456-426614174000'
 const TENANT_ID = '123e4567-e89b-41d3-a456-426614174010'
@@ -65,11 +66,26 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('../../../lib/interactionCompatibility', () => ({
+  ...jest.requireActual('../../../lib/interactionCompatibility'),
   mapInteractionRecordToActivitySummary: jest.fn(),
-  CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE: 'adapter:activity',
 }))
 
 describe('activity adapter tenant scoping', () => {
+  it('forwards an explicit null date to the canonical update within the actor scope', async () => {
+    mockEm.findOne.mockResolvedValue({ id: ACTIVITY_ID, tenantId: TENANT_ID })
+    mockCommandBus.execute.mockResolvedValue({ result: {}, logEntry: null })
+    const response = await PUT(new Request('http://localhost/api/customers/activities', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: ACTIVITY_ID, date: null, occurred_at: null }),
+    }))
+    expect(response.status).toBe(200)
+    expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.interactions.update', expect.objectContaining({
+      input: expect.objectContaining({ id: ACTIVITY_ID, date: null, occurredAt: null, status: 'planned' }),
+      ctx: expect.objectContaining({ auth: expect.objectContaining({ tenantId: TENANT_ID, orgId: ORG_ID }) }),
+    }))
+  })
+
   beforeEach(() => {
     jest.clearAllMocks()
 
@@ -81,6 +97,20 @@ describe('activity adapter tenant scoping', () => {
       legacyAdapters: true,
       externalSync: false,
     })
+  })
+
+  it('marks the create command context as a legacy adapter write', async () => {
+    mockCommandBus.execute.mockResolvedValue({ result: { interactionId: ACTIVITY_ID } })
+
+    const response = await POST(new Request('http://localhost/api/customers/activities', {
+      method: 'POST',
+      body: JSON.stringify({ entityId: ACTIVITY_ID, activityType: 'call' }),
+    }))
+
+    expect(response.ok).toBe(true)
+    expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.interactions.create', expect.objectContaining({
+      ctx: expect.objectContaining({ [LEGACY_ACTIVITY_WRITE]: true }),
+    }))
   })
 
   it('scopes resolveCanonicalActivityTargetId lookups by tenantId on PUT', async () => {

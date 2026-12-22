@@ -1,16 +1,26 @@
 import { NextResponse } from 'next/server'
+import { isSudoRequiredError } from '../../lib/sudo-middleware'
 import { z } from 'zod'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import '../../lib/mfaCompletionRoutes'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
 import type { MfaService, MfaServiceError } from '../../services/MfaService'
 import type { MfaVerificationService, MfaVerificationServiceError } from '../../services/MfaVerificationService'
 import { localizeSecurityApiBody, securityApiError } from '../i18n'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportSignInMfaFailure } from '../../lib/sign-in-mfa-receipt'
+import {
+  AUTH_DEVICE_COOKIE,
+  buildAuthDeviceCookieOptions,
+  createAuthDeviceToken,
+  expireLegacyAuthDeviceCookie,
+  resolveOrCreateLoginDevice,
+} from '@open-mercato/core/modules/auth/lib/deviceCookie'
+import type { SignInActivityService } from '../../services/SignInActivityService'
+import { issueStaffSessionToken } from '../../../../lib/staffSessionToken'
 
 const logger = createLogger('security').child({ component: 'mfa' })
 const MFA_MANAGE_FEATURE = 'security.mfa.manage'
@@ -117,8 +127,11 @@ export function readString(value: unknown): string | null {
 }
 
 export async function mapMfaError(error: unknown): Promise<NextResponse> {
-  if (error instanceof CrudHttpError) {
-    return NextResponse.json(await localizeSecurityApiBody(error.body), { status: error.status })
+  if (isSudoRequiredError(error)) {
+    return NextResponse.json(error.body, { status: error.statusCode })
+  }
+  if (isCrudHttpError(error)) {
+    return NextResponse.json(await localizeSecurityApiBody(error.body), { status: error.status, headers: error.headers })
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) {
@@ -144,28 +157,19 @@ function isMfaVerificationServiceError(error: unknown): error is MfaVerification
 }
 
 export function issueVerifiedMfaToken(auth: MfaRequestContext['auth'], methods: string[]): string {
-  const nextPayload: Record<string, unknown> = {
-    sub: auth.sub,
-    sid: typeof auth.sid === 'string' ? auth.sid : undefined,
+  return issueStaffSessionToken({
+    subject: auth.sub,
+    sessionId: typeof auth.sid === 'string' ? auth.sid : undefined,
     tenantId: auth.tenantId ?? null,
-    orgId: auth.orgId ?? null,
+    organizationId: auth.orgId ?? null,
     email: typeof auth.email === 'string' ? auth.email : null,
     roles: Array.isArray(auth.roles) ? auth.roles : [],
-    mfa_pending: false,
-    mfa_verified: true,
-    mfa_methods: methods,
-  }
-  if (typeof auth.actorTenantId === 'string') {
-    nextPayload.actorTenantId = auth.actorTenantId
-  }
-  if (typeof auth.actorOrgId === 'string') {
-    nextPayload.actorOrgId = auth.actorOrgId
-  }
-  if (auth.isSuperAdmin === true) {
-    nextPayload.isSuperAdmin = true
-  }
-  return signJwt({
-    ...nextPayload,
+  }, {
+    stage: 'verified',
+    methods,
+    actorTenantId: typeof auth.actorTenantId === 'string' ? auth.actorTenantId : undefined,
+    actorOrgId: typeof auth.actorOrgId === 'string' ? auth.actorOrgId : undefined,
+    isSuperAdmin: auth.isSuperAdmin === true ? true : undefined,
   })
 }
 
@@ -177,4 +181,46 @@ export function setAuthCookie(response: NextResponse, token: string): void {
     secure: process.env.NODE_ENV === 'production',
     maxAge: 60 * 60 * 8,
   })
+}
+
+export async function completeMfaDeviceRecognition(
+  req: Request,
+  response: NextResponse,
+  context: Pick<MfaRequestContext, 'auth' | 'container'>,
+): Promise<void> {
+  const carriedDeviceId = context.auth.mfa_pending === true && typeof context.auth.mfa_existing_device === 'string'
+    ? context.auth.mfa_existing_device
+    : undefined
+  const loginDevice = resolveOrCreateLoginDevice(req, carriedDeviceId)
+  if (!loginDevice) return
+  let cookieValue = loginDevice.cookieValue
+  const tenantId = typeof context.auth.actorTenantId === 'string' ? context.auth.actorTenantId : context.auth.tenantId
+  const organizationId = typeof context.auth.actorOrgId === 'string' || context.auth.actorOrgId === null
+    ? context.auth.actorOrgId
+    : context.auth.orgId
+  if (tenantId && context.auth.mfa_login_attempt === true) {
+    try {
+      const activityService = context.container.resolve<SignInActivityService>('signInActivityService')
+      if (activityService && typeof activityService.reconcileVerifiedMfaDevice === 'function') {
+        const attemptId = typeof context.auth.sid === 'string' && z.string().uuid().safeParse(context.auth.sid).success
+          ? context.auth.sid
+          : null
+        const reconciledDeviceId = await activityService.reconcileVerifiedMfaDevice({
+          tenantId,
+          organizationId: organizationId ?? null,
+          userId: context.auth.sub,
+          attemptId,
+          userAgent: req.headers.get('user-agent'),
+          deviceId: loginDevice.deviceId,
+        })
+        if (reconciledDeviceId && reconciledDeviceId !== loginDevice.deviceId) {
+          cookieValue = createAuthDeviceToken(reconciledDeviceId)?.token ?? cookieValue
+        }
+      }
+    } catch {
+      reportSignInMfaFailure('security.mfa_device_reconcile_failed')
+    }
+  }
+  response.cookies.set(AUTH_DEVICE_COOKIE, cookieValue, buildAuthDeviceCookieOptions())
+  if (carriedDeviceId) expireLegacyAuthDeviceCookie(response)
 }

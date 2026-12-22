@@ -22,12 +22,12 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { randomUUID } from 'crypto'
 import { sql } from 'kysely'
 import { z } from 'zod'
-import { EudrEvidenceSubmission, EudrPlot } from '../data/entities'
+import { EudrEvidenceSubmission, EudrPlot, EudrDueDiligenceStatement, EudrProductMapping } from '../data/entities'
 import {
   evidenceSubmissionCreateSchema,
   evidenceSubmissionUpdateSchema,
@@ -262,27 +262,37 @@ async function countLinkedAttachments(
   }
 }
 
-async function validateSubmissionPlots(input: {
+async function validateSubmissionLinks(input: {
   em: EntityManager
   scope: ScopedCommandInput
   plotIds: string[]
   supplierEntityId: string
+  originCountry?: string | null
+  commodity: string
+  statementId?: string | null
+  productMappingId?: string | null
 }): Promise<number> {
+  const scope = { tenantId: input.scope.tenantId, organizationId: input.scope.organizationId, deletedAt: null }
+  if (input.statementId) {
+    const statement = await input.em.findOne(EudrDueDiligenceStatement, { ...scope, id: input.statementId })
+    if (!statement || statement.status !== 'draft' || statement.commodity !== input.commodity) {
+      throw new CrudHttpError(400, { error: 'eudr.gate.evidenceMismatch' })
+    }
+  }
+  if (input.productMappingId) {
+    const mapping = await input.em.findOne(EudrProductMapping, { ...scope, id: input.productMappingId })
+    if (!mapping?.isInScope || mapping.commodity !== input.commodity) {
+      throw new CrudHttpError(400, { error: 'eudr.gate.evidenceMismatch' })
+    }
+  }
   const uniquePlotIds = Array.from(new Set(input.plotIds))
+  if (!uniquePlotIds.length) return 0
+  const plots = await findWithDecryption(input.em, EudrPlot, { ...scope, id: { $in: uniquePlotIds } }, undefined, input.scope)
+  const byId = new Map(plots.map((plot) => [plot.id, plot]))
   for (const plotId of uniquePlotIds) {
-    const plot = await findOneWithDecryption(
-      input.em,
-      EudrPlot,
-      {
-        id: plotId,
-        tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId,
-        deletedAt: null,
-      },
-      undefined,
-      input.scope,
-    )
+    const plot = byId.get(plotId)
     if (!plot) throw new CrudHttpError(400, { error: 'eudr.errors.plotNotFound' })
+    if (plot.originCountry !== input.originCountry) throw new CrudHttpError(400, { error: 'eudr.gate.evidenceMismatch' })
     if (plot.isActive === false) throw new CrudHttpError(400, { error: 'eudr.errors.plotInactive' })
     if (plot.supplierEntityId !== input.supplierEntityId) {
       throw new CrudHttpError(400, { error: 'eudr.errors.plotSupplierMismatch' })
@@ -376,6 +386,7 @@ const createEvidenceSubmissionCommand: CommandHandler<ScopedEvidenceSubmissionCr
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: evidenceSubmissionCrudEvents,
       indexer: evidenceSubmissionCrudIndexer,
       sideEffect: () => ({
@@ -390,9 +401,13 @@ const createEvidenceSubmissionCommand: CommandHandler<ScopedEvidenceSubmissionCr
         async () => {
           const recordId = randomUUID()
           const plotIds = parsed.plotIds ? [...parsed.plotIds] : []
-          const activePlotCount = await validateSubmissionPlots({
+          const activePlotCount = await validateSubmissionLinks({
             em: entityManager,
             scope,
+            originCountry: parsed.originCountry,
+            commodity: parsed.commodity,
+            productMappingId: parsed.productMappingId,
+            statementId: parsed.statementId,
             plotIds,
             supplierEntityId: parsed.supplierEntityId,
           })
@@ -528,6 +543,7 @@ const updateEvidenceSubmissionCommand: CommandHandler<ScopedEvidenceSubmissionUp
         action: 'updated',
         scope,
         customFields: custom,
+      atomicCustomFields: true,
         events: evidenceSubmissionCrudEvents,
         indexer: evidenceSubmissionCrudIndexer,
         sideEffect: () => ({
@@ -547,9 +563,13 @@ const updateEvidenceSubmissionCommand: CommandHandler<ScopedEvidenceSubmissionUp
               : Array.isArray(record.plotIds)
                 ? [...record.plotIds]
                 : []
-            const activePlotCount = await validateSubmissionPlots({
+            const activePlotCount = await validateSubmissionLinks({
               em: entityManager,
               scope,
+              statementId: parsed.statementId === undefined ? record.statementId : parsed.statementId,
+              productMappingId: parsed.productMappingId === undefined ? record.productMappingId : parsed.productMappingId,
+              commodity: parsed.commodity ?? record.commodity,
+              originCountry: parsed.originCountry === undefined ? record.originCountry : parsed.originCountry,
               plotIds: nextPlotIds,
               supplierEntityId: nextSupplierEntityId,
             })

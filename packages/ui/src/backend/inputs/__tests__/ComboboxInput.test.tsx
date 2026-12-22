@@ -82,6 +82,16 @@ describe('ComboboxInput clearable behavior', () => {
     jest.useRealTimers()
   })
 
+  it('keeps the selected record id when leaving its resolved label unedited', () => {
+    const onChange = jest.fn()
+    render(<Harness initialValue="red" allowCustomValues onChange={onChange} />)
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    blurAndFlush(input)
+    expect(input).toHaveValue('Red')
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
   it('reverts to current value on blur with empty input when not clearable and custom values disallowed', () => {
     const onChange = jest.fn()
     render(
@@ -600,6 +610,46 @@ describe('ComboboxInput — eager label resolution', () => {
     expect(getInput(container).value).toBe('Warehouse B (WH-B)')
   })
 
+  it('keeps the selected ID on blur when a label search drops its picked option', async () => {
+    jest.useFakeTimers()
+    try {
+      let resolveLabel: (label: string) => void = () => {}
+      const onChange = jest.fn()
+      const loadSuggestions = jest.fn(async (query?: string) =>
+        query === 'product' ? [{ value: 'product-id', label: 'Translated product' }] : [],
+      )
+      const labelPromise = new Promise<string>((resolve) => { resolveLabel = resolve })
+      const { container } = render(
+        <Harness
+          suggestions={[]}
+          loadSuggestions={loadSuggestions}
+          resolveLabel={() => labelPromise}
+          onChange={onChange}
+        />,
+      )
+      const input = getInput(container)
+      act(() => {
+        input.focus()
+        fireEvent.change(input, { target: { value: 'product' } })
+      })
+      await act(async () => { await jest.advanceTimersByTimeAsync(200) })
+      fireEvent.click(screen.getByRole('option', { name: 'Translated product' }))
+      await act(async () => { await jest.advanceTimersByTimeAsync(200) })
+      expect(loadSuggestions).toHaveBeenCalledWith('Translated product')
+      expect(input.value).toBe('Translated product')
+      expect(screen.getByTestId('value').textContent).toBe('product-id')
+
+      fireEvent.blur(input)
+      await act(async () => { await jest.advanceTimersByTimeAsync(250) })
+
+      expect(screen.getByTestId('value').textContent).toBe('product-id')
+      expect(onChange.mock.calls.every(([value]) => value === 'product-id')).toBe(true)
+      await act(async () => { resolveLabel('Translated product') })
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('adopts a real label that arrives while the field is focused', async () => {
     const { container, rerender } = render(
       <ComboboxInput value="wh-1" onChange={() => {}} seedOptions={[]} />,
@@ -640,33 +690,114 @@ describe('ComboboxInput — eager label resolution', () => {
     expect(getInput(container).value).toBe('')
   })
 
-  it('resumes syncing after a blur, so a later external change is not mistaken for typing', async () => {
-    const options = [
-      { value: 'red', label: 'Red' },
-      { value: 'green', label: 'Green' },
-    ]
-    const { container, rerender } = render(
-      <ComboboxInput value="red" onChange={() => {}} seedOptions={options} allowCustomValues={false} />,
+  it('keeps an uncommitted query while a failed lookup disables and re-enables the input', () => {
+    jest.useFakeTimers()
+    try {
+      const onChange = jest.fn()
+      const renderField = (disabled: boolean, suggestions: string[]) => (
+        <>
+          <ComboboxInput value="" allowCustomValues={false} onChange={onChange} disabled={disabled} suggestions={suggestions} />
+          {disabled && <button>Retry</button>}
+        </>
+      )
+      const { container, rerender } = render(renderField(false, ['Rack A']))
+      const input = getInput(container)
+      act(() => {
+        input.focus()
+        fireEvent.change(input, { target: { value: 'Rac' } })
+      })
+      rerender(renderField(true, []))
+      act(() => screen.getByRole('button', { name: 'Retry' }).focus())
+      rerender(renderField(false, ['Rack A', 'Rack B']))
+      act(() => jest.runOnlyPendingTimers())
+      expect(input.value).toBe('Rac')
+      expect(onChange).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('resumes syncing after a blur, so a later external change is not mistaken for typing', () => {
+    jest.useFakeTimers()
+    try {
+      const options = [
+        { value: 'red', label: 'Red' },
+        { value: 'green', label: 'Green' },
+      ]
+      const { container, rerender } = render(
+        <ComboboxInput value="red" onChange={() => {}} seedOptions={options} allowCustomValues={false} />,
+      )
+      const input = getInput(container)
+      act(() => {
+        input.focus()
+        fireEvent.change(input, { target: { value: 'gre' } })
+      })
+      expect(input.value).toBe('gre')
+
+      act(() => {
+        input.blur()
+        jest.runOnlyPendingTimers()
+      })
+      expect(input.value).toBe('Red')
+
+      act(() => {
+        input.focus()
+      })
+      expect(input).toHaveFocus()
+      rerender(
+        <ComboboxInput value="green" onChange={() => {}} seedOptions={options} allowCustomValues={false} />,
+      )
+      expect(input.value).toBe('Green')
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+})
+
+describe('ComboboxInput autoFocus click-to-open', () => {
+  it('opens suggestions on click when autoFocus already focused the field', async () => {
+    const loadSuggestions = jest.fn(async (query?: string) =>
+      query ? [{ value: 'a', label: 'Alpha' }] : [{ value: 'a', label: 'Alpha' }, { value: 'b', label: 'Beta' }],
+    )
+    const { container } = render(
+      <ComboboxInput
+        value=""
+        onChange={() => {}}
+        autoFocus
+        loadSuggestions={loadSuggestions}
+      />,
+    )
+    const input = getInput(container)
+    expect(document.activeElement).toBe(input)
+
+    // The autofocused field does not open on mount (suppressed) and a later click
+    // fires no `focus` event, so the list must open from the click handler.
+    expect(screen.queryByRole('listbox')).toBeNull()
+
+    act(() => {
+      fireEvent.click(input)
+    })
+
+    await waitFor(() => expect(screen.getByRole('listbox')).toBeInTheDocument())
+    expect(input).toHaveAttribute('aria-expanded', 'true')
+    expect(loadSuggestions).toHaveBeenCalled()
+  })
+
+  it('does not open suggestions on click when the field is disabled', () => {
+    const { container } = render(
+      <ComboboxInput
+        value=""
+        onChange={() => {}}
+        autoFocus
+        disabled
+        suggestions={[{ value: 'a', label: 'Alpha' }]}
+      />,
     )
     const input = getInput(container)
     act(() => {
-      input.focus()
-      fireEvent.change(input, { target: { value: 'gre' } })
+      fireEvent.click(input)
     })
-    expect(getInput(container).value).toBe('gre')
-
-    act(() => {
-      fireEvent.blur(input)
-    })
-    await waitFor(() => expect(getInput(container).value).toBe('Red'))
-
-    act(() => {
-      getInput(container).focus()
-    })
-    rerender(
-      <ComboboxInput value="green" onChange={() => {}} seedOptions={options} allowCustomValues={false} />,
-    )
-    await waitFor(() => expect(getInput(container).value).toBe('Green'))
+    expect(screen.queryByRole('listbox')).toBeNull()
   })
 })
 
@@ -809,5 +940,163 @@ describe('ComboboxInput labelling and validation attributes', () => {
     expect(input).not.toHaveAttribute('aria-required')
     expect(input).not.toHaveAttribute('aria-invalid')
     expect(input).not.toHaveAttribute('aria-describedby')
+  })
+})
+
+describe('ComboboxInput underscore search and modified Enter', () => {
+  it('matches underscored options when searching with spaces and selects on Enter', () => {
+    const onChange = jest.fn()
+    render(
+      <Harness
+        allowCustomValues={false}
+        onChange={onChange}
+        suggestions={[
+          { value: 'America/New_York', label: 'America/New_York' },
+          { value: 'Europe/Warsaw', label: 'Europe/Warsaw' },
+        ]}
+      />,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'New York' } })
+    expect(screen.getByRole('option', { name: 'America/New_York' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Europe/Warsaw' })).not.toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: 'America/New York' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onChange).toHaveBeenCalledWith('America/New_York')
+    expect(input).toHaveValue('America/New_York')
+  })
+
+  it('prefers an exact label match over an underscore/space normalized match', () => {
+    const onChange = jest.fn()
+    render(
+      <Harness
+        allowCustomValues={false}
+        onChange={onChange}
+        suggestions={[
+          { value: 'underscored', label: 'New_York' },
+          { value: 'spaced', label: 'New York' },
+        ]}
+      />,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'New York' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onChange).toHaveBeenCalledWith('spaced')
+  })
+
+  it('lets Cmd/Ctrl+Enter bubble to the enclosing form without swallowing it', () => {
+    const onSubmit = jest.fn((event: React.FormEvent) => event.preventDefault())
+    render(
+      <form onSubmit={onSubmit} onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.defaultPrevented) {
+          event.preventDefault()
+          event.currentTarget.requestSubmit()
+        }
+      }}>
+        <Harness
+          initialValue="red"
+          allowCustomValues={false}
+        />
+      </form>,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+  })
+
+  it('commits a highlighted or typed option before letting Cmd/Ctrl+Enter bubble', () => {
+    const onChange = jest.fn()
+    const onSubmit = jest.fn((event: React.FormEvent) => event.preventDefault())
+    render(
+      <form onSubmit={onSubmit} onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.defaultPrevented) {
+          event.preventDefault()
+          event.currentTarget.requestSubmit()
+        }
+      }}>
+        <Harness
+          allowCustomValues={false}
+          onChange={onChange}
+          suggestions={[
+            { value: 'America/New_York', label: 'America/New_York' },
+            { value: 'Europe/Warsaw', label: 'Europe/Warsaw' },
+          ]}
+        />
+      </form>,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'New York' } })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(onChange).toHaveBeenCalledWith('America/New_York')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(input, { target: { value: 'America/New York' } })
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    expect(onChange).toHaveBeenLastCalledWith('America/New_York')
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+  })
+
+  it('filters strictly when the query contains only underscores', () => {
+    render(
+      <Harness
+        suggestions={[
+          { value: 'America/New_York', label: 'America/New_York' },
+          { value: 'Europe/Warsaw', label: 'Europe/Warsaw' },
+        ]}
+      />,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '_' } })
+    expect(screen.getByRole('option', { name: 'America/New_York' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Europe/Warsaw' })).not.toBeInTheDocument()
+  })
+
+  it('reverts and blocks Cmd/Ctrl+Enter submit on an invalid draft when custom values are disallowed', () => {
+    const onChange = jest.fn()
+    const onSubmit = jest.fn((event: React.FormEvent) => event.preventDefault())
+    render(
+      <form onSubmit={onSubmit} onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.defaultPrevented) {
+          event.preventDefault()
+          event.currentTarget.requestSubmit()
+        }
+      }}>
+        <Harness
+          initialValue="America/New_York"
+          allowCustomValues={false}
+          onChange={onChange}
+          suggestions={[
+            { value: 'America/New_York', label: 'America/New_York' },
+            { value: 'Europe/Warsaw', label: 'Europe/Warsaw' },
+          ]}
+        />
+      </form>,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'Mars/Invalid' } })
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(input).toHaveValue('America/New_York')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    fireEvent.change(input, { target: { value: '_' } })
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    expect(input).toHaveValue('America/New_York')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
   })
 })

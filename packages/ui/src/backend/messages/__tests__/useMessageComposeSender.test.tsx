@@ -7,6 +7,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { useMessageCompose } from '../useMessageCompose'
+import { flash } from '../../FlashMessages'
 import { apiCall, withScopedApiRequestHeaders } from '../../utils/apiCall'
 import type { MessageSenderOption } from '../message-composer.types'
 
@@ -138,7 +139,25 @@ describe('useMessageCompose sender selection', () => {
     expect(payload.senderChannelId).toBe('mailbox-other')
   })
 
-  it('drops a mailbox that is no longer offered', async () => {
+  it('warns about unconfirmed delivery and completes the submission with the saved message', async () => {
+    const onSuccess = jest.fn()
+    const saved = { id: 'message-1', threadId: 'thread-1', deliveryEnqueueStatus: 'unconfirmed' }
+    mockApiCall((url) => url === '/api/messages' ? { ok: true, status: 201, result: saved } : null)
+    const { result } = renderHook(
+      () => useMessageCompose({ variant: 'compose', inline: true, senderOptions, onSuccess }),
+      { wrapper: createWrapper() },
+    )
+    await fillExternalCompose(result)
+    act(() => result.current.setSenderChannelId('mailbox-other'))
+    await submitAndReadPayload(() => result.current.handleSubmit())
+
+    expect(flash).toHaveBeenCalledWith('Message saved. Delivery could not be confirmed.', 'warning')
+    expect(onSuccess).toHaveBeenCalledWith({ id: saved.id, deliveryEnqueueStatus: 'unconfirmed' })
+    await expect(result.current.handleSubmit()).resolves.toBe(false)
+    expect((apiCall as jest.Mock).mock.calls.filter(([url, init]) => url === '/api/messages' && init?.method === 'POST')).toHaveLength(1)
+  })
+
+  it('omits the mailbox when composing an internal message', async () => {
     const { result } = renderHook(
       () => useMessageCompose({ variant: 'compose', inline: true, senderOptions }),
       { wrapper: createWrapper() },
@@ -151,6 +170,22 @@ describe('useMessageCompose sender selection', () => {
     })
 
     expect(result.current.senderChannelId).toBe('')
+  })
+
+  it('keeps the selected mailbox when the available mailbox list refreshes', async () => {
+    const { result, rerender } = renderHook(
+      ({ options }) => useMessageCompose({ variant: 'compose', inline: true, senderOptions: options }),
+      { wrapper: createWrapper(), initialProps: { options: senderOptions } },
+    )
+
+    await fillExternalCompose(result)
+    act(() => {
+      result.current.setSenderChannelId('mailbox-other')
+    })
+    rerender({ options: [] })
+
+    expect(result.current.senderOptions).toEqual([expect.objectContaining({ id: 'mailbox-other' })])
+    expect((await submitAndReadPayload(() => result.current.handleSubmit())).senderChannelId).toBe('mailbox-other')
   })
 
   it('never routes a saved draft through a mailbox', async () => {

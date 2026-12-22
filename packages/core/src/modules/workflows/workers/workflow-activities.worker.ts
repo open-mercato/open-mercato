@@ -15,7 +15,8 @@ import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgr
 import type { AwilixContainer } from 'awilix'
 import { WorkflowInstance } from '../data/entities'
 import { logWorkflowEvent } from '../lib/event-logger'
-import { executeRegistryActivity } from '../lib/activity-worker-handler'
+import { CallApiRefusalError } from '../lib/activity-executor'
+import { executeRegistryActivity, reportCallApiRefusal } from '../lib/activity-worker-handler'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { handleInvokeAgentJob, resumeParentAfterSubWorkflow } from '../lib/activity-worker-handler'
 
@@ -296,6 +297,12 @@ export default async function handle(
       organizationId: payload.organizationId,
     })
 
+    if (error instanceof CallApiRefusalError) {
+      reportCallApiRefusal(error)
+      await checkAndResumeWorkflow(em, ctx, payload.workflowInstanceId, payload.branchInstanceId)
+      return
+    }
+
     // Check if this was final attempt (BullMQ handles retries automatically)
     const maxAttempts = payload.retryPolicy?.maxAttempts || 1
     if (ctx.attemptNumber >= maxAttempts) {
@@ -339,9 +346,14 @@ async function checkAndResumeWorkflow(
   try {
     await resumeWorkflowAfterActivities(em, container, workflowInstanceId, branchInstanceId)
   } catch (error: any) {
-    // Ignore error if workflow not ready to resume yet (activities still pending)
-    if (!error.message?.includes('Activities still pending')) {
-      logger.error('Failed to resume workflow instance', { instanceId: workflowInstanceId, err: error })
+    // Ignore expected contention states (sibling still running or already resumed)
+    if (error.message?.includes('Activities still pending')) {
+      return
     }
+    if (error.message?.includes('Workflow instance not waiting for activities')) {
+      logger.debug('Workflow instance not waiting for activities during resume', { instanceId: workflowInstanceId })
+      return
+    }
+    logger.error('Failed to resume workflow instance', { instanceId: workflowInstanceId, err: error })
   }
 }

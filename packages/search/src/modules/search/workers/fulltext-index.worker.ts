@@ -14,10 +14,17 @@ import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 import { searchDebug, searchDebugWarn, searchError, searchWarn } from '../../../lib/debug'
-import { clearReindexLock, isReindexLockDrained, updateReindexProgress } from '../lib/reindex-lock'
+import {
+  clearReindexLock,
+  getActiveFulltextReindexLock,
+  isManagedFulltextReindex,
+  isReindexLockDrained,
+  updateReindexProgress,
+  withFulltextReindexTransaction,
+} from '../lib/reindex-lock'
 import {
   completeReindexProgress,
-  hasActiveReindexProgress,
+  findActiveReindexProgressJob,
   incrementReindexProgress,
 } from '../lib/reindex-progress'
 
@@ -33,61 +40,35 @@ export const metadata: WorkerMeta = {
 type HandlerContext = { resolve: <T = unknown>(name: string) => T }
 
 async function advanceFulltextReindexProgress(params: {
-  db: Kysely<any> | null
+  db: Kysely<any>
   em: EntityManager | null
   progressService: ProgressService | null
   tenantId: string
-  organizationId?: string | null
+  organizationId: string | null
   delta: number
+  generation: string
+  progressJobId: string | null
 }): Promise<void> {
-  if (!Number.isFinite(params.delta) || params.delta <= 0) return
-
-  if (params.progressService && params.em) {
-    const hasActiveProgress = await hasActiveReindexProgress({
-      em: params.em,
-      type: 'fulltext',
-      tenantId: params.tenantId,
-      organizationId: params.organizationId ?? null,
-    })
-
-    if (!hasActiveProgress) {
-      if (params.db) {
-        await clearReindexLock(params.db, params.tenantId, 'fulltext', params.organizationId ?? null)
-      }
-      return
-    }
-
-    const lockCounts = params.db
-      ? await updateReindexProgress(params.db, params.tenantId, 'fulltext', params.delta, params.organizationId ?? null)
-      : null
-
-    let completed = await incrementReindexProgress({
-      em: params.em,
-      progressService: params.progressService,
-      type: 'fulltext',
-      tenantId: params.tenantId,
-      organizationId: params.organizationId ?? null,
-      delta: params.delta,
-    })
-    if (!completed && lockCounts && isReindexLockDrained(lockCounts)) {
-      await completeReindexProgress({
-        em: params.em,
-        progressService: params.progressService,
-        type: 'fulltext',
-        tenantId: params.tenantId,
-        organizationId: params.organizationId ?? null,
-        resultSummary: { ...lockCounts },
-      })
-      completed = true
-    }
-    if (completed && params.db) {
-      await clearReindexLock(params.db, params.tenantId, 'fulltext', params.organizationId ?? null)
-    }
+  const { db, generation, organizationId, tenantId, progressJobId, progressService, em, delta } = params
+  if (progressService && !progressJobId && !isManagedFulltextReindex(generation)) {
+    await clearReindexLock(db, tenantId, 'fulltext', organizationId, generation)
     return
   }
 
-  if (params.db) {
-    await updateReindexProgress(params.db, params.tenantId, 'fulltext', params.delta, params.organizationId ?? null)
+  const lockCounts = await updateReindexProgress(db, tenantId, 'fulltext', delta, organizationId, generation)
+  if (!lockCounts) return
+
+  let completed = isReindexLockDrained(lockCounts)
+  if (progressService && em && progressJobId) {
+    const progress = { em, progressService, type: 'fulltext' as const, tenantId, organizationId, progressJobId }
+    const progressCompleted = await incrementReindexProgress({ ...progress, delta })
+    if (!progressCompleted && completed) {
+      await completeReindexProgress({ ...progress, resultSummary: { ...lockCounts } })
+    }
+    completed ||= progressCompleted
+  }
+  if (completed) {
+    await clearReindexLock(db, tenantId, 'fulltext', organizationId, generation)
   }
 }
 
@@ -153,12 +134,7 @@ async function reportSkippedWithoutIndexing(params: {
       level: 'warn',
       message,
       tenantId: params.tenantId,
-      // No `organizationId`: every other recordIndexerLog call in this handler
-      // omits it, so all existing `source: 'fulltext'` rows persist with
-      // organization_id = NULL - and the unrestricted indexer-status view filters
-      // on `organization_id IS NULL` (query_index/api/status.ts). A non-null org
-      // here would hide this row in exactly the view an operator lands on when
-      // asking "did indexing run?". The value stays in `details` for triage.
+      organizationId: params.organizationId,
       details: {
         jobId: params.jobId,
         jobType: params.jobType,
@@ -201,12 +177,11 @@ export async function handleFulltextIndexJob(
   }
 
   // Resolve EntityManager for logging and Kysely for database queries
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let em: any | null = null
+  let em: EntityManager | null = null
   let db: Kysely<any> | null = null
   try {
     em = ctx.resolve('em') as EntityManager
-    db = (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
+    db = em.getKysely()
   } catch {
     em = null
     db = null
@@ -315,6 +290,7 @@ export async function handleFulltextIndexJob(
           entityType,
           recordId,
           tenantId,
+          organizationId: organizationId ?? null,
           details: { jobId: jobCtx.jobId },
         },
       )
@@ -323,7 +299,7 @@ export async function handleFulltextIndexJob(
 
     // ========== BATCH-INDEX: Load fresh data, write the whole batch in one call ==========
     if (jobType === 'batch-index') {
-      const { records, organizationId } = job.payload
+      const { records, organizationId, reindexGeneration } = job.payload
       if (!records || records.length === 0) {
         searchDebugWarn('fulltext-index.worker', 'Skipping batch-index with no records', {
           jobId: jobCtx.jobId,
@@ -335,22 +311,54 @@ export async function handleFulltextIndexJob(
         throw new Error('searchIndexer not available for batch indexing')
       }
 
+      const observedGeneration = reindexGeneration === undefined && db
+        ? await getActiveFulltextReindexLock(db, tenantId, payloadOrganizationId)
+        : null
+      const legacyGeneration = observedGeneration && !isManagedFulltextReindex(observedGeneration) ? observedGeneration : null
+      const legacyProgressJob = legacyGeneration && progressService && em
+        ? await findActiveReindexProgressJob(em, 'fulltext', tenantId, payloadOrganizationId)
+        : null
+
       // Load and index the whole batch through a single bulk write instead of
       // one indexRecordById() call per record.
       const { indexed: successCount, skipped: skippedCount } = await searchIndexer.indexRecordsById({
         items: records.map(({ entityId, recordId }) => ({ entityId: entityId as EntityId, recordId })),
         tenantId,
         organizationId,
+        strategyId: 'fulltext',
       })
 
-      await advanceFulltextReindexProgress({
-        db,
-        em,
-        progressService,
-        tenantId,
-        organizationId: organizationId ?? null,
-        delta: records.length,
-      })
+      if (reindexGeneration && isManagedFulltextReindex(reindexGeneration) && em) {
+        await withFulltextReindexTransaction(em, tenantId, async (transaction) => {
+          const transactionDb = transaction.getKysely()
+          const active = await getActiveFulltextReindexLock(transactionDb, tenantId, payloadOrganizationId, { forUpdate: true })
+          if (active !== reindexGeneration) return
+          const progressJob = progressService
+            ? await findActiveReindexProgressJob(transaction, 'fulltext', tenantId, payloadOrganizationId, reindexGeneration)
+            : null
+          await advanceFulltextReindexProgress({
+            db: transactionDb,
+            em: transaction,
+            progressService,
+            tenantId,
+            organizationId: payloadOrganizationId,
+            delta: records.length,
+            generation: reindexGeneration,
+            progressJobId: progressJob?.id ?? null,
+          })
+        })
+      } else if (db && legacyGeneration && (legacyProgressJob?.createdAt.getTime() ?? Date.parse(legacyGeneration)) <= Date.parse(job.createdAt)) {
+        await advanceFulltextReindexProgress({
+          db,
+          em,
+          progressService,
+          tenantId,
+          organizationId: payloadOrganizationId,
+          delta: records.length,
+          generation: legacyGeneration,
+          progressJobId: legacyProgressJob?.id ?? null,
+        })
+      }
 
       searchDebug('fulltext-index.worker', 'Batch indexed to fulltext', {
         jobId: jobCtx.jobId,
@@ -367,6 +375,7 @@ export async function handleFulltextIndexJob(
           handler: 'worker:fulltext:batch-index',
           message: `Indexed ${successCount}/${records.length} records to fulltext`,
           tenantId,
+          organizationId: organizationId ?? null,
           details: { jobId: jobCtx.jobId, requestedCount: records.length, successCount, skippedCount },
         },
       )
@@ -461,6 +470,7 @@ export async function handleFulltextIndexJob(
         entityType: entityId,
         recordId,
         tenantId,
+        organizationId: payloadOrganizationId,
         payload: job.payload,
       },
     )

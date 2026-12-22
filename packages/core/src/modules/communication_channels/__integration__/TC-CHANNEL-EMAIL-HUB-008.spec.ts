@@ -15,6 +15,8 @@ import {
   seedConnectedChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = { dependsOnModules: ['attachments'] }
+
 /**
  * TC-CHANNEL-EMAIL-HUB-008 — send-as-user refuses attachments it may not send
  * (#7098).

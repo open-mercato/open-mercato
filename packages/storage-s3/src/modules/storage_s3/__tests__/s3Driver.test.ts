@@ -55,6 +55,80 @@ beforeEach(() => {
 
 describe('S3StorageDriver', () => {
   describe('constructor — credential resolution', () => {
+    it.each([
+      {},
+      { authMode: 'ambient' },
+      { authMode: 'ambient', accessKeyId: 'tenant-key', secretAccessKey: 'tenant-secret' },
+      { authMode: 'iam_role' },
+      { authMode: 'access_keys' },
+      { accessKeyId: '', secretAccessKey: '' },
+      { accessKeyId: '   ', secretAccessKey: 'tenant-secret' },
+      { accessKeyId: 'tenant-key', secretAccessKey: '   ' },
+      { credentialsEnvPrefix: 'AWS' },
+      { credentialsEnvPrefix: 'AWS', accessKeyId: 'tenant-key', secretAccessKey: 'tenant-secret' },
+    ])('rejects unsafe tenant_integration credentials before constructing an AWS client: %j', (credentials) => {
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        ...credentials,
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        credentialSource: 'tenant_integration',
+      })).toThrow(/explicit access keys/)
+      expect(S3Client).not.toHaveBeenCalled()
+    })
+
+    it('accepts explicit keys when credentialSource is tenant_integration', () => {
+      new S3StorageDriver({
+        ...BASE_CONFIG,
+        authMode: 'access_keys',
+        accessKeyId: 'TENANT_AKID',
+        secretAccessKey: 'TENANT_SECRET',
+        sessionToken: 'TENANT_TOKEN',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        credentialSource: 'tenant_integration',
+      })
+      const [[arg]] = (S3Client as jest.Mock).mock.calls
+      expect(arg.credentials).toEqual({
+        accessKeyId: 'TENANT_AKID',
+        secretAccessKey: 'TENANT_SECRET',
+        sessionToken: 'TENANT_TOKEN',
+      })
+    })
+
+    it('keeps operator-managed scoped drivers working with ambient auth, omitted keys, and credentialsEnvPrefix', () => {
+      new S3StorageDriver({
+        ...BASE_CONFIG,
+        authMode: 'ambient',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+      })
+      expect((S3Client as jest.Mock).mock.calls.at(-1)?.[0]?.credentials).toBeUndefined()
+
+      new S3StorageDriver({
+        ...BASE_CONFIG,
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        credentialSource: 'operator',
+      })
+      expect((S3Client as jest.Mock).mock.calls.at(-1)?.[0]?.credentials).toBeUndefined()
+
+      new S3StorageDriver({
+        ...BASE_CONFIG,
+        credentialsEnvPrefix: 'OPPFX',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        env: {
+          OPPFX_ACCESS_KEY_ID: 'OP_AKID',
+          OPPFX_SECRET_ACCESS_KEY: 'OP_SECRET',
+        },
+      })
+      expect((S3Client as jest.Mock).mock.calls.at(-1)?.[0]?.credentials).toEqual({
+        accessKeyId: 'OP_AKID',
+        secretAccessKey: 'OP_SECRET',
+      })
+    })
+
     it('uses direct accessKeyId/secretAccessKey when provided', () => {
       new S3StorageDriver({ ...BASE_CONFIG, accessKeyId: 'AKID', secretAccessKey: 'SECRET' })
       const [[arg]] = (S3Client as jest.Mock).mock.calls

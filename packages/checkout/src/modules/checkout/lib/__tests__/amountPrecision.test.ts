@@ -1,7 +1,12 @@
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import enDictionary from '../../i18n/en.json'
 import plDictionary from '../../i18n/pl.json'
-import { findCheckoutChargePrecisionError, roundCheckoutConfiguredAmounts, toStoredCheckoutAmounts } from '../amountPrecision'
+import {
+  findCheckoutChargePrecisionError,
+  roundCheckoutConfiguredAmounts,
+  roundCheckoutConfiguredAmountsWithReport,
+  toStoredCheckoutAmounts,
+} from '../amountPrecision'
 
 const mockResolveTranslations = jest.fn()
 
@@ -130,6 +135,37 @@ describe('roundCheckoutConfiguredAmounts', () => {
     expect(getDecimalPlaces).toHaveBeenCalledTimes(1)
     expect(getDecimalPlaces).toHaveBeenCalledWith({ code: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' })
   })
+  it('reports every configured field whose value changed when rounded', async () => {
+    const { container } = makeContainer()
+    const { values, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(container, SCOPE, {
+      fixedPriceAmount: 1500.5,
+      fixedPriceAmountExact: '1500.5',
+      fixedPriceOriginalAmount: 2000,
+      fixedPriceOriginalAmountExact: '2000',
+      fixedPriceCurrencyCode: 'JPY',
+      priceListItems: [
+        { id: 'a', description: 'A', amount: 99.4, amountExact: '99.4', currencyCode: 'JPY' },
+        { id: 'b', description: 'B', amount: 100, amountExact: '100', currencyCode: 'JPY' },
+      ],
+    })
+
+    expect(values.fixedPriceAmountExact).toBe('1501')
+    expect(roundedAmounts).toEqual([
+      { field: 'fixedPriceAmount', from: '1500.5', to: '1501', currencyCode: 'JPY', decimalPlaces: 0 },
+      { field: 'priceListItems[0].amount', from: '99.4', to: '99', currencyCode: 'JPY', decimalPlaces: 0 },
+    ])
+  })
+
+  it('reports no rounded amounts when values already fit the currency precision', async () => {
+    const { container } = makeContainer()
+    const { roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(container, SCOPE, {
+      fixedPriceAmount: 1500,
+      fixedPriceAmountExact: '1500',
+      fixedPriceCurrencyCode: 'JPY',
+    })
+
+    expect(roundedAmounts).toEqual([])
+  })
 })
 
 describe('findCheckoutChargePrecisionError', () => {
@@ -144,10 +180,24 @@ describe('findCheckoutChargePrecisionError', () => {
       .resolves.toEqual({ error: 'Amount 10.0051 has more decimal places than USD supports (2)' })
   })
 
-  it('checks the rounded checkout amount at the configured currency precision', async () => {
+  it('rejects over-precise amounts before rounding instead of rounding them into range', async () => {
     const { container } = makeContainer()
 
-    await expect(findCheckoutChargePrecisionError(container, SCOPE, { amount: '10.005', currencyCode: 'USD' })).resolves.toBeNull()
+    await expect(findCheckoutChargePrecisionError(container, SCOPE, { amount: '10.005', currencyCode: 'USD' }))
+      .resolves.toEqual({ error: 'Amount 10.005 has more decimal places than USD supports (2)' })
+    await expect(findCheckoutChargePrecisionError(container, SCOPE, { amount: '12.345', currencyCode: 'PLN' }))
+      .resolves.toEqual({ error: 'Amount 12.345 has more decimal places than PLN supports (2)' })
+    await expect(findCheckoutChargePrecisionError(container, SCOPE, { amount: '12.344', currencyCode: 'PLN' }))
+      .resolves.toEqual({ error: 'Amount 12.344 has more decimal places than PLN supports (2)' })
+    await expect(findCheckoutChargePrecisionError(container, SCOPE, { amount: '1500.5', currencyCode: 'JPY' }))
+      .resolves.toEqual({ error: 'Amount 1500.5 has more decimal places than JPY supports (0)' })
+  })
+
+  it('accepts amounts within the currency precision, including trailing zeros', async () => {
+    const { container } = makeContainer()
+
+    await expect(findCheckoutChargePrecisionError(container, SCOPE, { amount: '10.01', currencyCode: 'USD' })).resolves.toBeNull()
+    await expect(findCheckoutChargePrecisionError(container, SCOPE, { amount: '10.0100', currencyCode: 'USD' })).resolves.toBeNull()
     await expect(findCheckoutChargePrecisionError(container, SCOPE, { amount: '0.000000000000000001', currencyCode: 'ETH' })).resolves.toBeNull()
   })
 

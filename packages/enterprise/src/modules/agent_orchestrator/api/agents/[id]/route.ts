@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AwilixContainer } from 'awilix'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { getAgentEntry, ensureAgentsLoaded, type AgentRegistryEntry } from '../../../lib/sdk/defineAgent'
 import { resolveAgentDefinitionSource } from '../../../lib/sdk/agentDefinitionSource'
 import { getSkillEntry, ensureSkillsLoaded } from '../../../lib/sdk/defineSkill'
@@ -56,7 +58,9 @@ const agentDetailSchema = z.object({
   // null semantics (undeclared type, un-narrowed catalogue).
   agentType: agentTypeSchema.nullable(),
   allowedActions: z.array(z.string()).nullable(),
-  runtime: z.enum(['in-process', 'native', 'opencode', 'external']),
+  runtime: z.enum(['native', 'opencode', 'external']),
+  /** Registered runner key for `runtime: 'external'` agents; null otherwise. */
+  externalRunner: z.string().nullable(),
   // Where the agent is authored (`file` = an agents/<id>/ directory), independent
   // of the runtime it executes on — file agents run natively by default.
   source: z.enum(['code', 'file']),
@@ -98,10 +102,10 @@ type RequestAuth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
 
 async function loadPrincipalForManager(
   req: Request,
+  container: AwilixContainer,
   auth: RequestAuth,
   entry: Pick<AgentRegistryEntry, 'id' | 'principal'>,
 ): Promise<AgentPrincipalSummary | undefined> {
-  const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const organizationId = scope?.selectedId ?? null
   const acl = await loadInvokerAcl(container, invokerFromAuth(auth), { tenantId: auth.tenantId ?? null, organizationId })
@@ -126,11 +130,14 @@ export async function GET(req: Request, ctx: RouteContext) {
   let icon: string | null = null
   let tags: string[] = []
   let iconUpdatedAt: string | null = null
-  if (auth.tenantId && auth.orgId) {
+  const container = await createRequestContainer()
+  if (auth.tenantId) {
     try {
-      const container = await createRequestContainer()
+      const organizationId = await resolveRequestOrganizationId({ req, auth, container })
       const em = (container.resolve('em') as EntityManager).fork()
-      const row = await getAgentSettingRow(em, { tenantId: auth.tenantId, organizationId: auth.orgId }, entry.id)
+      const row = organizationId
+        ? await getAgentSettingRow(em, { tenantId: auth.tenantId, organizationId }, entry.id)
+        : null
       if (row) {
         icon = isAgentIconName(row.icon) ? row.icon : null
         tags = normalizeAgentTags(row.tags)
@@ -142,7 +149,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       iconUpdatedAt = null
     }
   }
-  const principal = await loadPrincipalForManager(req, auth, entry)
+  const principal = await loadPrincipalForManager(req, container, auth, entry)
   const skillDetails = entry.skills.map((skillId) => {
     const skill = getSkillEntry(skillId)
     if (skill) {
@@ -173,6 +180,7 @@ export async function GET(req: Request, ctx: RouteContext) {
     agentType: entry.agentType ?? null,
     allowedActions: entry.allowedActions ? [...entry.allowedActions] : null,
     runtime: entry.runtime,
+    externalRunner: entry.externalRunner ?? null,
     source: resolveAgentDefinitionSource(entry),
     tools: entry.tools,
     skills: entry.skills,

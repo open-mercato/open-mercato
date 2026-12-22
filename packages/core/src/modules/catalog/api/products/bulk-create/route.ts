@@ -4,11 +4,18 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import type { ProgressService } from '../../../../progress/lib/progressService'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { enqueueBulkJob } from '../../../lib/enqueueBulkJob'
+import {
+  CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS,
+  resolveCatalogProgressService,
+  resolveCatalogProgressUnavailableMessage,
+} from '../../../lib/bulkProgress'
 import { productsBulkCreateSchema } from '../../../data/validators'
 import { DEFAULT_CHECKPOINT_INTERVAL } from '../../../lib/bulkCreateCheckpoint'
 import { runBulkCreateMutationGuards } from '../../../lib/bulkCreateMutationGuards'
 import {
+  CATALOG_PRODUCT_BULK_CREATE_JOB_TYPE,
   CATALOG_PRODUCT_BULK_CREATE_QUEUE,
   getCatalogQueue,
 } from '../../../lib/bulkCreateProducts'
@@ -78,6 +85,15 @@ export async function POST(req: Request) {
     }), { status: 400 })
   }
 
+  const progressService = resolveCatalogProgressService(container)
+  if (!progressService) {
+    return NextResponse.json(responseSchema.parse({
+      ok: false,
+      progressJobId: null,
+      message: await resolveCatalogProgressUnavailableMessage(),
+    }), { status: CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS })
+  }
+
   const guardDecision = await runBulkCreateMutationGuards({
     container,
     auth,
@@ -91,8 +107,6 @@ export async function POST(req: Request) {
   if (!guardDecision.ok) {
     return NextResponse.json(guardDecision.body, { status: guardDecision.status })
   }
-
-  const progressService = container.resolve('progressService') as ProgressService
 
   const progressJob = await progressService.createJob(
     {
@@ -114,16 +128,35 @@ export async function POST(req: Request) {
     },
   )
 
-  const queue = getCatalogQueue(CATALOG_PRODUCT_BULK_CREATE_QUEUE)
-  await queue.enqueue({
-    progressJobId: progressJob.id,
-    items,
-    scope: {
-      organizationId,
-      tenantId: auth.tenantId,
-      userId: auth.sub,
+  const { translate } = await resolveTranslations()
+  const enqueueResult = await enqueueBulkJob({
+    queueName: CATALOG_PRODUCT_BULK_CREATE_QUEUE,
+    jobType: CATALOG_PRODUCT_BULK_CREATE_JOB_TYPE,
+    getQueue: getCatalogQueue,
+    payload: {
+      progressJobId: progressJob.id,
+      items,
+      scope: {
+        organizationId,
+        tenantId: auth.tenantId,
+        userId: auth.sub,
+      },
     },
+    progressService,
+    progressContext: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
+    failureMessage: translate('catalog.bulk.errors.enqueueFailed', 'The bulk operation could not be queued'),
+    uncertainFailureMessage: translate(
+      'catalog.bulk.errors.enqueueOutcomeUncertain',
+      'Could not confirm the bulk operation was queued in time. It will not run — please try again.',
+    ),
   })
+  if (!enqueueResult.ok) {
+    return NextResponse.json(responseSchema.parse({
+      ok: false,
+      progressJobId: progressJob.id,
+      message: enqueueResult.message,
+    }), { status: 500 })
+  }
 
   return NextResponse.json(responseSchema.parse({
     ok: true,

@@ -5,6 +5,7 @@ export {
   AI_ASSISTANT_LAUNCHER_OPEN_EVENT,
   type AiAssistantLauncherAgent,
   type AiAssistantLauncherProps,
+  type AiAssistantLauncherOpenDetail,
 } from './AiAssistantLauncher'
 export {
   AiDockProvider,
@@ -81,7 +82,7 @@ export {
   type ResolvedCitation,
   type ResolvedCitationStep,
 } from './citations/registry'
-export { mergeConsecutiveCitationParts, readCitationsPayload } from './citations/merge'
+export { collectMessageCitations, mergeConsecutiveCitationParts, readCitationsPayload } from './citations/merge'
 export {
   MutationPreviewCard,
   FieldDiffCard,

@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { promises as fs } from 'fs'
 import path from 'path'
 
@@ -38,11 +39,14 @@ export async function readThumbnailCache(
   partitionCode: string,
   attachmentId: string,
   cacheKey: string,
+  options?: { strictInputErrors?: boolean },
 ): Promise<Buffer | null> {
   const cachePath = resolveCachePath(partitionCode, attachmentId, cacheKey)
   try {
     return await fs.readFile(cachePath)
-  } catch {
+  } catch (error) {
+    const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT'
+    if (options?.strictInputErrors && !missing) throw error
     return null
   }
 }
@@ -54,18 +58,57 @@ export async function writeThumbnailCache(
   data: Buffer,
 ): Promise<void> {
   const cachePath = resolveCachePath(partitionCode, attachmentId, cacheKey)
-  await fs.mkdir(path.dirname(cachePath), { recursive: true })
+  const cacheDir = path.dirname(cachePath)
+  await fs.mkdir(cacheDir, { recursive: true })
+  await evictOldestThumbnails(cacheDir, path.basename(cachePath))
   await fs.writeFile(cachePath, data)
+}
+
+const MAX_THUMBNAILS_PER_ATTACHMENT = 32
+
+async function readCacheEntries(cacheDir: string): Promise<string[]> {
+  try {
+    return await fs.readdir(cacheDir)
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
+    throw error
+  }
+}
+
+async function evictOldestThumbnails(cacheDir: string, incomingEntry: string): Promise<void> {
+  const entries = await readCacheEntries(cacheDir)
+  if (entries.includes(incomingEntry)) return
+  const overflow = entries.length - MAX_THUMBNAILS_PER_ATTACHMENT + 1
+  if (overflow <= 0) return
+  const stats = await Promise.all(
+    entries.map(async (entry) => {
+      try {
+        return { entry, mtimeMs: (await fs.stat(path.join(cacheDir, entry))).mtimeMs }
+      } catch {
+        return null
+      }
+    }),
+  )
+  const oldest = stats
+    .filter((item): item is { entry: string; mtimeMs: number } => item !== null)
+    .sort((left, right) => left.mtimeMs - right.mtimeMs)
+    .slice(0, overflow)
+  await Promise.all(oldest.map(({ entry }) => fs.rm(path.join(cacheDir, entry), { force: true })))
 }
 
 export async function clearAttachmentThumbnailCache(
   partitionCode: string,
   attachmentId: string,
+  options: { throwOnFailure?: boolean } = {},
 ): Promise<void> {
   const dir = path.join(resolveCacheRoot(partitionCode), sanitizeSegment(attachmentId))
   try {
     await fs.rm(dir, { recursive: true, force: true })
-  } catch {
-    // ignore cache cleanup failure
+  } catch (error) {
+    if (options.throwOnFailure) throw error
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'attachments',
+      code: 'attachments.thumbnail_cache_cleanup_failed',
+    })
   }
 }

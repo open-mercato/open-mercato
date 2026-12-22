@@ -1092,6 +1092,16 @@ export const openApi = {
 
 ## Events
 
+### Read event audience
+
+For both `markAsRead` and `markAllAsRead`, Notifications emits `notifications.read` internally for each changed row. The payload retains the tenant, recipient and notification IDs. Only the persisted tenant and organization together authorize an outbound webhook. Evaluate each row independently, including mixed batches.
+
+A personal notification with no organization has **no external webhook audience**. Each outbound subscription belongs to an organization. Neither a wildcard subscription nor the reader’s active or visible organizations grant access to personal reads. Emit null routing identifiers in this case. Recipient-targeted browser updates keep their existing audience.
+
+The producer tests in `notifications/__tests__/notificationService.test.ts` check the envelope and recipient. The Webhooks tests in `outbound-dispatch.producer-scope.test.ts` check actual subscription selection for single and bulk reads. See the [operator migration](../../../upgrade-notes/compatibility-records/2026-12-11-outbound-webhook-scope.md) for the impact on existing subscriptions.
+
+### Event definitions
+
 ```typescript
 // packages/core/src/modules/notifications/lib/events.ts
 export const NOTIFICATION_EVENTS = {
@@ -2457,6 +2467,9 @@ External channels (email) link to a dedicated backend route (`/backend/notificat
 ---
 
 ## Changelog
+
+### 2026-12-14
+- Defined the webhook audience for personal and organization-scoped reads and covered both read paths with an active organization.
 
 ### 2026-10-02
 - An executed action stays executed across dismiss and restore: `executeAction` refuses (409, `code: notification_action_already_executed`) while `actioned_at` is set, restoring a dismissed notification whose action ran brings it back as `actioned`, and a failed command releases its claim by `actioned_at`/`action_taken` so a concurrent dismissal is kept. `NotificationRestoredPayload.status` can now be `actioned`.

@@ -1,11 +1,12 @@
 import { describe, test, expect, jest, beforeEach } from '@jest/globals'
 import { LockMode, type EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import * as workflowExecutor from '../workflow-executor'
 import { WORKFLOW_ENGINE_VERSION } from '../engine-version'
 import { decryptEntitiesWithFallbackScope } from '@open-mercato/shared/lib/encryption/subscriber'
-import { UserTask, WorkflowEvent } from '../../data/entities'
-import type { WorkflowDefinition, WorkflowInstance } from '../../data/entities'
+import { StepInstance, UserTask, WorkflowEvent, WorkflowInstance } from '../../data/entities'
+import type { WorkflowDefinition } from '../../data/entities'
 
 jest.mock('../transition-handler', () => ({
   findValidTransitions: jest.fn(),
@@ -38,6 +39,43 @@ describe('Workflow Executor (Unit Tests)', () => {
   const testOrgId = '00000000-0000-4000-8000-000000000002'
   const testDefinitionId = '00000000-0000-4000-8000-000000000003'
   const testInstanceId = '00000000-0000-4000-8000-000000000004'
+
+  describe('hasWorkflowStepReference', () => {
+    const scope = { tenantId: testTenantId, organizationId: testOrgId }
+    const stepInstanceId = '00000000-0000-4000-8000-000000000005'
+
+    test('requires the exact step instance to belong to the scoped workflow instance', async () => {
+      mockEm.findOne.mockResolvedValueOnce({ id: testInstanceId })
+      mockEm.findOne.mockResolvedValueOnce({ id: stepInstanceId })
+      const result = await workflowExecutor.hasWorkflowStepReference(
+        mockEm as unknown as PostgreSqlEntityManager, scope, testInstanceId, 'review', stepInstanceId,
+      )
+      expect(result).toBe(true)
+      expect(mockEm.findOne).toHaveBeenNthCalledWith(
+        1, WorkflowInstance, { id: testInstanceId, ...scope, deletedAt: null }, { fields: ['id'] },
+      )
+      expect(mockEm.findOne).toHaveBeenNthCalledWith(
+        2, StepInstance, { id: stepInstanceId, workflowInstanceId: testInstanceId, stepId: 'review', ...scope }, { fields: ['id'] },
+      )
+    })
+
+    test('returns false without reading steps when the scoped instance is missing', async () => {
+      mockEm.findOne.mockResolvedValueOnce(null)
+      const result = await workflowExecutor.hasWorkflowStepReference(
+        mockEm as unknown as PostgreSqlEntityManager, scope, testInstanceId, 'review', stepInstanceId,
+      )
+      expect(result).toBe(false)
+      expect(mockEm.findOne).toHaveBeenCalledTimes(1)
+    })
+
+    test('rejects an invalid occurrence identifier before querying the database', async () => {
+      const result = await workflowExecutor.hasWorkflowStepReference(
+        mockEm as unknown as PostgreSqlEntityManager, scope, testInstanceId, 'review', 'invalid-id',
+      )
+      expect(result).toBe(false)
+      expect(mockEm.findOne).not.toHaveBeenCalled()
+    })
+  })
 
   // Mock workflow definition with simple START -> END flow
   const mockDefinition: Partial<WorkflowDefinition> = {
@@ -83,6 +121,7 @@ describe('Workflow Executor (Unit Tests)', () => {
       persist: jest.fn(function persist(this: any) { return this }),
       flush: jest.fn(),
       nativeDelete: jest.fn(),
+      createQueryBuilder: jest.fn(),
       transactional: jest.fn(async (callback: (trx: EntityManager) => Promise<unknown>) => callback(mockEm)),
     } as any
 
@@ -803,6 +842,93 @@ describe('Workflow Executor (Unit Tests)', () => {
       expect(result.status).toBe('FAILED')
       expect(result.errors).toContain('Activities failed: Email delivery error')
     })
+
+    test('a failed step keeps its message key on the instance, for the render boundary', async () => {
+      const transitionHandler = jest.requireMock('../transition-handler') as {
+        findValidTransitions: jest.Mock
+        executeTransition: jest.Mock
+      }
+      const instance = {
+        id: testInstanceId,
+        definitionId: testDefinitionId,
+        workflowId: 'simple-workflow',
+        version: 1,
+        status: 'RUNNING',
+        currentStepId: 'start',
+        context: {},
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        startedAt: new Date(),
+        retryCount: 0,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as WorkflowInstance
+      mockEm.findOne.mockImplementation(async (_entity: unknown, where: unknown) => {
+        if ((where as Record<string, unknown>)?.id === testInstanceId) return instance
+        if ((where as Record<string, unknown>)?.id === testDefinitionId) return mockDefinition as WorkflowDefinition
+        return null
+      })
+      transitionHandler.findValidTransitions.mockResolvedValue([
+        {
+          isValid: true,
+          transition: { transitionId: 'start-to-end', fromStepId: 'start', toStepId: 'end', trigger: 'auto' },
+        },
+      ])
+      const details = { i18n: { key: 'workflows.some.key', params: { value: 'x' } } }
+      transitionHandler.executeTransition.mockResolvedValue({ success: false, error: 'English', details })
+
+      const result = await workflowExecutor.executeWorkflow(mockEm, mockContainer, testInstanceId)
+
+      expect(instance.errorMessage).toBe('English')
+      expect(instance.errorDetails).toEqual(details)
+      expect(result.errorDetails).toEqual(details)
+    })
+
+    test('a failure carrying both a message key and a typed code keeps both', async () => {
+      const transitionHandler = jest.requireMock('../transition-handler') as {
+        findValidTransitions: jest.Mock
+        executeTransition: jest.Mock
+      }
+      const instance = {
+        id: testInstanceId,
+        definitionId: testDefinitionId,
+        workflowId: 'simple-workflow',
+        version: 1,
+        status: 'RUNNING',
+        currentStepId: 'start',
+        context: {},
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        startedAt: new Date(),
+        retryCount: 0,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as WorkflowInstance
+      mockEm.findOne.mockImplementation(async (_entity: unknown, where: unknown) => {
+        if ((where as Record<string, unknown>)?.id === testInstanceId) return instance
+        if ((where as Record<string, unknown>)?.id === testDefinitionId) return mockDefinition as WorkflowDefinition
+        return null
+      })
+      transitionHandler.findValidTransitions.mockResolvedValue([
+        {
+          isValid: true,
+          transition: { transitionId: 'start-to-end', fromStepId: 'start', toStepId: 'end', trigger: 'auto' },
+        },
+      ])
+      const details = { i18n: { key: 'workflows.some.key', params: { value: 'x' } } }
+      transitionHandler.executeTransition.mockResolvedValue({
+        success: false,
+        error: 'English',
+        details,
+        errorCode: 'invoke_agent_trigger_grant_required',
+      })
+
+      const result = await workflowExecutor.executeWorkflow(mockEm, mockContainer, testInstanceId)
+
+      const expected = { ...details, code: 'invoke_agent_trigger_grant_required' }
+      expect(instance.errorDetails).toEqual(expected)
+      expect(result.errorDetails).toEqual(expected)
+    })
   })
 
   // ============================================================================
@@ -1164,7 +1290,29 @@ describe('Workflow Executor (Unit Tests)', () => {
       const loggedEvents = () =>
         mockEm.create.mock.calls.map((call) => call[1] as Record<string, unknown>)
 
-      test('CANCELLED closes PENDING and IN_PROGRESS tasks in the flush that persists the status', async () => {
+      const storeTaskUpdates = (tasks: UserTask[]) => {
+        mockEm.createQueryBuilder.mockReturnValue({
+          update: (changes: Partial<UserTask>) => ({
+            where: (where: Pick<UserTask, 'workflowInstanceId' | 'tenantId' | 'organizationId'> & {
+              id: { $in: string[] }
+              status: { $in: UserTask['status'][] }
+            }) => ({
+              returning: () => ({
+                execute: async () => tasks.filter((task) =>
+                  where.id.$in.includes(task.id) && task.workflowInstanceId === where.workflowInstanceId &&
+                  task.tenantId === where.tenantId && task.organizationId === where.organizationId &&
+                  where.status.$in.includes(task.status)
+                ).map((task) => {
+                  Object.assign(task, changes)
+                  return { id: task.id }
+                }),
+              }),
+            }),
+          }),
+        })
+      }
+
+      test('CANCELLED closes PENDING and IN_PROGRESS tasks in the run cancellation transaction', async () => {
         const instance = buildInstance('PAUSED')
         const pendingTask = buildTask({})
         const claimedTask = buildTask({
@@ -1175,6 +1323,7 @@ describe('Workflow Executor (Unit Tests)', () => {
           claimedBy: 'user-1',
         })
         mockEm.findOne.mockResolvedValue(instance)
+        storeTaskUpdates([pendingTask, claimedTask])
 
         const operations: Array<Record<string, unknown>> = []
         const snapshot = () => ({
@@ -1203,8 +1352,6 @@ describe('Workflow Executor (Unit Tests)', () => {
 
         await workflowExecutor.completeWorkflow(mockEm, mockContainer, testInstanceId, 'CANCELLED')
 
-        // The task read runs before the run is dirtied, and no read runs
-        // between the task writes and the flush that persists them.
         const firstFlush = operations.findIndex((entry) => entry.op === 'flush')
         expect(operations[0]).toEqual({
           op: 'find',
@@ -1220,7 +1367,7 @@ describe('Workflow Executor (Unit Tests)', () => {
         ).toBe(true)
         expect(operations[firstFlush]).toMatchObject({
           instance: 'CANCELLED',
-          tasks: ['CANCELLED', 'CANCELLED'],
+          tasks: ['PENDING', 'IN_PROGRESS'],
         })
 
         expect(mockEm.find).toHaveBeenCalledTimes(1)
@@ -1229,7 +1376,7 @@ describe('Workflow Executor (Unit Tests)', () => {
           tenantId: testTenantId,
           organizationId: testOrgId,
           status: { $in: ['PENDING', 'IN_PROGRESS'] },
-        }, undefined)
+        }, { disableIdentityMap: true })
 
         expect(pendingTask.status).toBe('CANCELLED')
         expect(claimedTask.status).toBe('CANCELLED')
@@ -1237,11 +1384,11 @@ describe('Workflow Executor (Unit Tests)', () => {
         expect(claimedTask.updatedAt).toBe(instance.updatedAt)
         expect(instance.status).toBe('CANCELLED')
 
-        // One flush carries the run status AND the task statuses, before any
-        // event row exists.
+        expect(mockEm.transactional).toHaveBeenCalledTimes(1)
+        expect(mockEm.createQueryBuilder).toHaveBeenCalledTimes(1)
         expect(statusesAtFlush[0]).toEqual({
           instance: 'CANCELLED',
-          tasks: ['CANCELLED', 'CANCELLED'],
+          tasks: ['PENDING', 'IN_PROGRESS'],
           events: 0,
         })
 
@@ -1278,9 +1425,12 @@ describe('Workflow Executor (Unit Tests)', () => {
         const encryptedTask = buildTask({ taskName: 'enc:v1:cipher' })
         mockEm.findOne.mockResolvedValue(instance)
         mockEm.find.mockResolvedValue([encryptedTask] as never)
-        jest.mocked(decryptEntitiesWithFallbackScope).mockImplementationOnce(async (targets) => {
-          for (const target of targets as UserTask[]) target.taskName = 'Review order'
-        })
+        storeTaskUpdates([encryptedTask])
+        jest.mocked(decryptEntitiesWithFallbackScope)
+          .mockImplementationOnce(async () => undefined)
+          .mockImplementationOnce(async (targets) => {
+            for (const target of targets as UserTask[]) target.taskName = 'Review order'
+          })
 
         await workflowExecutor.completeWorkflow(mockEm, mockContainer, testInstanceId, 'CANCELLED')
 
@@ -1301,6 +1451,7 @@ describe('Workflow Executor (Unit Tests)', () => {
         const branchTask = buildTask({ branchInstanceId })
         mockEm.findOne.mockResolvedValue(instance)
         mockEm.find.mockResolvedValue([branchTask] as never)
+        storeTaskUpdates([branchTask])
 
         await workflowExecutor.completeWorkflow(mockEm, mockContainer, testInstanceId, 'CANCELLED')
 
@@ -1325,6 +1476,38 @@ describe('Workflow Executor (Unit Tests)', () => {
         await workflowExecutor.completeWorkflow(mockEm, mockContainer, testInstanceId, 'CANCELLED')
 
         expect(loggedEvents().map((event) => event.eventType)).toEqual(['WORKFLOW_CANCELLED'])
+      })
+
+      test('CANCELLED leaves a task completed after the read intact and logs only the tasks it closed', async () => {
+        const instance = buildInstance('PAUSED')
+        const staleTask = buildTask({ status: 'IN_PROGRESS' })
+        const completedTask = buildTask({
+          status: 'COMPLETED',
+          completedBy: 'user-1',
+          formData: { approved: true },
+        })
+        const openTask = buildTask({ id: '00000000-0000-4000-8000-000000000011' })
+        mockEm.findOne.mockResolvedValue(instance)
+        mockEm.find.mockResolvedValue([staleTask, openTask] as never)
+        storeTaskUpdates([completedTask, openTask])
+
+        await workflowExecutor.completeWorkflow(mockEm, mockContainer, testInstanceId, 'CANCELLED')
+
+        expect(instance.status).toBe('CANCELLED')
+        expect(completedTask).toMatchObject({
+          status: 'COMPLETED',
+          completedBy: 'user-1',
+          formData: { approved: true },
+        })
+        expect(staleTask.status).toBe('IN_PROGRESS')
+        expect(openTask.status).toBe('CANCELLED')
+        expect(loggedEvents()).toEqual([
+          expect.objectContaining({
+            eventType: 'USER_TASK_CANCELLED',
+            eventData: expect.objectContaining({ taskId: openTask.id }),
+          }),
+          expect.objectContaining({ eventType: 'WORKFLOW_CANCELLED' }),
+        ])
       })
 
       test('COMPLETED leaves open tasks untouched', async () => {
@@ -1630,6 +1813,50 @@ describe('Workflow Executor (Unit Tests)', () => {
         workflowExecutor.resumeWorkflowAfterActivities(mockEm, mockContainer, testInstanceId)
       ).rejects.toThrow('Workflow instance not waiting for activities')
     })
+
+    test('locks by id without status predicate and refreshes before checking WAITING_FOR_ACTIVITIES (#8693)', async () => {
+      const runningInstance = {
+        ...makeWaitingInstance([{ activityId: 'notify', jobId: 'job-1' }]),
+        status: 'RUNNING',
+      } as unknown as WorkflowInstance
+      mockEm.findOne.mockResolvedValueOnce(runningInstance)
+
+      await expect(
+        workflowExecutor.resumeWorkflowAfterActivities(mockEm, mockContainer, testInstanceId)
+      ).rejects.toThrow('Workflow instance not waiting for activities')
+
+      expect(mockEm.findOne).toHaveBeenCalledWith(
+        WorkflowInstance,
+        { id: testInstanceId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+    })
+
+    test.each(['FAILED', 'COMPENSATED'] as const)(
+      'executeWorkflow returns early without running transitions when instance is already %s (#8693)',
+      async (terminalStatus) => {
+        const terminalInstance = {
+          ...makeWaitingInstance([]),
+          status: terminalStatus,
+          currentStepId: 'approval',
+        } as unknown as WorkflowInstance
+        mockEm.findOne.mockResolvedValueOnce(terminalInstance)
+        const transitionHandler = jest.requireMock('../transition-handler') as {
+          executeTransition: jest.Mock
+        }
+        transitionHandler.executeTransition.mockClear()
+
+        const result = await workflowExecutor.executeWorkflow(mockEm, mockContainer, testInstanceId)
+
+        expect(result).toMatchObject({ status: terminalStatus, currentStep: 'approval', events: [] })
+        expect(mockEm.findOne).toHaveBeenCalledWith(
+          WorkflowInstance,
+          { id: testInstanceId },
+          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        )
+        expect(transitionHandler.executeTransition).not.toHaveBeenCalled()
+      },
+    )
   })
 
   describe('getWorkflowInstance', () => {

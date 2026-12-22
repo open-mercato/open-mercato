@@ -96,10 +96,43 @@ describe('loadCustomFieldValues with organization-wide definitions (#6029)', () 
       definitions: [definitionRow({ key: 'note', organizationId: null, configJson: { encrypted: true } })],
       values: [valueRow({ fieldKey: 'note', valueText: encryptWithAesGcm('secret-note', dek).value })],
     })
-    const encryptionService = { isEnabled: () => true, getDek: async () => ({ key: dek }) }
+    const encryptionService = { isEnabled: () => true, getWriteDek: async () => ({ key: dek }), getCurrentReadDek: async () => ({ key: dek }), getReadDeks: async () => [{ key: dek }] }
 
     const values = await loadCustomFieldValues({ em: em as any, ...scope, encryptionService: encryptionService as any })
 
     expect(values['todo-1'].cf_note).toBe('secret-note')
+  })
+
+  it('applies the multi flag of a definition with tenant_id NULL', async () => {
+    const em = createSqlLikeEm({
+      definitions: [definitionRow({ tenantId: null, organizationId: null, configJson: { multi: true } })],
+      values: [valueRow({ valueText: 'ops' })],
+    })
+
+    const values = await loadCustomFieldValues({ em: em as any, ...scope })
+
+    expect(values['todo-1'].cf_labels).toEqual(['ops'])
+  })
+
+  it('loads a value stored with tenant_id NULL', async () => {
+    const em = createSqlLikeEm({
+      definitions: [definitionRow({})],
+      values: [valueRow({ tenantId: null, valueText: 'ops' })],
+    })
+
+    const values = await loadCustomFieldValues({ em: em as any, ...scope })
+
+    expect(values['todo-1'].cf_labels).toBe('ops')
+  })
+
+  it('ignores a definition that belongs to another tenant', async () => {
+    const em = createSqlLikeEm({
+      definitions: [definitionRow({ tenantId: 'tenant-2', organizationId: null, configJson: { multi: true } })],
+      values: [valueRow({ valueText: 'ops' })],
+    })
+
+    const values = await loadCustomFieldValues({ em: em as any, ...scope })
+
+    expect(values['todo-1'].cf_labels).toBe('ops')
   })
 })

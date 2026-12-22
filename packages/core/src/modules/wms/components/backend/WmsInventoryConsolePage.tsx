@@ -1,11 +1,12 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState, type UrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/wms/extension-points'
 import Link from 'next/link'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { RowData, SortingState } from '@tanstack/react-table'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { EmptyState } from '@open-mercato/ui/backend/EmptyState'
@@ -16,6 +17,7 @@ import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { Boxes, Package, Route, ShieldCheck, Warehouse as WarehouseIcon, X } from 'lucide-react'
 import { E } from '#generated/entities.ids.generated'
@@ -30,6 +32,7 @@ import {
   inventoryReferenceTypeLabel,
   inventoryReservationSourceTypeLabel,
   inventoryReservationStatusLabel,
+  resolveInventoryReservationDisplayStatus,
 } from '../../lib/inventoryDisplayUi'
 import { parseInventoryQuantity } from '../../lib/inventoryMutationUi'
 import { ReservationNotActiveError } from '../../lib/reservationMutationError'
@@ -74,6 +77,7 @@ type InventoryBalanceRow = {
   variant_name?: string | null
   variant_sku?: string | null
   lot_id?: string | null
+  serial_number?: string | null
   quantity_on_hand?: string | number | null
   quantity_reserved?: string | number | null
   quantity_allocated?: string | number | null
@@ -93,6 +97,7 @@ type InventoryReservationRow = {
   source_id?: string | null
   source_label?: string | null
   status?: string | null
+  allocation_state?: string | null
 }
 
 type InventoryMovementRow = {
@@ -109,6 +114,7 @@ type InventoryMovementRow = {
   catalog_variant_id?: string | null
   variant_name?: string | null
   variant_sku?: string | null
+  serial_number?: string | null
   quantity?: string | number | null
   type?: string | null
   reference_type?: string | null
@@ -139,6 +145,7 @@ const movementStatusMap: Record<string, StatusBadgeVariant> = {
 
 const reservationStatusMap: Record<string, StatusBadgeVariant> = {
   active: 'info',
+  allocated: 'success',
   released: 'neutral',
   fulfilled: 'success',
 }
@@ -149,9 +156,10 @@ function useInventoryDisplayFormatters() {
     () => createInventoryQuantityFormatter(locale),
     [locale],
   )
+  const displayTimeZone = useDisplayTimeZone()
   const dateTimeFormatter = React.useMemo(
-    () => createInventoryDateTimeFormatter(locale),
-    [locale],
+    () => createInventoryDateTimeFormatter(locale, undefined, displayTimeZone),
+    [displayTimeZone, locale],
   )
   return { quantityFormatter, dateTimeFormatter }
 }
@@ -238,6 +246,7 @@ function buildInventoryQuery(
 }
 
 type InventoryDataTableSectionProps<T extends RowData> = {
+  searchState?: UrlSearchState
   sectionQueryKey: string
   endpoint: string
   titleKey: string
@@ -267,6 +276,7 @@ type InventoryDataTableSectionProps<T extends RowData> = {
 }
 
 function InventoryDataTableSection<T extends RowData>({
+  searchState,
   sectionQueryKey,
   endpoint,
   titleKey,
@@ -296,7 +306,8 @@ function InventoryDataTableSection<T extends RowData>({
 }: InventoryDataTableSectionProps<T>) {
   const t = useT()
   const [page, setPage] = React.useState(1)
-  const [search, setSearch] = React.useState('')
+  const urlSearchState = useUrlSearchState()
+  const [search, setSearch] = searchState ?? urlSearchState
   const [sorting, setSorting] = React.useState<SortingState>([])
 
   const handleSortingChange = React.useCallback((nextSorting: SortingState) => {
@@ -319,12 +330,15 @@ function InventoryDataTableSection<T extends RowData>({
     return urlParams.toString()
   }, [extraParams, lowStock, lotId, page, search, sorting, variantId, warehouseId])
 
+  const extraParamsKey = extraParams ? new URLSearchParams(extraParams).toString() : ''
+
   React.useEffect(() => {
     setPage(1)
-  }, [warehouseId, variantId, lotId, lowStock])
+  }, [warehouseId, variantId, lotId, lowStock, extraParamsKey])
 
   const query = useQuery({
     queryKey: ['wms-inventory-console', sectionQueryKey, params],
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const call = await apiCall<PagedResponse<T>>(`${endpoint}?${params}`)
       if (!call.ok) {
@@ -346,7 +360,7 @@ function InventoryDataTableSection<T extends RowData>({
         titleHeadingLevel={2}
         columns={columns}
         data={query.data?.items ?? []}
-        isLoading={query.isLoading}
+        isLoading={query.isLoading || (query.isPlaceholderData && query.isFetching)}
         error={query.isError ? t(errorKey, errorFallback) : null}
         entityId={entityId}
         searchValue={search}
@@ -493,13 +507,17 @@ function InventoryScopeBar({
   )
 }
 
+const HIDE_EMPTY_BALANCES_PARAMS: Record<string, string> = { hideEmpty: 'true' }
+
 export function InventoryBalancesSection({
+  searchState,
   access,
   warehouseId = '',
   variantId = '',
   lotId = '',
   lowStock = null,
 }: {
+  searchState?: UrlSearchState
   access: WmsInventoryMutationAccess
   warehouseId?: string
   variantId?: string
@@ -512,6 +530,7 @@ export function InventoryBalancesSection({
   const [movePreset, setMovePreset] = React.useState<InventoryBalanceRow | null>(null)
   const [receiveOpen, setReceiveOpen] = React.useState(false)
   const [importOpen, setImportOpen] = React.useState(false)
+  const [showEmpty, setShowEmpty] = React.useState(false)
 
   const openMoveDialog = React.useCallback((row: InventoryBalanceRow) => {
     setMovePreset(row)
@@ -589,6 +608,16 @@ export function InventoryBalancesSection({
         },
       },
       {
+        accessorKey: 'serial_number',
+        id: 'serialNumber',
+        header: t(
+          'wms.backend.inventory.balances.columns.serialNumber',
+          'Serial number',
+        ),
+        enableSorting: false,
+        cell: ({ row }) => row.original.serial_number?.trim() || '—',
+      },
+      {
         accessorKey: 'quantity_available',
         id: 'quantityAvailable',
         header: t(
@@ -658,6 +687,7 @@ export function InventoryBalancesSection({
     <>
       <InventoryDataTableSection<InventoryBalanceRow>
         sectionQueryKey="balances"
+        searchState={searchState}
         endpoint="/api/wms/inventory/balances"
         titleKey="wms.backend.inventory.balances.title"
         titleFallback="Inventory balances"
@@ -669,8 +699,16 @@ export function InventoryBalancesSection({
         searchFallback="Search balances"
         emptyTitleKey="wms.backend.inventory.balances.empty.title"
         emptyTitleFallback="No balance buckets"
-        emptyDescriptionKey="wms.backend.inventory.balances.empty.description"
-        emptyDescriptionFallback="Balances appear after receipts, adjustments, or moves create inventory buckets."
+        emptyDescriptionKey={
+          showEmpty
+            ? 'wms.backend.inventory.balances.empty.description'
+            : 'wms.backend.inventory.balances.empty.descriptionEmptyHidden'
+        }
+        emptyDescriptionFallback={
+          showEmpty
+            ? 'Balances appear after receipts, adjustments, or moves create inventory buckets.'
+            : 'No balances with stock. Choose Show empty to include emptied buckets.'
+        }
         tableId={extensionPoints.hosts.balancesTable.tableId}
         entityId={E.wms.inventory_balance}
         icon={<Boxes className="size-5" />}
@@ -680,6 +718,19 @@ export function InventoryBalancesSection({
         variantId={variantId}
         lotId={lotId}
         lowStock={lowStock}
+        extraParams={showEmpty ? undefined : HIDE_EMPTY_BALANCES_PARAMS}
+        toolbarActions={
+          <Button
+            type="button"
+            variant={showEmpty ? 'ghost' : 'outline'}
+            size="sm"
+            onClick={() => setShowEmpty((prev) => !prev)}
+          >
+            {showEmpty
+              ? t('wms.backend.inventory.balances.filter.hideEmpty', 'Hide empty')
+              : t('wms.backend.inventory.balances.filter.showEmpty', 'Show empty')}
+          </Button>
+        }
         emptyStateAction={
           access.canReceive || access.canImport ? (
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -725,11 +776,13 @@ export function InventoryBalancesSection({
 }
 
 export function InventoryReservationsSection({
+  searchState,
   access,
   warehouseId = '',
   variantId = '',
   lotId = '',
 }: {
+  searchState?: UrlSearchState
   access: WmsInventoryMutationAccess
   warehouseId?: string
   variantId?: string
@@ -738,6 +791,7 @@ export function InventoryReservationsSection({
   const t = useT()
   const queryClient = useQueryClient()
   const { quantityFormatter } = useInventoryDisplayFormatters()
+  const canAllocate = access.canAllocate && access.scopeReady
   const [releaseOpen, setReleaseOpen] = React.useState(false)
   const [releasePreset, setReleasePreset] = React.useState<InventoryReservationRow | null>(null)
   const [activeOnly, setActiveOnly] = React.useState(true)
@@ -791,7 +845,9 @@ export function InventoryReservationsSection({
           return
         }
         flash(t('wms.backend.inventory.allocate.errors.submit', 'Failed to allocate reservation.'), 'error')
+        return
       }
+      await queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] })
     },
     [access.organizationId, access.tenantId, allocateMutationContext, queryClient, runAllocateMutation, t],
   )
@@ -862,9 +918,9 @@ export function InventoryReservationsSection({
           'wms.backend.inventory.reservations.columns.status',
           'Status',
         ),
-        enableSorting: true,
+        enableSorting: false,
         cell: ({ row }) => {
-          const status = row.original.status?.trim()
+          const status = resolveInventoryReservationDisplayStatus(row.original)
           if (!status) return '—'
           return (
             <StatusBadge variant={reservationStatusMap[status] ?? 'neutral'} dot>
@@ -880,15 +936,16 @@ export function InventoryReservationsSection({
   const rowActions = React.useCallback(
     (row: InventoryReservationRow) => {
       const status = (row.status ?? '').trim().toLowerCase()
+      const isSystemOnlySource = row.source_type?.trim() === 'checkout'
       const items = []
-      if (access.canAllocate && status === 'active') {
+      if (canAllocate && status === 'active' && row.allocation_state === 'reserved' && !isSystemOnlySource) {
         items.push({
           id: 'allocate',
           label: t('wms.backend.inventory.reservations.actions.allocate', 'Allocate'),
           onSelect: () => void handleAllocate(row),
         })
       }
-      if (access.canRelease && status === 'active') {
+      if (access.canRelease && status === 'active' && !isSystemOnlySource) {
         items.push({
           id: 'release',
           label: t('wms.backend.inventory.reservations.actions.release', 'Release'),
@@ -899,13 +956,14 @@ export function InventoryReservationsSection({
       if (items.length === 0) return null
       return <RowActions items={items} />
     },
-    [access.canAllocate, access.canRelease, handleAllocate, openReleaseDialog, t],
+    [access.canRelease, canAllocate, handleAllocate, openReleaseDialog, t],
   )
 
   return (
     <>
       <InventoryDataTableSection<InventoryReservationRow>
         sectionQueryKey="reservations"
+        searchState={searchState}
         endpoint="/api/wms/inventory/reservations"
         titleKey="wms.backend.inventory.reservations.title"
         titleFallback="Inventory reservations"
@@ -954,10 +1012,12 @@ export function InventoryReservationsSection({
 }
 
 export function InventoryMovementsSection({
+  searchState,
   warehouseId = '',
   variantId = '',
   lotId = '',
 }: {
+  searchState?: UrlSearchState
   warehouseId?: string
   variantId?: string
   lotId?: string
@@ -989,6 +1049,15 @@ export function InventoryMovementsSection({
         ),
         enableSorting: true,
         cell: ({ row }) => formatVariantLabel(row.original),
+      },
+      {
+        accessorKey: 'serial_number',
+        header: t(
+          'wms.backend.inventory.movements.columns.serialNumber',
+          'Serial number',
+        ),
+        enableSorting: false,
+        cell: ({ row }) => row.original.serial_number?.trim() || '—',
       },
       {
         accessorKey: 'warehouse_id',
@@ -1068,6 +1137,7 @@ export function InventoryMovementsSection({
   return (
     <InventoryDataTableSection<InventoryMovementRow>
       sectionQueryKey="movements"
+        searchState={searchState}
       endpoint="/api/wms/inventory/movements"
       titleKey="wms.backend.inventory.movements.title"
       titleFallback="Inventory movement ledger"
@@ -1099,6 +1169,9 @@ export default function WmsInventoryConsolePage() {
   const [variantId, setVariantId] = React.useState(scopeFromUrl.catalogVariantId)
   const [lotId, setLotId] = React.useState(scopeFromUrl.lotId)
   const [lowStock, setLowStock] = React.useState(scopeFromUrl.lowStock)
+  const balancesSearchState = React.useState('')
+  const reservationsSearchState = React.useState('')
+  const movementsSearchState = React.useState('')
 
   React.useEffect(() => {
     setWarehouseId(scopeFromUrl.warehouseId)
@@ -1131,6 +1204,7 @@ export default function WmsInventoryConsolePage() {
             onVariantChange={handleVariantChange}
           />
           <InventoryBalancesSection
+            searchState={balancesSearchState}
             access={access}
             warehouseId={warehouseId}
             variantId={variantId}
@@ -1138,12 +1212,14 @@ export default function WmsInventoryConsolePage() {
             lowStock={lowStock}
           />
           <InventoryReservationsSection
+            searchState={reservationsSearchState}
             access={access}
             warehouseId={warehouseId}
             variantId={variantId}
             lotId={lotId}
           />
           <InventoryMovementsSection
+            searchState={movementsSearchState}
             warehouseId={warehouseId}
             variantId={variantId}
             lotId={lotId}

@@ -2,7 +2,9 @@
 
 import * as React from 'react'
 import { z } from 'zod'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { Button } from '@open-mercato/ui/primitives/button'
 import MfaComplianceBadge from './MfaComplianceBadge'
@@ -19,6 +21,7 @@ export type SecurityUserFormValue = {
   enrolled: boolean
   recoveryCodesRemaining: number
   compliant: boolean
+  deadline?: string | null
   methods: SecurityUserMethod[]
   resetReason: string
 }
@@ -30,11 +33,13 @@ type SecurityUserFormProps = {
   onCancel: () => void
 }
 
-function formatMethodLastUsed(value: string | undefined, fallback: string): string {
-  if (!value) return fallback
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return fallback
-  return parsed.toLocaleString()
+function formatMethodLastUsed(
+  value: string | undefined,
+  fallback: string,
+  locale: string,
+  settings: DisplaySettings,
+): string {
+  return formatDisplayDateTime(value, locale, settings) ?? fallback
 }
 
 function UserSummarySection({ value }: { value: SecurityUserFormValue }) {
@@ -52,7 +57,11 @@ function UserSummarySection({ value }: { value: SecurityUserFormValue }) {
       <div className="rounded border bg-muted/30 px-3 py-2">
         <p className="text-xs text-muted-foreground">{t('security.admin.users.table.compliance', 'Compliance')}</p>
         <div className="pt-1">
-          <MfaComplianceBadge enrolled={value.enrolled} compliant={value.compliant} />
+          <MfaComplianceBadge
+            enrolled={value.enrolled}
+            compliant={value.compliant}
+            deadline={value.deadline}
+          />
         </div>
       </div>
     </div>
@@ -61,6 +70,8 @@ function UserSummarySection({ value }: { value: SecurityUserFormValue }) {
 
 function MethodsSection({ methods }: { methods: SecurityUserMethod[] }) {
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   if (!methods.length) {
     return (
       <p className="text-sm text-muted-foreground">
@@ -94,6 +105,8 @@ function MethodsSection({ methods }: { methods: SecurityUserMethod[] }) {
                 {formatMethodLastUsed(
                   method.lastUsed,
                   t('security.admin.users.lastLogin.unknown', 'Unknown'),
+                  locale,
+                  dateLocaleSettings,
                 )}
               </p>
             </div>

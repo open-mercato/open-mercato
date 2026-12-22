@@ -14,7 +14,10 @@ const mockLane = jest.fn((_props: LaneProps) => undefined)
 const mockReadApiResultOrThrow = jest.fn()
 const mockApiCall = jest.fn()
 
-jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}))
 jest.mock('@dnd-kit/core', () => ({
   DndContext: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   DragOverlay: () => null,
@@ -38,6 +41,7 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => 1,
 }))
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ payload: { grantedFeatures: ['customers.pipelines.view'] } }),
   useCurrentOrganization: () => ({ id: 'organization-1' }),
 }))
 jest.mock('@open-mercato/ui/backend/utils/useCurrentUserId', () => ({ useCurrentUserId: () => null }))
@@ -105,6 +109,7 @@ function makeDeals(count: number, currency: string) {
     pipeline_stage_id: 'stage-1',
     value_amount: 100,
     value_currency: currency,
+    cf_reference: `REF-${currency}-${index}`,
   }))
 }
 
@@ -202,6 +207,8 @@ describe('DealsKanbanPage filtered lane pagination', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load next page' }))
 
     await waitFor(() => expect(latestLaneProps().deals).toHaveLength(26))
+    const records = latestLaneProps().deals.map((deal) => deal.record?.cf_reference)
+    expect(records).toEqual(expect.arrayContaining(['REF-USD-0', 'REF-USD-25']))
     const pageRequest = mockApiCall.mock.calls.find(([path]) => String(path).startsWith('/api/customers/deals?'))
     expect(pageRequest).toBeDefined()
     const url = new URL(String(pageRequest?.[0]), 'http://localhost')

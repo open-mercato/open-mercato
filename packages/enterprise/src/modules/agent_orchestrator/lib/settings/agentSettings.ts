@@ -1,4 +1,11 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import {
+  enforceCommandOptimisticLock,
+  optimisticLockConflictFromUniqueViolation,
+  readOptimisticLockExpected,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { AgentSetting } from '../../data/entities'
 import { DEFAULT_AGENT_ICONS, isAgentIconName, type AgentIconName } from '../../data/agentIcons'
 import { normalizeAgentTags } from '../../data/agentTags'
@@ -89,4 +96,81 @@ export async function seedDefaultAgentIcons(
     created = true
   }
   if (created) await em.flush()
+}
+
+export const AGENT_SETTING_RESOURCE_KIND = 'agent_orchestrator.agent_setting'
+const AGENT_SETTING_UNIQUE_CONSTRAINT = 'agent_settings_org_agent_uq'
+
+export type AgentSettingWriteInput = {
+  scope: AgentSettingsScope
+  agentId: string
+  icon?: AgentIconName | null
+  tags?: string[]
+  expectedUpdatedAt?: string | null
+  request?: Request | null
+}
+
+export type AgentSettingWriteResult = {
+  agentId: string
+  icon: AgentIconName | null
+  tags: string[]
+  updatedAt: string
+}
+
+/**
+ * Upserts an agent's presentation row. An omitted field is left as is. The
+ * existing row is locked `FOR UPDATE`, so the optimistic-lock check and the
+ * write commit in one transaction; a concurrent first save that loses the
+ * insert race answers 409 instead of 500.
+ */
+export async function writeAgentSettingAtomically(
+  em: EntityManager,
+  input: AgentSettingWriteInput,
+): Promise<AgentSettingWriteResult> {
+  const { scope, agentId } = input
+  const expected = input.expectedUpdatedAt ?? readOptimisticLockExpected(input.request ?? null)
+  const nextTags = input.tags === undefined ? undefined : normalizeAgentTags(input.tags)
+  try {
+    return await em.transactional(async (tx) => {
+      const existing = await tx.findOne(
+        AgentSetting,
+        { tenantId: scope.tenantId, organizationId: scope.organizationId, agentId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      const row = existing ?? tx.create(AgentSetting, {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        agentId,
+        icon: input.icon ?? null,
+        tags: nextTags ?? [],
+      })
+      if (existing) {
+        enforceCommandOptimisticLock({
+          resourceKind: AGENT_SETTING_RESOURCE_KIND,
+          resourceId: existing.id,
+          current: existing.updatedAt,
+          expected: expected ?? undefined,
+        })
+        if (input.icon !== undefined) existing.icon = input.icon
+        if (nextTags !== undefined) existing.tags = nextTags
+      } else {
+        tx.persist(row)
+      }
+      await tx.flush()
+      return {
+        agentId,
+        icon: isAgentIconName(row.icon) ? row.icon : null,
+        tags: normalizeAgentTags(row.tags),
+        updatedAt: row.updatedAt.toISOString(),
+      }
+    })
+  } catch (error) {
+    const conflict = optimisticLockConflictFromUniqueViolation(error, {
+      expected: expected ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+      constraintName: AGENT_SETTING_UNIQUE_CONSTRAINT,
+      resourceKind: AGENT_SETTING_RESOURCE_KIND,
+    })
+    if (conflict) throw conflict
+    throw error
+  }
 }

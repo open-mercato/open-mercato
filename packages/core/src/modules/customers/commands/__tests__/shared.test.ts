@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import * as shared from '../shared'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -255,6 +256,27 @@ describe('customers commands shared utilities', () => {
       )
     })
 
+    it.each([
+      ['pipeline_stage', ' pink ', 'pink'],
+      ['pipeline_stage', '#ABCDEF', '#abcdef'],
+      ['pipeline_stage', null, null],
+      ['pipeline_stage', 'chartreuse', null],
+      ['status', 'pink', null],
+    ] as const)('persists a normalized %s color from %s', async (kind, color, expected) => {
+      const em = createEm()
+      em.findOne.mockResolvedValue(null)
+
+      await ensureDictionaryEntry(em as unknown as Parameters<typeof ensureDictionaryEntry>[0], {
+        tenantId: 't1',
+        organizationId: 'o1',
+        kind,
+        value: 'Qualified',
+        color,
+      })
+
+      expect(em.upsert).toHaveBeenCalledWith(CustomerDictionaryEntry, expect.objectContaining({ color: expected }), upsertOptions)
+    })
+
     it('updates existing entry with normalized color and icon', async () => {
       const existing = Object.assign(new CustomerDictionaryEntry(), {
         id: 'entry-1',
@@ -470,6 +492,33 @@ describe('customers commands shared utilities', () => {
       }
 
       await expect(syncEntityTags(em as any, entity, ['tag-2'])).rejects.toThrow(CrudHttpError)
+    })
+
+    it('restores only tags that still exist in the customer scope', async () => {
+      const entity = { id: 'entity-1', tenantId: 't1', organizationId: 'o1' } as CustomerEntity
+      const em = {
+        find: jest.fn(async (model: unknown) => model === CustomerTag ? [{ id: 'tag-kept' }] : []),
+        create: jest.fn((_model: unknown, values: object) => values),
+        persist: jest.fn(),
+        getReference: jest.fn((_model: unknown, id: string) => ({ id })),
+      }
+
+      await syncEntityTags(em as unknown as EntityManager, entity, ['tag-deleted', 'TAG-KEPT'], {
+        ignoreMissing: true,
+      })
+
+      expect(em.find).toHaveBeenCalledWith(CustomerTag, {
+        id: { $in: ['tag-deleted', 'tag-kept'] },
+        organizationId: 'o1',
+        tenantId: 't1',
+      })
+      expect(em.persist).toHaveBeenCalledTimes(1)
+      expect(em.persist).toHaveBeenCalledWith({
+        tenantId: 't1',
+        organizationId: 'o1',
+        tag: { id: 'tag-kept' },
+        entity,
+      })
     })
 
     it('skips work when tags argument is undefined', async () => {

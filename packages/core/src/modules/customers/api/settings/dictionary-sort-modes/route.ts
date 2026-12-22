@@ -9,10 +9,7 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CacheStrategy } from '@open-mercato/cache'
 import {
   dictionaryEntrySortModeSchema,
@@ -27,8 +24,11 @@ import { withScopedPayload } from '../../utils'
 import {
   BUILTIN_DICTIONARY_ROUTE_KINDS,
   dictionaryKindSchema,
+  isAllOrganizationsScope,
   mapDictionaryKind,
 } from '../../dictionaries/context'
+import { DEAL_TYPE_KIND } from '../../../lib/dealTypeConstants'
+import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../../lib/dictionaries'
 import { invalidateDictionaryCache } from '../../dictionaries/cache'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -45,6 +45,7 @@ type SettingsRouteContext = {
   ctx: CommandRuntimeContext
   tenantId: string
   organizationId: string
+  allOrganizationsSelected: boolean
   translate: (key: string, fallback?: string) => string
   em: EntityManager
   cache?: CacheStrategy
@@ -98,6 +99,7 @@ async function resolveSettingsContext(req: Request): Promise<SettingsRouteContex
     ctx,
     tenantId: auth.tenantId,
     organizationId,
+    allOrganizationsSelected: isAllOrganizationsScope(scope),
     translate,
     em: container.resolve('em') as EntityManager,
     cache,
@@ -169,30 +171,46 @@ export async function GET(req: Request) {
 
 export async function PATCH(req: Request) {
   try {
-    const { ctx, tenantId, organizationId, translate, cache, em } = await resolveSettingsContext(req)
+    const { ctx, tenantId, organizationId, allOrganizationsSelected, translate, cache, em } = await resolveSettingsContext(req)
     const payload = dictionarySortModesPayloadSchema.parse(await readJsonSafe(req, {}))
+    if (
+      allOrganizationsSelected
+      && Object.keys(payload.dictionarySortModes).some((kind) => mapDictionaryKind(kind).mappedKind === DEAL_TYPE_KIND)
+    ) {
+      throw new CrudHttpError(400, {
+        error: translate('customers.errors.organization_required', 'Organization context is required'),
+        code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE,
+      })
+    }
     const record = await loadCustomerSettings(em, { tenantId, organizationId })
     const dictionarySortModes = {
       ...normalizeDictionarySortModes(record?.dictionarySortModes),
       ...payload.dictionarySortModes,
     }
     const scoped = withScopedPayload({ dictionarySortModes }, ctx, translate)
-    const input = customerDictionarySortModesUpsertSchema.parse(scoped)
+    let input = customerDictionarySortModesUpsertSchema.parse(scoped)
     const userId = resolveActorId(ctx)
 
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId,
-      organizationId,
-      userId,
-      resourceKind: 'customers.settings',
-      resourceId: organizationId,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: input,
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: { tenantId, organizationId, userId },
+      input: {
+        resourceKind: 'customers.settings',
+        resourceId: organizationId,
+        operation: 'update',
+        mutationPayload: input,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      input = customerDictionarySortModesUpsertSchema.parse({
+        ...guardResult.modifiedPayload,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      })
     }
 
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
@@ -203,19 +221,7 @@ export async function PATCH(req: Request) {
 
     await invalidateCustomerDictionarySortCache(cache, tenantId, organizationId, input.dictionarySortModes)
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId,
-        organizationId,
-        userId,
-        resourceKind: 'customers.settings',
-        resourceId: organizationId,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json({
       dictionarySortModes: normalizeDictionarySortModes(result?.dictionarySortModes ?? input.dictionarySortModes),

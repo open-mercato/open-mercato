@@ -112,6 +112,7 @@ function makeEm(world: World): jest.Mocked<EntityManager> {
     persist: jest.fn(() => em),
     flush: jest.fn(async () => undefined),
     nativeUpdate: jest.fn(async () => 1),
+    execute: jest.fn(async () => ({ affectedRows: 1 })),
     transactional: jest.fn(async (callback: (trx: unknown) => Promise<unknown>) => callback(em)),
     fork: jest.fn(() => em),
   })
@@ -314,6 +315,28 @@ describe('step failures outside the executor main loop (#8791)', () => {
       expect(world.task?.status).toBe('COMPLETED')
       expectRunFailed(world)
       expect(executeWorkflow).not.toHaveBeenCalled()
+    })
+
+    test('carries the failed step details onto the failed run', async () => {
+      setup({ stepType: 'USER_TASK' }, { task: task() })
+      spyOnEngine()
+      const details = {
+        code: 'INVALID_USER_TASK_DEADLINE',
+        i18n: { key: 'workflows.runtime.errors.invalidTaskDeadline', params: { value: 'soon' } },
+      }
+      jest
+        .spyOn(transitionHandler, 'executeTransition')
+        .mockImplementation(failingTransition(world, { ...stepFailure, failedStepId: 'next', details }) as never)
+
+      await completeUserTask(em, container, {
+        taskId,
+        formData: {},
+        userId,
+        scope: { tenantId, organizationId },
+      })
+
+      expectRunFailed(world)
+      expect(world.instance.errorDetails).toEqual(details)
     })
 
     test('follows a wired error route out of the failed step and keeps the run going', async () => {

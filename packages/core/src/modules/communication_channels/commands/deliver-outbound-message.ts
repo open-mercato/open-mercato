@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { emitCommunicationChannelsEvent } from '../events'
+import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
-import { classifyOutboundError, isReauthError } from '../lib/error-classification'
+import { classifyOutboundError, isCredentialsKeyUnavailableError, isReauthError } from '../lib/error-classification'
 import {
   buildBodyFooter,
   buildReferencesId,
@@ -23,16 +26,35 @@ import {
 } from '../lib/outbound-attachments'
 import { adoptProviderConversationRef, isOutboundConversationRef } from '../lib/outbound-conversation-ref'
 import { resolveOutboundRouting } from '../lib/outbound-routing'
+import {
+  AcceptedOutboundPersistenceError,
+  acceptedOutboundDeliverySchema,
+  reportAcceptedOutboundFailure,
+  type AcceptedOutboundDelivery,
+} from '../lib/accepted-outbound-delivery'
+import type { ChannelNativeContent, SendMessageResult } from '../lib/adapter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
-import { isUniqueViolation } from '../lib/pg-errors'
-import { Message } from '../../messages/data/entities'
+import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
+import { Message, MessageObject } from '../../messages/data/entities'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../../messages/lib/messageSourceEntityTypes'
 import {
+  defaultOutboundDenialMessage,
+  evaluateOutboundPolicies,
+  hasOutboundPoliciesToEvaluate,
+  normalizeOutboundRecipients,
+  type OutboundPolicyContext,
+} from '../../messages/lib/outboundPolicy'
+import {
+  CommunicationChannel,
+  ExternalConversation,
   ExternalMessage,
   MessageChannelLink,
+  type ChannelThreadMapping,
 } from '../data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
+import { isChannelEmailDeliveryDisabled } from '../lib/email-delivery-policy'
 
 const moduleLogger = createLogger('communication_channels').child({ component: 'deliver-outbound-message' })
 const MAX_EMAIL_REPLY_REFERENCES = 40
@@ -54,6 +76,7 @@ const deliverInputSchema = z.object({
    * after a 401 from the provider.
    */
   forceCredentialRefresh: z.boolean().optional(),
+  acceptedDelivery: acceptedOutboundDeliverySchema.optional(),
 })
 
 export type DeliverOutboundMessageInput = z.infer<typeof deliverInputSchema>
@@ -91,6 +114,116 @@ function omitRawMessage(metadata: Record<string, unknown> | undefined): Record<s
   return Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'rawMessage'))
 }
 
+const DELIVERED_LINK_STATUSES = ['queued', 'sent', 'delivered', 'read']
+const OUTBOUND_SEND_CLAIM_TTL_MS = 5 * 60_000
+const DELIVERY_CLAIM_TOKEN_KEY = 'deliveryClaimToken'
+const DELIVERY_CLAIM_EXPIRES_AT_KEY = 'deliveryClaimExpiresAt'
+
+function omitDeliveryClaim(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!metadata) return {}
+  return Object.fromEntries(
+    Object.entries(metadata).filter(
+      ([key]) => key !== DELIVERY_CLAIM_TOKEN_KEY && key !== DELIVERY_CLAIM_EXPIRES_AT_KEY,
+    ),
+  )
+}
+
+async function executeScopedSql<T>(
+  em: EntityManager,
+  sql: string,
+  params: unknown[],
+): Promise<T[]> {
+  // Always prefer `em.execute` so queries bind to the EntityManager's active
+  // transaction context (e.g. `SELECT ... FOR UPDATE` inside `em.begin()`).
+  return (await em.execute<T[]>(sql, params)) as T[]
+}
+
+async function claimOutboundDeliveryLink(
+  em: EntityManager,
+  args: {
+    linkId: string
+    scope: DeliverOutboundMessageInput['scope']
+    claimToken: string
+  },
+): Promise<boolean> {
+  const now = new Date()
+  const nowIso = now.toISOString()
+  const expiresAtIso = new Date(now.getTime() + OUTBOUND_SEND_CLAIM_TTL_MS).toISOString()
+  const claimed = await executeScopedSql<{ id: string }>(
+    em,
+    `UPDATE message_channel_links
+        SET delivery_status = 'pending',
+            channel_metadata = (CASE WHEN jsonb_typeof(channel_metadata) = 'object' THEN channel_metadata ELSE '{}'::jsonb END) || jsonb_build_object(
+              'deliveryClaimToken', ?::text,
+              'deliveryClaimExpiresAt', ?::text
+            )
+      WHERE id = ?::uuid
+        AND tenant_id = ?::uuid
+        AND ((?::uuid IS NULL AND organization_id IS NULL) OR organization_id = ?::uuid)
+        AND delivery_status IN ('pending', 'failed')
+        AND (
+          (CASE WHEN jsonb_typeof(channel_metadata) = 'object' THEN channel_metadata->>'deliveryClaimExpiresAt' END) IS NULL
+          OR (CASE WHEN jsonb_typeof(channel_metadata) = 'object' THEN channel_metadata->>'deliveryClaimExpiresAt' END) <= ?::text
+        )
+      RETURNING id`,
+    [
+      args.claimToken,
+      expiresAtIso,
+      args.linkId,
+      args.scope.tenantId,
+      args.scope.organizationId,
+      args.scope.organizationId,
+      nowIso,
+    ],
+  )
+  return Array.isArray(claimed) && claimed.length > 0
+}
+
+async function recordClaimedDeliveryFailure(
+  em: EntityManager,
+  args: {
+    linkId: string
+    scope: DeliverOutboundMessageInput['scope']
+    claimToken: string | null
+    metadata: Record<string, unknown>
+  },
+): Promise<boolean> {
+  const nowIso = new Date().toISOString()
+  const updated = await executeScopedSql<{ id: string }>(
+    em,
+    `UPDATE message_channel_links
+        SET delivery_status = 'failed',
+            channel_metadata = ?::jsonb
+      WHERE id = ?::uuid
+        AND tenant_id = ?::uuid
+        AND ((?::uuid IS NULL AND organization_id IS NULL) OR organization_id = ?::uuid)
+        AND delivery_status NOT IN ('queued', 'sent', 'delivered', 'read')
+        AND (
+          (?::text IS NOT NULL AND channel_metadata->>'deliveryClaimToken' = ?::text)
+          OR (
+            ?::text IS NULL
+            AND (
+              channel_metadata->>'deliveryClaimExpiresAt' IS NULL
+              OR channel_metadata->>'deliveryClaimExpiresAt' <= ?::text
+            )
+          )
+        )
+      RETURNING id`,
+    [
+      JSON.stringify(omitDeliveryClaim(args.metadata)),
+      args.linkId,
+      args.scope.tenantId,
+      args.scope.organizationId,
+      args.scope.organizationId,
+      args.claimToken,
+      args.claimToken,
+      args.claimToken,
+      nowIso,
+    ],
+  )
+  return Array.isArray(updated) && updated.length > 0
+}
+
 type CredentialsServiceLike = {
   resolve: (
     integrationId: string,
@@ -125,10 +258,8 @@ type IntegrationLogLike = {
  *      emit `.delivery_failed`. The worker decides whether to retry based on
  *      `result.transient`.
  *
- * Idempotency: the unique constraint on `message_channel_links.message_id`
- * prevents the same Message being sent twice through the channel even if the
- * subscriber fires repeatedly. Combined with the link's lifecycle state
- * (pending → sent | failed), we get safe retries.
+ * The unique link guards concurrent link creation. Once a provider accepts a
+ * send, worker retries resume persistence from the accepted delivery receipt.
  */
 const deliverOutboundMessageCommand: CommandHandler<
   DeliverOutboundMessageInput,
@@ -137,6 +268,7 @@ const deliverOutboundMessageCommand: CommandHandler<
   id: COMMUNICATION_CHANNELS_DELIVER_OUTBOUND_COMMAND_ID,
   async execute(rawInput, ctx) {
     const input = deliverInputSchema.parse(rawInput) as DeliverOutboundMessageInput
+    if (input.acceptedDelivery && (ctx.auth || !ctx.systemActor)) return NO_THREAD_MAPPING_RESULT
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const dscope = {
       tenantId: input.scope.tenantId,
@@ -177,21 +309,34 @@ const deliverOutboundMessageCommand: CommandHandler<
       dscope,
     )
 
-    if (link && ['queued', 'sent', 'delivered', 'read'].includes(link.deliveryStatus)) {
+    if (link && DELIVERED_LINK_STATUSES.includes(link.deliveryStatus)) {
       return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
     }
 
     const routing = await resolveOutboundRouting(em, { message, link, scope: dscope })
     if (!routing) return NO_THREAD_MAPPING_RESULT
     const { mapping, channel } = routing
+    const acceptedDelivery = input.acceptedDelivery
+    if (acceptedDelivery) {
+      if (
+        acceptedDelivery.messageId !== message.id ||
+        link?.id !== acceptedDelivery.channelLinkId ||
+        channel.id !== acceptedDelivery.channelId
+      ) {
+        return NO_THREAD_MAPPING_RESULT
+      }
+      return persistAcceptedDelivery(em, { message, link, mapping, channel, scope: dscope, receipt: acceptedDelivery })
+    }
 
     if (!channel.isActive) {
       throw new Error(`[internal] Channel ${mapping.channelId} is inactive; refusing to deliver outbound`)
     }
 
-    const adapterRegistry = ctx.container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
-    const adapter = adapterRegistry.get(channel.providerKey)
-    if (!adapter) {
+    const deliveryDisabled = isChannelEmailDeliveryDisabled(channel)
+    const adapter = deliveryDisabled
+      ? undefined
+      : (ctx.container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry).get(channel.providerKey)
+    if (!adapter && !deliveryDisabled) {
       throw new Error(
         `[internal] No ChannelAdapter registered for providerKey '${channel.providerKey}'. ` +
           'Check that the provider package is enabled in modules.ts.',
@@ -244,6 +389,40 @@ const deliverOutboundMessageCommand: CommandHandler<
       }
     }
 
+    if (!adapter) {
+      const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = link.channelMetadata ?? {}
+      const error = 'email_delivery_disabled'
+      link.deliveryStatus = 'failed'
+      link.channelMetadata = {
+        ...previousMetadata,
+        lastError: error,
+        lastErrorAt: new Date().toISOString(),
+        transient: false,
+        requiresReauth: false,
+      }
+      await em.flush()
+      const failure = {
+        messageId: message.id,
+        channelLinkId: link.id,
+        providerKey: channel.providerKey,
+        error,
+        transient: false,
+      }
+      await emitCommunicationChannelsEvent(
+        'communication_channels.message.delivery_failed',
+        {
+          ...failure,
+          conversationId: mapping.externalConversationId,
+          channelId: channel.id,
+          channelType: channel.channelType,
+          status: null,
+          ...dscope,
+        },
+        { persistent: true },
+      )
+      return { status: 'failed', ...failure, requiresReauth: false }
+    }
+
     // (2 cont.) Decrypted credentials via the integrations module (if available).
     let credentialsService: CredentialsServiceLike | null = null
     try {
@@ -273,8 +452,11 @@ const deliverOutboundMessageCommand: CommandHandler<
     if (channel.credentialsRef && credentialsService) {
       try {
         credentials =
-          (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
-      } catch {
+          (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
+      } catch (error) {
+        if (isEncryptionUnavailableError(error) || isCredentialsKeyUnavailableError(error)) {
+          throw error
+        }
         credentials = {}
       }
     }
@@ -290,6 +472,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       {
         adapter,
         channelId: channel.id,
+        credentialsRef: channel.credentialsRef,
         credentials,
         scope: credentialsScope,
         force: Boolean(input.forceCredentialRefresh),
@@ -357,7 +540,11 @@ const deliverOutboundMessageCommand: CommandHandler<
       })
     }
 
+    let failedSendResult: SendMessageResult | undefined
+    let activeClaimToken: string | null = null
     // (5) + (6) Convert + send.
+    let converted: ChannelNativeContent
+    let sendResult: SendMessageResult
     try {
       const outboundPayload = (link.channelPayload as Record<string, unknown> | null) ?? {}
       const outboundHtml = typeof outboundPayload.html === 'string' ? outboundPayload.html : null
@@ -367,7 +554,8 @@ const deliverOutboundMessageCommand: CommandHandler<
         ? 'html'
         : ((message.bodyFormat as 'text' | 'markdown' | 'html') ?? 'text')
 
-      let baseMetadata = link.channelMetadata ?? {}
+      const { lastErrorMetadata: _lastErrorMetadata, ...storedMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
+      let baseMetadata = storedMetadata
       const replyRecipient = message.externalEmail
       if (
         baseMetadata.to == null &&
@@ -448,9 +636,7 @@ const deliverOutboundMessageCommand: CommandHandler<
           mergedReferences = [...mergedReferences, refId]
         }
       }
-      // Attachment bytes are read here, on every attempt, for the channel owner
-      // the send-as-user facade authorized; a file that is gone or no longer
-      // fits fails the delivery permanently rather than sending without it.
+      // Recheck attachment access as the employee who composed the message.
       const storedAttachments = readStoredOutboundAttachments(baseMetadata)
       if (storedAttachments.length && !channel.userId) {
         throw new OutboundAttachmentDeliveryError('attachment_unavailable')
@@ -459,7 +645,7 @@ const deliverOutboundMessageCommand: CommandHandler<
         ? await loadOutboundAttachments({
             container: ctx.container,
             scope: {
-              userId: channel.userId as string,
+              userId: message.senderUserId,
               tenantId: input.scope.tenantId,
               organizationId: input.scope.organizationId ?? null,
             },
@@ -467,7 +653,152 @@ const deliverOutboundMessageCommand: CommandHandler<
             capabilities: adapter.capabilities,
           })
         : undefined
-      const converted = await adapter.convertOutbound({
+      // Authoritative delivery-time outbound policy check (fresh DB state,
+      // immediately before converting/sending to the external provider).
+      const storedRequiredPolicyIds = Array.isArray(baseMetadata.outboundRequiredPolicyIds)
+        ? baseMetadata.outboundRequiredPolicyIds.filter(
+            (id): id is string => typeof id === 'string' && id.trim().length > 0,
+          )
+        : []
+      if (hasOutboundPoliciesToEvaluate(storedRequiredPolicyIds)) {
+        const readEmailList = (value: unknown): string[] =>
+          Array.isArray(value)
+            ? value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+            : typeof value === 'string' && value.trim().length > 0
+              ? [value]
+              : []
+        const toList = readEmailList(baseMetadata.to)
+        const ccList = readEmailList(baseMetadata.cc)
+        const bccList = readEmailList(baseMetadata.bcc)
+        const effectiveTo =
+          toList.length > 0
+            ? toList
+            : channel.channelType === 'email' && typeof message.externalEmail === 'string' && message.externalEmail.trim().length > 0
+              ? [message.externalEmail]
+              : []
+
+        const storedPolicyContext =
+          baseMetadata.outboundPolicyContext && typeof baseMetadata.outboundPolicyContext === 'object'
+            ? (baseMetadata.outboundPolicyContext as Partial<OutboundPolicyContext>)
+            : null
+        const personIdSet = new Set<string>()
+        const addPersonId = (candidate: unknown) => {
+          if (typeof candidate === 'string' && candidate.trim().length > 0) {
+            personIdSet.add(candidate.trim())
+          }
+        }
+        addPersonId(baseMetadata.crmPersonId)
+        addPersonId(storedPolicyContext?.personId)
+        if (Array.isArray(storedPolicyContext?.personIds)) {
+          for (const pid of storedPolicyContext.personIds) addPersonId(pid)
+        }
+
+        const conversation = await findOneWithDecryption(
+          em,
+          ExternalConversation,
+          {
+            id: mapping.externalConversationId,
+            tenantId: input.scope.tenantId,
+            organizationId: input.scope.organizationId ?? null,
+          },
+          undefined,
+          dscope,
+        )
+        addPersonId(conversation?.contactPersonId)
+
+        const messageObjects = await em.find(MessageObject, { messageId: message.id })
+        const policyDecision = await evaluateOutboundPolicies({
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId ?? null,
+          messageId: message.id,
+          channel: channel.channelType,
+          recipients: normalizeOutboundRecipients({ to: effectiveTo, cc: ccList, bcc: bccList }),
+          requiredPolicyIds: storedRequiredPolicyIds,
+          policyContext: {
+            version: 1,
+            channel: channel.channelType,
+            personIds: Array.from(personIdSet),
+            objects: messageObjects.map((obj) => ({
+              entityModule: obj.entityModule,
+              entityType: obj.entityType,
+              entityId: obj.entityId,
+            })),
+          },
+          container: ctx.container,
+        })
+        if (!policyDecision.allowed) {
+          const reasonCode =
+            policyDecision.reasonCode === 'ALLOWED' ? 'POLICY_UNAVAILABLE' : policyDecision.reasonCode
+          const denialMessage = policyDecision.errorMessage ?? defaultOutboundDenialMessage(reasonCode)
+          const { lastErrorMetadata: _ignoredErrorMeta, ...previousMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
+          const deniedMetadata = {
+            ...previousMetadata,
+            lastError: denialMessage,
+            lastErrorAt: new Date().toISOString(),
+            transient: false,
+            requiresReauth: false,
+            policyDenied: true,
+            policyReasonCode: reasonCode,
+            policyDecisionRefs: policyDecision.decisionRefs,
+          }
+          const denialRecorded = await recordClaimedDeliveryFailure(em, {
+            linkId: link.id,
+            scope: dscope,
+            claimToken: activeClaimToken,
+            metadata: deniedMetadata,
+          })
+          if (!denialRecorded) {
+            return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
+          }
+          link.deliveryStatus = 'failed'
+          link.channelMetadata = deniedMetadata
+
+          try {
+            await integrationLog?.warn?.({
+              integrationId: `channel_${channel.providerKey}`,
+              tenantId: input.scope.tenantId,
+              organizationId: input.scope.organizationId ?? null,
+              channelId: channel.id,
+              messageId: message.id,
+              transient: false,
+              reasonCode,
+              message: denialMessage,
+            })
+          } catch {
+            // best-effort logging
+          }
+
+          await emitCommunicationChannelsEvent(
+            'communication_channels.message.delivery_failed',
+            {
+              messageId: message.id,
+              channelLinkId: link.id,
+              conversationId: mapping.externalConversationId,
+              channelId: channel.id,
+              providerKey: channel.providerKey,
+              channelType: channel.channelType,
+              transient: false,
+              error: denialMessage,
+              status: 409,
+              tenantId: input.scope.tenantId,
+              organizationId: input.scope.organizationId ?? null,
+            },
+            { persistent: true },
+          )
+
+          return {
+            status: 'failed',
+            messageId: message.id,
+            channelLinkId: link.id,
+            providerKey: channel.providerKey,
+            error: denialMessage,
+            transient: false,
+            requiresReauth: false,
+          }
+        }
+      }
+
+      converted = await adapter.convertOutbound({
         body: outboundBody,
         bodyFormat: outboundBodyFormat,
         ...(attachments ? { attachments } : {}),
@@ -487,17 +818,31 @@ const deliverOutboundMessageCommand: CommandHandler<
         },
       })
 
+      // Atomically claim the pending/failed link before invoking the provider so
+      // concurrent redeliveries of the same job cannot both send the email or
+      // overwrite the winning delivery's message identifiers.
+      const claimToken = randomUUID()
+      const claimed = await claimOutboundDeliveryLink(em, {
+        linkId: link.id,
+        scope: dscope,
+        claimToken,
+      })
+      if (!claimed) {
+        return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
+      }
+      activeClaimToken = claimToken
+
       // NOTE — at-least-once delivery (accepted v1 semantics). This provider
       // send is a non-transactional external side effect. The terminal-status
       // short-circuit above and the `message_channel_links_message_uq` index
       // prevent duplicate link records and re-sends after a *completed*
       // delivery, but if the process crashes in the narrow window between this
-      // call returning and the success flush below, the link stays `pending`
+      // call returning and recording the accepted outcome, the link stays `pending`
       // and a worker retry re-invokes the adapter — the recipient may receive a
       // duplicate. This is deliberate: email providers (Gmail/SMTP) expose no
       // idempotent-send key nor a reliable "did message X send?" query, so
       // re-sending is preferred over risking a dropped message.
-      const sendResult = await adapter.sendMessage({
+      sendResult = await adapter.sendMessage({
         conversationId: mapping.externalThreadRef,
         content: converted.content,
         credentials,
@@ -509,162 +854,47 @@ const deliverOutboundMessageCommand: CommandHandler<
       })
 
       if (sendResult.status === 'failed') {
+        failedSendResult = sendResult
         throw new Error(sendResult.error ?? `Adapter '${adapter.providerKey}' reported send failure`)
-      }
-
-      // (7) Persist success records.
-      //
-      // Pre-generate the ExternalMessage PK client-side. The PK uses
-      // `defaultRaw: 'gen_random_uuid()'`, so `externalMessage.id` is undefined
-      // until after the INSERT returns — writing `link.externalMessageId =
-      // externalMessage.id` before the flush would silently persist NULL on the
-      // link's FK. Mirrors the inbound ingest path (ingest-inbound-message.ts).
-      const externalMessageRowId = randomUUID()
-      const externalMessage = em.create(ExternalMessage, {
-        id: externalMessageRowId,
-        channelId: channel.id,
-        conversationId: mapping.externalConversationId,
-        externalMessageId: sendResult.externalMessageId,
-        direction: 'outbound',
-        senderIdentifier: null,
-        senderDisplayName: null,
-        providerTimestamp: new Date(),
-        tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId ?? null,
-      })
-      em.persist(externalMessage)
-
-      // A successful send proves the credentials are valid — clear any prior
-      // `requires_reauth` / `error` state so a recovered channel doesn't keep
-      // showing a stale reconnect banner (e.g. after a forced-refresh retry).
-      if (channel.status === 'requires_reauth' || channel.status === 'error') {
-        channel.status = 'connected'
-      }
-
-      const providerConversationId = stringOrUndefined(sendResult.conversationId)
-      link.deliveryStatus = sendResult.status === 'sent' ? 'sent' : 'queued'
-      link.externalMessageId = externalMessageRowId
-      link.channelMetadata = {
-        ...((link.channelMetadata as Record<string, unknown> | undefined) ?? {}),
-        ...omitRawMessage(converted.metadata),
-        externalMessageId: sendResult.externalMessageId,
-        // Always persist the RFC2822 Message-ID so inbound reply matching (JWZ
-        // strategy in lib/thread-matcher) and sent-folder dedup can resolve this
-        // outbound message. Adapters that build the message themselves (Gmail)
-        // return it in `converted.metadata.messageId`; IMAP/SMTP lets
-        // the transport mint it, surfacing it only as `sendResult.externalMessageId`
-        // (the RFC2822 id the recipient replies to) — fall back to that.
-        // Store it bracket-stripped to match the inbound convention
-        // (`normalizeMimeInbound` strips), so the JWZ matcher and sent-folder dedup —
-        // which compare against stripped ids — resolve it. The MIME composer
-        // re-applies brackets when this id is later used to build reply headers.
-        // A provider that rewrites the header on send (Gmail mints its own
-        // Message-ID) reports the id it actually sent in `sendResult.metadata.messageId`;
-        // that one wins, because it is the id the provider's copy and every reply carry.
-        messageId: stripBrackets(
-          stringOrUndefined((sendResult.metadata as Record<string, unknown> | undefined)?.messageId) ??
-            stringOrUndefined((converted.metadata as Record<string, unknown> | undefined)?.messageId) ??
-            sendResult.externalMessageId,
-        ),
-        // The provider conversation this message was actually sent under. The
-        // shared conversation can be re-keyed to a different provider ref by a
-        // concurrent first send (see `adoptProviderConversationRef`), so the
-        // message keeps its own association here instead of relying on the
-        // conversation's ref.
-        ...(providerConversationId ? { providerConversationId } : {}),
-      }
-      await em.flush()
-
-      // A first send through `sendAsUser` sits in an `outbound:<thread>` placeholder
-      // conversation. Adopt the provider's own conversation id so the provider's copy
-      // of this message and the replies to it land in this conversation instead of
-      // opening a second one. Best-effort and after the success flush: the message is
-      // already sent, so a failure here must never turn into a retry (double send).
-      try {
-        const adoption = await adoptProviderConversationRef(em, {
-          mapping,
-          channelId: channel.id,
-          providerConversationRef: sendResult.conversationId,
-          scope: dscope,
-        })
-        if (adoption === 'conflict') {
-          moduleLogger.info('provider conversation id already belongs to another conversation, keeping the outbound placeholder', {
-            messageId: message.id,
-            channelId: channel.id,
-            conversationId: mapping.externalConversationId,
-            providerConversationId,
-          })
-        }
-      } catch (adoptErr) {
-        moduleLogger.warn('could not adopt the provider conversation id, keeping the outbound placeholder', {
-          messageId: message.id,
-          conversationId: mapping.externalConversationId,
-          err: adoptErr,
-        })
-        try {
-          getTelemetryRuntime()?.reportError(adoptErr, {
-            module: 'communication_channels',
-            code: 'communication_channels.provider_conversation_adoption_failed',
-            attributes: { messageId: message.id, channelId: channel.id },
-          })
-        } catch (telemetryErr) {
-          moduleLogger.warn('could not report a conversation adoption failure to telemetry', { err: telemetryErr })
-        }
-      }
-
-      await emitCommunicationChannelsEvent(
-        'communication_channels.message.sent',
-        {
-          messageId: message.id,
-          externalMessageId: externalMessage.id,
-          channelLinkId: link.id,
-          conversationId: mapping.externalConversationId,
-          channelId: channel.id,
-          providerKey: channel.providerKey,
-          channelType: channel.channelType,
-          direction: 'outbound',
-          // #6095: same contract as the inbound path — the send time travels on
-          // the event so consumers (the customers timeline) date their rows
-          // from it instead of reading the ExternalMessage row across the
-          // module boundary. ISO string because this event is persistent.
-          providerTimestamp:
-            externalMessage.providerTimestamp instanceof Date
-              ? externalMessage.providerTimestamp.toISOString()
-              : null,
-          tenantId: input.scope.tenantId,
-          organizationId: input.scope.organizationId ?? null,
-        },
-        { persistent: true },
-      )
-
-      return {
-        status: 'delivered',
-        messageId: message.id,
-        channelLinkId: link.id,
-        externalMessageId: externalMessage.id,
-        providerKey: channel.providerKey,
       }
     } catch (sendErr) {
       // (8) Failure path — classify, persist, emit, return.
       const classification = classifyOutboundError(sendErr)
       const requiresReauth = isReauthError(classification)
-      link.deliveryStatus = 'failed'
-      link.channelMetadata = {
-        ...((link.channelMetadata as Record<string, unknown> | undefined) ?? {}),
+      const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
+      const externalMessageId = stringOrUndefined(failedSendResult?.externalMessageId)
+      const messageId = stripBrackets(stringOrUndefined(failedSendResult?.metadata?.messageId) ?? externalMessageId)
+      const nextFailureMetadata = {
+        ...previousMetadata,
+        ...(failedSendResult?.metadata ? { lastErrorMetadata: omitRawMessage(failedSendResult.metadata) } : {}),
+        ...(externalMessageId ? { externalMessageId } : {}),
+        ...(messageId ? { messageId } : {}),
         lastError: classification.message,
         lastErrorAt: new Date().toISOString(),
         transient: classification.transient,
         requiresReauth,
       }
+      const failureRecorded = await recordClaimedDeliveryFailure(em, {
+        linkId: link.id,
+        scope: dscope,
+        claimToken: activeClaimToken,
+        metadata: nextFailureMetadata,
+      })
+      if (!failureRecorded) {
+        return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
+      }
       // A 401 / invalid_grant means the stored credentials are dead and no
       // retry will help — flip the channel to `requires_reauth` (mirrors the
       // inbound poll path) so the operator gets a reconnect signal instead of
       // silently-failing sends. A later successful send self-heals back to
-      // `connected` (see the success path above).
+      // `connected` (see the success path above). Flush before updating the
+      // in-memory link so this flush cannot overwrite a racing retry's claim.
       if (requiresReauth) {
-        channel.status = 'requires_reauth'
+        bumpChannelLifecycleGeneration(channel, { status: 'requires_reauth' })
+        await em.flush()
       }
-      await em.flush()
+      link.deliveryStatus = 'failed'
+      link.channelMetadata = nextFailureMetadata
 
       try {
         await integrationLog?.error?.({
@@ -724,7 +954,354 @@ const deliverOutboundMessageCommand: CommandHandler<
         requiresReauth,
       }
     }
+
+    const providerMessageId = stringOrUndefined(sendResult.metadata?.providerMessageId)
+    const receipt: AcceptedOutboundDelivery = {
+      messageId: message.id,
+      channelLinkId: link.id,
+      channelId: channel.id,
+      status: sendResult.status === 'sent' ? 'sent' : 'queued',
+      externalMessageId: sendResult.externalMessageId,
+      ...(providerMessageId ? { providerMessageId } : {}),
+      providerConversationId: stringOrUndefined(sendResult.conversationId),
+      // Gmail reports the Message-ID it actually sent. Other transports may
+      // supply it during conversion or use it as the external ID.
+      messageIdHeader: stripBrackets(
+        stringOrUndefined(sendResult.metadata?.messageId) ??
+          stringOrUndefined(converted.metadata?.messageId) ??
+          sendResult.externalMessageId,
+      ),
+      providerTimestamp: new Date().toISOString(),
+    }
+    return persistAcceptedDelivery(em, {
+      message, link, mapping, channel, scope: dscope, receipt, convertedMetadata: converted.metadata,
+    })
   },
+}
+
+type AcceptedDeliveryContext = {
+  message: Message
+  link: MessageChannelLink
+  mapping: ChannelThreadMapping
+  channel: CommunicationChannel
+  scope: DeliverOutboundMessageInput['scope']
+  receipt: AcceptedOutboundDelivery
+  convertedMetadata?: Record<string, unknown>
+}
+
+function applyAcceptedDelivery(
+  link: MessageChannelLink,
+  channel: CommunicationChannel,
+  receipt: AcceptedOutboundDelivery,
+  externalRowId: string,
+  convertedMetadata: Record<string, unknown> | undefined,
+): void {
+  // A successful send proves the credentials are valid — clear any prior
+  // `requires_reauth` / `error` state so a recovered channel doesn't keep
+  // showing a stale reconnect banner (e.g. after a forced-refresh retry).
+  if (channel.status === 'requires_reauth' || channel.status === 'error') {
+    bumpChannelLifecycleGeneration(channel, { status: 'connected' })
+  }
+  const { providerConversationId, providerMessageId } = receipt
+  link.deliveryStatus = receipt.status
+  link.externalMessageId = externalRowId
+  link.channelMetadata = {
+    ...omitDeliveryClaim(link.channelMetadata ?? undefined),
+    ...omitRawMessage(convertedMetadata),
+    externalMessageId: receipt.externalMessageId,
+    messageId: receipt.messageIdHeader,
+    ...(providerMessageId ? { providerMessageId } : {}),
+    ...(providerConversationId ? { providerConversationId } : {}),
+  }
+}
+
+function reportStoredCopyMiss(reason: string, attributes: Record<string, string>, err: unknown): void {
+  moduleLogger.warn('outbound success could not be recorded on the stored provider copy', { reason, ...attributes, err })
+  try {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.outbound_success_persist_conflict',
+      attributes: { reason, ...attributes },
+    })
+  } catch (telemetryErr) {
+    moduleLogger.warn('could not report an outbound success persist conflict to telemetry', { err: telemetryErr })
+  }
+}
+
+const EXTERNAL_MESSAGE_PROVIDER_ID_UNIQUE = 'external_messages_channel_external_uq'
+
+type StoredCopyOutcome =
+  | { outcome: 'recorded'; externalRowId: string }
+  | { outcome: 'already_delivered' }
+  | { outcome: 'not_attributed' }
+  | { outcome: 'write_failed'; transient: boolean }
+
+/**
+ * After an accepted send whose success flush hit a unique violation, look for the
+ * `ExternalMessage` row the provider's own copy of this message already occupies
+ * under `(channelId, externalMessageId)` and record the delivery against it, in a
+ * transaction on a fresh fork (the failed flush poisoned the caller's unit of work).
+ * Returns `not_attributed` when the violation cannot be attributed to this message
+ * (including a violation of another unique constraint), and `write_failed` with the
+ * recovery's own transience when the recovery fails.
+ *
+ * The stored row and the link are locked before they are read, so overlapping
+ * recoveries of the same provider copy run one after another: a later one sees the
+ * link already delivered (`already_delivered`, no second `sent` event) or the row
+ * already claimed by another outbound link. The row qualifies when it already
+ * belongs to this link, or is the provider's inbound copy that no other outbound
+ * link claimed. An empty provider id, an outbound row of another message, or an
+ * inbound row another delivery claimed means the adapter reused an id, so
+ * recording the delivery on it would attach this message to another one.
+ */
+async function recordDeliveryOnStoredProviderCopy(
+  em: EntityManager,
+  { link, channel, scope, receipt, convertedMetadata }: AcceptedDeliveryContext,
+  persistErr: unknown,
+): Promise<StoredCopyOutcome> {
+  const attributes = { messageId: receipt.messageId, channelId: channel.id, channelLinkId: link.id }
+  const notAttributed = { outcome: 'not_attributed' } as const
+  const violatedConstraint = getUniqueViolationConstraint(persistErr)
+  if (violatedConstraint && violatedConstraint !== EXTERNAL_MESSAGE_PROVIDER_ID_UNIQUE) {
+    reportStoredCopyMiss('other_unique_constraint', { ...attributes, constraint: violatedConstraint }, persistErr)
+    return notAttributed
+  }
+  if (!receipt.externalMessageId.trim()) {
+    reportStoredCopyMiss('empty_provider_message_id', attributes, persistErr)
+    return notAttributed
+  }
+  const lock = { lockMode: LockMode.PESSIMISTIC_WRITE } as const
+  try {
+    const outcome = await em.fork().transactional(async (tx): Promise<StoredCopyOutcome> => {
+      // No organizationId filter: the unique key is per channel, so this finds
+      // whichever row the violated index holds, whatever organization it carries.
+      const storedCopy = await findOneWithDecryption(
+        tx,
+        ExternalMessage,
+        { channelId: channel.id, externalMessageId: receipt.externalMessageId, tenantId: scope.tenantId },
+        lock,
+        scope,
+      )
+      if (!storedCopy) {
+        reportStoredCopyMiss('no_stored_copy', attributes, persistErr)
+        return notAttributed
+      }
+      const lockedLink = await findOneWithDecryption(
+        tx,
+        MessageChannelLink,
+        { id: link.id, tenantId: scope.tenantId, organizationId: scope.organizationId },
+        lock,
+        scope,
+      )
+      const freshChannel = await findOneWithDecryption(
+        tx,
+        CommunicationChannel,
+        { id: channel.id, tenantId: scope.tenantId, deletedAt: null },
+        undefined,
+        scope,
+      )
+      if (!lockedLink || !freshChannel) {
+        reportStoredCopyMiss('delivery_rows_missing', attributes, persistErr)
+        return notAttributed
+      }
+      if (DELIVERED_LINK_STATUSES.includes(lockedLink.deliveryStatus)) return { outcome: 'already_delivered' }
+      if (lockedLink.externalMessageId !== storedCopy.id) {
+        const otherDelivery =
+          storedCopy.direction === 'inbound'
+            ? await findOneWithDecryption(
+                tx,
+                MessageChannelLink,
+                {
+                  externalMessageId: storedCopy.id,
+                  direction: 'outbound',
+                  id: { $ne: link.id },
+                  tenantId: scope.tenantId,
+                },
+                undefined,
+                scope,
+              )
+            : null
+        if (storedCopy.direction !== 'inbound' || otherDelivery) {
+          reportStoredCopyMiss('stored_row_of_other_message', attributes, persistErr)
+          return notAttributed
+        }
+      }
+      applyAcceptedDelivery(lockedLink, freshChannel, receipt, storedCopy.id, convertedMetadata)
+      await tx.flush()
+      return { outcome: 'recorded', externalRowId: storedCopy.id }
+    })
+    if (outcome.outcome === 'recorded') {
+      moduleLogger.info('provider copy of an outbound message was stored before its delivery, recorded the delivery on it', {
+        ...attributes,
+        externalMessageRowId: outcome.externalRowId,
+      })
+    }
+    return outcome
+  } catch (recoveryErr) {
+    reportStoredCopyMiss('stored_copy_write_failed', attributes, recoveryErr)
+    return { outcome: 'write_failed', transient: classifyOutboundError(recoveryErr).transient }
+  }
+}
+
+async function persistAcceptedDelivery(
+  em: EntityManager,
+  context: AcceptedDeliveryContext,
+): Promise<DeliverOutboundMessageResult> {
+  const { message, link, mapping, channel, scope, receipt, convertedMetadata } = context
+  // Pre-generate the ExternalMessage PK client-side. The PK uses
+  // `defaultRaw: 'gen_random_uuid()'`, so a DB-generated ID is undefined
+  // until after the INSERT returns — writing `link.externalMessageId =
+  // deliveredExternalRowId` before the flush would silently persist NULL on the
+  // link's FK. Mirrors the inbound ingest path (ingest-inbound-message.ts).
+  let deliveredExternalRowId: string = randomUUID()
+  const { providerConversationId } = receipt
+  try {
+    await em.begin()
+    const lockedLinks = await executeScopedSql<{ delivery_status: string }>(
+      em,
+      `SELECT delivery_status
+         FROM message_channel_links
+        WHERE id = ?::uuid
+          AND tenant_id = ?::uuid
+          AND ((?::uuid IS NULL AND organization_id IS NULL) OR organization_id = ?::uuid)
+        FOR UPDATE`,
+      [link.id, scope.tenantId, scope.organizationId, scope.organizationId],
+    )
+    const lockedStatus = Array.isArray(lockedLinks) ? lockedLinks[0]?.delivery_status : undefined
+    if (lockedStatus && DELIVERED_LINK_STATUSES.includes(lockedStatus)) {
+      await em.rollback()
+      return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
+    }
+    const externalMessage = em.create(ExternalMessage, {
+      id: deliveredExternalRowId,
+      channelId: channel.id,
+      conversationId: mapping.externalConversationId,
+      externalMessageId: receipt.externalMessageId,
+      direction: 'outbound',
+      senderIdentifier: null,
+      senderDisplayName: null,
+      providerTimestamp: new Date(receipt.providerTimestamp),
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    em.persist(externalMessage)
+    applyAcceptedDelivery(link, channel, receipt, deliveredExternalRowId, convertedMetadata)
+    await em.flush()
+    await em.commit()
+  } catch (error) {
+    try {
+      await em.rollback()
+    } catch (rollbackErr) {
+      reportTelemetryError(rollbackErr, {
+        module: 'communication_channels',
+        code: 'communication_channels.accepted_delivery_rollback_failed',
+      })
+      moduleLogger.warn('could not roll back accepted delivery persistence transaction', {
+        messageId: message.id,
+        channelLinkId: link.id,
+        err: rollbackErr,
+      })
+    }
+    // A unique violation on `external_messages_channel_external_uq` means the
+    // provider's own copy of this message was stored first (an adapter whose
+    // inbound feed returns the messages it sent, ingested before this flush).
+    // Record the delivery against that stored row; retrying the insert cannot succeed.
+    const storedCopy: StoredCopyOutcome = isUniqueViolation(error)
+      ? await recordDeliveryOnStoredProviderCopy(em, context, error)
+      : { outcome: 'not_attributed' }
+    if (storedCopy.outcome === 'already_delivered') {
+      return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
+    }
+    if (storedCopy.outcome !== 'recorded') {
+      const {
+        providerMessageId: providerMessageIdSchema,
+        providerConversationId: conversationIdSchema,
+        messageIdHeader: messageIdHeaderSchema,
+      } = acceptedOutboundDeliverySchema.shape
+      const validated = acceptedOutboundDeliverySchema.safeParse({
+        ...receipt,
+        providerMessageId: providerMessageIdSchema.safeParse(receipt.providerMessageId).data,
+        providerConversationId: conversationIdSchema.safeParse(receipt.providerConversationId).data,
+        messageIdHeader: messageIdHeaderSchema.safeParse(receipt.messageIdHeader).data,
+      })
+      throw new AcceptedOutboundPersistenceError(
+        validated.success ? validated.data : undefined,
+        storedCopy.outcome === 'write_failed' ? storedCopy.transient : classifyOutboundError(error).transient,
+      )
+    }
+    deliveredExternalRowId = storedCopy.externalRowId
+  }
+
+  // A first send through `sendAsUser` sits in an `outbound:<thread>` placeholder
+  // conversation. Adopt the provider's own conversation id so the provider's copy
+  // of this message and the replies to it land in this conversation instead of
+  // opening a second one. Best-effort and after the success flush: the message is
+  // already sent, so a failure here must never turn into a retry (double send).
+  try {
+    const adoption = await adoptProviderConversationRef(em, {
+      mapping,
+      channelId: channel.id,
+      providerConversationRef: providerConversationId,
+      scope,
+    })
+    if (adoption === 'conflict') {
+      moduleLogger.info('provider conversation id already belongs to another conversation, keeping the outbound placeholder', {
+        messageId: message.id,
+        channelId: channel.id,
+        conversationId: mapping.externalConversationId,
+        providerConversationId,
+      })
+    }
+  } catch (adoptErr) {
+    moduleLogger.warn('could not adopt the provider conversation id, keeping the outbound placeholder', {
+      messageId: message.id,
+      conversationId: mapping.externalConversationId,
+      err: adoptErr,
+    })
+    try {
+      getTelemetryRuntime()?.reportError(adoptErr, {
+        module: 'communication_channels',
+        code: 'communication_channels.provider_conversation_adoption_failed',
+        attributes: { messageId: message.id, channelId: channel.id },
+      })
+    } catch (telemetryErr) {
+      moduleLogger.warn('could not report a conversation adoption failure to telemetry', { err: telemetryErr })
+    }
+  }
+
+  try {
+    await emitCommunicationChannelsEvent(
+      'communication_channels.message.sent',
+      {
+        messageId: message.id,
+        externalMessageId: deliveredExternalRowId,
+        channelLinkId: link.id,
+        conversationId: mapping.externalConversationId,
+        channelId: channel.id,
+        providerKey: channel.providerKey,
+        channelType: channel.channelType,
+        direction: 'outbound',
+        // #6095: same contract as the inbound path — the send time travels on
+        // the event so consumers (the customers timeline) date their rows
+        // from it instead of reading the ExternalMessage row across the
+        // module boundary. ISO string because this event is persistent.
+        providerTimestamp: receipt.providerTimestamp,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      },
+      { persistent: true },
+    )
+  } catch {
+    reportAcceptedOutboundFailure('sent_event', { messageId: message.id, channelLinkId: link.id })
+  }
+
+  return {
+    status: 'delivered',
+    messageId: message.id,
+    channelLinkId: link.id,
+    externalMessageId: deliveredExternalRowId,
+    providerKey: channel.providerKey,
+  }
 }
 
 registerCommand(deliverOutboundMessageCommand)

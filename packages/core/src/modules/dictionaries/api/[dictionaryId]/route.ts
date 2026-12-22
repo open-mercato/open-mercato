@@ -4,10 +4,8 @@ import { Dictionary } from '@open-mercato/core/modules/dictionaries/data/entitie
 import { resolveDictionariesRouteContext, resolveDictionaryActorId } from '@open-mercato/core/modules/dictionaries/api/context'
 import { CrudHttpError, isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
   resolveDictionaryEntrySortMode,
@@ -47,6 +45,19 @@ export const metadata = {
 function isProtectedCurrencyDictionary(dictionary: Dictionary) {
   const key = dictionary.key?.trim().toLowerCase() ?? ''
   return key === 'currency' || key === 'currencies'
+}
+
+function getSystemDictionaryProtectionMessage(
+  dictionary: Dictionary,
+  translate: Awaited<ReturnType<typeof resolveDictionariesRouteContext>>['translate'],
+): string | null {
+  if (isProtectedCurrencyDictionary(dictionary)) {
+    return translate('dictionaries.errors.currency_protected', 'The currency dictionary cannot be modified or deleted.')
+  }
+  if (dictionary.isSystem) {
+    return translate('dictionaries.errors.system_protected', 'System dictionary keys cannot be changed and system dictionaries cannot be disabled or deleted.')
+  }
+  return null
 }
 
 async function loadDictionary(
@@ -113,7 +124,7 @@ export async function PATCH(req: Request, ctx: { params?: { dictionaryId?: strin
   try {
     const context = await resolveDictionariesRouteContext(req)
     const { dictionaryId } = paramsSchema.parse({ dictionaryId: ctx.params?.dictionaryId })
-    const payload = updateSchema.parse(await req.json().catch(() => ({})))
+    let payload = updateSchema.parse(await readJsonSafe(req, {}))
     const dictionary = await loadDictionary(context, dictionaryId)
 
     await enforceCommandOptimisticLockWithGuards(context.container, {
@@ -124,52 +135,53 @@ export async function PATCH(req: Request, ctx: { params?: { dictionaryId?: strin
     })
 
     const guardUserId = resolveDictionaryActorId(context.auth)
-    const guardResult = await validateCrudMutationGuard(context.container, {
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      userId: guardUserId,
-      resourceKind: 'dictionaries.dictionary',
-      resourceId: dictionary.id,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: payload,
+    const guard = await runRouteMutationGuards({
+      container: context.container,
+      req,
+      auth: {
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'dictionaries.dictionary',
+        resourceId: dictionary.id,
+        operation: 'update',
+        mutationPayload: payload,
+      },
+      legacyOperation: 'update',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guard.ok) return guard.response
+    if (guard.modifiedPayload) payload = updateSchema.parse(guard.modifiedPayload)
+
+    const protection = getSystemDictionaryProtectionMessage(dictionary, context.translate)
+    const key = dictionary.isSystem && payload.key === dictionary.key
+      ? dictionary.key
+      : payload.key?.trim().toLowerCase()
+    const changesKey = key !== undefined && key !== dictionary.key
+    if (protection && (changesKey || payload.isActive === false)) {
+      throw new CrudHttpError(400, { error: protection })
     }
 
-    if (isProtectedCurrencyDictionary(dictionary)) {
-      if (payload.key && payload.key.trim().toLowerCase() !== dictionary.key) {
-        throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.currency_protected', 'The currency dictionary cannot be modified or deleted.') })
+    if (key !== undefined && changesKey) {
+      const strictKey = dictionaryKeySchema.safeParse(key)
+      if (!strictKey.success) {
+        throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.invalid_key', 'Use lowercase letters, numbers, hyphen, or underscore.') })
       }
-      if (payload.isActive === false) {
-        throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.currency_protected', 'The currency dictionary cannot be modified or deleted.') })
+      const organizationId = context.organizationId
+      if (!organizationId) {
+        throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.organization_required', 'Organization context is required') })
       }
-    }
-
-    if (payload.key) {
-      const key = payload.key.trim().toLowerCase()
-      if (key !== dictionary.key) {
-        const strictKey = dictionaryKeySchema.safeParse(key)
-        if (!strictKey.success) {
-          throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.invalid_key', 'Use lowercase letters, numbers, hyphen, or underscore.') })
-        }
-        const organizationId = context.organizationId
-        if (!organizationId) {
-          throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.organization_required', 'Organization context is required') })
-        }
-        const existing = await context.em.findOne(Dictionary, {
-          key,
-          organizationId,
-          tenantId: context.tenantId,
-          deletedAt: null,
-        })
-        if (existing) {
-          throw new CrudHttpError(409, { error: context.translate('dictionaries.errors.duplicate', 'A dictionary with this key already exists') })
-        }
-        dictionary.key = key
+      const existing = await context.em.findOne(Dictionary, {
+        key,
+        organizationId,
+        tenantId: context.tenantId,
+        deletedAt: null,
+      })
+      if (existing) {
+        throw new CrudHttpError(409, { error: context.translate('dictionaries.errors.duplicate', 'A dictionary with this key already exists') })
       }
+      dictionary.key = key
     }
 
     if (payload.name) {
@@ -200,19 +212,7 @@ export async function PATCH(req: Request, ctx: { params?: { dictionaryId?: strin
       throw err
     }
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(context.container, {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-        resourceKind: 'dictionaries.dictionary',
-        resourceId: dictionary.id,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guard.runAfterSuccess()
 
     return NextResponse.json({
       id: dictionary.id,
@@ -252,42 +252,34 @@ export async function DELETE(req: Request, ctx: { params?: { dictionaryId?: stri
     })
 
     const guardUserId = resolveDictionaryActorId(context.auth)
-    const guardResult = await validateCrudMutationGuard(context.container, {
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      userId: guardUserId,
-      resourceKind: 'dictionaries.dictionary',
-      resourceId: dictionary.id,
-      operation: 'delete',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: null,
+    const guard = await runRouteMutationGuards({
+      container: context.container,
+      req,
+      auth: {
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'dictionaries.dictionary',
+        resourceId: dictionary.id,
+        operation: 'delete',
+        mutationPayload: null,
+      },
+      legacyOperation: 'delete',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
-    }
+    if (!guard.ok) return guard.response
 
-    if (isProtectedCurrencyDictionary(dictionary)) {
-      throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.currency_protected', 'The currency dictionary cannot be modified or deleted.') })
+    const protection = getSystemDictionaryProtectionMessage(dictionary, context.translate)
+    if (protection) {
+      throw new CrudHttpError(400, { error: protection })
     }
 
     dictionary.isActive = false
     dictionary.deletedAt = dictionary.deletedAt ?? new Date()
     await context.em.flush()
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(context.container, {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-        resourceKind: 'dictionaries.dictionary',
-        resourceId: dictionary.id,
-        operation: 'delete',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guard.runAfterSuccess()
 
     return NextResponse.json({ ok: true })
   } catch (err) {

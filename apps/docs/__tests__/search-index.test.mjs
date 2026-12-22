@@ -21,3 +21,11 @@ test('production build emits a non-empty docs search index', async () => {
     'search index must contain the Reference Example Module showcase page',
   );
 });
+
+test('docs homepage links to the full-text search page from catalog results', async () => {
+  const homepage = await readFile(new URL('../build/index.html', import.meta.url), 'utf8');
+
+  assert.match(homepage, /href="\/search\/?"[^>]*>Search article contents<\/a>/);
+  const searchPage = await readFile(new URL('../build/search/index.html', import.meta.url), 'utf8');
+  assert.match(searchPage, /<title[^>]*>Search/);
+});

@@ -1,6 +1,8 @@
 // @ts-nocheck
-
 "use client"
+
+import { useQuoteSendDefaults } from '@open-mercato/core/modules/sales/components/documents/useQuoteSendDefaults'
+export { resolveDefaultValidForDays } from '@open-mercato/core/modules/sales/lib/quoteValidity'
 
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/sales/extension-points'
@@ -23,12 +25,10 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Input } from '@open-mercato/ui/primitives/input'
-import { TagInput } from '@open-mercato/ui/primitives/tag-input'
-import { QUOTE_SEND_CC_LIMIT } from '../../../../data/validators'
-import { Label } from '@open-mercato/ui/primitives/label'
 import { EmailInput } from '@open-mercato/ui/primitives/email-input'
 import { formatDisplayDate, formatDisplayDateTime, toDateInputValue, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { ArrowRightLeft, Building2, CreditCard, Mail, Pencil, Plus, Send, Store, Truck, UserRound, Wand2, X } from 'lucide-react'
 import { FormHeader, type ActionItem } from '@open-mercato/ui/backend/forms'
 import { VersionHistoryAction } from '@open-mercato/ui/backend/version-history'
@@ -41,7 +41,7 @@ import { apiCall, apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHead
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
-import { mapCrudServerErrorToFormErrors, normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { mapCrudServerErrorToFormErrors, normalizeCrudServerError, raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -52,13 +52,15 @@ import { SalesDocumentItemsSection } from '@open-mercato/core/modules/sales/comp
 import { SalesDocumentPaymentsSection } from '@open-mercato/core/modules/sales/components/documents/PaymentsSection'
 import { SalesDocumentAdjustmentsSection } from '@open-mercato/core/modules/sales/components/documents/AdjustmentsSection'
 import type { AdjustmentRowData } from '@open-mercato/core/modules/sales/components/documents/AdjustmentDialog'
+import { toExactAmount } from '@open-mercato/core/modules/sales/components/documents/lineItemUtils'
 import { SalesShipmentsSection } from '@open-mercato/core/modules/sales/components/documents/ShipmentsSection'
 import { SalesReturnsSection } from '@open-mercato/core/modules/sales/components/documents/ReturnsSection'
-import { DocumentTotals } from '@open-mercato/core/modules/sales/components/documents/DocumentTotals'
+import { DocumentTotals, type DocumentTotalItem } from '@open-mercato/core/modules/sales/components/documents/DocumentTotals'
 import { SalesDocumentExtensionSpot, type SalesDocumentExtensionContext } from '@open-mercato/core/modules/sales/components/documents/SalesDocumentExtensionSpot'
 import { E } from '#generated/entities.ids.generated'
 import type { DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import { useCurrencyDictionary } from '@open-mercato/core/modules/customers/components/detail/hooks/useCurrencyDictionary'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import type { SalesAdjustmentKind } from '@open-mercato/core/modules/sales/data/entities'
 import { DictionaryValue, createDictionaryMap, renderDictionaryColor, renderDictionaryIcon, type DictionaryMap } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 import { DictionaryEntrySelect } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
@@ -73,6 +75,8 @@ import {
 import {
   subscribeSalesDocumentDataRefresh,
 } from '@open-mercato/core/modules/sales/lib/frontend/documentDataEvents'
+import { isEditableDocumentStatus } from '@open-mercato/core/modules/sales/lib/frontend/documentStatusOptions'
+import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
 import type { CommentSummary, SectionAction } from '@open-mercato/ui/backend/detail'
 import { ICON_SUGGESTIONS } from '@open-mercato/core/modules/customers/lib/dictionaries'
 import { readMarkdownPreferenceCookie, writeMarkdownPreferenceCookie } from '@open-mercato/core/modules/customers/lib/markdownPreference'
@@ -81,8 +85,10 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from '@open-mercato/ui/backend/injection/recordContext'
 import { useSalesChannelsEnabled } from '@open-mercato/core/modules/sales/components/useSalesChannelsEnabled'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { commitPendingCc, isQuoteCcAddress } from '@open-mercato/core/modules/sales/lib/quoteSendCc'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { QuoteSendDialog } from '@open-mercato/core/modules/sales/components/documents/QuoteSendDialog'
+import type { SalesRecurrenceFrequency } from '@open-mercato/core/modules/sales/lib/recurrence'
+import { formatRecurringTotalLabel } from '@open-mercato/core/modules/sales/lib/recurrenceLabel'
 import { documentEmailForCustomerChange, readDocumentEmail, resolveSavedContactEmail, syncDocumentEmailWithSnapshot } from '@open-mercato/core/modules/sales/lib/documentEmail'
 
 const logger = createLogger('sales')
@@ -106,6 +112,7 @@ function CurrencyInlineEditor({
   value,
   options,
   labels,
+  dictionaryEnabled,
   emptyLabel,
   onSave,
   error,
@@ -117,6 +124,7 @@ function CurrencyInlineEditor({
   value: string | null | undefined
   options: { value: string; label: string; color?: string | null; icon?: string | null }[]
   labels: DictionarySelectLabels
+  dictionaryEnabled: boolean
   emptyLabel: string
   onSave: (next: string | null) => Promise<void>
   error: string | null
@@ -200,84 +208,96 @@ function CurrencyInlineEditor({
         }
       }}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex-1 min-w-0">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
-          {editing ? (
-            <div
-              className="mt-2 space-y-2"
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  setEditing(false)
-                  onClearError()
-                  return
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2">
+        <p className="col-start-1 row-start-1 min-w-0 text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
+        {editing ? (
+          <div
+            className="col-span-2 row-start-2 mt-2 min-w-0 space-y-2"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                setEditing(false)
+                onClearError()
+                return
+              }
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault()
+                if (!saving) {
+                  void handleSave()
                 }
-                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault()
-                  if (!saving) {
-                    void handleSave()
-                  }
-                }
-              }}
-            >
+              }
+            }}
+          >
+            {dictionaryEnabled ? (
               <DictionaryEntrySelect
                 value={draft}
                 onChange={(next) => setDraft(next ? next.toUpperCase() : undefined)}
                 fetchOptions={fetchOptions}
                 allowInlineCreate={false}
                 manageHref="/backend/config/dictionaries?key=currency"
-                selectClassName="w-full"
+                selectClassName="min-w-0 flex-1"
                 sortOptions="none"
                 labels={labels}
               />
-              <DictionaryValue
-                value={draft ?? normalizedValue ?? null}
-                map={appearanceMap}
-                fallback={<span className="text-sm text-muted-foreground">{emptyLabel}</span>}
-                className="text-sm text-foreground"
-                iconWrapperClassName="inline-flex h-5 w-5 items-center justify-center rounded border border-border bg-background"
-                iconClassName="h-3.5 w-3.5"
-                colorClassName="h-2.5 w-2.5 rounded-full border border-border/70"
+            ) : (
+              <Input
+                aria-label={label}
+                value={draft ?? ''}
+                maxLength={3}
+                onChange={(event) => setDraft(event.target.value.toUpperCase())}
               />
-              {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              <div className="flex items-center gap-2">
-                <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
-                  {saving ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
-                  {t('customers.people.detail.inline.saveShortcut')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    onClearError()
-                    setEditing(false)
-                    setDraft(value ?? undefined)
-                  }}
-                  disabled={saving}
-                >
-                  {t('ui.detail.inline.cancel', 'Cancel')}
-                </Button>
-              </div>
-            </div>
-          ) : (
+            )}
             <DictionaryValue
-              value={normalizedValue ?? null}
+              value={draft ?? normalizedValue ?? null}
               map={appearanceMap}
               fallback={<span className="text-sm text-muted-foreground">{emptyLabel}</span>}
-              className="mt-1 inline-flex items-center gap-2 text-sm text-foreground"
+              className="text-sm text-foreground"
               iconWrapperClassName="inline-flex h-5 w-5 items-center justify-center rounded border border-border bg-background"
               iconClassName="h-3.5 w-3.5"
               colorClassName="h-2.5 w-2.5 rounded-full border border-border/70"
             />
-          )}
-        </div>
+            {error ? <p className="text-xs text-status-error-text">{error}</p> : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => void handleSave()} disabled={saving}>
+                {saving ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
+                {t('customers.people.detail.inline.saveShortcut')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  onClearError()
+                  setEditing(false)
+                  setDraft(value ?? undefined)
+                }}
+                disabled={saving}
+              >
+                {t('ui.detail.inline.cancel', 'Cancel')}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="col-start-1 row-start-2 mt-1 min-w-0">
+            <DictionaryValue
+              value={normalizedValue ?? null}
+              map={appearanceMap}
+              fallback={<span className="text-sm text-muted-foreground">{emptyLabel}</span>}
+              className="inline-flex items-center gap-2 text-sm text-foreground"
+              iconWrapperClassName="inline-flex h-5 w-5 items-center justify-center rounded border border-border bg-background"
+              iconClassName="h-3.5 w-3.5"
+              colorClassName="h-2.5 w-2.5 rounded-full border border-border/70"
+            />
+          </div>
+        )}
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn(
+            'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            !editing ? 'row-span-2' : null,
+          )}
           onClick={(event) => {
             event.stopPropagation()
             if (locked) {
@@ -340,6 +360,7 @@ function createSnapshotDraft(
 
 function CustomerInlineEditor({
   label,
+  customersEnabled,
   customerId,
   customerName,
   customerEmail,
@@ -356,6 +377,7 @@ function CustomerInlineEditor({
   onClearError,
 }: {
   label: string
+  customersEnabled: boolean
   customerId: string | null
   customerName: string | null
   customerEmail: string | null | undefined
@@ -589,8 +611,8 @@ function CustomerInlineEditor({
               </p>
             ) : null}
             {error ? <p className="text-xs text-destructive">{error}</p> : null}
-            <div className="flex items-center gap-2">
-              <Button type="button" size="sm" onClick={() => void handleSaveSelection()} disabled={saving}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => void handleSaveSelection()} disabled={saving}>
                 {saving ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
                 {t('customers.people.detail.inline.saveShortcut')}
               </Button>
@@ -752,8 +774,8 @@ function CustomerInlineEditor({
 
           {error ? <p className="text-xs text-destructive">{error}</p> : null}
 
-          <div className="flex items-center gap-2">
-            <Button type="button" size="sm" onClick={() => void handleSaveSnapshot()} disabled={saving || !phoneIsValid}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => void handleSaveSnapshot()} disabled={saving || !phoneIsValid}>
               {saving ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
               {t('customers.people.detail.inline.saveShortcut')}
             </Button>
@@ -774,7 +796,7 @@ function CustomerInlineEditor({
       kind={customerSnapshot?.customer?.kind === 'person' ? 'person' : 'company'}
       className="h-full"
       onEditSnapshot={handleSnapshotActivate}
-      onSelectCustomer={handleSelectActivate}
+      onSelectCustomer={customersEnabled ? handleSelectActivate : undefined}
     />
   )
 }
@@ -887,6 +909,8 @@ type DocumentRecord = {
   customerSnapshot?: Record<string, unknown> | null
   billingAddressSnapshot?: Record<string, unknown> | null
   shippingAddressSnapshot?: Record<string, unknown> | null
+  billingAddressCustomValues?: Record<string, unknown> | null
+  shippingAddressCustomValues?: Record<string, unknown> | null
   shippingMethodId?: string | null
   shippingMethodCode?: string | null
   shippingMethodSnapshot?: Record<string, unknown> | null
@@ -898,17 +922,30 @@ type DocumentRecord = {
   channelCode?: string | null
   comment?: string | null
   subtotalNetAmount?: number | null
+  subtotalNetAmountExact?: string | null
   subtotalGrossAmount?: number | null
+  subtotalGrossAmountExact?: string | null
   discountTotalAmount?: number | null
+  discountTotalAmountExact?: string | null
   taxTotalAmount?: number | null
+  taxTotalAmountExact?: string | null
   shippingNetAmount?: number | null
+  shippingNetAmountExact?: string | null
   shippingGrossAmount?: number | null
+  shippingGrossAmountExact?: string | null
   surchargeTotalAmount?: number | null
+  surchargeTotalAmountExact?: string | null
   grandTotalNetAmount?: number | null
+  grandTotalNetAmountExact?: string | null
   grandTotalGrossAmount?: number | null
+  grandTotalGrossAmountExact?: string | null
+  recurrence?: { frequency: SalesRecurrenceFrequency; locked?: boolean } | null
   paidTotalAmount?: number | null
+  paidTotalAmountExact?: string | null
   refundedTotalAmount?: number | null
+  refundedTotalAmountExact?: string | null
   outstandingAmount?: number | null
+  outstandingAmountExact?: string | null
   totalsMode?: 'computed' | 'external' | null
   createdAt?: string
   updatedAt?: string
@@ -962,7 +999,9 @@ export function handleDocumentMutationError(
   refresh: () => void,
 ): boolean {
   if (surfaceRecordConflict(err, t, { onRefresh: refresh })) {
-    refresh()
+    if (err instanceof Error) {
+      err.message = t('ui.forms.flash.recordModified', 'This record was modified by someone else. Refresh and try again.')
+    }
     return true
   }
   return false
@@ -992,18 +1031,6 @@ const resolveLineItemCount = (record: unknown): number | null => {
   const current = (record as any).lineItemCount ?? (record as any).line_item_count
   if (typeof current !== 'number') return null
   return Number.isFinite(current) ? current : null
-}
-
-const DEFAULT_QUOTE_VALID_FOR_DAYS = 14
-const MS_PER_DAY = 24 * 60 * 60 * 1000
-
-export function resolveDefaultValidForDays(validUntil: string | null | undefined): number {
-  if (!validUntil) return DEFAULT_QUOTE_VALID_FOR_DAYS
-  const target = new Date(validUntil)
-  if (Number.isNaN(target.getTime())) return DEFAULT_QUOTE_VALID_FOR_DAYS
-  const daysRemaining = Math.ceil((target.getTime() - Date.now()) / MS_PER_DAY)
-  if (daysRemaining < 1) return DEFAULT_QUOTE_VALID_FOR_DAYS
-  return Math.min(daysRemaining, 365)
 }
 
 async function fetchDocument(id: string, kind: 'order' | 'quote', errorMessage: string): Promise<DocumentRecord | null> {
@@ -1119,6 +1146,7 @@ function ContactEmailInlineEditor({
   onSave,
   renderDisplay,
   recordId,
+  customersEnabled,
 }: {
   label: string
   value: string | null | undefined
@@ -1127,6 +1155,7 @@ function ContactEmailInlineEditor({
   renderDisplay: (params: { value: string | null | undefined; emptyLabel: string }) => React.ReactNode
   onSave: (next: string | null) => Promise<void>
   recordId?: string | null
+  customersEnabled: boolean
 }) {
   const t = useT()
   const [editing, setEditing] = React.useState(false)
@@ -1140,7 +1169,7 @@ function ContactEmailInlineEditor({
   }, [trimmedDraft])
   const { duplicate, checking } = useEmailDuplicateCheck(draft, {
     recordId: typeof recordId === 'string' ? recordId : null,
-    disabled: !editing || !!error || saving || !trimmedDraft.length || !isValidEmail,
+    disabled: !customersEnabled || !editing || !!error || saving || !trimmedDraft.length || !isValidEmail,
     matchMode: 'prefix',
   })
 
@@ -1189,84 +1218,87 @@ function ContactEmailInlineEditor({
       : {}
 
   return (
-    <div className={cn('group rounded-lg border bg-card p-4', !editing ? 'cursor-pointer' : null)}>
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex-1 min-w-0" {...interactiveProps}>
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
-          {editing ? (
-            <form
-              className="mt-2 space-y-2"
-              onSubmit={(event) => {
+    <div className={cn('group rounded-lg border bg-card p-4', !editing ? 'cursor-pointer' : null)} {...interactiveProps}>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2">
+        <p className="col-start-1 row-start-1 min-w-0 text-xs uppercase tracking-wide text-muted-foreground">
+          {label}
+        </p>
+        {editing ? (
+          <form
+            className="col-span-2 row-start-2 mt-2 min-w-0 space-y-2"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!saving) void handleSave()
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                setEditing(false)
+                setError(null)
+                return
+              }
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
                 event.preventDefault()
                 if (!saving) void handleSave()
+              }
+            }}
+          >
+            <EmailInput
+              value={draft}
+              onChange={(event) => {
+                if (error) setError(null)
+                setDraft(event.target.value)
               }}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  setEditing(false)
-                  setError(null)
-                  return
-                }
-                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault()
-                  if (!saving) void handleSave()
-                }
-              }}
-            >
-              <EmailInput
-                value={draft}
-                onChange={(event) => {
-                  if (error) setError(null)
-                  setDraft(event.target.value)
-                }}
-                placeholder={placeholder}
-                autoFocus
-                spellCheck={false}
-              />
-              {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              {!error && duplicate ? (
-                <p className="text-xs text-muted-foreground">
-                  {t('customers.people.detail.inline.emailDuplicate', undefined, { name: duplicate.displayName })}{' '}
-                  <Link
-                    className="font-medium text-primary underline underline-offset-2"
-                    href={`/backend/customers/people/${duplicate.id}`}
-                  >
-                    {t('customers.people.detail.inline.emailDuplicateLink')}
-                  </Link>
-                </p>
-              ) : null}
-              {!error && !duplicate && checking ? (
-                <p className="text-xs text-muted-foreground">{t('customers.people.detail.inline.emailChecking')}</p>
-              ) : null}
-              <div className="flex items-center gap-2">
-                <Button type="submit" size="sm" disabled={saving}>
-                  {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
-                  {t('customers.people.detail.inline.saveShortcut', 'Save ⌘⏎ / Ctrl+Enter')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setEditing(false)
-                    setDraft(value ?? '')
-                    setError(null)
-                  }}
-                  disabled={saving}
+              placeholder={placeholder}
+              autoFocus
+              spellCheck={false}
+            />
+            {error ? <p className="text-xs text-status-error-text">{error}</p> : null}
+            {!error && duplicate ? (
+              <p className="text-xs text-muted-foreground">
+                {t('customers.people.detail.inline.emailDuplicate', undefined, { name: duplicate.displayName })}{' '}
+                <Link
+                  className="font-medium text-primary underline underline-offset-2"
+                  href={`/backend/customers/people/${duplicate.id}`}
                 >
-                  {t('ui.detail.inline.cancel', 'Cancel')}
-                </Button>
-              </div>
-            </form>
-          ) : (
-            <div className="mt-1">{renderDisplay({ value, emptyLabel })}</div>
-          )}
-        </div>
+                  {t('customers.people.detail.inline.emailDuplicateLink')}
+                </Link>
+              </p>
+            ) : null}
+            {!error && !duplicate && checking ? (
+              <p className="text-xs text-muted-foreground">{t('customers.people.detail.inline.emailChecking')}</p>
+            ) : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="submit" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" disabled={saving}>
+                {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
+                {t('customers.people.detail.inline.saveShortcut', 'Save ⌘⏎ / Ctrl+Enter')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setEditing(false)
+                  setDraft(value ?? '')
+                  setError(null)
+                }}
+                disabled={saving}
+              >
+                {t('ui.detail.inline.cancel', 'Cancel')}
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <div className="col-start-1 row-start-2 mt-1 min-w-0">{renderDisplay({ value, emptyLabel })}</div>
+        )}
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
+          className={cn(
+            'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100',
+            !editing ? 'row-span-2' : null,
+          )}
           onClick={(event) => {
             event.stopPropagation()
             if (editing) {
@@ -1384,91 +1416,92 @@ function ChannelInlineEditor({
         }
       }}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex-1 min-w-0">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
-          {editing ? (
-            <div
-              className="mt-2 space-y-2"
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2">
+        <p className="col-start-1 row-start-1 min-w-0 text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
+        {editing ? (
+          <div
+            className="col-span-2 row-start-2 mt-2 min-w-0 space-y-2"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                setEditing(false)
+                setDraft(value ?? null)
+                setError(null)
+                return
+              }
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault()
+                if (!saving) void handleSave()
+              }
+            }}
+          >
+            <LookupSelect
+              defaultOpen
+              value={draft}
+              onChange={setDraft}
+              fetchItems={async (query) => {
+                const items = await onLoadOptions(query)
+                return items.map<LookupSelectItem>((item) => ({
+                  id: item.id,
+                  title: item.label,
+                  icon: <Store className="h-5 w-5 text-muted-foreground" />,
+                }))
+              }}
+              onReady={({ setQuery }) => {
+                setSearchQueryRef.current = setQuery
+                prefillSearch()
+              }}
+              searchPlaceholder={t('sales.documents.form.channel.placeholder', 'Select a channel')}
+              loadingLabel={t('sales.documents.form.channel.loading', 'Loading channels…')}
+              emptyLabel={t('sales.documents.form.channel.empty', 'No channels found.')}
+              selectedHintLabel={(id) => t('sales.documents.form.channel.selected', 'Selected channel: {{id}}', { id })}
+            />
+            {loading ? (
+              <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Spinner className="h-3.5 w-3.5 animate-spin" />
+                {t('sales.documents.form.channel.loading', 'Loading channels…')}
+              </p>
+            ) : null}
+            {error ? <p className="text-xs text-status-error-text">{error}</p> : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => void handleSave()} disabled={saving}>
+                {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
+                {saveLabel}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
                   setEditing(false)
                   setDraft(value ?? null)
                   setError(null)
-                  return
-                }
-                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault()
-                  if (!saving) void handleSave()
-                }
-              }}
-            >
-              <LookupSelect
-                defaultOpen
-                value={draft}
-                onChange={setDraft}
-                fetchItems={async (query) => {
-                  const items = await onLoadOptions(query)
-                  return items.map<LookupSelectItem>((item) => ({
-                    id: item.id,
-                    title: item.label,
-                    icon: <Store className="h-5 w-5 text-muted-foreground" />,
-                  }))
                 }}
-                onReady={({ setQuery }) => {
-                  setSearchQueryRef.current = setQuery
-                  prefillSearch()
-                }}
-                searchPlaceholder={t('sales.documents.form.channel.placeholder', 'Select a channel')}
-                loadingLabel={t('sales.documents.form.channel.loading', 'Loading channels…')}
-                emptyLabel={t('sales.documents.form.channel.empty', 'No channels found.')}
-                selectedHintLabel={(id) => t('sales.documents.form.channel.selected', 'Selected channel: {{id}}', { id })}
-              />
-              {loading ? (
-                <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Spinner className="h-3.5 w-3.5 animate-spin" />
-                  {t('sales.documents.form.channel.loading', 'Loading channels…')}
-                </p>
-              ) : null}
-              {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              <div className="flex items-center gap-2">
-                <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
-                  {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
-                  {saveLabel}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setEditing(false)
-                    setDraft(value ?? null)
-                    setError(null)
-                  }}
-                  disabled={saving}
-                >
-                  {t('ui.detail.inline.cancel', 'Cancel')}
-                </Button>
-              </div>
+                disabled={saving}
+              >
+                {t('ui.detail.inline.cancel', 'Cancel')}
+              </Button>
             </div>
-          ) : (
-            <div className="mt-1 text-sm text-foreground">
-              {current ? (
-                <span className="text-sm">{current.label}</span>
-              ) : value ? (
-                <span className="text-sm">{value}</span>
-              ) : (
-                <span className="text-sm text-muted-foreground">{emptyLabel}</span>
-              )}
-            </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="col-start-1 row-start-2 mt-1 min-w-0 text-sm text-foreground">
+            {current ? (
+              <span className="text-sm">{current.label}</span>
+            ) : value ? (
+              <span className="text-sm">{value}</span>
+            ) : (
+              <span className="text-sm text-muted-foreground">{emptyLabel}</span>
+            )}
+          </div>
+        )}
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn(
+            'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            !editing ? 'row-span-2' : null,
+          )}
           onClick={(event) => {
             event.stopPropagation()
             if (editing) {
@@ -1761,6 +1794,7 @@ function MethodInlineEditor({
 }
 
 function StatusInlineEditor({
+  kind,
   label,
   value,
   emptyLabel,
@@ -1774,6 +1808,7 @@ function StatusInlineEditor({
   dictionaryMap,
   appearance = 'plain',
 }: {
+  kind: 'order' | 'quote'
   label: string
   value: string | null | undefined
   emptyLabel: string
@@ -1792,15 +1827,18 @@ function StatusInlineEditor({
   const [draft, setDraft] = React.useState<string | undefined>(value ?? undefined)
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const isEditableStatus = React.useCallback((status: string) => isEditableDocumentStatus(kind, status), [kind])
   const fetchStatusOptions = React.useCallback(
     async () =>
-      (await onLoadOptions()).map((option) => ({
-        value: option.value,
-        label: option.label,
-        color: option.color,
-        icon: option.icon,
-      })),
-    [onLoadOptions]
+      (await onLoadOptions())
+        .filter((option) => isEditableStatus(option.value))
+        .map((option) => ({
+          value: option.value,
+          label: option.label,
+          color: option.color,
+          icon: option.icon,
+        })),
+    [isEditableStatus, onLoadOptions]
   )
 
   React.useEffect(() => {
@@ -1811,7 +1849,7 @@ function StatusInlineEditor({
   }, [editing, value])
 
   const handleSave = React.useCallback(async () => {
-    const selected = draft ? options.find((opt) => opt.value === draft) ?? null : null
+    const selected = draft && isEditableStatus(draft) ? options.find((opt) => opt.value === draft) : undefined
     if (draft && !selected) {
       setError(t('sales.documents.detail.statusInvalid', 'Selected status could not be found.'))
       return
@@ -1828,7 +1866,7 @@ function StatusInlineEditor({
     } finally {
       setSaving(false)
     }
-  }, [draft, onSave, options, t])
+  }, [draft, isEditableStatus, onSave, options, t])
 
   return (
     <div
@@ -1850,91 +1888,102 @@ function StatusInlineEditor({
         }
       }}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex-1 min-w-0">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
-          {editing ? (
-            <div
-              className="mt-2 space-y-2"
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2">
+        <p className="col-start-1 row-start-1 min-w-0 text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
+        {editing ? (
+          <div
+            className="col-span-2 row-start-2 mt-2 min-w-0 space-y-2"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                setEditing(false)
+                setDraft(value ?? undefined)
+                setError(null)
+                return
+              }
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault()
+                if (!saving) void handleSave()
+              }
+            }}
+          >
+            <DictionaryEntrySelect
+              value={draft && isEditableStatus(draft) ? draft : undefined}
+              onChange={(next) => setDraft(next ?? undefined)}
+              fetchOptions={fetchStatusOptions}
+              allowInlineCreate={false}
+              manageHref={manageHref}
+              selectClassName="min-w-0 flex-1"
+              sortOptions="none"
+              labels={labels}
+            />
+            {loading ? (
+              <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Spinner className="h-3.5 w-3.5 animate-spin" />
+                {labels.loadingLabel}
+              </p>
+            ) : null}
+            {error ? <p className="text-xs text-status-error-text">{error}</p> : null}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left"
+                onClick={() => void handleSave()}
+                disabled={saving}
+              >
+                {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
+                {saveLabel}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
                   setEditing(false)
                   setDraft(value ?? undefined)
                   setError(null)
-                  return
-                }
-                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault()
-                  if (!saving) void handleSave()
-                }
-              }}
-            >
-              <DictionaryEntrySelect
-                value={draft}
-                onChange={(next) => setDraft(next ?? undefined)}
-                fetchOptions={fetchStatusOptions}
-                allowInlineCreate={false}
-                manageHref={manageHref}
-                sortOptions="none"
-                labels={labels}
-              />
-              {loading ? (
-                <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Spinner className="h-3.5 w-3.5 animate-spin" />
-                  {labels.loadingLabel}
-                </p>
-              ) : null}
-              {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              <div className="flex items-center gap-2">
-                <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
-                  {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
-                  {saveLabel}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setEditing(false)
-                    setDraft(value ?? undefined)
-                    setError(null)
-                  }}
-                  disabled={saving}
-                >
-                  {t('ui.detail.inline.cancel', 'Cancel')}
-                </Button>
-              </div>
+                }}
+                disabled={saving}
+              >
+                {t('ui.detail.inline.cancel', 'Cancel')}
+              </Button>
             </div>
-          ) : (
-            <div className="mt-1 text-sm">
-              <DictionaryValue
-                value={value}
-                map={dictionaryMap}
-                appearance={appearance}
-                fallback={<span className="text-sm text-muted-foreground">{emptyLabel}</span>}
-                className="text-sm"
-                iconWrapperClassName="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card"
-                iconClassName="h-4 w-4"
-                colorClassName="h-3 w-3 rounded-full"
-              />
-            </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="col-start-1 row-start-2 mt-1 min-w-0 text-sm">
+            <DictionaryValue
+              value={value}
+              map={dictionaryMap}
+              appearance={appearance}
+              fallback={<span className="text-sm text-muted-foreground">{emptyLabel}</span>}
+              className="text-sm"
+              iconWrapperClassName="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card"
+              iconClassName="h-4 w-4"
+              colorClassName="h-3 w-3 rounded-full"
+            />
+          </div>
+        )}
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn(
+            'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            !editing ? 'row-span-2' : null,
+          )}
           onClick={(event) => {
             event.stopPropagation()
             if (editing) {
-              setDraft(normalizedValue)
+              setDraft(value ?? undefined)
               setError(null)
+              setEditing(false)
+              return
             }
-            setEditing((prev) => !prev)
+            setEditing(true)
             void onLoadOptions()
           }}
+          disabled={saving}
           aria-label={editing ? t('ui.detail.inline.cancel', 'Cancel') : t('ui.detail.inline.edit', 'Edit')}
         >
           {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
@@ -1944,18 +1993,28 @@ function StatusInlineEditor({
   )
 }
 
-export default function SalesDocumentDetailPage({
-  params,
-  initialKind,
-  includeAmountInMessageMetadata,
-}: {
+type SalesDocumentDetailPageProps = {
   params: { id: string }
   initialKind?: 'order' | 'quote'
   includeAmountInMessageMetadata?: boolean
-}) {
+}
+
+export default function SalesDocumentDetailPage(props: SalesDocumentDetailPageProps) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedSalesDocumentDetail key={`${scopeVersion}:${props.initialKind ?? ''}:${props.params.id}`} {...props} scopeVersion={scopeVersion} />
+}
+
+function ScopedSalesDocumentDetail({
+  params,
+  initialKind,
+  includeAmountInMessageMetadata,
+  scopeVersion,
+}: SalesDocumentDetailPageProps & { scopeVersion: number }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const { enabled: channelsEnabled } = useSalesChannelsEnabled()
+  const customersEnabled = useModuleEnabled('customers') === true
   const router = useRouter()
   const searchParams = useSearchParams()
   const pathname = usePathname()
@@ -1975,12 +2034,7 @@ export default function SalesDocumentDetailPage({
   const [deleting, setDeleting] = React.useState(false)
   const [switchingToComputedAmounts, setSwitchingToComputedAmounts] = React.useState(false)
   const [sending, setSending] = React.useState(false)
-  const [sendOpen, setSendOpen] = React.useState(false)
-  const [validForDays, setValidForDays] = React.useState(DEFAULT_QUOTE_VALID_FOR_DAYS)
-  const [sendCc, setSendCc] = React.useState<string[]>([])
-  const [sendCcDraft, setSendCcDraft] = React.useState('')
-  const [sendCcError, setSendCcError] = React.useState<string | null>(null)
-  const sendCcFieldId = React.useId()
+  const { sendOpen, setSendOpen, validForDays, setValidForDays, defaultDays: defaultQuoteValidityDays, loading: loadingSendDefaults, openSendDialog } = useQuoteSendDefaults(kind === 'quote' ? record?.id ?? null : null, record?.validUntil)
   const [numberEditing, setNumberEditing] = React.useState(false)
   const [canEditNumber, setCanEditNumber] = React.useState(false)
   const [currencyError, setCurrencyError] = React.useState<string | null>(null)
@@ -2064,8 +2118,9 @@ export default function SalesDocumentDetailPage({
     }),
   )
   const clearCustomerError = React.useCallback(() => setCustomerError(null), [])
-  const { data: currencyDictionary } = useCurrencyDictionary()
-  const scopeVersion = useOrganizationScopeVersion()
+  const { data: currencyDictionary } = useCurrencyDictionary(customersEnabled)
+  const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
+  const canSendQuote = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, 'sales.quotes.manage')
   const parseNumber = React.useCallback((value: unknown): number => {
     if (typeof value === 'number' && Number.isFinite(value)) return value
     if (typeof value === 'string' && value.trim().length) {
@@ -2186,6 +2241,7 @@ export default function SalesDocumentDetailPage({
 
   const loadCustomers = React.useCallback(
     async (query?: string) => {
+      if (!customersEnabled) return []
       setCustomerLoading(true)
       try {
         const params = new URLSearchParams({ page: '1', pageSize: '20' })
@@ -2215,7 +2271,7 @@ export default function SalesDocumentDetailPage({
         setCustomerLoading(false)
       }
     },
-    [t]
+    [customersEnabled, t]
   )
 
   const loadChannels = React.useCallback(
@@ -2408,6 +2464,7 @@ export default function SalesDocumentDetailPage({
 
   const fetchCustomerEmail = React.useCallback(
     async (id: string, kindHint?: 'person' | 'company'): Promise<string | null> => {
+      if (!customersEnabled) return null
       try {
         const kind = kindHint ?? customerOptions.find((item) => item.id === id)?.kind ?? null
         const endpoint = kind === 'company' ? '/api/customers/companies' : '/api/customers/people'
@@ -2430,7 +2487,7 @@ export default function SalesDocumentDetailPage({
         return null
       }
     },
-    [customerOptions],
+    [customerOptions, customersEnabled],
   )
 
   const ensureChannelOption = React.useCallback(
@@ -2742,15 +2799,13 @@ export default function SalesDocumentDetailPage({
       )
       const items = Array.isArray(response.result?.items) ? response.result.items : []
       const mapped: AdjustmentRowData[] = items
-        .map((item) => {
+        .map((item): AdjustmentRowData | null => {
           const id = typeof item.id === 'string' ? item.id : null
           if (!id) return null
-          const amountNet = parseNumber(
-            (item as any).amount_net ?? (item as any).amountNet ?? (item as any).amount_net_amount
-          )
-          const amountGross = parseNumber(
-            (item as any).amount_gross ?? (item as any).amountGross ?? (item as any).amount_gross_amount
-          )
+          const rawAmountNet = item.amount_net ?? item.amountNet ?? item.amount_net_amount
+          const rawAmountGross = item.amount_gross ?? item.amountGross ?? item.amount_gross_amount
+          const amountNet = parseNumber(rawAmountNet)
+          const amountGross = parseNumber(rawAmountGross)
           const rateRaw = parseNumber((item as any).rate)
           const kindValue =
             typeof item.kind === 'string' && item.kind.trim().length
@@ -2776,6 +2831,8 @@ export default function SalesDocumentDetailPage({
             rate: Number.isFinite(rateRaw) ? rateRaw : null,
             amountNet: Number.isFinite(amountNet) ? amountNet : null,
             amountGross: Number.isFinite(amountGross) ? amountGross : null,
+            amountNetExact: toExactAmount(rawAmountNet),
+            amountGrossExact: toExactAmount(rawAmountGross),
             currencyCode: currency,
             position:
               typeof item.position === 'number'
@@ -2853,12 +2910,6 @@ export default function SalesDocumentDetailPage({
       ),
     [statusOptions]
   )
-  const statusOptionsForEditor = React.useMemo(() => {
-    if (kind === 'order') {
-      return statusOptions.filter((option) => option.value !== 'sent')
-    }
-    return statusOptions
-  }, [kind, statusOptions])
   const number = record?.orderNumber ?? record?.quoteNumber ?? record?.id
   const numberEditorKey = `${record?.id ?? 'unknown'}:${number ?? ''}`
   const customerSnapshot = (record?.customerSnapshot ?? null) as CustomerSnapshot | null
@@ -2868,10 +2919,17 @@ export default function SalesDocumentDetailPage({
   const metadataEmail = readDocumentEmail(record?.metadata as Record<string, unknown> | null | undefined)
   const contactEmail = metadataEmail ?? resolveCustomerEmail(customerSnapshot) ?? record?.contactEmail ?? null
   const statusDisplay = record?.status ? statusDictionaryMap[record.status] ?? null : null
+  const quoteCanceled = isCancelledOrderStatus(record?.status)
   const previewAmount = formatMessageAmount(record?.grandTotalGrossAmount ?? null, record?.currencyCode ?? null, locale)
   const messagePreviewMetadata: Record<string, string> = {}
   if (includeAmountInMessageMetadata && previewAmount) {
-    messagePreviewMetadata[t('sales.documents.detail.totals.grandTotalGross')] = previewAmount
+    messagePreviewMetadata[
+      formatRecurringTotalLabel(
+        t('sales.documents.detail.totals.grandTotalGross', 'Grand total (gross)'),
+        record?.recurrence?.frequency,
+        t,
+      )
+    ] = previewAmount
   }
   const contactRecordId = customerSnapshot?.contact?.id ?? customerSnapshot?.customer?.id ?? record?.customerEntityId ?? null
   const resolveAdjustmentLabel = React.useCallback(
@@ -2889,26 +2947,26 @@ export default function SalesDocumentDetailPage({
 
   const totalsItems = React.useMemo(() => {
     if (!record) return []
-    const items: { key: string; label: string; amount: number | null | undefined; emphasize?: boolean }[] = [
+    const items: DocumentTotalItem[] = [
       {
         key: 'subtotalNetAmount',
         label: t('sales.documents.detail.totals.subtotalNet', 'Subtotal (net)'),
-        amount: record.subtotalNetAmount ?? null,
+        amount: record.subtotalNetAmountExact ?? record.subtotalNetAmount,
       },
       {
         key: 'subtotalGrossAmount',
         label: t('sales.documents.detail.totals.subtotalGross', 'Subtotal (gross)'),
-        amount: record.subtotalGrossAmount ?? null,
+        amount: record.subtotalGrossAmountExact ?? record.subtotalGrossAmount,
       },
       {
         key: 'discountTotalAmount',
         label: t('sales.documents.detail.totals.discountTotal', 'Discounts'),
-        amount: record.discountTotalAmount ?? null,
+        amount: record.discountTotalAmountExact ?? record.discountTotalAmount,
       },
       {
         key: 'taxTotalAmount',
         label: t('sales.documents.detail.totals.taxTotal', 'Tax total'),
-        amount: record.taxTotalAmount ?? null,
+        amount: record.taxTotalAmountExact ?? record.taxTotalAmount,
       },
     ]
     if (kind === 'order') {
@@ -2916,17 +2974,17 @@ export default function SalesDocumentDetailPage({
         {
           key: 'shippingNetAmount',
           label: t('sales.documents.detail.totals.shippingNet', 'Shipping (net)'),
-          amount: record.shippingNetAmount ?? null,
+          amount: record.shippingNetAmountExact ?? record.shippingNetAmount,
         },
         {
           key: 'shippingGrossAmount',
           label: t('sales.documents.detail.totals.shippingGross', 'Shipping (gross)'),
-          amount: record.shippingGrossAmount ?? null,
+          amount: record.shippingGrossAmountExact ?? record.shippingGrossAmount,
         },
         {
           key: 'surchargeTotalAmount',
           label: t('sales.documents.detail.totals.surchargeTotal', 'Surcharges'),
-          amount: record.surchargeTotalAmount ?? null,
+          amount: record.surchargeTotalAmountExact ?? record.surchargeTotalAmount,
         }
       )
     }
@@ -2935,21 +2993,25 @@ export default function SalesDocumentDetailPage({
         items.push({
           key: `adjustment-${adj.id}`,
           label: resolveAdjustmentLabel(adj),
-          amount: adj.amountGross ?? adj.amountNet ?? null,
+          amount: adj.amountGrossExact ?? adj.amountGross ?? adj.amountNetExact ?? adj.amountNet,
         })
       })
     }
     items.push(
       {
         key: 'grandTotalNetAmount',
-        label: t('sales.documents.detail.totals.grandTotalNet', 'Grand total (net)'),
-        amount: record.grandTotalNetAmount ?? null,
+        label: formatRecurringTotalLabel(
+          t('sales.documents.detail.totals.grandTotalNet', 'Grand total (net)'), record.recurrence?.frequency, t,
+        ),
+        amount: record.grandTotalNetAmountExact ?? record.grandTotalNetAmount,
         emphasize: true,
       },
       {
         key: 'grandTotalGrossAmount',
-        label: t('sales.documents.detail.totals.grandTotalGross', 'Grand total (gross)'),
-        amount: record.grandTotalGrossAmount ?? null,
+        label: formatRecurringTotalLabel(
+          t('sales.documents.detail.totals.grandTotalGross', 'Grand total (gross)'), record.recurrence?.frequency, t,
+        ),
+        amount: record.grandTotalGrossAmountExact ?? record.grandTotalGrossAmount,
         emphasize: true,
       }
     )
@@ -2958,41 +3020,23 @@ export default function SalesDocumentDetailPage({
         {
           key: 'paidTotalAmount',
           label: t('sales.documents.detail.totals.paidTotal', 'Paid'),
-          amount: record.paidTotalAmount ?? null,
+          amount: record.paidTotalAmountExact ?? record.paidTotalAmount,
         },
         {
           key: 'refundedTotalAmount',
           label: t('sales.documents.detail.totals.refundedTotal', 'Refunded'),
-          amount: record.refundedTotalAmount ?? null,
+          amount: record.refundedTotalAmountExact ?? record.refundedTotalAmount,
         },
         {
           key: 'outstandingAmount',
           label: t('sales.documents.detail.totals.outstandingTotal', 'Outstanding'),
-          amount: record.outstandingAmount ?? null,
+          amount: record.outstandingAmountExact ?? record.outstandingAmount,
           emphasize: true,
         }
       )
     }
     return items
-  }, [
-    kind,
-    record,
-    record?.discountTotalAmount,
-    record?.grandTotalGrossAmount,
-    record?.grandTotalNetAmount,
-    record?.outstandingAmount,
-    record?.paidTotalAmount,
-    record?.refundedTotalAmount,
-    record?.shippingGrossAmount,
-    record?.shippingNetAmount,
-    record?.surchargeTotalAmount,
-    record?.subtotalGrossAmount,
-    record?.subtotalNetAmount,
-    record?.taxTotalAmount,
-    adjustmentRows,
-    resolveAdjustmentLabel,
-    t,
-  ])
+  }, [kind, record, adjustmentRows, resolveAdjustmentLabel, t])
   const guardAllows = (list: string[] | null | undefined, status: string | null | undefined) => {
     if (list === null || list === undefined) return true
     if (list.length === 0) return false
@@ -3161,7 +3205,7 @@ export default function SalesDocumentDetailPage({
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
         return savedCode
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message = err instanceof Error && err.message ? err.message : t('sales.documents.detail.updateError', 'Failed to update document.')
         flash(message, 'error')
         throw err
@@ -3190,7 +3234,7 @@ export default function SalesDocumentDetailPage({
         setRecord((prev) => (prev ? { ...prev, placedAt: savedPlacedAt } : prev))
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -3224,7 +3268,7 @@ export default function SalesDocumentDetailPage({
         setRecord((prev) => (prev ? { ...prev, expectedDeliveryAt: savedExpectedDelivery } : prev))
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -3251,7 +3295,7 @@ export default function SalesDocumentDetailPage({
         setRecord((prev) => (prev ? { ...prev, comment: savedComment } : prev))
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -3278,7 +3322,7 @@ export default function SalesDocumentDetailPage({
         setRecord((prev) => (prev ? { ...prev, externalReference: savedExternalReference } : prev))
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -3305,7 +3349,7 @@ export default function SalesDocumentDetailPage({
         setRecord((prev) => (prev ? { ...prev, customerReference: savedCustomerReference } : prev))
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -3368,7 +3412,7 @@ export default function SalesDocumentDetailPage({
         })
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -3393,7 +3437,7 @@ export default function SalesDocumentDetailPage({
         }
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -3443,7 +3487,7 @@ export default function SalesDocumentDetailPage({
         emitSalesDocumentTotalsRefresh({ documentId: record.id, kind })
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -3501,7 +3545,7 @@ export default function SalesDocumentDetailPage({
         emitSalesDocumentTotalsRefresh({ documentId: record.id, kind })
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -3538,7 +3582,7 @@ export default function SalesDocumentDetailPage({
         }
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -3564,8 +3608,15 @@ export default function SalesDocumentDetailPage({
           !!record.shippingAddressId ||
           !!record.billingAddressId ||
           !!record.shippingAddressSnapshot ||
-          !!record.billingAddressSnapshot
+          !!record.billingAddressSnapshot ||
+          !!record.shippingAddressCustomValues ||
+          !!record.billingAddressCustomValues
         if (hasAddresses) {
+          if (addressGuardMessage) {
+            setCustomerError(addressGuardMessage)
+            flash(addressGuardMessage, 'error')
+            throw new Error(addressGuardMessage)
+          }
           const confirmed = await confirm({
             title: t(
               'sales.documents.detail.customerChangeConfirm',
@@ -3613,12 +3664,14 @@ export default function SalesDocumentDetailPage({
                 billingAddressId: changedCustomer ? null : prev.billingAddressId ?? null,
                 shippingAddressSnapshot: changedCustomer ? null : prev.shippingAddressSnapshot ?? null,
                 billingAddressSnapshot: changedCustomer ? null : prev.billingAddressSnapshot ?? null,
+                shippingAddressCustomValues: changedCustomer ? null : prev.shippingAddressCustomValues,
+                billingAddressCustomValues: changedCustomer ? null : prev.billingAddressCustomValues,
               }
             : prev
         )
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -3630,7 +3683,7 @@ export default function SalesDocumentDetailPage({
         setCustomerSaving(false)
       }
     },
-    [customerOptions, record, t, updateDocument]
+    [addressGuardMessage, confirm, customerGuardMessage, customerOptions, record, t, updateDocument]
   )
 
   const handleUpdateCustomerSnapshot = React.useCallback(
@@ -3679,7 +3732,7 @@ export default function SalesDocumentDetailPage({
         )
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -3729,7 +3782,7 @@ export default function SalesDocumentDetailPage({
       setNumberEditing(false)
       flash(t('sales.documents.detail.numberGenerated', 'New number generated.'), 'success')
     } catch (err) {
-      if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+      if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
       const message =
         err instanceof Error && err.message
           ? err.message
@@ -3773,7 +3826,7 @@ export default function SalesDocumentDetailPage({
         )
         flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       } catch (err) {
-        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) return
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -3786,7 +3839,7 @@ export default function SalesDocumentDetailPage({
   )
 
   const handleConvert = React.useCallback(async () => {
-    if (!record || kind !== 'quote') return
+    if (!record || kind !== 'quote' || isCancelledOrderStatus(record.status)) return
     setConverting(true)
     try {
       const orderId = await runMutation({
@@ -3819,45 +3872,43 @@ export default function SalesDocumentDetailPage({
     }
   }, [detailInjectionContext, kind, record, router, runMutation, t])
 
-  const handleSendQuote = React.useCallback(async () => {
-    if (!record || kind !== 'quote') return
-    const committedCc = commitPendingCc(sendCc, sendCcDraft)
-    if (!committedCc.ok) {
-      setSendCcError(
-        committedCc.reason === 'limit'
-          ? t('sales.quotes.send.ccLimit', 'You can send copies to up to {limit} addresses', { limit: QUOTE_SEND_CC_LIMIT })
-          : t('sales.quotes.send.ccInvalid', 'Enter a valid e-mail address'),
-      )
-      return
-    }
-    const cc = committedCc.cc
-    setSendCc(cc)
-    setSendCcDraft('')
-    setSendCcError(null)
+  const handleSendQuote = React.useCallback(async (cc: string[]) => {
+    if (!record || kind !== 'quote' || !canSendQuote) return
     setSending(true)
     try {
       await runMutationWithContext(async () => {
-        await apiCallOrThrow('/api/sales/quotes/send', {
+        const call = await apiCall<{ quoteSent?: boolean }>('/api/sales/quotes/send', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             ...buildOptimisticLockHeader(record.updatedAt),
           },
           body: JSON.stringify({ quoteId: record.id, validForDays, cc }),
-        }, { errorMessage: t('sales.quotes.send.failed', 'Failed to send quote.') })
-        flash(t('sales.quotes.send.success', 'Quote sent.'), 'success')
+        })
+        if (!call.ok && call.result?.quoteSent !== true) {
+          await raiseCrudError(call.response, t('sales.quotes.send.failed', 'Failed to send quote.'))
+        }
+        if (call.ok) {
+          flash(t('sales.quotes.send.success', 'Quote sent.'), 'success')
+        } else {
+          flash(t('sales.quotes.send.emailFailed', 'Quote marked as sent, but the email could not be delivered.'), 'error')
+        }
         setSendOpen(false)
-        const updated = await fetchDocumentByKind(record.id, 'quote')
-        if (updated) setRecord(updated)
+        setReloadKey((prev) => prev + 1)
       }, { quoteId: record.id, validForDays, cc })
     } catch (err) {
       logger.error('sales.quotes.send', { err })
+      try {
+        reportTelemetryError(err, { module: 'sales', code: 'sales.quote_send_failed' })
+      } catch (reportFailure) {
+        logger.warn('sales.quotes.send.reportFailed', { err: reportFailure })
+      }
       handleQuoteActionError(err, t, () => setReloadKey((prev) => prev + 1),
         t('sales.quotes.send.failed', 'Failed to send quote.'))
     } finally {
       setSending(false)
     }
-  }, [fetchDocumentByKind, kind, record, runMutationWithContext, sendCc, sendCcDraft, t, validForDays])
+  }, [canSendQuote, kind, record, runMutationWithContext, t, validForDays])
 
   const handleSwitchToComputedAmounts = React.useCallback(async () => {
     if (!record || kind !== 'order') return
@@ -3885,7 +3936,7 @@ export default function SalesDocumentDetailPage({
     } catch (err) {
       logger.error('sales.documents.amounts.switchToComputed', { err })
       try {
-        getTelemetryRuntime()?.reportError(err, {
+        reportTelemetryError(err, {
           module: 'sales',
           code: 'sales.amounts_switch_to_computed_failed',
           attributes: { orderId: record.id },
@@ -4064,10 +4115,10 @@ export default function SalesDocumentDetailPage({
         render: () => (
           <SectionCard title={t('sales.documents.detail.timestamps', 'Timestamps')} muted>
             <p className="text-sm text-muted-foreground">
-              {t('sales.documents.detail.created', 'Created')}: {formatDisplayDateTime(record?.createdAt, locale) ?? '—'}
+              {t('sales.documents.detail.created', 'Created')}: {formatDisplayDateTime(record?.createdAt, locale, dateLocaleSettings) ?? '—'}
             </p>
             <p className="text-sm text-muted-foreground">
-              {t('sales.documents.detail.updated', 'Updated')}: {formatDisplayDateTime(record?.updatedAt, locale) ?? '—'}
+              {t('sales.documents.detail.updated', 'Updated')}: {formatDisplayDateTime(record?.updatedAt, locale, dateLocaleSettings) ?? '—'}
             </p>
           </SectionCard>
         ),
@@ -4100,6 +4151,7 @@ export default function SalesDocumentDetailPage({
     shippingMethodOptions,
     t,
     locale,
+    dateLocaleSettings,
     kind,
     saveShortcutLabel,
   ])
@@ -4146,7 +4198,6 @@ export default function SalesDocumentDetailPage({
     []
   )
 
-  const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
   const canComposeMessages = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, 'messages.compose')
 
   const tabInjectionSpotId = React.useMemo(
@@ -4385,8 +4436,13 @@ export default function SalesDocumentDetailPage({
           billingAddressId={record.billingAddressId ?? null}
           shippingAddressSnapshot={shippingSnapshot ?? null}
           billingAddressSnapshot={billingSnapshot ?? null}
+          shippingAddressCustomValues={record.shippingAddressCustomValues}
+          billingAddressCustomValues={record.billingAddressCustomValues}
+          updatedAt={record.updatedAt}
           lockedReason={addressGuardMessage}
+          documentUpdatedAt={record.updatedAt ?? null}
           onUpdated={(patch) => setRecord((prev) => (prev ? { ...prev, ...patch } : prev))}
+          onReload={() => setReloadKey((previous) => previous + 1)}
         />
       )
     }
@@ -4400,6 +4456,8 @@ export default function SalesDocumentDetailPage({
           kind={kind}
           currencyCode={record.currencyCode ?? null}
           documentUpdatedAt={record.updatedAt}
+          customerId={record.customerEntityId ?? null}
+          channelId={record.channelId ?? null}
           organizationId={(record as any)?.organizationId ?? (record as any)?.organization_id ?? null}
           tenantId={(record as any)?.tenantId ?? (record as any)?.tenant_id ?? null}
           onActionChange={handleSectionActionChange}
@@ -4429,6 +4487,7 @@ export default function SalesDocumentDetailPage({
             shippingAddressSnapshot={shippingSnapshot ?? null}
             onActionChange={handleSectionActionChange}
             onAddComment={appendShipmentComment}
+            onDocumentChanged={refreshDocumentTotals}
           />
           <InjectionSpot
             spotId={extensionPoints.hosts.orderShipping.spotId}
@@ -4449,6 +4508,7 @@ export default function SalesDocumentDetailPage({
           orderId={record.id}
           currencyCode={record.currencyCode ?? null}
           documentUpdatedAt={record.updatedAt}
+          recurrenceLocked={Boolean(record.recurrence?.locked)}
         />
       )
     }
@@ -4832,9 +4892,9 @@ export default function SalesDocumentDetailPage({
             </Badge>
           ) : undefined}
           menuActions={kind === 'quote' ? ([
-            { id: 'convert', label: t('sales.documents.detail.convertToOrder', 'Convert to order'), icon: ArrowRightLeft, onSelect: () => void handleConvert(), disabled: converting, loading: converting },
-            { id: 'send', label: t('sales.quotes.send.action', 'Send to customer'), icon: Send, onSelect: () => { setValidForDays(resolveDefaultValidForDays(record.validUntil)); setSendCc(resolveStoredCc(record.metadata)); setSendCcDraft(''); setSendCcError(null); setSendOpen(true) }, disabled: !contactEmail || sending, loading: sending },
-          ] satisfies ActionItem[]) : undefined}
+            { id: 'convert', label: t('sales.documents.detail.convertToOrder', 'Convert to order'), icon: ArrowRightLeft, onSelect: () => void handleConvert(), disabled: converting || quoteCanceled, loading: converting },
+            { id: 'send', label: t('sales.quotes.send.action', 'Send to customer'), icon: Send, onSelect: () => { void openSendDialog() }, disabled: !contactEmail || sending || loadingSendDefaults, loading: sending || loadingSendDefaults },
+          ] satisfies ActionItem[]).filter((action) => action.id !== 'send' || canSendQuote) : undefined}
           onDelete={() => void handleDelete()}
           isDeleting={deleting}
           deleteLabel={t('sales.documents.detail.delete', 'Delete')}
@@ -4845,10 +4905,11 @@ export default function SalesDocumentDetailPage({
           data={record}
           onDataChange={setRecord}
         />
-        <div className="grid gap-4 md:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
           <div className="md:col-span-3">
             <CustomerInlineEditor
               label={t('sales.documents.detail.customer', 'Customer')}
+              customersEnabled={customersEnabled}
               customerId={record.customerEntityId ?? null}
               customerName={customerName}
               customerEmail={contactEmail ?? null}
@@ -4870,9 +4931,9 @@ export default function SalesDocumentDetailPage({
             label={t('sales.documents.detail.date', 'Date')}
             // Two readings on purpose. `placedAt` is settable from this date input, so it is
             // stored as UTC midnight and must be read back in UTC or the field flips a day west
-            // of UTC. `createdAt` is only ever stamped from a clock — a real instant, whose local
-            // day is the one to show.
-            value={toUtcDateInputValue(record?.placedAt) ?? toDateInputValue(record?.createdAt)}
+            // of UTC. `createdAt` is only ever stamped from a clock — a real instant, whose day
+            // in the active display time zone matches "Created" below.
+            value={toUtcDateInputValue(record?.placedAt) ?? toDateInputValue(record?.createdAt, dateLocaleSettings.timeZone)}
             emptyLabel={t('sales.documents.detail.empty', 'Not set')}
             onSave={handleUpdatePlacedAt}
             inputType="date"
@@ -4881,13 +4942,13 @@ export default function SalesDocumentDetailPage({
             saveLabel={t('customers.people.detail.inline.saveShortcut')}
             renderDisplay={({ value, emptyLabel }) => (
               <span className="text-sm text-muted-foreground">
-                {formatDisplayDate(value, locale) ?? emptyLabel}
+                {formatDisplayDate(value, locale, dateLocaleSettings) ?? emptyLabel}
               </span>
             )}
           />
         </div>
 
-        <div className="grid gap-4 md:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
           {summaryCards.map((card) => {
             if (card.key === 'email') {
               return (
@@ -4900,6 +4961,7 @@ export default function SalesDocumentDetailPage({
                   onSave={handleUpdateContactEmail}
                   renderDisplay={renderEmailDisplay}
                   recordId={contactRecordId}
+                  customersEnabled={customersEnabled}
                 />
               )
             }
@@ -4922,10 +4984,11 @@ export default function SalesDocumentDetailPage({
               return (
                 <StatusInlineEditor
                   key={card.key}
+                  kind={kind}
                   label={card.title}
                   value={card.value}
                   emptyLabel={card.emptyLabel ?? t('sales.documents.detail.empty', 'Not set')}
-                  options={statusOptionsForEditor}
+                  options={statusOptions}
                   onSave={handleUpdateStatus}
                   onLoadOptions={loadStatuses}
                   labels={statusLabels}
@@ -4967,6 +5030,7 @@ export default function SalesDocumentDetailPage({
                   emptyLabel={card.emptyLabel ?? t('sales.documents.detail.empty', 'Not set')}
                   options={currencyOptions}
                   labels={currencyLabels}
+                  dictionaryEnabled={customersEnabled}
                   error={currencyError}
                   onClearError={() => setCurrencyError(null)}
                   locked={currencyLocked}
@@ -5118,80 +5182,17 @@ export default function SalesDocumentDetailPage({
         </div>
       </PageBody>
 
-      <Dialog open={sendOpen} onOpenChange={setSendOpen}>
-        <DialogContent
-          onKeyDownCapture={(event) => {
-            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault()
-              event.stopPropagation()
-              if (!sending) void handleSendQuote()
-            }
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              setSendOpen(false)
-            }
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>{t('sales.quotes.send.title', 'Send quote to customer')}</DialogTitle>
-            <DialogDescription>
-              {t('sales.quotes.send.description', 'Email will be sent to:')} {contactEmail ?? t('sales.quotes.send.noEmail', 'No email')}
-              <span className="mt-1 block">
-                {t('sales.quotes.send.ccHint', 'Each copy is sent as a separate email. Only the main recipient gets the link to accept the quote.')}
-              </span>
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2">
-            <Label htmlFor={sendCcFieldId}>{t('sales.quotes.send.cc', 'Send a copy to')}</Label>
-            <TagInput
-              id={sendCcFieldId}
-              value={sendCc}
-              onChange={(next) => {
-                setSendCc(next)
-                setSendCcError(null)
-              }}
-              inputValue={sendCcDraft}
-              onInputValueChange={(text) => {
-                setSendCcDraft(text)
-                setSendCcError(null)
-              }}
-              maxTags={QUOTE_SEND_CC_LIMIT}
-              disabled={sending}
-              aria-invalid={sendCcError ? true : undefined}
-              placeholder={t('sales.quotes.send.ccPlaceholder', 'Add an e-mail and press Enter')}
-              validate={(tag) => (isQuoteCcAddress(tag) ? true : t('sales.quotes.send.ccInvalid', 'Enter a valid e-mail address'))}
-              removeTagLabel={(tag) => t('sales.quotes.send.ccRemove', 'Remove {email}', { email: tag })}
-            />
-            {sendCcError ? (
-              <p className="text-xs text-status-error-text" role="alert">
-                {sendCcError}
-              </p>
-            ) : null}
-          </div>
-          <div className="space-y-2">
-            <label className="text-sm font-medium">{t('sales.quotes.send.validForDays', 'Valid for (days)')}</label>
-            <Input
-              type="number"
-              min={1}
-              max={365}
-              value={validForDays}
-              onChange={(e) => setValidForDays(Number(e.target.value || 14))}
-              disabled={sending}
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="secondary" onClick={() => setSendOpen(false)} disabled={sending}>
-              {t('sales.quotes.send.cancel', 'Cancel')}
-            </Button>
-            <Button onClick={() => void handleSendQuote()} disabled={sending || !contactEmail}>
-              {sending ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
-              {t('sales.quotes.send.submit', 'Send quote')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <QuoteSendDialog
+        open={canSendQuote && sendOpen}
+        onOpenChange={setSendOpen}
+        initialCc={resolveStoredCc(record.metadata)}
+        contactEmail={contactEmail}
+        sending={sending}
+        validForDays={validForDays}
+        defaultQuoteValidityDays={defaultQuoteValidityDays}
+        setValidForDays={setValidForDays}
+        onSend={handleSendQuote}
+      />
       {ConfirmDialogElement}
     </Page>
   )
