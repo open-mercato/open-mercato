@@ -26,11 +26,13 @@ type SubmittedUserValues = {
   isConfirmed?: boolean
 }
 
+type CapturedCrudFormProps = {
+  fields?: CapturedField[]
+  onSubmit?: (values: SubmittedUserValues) => Promise<void>
+}
+
 const crudFormPropsCapture: {
-  current: {
-    fields?: CapturedField[]
-    onSubmit?: (values: SubmittedUserValues) => Promise<void>
-  } | null
+  current: CapturedCrudFormProps | null
 } = { current: null }
 const apiCallMock = jest.fn()
 const updateCrudMock = jest.fn()
@@ -49,7 +51,7 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
-  CrudForm: (props: Record<string, any>) => {
+  CrudForm: (props: CapturedCrudFormProps) => {
     crudFormPropsCapture.current = props
     return <div>form</div>
   },
