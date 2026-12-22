@@ -434,12 +434,8 @@ export function CalendarEventEditor({
 
   // CrudForm reads initialValues once, so every dialog open gets a fresh form
   // instance keyed by the open sequence + edited record.
-  const [openSeq, setOpenSeq] = React.useState(0)
-  const wasOpenRef = React.useRef(false)
-  React.useEffect(() => {
-    if (open && !wasOpenRef.current) setOpenSeq((seq) => seq + 1)
-    wasOpenRef.current = open
-  }, [open])
+  const [{ open: wasOpen, openSeq }, setOpening] = React.useState({ open, openSeq: 0 })
+  if (open !== wasOpen) setOpening({ open, openSeq: open ? openSeq + 1 : openSeq })
 
   // The type a new event starts with is decided once per dialog opening, from the first
   // catalog that opening can display. The catalog revalidates in the background while the
@@ -462,24 +458,32 @@ export function CalendarEventEditor({
   }
   const autoSelectedCreateType = isEdit ? null : createTypeForThisOpening
   const formKey = `${mode}:${item?.id ?? 'new'}:${openSeq}:${autoSelectedCreateType?.key ?? 'default'}`
-  const labelScopeKey = JSON.stringify([formKey, activeOrgId, item?.entityId, item?.dealId, item?.ownerUserId])
+  const labelScopeKey = JSON.stringify([formKey, activeOrgId])
   const [resolvedLabels, setResolvedLabels] = React.useState<{
     scopeKey: string
-    values: Partial<EditorFormState>
+    relatedTo?: EditorFormState['relatedTo']
+    deal?: { id: string; label: string }
+    assignee?: { id: string; name: string }
   } | null>(null)
-  const updateInitialLabels = React.useCallback((patch: Partial<EditorFormState>) => {
+  const updateInitialLabels = React.useCallback((patch: Partial<EditorFormState>, id: string) => {
     setResolvedLabels((previous) => ({
+      ...(previous?.scopeKey === labelScopeKey ? previous : {}),
       scopeKey: labelScopeKey,
-      values: { ...(previous?.scopeKey === labelScopeKey ? previous.values : {}), ...patch },
+      ...(patch.relatedTo && { relatedTo: patch.relatedTo }),
+      ...(patch.dealLabel && { deal: { id, label: patch.dealLabel } }),
+      ...(patch.assigneeName && { assignee: { id, name: patch.assigneeName } }),
     }))
   }, [labelScopeKey])
 
   const initialValues = React.useMemo<Record<string, unknown>>(() => {
     if (isEdit && item) {
+      const labels = resolvedLabels?.scopeKey === labelScopeKey ? resolvedLabels : null
       return {
         ...parseItemToFormState(item),
         ...customFieldInitialValues(item),
-        ...(resolvedLabels?.scopeKey === labelScopeKey ? resolvedLabels.values : {}),
+        ...(labels?.relatedTo && labels.relatedTo.id === item.entityId && { relatedTo: labels.relatedTo }),
+        ...(labels?.deal && labels.deal.id === item.dealId && { dealLabel: labels.deal.label }),
+        ...(labels?.assignee && labels.assignee.id === item.ownerUserId && { assigneeName: labels.assignee.name }),
         id: item.id,
         updatedAt: item.updatedAt ?? undefined,
       }

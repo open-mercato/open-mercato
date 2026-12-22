@@ -216,5 +216,10 @@ export async function notifyStaffOfCreatedOrder(ctx: CommandRuntimeContext, orde
     }
   } catch (err) {
     logger.error('sales order staff notification failed', { err, orderId: order.id })
+    reportTelemetryError(err, {
+      module: 'sales',
+      code: 'sales.order_created_notification_failed',
+      attributes: { orderId: order.id },
+    })
   }
 }

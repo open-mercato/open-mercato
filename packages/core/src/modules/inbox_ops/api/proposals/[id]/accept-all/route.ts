@@ -43,7 +43,7 @@ export async function POST(req: Request) {
     }
 
     const entities = resolveCrossModuleEntities(ctx.container)
-    const { results, stoppedOnFailure } = await acceptAllActions(
+    const { results, stoppedOnFailure, untouched, skipped } = await acceptAllActions(
       proposal.id,
       toExecutionContext(ctx, entities),
     )
@@ -56,7 +56,7 @@ export async function POST(req: Request) {
     const cache = resolveCache(ctx.container)
     await runWithCacheTenant(ctx.tenantId, () => invalidateCountsCache(cache, ctx.tenantId))
 
-    return NextResponse.json({ ok: !stoppedOnFailure, succeeded, failed, stoppedOnFailure, results })
+    return NextResponse.json({ ok: !stoppedOnFailure, succeeded, failed, untouched, skipped, stoppedOnFailure, results })
   } catch (err) {
     return handleRouteError(err, 'accept all actions')
   }
