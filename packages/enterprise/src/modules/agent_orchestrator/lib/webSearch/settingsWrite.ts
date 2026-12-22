@@ -9,6 +9,7 @@ import {
   SECRET_PLACEHOLDER,
   searchPolicySchema,
   unmaskSecrets,
+  type AdapterModuleRegistry,
   type AdapterRegistryEntry,
   type OptionField,
 } from '@open-mercato/web-research'
@@ -18,12 +19,58 @@ import { adapterSecretFields, encryptAdapterSecrets, type AdapterSecretFields } 
 
 const CREDENTIAL_FIELD_WORD = /(^|_)(api_?key|key|token|secret|password|passwd|credential)s?(_|$)/
 
-export function loadWebSearchRegistry(container: AwilixContainer) {
+export type WebSearchRegistryState = {
+  readonly registry: AdapterModuleRegistry
+  readonly missing: boolean
+}
+
+export function resolveWebSearchRegistryState(container: AwilixContainer): WebSearchRegistryState {
   try {
-    return resolveAdapterModules((container.resolve('webResearchAdapterEntries') as AdapterRegistryEntry[]) ?? [])
+    const entries = container.resolve('webResearchAdapterEntries') as AdapterRegistryEntry[] | undefined
+    return { registry: resolveAdapterModules(entries ?? []), missing: false }
   } catch {
-    return resolveAdapterModules([])
+    return { registry: resolveAdapterModules([]), missing: true }
   }
+}
+
+export function loadWebSearchRegistry(container: AwilixContainer) {
+  return resolveWebSearchRegistryState(container).registry
+}
+
+/**
+ * Refuses a write or undo that would silently erase stored adapter options
+ * because the adapter registry is unavailable in this container or an adapter
+ * with stored options failed to load (`registry.rejected`).
+ */
+export async function assertStoredAdapterOptionsSafeToMutate(
+  rawStoredAdapterOptions: unknown,
+  registryState: WebSearchRegistryState,
+): Promise<void> {
+  const storedRecord = asRecord(rawStoredAdapterOptions)
+  if (!storedRecord) return
+  const storedIds = Object.keys(storedRecord)
+  if (storedIds.length === 0) return
+
+  const loadedIds = new Set(registryState.registry.loaded.map((entry) => entry.module.id))
+  const hasUnloadedStoredAdapter = storedIds.some((id) => !loadedIds.has(id))
+  if (!hasUnloadedStoredAdapter) return
+
+  // `resolveAdapterModules` records `id: null` for malformed or version-mismatched
+  // descriptors, so any rejection alongside an unloaded stored adapter means we
+  // cannot distinguish an intentionally uninstalled adapter from a failed load.
+  const blockedByRegistry =
+    registryState.missing ||
+    registryState.registry.loaded.length === 0 ||
+    registryState.registry.rejected.length > 0
+  if (!blockedByRegistry) return
+
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(503, {
+    error: translate(
+      'agent_orchestrator.webSearch.errors.adapterRegistryUnavailable',
+      'Web-search adapter registry is unavailable or incomplete, so stored adapter settings cannot be updated safely.',
+    ),
+  })
 }
 
 /**
@@ -102,7 +149,7 @@ export function restoreRedactedWebSearchSecrets(
     const next: Record<string, unknown> = {}
     for (const [name, fieldValue] of Object.entries(options)) {
       if (fieldValue !== SECRET_PLACEHOLDER) next[name] = fieldValue
-      else if (name in live) next[name] = live[name]
+      else if (Object.hasOwn(live, name)) next[name] = live[name]
     }
     restored[adapterId] = describedFields
       ? filterDescribedOptions(next, describedFields[adapterId])
@@ -165,8 +212,10 @@ export async function mergeWebSearchSettingsPatch(input: {
   patch: StoredWebSearchSettingsPatch
 }): Promise<MergedWebSearchSettings> {
   const { container, tenantId, stored, source, patch } = input
+  const registryState = resolveWebSearchRegistryState(container)
+  await assertStoredAdapterOptionsSafeToMutate(stored?.adapterOptions, registryState)
   const current = await resolveWebSearchSettingsFromStored(container, tenantId, stored, source)
-  const registry = loadWebSearchRegistry(container)
+  const { registry } = registryState
   const fieldsByAdapter = new Map<string, readonly OptionField[]>(
     registry.loaded.map((entry) => [entry.module.id, describeOptionsSchema(entry.module)]),
   )
@@ -253,6 +302,15 @@ export async function mergeWebSearchSettingsPatch(input: {
       ),
     })
   }
+  const rawStoredOptions = asRecord(stored?.adapterOptions) ?? {}
+  const removedUninstalledCredential = Object.entries(rawStoredOptions).some(([adapterId, rawOptions]) => {
+    if (fieldsByAdapter.has(adapterId)) return false
+    const options = asRecord(rawOptions)
+    if (!options) return false
+    return Object.entries(options).some(
+      ([name, value]) => isSecretField(secretFields, adapterId, name) && typeof value === 'string' && value.length > 0,
+    )
+  })
   return {
     value: {
       ...(storedPolicy.success ? storedPolicy.data : {}),
@@ -261,6 +319,7 @@ export async function mergeWebSearchSettingsPatch(input: {
       adapterOptions: sealed.adapterOptions,
     },
     encrypted: sealed.encrypted,
-    credentialsChanged: credentialsDiffer(current.adapterOptions, adapterOptions, secretFields),
+    credentialsChanged:
+      removedUninstalledCredential || credentialsDiffer(current.adapterOptions, adapterOptions, secretFields),
   }
 }

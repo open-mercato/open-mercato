@@ -27,9 +27,11 @@ import {
   runWithAdapterSecretWritePin,
 } from '../lib/webSearch/secretStorage'
 import {
+  assertStoredAdapterOptionsSafeToMutate,
   mergeWebSearchSettingsPatch,
   redactWebSearchPatch,
   redactWebSearchSecrets,
+  resolveWebSearchRegistryState,
   restoreRedactedWebSearchSecrets,
 } from '../lib/webSearch/settingsWrite'
 
@@ -235,6 +237,9 @@ export const updateWebSearchSettingsCommand: CommandHandler<
     if (!payload?.tenantId) return
     assertTenantMatchesActor(ctx, payload.tenantId)
     if (payload.credentialsChanged !== false) await refuseCredentialUndo()
+    const registryState = resolveWebSearchRegistryState(ctx.container)
+    const beforeAdapterOptions = isStoredDocument(payload.before) ? payload.before.adapterOptions : undefined
+    await assertStoredAdapterOptionsSafeToMutate(beforeAdapterOptions, registryState)
     const fields = adapterSecretFields(ctx.container)
     const describedFields = describeInstalledAdapterFields(ctx.container)
     await undoTenantConfigAtomically({

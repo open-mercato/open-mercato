@@ -2530,6 +2530,7 @@
   "agent_orchestrator.webSearch.activity.stage.merging": "Ergebnisse werden zusammengeführt",
   "agent_orchestrator.webSearch.activity.stage.reading": "Seiten werden gelesen",
   "agent_orchestrator.webSearch.activity.title": "Websuche",
+  "agent_orchestrator.webSearch.errors.adapterRegistryUnavailable": "Die Websuche-Adapterregistrierung ist nicht verfügbar oder unvollständig, daher können gespeicherte Adaptereinstellungen nicht sicher aktualisiert werden.",
   "agent_orchestrator.webSearch.errors.credentialUndoUnavailable": "Diese Änderung hat einen Adapterschlüssel ersetzt und kann nicht rückgängig gemacht werden. Speichern Sie stattdessen die vorherigen Einstellungen erneut.",
   "agent_orchestrator.webSearch.errors.reenterCredentials": "Geben Sie die Zugangsdaten erneut ein, wenn Sie eine Adapter-URL ändern.",
   "agent_orchestrator.webSearch.errors.unknownAdapterOptions": "Optionen können für den unbekannten Adapter „{adapter}“ nicht konfiguriert werden.",

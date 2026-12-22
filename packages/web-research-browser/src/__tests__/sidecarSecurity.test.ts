@@ -79,6 +79,7 @@ describe('sidecar spawn security (#13870)', () => {
       PLAYWRIGHT_BROWSERS_PATH: '/ms-playwright',
       OM_WEB_RESEARCH_BROWSER_NO_SANDBOX: '1',
     })
+    expect(Object.isFrozen(SIDECAR_ENV_ALLOWLIST)).toBe(true)
     for (const forbidden of [
       'DATABASE_URL',
       'JWT_SECRET',

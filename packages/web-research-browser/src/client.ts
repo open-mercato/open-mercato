@@ -46,7 +46,7 @@ const STDERR_RING = 24
  * keys, and `NODE_OPTIONS`/loader-injection variables must never enter its
  * environment.
  */
-export const SIDECAR_ENV_ALLOWLIST: readonly string[] = [
+export const SIDECAR_ENV_ALLOWLIST: readonly string[] = Object.freeze([
   'PATH',
   'HOME',
   'USER',
@@ -75,15 +75,17 @@ export const SIDECAR_ENV_ALLOWLIST: readonly string[] = [
   'PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH',
   'OM_WEB_RESEARCH_BROWSER_NO_SANDBOX',
   'OM_WEB_RESEARCH_BROWSER_FILTER_SUBRESOURCES',
-]
+])
 
-export function buildSidecarEnv(sourceEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {}
+export function buildSidecarEnv(
+  sourceEnv: Readonly<Record<string, string | undefined>> = process.env,
+): NodeJS.ProcessEnv {
+  const env: Record<string, string> = {}
   for (const key of SIDECAR_ENV_ALLOWLIST) {
     const value = sourceEnv[key]
     if (value !== undefined) env[key] = value
   }
-  return env
+  return env as NodeJS.ProcessEnv
 }
 
 export function resolveSidecarPath(): string {

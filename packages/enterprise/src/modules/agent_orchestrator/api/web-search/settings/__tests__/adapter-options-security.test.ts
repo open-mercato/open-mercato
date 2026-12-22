@@ -439,6 +439,11 @@ describe('web-search adapter option allowlisting and sidecar isolation (#13870)'
     expect(JSON.stringify(healthJson)).not.toContain('MARK')
     expect(receivedOptions.browser).toHaveLength(1)
     expect(receivedOptions.browser[0]).toEqual({ options: { timeoutMs: 15_000 }, host: undefined })
+    expect(receivedOptions['model-native'].length).toBeGreaterThanOrEqual(1)
+    const modelCall = receivedOptions['model-native'][receivedOptions['model-native'].length - 1]
+    expect(modelCall.options.maxUses).toBe(4)
+    expect(typeof modelCall.options.resolveModel).toBe('function')
+    expect(typeof (modelCall.host as Record<string, unknown> | undefined)?.resolveModel).toBe('function')
 
     // 4. POST /web-search/preview escalates to browser without passing legacy sidecar options.
     receivedOptions.browser.length = 0
@@ -556,5 +561,121 @@ describe('web-search adapter option allowlisting and sidecar isolation (#13870)'
 
     const liveProbe = await getHealth(new Request(HEALTH_URL))
     expect(liveProbe.status).toBe(403)
+  })
+
+  it('accepts empty adapter option objects and undefined described values cleanly', async () => {
+    const { container, storedValue } = makeFixture()
+
+    expect((await putSettings({ adapterOptions: { browser: {} } })).status).toBe(200)
+    expect(storedValue()?.adapterOptions).toEqual({ browser: {} })
+
+    const ctx: CommandRuntimeContext = {
+      container,
+      auth: { sub: 'user-1', tenantId: TENANT, orgId: FIXTURE_ORG } as CommandRuntimeContext['auth'],
+      organizationScope: null,
+      selectedOrganizationId: FIXTURE_ORG,
+      organizationIds: [FIXTURE_ORG],
+    }
+    await expect(
+      updateWebSearchSettingsCommand.execute(
+        { tenantId: TENANT, patch: { adapterOptions: { browser: { timeoutMs: undefined } } } },
+        ctx,
+      ),
+    ).resolves.toMatchObject({ encrypted: true })
+  })
+
+  it('refuses unrelated saves and undo with 503 instead of wiping stored credentials when registry is missing or rejects an adapter', async () => {
+    const { container, flush, seedLegacyRow, storedValue, entries } = makeFixture()
+    seedLegacyRow({
+      softDeadlineMs: 3000,
+      adapterOptions: {
+        tavily: { apiKey: 'stored-key-must-survive', baseUrl: 'https://api.tavily.com' },
+      },
+    })
+
+    // Case 1: registry binding missing/empty in container
+    container.register({ webResearchAdapterEntries: asValue([]) })
+    flush.mockClear()
+    const missingSave = await putSettings({ softDeadlineMs: 4500 })
+    expect(missingSave.status).toBe(503)
+    expect(await missingSave.json()).toEqual({
+      error: 'agent_orchestrator.webSearch.errors.adapterRegistryUnavailable',
+    })
+    expect(flush).not.toHaveBeenCalled()
+    expect(storedValue()?.adapterOptions).toEqual({
+      tavily: { apiKey: 'stored-key-must-survive', baseUrl: 'https://api.tavily.com' },
+    })
+
+    // Case 2: tavily landed in registry.rejected (e.g. contract mismatch) while other adapters loaded
+    const entriesWithRejectedTavily = entries.map((entry) =>
+      entry.module.id === 'tavily'
+        ? {
+            packageName: entry.packageName,
+            module: { ...entry.module, contractVersion: CONTRACT_VERSION + 99 },
+          }
+        : entry,
+    )
+    container.register({ webResearchAdapterEntries: asValue(entriesWithRejectedTavily) })
+    const rejectedSave = await putSettings({ softDeadlineMs: 4500 })
+    expect(rejectedSave.status).toBe(503)
+    expect(flush).not.toHaveBeenCalled()
+    expect(storedValue()?.adapterOptions).toEqual({
+      tavily: { apiKey: 'stored-key-must-survive', baseUrl: 'https://api.tavily.com' },
+    })
+
+    // Case 3: undo also refuses with 503 when registry cannot safely restore stored adapter options
+    const ctx: CommandRuntimeContext = {
+      container,
+      auth: { sub: 'user-1', tenantId: TENANT, orgId: FIXTURE_ORG } as CommandRuntimeContext['auth'],
+      organizationScope: null,
+      selectedOrganizationId: FIXTURE_ORG,
+      organizationIds: [FIXTURE_ORG],
+    }
+    const logEntry = {
+      commandId: UPDATE_WEB_SEARCH_SETTINGS_COMMAND_ID,
+      commandPayload: {
+        undo: {
+          tenantId: TENANT,
+          before: { softDeadlineMs: 3000, adapterOptions: { tavily: { apiKey: 'stored-key-must-survive' } } },
+          after: { softDeadlineMs: 4500 },
+          credentialsChanged: false,
+        },
+      },
+    } as unknown as CommandUndoLogEntry
+    await expect(
+      updateWebSearchSettingsCommand.undo!({ input: { tenantId: TENANT, patch: {} }, ctx, logEntry }),
+    ).rejects.toMatchObject({ status: 503 })
+    expect(flush).not.toHaveBeenCalled()
+  })
+
+  it('marks credentialsChanged when a save drops a stored credential for an uninstalled adapter', async () => {
+    const { container, seedLegacyRow } = makeFixture()
+    seedLegacyRow({
+      softDeadlineMs: 3000,
+      adapterOptions: {
+        'removed-adapter': { apiKey: 'legacy-removed-secret' },
+      },
+    })
+    const ctx: CommandRuntimeContext = {
+      container,
+      auth: { sub: 'user-1', tenantId: TENANT, orgId: FIXTURE_ORG } as CommandRuntimeContext['auth'],
+      organizationScope: null,
+      selectedOrganizationId: FIXTURE_ORG,
+      organizationIds: [FIXTURE_ORG],
+    }
+    const input: UpdateWebSearchSettingsCommandInput = { tenantId: TENANT, patch: { softDeadlineMs: 4000 } }
+    const saved = await updateWebSearchSettingsCommand.execute(input, ctx)
+    const log = await updateWebSearchSettingsCommand.buildLog!({ input, result: saved, ctx, snapshots: {} })
+    const logEntry = {
+      commandId: UPDATE_WEB_SEARCH_SETTINGS_COMMAND_ID,
+      commandPayload: log?.payload,
+      snapshotBefore: log?.snapshotBefore,
+      snapshotAfter: log?.snapshotAfter,
+    } as unknown as CommandUndoLogEntry
+
+    expect((log?.payload as { undo: { credentialsChanged: boolean } }).undo.credentialsChanged).toBe(true)
+    await expect(
+      updateWebSearchSettingsCommand.authorizeReplay!({ operation: 'undo', input, ctx, logEntry }),
+    ).rejects.toMatchObject({ status: 409 })
   })
 })

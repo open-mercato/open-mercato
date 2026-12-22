@@ -41,4 +41,4 @@
   - `packages/web-research-browser/src/__tests__/sidecarSecurity.test.ts` (`buildSidecarEnv` allowlist & secret exclusion, fixed `'--'` + `sidecar.js` spawn)
   - `packages/enterprise/src/modules/agent_orchestrator/api/web-search/settings/__tests__/adapter-options-security.test.ts` (API write rejection, full `describeOptionsSchema` parity, legacy stored-row neutralization across settings/health/preview/tools/undo, RBAC controls)
 - Integration tests:
-  - `packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-WEBSEARCH-003-sidecar-option-isolation.spec.ts` (live API rejection, installed-adapter schema parity, legacy DB row neutralization across settings/health/preview, RBAC and clean probe controls)
+  - `packages/enterprise/src/modules/agent_orchestrator/__integration__/TC-AGENT-WEBSEARCH-004-sidecar-option-isolation.spec.ts` (live API rejection, installed-adapter schema parity, cold-cache legacy DB row neutralization across settings/health/preview, RBAC and clean probe controls)

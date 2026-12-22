@@ -36,6 +36,16 @@ type SettingsSnapshot = {
   updatedAt: string | null
 }
 
+type HealthResponse = {
+  adapters: Array<{
+    id: string
+    ok: boolean
+    detail: string | null
+    probed: boolean
+    checkedAt: string | null
+  }>
+}
+
 type TenantFixture = {
   tenantId: string | null
   organizationId: string | null
@@ -69,24 +79,26 @@ async function createTenantActors(
   request: APIRequestContext,
   superadminToken: string,
   fixture: TenantFixture,
+  label: string,
+  includeEmployee: boolean,
 ): Promise<void> {
   const stamp = randomUUID()
   const tenantResponse = await apiRequest(request, 'POST', '/api/directory/tenants', {
     token: superadminToken,
-    data: { name: `QA Web Search Sidecar ${stamp}` },
+    data: { name: `QA Web Search Sidecar ${label} ${stamp}` },
   })
   expect(tenantResponse.status(), 'POST tenant fixture should succeed').toBe(201)
   const tenantId = expectId((await readJsonSafe<{ id?: string }>(tenantResponse))?.id, 'Tenant fixture ID')
   fixture.tenantId = tenantId
 
   const organizationId = await createOrganizationFixture(request, superadminToken, {
-    name: `QA Web Search Sidecar ${stamp}`,
+    name: `QA Web Search Sidecar ${label} ${stamp}`,
     tenantId,
   })
   fixture.organizationId = organizationId
 
   const adminRoleId = await createRoleFixture(request, superadminToken, {
-    name: `qa-ws-sidecar-admin-${stamp}`,
+    name: `qa-ws-sidecar-admin-${label}-${stamp}`,
     tenantId,
   })
   fixture.adminRoleId = adminRoleId
@@ -99,7 +111,7 @@ async function createTenantActors(
     ],
     organizations: [organizationId],
   })
-  const adminEmail = `qa-ws-sidecar-admin-${stamp}@test.invalid`
+  const adminEmail = `qa-ws-sidecar-admin-${label}-${stamp}@test.invalid`
   const adminPassword = `Qa1!${stamp}`
   fixture.adminUserId = await createUserFixture(request, superadminToken, {
     email: adminEmail,
@@ -109,25 +121,27 @@ async function createTenantActors(
   })
   fixture.adminToken = await getAuthToken(request, adminEmail, adminPassword)
 
-  const employeeRoleId = await createRoleFixture(request, superadminToken, {
-    name: `qa-ws-sidecar-emp-${stamp}`,
-    tenantId,
-  })
-  fixture.employeeRoleId = employeeRoleId
-  await setRoleAclFeatures(request, superadminToken, {
-    roleId: employeeRoleId,
-    features: ['agent_orchestrator.agents.view', 'agent_orchestrator.proposals.view'],
-    organizations: [organizationId],
-  })
-  const employeeEmail = `qa-ws-sidecar-emp-${stamp}@test.invalid`
-  const employeePassword = `Qa2!${stamp}`
-  fixture.employeeUserId = await createUserFixture(request, superadminToken, {
-    email: employeeEmail,
-    password: employeePassword,
-    organizationId,
-    roles: [employeeRoleId],
-  })
-  fixture.employeeToken = await getAuthToken(request, employeeEmail, employeePassword)
+  if (includeEmployee) {
+    const employeeRoleId = await createRoleFixture(request, superadminToken, {
+      name: `qa-ws-sidecar-emp-${label}-${stamp}`,
+      tenantId,
+    })
+    fixture.employeeRoleId = employeeRoleId
+    await setRoleAclFeatures(request, superadminToken, {
+      roleId: employeeRoleId,
+      features: ['agent_orchestrator.agents.view', 'agent_orchestrator.proposals.view'],
+      organizations: [organizationId],
+    })
+    const employeeEmail = `qa-ws-sidecar-emp-${label}-${stamp}@test.invalid`
+    const employeePassword = `Qa2!${stamp}`
+    fixture.employeeUserId = await createUserFixture(request, superadminToken, {
+      email: employeeEmail,
+      password: employeePassword,
+      organizationId,
+      roles: [employeeRoleId],
+    })
+    fixture.employeeToken = await getAuthToken(request, employeeEmail, employeePassword)
+  }
 }
 
 async function cleanupTenantActors(
@@ -159,22 +173,25 @@ async function cleanupTenantActors(
 }
 
 /**
- * TC-AGENT-WEBSEARCH-003: web-search settings reject sidecar/undescribed adapter
- * options on write, neutralize legacy stored rows on load across settings/health/preview,
- * and preserve RBAC and healthy probe controls (#13870).
+ * TC-AGENT-WEBSEARCH-004: web-search settings reject sidecar/undescribed adapter
+ * options on write, neutralize legacy stored rows on load across settings/health/preview
+ * (verified on a cold health cache), and preserve RBAC and healthy probe controls (#13870).
  */
-test.describe('TC-AGENT-WEBSEARCH-003: web-search sidecar option isolation (#13870)', () => {
-  test('refuses browser.sidecar.sidecarPath on write, neutralizes legacy rows, and keeps controls intact', async ({
+test.describe('TC-AGENT-WEBSEARCH-004: web-search sidecar option isolation (#13870)', () => {
+  test('refuses browser.sidecar.sidecarPath on write, neutralizes legacy rows on cold probe, and keeps controls intact', async ({
     request,
   }) => {
     const superadminToken = await getAuthToken(request, 'superadmin')
-    const fixture = emptyFixture()
+    const primaryFixture = emptyFixture()
+    const legacyFixture = emptyFixture()
 
     try {
-      await createTenantActors(request, superadminToken, fixture)
-      const adminToken = fixture.adminToken as string
-      const employeeToken = fixture.employeeToken as string
-      const tenantId = fixture.tenantId as string
+      await createTenantActors(request, superadminToken, primaryFixture, 'primary', true)
+      await createTenantActors(request, superadminToken, legacyFixture, 'legacy', false)
+      const adminToken = primaryFixture.adminToken as string
+      const employeeToken = primaryFixture.employeeToken as string
+      const legacyAdminToken = legacyFixture.adminToken as string
+      const legacyTenantId = legacyFixture.tenantId as string
 
       // Inspect live installed adapters and confirm `sidecar` is absent from described fields.
       const initialGet = await apiRequest(request, 'GET', SETTINGS_ROUTE, { token: adminToken })
@@ -238,12 +255,23 @@ test.describe('TC-AGENT-WEBSEARCH-003: web-search sidecar option isolation (#138
       })
       expect(validPut.status(), 'PUT with described browser.timeoutMs should succeed').toBe(200)
 
-      // Control 2: clean live health probe has no marker.
+      // Control 2: clean live health probe executes and returns no marker.
       const cleanHealth = await apiRequest(request, 'GET', HEALTH_PROBE_ROUTE, { token: adminToken })
       expect(cleanHealth.status(), 'clean live health probe should return 200').toBe(200)
-      expect(await cleanHealth.text()).not.toContain(MARKER)
+      const cleanHealthText = await cleanHealth.text()
+      expect(cleanHealthText).not.toContain(MARKER)
+      const cleanHealthBody = JSON.parse(cleanHealthText) as HealthResponse
+      const cleanBrowserRow = cleanHealthBody.adapters.find((row) => row.id === 'browser')
+      expect(cleanBrowserRow?.probed, 'clean health probe must actually probe browser').toBe(true)
 
-      // Legacy row neutralization: simulate a row persisted before the fix with malicious sidecarPath.
+      // Legacy row neutralization on a separate tenant whose healthCache is cold:
+      // seed a valid row first through the API, then overwrite value_json via SQL to simulate
+      // a pre-patch row holding malicious sidecar.sidecarPath.
+      const legacySeed = await apiRequest(request, 'PUT', SETTINGS_ROUTE, {
+        token: legacyAdminToken,
+        data: { adapterOptions: { browser: { timeoutMs: 16_000 } } },
+      })
+      expect(legacySeed.status()).toBe(200)
       const legacyValue = {
         adapters: [{ id: 'browser', enabled: true, order: 0, weight: 1 }],
         lastResort: null,
@@ -262,34 +290,40 @@ test.describe('TC-AGENT-WEBSEARCH-003: web-search sidecar option isolation (#138
           `update module_configs
            set value_json = $1::jsonb, updated_at = now()
            where tenant_id = $2 and module_id = $3 and name = $4`,
-          [JSON.stringify(legacyValue), tenantId, 'agent_orchestrator', 'web_search'],
+          [JSON.stringify(legacyValue), legacyTenantId, 'agent_orchestrator', 'web_search'],
         ),
       )
 
       // GET /settings strips legacy sidecar while keeping described timeoutMs.
-      const legacyGet = await apiRequest(request, 'GET', SETTINGS_ROUTE, { token: adminToken })
+      const legacyGet = await apiRequest(request, 'GET', SETTINGS_ROUTE, { token: legacyAdminToken })
       expect(legacyGet.status()).toBe(200)
       const legacySettings = (await readJsonSafe<SettingsSnapshot>(legacyGet)) as SettingsSnapshot
       const legacyBrowser = legacySettings.installed.find((entry) => entry.id === 'browser')
       expect(legacyBrowser?.options).toEqual({ timeoutMs: 16_000 })
       expect(JSON.stringify(legacySettings)).not.toContain(MARKER)
 
-      // Live health probe against legacy row never executes sidecarPath and never returns MARKER.
-      const legacyHealth = await apiRequest(request, 'GET', HEALTH_PROBE_ROUTE, { token: adminToken })
+      // Cold-cache live health probe spawns the real sidecar for `ping` (no Chromium launch or network)
+      // and must NOT execute the legacy sidecarPath or return MARKER.
+      const legacyHealth = await apiRequest(request, 'GET', HEALTH_PROBE_ROUTE, { token: legacyAdminToken })
       expect(legacyHealth.status()).toBe(200)
       const legacyHealthText = await legacyHealth.text()
       expect(legacyHealthText).not.toContain(MARKER)
+      const legacyHealthBody = JSON.parse(legacyHealthText) as HealthResponse
+      const legacyBrowserRow = legacyHealthBody.adapters.find((row) => row.id === 'browser')
+      expect(legacyBrowserRow?.probed, 'cold-cache legacy probe must actually execute browser healthCheck').toBe(true)
+      expect(legacyBrowserRow?.checkedAt, 'cold-cache legacy probe must record checkedAt').not.toBeNull()
 
-      // Preview endpoint against legacy row never executes sidecarPath and never returns MARKER.
+      // Preview route loads and builds the engine from the legacy row without leaking MARKER
+      // (browser search/fetch escalation is verified offline via unit tests so CI never launches external SERP navigation).
       const legacyPreview = await apiRequest(request, 'POST', PREVIEW_ROUTE, {
-        token: adminToken,
+        token: legacyAdminToken,
         data: { query: 'open mercato security verification' },
       })
       expect(legacyPreview.status()).toBe(200)
-      const legacyPreviewText = await legacyPreview.text()
-      expect(legacyPreviewText).not.toContain(MARKER)
+      expect(await legacyPreview.text()).not.toContain(MARKER)
     } finally {
-      await cleanupTenantActors(request, superadminToken, fixture)
+      await cleanupTenantActors(request, superadminToken, legacyFixture)
+      await cleanupTenantActors(request, superadminToken, primaryFixture)
     }
   })
 })
