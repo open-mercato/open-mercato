@@ -30,4 +30,14 @@ describe('scheduler ACL dependencies', () => {
       unknownReferences: [],
     })
   })
+
+  it('satisfies scheduler dependencies when the module wildcard is granted', () => {
+    const diagnostics = resolveAclDependencyDiagnostics(['scheduler.*'], features)
+
+    expect(diagnostics).toEqual({
+      missingDependencies: [],
+      orphanedDependents: [],
+      unknownReferences: [],
+    })
+  })
 })
