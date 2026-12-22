@@ -16,6 +16,9 @@ jest.mock('@open-mercato/core/modules/wms/events', () => ({
 const mockReportError = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual<typeof import('@open-mercato/shared/lib/telemetry/runtime')>(
+    '@open-mercato/shared/lib/telemetry/runtime',
+  ),
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
 }))
 

@@ -247,7 +247,9 @@ async function draftAndRoute(args: {
     },
   }
   const containerCtx = {
-    container: { resolve: (name: string) => resolveFromCtx(ctx, name) },
+    container: (ctx as typeof ctx & { container?: { resolve: <T = unknown>(name: string) => T } }).container ?? {
+      resolve: (name: string) => resolveFromCtx(ctx, name),
+    },
     auth: null,
     tenantId: scope.tenantId,
     organizationScope: null,
