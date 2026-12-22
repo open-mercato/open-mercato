@@ -26,6 +26,7 @@
     "design_system.gallery.screens.recordDetail.fields.addressValue": "18 Quarry Lane, Riverton",
     "directory.legalEntity.placeholders.email": "privacy@example.com",
     "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
+    "sales.recurring.periods.range": "{start} – {end}",
     "sales.recurring.totalLabel": "{label} ({interval})",
     "storage_s3.credentials.accessKeyId.placeholder": "AKIAIOSFODNN7EXAMPLE",
     "storage_s3.credentials.region.placeholder": "eu-central-1",

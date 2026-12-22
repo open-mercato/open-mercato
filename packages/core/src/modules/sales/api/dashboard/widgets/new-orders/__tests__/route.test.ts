@@ -17,6 +17,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findAndCountWithDecryption: (...args: unknown[]) => mockFindAndCountWithDecryption(...args),
+  findWithDecryption: async () => [],
 }))
 
 jest.mock('@open-mercato/ui/backend/date-range', () => ({

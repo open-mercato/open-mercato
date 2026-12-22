@@ -8,5 +8,7 @@
   "customers/api/pipelines/route.ts": "Pipeline configuration; no governed record data.",
   "sales/api/settings/order-editing/route.ts": "Module settings; no governed record data.",
   "catalog/api/dictionaries/[key]/route.ts": "Tenant dictionary configuration; no governed record data.",
-  "catalog/api/tags/route.ts": "Product tag master data (labels and slugs), not product records."
+  "catalog/api/tags/route.ts": "Product tag master data (labels and slugs), not product records.",
+  "sales/api/dashboard/widgets/new-orders/route.ts": "Reads orders through makeDashboardWidgetRoute, which applies resolveRouteRecordReadGuard; enrichItems only loads recurrence rows for orders that already passed that guard.",
+  "sales/api/orders/[id]/recurrence/route.ts": "Loads the order through resolveRecurringOrderRoute, which checks resolveRouteRecordReadGuard canRead on the order before any recurrence, invoice or credit memo of it is read."
 }

@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { E } from '#generated/entities.ids.generated'
-import { SalesOrder } from '../../../../data/entities'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { SalesOrder, SalesOrderRecurrence } from '../../../../data/entities'
+import { SALES_RECURRENCE_FREQUENCIES, type SalesRecurrenceFrequency } from '../../../../lib/recurrence'
 import { extractCustomerName } from '../helpers'
 import { makeDashboardWidgetRoute } from '../../../../widgets/dashboard/makeDashboardWidgetRoute'
 
@@ -16,9 +18,15 @@ const orderItemSchema = z.object({
   grossAmount: z.string(),
   currency: z.string().nullable(),
   createdAt: z.string(),
+  recurrenceFrequency: z
+    .enum(SALES_RECURRENCE_FREQUENCIES)
+    .nullable()
+    .describe('Billing frequency of a recurring order; null for a one-time order. Amounts are per billing period.'),
 })
 
-const { GET, metadata, openApi } = makeDashboardWidgetRoute({
+type OrderItem = z.infer<typeof orderItemSchema>
+
+const { GET, metadata, openApi } = makeDashboardWidgetRoute<SalesOrder, OrderItem>({
   entity: SalesOrder,
   entityId: E.sales.sales_order,
   cacheId: 'sales:new-orders',
@@ -46,7 +54,27 @@ const { GET, metadata, openApi } = makeDashboardWidgetRoute({
     grossAmount: (order.grandTotalGrossAmount as string) ?? '0',
     currency: (order.currencyCode as string) ?? null,
     createdAt: order.createdAt ? (order.createdAt as Date).toISOString() : new Date().toISOString(),
+    recurrenceFrequency: null,
   }),
+  enrichItems: async (items, { em, tenantId, organizationIds }) => {
+    const organizationScope = Array.isArray(organizationIds) ? Array.from(new Set(organizationIds)) : null
+    const recurrences = await findWithDecryption(
+      em,
+      SalesOrderRecurrence,
+      {
+        orderId: { $in: items.map((item) => item.id) },
+        tenantId,
+        deletedAt: null,
+        ...(organizationScope ? { organizationId: { $in: organizationScope } } : {}),
+      },
+      { fields: ['orderId', 'frequency'] },
+      { tenantId, organizationId: organizationScope?.length === 1 ? organizationScope[0] : null },
+    )
+    const frequencyByOrder = new Map<string, SalesRecurrenceFrequency>(
+      recurrences.map((recurrence) => [recurrence.orderId, recurrence.frequency]),
+    )
+    return items.map((item) => ({ ...item, recurrenceFrequency: frequencyByOrder.get(item.id) ?? null }))
+  },
 })
 
 export { GET, metadata, openApi }

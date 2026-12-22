@@ -132,6 +132,7 @@ export interface DashboardWidgetRouteConfig<TEntity extends object, TItem extend
   feature: string
   documentViewFeature?: string
   mapItem: (entity: Record<string, unknown>) => TItem
+  enrichItems?: (items: TItem[], scope: Pick<WidgetScopeContext, 'em' | 'tenantId' | 'organizationIds'>) => Promise<TItem[]>
   itemSchema: z.ZodTypeAny
   openApi: {
     summary: string
@@ -248,9 +249,12 @@ export function makeDashboardWidgetRoute<TEntity extends object, TItem extends R
         ? await recordAccess.filterRows(config.entityId, loadedRows, (row) => row.id)
         : loadedRows
       const mappedItems = readableRows.map(config.mapItem)
-      const items = recordAccess && config.entityId
+      const projectedItems = recordAccess && config.entityId
         ? await recordAccess.projectRows(config.entityId, mappedItems)
         : mappedItems
+      const items = config.enrichItems && projectedItems.length
+        ? await config.enrichItems(projectedItems, { em, tenantId, organizationIds })
+        : projectedItems
 
       const response: WidgetResponse<TItem> = {
         items,

@@ -3,7 +3,7 @@
 import * as React from 'react'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
 import { CrudForm, type CrudField } from '@open-mercato/ui/backend/CrudForm'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -12,8 +12,11 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge, type StatusMap } from '@open-mercato/ui/primitives/status-badge'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@open-mercato/ui/primitives/dialog'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
+import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { useDialogKeyHandler } from '@open-mercato/ui/hooks/useDialogKeyHandler'
-import { emitSalesDocumentDataRefresh } from '../../../lib/frontend/documentDataEvents'
+import { emitSalesDocumentDataRefresh, subscribeSalesDocumentDataRefresh } from '../../../lib/frontend/documentDataEvents'
+import { formatPriceWithCurrency } from '../../../components/PriceWithCurrency'
 import { useSalesDocumentMutation } from '../../../components/documents/useSalesDocumentMutation'
 import type { SalesOrderRecurrenceStatus } from '../../../lib/recurrence'
 import { formatRecurrenceDate, formatRecurrenceSchedule } from '../../../lib/recurrenceLabel'
@@ -24,6 +27,18 @@ import {
   type RecurrenceDraft,
   type RecurrenceValue,
 } from '../../../components/documents/RecurrenceFields'
+import { CancelRecurrenceDialog } from './CancelRecurrenceDialog'
+import {
+  formatPeriodRange,
+  isLiveRecurrenceStatus,
+  lastServedDay,
+  readErrorDetails,
+  resolveBilledState,
+  resolveBillingEndsOn,
+  translateRecurringError,
+  type RecurrenceDetail,
+  type RecurringPeriodRow,
+} from './recurrenceDetail'
 
 type RecurrenceRecord = RecurrenceValue & {
   endsOn: string | null
@@ -59,6 +74,54 @@ const STATUS_FALLBACKS: Record<SalesOrderRecurrenceStatus, string> = {
   cancelled: 'Cancelled',
 }
 
+const COLLAPSED_PERIOD_COUNT = 6
+
+type DetailState = { detail: RecurrenceDetail | null; loading: boolean; error: string | null }
+
+function useRecurrenceDetail(orderId: string | null, enabled: boolean) {
+  const t = useT()
+  const [state, setState] = React.useState<DetailState>({ detail: null, loading: false, error: null })
+  const requestRef = React.useRef(0)
+
+  const load = React.useCallback(async () => {
+    const requestId = ++requestRef.current
+    if (!orderId || !enabled) {
+      setState({ detail: null, loading: false, error: null })
+      return
+    }
+    setState((previous) => ({ ...previous, loading: true, error: null }))
+    try {
+      const call = await apiCall<RecurrenceDetail>(`/api/sales/orders/${encodeURIComponent(orderId)}/recurrence`)
+      if (requestId !== requestRef.current) return
+      if (call.ok && call.result) {
+        setState({ detail: call.result, loading: false, error: null })
+      } else if (call.status === 404) {
+        setState({ detail: null, loading: false, error: null })
+      } else {
+        const error = translateRecurringError(readErrorDetails(call.result, call.status), t)
+        setState((previous) => ({ ...previous, loading: false, error }))
+      }
+    } catch (failure) {
+      if (requestId !== requestRef.current) return
+      const error = translateRecurringError(readErrorDetails(failure), t)
+      setState((previous) => ({ ...previous, loading: false, error }))
+    }
+  }, [enabled, orderId, t])
+
+  React.useEffect(() => {
+    void load()
+  }, [load])
+
+  React.useEffect(() => {
+    if (!orderId || !enabled) return
+    return subscribeSalesDocumentDataRefresh((detail) => {
+      if (detail.documentId === orderId) void load()
+    })
+  }, [enabled, load, orderId])
+
+  return { ...state, reload: load }
+}
+
 export default function RecurrenceSectionWidget({
   context,
   data,
@@ -76,6 +139,24 @@ export default function RecurrenceSectionWidget({
   const locked = recurrence?.locked === true
   const canEditSchedule = data?.canManageRecurrence === true && !locked
   const runDocumentMutation = useSalesDocumentMutation(kind, data?.id)
+  const [cancelOpen, setCancelOpen] = React.useState(false)
+  const [showAllPeriods, setShowAllPeriods] = React.useState(false)
+  const recurrenceDetail = useRecurrenceDetail(data?.id ?? null, kind === 'order' && Boolean(recurrence))
+  const detail = recurrenceDetail.detail
+  const status = detail?.recurrence.status ?? recurrence?.status ?? null
+  const nextInvoiceOn = detail ? detail.recurrence.nextInvoiceOn : recurrence?.nextInvoiceOn ?? null
+  const showNextInvoice = Boolean(nextInvoiceOn) && (status === null || isLiveRecurrenceStatus(status))
+  const billingEndsOn = status === 'cancelling' ? lastServedDay(detail?.recurrence.cancelEffectiveOn) : null
+  const endsOn = resolveBillingEndsOn(status, recurrence?.endsOn, detail?.recurrence.cancelEffectiveOn)
+  const showSchedulerBanner = Boolean(detail)
+    && isLiveRecurrenceStatus(status)
+    && (detail?.schedulerAvailable === false || detail?.scheduleActive === false)
+  const canCancelRecurrence = Boolean(detail?.canCancel) && isLiveRecurrenceStatus(status)
+
+  const handleCancelled = React.useCallback(() => {
+    setCancelOpen(false)
+    if (data?.id) emitSalesDocumentDataRefresh({ documentId: data.id, kind })
+  }, [data?.id, kind])
 
   const handleDialogOpenChange = React.useCallback(
     (nextOpen: boolean) => {
@@ -179,26 +260,63 @@ export default function RecurrenceSectionWidget({
             <span className="text-sm font-medium" data-testid="sales-recurrence-schedule">
               {formatRecurrenceSchedule(recurrence, t, locale)}
             </span>
-            {recurrence.status ? (
-              <StatusBadge variant={STATUS_VARIANTS[recurrence.status]} dot>
-                {t(`sales.recurring.status.${recurrence.status}`, STATUS_FALLBACKS[recurrence.status])}
-              </StatusBadge>
+            {status ? (
+              <span data-testid="sales-recurrence-status">
+                <StatusBadge variant={STATUS_VARIANTS[status]} dot>
+                  {billingEndsOn
+                    ? t('sales.recurring.status.cancellingUntil', 'Cancelling — billing ends {date}', { date: formatRecurrenceDate(billingEndsOn, locale) })
+                    : t(`sales.recurring.status.${status}`, STATUS_FALLBACKS[status])}
+                </StatusBadge>
+              </span>
             ) : null}
           </div>
+          {showSchedulerBanner ? (
+            <Alert status="warning" data-testid="sales-recurrence-scheduler-banner">
+              <AlertDescription>
+                {t('sales.recurring.section.schedulerInactive', 'Automatic invoicing is not active. Until the schedule is active, invoices are issued only by running the mercato sales run-recurring-invoicing command.')}
+              </AlertDescription>
+            </Alert>
+          ) : null}
           <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
-            {recurrence.nextInvoiceOn ? (
+            {showNextInvoice && nextInvoiceOn ? (
               <>
                 <dt className="text-muted-foreground">{t('sales.recurring.section.nextInvoice', 'Next invoice')}</dt>
-                <dd data-testid="sales-recurrence-next-invoice">{formatRecurrenceDate(recurrence.nextInvoiceOn, locale)}</dd>
+                <dd data-testid="sales-recurrence-next-invoice">{formatRecurrenceDate(nextInvoiceOn, locale)}</dd>
               </>
             ) : null}
             <dt className="text-muted-foreground">{t('sales.recurring.section.endsOn', 'Ends on')}</dt>
             <dd data-testid="sales-recurrence-ends-on">
-              {recurrence.endsOn
-                ? formatRecurrenceDate(recurrence.endsOn, locale)
+              {endsOn
+                ? formatRecurrenceDate(endsOn, locale)
                 : t('sales.recurring.form.noEnd', 'No end date')}
             </dd>
+            {detail ? (
+              <>
+                <dt className="text-muted-foreground">{t('sales.recurring.section.outstanding', 'Outstanding across invoices')}</dt>
+                <dd data-testid="sales-recurrence-outstanding">
+                  {formatPriceWithCurrency(detail.outstanding.amount, detail.outstanding.currencyCode, '—', locale)}
+                </dd>
+              </>
+            ) : null}
           </dl>
+          {recurrenceDetail.loading && !detail ? (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="sales-recurrence-detail-loading">
+              <Spinner size="sm" />
+              <span>{t('sales.recurring.section.loadingDetail', 'Loading billing periods…')}</span>
+            </div>
+          ) : null}
+          {recurrenceDetail.error ? (
+            <Alert status="error" data-testid="sales-recurrence-detail-error">
+              <AlertDescription>{recurrenceDetail.error}</AlertDescription>
+            </Alert>
+          ) : null}
+          {detail ? (
+            <RecurringPeriodsList
+              periods={detail.periods}
+              showAll={showAllPeriods}
+              onToggleShowAll={() => setShowAllPeriods((value) => !value)}
+            />
+          ) : null}
           {locked ? (
             <p className="text-sm text-muted-foreground">
               {t('sales.recurring.section.locked', 'Invoices have been issued, so this schedule can no longer change.')}
@@ -271,7 +389,93 @@ export default function RecurrenceSectionWidget({
           </DialogContent>
         </Dialog>
       ) : null}
+      {canCancelRecurrence && detail && data.id ? (
+        <>
+          <Button
+            type="button"
+            variant="destructive"
+            onClick={() => setCancelOpen(true)}
+            data-testid="sales-recurrence-cancel"
+          >
+            {t('sales.recurring.cancel.open', 'Cancel recurring order')}
+          </Button>
+          <CancelRecurrenceDialog
+            open={cancelOpen}
+            onOpenChange={setCancelOpen}
+            orderId={data.id}
+            detail={detail}
+            runDocumentMutation={runDocumentMutation}
+            onCancelled={handleCancelled}
+            onStale={recurrenceDetail.reload}
+          />
+        </>
+      ) : null}
       {ConfirmDialogElement}
+    </div>
+  )
+}
+
+function RecurringPeriodsList({
+  periods,
+  showAll,
+  onToggleShowAll,
+}: {
+  periods: RecurringPeriodRow[]
+  showAll: boolean
+  onToggleShowAll: () => void
+}) {
+  const t = useT()
+  const locale = useLocale()
+  const sorted = React.useMemo(() => [...periods].sort((left, right) => right.periodIndex - left.periodIndex), [periods])
+  const visible = showAll ? sorted : sorted.slice(0, COLLAPSED_PERIOD_COUNT)
+
+  return (
+    <div className="space-y-2">
+      <h4 className="text-sm font-medium">{t('sales.recurring.periods.title', 'Billing periods')}</h4>
+      {sorted.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t('sales.recurring.periods.empty', 'No invoices issued yet.')}</p>
+      ) : (
+        <ul className="divide-y divide-border rounded-md border border-border text-sm" data-testid="sales-recurrence-periods">
+          {visible.map((period) => {
+            const billed = resolveBilledState(period.billedFactor)
+            return (
+              <li
+                key={period.periodIndex}
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                data-testid={`sales-recurrence-period-${period.periodIndex}`}
+              >
+                <span>{formatPeriodRange(period.periodStart, period.periodEnd, t, locale)}</span>
+                <span className="flex flex-wrap items-center gap-2">
+                  {billed === 'skipped' ? (
+                    <StatusBadge variant="neutral">{t('sales.recurring.periods.skipped', 'Skipped')}</StatusBadge>
+                  ) : (
+                    <span className="font-medium">
+                      {period.invoiceNumber ?? t('sales.recurring.periods.invoiceFallback', 'the issued invoice')}
+                    </span>
+                  )}
+                  {billed === 'prorated' ? (
+                    <StatusBadge variant="info">{t('sales.recurring.periods.prorated', 'Prorated')}</StatusBadge>
+                  ) : null}
+                  {period.creditMemoId ? (
+                    <span className="text-muted-foreground">
+                      {t('sales.recurring.periods.credited', 'Credited by {number}', {
+                        number: period.creditMemoNumber ?? t('sales.recurring.periods.creditMemoFallback', 'a credit memo'),
+                      })}
+                    </span>
+                  ) : null}
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {sorted.length > COLLAPSED_PERIOD_COUNT ? (
+        <Button type="button" variant="ghost" size="sm" onClick={onToggleShowAll} data-testid="sales-recurrence-periods-toggle">
+          {showAll
+            ? t('sales.recurring.periods.showFewer', 'Show fewer')
+            : t('sales.recurring.periods.showAll', 'Show all {count}', { count: sorted.length })}
+        </Button>
+      ) : null}
     </div>
   )
 }
