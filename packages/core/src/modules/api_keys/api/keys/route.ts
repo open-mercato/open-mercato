@@ -139,18 +139,22 @@ async function prepareCreateCommandInput(
   })) {
     throw json({ error: translate('api_keys.errors.organizationOutOfScope', 'Organization out of scope') }, { status: 403 })
   }
-  if (organizationId) {
-    const creator = await findOneWithDecryption(
-      em,
-      User,
-      { id: auth.sub, tenantId: targetTenantId, deletedAt: null },
-      { fields: ['organizationId'] },
-      { tenantId: targetTenantId, organizationId: null },
-    )
-    if (creator?.organizationId?.toLowerCase() !== organizationId.toLowerCase()) {
-      const message = translate('api_keys.errors.organizationMustMatchCreator')
-      throw json({ error: message, fieldErrors: { organizationId: message } }, { status: 400 })
-    }
+  const creator = await findOneWithDecryption(
+    em,
+    User,
+    { id: auth.sub, tenantId: targetTenantId, deletedAt: null },
+    { fields: ['tenantId', 'organizationId'] },
+    { tenantId: targetTenantId, organizationId: null },
+  )
+  const normalizedTargetTenantId = targetTenantId?.toLowerCase() ?? null
+  const normalizedCreatorTenantId = creator?.tenantId?.toLowerCase() ?? null
+  if (!creator || normalizedCreatorTenantId !== normalizedTargetTenantId) {
+    const message = translate('api_keys.errors.tenantMustMatchCreator')
+    throw json({ error: message, fieldErrors: { tenantId: message } }, { status: 400 })
+  }
+  if (organizationId && creator.organizationId?.toLowerCase() !== organizationId.toLowerCase()) {
+    const message = translate('api_keys.errors.organizationMustMatchCreator')
+    throw json({ error: message, fieldErrors: { organizationId: message } }, { status: 400 })
   }
 
   return {

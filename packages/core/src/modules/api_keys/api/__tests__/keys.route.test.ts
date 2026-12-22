@@ -132,7 +132,12 @@ describe('API Keys route', () => {
     mockDataEngine.__queue.length = 0
     mockFindOneWithDecryption.mockReset()
     mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
-      entity === User ? { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } : null
+      entity === User
+        ? {
+            tenantId: '123e4567-e89b-12d3-a456-426614174000',
+            organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          }
+        : null
     ))
     mockEm.fork.mockReturnValue(mockEm)
     mockEm.transactional.mockImplementation((cb) => cb(mockEm))
@@ -293,9 +298,167 @@ describe('API Keys route', () => {
       'api_keys.keys.create',
       expect.objectContaining({ input: expect.objectContaining({ organizationId: null }) }),
     )
-    expect(mockFindOneWithDecryption).not.toHaveBeenCalledWith(
-      expect.anything(), User, expect.anything(), expect.anything(), expect.anything(),
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      User,
+      { id: 'user-1', tenantId: '123e4567-e89b-12d3-a456-426614174000', deletedAt: null },
+      { fields: ['tenantId', 'organizationId'] },
+      { tenantId: '123e4567-e89b-12d3-a456-426614174000', organizationId: null },
     )
+  })
+
+  it.each([
+    ['explicit foreign tenant', {
+      tenantId: '223e4567-e89b-12d3-a456-426614174000',
+      organizationId: null,
+    }, {
+      sub: 'user-1',
+      tenantId: '123e4567-e89b-12d3-a456-426614174000',
+      orgId: null,
+      isSuperAdmin: true,
+    }, '223e4567-e89b-12d3-a456-426614174000'],
+    ['selected-tenant override', {
+      organizationId: null,
+    }, {
+      sub: 'user-1',
+      tenantId: '223e4567-e89b-12d3-a456-426614174000',
+      actorTenantId: '123e4567-e89b-12d3-a456-426614174000',
+      orgId: null,
+      isSuperAdmin: true,
+    }, '223e4567-e89b-12d3-a456-426614174000'],
+    ['explicit null tenant', {
+      tenantId: null,
+      organizationId: null,
+    }, {
+      sub: 'user-1',
+      tenantId: '123e4567-e89b-12d3-a456-426614174000',
+      orgId: null,
+      isSuperAdmin: true,
+    }, null],
+    ['explicit foreign tenant with organization', {
+      tenantId: '223e4567-e89b-12d3-a456-426614174000',
+      organizationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    }, {
+      sub: 'user-1',
+      tenantId: '123e4567-e89b-12d3-a456-426614174000',
+      orgId: null,
+      isSuperAdmin: true,
+    }, '223e4567-e89b-12d3-a456-426614174000'],
+  ])('rejects cross-tenant API key creation (%s) before saving or returning a secret', async (_label, input, auth, targetTenantId) => {
+    mockGetAuthFromCookies.mockResolvedValue(auth)
+    mockGetAuthFromRequest.mockResolvedValue(auth)
+    mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: true })
+    mockResolveScope.mockResolvedValue({ selectedId: null, filterIds: null, allowedIds: null })
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
+      entity === User ? null : null
+    ))
+
+    const response = await postHandler(new Request('http://localhost/api/api_keys/keys', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Cross-tenant tenant-wide key', ...input }),
+    }))
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toEqual({
+      error: 'api_keys.errors.tenantMustMatchCreator',
+      fieldErrors: { tenantId: 'api_keys.errors.tenantMustMatchCreator' },
+    })
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      User,
+      { id: auth.sub, tenantId: targetTenantId, deletedAt: null },
+      { fields: ['tenantId', 'organizationId'] },
+      { tenantId: targetTenantId, organizationId: null },
+    )
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('rejects tenant-wide creation when the resolved creator belongs to another tenant', async () => {
+    const auth = {
+      sub: 'user-1',
+      tenantId: '123e4567-e89b-12d3-a456-426614174000',
+      orgId: null,
+      isSuperAdmin: true,
+    }
+    mockGetAuthFromCookies.mockResolvedValue(auth)
+    mockGetAuthFromRequest.mockResolvedValue(auth)
+    mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: true })
+    mockResolveScope.mockResolvedValue({ selectedId: null, filterIds: null, allowedIds: null })
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
+      entity === User
+        ? {
+            tenantId: '123e4567-e89b-12d3-a456-426614174000',
+            organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          }
+        : null
+    ))
+
+    const response = await postHandler(new Request('http://localhost/api/api_keys/keys', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Mismatched creator tenant key',
+        tenantId: '223e4567-e89b-12d3-a456-426614174000',
+        organizationId: null,
+      }),
+    }))
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toEqual({
+      error: 'api_keys.errors.tenantMustMatchCreator',
+      fieldErrors: { tenantId: 'api_keys.errors.tenantMustMatchCreator' },
+    })
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('allows own-tenant tenant-wide creation for a superadmin with uppercase tenantId', async () => {
+    const superAdminAuth = {
+      sub: 'user-1',
+      tenantId: '123e4567-e89b-12d3-a456-426614174000',
+      orgId: null,
+      isSuperAdmin: true,
+    }
+    mockGetAuthFromCookies.mockResolvedValueOnce(superAdminAuth)
+    mockGetAuthFromRequest.mockResolvedValueOnce(superAdminAuth)
+    mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: true })
+    mockResolveScope.mockResolvedValueOnce({ selectedId: null, filterIds: [], allowedIds: [] })
+
+    const response = await postHandler(new Request('http://localhost/api/api_keys/keys', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Own-tenant superadmin key',
+        tenantId: '123E4567-E89B-12D3-A456-426614174000',
+        organizationId: null,
+      }),
+    }))
+
+    expect(response.status).toBe(201)
+    expect(mockCommandBus.execute).toHaveBeenCalledWith(
+      'api_keys.keys.create',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          organizationId: null,
+          tenantId: '123E4567-E89B-12D3-A456-426614174000',
+        }),
+      }),
+    )
+  })
+
+  it('keeps non-superadmin cross-tenant creation forbidden', async () => {
+    const response = await postHandler(new Request('http://localhost/api/api_keys/keys', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Forbidden cross-tenant key',
+        tenantId: '223e4567-e89b-12d3-a456-426614174000',
+        organizationId: null,
+      }),
+    }))
+
+    expect(response.status).toBe(403)
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -334,7 +497,7 @@ describe('API Keys route', () => {
       mockEm,
       User,
       { id: auth.sub, tenantId: auth.tenantId, deletedAt: null },
-      { fields: ['organizationId'] },
+      { fields: ['tenantId', 'organizationId'] },
       { tenantId: auth.tenantId, organizationId: null },
     )
     expect(mockCommandBus.execute).not.toHaveBeenCalled()
@@ -460,7 +623,10 @@ describe('API Keys route', () => {
   })
 
   it('preserves unrestricted (null allowlist) creation for a non-superadmin', async () => {
-    mockFindOneWithDecryption.mockResolvedValueOnce({ organizationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' })
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      tenantId: '123e4567-e89b-12d3-a456-426614174000',
+      organizationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    })
     mockResolveScope.mockResolvedValueOnce({ selectedId: null, filterIds: null, allowedIds: null })
     const res = await postHandler(
       new Request('http://localhost/api/api_keys/keys', {
@@ -482,7 +648,10 @@ describe('API Keys route', () => {
   })
 
   it('allows a superadmin to create in their own organization despite an empty allowlist', async () => {
-    mockFindOneWithDecryption.mockResolvedValueOnce({ organizationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' })
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      tenantId: '123e4567-e89b-12d3-a456-426614174000',
+      organizationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    })
     const superAdminAuth = {
       sub: 'user-1',
       tenantId: '123e4567-e89b-12d3-a456-426614174000',
