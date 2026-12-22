@@ -470,6 +470,9 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
                 onEditorReady={setEditor}
                 onSaveReady={registerContentSave}
                 onContentConflict={handleContentConflict}
+                onContentRefresh={(content) => setState((current) => current.status === 'ready' && current.document.id === document.id
+                  ? { ...current, content }
+                  : current)}
                 onComment={capabilities.canComment ? (anchor) => setCommentFocusRequest((current) => ({ anchor, requestId: (current?.requestId ?? 0) + 1 })) : undefined}
                 onTitleChange={(title, updatedAt) => setState((current) => current.status === 'ready' ? {
                   ...current,
