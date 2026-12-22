@@ -24,7 +24,7 @@ function interpolate(template: string, params?: Record<string, string | number>)
   )
 }
 
-const mockTranslate = (
+let mockTranslate = (
   key: string,
   fallbackOrParams?: string | Record<string, string | number>,
   params?: Record<string, string | number>,
@@ -47,6 +47,18 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => mockScopeVersion,
   useOrganizationScopeDetail: () => mockScope,
 }))
+
+const mockRequestOrganizationScopeSync = jest.fn(() => false)
+const mockGetCurrentOrganizationScopeVersion = jest.fn(() => mockScopeVersion)
+
+jest.mock('@open-mercato/shared/lib/frontend/organizationEvents', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/frontend/organizationEvents')
+  return {
+    ...actual,
+    getCurrentOrganizationScopeVersion: () => mockGetCurrentOrganizationScopeVersion(),
+    requestOrganizationScopeSync: (...args: unknown[]) => mockRequestOrganizationScopeSync(...args),
+  }
+})
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 
@@ -192,6 +204,20 @@ beforeEach(() => {
   mockLocale = 'en'
   mockScopeVersion = 1
   mockScope = { tenantId: null, organizationId: null }
+  mockTranslate = (
+    key: string,
+    fallbackOrParams?: string | Record<string, string | number>,
+    params?: Record<string, string | number>,
+  ): string => {
+    if (typeof fallbackOrParams === 'string') return interpolate(fallbackOrParams, params)
+    return interpolate(key, fallbackOrParams)
+  }
+  mockRequestOrganizationScopeSync.mockReset()
+  mockRequestOrganizationScopeSync.mockReturnValue(false)
+  mockGetCurrentOrganizationScopeVersion.mockReset()
+  mockGetCurrentOrganizationScopeVersion.mockImplementation(() => mockScopeVersion)
+  document.cookie = 'om_selected_tenant=; path=/; max-age=0'
+  document.cookie = 'om_selected_org=; path=/; max-age=0'
   settings = {
     rounding: { unitMinutes: 15, direction: 'up' },
     defaults: { billable: true, chainStartFromPreviousEnd: true, entryMode: 'task' },
@@ -534,6 +560,247 @@ describe('time tracking settings page', () => {
     await waitFor(() => expect(screen.getByLabelText('Daily hours target')).toHaveValue('5'))
     expect(screen.getByTestId('save-settings')).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+  })
+
+  it('requests switcher sync before reloading when another tab changed tenant cookies before Save', async () => {
+    mockScope = { tenantId: 'tenant-a', organizationId: 'org-a' }
+    document.cookie = 'om_selected_tenant=tenant-a; path=/; max-age=3600'
+    let syncDetail: { onSettled?: (result: { ok: boolean; scope: { tenantId: string; organizationId: string } | null }) => void } | null = null
+    mockRequestOrganizationScopeSync.mockImplementation((detail) => {
+      syncDetail = detail as typeof syncDetail
+      return true
+    })
+    const view = renderPage()
+    const dailyHours = await screen.findByLabelText('Daily hours target')
+    fireEvent.change(dailyHours, { target: { value: '7' } })
+
+    // Second tab switches tenant cookies without notifying this tab's React state.
+    settings = { ...settings, targets: { dailyHours: 6 } }
+    document.cookie = 'om_selected_tenant=tenant-b; path=/; max-age=3600'
+    fireEvent.click(screen.getByTestId('save-settings'))
+
+    await waitFor(() =>
+      expect(mockFlash).toHaveBeenCalledWith(
+        'The tenant changed before the settings were saved. Nothing was saved.',
+        'warning',
+      ),
+    )
+    expect(putBodies).toHaveLength(0)
+    expect(mockRequestOrganizationScopeSync).toHaveBeenCalledTimes(1)
+    // Must not fetch tenant B values while the header is still showing tenant A.
+    const getsBeforeSync = mockApiCall.mock.calls.filter(([url, init]) =>
+      String(url).endsWith('/timesheets/settings') && init?.method !== 'PUT')
+    expect(getsBeforeSync).toHaveLength(1)
+    expect(screen.getByTestId('save-settings')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    expect(dailyHours).toHaveValue('7')
+
+    // Switcher finishes loading tenant B and emits the new scope version.
+    mockScope = { tenantId: 'tenant-b', organizationId: 'org-b' }
+    mockScopeVersion = 2
+    act(() => {
+      syncDetail?.onSettled?.({ ok: true, scope: { tenantId: 'tenant-b', organizationId: 'org-b' } })
+    })
+    view.rerender(<TimeTrackingSettingsPage />)
+
+    await waitFor(() => expect(dailyHours).toHaveValue('6'))
+    expect(screen.getByTestId('save-settings')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+
+    // First save in the synced tenant succeeds and pins to tenant-b.
+    fireEvent.change(dailyHours, { target: { value: '5' } })
+    fireEvent.click(screen.getByTestId('save-settings'))
+    await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('Settings saved.', 'success'))
+    const putCall = mockApiCall.mock.calls.find(([, init]) => init?.method === 'PUT')
+    expect(String(putCall?.[0])).toBe('/api/staff/timesheets/settings?expectedTenantId=tenant-b&changedKeys=targets.dailyHours')
+  })
+
+  it('requests switcher sync on server 409 and falls back to loadError instead of showing tenant B under tenant A when sync fails', async () => {
+    mockScope = { tenantId: 'tenant-a', organizationId: 'org-a' }
+    let syncDetail: { onSettled?: (result: { ok: boolean; scope: null }) => void } | null = null
+    mockRequestOrganizationScopeSync.mockImplementation((detail) => {
+      syncDetail = detail as typeof syncDetail
+      return true
+    })
+    renderPage()
+    const dailyHours = await screen.findByLabelText('Daily hours target')
+    fireEvent.change(dailyHours, { target: { value: '7' } })
+
+    settings = { ...settings, targets: { dailyHours: 6 } }
+    putOutcome = 'tenantScopeChanged'
+    fireEvent.click(screen.getByTestId('save-settings'))
+
+    await waitFor(() => expect(mockRequestOrganizationScopeSync).toHaveBeenCalledTimes(1))
+    act(() => {
+      syncDetail?.onSettled?.({ ok: false, scope: null })
+    })
+
+    await waitFor(() => expect(screen.getByText('Failed to load the settings.')).toBeInTheDocument())
+    expect(screen.queryByLabelText('Daily hours target')).not.toBeInTheDocument()
+  })
+
+  it('reloads and discards the draft when switcher sync settles on the same scope version after server 409', async () => {
+    mockScope = { tenantId: 'tenant-a', organizationId: 'org-a' }
+    mockRequestOrganizationScopeSync.mockImplementation((detail) => {
+      ;(detail as { onSettled?: (result: { ok: boolean; scope: { tenantId: string; organizationId: string } }) => void })
+        .onSettled?.({ ok: true, scope: { tenantId: 'tenant-a', organizationId: 'org-a' } })
+      return true
+    })
+    renderPage()
+    const dailyHours = await screen.findByLabelText('Daily hours target')
+    fireEvent.change(dailyHours, { target: { value: '7' } })
+
+    settings = { ...settings, targets: { dailyHours: 8 } }
+    putOutcome = 'tenantScopeChanged'
+    fireEvent.click(screen.getByTestId('save-settings'))
+
+    await waitFor(() => expect(dailyHours).toHaveValue('8'))
+    expect(screen.getByTestId('save-settings')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+  })
+
+  it('does not reload settings or suppress the saved flash when translator identity changes', async () => {
+    mockScope = { tenantId: 'tenant-b', organizationId: 'org-b' }
+    const view = renderPage()
+    const dailyHours = await screen.findByLabelText('Daily hours target')
+    fireEvent.change(dailyHours, { target: { value: '5' } })
+
+    let releasePut: () => void = () => undefined
+    putGate = new Promise<void>((resolve) => { releasePut = resolve })
+    fireEvent.click(screen.getByTestId('save-settings'))
+    await waitFor(() => expect(putBodies).toHaveLength(1))
+
+    // Simulates router.refresh() producing a new I18nProvider `t` identity mid-save.
+    mockTranslate = (
+      key: string,
+      fallbackOrParams?: string | Record<string, string | number>,
+      params?: Record<string, string | number>,
+    ): string => (typeof fallbackOrParams === 'string' ? interpolate(fallbackOrParams, params) : interpolate(key, fallbackOrParams))
+    view.rerender(<TimeTrackingSettingsPage />)
+
+    await act(async () => { releasePut() })
+    await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('Settings saved.', 'success'))
+    const settingsGets = mockApiCall.mock.calls.filter(([url, init]) =>
+      String(url).endsWith('/timesheets/settings') && init?.method !== 'PUT')
+    expect(settingsGets).toHaveLength(1)
+  })
+
+  it('shows Settings saved and ignores a stale in-flight same-tenant reload when a save resolves', async () => {
+    mockScope = { tenantId: 'tenant-b', organizationId: 'org-b' }
+    const view = renderPage()
+    const dailyHours = await screen.findByLabelText('Daily hours target')
+    fireEvent.change(dailyHours, { target: { value: '5' } })
+
+    let releasePut: () => void = () => undefined
+    putGate = new Promise<void>((resolve) => { releasePut = resolve })
+    let releaseStaleGet: () => void = () => undefined
+    let getCount = 0
+    mockApiCall.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/settings/rounding-impact')) return ok(impactResponse) as never
+      if (url.includes('/timesheets/settings')) {
+        if (init?.method === 'PUT') {
+          putBodies.push(JSON.parse(String(init.body)))
+          await putGate
+          return ok(JSON.parse(String(init.body))) as never
+        }
+        getCount += 1
+        await new Promise<void>((resolve) => { releaseStaleGet = resolve })
+        return ok({ ...settings, targets: { dailyHours: 6 } }) as never
+      }
+      throw new Error(`[internal] unexpected request ${url}`)
+    })
+
+    fireEvent.click(screen.getByTestId('save-settings'))
+    await waitFor(() => expect(putBodies).toHaveLength(1))
+
+    // Trigger a same-tenant reload while the save PUT is in flight (e.g. locale or org settle).
+    mockLocale = 'en'
+    mockScopeVersion = 2
+    view.rerender(<TimeTrackingSettingsPage />)
+    await waitFor(() => expect(getCount).toBe(1))
+
+    await act(async () => { releasePut() })
+    await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('Settings saved.', 'success'))
+    expect(dailyHours).toHaveValue('5')
+
+    await act(async () => { releaseStaleGet() })
+    expect(dailyHours).toHaveValue('5')
+    expect(screen.getByTestId('save-settings')).toBeDisabled()
+  })
+
+  it('pins cold-load saves to the tenant cookie and flashes Settings saved when hydration settles on the same tenant', async () => {
+    mockScope = { tenantId: null, organizationId: null }
+    document.cookie = 'om_selected_tenant=tenant-a; path=/; max-age=3600'
+    const view = renderPage()
+    const dailyHours = await screen.findByLabelText('Daily hours target')
+    fireEvent.change(dailyHours, { target: { value: '5' } })
+
+    let releasePut: () => void = () => undefined
+    putGate = new Promise<void>((resolve) => { releasePut = resolve })
+    fireEvent.click(screen.getByTestId('save-settings'))
+    await waitFor(() => expect(putBodies).toHaveLength(1))
+    const putCall = mockApiCall.mock.calls.find(([, init]) => init?.method === 'PUT')
+    expect(String(putCall?.[0])).toBe('/api/staff/timesheets/settings?expectedTenantId=tenant-a&changedKeys=targets.dailyHours')
+
+    mockScope = { tenantId: 'tenant-a', organizationId: 'org-a' }
+    mockScopeVersion = 2
+    view.rerender(<TimeTrackingSettingsPage />)
+
+    await act(async () => { releasePut() })
+    await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('Settings saved.', 'success'))
+    expect(dailyHours).toHaveValue('5')
+  })
+
+  it('ignores a save response when the tenant bounced A -> B -> A while the PUT was in flight', async () => {
+    mockScope = { tenantId: 'tenant-a', organizationId: 'org-a' }
+    const view = renderPage()
+    const dailyHours = await screen.findByLabelText('Daily hours target')
+    fireEvent.change(dailyHours, { target: { value: '7' } })
+
+    let releasePut: () => void = () => undefined
+    putGate = new Promise<void>((resolve) => { releasePut = resolve })
+    fireEvent.click(screen.getByTestId('save-settings'))
+    await waitFor(() => expect(putBodies).toHaveLength(1))
+
+    mockScope = { tenantId: 'tenant-b', organizationId: 'org-b' }
+    mockScopeVersion = 2
+    view.rerender(<TimeTrackingSettingsPage />)
+    mockScope = { tenantId: 'tenant-a', organizationId: 'org-a' }
+    mockScopeVersion = 3
+    view.rerender(<TimeTrackingSettingsPage />)
+
+    await act(async () => { releasePut() })
+    await waitFor(() => {
+      const settingsGets = mockApiCall.mock.calls.filter(([url, init]) =>
+        String(url).endsWith('/timesheets/settings') && init?.method !== 'PUT')
+      expect(settingsGets.length).toBeGreaterThanOrEqual(4)
+    })
+    expect(mockFlash).not.toHaveBeenCalledWith('Settings saved.', 'success')
+  })
+
+  it('requests switcher sync instead of reloading settings directly when a 200 save lands after another tab changed tenant cookies', async () => {
+    mockScope = { tenantId: 'tenant-a', organizationId: 'org-a' }
+    document.cookie = 'om_selected_tenant=tenant-a; path=/; max-age=3600'
+    mockRequestOrganizationScopeSync.mockReturnValue(true)
+    renderPage()
+    const dailyHours = await screen.findByLabelText('Daily hours target')
+    fireEvent.change(dailyHours, { target: { value: '7' } })
+
+    let releasePut: () => void = () => undefined
+    putGate = new Promise<void>((resolve) => { releasePut = resolve })
+    fireEvent.click(screen.getByTestId('save-settings'))
+    await waitFor(() => expect(putBodies).toHaveLength(1))
+
+    // Cookie flips to tenant B while the tenant-a PUT resolves 200 OK.
+    document.cookie = 'om_selected_tenant=tenant-b; path=/; max-age=3600'
+    await act(async () => { releasePut() })
+
+    await waitFor(() => expect(mockRequestOrganizationScopeSync).toHaveBeenCalledTimes(1))
+    expect(mockFlash).not.toHaveBeenCalledWith('Settings saved.', 'success')
+    const settingsGets = mockApiCall.mock.calls.filter(([url, init]) =>
+      String(url).endsWith('/timesheets/settings') && init?.method !== 'PUT')
+    expect(settingsGets).toHaveLength(1)
   })
 
   it('re-seeds a pristine form when the organization scope changes', async () => {

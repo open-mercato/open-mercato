@@ -20,12 +20,15 @@ try {
     env: {
       ...process.env,
       OM_TEST_VAULT_CONTAINER: vault.getId(),
-      OM_KMS_DRIVER: 'open-mercato/vault',
+      ...(process.env.OM_KMS_DRIVER === '' ? {} : { OM_KMS_DRIVER: process.env.OM_KMS_DRIVER ?? 'open-mercato/vault' }),
       OM_KMS_DRIVER_PROBE_CACHE_MS: '1',
       TENANT_DATA_ENCRYPTION: 'yes',
+      ...(process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+        ? { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY }
+        : {}),
       VAULT_ADDR: `http://${vault.getHost()}:${vault.getMappedPort(8200)}`,
       VAULT_TOKEN: token,
-      VAULT_KV_PATH: 'secret/data',
+      VAULT_KV_PATH: process.env.VAULT_KV_PATH ?? 'secret/data',
       VAULT_REQUEST_TIMEOUT_MS: '500',
       VAULT_RECOVERY_COOLDOWN_MS: '100',
     },

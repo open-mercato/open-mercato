@@ -29,6 +29,20 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 const logger = createLogger('sales')
+let loggedMissingRateLimiter = false
+
+function logMissingRateLimiterOnce(): void {
+  if (loggedMissingRateLimiter) return
+  loggedMissingRateLimiter = true
+  logger.error('Rate limiter service is not registered — check RATE_LIMIT_* configuration; skipping rate limit check', {
+    route: 'sales.quotes.accept',
+  })
+}
+
+/** @internal Reset the one-time absent rate-limiter diagnostic flag in unit tests. */
+export function resetMissingRateLimiterDiagnostic(): void {
+  loggedMissingRateLimiter = false
+}
 
 type ConvertToOrderResult = {
   result?: { orderId?: string } | null
@@ -58,6 +72,9 @@ export async function POST(req: Request) {
     }
 
     const rateLimiterService = getCachedRateLimiterService()
+    if (!rateLimiterService) {
+      logMissingRateLimiterOnce()
+    }
     const limitConfig = rateLimiterService?.sharedEnabled
       ? { ...quoteAcceptRateLimitConfig, requireShared: true }
       : quoteAcceptRateLimitConfig

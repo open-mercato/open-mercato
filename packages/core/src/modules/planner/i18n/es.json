@@ -483,7 +483,7 @@
   "planner.teamMembers.tabs.label": "Secciones del miembro",
   "planner.teamMembers.tags.cancelShortcut": "Cancelar (Esc)",
   "planner.teamMembers.tags.createError": "No se pudo crear la etiqueta.",
-  "planner.teamMembers.tags.empty": "Todavia no hay etiquetas. Agrega etiquetas para organizar a los miembros del equipo.",
+  "planner.teamMembers.tags.empty": "Todavía no hay etiquetas. Agrega etiquetas para organizar a los miembros del equipo.",
   "planner.teamMembers.tags.labelRequired": "El nombre de la etiqueta es obligatorio.",
   "planner.teamMembers.tags.loadError": "No se pudieron cargar las etiquetas.",
   "planner.teamMembers.tags.loading": "Cargando etiquetas...",

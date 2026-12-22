@@ -11,6 +11,7 @@ import {
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
 import { salesCatalogCommerceLookup } from '@open-mercato/core/modules/sales/services/salesCatalogCommerceLookup'
 import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
+import * as featurePolicy from '@open-mercato/shared/security/featurePolicy'
 import { attachProductListOmnibusBlocks } from '../../lib/omnibusProductListEnrichment'
 
 const mockMakeCrudRoute = jest.fn((_config: unknown) => ({ metadata: {}, GET: jest.fn(), POST: jest.fn(), PUT: jest.fn(), DELETE: jest.fn() }))
@@ -28,6 +29,7 @@ jest.mock('../../lib/omnibusProductListEnrichment', () => ({
 
 type Product = {
   id?: string
+  organization_id?: string
   title?: string
   default_unit?: string
   is_quote_only?: boolean
@@ -37,10 +39,39 @@ type Product = {
   categories?: Array<Record<string, unknown>>
   tags?: string[]
   pricing?: unknown
+  omnibus?: unknown
 }
 type ListConfig = { hooks: { afterList: (payload: { items: Product[] }, ctx: CrudCtx) => Promise<void> } }
 
-function createRequest({ salesEnabled = true, transactional = false, query = {}, poolMax = 20, driver = {}, driverOptions = {} } = {}) {
+function createRequest({
+  salesEnabled = true,
+  transactional = false,
+  query = {},
+  poolMax = 20,
+  driver = {},
+  driverOptions = {},
+  featuresByOrg,
+  isSuperAdmin = false,
+  selectedOrganizationId = 'selected-org',
+  organizationIds = ['selected-org', 'other-org'],
+  hasRbac = true,
+  rbacError = null,
+  exportFormat,
+}: {
+  salesEnabled?: boolean
+  transactional?: boolean
+  query?: Record<string, unknown>
+  poolMax?: number
+  driver?: object
+  driverOptions?: object
+  featuresByOrg?: Record<string, string[]>
+  isSuperAdmin?: boolean
+  selectedOrganizationId?: string | null
+  organizationIds?: string[] | null
+  hasRbac?: boolean
+  rbacError?: Error | null
+  exportFormat?: 'csv' | 'json' | 'xml' | 'markdown'
+} = {}) {
   const has = jest.fn().mockReturnValue(salesEnabled)
   const em = {
     config: { get: (key: string) => key === 'pool' ? { max: poolMax } : driverOptions },
@@ -50,19 +81,32 @@ function createRequest({ salesEnabled = true, transactional = false, query = {},
   }
   const fork = jest.fn(() => em)
   const resolvePriceMany = jest.fn().mockResolvedValue([null])
+  const loadOrganizationAcls = jest.fn(async (_sub: string, _tenantId: string, candidateIds: readonly string[]) => {
+    if (rbacError) throw rbacError
+    const map = new Map<string, { features: string[]; isSuperAdmin: boolean }>()
+    for (const orgId of candidateIds) {
+      map.set(orgId, {
+        features: featuresByOrg ? (featuresByOrg[orgId] ?? []) : ['catalog.pricing.view'],
+        isSuperAdmin,
+      })
+    }
+    return map
+  })
   const resolve = jest.fn((key: string) => {
     if (key === 'em') return { isInTransaction: () => transactional, fork }
+    if (key === 'rbacService') return hasRbac ? { loadOrganizationAcls } : undefined
     if (key === 'catalogCommerceLookup') return salesEnabled ? salesCatalogCommerceLookup : undefined
     return { resolvePriceMany }
   })
   const ctx = {
     container: { resolve },
-    auth: { tenantId: 'tenant-1', orgId: 'auth-org' },
-    selectedOrganizationId: 'selected-org',
-    organizationIds: ['selected-org', 'other-org'],
+    auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'auth-org' },
+    selectedOrganizationId,
+    organizationIds,
     query,
+    ...(exportFormat ? { exportFormat } : {}),
   } as unknown as CrudCtx
-  return { ctx, fork, em, has, resolve, resolvePriceMany }
+  return { ctx, fork, em, has, resolve, resolvePriceMany, loadOrganizationAcls }
 }
 
 const afterIoTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
@@ -208,7 +252,11 @@ describe('catalog product-list decoration', () => {
     expect(readCount()).toBe(6)
     finish(5, 6)
     await afterIoTurn()
-    expect(entities()).toEqual(reads.map(([entity]) => entity))
+    expect(entities()).toEqual([
+      ...reads.slice(0, 6).map(([entity]) => entity),
+      CatalogProductUnitConversion,
+      CatalogProductPrice,
+    ])
     expect(payload.items).toEqual([
       { id: 'quote-1', is_quote_only: true },
       { title: 'No id' },
@@ -233,7 +281,7 @@ describe('catalog product-list decoration', () => {
       { organizationId: 'auth-org', tenantId: 'tenant-1' },
     )
     expect(mockFindWithDecryption).toHaveBeenCalledWith(
-      em, CatalogProductPrice, { $or: [productFilter, { variant: { $in: ['variant-1'] } }], ...scope },
+      em, CatalogProductPrice, { $or: [{ product: { $in: ['product-1'] } }, { variant: { $in: ['variant-1'] } }], ...scope },
       { populate: ['offer', 'variant', 'product', 'priceKind'] }, scope,
     )
     expect(mockFindWithDecryption).toHaveBeenCalledWith(
@@ -241,7 +289,7 @@ describe('catalog product-list decoration', () => {
       { fields: ['id', 'product', 'unitCode', 'toBaseFactor'] }, scope,
     )
     expect(fork).toHaveBeenCalledTimes(1)
-    expect(resolve.mock.calls).toEqual([['em'], ['catalogCommerceLookup'], ['catalogPricingService']])
+    expect(resolve.mock.calls).toEqual([['em'], ['catalogCommerceLookup'], ['rbacService'], ['catalogPricingService']])
     expect(payload.items).toEqual([
       { ...quote, offers: [], channelIds: [], categories: [], categoryIds: [], tags: [], pricing: null },
       { title: 'No id' },
@@ -368,5 +416,240 @@ describe('catalog product-list decoration', () => {
     await afterList({ items: [{ title: 'No id' }] }, ctx)
     expect(resolve).not.toHaveBeenCalled()
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('omits pricing and omnibus without querying prices when caller lacks catalog.pricing.view', async () => {
+    const { ctx, resolvePriceMany } = createRequest({
+      featuresByOrg: { 'selected-org': ['catalog.products.view'] },
+    })
+    mockFindWithDecryption.mockResolvedValue([])
+    const item: Product = { id: 'product-1', omnibus: { lowestPrice: '10.00' } }
+    const payload = { items: [item] }
+    await afterList(payload, ctx)
+    expect(mockFindWithDecryption.mock.calls.some(([, entity]) => entity === CatalogProductPrice)).toBe(false)
+    expect(resolvePriceMany).not.toHaveBeenCalled()
+    expect(attachProductListOmnibusBlocks).not.toHaveBeenCalled()
+    expect(item.pricing).toBeNull()
+    expect(item.omnibus).toBeUndefined()
+  })
+
+  it('redacts pricing and omnibus per organization in all-organizations mode', async () => {
+    const { ctx, resolvePriceMany } = createRequest({
+      selectedOrganizationId: null,
+      organizationIds: ['org-a', 'org-b'],
+      featuresByOrg: {
+        'org-a': ['catalog.products.view', 'catalog.pricing.view'],
+        'org-b': ['catalog.products.view'],
+      },
+    })
+    const allowedPrice = {
+      id: 'price-a',
+      product: { id: 'product-a' },
+      priceKind: { id: 'kind-1', code: 'retail' },
+      currencyCode: 'EUR',
+      unitPriceNet: '15.00',
+      minQuantity: 1,
+    }
+    const deniedPrice = {
+      id: 'price-b',
+      product: { id: 'product-b' },
+      priceKind: { id: 'kind-1', code: 'retail' },
+      currencyCode: 'EUR',
+      unitPriceNet: '99.00',
+      minQuantity: 1,
+    }
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CatalogProductVariant) {
+        return [
+          { id: 'var-a', product: { id: 'product-a' } },
+          { id: 'var-b', product: { id: 'product-b' } },
+        ]
+      }
+      if (entity === CatalogProductPrice) return [allowedPrice, deniedPrice]
+      return []
+    })
+    resolvePriceMany.mockResolvedValue([allowedPrice])
+    const itemA: Product = { id: 'product-a', organization_id: 'org-a' }
+    const itemB: Product = { id: 'product-b', organization_id: 'org-b', omnibus: { lowestPrice: '99.00' } }
+    await afterList({ items: [itemA, itemB] }, ctx)
+
+    const priceCall = mockFindWithDecryption.mock.calls.find(([, entity]) => entity === CatalogProductPrice)
+    expect(priceCall?.[2]).toMatchObject({
+      organizationId: { $in: ['org-a'] },
+      $or: [
+        { product: { $in: ['product-a'] } },
+        { variant: { $in: ['var-a'] } },
+      ],
+    })
+    expect(itemA.pricing).toEqual(expect.objectContaining({ unit_price_net: '15.00' }))
+    expect(itemB.pricing).toBeNull()
+    expect(itemB.omnibus).toBeUndefined()
+    expect(attachProductListOmnibusBlocks).toHaveBeenCalledWith(expect.objectContaining({
+      entries: [expect.objectContaining({ productId: 'product-a' })],
+    }))
+  })
+
+  it('loads prices only for pricing-allowed organizations in unrestricted all-organizations mode', async () => {
+    const { ctx, resolvePriceMany } = createRequest({
+      selectedOrganizationId: null,
+      organizationIds: null,
+      featuresByOrg: {
+        'auth-org': ['catalog.products.view'],
+        'org-visible': ['catalog.products.view', 'catalog.pricing.view'],
+      },
+    })
+    const visiblePrice = {
+      id: 'price-visible',
+      organizationId: 'org-visible',
+      product: { id: 'product-visible' },
+      priceKind: { id: 'kind-1', code: 'retail' },
+      currencyCode: 'EUR',
+      unitPriceNet: '123.45',
+      minQuantity: 1,
+    }
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CatalogProductVariant) {
+        return [{ id: 'var-visible', product: { id: 'product-visible' } }]
+      }
+      if (entity === CatalogProductPrice) return [visiblePrice]
+      return []
+    })
+    resolvePriceMany.mockResolvedValue([visiblePrice])
+    const hiddenItem: Product = { id: 'product-hidden', organization_id: 'auth-org', omnibus: { lowestPrice: '99.00' } }
+    const visibleItem: Product = { id: 'product-visible', organization_id: 'org-visible' }
+    await afterList({ items: [hiddenItem, visibleItem] }, ctx)
+
+    const variantCall = mockFindWithDecryption.mock.calls.find(([, entity]) => entity === CatalogProductVariant)
+    expect(variantCall?.[2]).toEqual({
+      product: { $in: ['product-hidden', 'product-visible'] },
+      deletedAt: null,
+      tenantId: 'tenant-1',
+    })
+    const priceCall = mockFindWithDecryption.mock.calls.find(([, entity]) => entity === CatalogProductPrice)
+    expect(priceCall?.[2]).toMatchObject({
+      tenantId: 'tenant-1',
+      organizationId: { $in: ['org-visible'] },
+      $or: [
+        { product: { $in: ['product-visible'] } },
+        { variant: { $in: ['var-visible'] } },
+      ],
+    })
+    expect(hiddenItem.pricing).toBeNull()
+    expect(hiddenItem.omnibus).toBeUndefined()
+    expect(visibleItem.pricing).toEqual(expect.objectContaining({ unit_price_net: '123.45' }))
+  })
+
+  it('fails closed without querying prices or variants on explicit deny-all organizationIds=[]', async () => {
+    const { ctx, resolvePriceMany } = createRequest({
+      selectedOrganizationId: null,
+      organizationIds: [],
+      featuresByOrg: { 'auth-org': ['catalog.pricing.view'] },
+    })
+    mockFindWithDecryption.mockResolvedValue([])
+    const item: Product = { id: 'product-1', organization_id: 'auth-org', omnibus: { lowestPrice: '10.00' } }
+    await afterList({ items: [item] }, ctx)
+
+    expect(mockFindWithDecryption.mock.calls.some(([, entity]) => entity === CatalogProductVariant)).toBe(false)
+    expect(mockFindWithDecryption.mock.calls.some(([, entity]) => entity === CatalogProductPrice)).toBe(false)
+    expect(resolvePriceMany).not.toHaveBeenCalled()
+    expect(item.pricing).toBeNull()
+    expect(item.omnibus).toBeUndefined()
+  })
+
+  it('honors the deprecated catalog.pricing.manage bridge for pricing decoration', async () => {
+    const { ctx, resolvePriceMany } = createRequest({
+      featuresByOrg: { 'selected-org': ['catalog.products.view', 'catalog.pricing.manage'] },
+    })
+    const price = {
+      id: 'price-1',
+      product: { id: 'product-1' },
+      priceKind: { id: 'kind-1', code: 'retail' },
+      currencyCode: 'EUR',
+      unitPriceNet: '20.00',
+      minQuantity: 1,
+    }
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) =>
+      entity === CatalogProductPrice ? [price] : [],
+    )
+    resolvePriceMany.mockResolvedValue([price])
+    const item: Product = { id: 'product-1' }
+    await afterList({ items: [item] }, ctx)
+    expect(item.pricing).toEqual(expect.objectContaining({ unit_price_net: '20.00' }))
+  })
+
+  it('fails closed when rbacService is missing or throws', async () => {
+    const missing = createRequest({ hasRbac: false })
+    mockFindWithDecryption.mockResolvedValue([])
+    const itemMissing: Product = { id: 'product-1', omnibus: { lowestPrice: '10.00' } }
+    await afterList({ items: [itemMissing] }, missing.ctx)
+    expect(itemMissing.pricing).toBeNull()
+    expect(itemMissing.omnibus).toBeUndefined()
+    expect(missing.resolvePriceMany).not.toHaveBeenCalled()
+
+    const failing = createRequest({ rbacError: new Error('rbac down') })
+    const itemFailing: Product = { id: 'product-1', omnibus: { lowestPrice: '10.00' } }
+    await afterList({ items: [itemFailing] }, failing.ctx)
+    expect(itemFailing.pricing).toBeNull()
+    expect(itemFailing.omnibus).toBeUndefined()
+    expect(failing.resolvePriceMany).not.toHaveBeenCalled()
+  })
+
+  it('allows pricing for catalog.* wildcard and superadmin when feature is not removed', async () => {
+    const price = {
+      id: 'price-1',
+      product: { id: 'product-1' },
+      priceKind: { id: 'kind-1', code: 'retail' },
+      currencyCode: 'EUR',
+      unitPriceNet: '30.00',
+      minQuantity: 1,
+    }
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) =>
+      entity === CatalogProductPrice ? [price] : [],
+    )
+    const wildcard = createRequest({
+      selectedOrganizationId: 'selected-org',
+      featuresByOrg: { 'selected-org': ['catalog.*'] },
+    })
+    wildcard.resolvePriceMany.mockResolvedValue([price])
+    const wildcardItem: Product = { id: 'product-1', organization_id: 'selected-org' }
+    await afterList({ items: [wildcardItem] }, wildcard.ctx)
+    expect(wildcardItem.pricing).toEqual(expect.objectContaining({ unit_price_net: '30.00' }))
+
+    const admin = createRequest({
+      isSuperAdmin: true,
+      selectedOrganizationId: 'other-org',
+      featuresByOrg: { 'other-org': [] },
+    })
+    admin.resolvePriceMany.mockResolvedValue([price])
+    const adminItem: Product = { id: 'product-1', organization_id: 'other-org' }
+    await afterList({ items: [adminItem] }, admin.ctx)
+    expect(adminItem.pricing).toEqual(expect.objectContaining({ unit_price_net: '30.00' }))
+  })
+
+  it('denies pricing when catalog.pricing.view is removed by ACL override even with catalog.pricing.manage or superadmin', async () => {
+    jest.spyOn(featurePolicy, 'isAclFeatureRemoved').mockImplementation((id) => id === 'catalog.pricing.view')
+    const { ctx, resolvePriceMany } = createRequest({
+      isSuperAdmin: true,
+      featuresByOrg: { 'selected-org': ['catalog.*', 'catalog.pricing.manage'] },
+    })
+    mockFindWithDecryption.mockResolvedValue([])
+    const item: Product = { id: 'product-1', organization_id: 'selected-org', omnibus: { lowestPrice: '10.00' } }
+    await afterList({ items: [item] }, ctx)
+    expect(item.pricing).toBeNull()
+    expect(item.omnibus).toBeUndefined()
+    expect(resolvePriceMany).not.toHaveBeenCalled()
+  })
+
+  it('strips pricing and omnibus during CSV export when unauthorized', async () => {
+    const { ctx, resolvePriceMany } = createRequest({
+      exportFormat: 'csv',
+      featuresByOrg: { 'selected-org': ['catalog.products.view'] },
+    })
+    mockFindWithDecryption.mockResolvedValue([])
+    const item: Product = { id: 'product-1', organization_id: 'selected-org', omnibus: { lowestPrice: '10.00' } }
+    await afterList({ items: [item] }, ctx)
+    expect(item.pricing).toBeNull()
+    expect(item.omnibus).toBeUndefined()
+    expect(resolvePriceMany).not.toHaveBeenCalled()
   })
 })
