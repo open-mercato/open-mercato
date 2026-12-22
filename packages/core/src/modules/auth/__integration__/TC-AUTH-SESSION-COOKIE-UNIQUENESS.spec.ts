@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
+import { createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 test('TC-AUTH-SESSION-COOKIE-UNIQUENESS: real staff API and server page reject ambiguous cookies', async ({ request, playwright, baseURL }) => {
@@ -16,7 +16,6 @@ test('TC-AUTH-SESSION-COOKIE-UNIQUENESS: real staff API and server page reject a
   const client = await playwright.request.newContext({ baseURL: process.env.BASE_URL || baseURL })
   try {
     roleId = await createRoleFixture(request, adminToken, { name: `cookie-boundary-${suffix}` })
-    await setRoleAclFeatures(request, adminToken, { roleId, features: ['*'] })
     userId = await createUserFixture(request, adminToken, { email, password, organizationId: organizationId!, roles: [roleId] })
     const token = await getAuthToken(client, email, password)
     const state = await client.storageState()
