@@ -17,7 +17,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec rev 10.19 (cart) and the customer-groups §6 eligibility line (docs prerequisites) | inline | todo | — |
+| 1 | 1.1 | Spec rev 10.19 (cart) and the customer-groups §6 eligibility line (docs prerequisites) | inline | done | (this) |
 | 1 | 1.2 | `carts.awaiting_approval_since`: entity, migration, snapshot, data-exit, CartSummary | inline | todo | — |
 | 1 | 1.3 | `lib/approvalGate.ts` request-root reader, error shape, `approvalCovers`; `lib/approvalLifecycle.ts` | inline | todo | — |
 | 1 | 1.4 | customer_groups: optional read-only `checkRequestEligibility` | inline | todo | — |
