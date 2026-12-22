@@ -135,6 +135,51 @@ describe('portal new-claim wizard only submits from the Review step (#5284)', ()
     })
   }, 15000)
 
+  it('submits the manual reference after order search fails and keeps serial check failures advisory', async () => {
+    const respond = apiCallMock.getMockImplementation()
+    apiCallMock.mockImplementation(async (url: string, options?: RequestInit) => {
+      if (url.startsWith('/api/warranty_claims/portal/orders?')) {
+        if (url.includes('search=other')) return { ok: false, status: 503, result: null }
+        const items = [{ id: '1', orderNumber: 'Previous order' }]
+        return { ok: true, result: { ok: true, items, page: 1, total: 1, pageSize: 20 } }
+      }
+      if (url.includes('?serialNumber=A')) throw new Error('[internal] Network error')
+      if (url.includes('?serialNumber=B')) return { ok: false, status: 503, result: null }
+      return respond?.(url, options)
+    })
+    const view = renderWithProviders(
+      React.createElement(WarrantyClaimPortalNewPage, { params: { orgSlug: 'acme-corp' } }),
+      { dict: enDict },
+    )
+    const changeField = (label: string, value: string) => {
+      const field = view.getByText(label).closest('[data-slot="form-field"]')?.querySelector('input, textarea')
+      if (!field) throw new Error('[internal] Missing field ' + label)
+      fireEvent.change(field, { target: { value } })
+    }
+    fireEvent.click(await view.findByText('Previous order'))
+    changeField('Search orders', 'other')
+    fireEvent.change(await view.findByLabelText('Order reference'), { target: { value: 'MANUAL-42' } })
+    fireEvent.click(view.getByText('Next'))
+    expect(apiCallMock.mock.calls.some(([url]) => url.includes('/orders/lines?'))).toBe(false)
+    const warning = enDict['warranty_claims.portal.new.duplicateCheckFailed']
+    changeField('Serial number', 'A')
+    expect(await view.findByText(warning)).toBeTruthy()
+    changeField('Serial number', 'B')
+    expect(view.queryByText(warning)).toBeNull()
+    expect(await view.findByText(warning)).toBeTruthy()
+    changeField('Fault description', 'Broken buckle')
+    fireEvent.click(view.getByText('Next'))
+    changeField('Reason', 'warranty-defect')
+    fireEvent.click(view.getByText('Next'))
+    expect(view.getByText('MANUAL-42')).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: 'Submit claim' }))
+    await waitFor(() => expect(routerPushMock).toHaveBeenCalled())
+    const post = apiCallMock.mock.calls.find(([url]) => url === '/api/warranty_claims/portal/claims')
+    const payload = JSON.parse(post?.[1].body)
+    expect(payload.orderReference).toBe('MANUAL-42')
+    expect(payload.orderId).toBeUndefined()
+  }, 15000)
+
   it('ignores stale serial matches after an edit or clearing the field', async () => {
     const respond = apiCallMock.getMockImplementation()
     const complete = new Map<string, () => void>()

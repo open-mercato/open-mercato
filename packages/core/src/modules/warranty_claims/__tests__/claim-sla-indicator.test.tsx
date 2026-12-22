@@ -48,7 +48,7 @@ it('renders the exact count behind the rounded approval rate', () => {
   const view = renderWithProviders(
     <ClaimsKpiStrip
       stats={{
-        openByStatus: {}, overdue: 0, assignedToMe: 0, resolvedLast30d: 300, approvedLast30d: 101,
+        openByStatus: {}, overdue: 0, assignedToMe: 0, resolvedLast30d: 305, approvedLast30d: 101, approvalTotalLast30d: 300,
         avgResolutionDays: null, approvalRatePct: 34, recoveredLast30dByCurrency: [],
       }}
       isLoading={false}
@@ -59,5 +59,6 @@ it('renders the exact count behind the rounded approval rate', () => {
     { dict: enDict },
   )
   expect(view.getByText('34%')).toBeTruthy()
-  expect(view.getByText('101 claims approved')).toBeTruthy()
+  expect(view.getByText('Approved amount above zero')).toBeTruthy()
+  expect(view.getByText('101 of 300 claims')).toBeTruthy()
 })

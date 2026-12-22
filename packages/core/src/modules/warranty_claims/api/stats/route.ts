@@ -73,6 +73,7 @@ const resultSchema = z.object({
   avgResolutionDays: z.number().nullable(),
   approvalRatePct: z.number().nullable(),
   approvedLast30d: z.number().int().nonnegative(),
+  approvalTotalLast30d: z.number().int().nonnegative(),
   recoveredLast30dByCurrency: z.array(recoveredByCurrencySchema),
   slaAtRiskThresholdPct: z.number().int().min(1).max(100),
 })
@@ -153,13 +154,21 @@ export async function GET(req: Request) {
     const openRows = await baseClaimsQuery(
       db
         .selectFrom('warranty_claims')
-        .select(['status', sql<NumericAggregateValue>`count(*)`.as('count')])
+        .select((eb) => [
+          'status',
+          eb.fn.countAll().as('count'),
+          (context.userId
+            ? eb.fn.countAll().filterWhere('assignee_user_id', '=', context.userId)
+            : sql<number>`0`).as('assigned'),
+        ])
         .where('status', 'in', OPEN_STATUSES)
         .groupBy('status'),
       context,
     ).execute()
     const openByStatus: Record<string, number> = Object.fromEntries(OPEN_STATUSES.map((status) => [status, 0]))
+    let assignedToMe = 0
     for (const row of openRows) {
+      assignedToMe += Math.trunc(parseNumeric(row.assigned))
       openByStatus[row.status] = Math.trunc(parseNumeric(row.count))
     }
 
@@ -191,54 +200,25 @@ export async function GET(req: Request) {
     ).executeTakeFirst()
     const slaAtRisk = Math.trunc(parseNumeric(atRiskRow?.count))
 
-    let assignedToMe = 0
-    if (context.userId) {
-      const assignedRow = await baseClaimsQuery(
-        db
-          .selectFrom('warranty_claims')
-          .select(sql<NumericAggregateValue>`count(*)`.as('count'))
-          .where('status', 'in', OPEN_STATUSES)
-          .where('assignee_user_id', '=', context.userId),
-        context,
-      ).executeTakeFirst()
-      assignedToMe = Math.trunc(parseNumeric(assignedRow?.count))
-    }
-
-    const resolvedRow = await baseClaimsQuery(
+    // A positive approved amount is the existing monetary metric. A free
+    // replacement remains in the denominator, even when no credit is due.
+    const recent = await baseClaimsQuery(
       db
         .selectFrom('warranty_claims')
-        .select(sql<NumericAggregateValue>`count(*)`.as('count'))
-        .where('resolved_at', '>=', thirtyDaysAgo),
-      context,
-    ).executeTakeFirst()
-    const resolvedLast30d = Math.trunc(parseNumeric(resolvedRow?.count))
-
-    const avgRow = await baseClaimsQuery(
-      db
-        .selectFrom('warranty_claims')
-        .select(sql<NumericAggregateValue>`avg(extract(epoch from (resolved_at - submitted_at)) / 86400.0)`.as('avgDays'))
-        .where('resolved_at', '>=', thirtyDaysAgo)
-        .where('submitted_at', 'is not', null),
-      context,
-    ).executeTakeFirst()
-    const avgValue = avgRow?.avgDays
-    const avgResolutionDays = avgValue === undefined || avgValue === null
-      ? null
-      : Number(parseNumeric(avgValue).toFixed(1))
-
-    const approvalRow = await baseClaimsQuery(
-      db
-        .selectFrom('warranty_claims')
-        .select([
-          sql<NumericAggregateValue>`count(*)`.as('total'),
-          sql<NumericAggregateValue>`count(*) filter (where total_approved_amount > 0)`.as('approved'),
+        .select((eb) => [
+          eb.fn.countAll().as('resolved'),
+          sql<NumericAggregateValue>`avg(extract(epoch from (resolved_at - submitted_at)) / 86400.0)`.as('avgDays'),
+          eb.fn.countAll().filterWhere('status', 'in', RESOLUTION_STATUSES).as('total'),
+          eb.fn.countAll().filterWhere('status', 'in', RESOLUTION_STATUSES)
+            .filterWhere('total_approved_amount', '>', 0).as('approved'),
         ])
-        .where('status', 'in', RESOLUTION_STATUSES)
         .where('resolved_at', '>=', thirtyDaysAgo),
       context,
     ).executeTakeFirst()
-    const approvalTotal = parseNumeric(approvalRow?.total)
-    const approvalApproved = parseNumeric(approvalRow?.approved)
+    const resolvedLast30d = Math.trunc(parseNumeric(recent?.resolved))
+    const avgResolutionDays = recent?.avgDays == null ? null : Number(parseNumeric(recent.avgDays).toFixed(1))
+    const approvalTotal = parseNumeric(recent?.total)
+    const approvalApproved = parseNumeric(recent?.approved)
     const approvalRatePct = approvalTotal > 0 ? Math.round((approvalApproved / approvalTotal) * 100) : null
 
     const recoveredRows = await baseClaimsQuery(
@@ -277,6 +257,7 @@ export async function GET(req: Request) {
         avgResolutionDays,
         approvalRatePct,
         approvedLast30d: approvalApproved,
+        approvalTotalLast30d: approvalTotal,
         recoveredLast30dByCurrency,
         slaAtRiskThresholdPct: effectiveSettings.slaAtRiskThresholdPct,
       },

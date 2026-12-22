@@ -266,7 +266,7 @@ function warrantyStatusLabelKey(status: WarrantyStatus): string {
 
 function SerialDuplicateWarning({ serial }: { serial: string }) {
   const t = useT()
-  const [claims, setClaims] = React.useState<string[]>([])
+  const [claims, setClaims] = React.useState<string[] | null>([])
 
   React.useEffect(() => {
     let cancelled = false
@@ -274,11 +274,17 @@ function SerialDuplicateWarning({ serial }: { serial: string }) {
       void apiCall<PortalClaimSerialLookupResponse>(
         `/api/warranty_claims/portal/claims?serialNumber=${encodeURIComponent(serial)}&pageSize=5`,
       ).then(({ ok, result }) => {
-        if (cancelled || !ok || !result) return
+        if (cancelled) return
+        if (!ok || !result) {
+          setClaims(null)
+          return
+        }
         setClaims(result.items
           .map((item) => item.claimNumber)
           .filter((value): value is string => typeof value === 'string' && value.length > 0))
-      }).catch(() => {})
+      }).catch(() => {
+        if (!cancelled) setClaims(null)
+      })
     }, 300)
     return () => {
       cancelled = true
@@ -286,11 +292,13 @@ function SerialDuplicateWarning({ serial }: { serial: string }) {
     }
   }, [serial])
 
-  if (!claims.length) return null
+  if (claims?.length === 0) return null
   return (
     <Alert status="warning" style="lighter" className="mt-4">
       <AlertDescription>
-        {t('warranty_claims.portal.new.duplicateWarning', { claimNumbers: claims.join(', ') })}
+        {claims === null
+          ? t('warranty_claims.portal.new.duplicateCheckFailed')
+          : t('warranty_claims.portal.new.duplicateWarning', { claimNumbers: claims.join(', ') })}
       </AlertDescription>
     </Alert>
   )
@@ -885,7 +893,10 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
               >
                 <Input
                   value={orderReference}
-                  onChange={(event) => setOrderReference(event.target.value)}
+                  onChange={(event) => {
+                    if (!manualOrderEntry) handleManualOrderChange(true)
+                    setOrderReference(event.target.value)
+                  }}
                   disabled={submitting || noOrder}
                 />
               </FormField>

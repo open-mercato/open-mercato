@@ -135,6 +135,7 @@ describe('warranty vendor policy recovery', () => {
       'warranty_claims.claim.create_vendor_recovery',
       expect.objectContaining({
         input: {
+          automatic: true,
           claimId: CLAIM_ID,
           organizationId: ORG_ID,
           tenantId: TENANT_ID,

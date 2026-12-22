@@ -345,14 +345,18 @@ function atRiskRemainingMs(policy: SlaPolicy): number {
 // Invert the sweep's remaining business time. Walk one extra millisecond
 // and step back so an exact shift boundary includes the whole closed period.
 export function slaAtRiskAt(due: Date, policy: SlaPolicy): Date {
+  if (policy.slaAtRiskThresholdPct === 100) return due
   const prior = shiftBusinessMillis(due, atRiskRemainingMs(policy) + 1, policy.businessHours, -1)
   return new Date(prior.getTime() + 1)
 }
 
 export function slaAtRiskDueRange(now: Date, policy: SlaPolicy): { from: Date; until: Date } {
+  const from = new Date(now.getTime() + 1)
   return {
-    from: addBusinessMillis(now, 1, policy.businessHours),
-    until: addBusinessMillis(now, atRiskRemainingMs(policy) + 1, policy.businessHours),
+    from,
+    until: policy.slaAtRiskThresholdPct === 100
+      ? from
+      : addBusinessMillis(now, atRiskRemainingMs(policy) + 1, policy.businessHours),
   }
 }
 
@@ -367,5 +371,8 @@ export function slaProgressPctFromDue(
   if (now.getTime() >= slaDueAt.getTime()) {
     return 100 + (businessMillisBetween(slaDueAt, now, config) / totalMillis) * 100
   }
-  return Math.max(0, 100 - (businessMillisBetween(now, slaDueAt, config) / totalMillis) * 100)
+  // A calendar change can leave no working time before an existing future
+  // deadline. Reserve 100% for the actual breach, including on closed days.
+  const remaining = Math.max(1, businessMillisBetween(now, slaDueAt, config))
+  return Math.max(0, 100 - (remaining / totalMillis) * 100)
 }

@@ -135,7 +135,10 @@ const draft = {
   ...externalClaim, status: 'draft', channel: 'api', claimType: 'warranty',
   contactEmail: 'fixture@example.test', updatedAt: new Date('2026-07-12T10:00:00Z'),
 }
-const draftLine = { ...lines[0], lineStatus: 'pending', lineNo: 1, qtyClaimed: '1' }
+const draftLine = {
+  ...lines[0], lineStatus: 'pending', lineNo: 1, qtyClaimed: '1.0000', quarantineStatus: 'none',
+  warrantyStatus: 'unknown', creditAmount: null, qtyApproved: null, qtyReceived: null, orderLineId: null,
+}
 
 test('a failed submit and failed cleanup can be retried without creating or submitting twice', async () => {
   jest.mocked(findOneWithDecryption).mockReset()
@@ -180,6 +183,9 @@ test('external retries submit the same interrupted intake and read the winner af
 test.each([
   [{ ...draft, channel: 'staff' }, 0],
   [{ ...draft, contactEmail: 'other@example.test' }, 0],
+  [{ ...draft, currencyCode: 'EUR' }, 0],
+  [{ ...draft, totalClaimedAmount: '9' }, 0],
+  [{ ...draft, creditMemoId: claimId }, 0],
   [draft, 1],
 ] as const)('never reports a completed submission for draft %j', async (existing, attempts) => {
   jest.mocked(findOneWithDecryption).mockReset().mockResolvedValue(existing)
@@ -190,9 +196,13 @@ test.each([
   expect(execute).toHaveBeenCalledTimes(attempts)
 })
 
-test('does not resume a draft whose lines no longer match the external request', async () => {
+test.each([
+  { qtyClaimed: '2' }, { creditAmount: '5' }, { creditAmount: '0' }, { qtyApproved: '1' },
+  { disposition: 'credit_only' }, { orderLineId: claimId }, { variantId: claimId },
+  { vendorClaimLineId: claimId }, { coreCreditAmount: '2' }, { restockingFee: '1' },
+])('does not resume an external draft after a staff line edit %j', async (edit) => {
   jest.mocked(findOneWithDecryption).mockReset().mockResolvedValue(draft)
-  jest.mocked(findWithDecryption).mockResolvedValueOnce([{ ...draftLine, qtyClaimed: '2' }])
+  jest.mocked(findWithDecryption).mockResolvedValueOnce([{ ...draftLine, ...edit }])
   const response = await createExternalClaim(externalRequest())
   expect(response.status).toBe(409)
   expect(execute).not.toHaveBeenCalled()

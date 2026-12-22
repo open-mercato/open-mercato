@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { parseDecimal } from '@open-mercato/shared/lib/decimal'
-import type { WarrantyClaimLine } from '../data/entities'
+import type { WarrantyClaim, WarrantyClaimLine } from '../data/entities'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isPotentialEncryptedPayload } from './decryptionSafety'
 import type { ClaimCreateInput, ExternalClaimIntakeInput } from '../data/validators'
@@ -297,7 +297,10 @@ export type ExternalIntakeExecution =
   | { outcome: 'created'; claimId: string }
   | { outcome: 'existing' }
 
-type ExistingExternalClaim = {
+type ExistingExternalClaim = Partial<Pick<WarrantyClaim,
+  | 'currencyCode' | 'totalClaimedAmount' | 'totalApprovedAmount' | 'totalRecoveredAmount'
+  | 'salesReturnId' | 'replacementOrderId' | 'creditMemoId' | 'sourceClaimId' | 'advanceReplacement'
+>> & {
   id: string
   status: string
   channel?: string
@@ -311,10 +314,29 @@ type ExistingExternalClaim = {
   updatedAt?: Date
 }
 
+function hasIntakeDefaults(claim: ExistingExternalClaim, expected: ClaimCreateInput): boolean {
+  const amounts = [claim.totalClaimedAmount, claim.totalApprovedAmount, claim.totalRecoveredAmount]
+  return (claim.currencyCode?.toUpperCase() ?? null) === (expected.currencyCode?.toUpperCase() ?? null)
+    && amounts.every((value) => value == null || parseDecimal(value)?.eq(0))
+    && claim.salesReturnId == null && claim.replacementOrderId == null && claim.creditMemoId == null
+    && claim.sourceClaimId == null && !claim.advanceReplacement
+}
+
+function hasIntakeLineDefaults(line: WarrantyClaimLine): boolean {
+  return line.creditAmount == null && line.restockingFee == null
+    && line.coreChargeAmount == null && line.coreCreditAmount == null
+    && line.qtyApproved == null && line.qtyReceived == null && line.disposition == null
+    && line.orderLineId == null && line.variantId == null && line.vendorClaimLineId == null
+    && line.vendorName == null && line.lotNumber == null
+    && line.conditionGrade == null && line.conditionOnReceipt == null && line.inspectionNotes == null
+    && line.assessmentPayload == null && (line.quarantineStatus ?? 'none') === 'none'
+}
+
 function matchesIntakeLines(lines: WarrantyClaimLine[], expected: NonNullable<ClaimCreateInput['lines']>): boolean {
   return lines.length === expected.length && lines.every((line, index) => {
     const input = expected[index]
     return line.lineNo === input.lineNo && line.lineStatus === 'pending'
+      && hasIntakeLineDefaults(line)
       && (line.productId ?? null) === (input.productId ?? null)
       && (line.sku ?? null) === (input.sku ?? null)
       && (line.productName ?? null) === (input.productName ?? null)
@@ -342,6 +364,7 @@ export async function createAndSubmitExternalClaim(input: {
     if (existing.status !== 'draft') return { outcome: 'existing' }
     if (
       existing.channel !== 'api' || existing.claimType !== 'warranty'
+      || !hasIntakeDefaults(existing, input.createInput)
       || existing.externalRef !== input.externalRef
       || (existing.orderId ?? null) !== (input.createInput.orderId ?? null)
       || (existing.customerId ?? null) !== (input.createInput.customerId ?? null)

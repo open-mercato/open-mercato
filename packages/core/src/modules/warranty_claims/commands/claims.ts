@@ -58,6 +58,7 @@ import { WarrantyClaimNumberGenerator } from '../services/claimNumberGenerator'
 import { emitWarrantyClaimsEvent } from '../events'
 import { assertTransition, canResolveWithLineStatuses, computeHeaderRollups, approvedLineAmount } from '../lib/stateMachine'
 import { assertDispositionAllowedForType, claimTypeAllowsLineFinancialAdjustments } from '../lib/claimTypeConfig'
+import { canAutomaticallyRecoverWarranty } from '../lib/vendorPolicyRecovery'
 import { assertOrderBelongsToCustomer } from '../lib/orderOwnership'
 import { addBusinessMillis, businessMillisBetween } from '../lib/businessHours'
 import { resolveEffectiveWarrantyClaimSettings, type WarrantyClaimEffectiveSettings } from '../lib/settings'
@@ -2416,10 +2417,14 @@ const commentClaimCommand: CommandHandler<CommentClaimInput, { claimId: string }
   },
 }
 
-const createVendorRecoveryCommand: CommandHandler<VendorRecoveryInput, { claimId: string }> = {
+// Internal subscriber option. The public recovery endpoint retains its strict
+// manual input schema and can still recover eligible lines independently.
+const recoveryCommandSchema = vendorRecoveryInputSchema.extend({ automatic: z.literal(true).optional() })
+
+const createVendorRecoveryCommand: CommandHandler<VendorRecoveryInput & { automatic?: true }, { claimId: string }> = {
   id: 'warranty_claims.claim.create_vendor_recovery',
   async execute(rawInput, ctx) {
-    const input = parseCommandInput(vendorRecoveryInputSchema, rawInput)
+    const input = parseCommandInput(recoveryCommandSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const sourceClaim = await requireScopedClaim(em, input.claimId, scope)
@@ -2451,6 +2456,9 @@ const createVendorRecoveryCommand: CommandHandler<VendorRecoveryInput, { claimId
     await em.transactional(async (tx) => {
       const lockedSource = await requireScopedClaim(tx, sourceClaim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
       await enforceWarrantyClaimOptimisticLock(ctx, lockedSource)
+      if (input.automatic && !canAutomaticallyRecoverWarranty(lockedSource)) {
+        throw new CrudHttpError(400, { error: 'warranty_claims.errors.vendorRecoveryNeedsResolvedLines' })
+      }
       const lockedLines = await findWithDecryption(
         tx,
         WarrantyClaimLine,

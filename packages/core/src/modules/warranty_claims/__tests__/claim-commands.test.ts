@@ -1053,6 +1053,26 @@ describe('warranty claim commands', () => {
     }, ctx)).rejects.toMatchObject({ status: 400 })
   })
 
+  test('automatic recovery rechecks a reopened source after preflight without changing manual recovery', async () => {
+    const { ctx, numberGenerator } = makeContext()
+    const claim = makeClaim('closed', { resolvedAt: new Date() })
+    const line = makeLine(claim, { lineStatus: 'resolved', qtyApproved: '1' })
+    mockClaims.push(claim)
+    mockLines.push(line)
+    numberGenerator.generate.mockImplementationOnce(async () => {
+      claim.status = 'in_review'
+      claim.resolvedAt = null
+      return { prefix: 'VEN', sequence: 1, number: 'VEN-1' }
+    })
+    const input = { claimId: CLAIM_ID, lineIds: [LINE_ID], vendorName: 'Vendor' }
+    await expect(createVendorRecoveryCommand.execute({ ...input, automatic: true }, ctx))
+      .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.vendorRecoveryNeedsResolvedLines' } })
+    expect(mockClaims).toHaveLength(1)
+    expect(line.vendorClaimLineId).toBeFalsy()
+    await createVendorRecoveryCommand.execute(input, ctx)
+    expect(line.vendorClaimLineId).toEqual(expect.any(String))
+  })
+
   test('vendor recovery emits an updated index side effect for each linked source line', async () => {
     const { ctx, dataEngine } = makeContext()
     const claim = makeClaim('resolved')

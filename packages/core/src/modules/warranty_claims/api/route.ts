@@ -27,7 +27,7 @@ import {
   SLA_EXCLUDED_STATUSES,
 } from '../lib/deskFilters'
 import { attachAssigneeOrganizationId, decorateItemsWithAssigneeNames } from '../lib/assigneeNames'
-import { decorateSlaRiskTimes, loadSlaPolicies } from '../lib/slaPolicies'
+import { decorateSlaRiskTimes, loadFilterSlaPolicies } from '../lib/slaPolicies'
 import { applyIdsFilter } from '../lib/apiIdsFilter'
 import {
   createPagedListResponseSchema,
@@ -345,6 +345,8 @@ const crud = makeCrudRoute<ClaimCreateInput, ClaimUpdateInput, ClaimListQuery>({
   indexer: { entityType: E.warranty_claims.warranty_claim },
   list: {
     schema: listSchema,
+    disableListCacheForQuery: (query) =>
+      query.attentionOnly === true || query.overdueOnly === true || query.slaAtRiskOnly === true,
     entityId: E.warranty_claims.warranty_claim,
     fields: (query) => (isSingleRecordProjection(query) ? claimDetailFields : claimGridFields),
     export: {
@@ -383,9 +385,9 @@ const crud = makeCrudRoute<ClaimCreateInput, ClaimUpdateInput, ClaimListQuery>({
       if (query.attentionOnly === true || query.slaAtRiskOnly === true) {
         const tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId
         if (!tenantId) throw new CrudHttpError(401)
-        const em = (ctx.container.resolve('em') as EntityManager).fork()
+        const em = ctx.container.resolve<EntityManager>('em')
         const organizationIds = ctx.selectedOrganizationId ? [ctx.selectedOrganizationId] : ctx.organizationIds
-        const policies = await loadSlaPolicies(em, tenantId, organizationIds)
+        const policies = await loadFilterSlaPolicies(em, ctx.request, tenantId, organizationIds)
         matchGroups.push(buildSlaRiskFilter(policies, new Date(), query.slaAtRiskOnly !== true))
       }
       const submittedRange = buildDateRangeFilter(query.submittedFrom, query.submittedTo)
@@ -417,6 +419,7 @@ const crud = makeCrudRoute<ClaimCreateInput, ClaimUpdateInput, ClaimListQuery>({
         : []
       if (!items.length) return
       const context = {
+        request: ctx.request,
         container: ctx.container,
         tenantId: ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
         organizationId: ctx.selectedOrganizationId,
