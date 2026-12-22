@@ -260,6 +260,12 @@ export class WebhookIngestionEntity {
   @Property({ name: 'duration_ms', type: 'int', nullable: true })
   durationMs?: number | null
 
+  @Property({ name: 'processing_claim_token', type: 'uuid', nullable: true })
+  processingClaimToken?: string | null
+
+  @Property({ name: 'processing_claim_expires_at', type: Date, nullable: true })
+  processingClaimExpiresAt?: Date | null
+
   @Property({ name: 'organization_id', type: 'uuid' })
   organizationId!: string
 

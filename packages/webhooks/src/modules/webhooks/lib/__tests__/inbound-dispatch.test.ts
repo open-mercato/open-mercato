@@ -3,15 +3,44 @@ import type { WebhookHandlerContext, WebhookHandlerPayload } from '@open-mercato
 
 const findOneWithDecryption = jest.fn()
 const emitWebhooksEvent = jest.fn(async () => undefined)
+const enqueueInboundDispatch = jest.fn(async () => 'recheck-job-1')
+const reportError = jest.fn()
+const loggerWarn = jest.fn()
+const loggerError = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryption(...args),
 }))
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const mocked = {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: (...args: unknown[]) => loggerWarn(...args),
+    error: (...args: unknown[]) => loggerError(...args),
+    child: () => mocked,
+  }
+  return { createLogger: () => mocked }
+})
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError }),
+}))
 jest.mock('../../events', () => ({
   emitWebhooksEvent: (...args: unknown[]) => emitWebhooksEvent(...args),
 }))
+jest.mock('../queue', () => ({
+  enqueueInboundDispatch: (...args: unknown[]) => enqueueInboundDispatch(...args),
+}))
 
-import { processInboundDispatchJob, type InboundDispatchJob } from '../inbound-dispatch'
+import {
+  buildInboundReclaimJobId,
+  buildInboundRecheckJobId,
+  DEFAULT_INBOUND_DISPATCH_LEASE_MS,
+  maybeReclaimStaleInboundIngestions,
+  processInboundDispatchJob,
+  reclaimStaleInboundIngestions,
+  resetInboundDispatchReclaimThrottle,
+  type InboundDispatchJob,
+} from '../inbound-dispatch'
 import {
   clearWebhookHandlers,
   registerWebhookHandler,
@@ -19,6 +48,8 @@ import {
 
 type IngestionRow = {
   id: string
+  sourceKey: string
+  eventType: string
   status: string
   payload: Record<string, unknown>
   headers: Record<string, string> | null
@@ -27,13 +58,18 @@ type IngestionRow = {
   processedAt: Date | null
   durationMs: number | null
   errorMessage: string | null
+  processingClaimToken: string | null
+  processingClaimExpiresAt: Date | null
   tenantId: string
   organizationId: string
+  updatedAt: Date
 }
 
 function makeIngestion(overrides: Partial<IngestionRow> = {}): IngestionRow {
   return {
     id: 'ing-1',
+    sourceKey: 'stripe',
+    eventType: 'payment_intent.succeeded',
     status: 'received',
     payload: { id: 'evt_1', type: 'payment_intent.succeeded' },
     headers: { 'stripe-signature': 'sig' },
@@ -42,8 +78,11 @@ function makeIngestion(overrides: Partial<IngestionRow> = {}): IngestionRow {
     processedAt: null,
     durationMs: null,
     errorMessage: null,
+    processingClaimToken: null,
+    processingClaimExpiresAt: null,
     tenantId: 't1',
     organizationId: 'o1',
+    updatedAt: new Date('2026-12-22T12:00:00.000Z'),
     ...overrides,
   }
 }
@@ -56,18 +95,37 @@ const job: InboundDispatchJob = {
   organizationId: 'o1',
 }
 
-const em = { flush: jest.fn(async () => undefined) } as unknown as EntityManager
+function makeEm(overrides: Partial<{
+  nativeUpdate: jest.Mock
+  findOne: jest.Mock
+  find: jest.Mock
+  flush: jest.Mock
+}> = {}) {
+  return {
+    nativeUpdate: overrides.nativeUpdate ?? jest.fn(async () => 1),
+    findOne: overrides.findOne ?? jest.fn(async () => null),
+    find: overrides.find ?? jest.fn(async () => []),
+    flush: overrides.flush ?? jest.fn(async () => undefined),
+  }
+}
+
 const ctx: WebhookHandlerContext = { resolve: <T,>() => undefined as T }
 
 beforeEach(() => {
   clearWebhookHandlers()
+  resetInboundDispatchReclaimThrottle()
   findOneWithDecryption.mockReset()
   emitWebhooksEvent.mockClear()
-  ;(em.flush as jest.Mock).mockClear()
+  enqueueInboundDispatch.mockClear()
+  reportError.mockClear()
+  loggerWarn.mockClear()
+  loggerError.mockClear()
 })
 
-it('runs all matching handlers and marks the ingestion processed', async () => {
+it('claims with scoped CAS, runs all matching handlers, and finalizes under the claim token', async () => {
   const ingestion = makeIngestion()
+  const em = makeEm()
+  const now = new Date('2026-12-22T12:00:00.000Z')
   findOneWithDecryption.mockResolvedValue(ingestion)
   const calls: string[] = []
   registerWebhookHandler({
@@ -79,19 +137,78 @@ it('runs all matching handlers and marks the ingestion processed', async () => {
     handler: async () => ({ default: async () => { calls.push('b') } }),
   })
 
-  await processInboundDispatchJob(em, job, ctx)
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx, { now: () => now })
 
   expect(calls.sort()).toEqual(['a', 'b'])
   expect(ingestion.status).toBe('processed')
   expect(ingestion.handlerCount).toBe(2)
+  expect(ingestion.processingClaimToken).toBeNull()
+  expect(ingestion.processingClaimExpiresAt).toBeNull()
+
+  // 1st call: CAS claim; 2nd call: mid-loop checkpoint after handler 1; 3rd call: fenced completion
+  expect(em.nativeUpdate).toHaveBeenCalledTimes(3)
+  const [, claimWhere, claimData] = em.nativeUpdate.mock.calls[0] as [unknown, Record<string, unknown>, Record<string, unknown>]
+  expect(claimWhere).toMatchObject({
+    id: 'ing-1',
+    tenantId: 't1',
+    organizationId: 'o1',
+  })
+  expect(claimWhere.$or).toEqual([
+    { status: 'received' },
+    { status: 'failed' },
+    { status: 'processing', processingClaimExpiresAt: { $lte: now } },
+    {
+      status: 'processing',
+      processingClaimExpiresAt: null,
+      updatedAt: { $lte: new Date(now.getTime() - DEFAULT_INBOUND_DISPATCH_LEASE_MS) },
+    },
+  ])
+  expect(claimData).toMatchObject({
+    status: 'processing',
+    processingClaimToken: expect.any(String),
+    processingClaimExpiresAt: new Date(now.getTime() + DEFAULT_INBOUND_DISPATCH_LEASE_MS),
+    updatedAt: now,
+  })
+  const claimToken = claimData.processingClaimToken as string
+
+  expect(findOneWithDecryption).toHaveBeenCalledWith(
+    em,
+    expect.anything(),
+    {
+      id: 'ing-1',
+      tenantId: 't1',
+      organizationId: 'o1',
+      processingClaimToken: claimToken,
+    },
+    { refresh: true },
+    { tenantId: 't1', organizationId: 'o1' },
+  )
+
+  const [, finalWhere, finalData] = em.nativeUpdate.mock.calls[2] as [unknown, Record<string, unknown>, Record<string, unknown>]
+  expect(finalWhere).toEqual({
+    id: 'ing-1',
+    tenantId: 't1',
+    organizationId: 'o1',
+    status: 'processing',
+    processingClaimToken: claimToken,
+  })
+  expect(finalData).toMatchObject({
+    status: 'processed',
+    handlerCount: 2,
+    errorMessage: null,
+    processingClaimToken: null,
+    processingClaimExpiresAt: null,
+  })
+
   expect(emitWebhooksEvent).toHaveBeenCalledWith(
     'webhooks.inbound.processed',
     expect.objectContaining({ ingestionId: 'ing-1', handlerCount: 2, failedCount: 0 }),
   )
 })
 
-it('isolates a failing handler, marks failed, and still runs the others', async () => {
+it('isolates a failing handler, marks failed, reports telemetry, and still runs the others', async () => {
   const ingestion = makeIngestion()
+  const em = makeEm()
   findOneWithDecryption.mockResolvedValue(ingestion)
   const calls: string[] = []
   registerWebhookHandler({
@@ -103,33 +220,239 @@ it('isolates a failing handler, marks failed, and still runs the others', async 
     handler: async () => ({ default: async () => { calls.push('ok') } }),
   })
 
-  await processInboundDispatchJob(em, job, ctx)
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx)
 
   expect(calls).toEqual(['ok'])
   expect(ingestion.status).toBe('failed')
   expect(ingestion.errorMessage).toBe('1/2 handlers failed')
+  expect(reportError).toHaveBeenCalledWith(
+    expect.any(Error),
+    expect.objectContaining({
+      module: 'webhooks',
+      code: 'webhooks.inbound_handler_failed',
+      attributes: expect.objectContaining({ ingestionId: 'ing-1', handlerId: 'payments:boom' }),
+    }),
+  )
   expect(emitWebhooksEvent).toHaveBeenCalledWith(
     'webhooks.inbound.handler_failed',
     expect.objectContaining({ handlerId: 'payments:boom', errorMessage: 'handler exploded' }),
   )
 })
 
-it('is idempotent when the ingestion is already processed', async () => {
-  findOneWithDecryption.mockResolvedValue(makeIngestion({ status: 'processed' }))
+it.each(['processed', 'duplicate'])('is idempotent when the ingestion is already %s', async (status) => {
+  const em = makeEm({
+    nativeUpdate: jest.fn(async () => 0),
+    findOne: jest.fn(async () => makeIngestion({ status })),
+  })
   const handler = jest.fn(async () => ({ default: async () => undefined }))
   registerWebhookHandler({ meta: { source: 'stripe', event: '*', id: 'x' }, handler })
 
-  await processInboundDispatchJob(em, job, ctx)
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx)
 
   expect(handler).not.toHaveBeenCalled()
-  expect(em.flush).not.toHaveBeenCalled()
+  expect(findOneWithDecryption).not.toHaveBeenCalled()
+  expect(enqueueInboundDispatch).not.toHaveBeenCalled()
   expect(emitWebhooksEvent).not.toHaveBeenCalled()
 })
 
-it('returns early when the ingestion is missing', async () => {
-  findOneWithDecryption.mockResolvedValue(null)
-  await processInboundDispatchJob(em, job, ctx)
-  expect(em.flush).not.toHaveBeenCalled()
+it('returns early when the ingestion is missing in the verified scope', async () => {
+  const em = makeEm({
+    nativeUpdate: jest.fn(async () => 0),
+    findOne: jest.fn(async () => null),
+  })
+
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx)
+
+  expect(findOneWithDecryption).not.toHaveBeenCalled()
+  expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+  expect(emitWebhooksEvent).not.toHaveBeenCalled()
+})
+
+it('does not double-dispatch an active unexpired processing lease and schedules one deduplicated recheck', async () => {
+  const now = new Date('2026-12-22T12:00:00.000Z')
+  const expiresAt = new Date(now.getTime() + 45_000)
+  const em = makeEm({
+    nativeUpdate: jest.fn(async () => 0),
+    findOne: jest.fn(async () => makeIngestion({
+      status: 'processing',
+      processingClaimToken: 'other-worker-token',
+      processingClaimExpiresAt: expiresAt,
+    })),
+  })
+  const handler = jest.fn(async () => ({ default: async () => undefined }))
+  registerWebhookHandler({ meta: { source: 'stripe', event: '*', id: 'x' }, handler })
+
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx, { now: () => now })
+
+  expect(handler).not.toHaveBeenCalled()
+  expect(findOneWithDecryption).not.toHaveBeenCalled()
+  expect(emitWebhooksEvent).not.toHaveBeenCalled()
+  expect(enqueueInboundDispatch).toHaveBeenCalledTimes(1)
+  expect(enqueueInboundDispatch).toHaveBeenCalledWith(job, {
+    startLocalWorker: false,
+    delayMs: 46_000,
+    jobId: buildInboundRecheckJobId('ing-1', expiresAt.getTime()),
+  })
+})
+
+it('honors a fresh legacy processing row without processingClaimExpiresAt and schedules a recheck from updatedAt', async () => {
+  const now = new Date('2026-12-22T12:00:30.000Z')
+  const updatedAt = new Date('2026-12-22T12:00:00.000Z')
+  const leaseMs = 60_000
+  const em = makeEm({
+    nativeUpdate: jest.fn(async () => 0),
+    findOne: jest.fn(async () => makeIngestion({
+      status: 'processing',
+      processingClaimToken: null,
+      processingClaimExpiresAt: null,
+      updatedAt,
+    })),
+  })
+  const handler = jest.fn(async () => ({ default: async () => undefined }))
+  registerWebhookHandler({ meta: { source: 'stripe', event: '*', id: 'x' }, handler })
+
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx, { leaseMs, now: () => now })
+
+  expect(handler).not.toHaveBeenCalled()
+  expect(enqueueInboundDispatch).toHaveBeenCalledWith(job, {
+    startLocalWorker: false,
+    delayMs: 31_000,
+    jobId: buildInboundRecheckJobId('ing-1', updatedAt.getTime() + leaseMs),
+  })
+})
+
+it('suppresses recheck enqueue when scheduleRecheck is false and propagates recheck errors otherwise', async () => {
+  const now = new Date('2026-12-22T12:00:00.000Z')
+  const active = makeIngestion({
+    status: 'processing',
+    processingClaimExpiresAt: new Date(now.getTime() + 10_000),
+  })
+  const em = makeEm({
+    nativeUpdate: jest.fn(async () => 0),
+    findOne: jest.fn(async () => active),
+  })
+
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx, {
+    now: () => now,
+    scheduleRecheck: false,
+  })
+  expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+
+  enqueueInboundDispatch.mockRejectedValueOnce(new Error('queue unavailable'))
+  await expect(
+    processInboundDispatchJob(em as unknown as EntityManager, job, ctx, { now: () => now }),
+  ).rejects.toThrow('queue unavailable')
+})
+
+it('retries CAS once when a lost claim becomes claimable between UPDATE and SELECT', async () => {
+  const ingestion = makeIngestion({ status: 'received' })
+  const em = makeEm({
+    nativeUpdate: jest.fn()
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(1),
+    findOne: jest.fn(async () => makeIngestion({ status: 'received' })),
+  })
+  findOneWithDecryption.mockResolvedValue(ingestion)
+  const calls: string[] = []
+  registerWebhookHandler({
+    meta: { source: 'stripe', event: '*', id: 'a' },
+    handler: async () => ({ default: async () => { calls.push('a') } }),
+  })
+
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx)
+
+  expect(calls).toEqual(['a'])
+  expect(em.nativeUpdate).toHaveBeenCalledTimes(3)
+  expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+  expect(emitWebhooksEvent).toHaveBeenCalledWith('webhooks.inbound.processed', expect.anything())
+})
+
+it('stops running remaining handlers when the claim is lost at a mid-loop checkpoint', async () => {
+  const ingestion = makeIngestion()
+  const em = makeEm({
+    nativeUpdate: jest.fn()
+      .mockResolvedValueOnce(1) // claim succeeds
+      .mockResolvedValueOnce(0), // checkpoint after handler 1 detects claim stolen
+  })
+  findOneWithDecryption.mockResolvedValue(ingestion)
+  const calls: string[] = []
+  registerWebhookHandler({
+    meta: { source: 'stripe', event: '*', id: 'first:a' },
+    handler: async () => ({ default: async () => { calls.push('a') } }),
+  })
+  registerWebhookHandler({
+    meta: { source: 'stripe', event: '*', id: 'second:b' },
+    handler: async () => ({ default: async () => { calls.push('b') } }),
+  })
+
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx)
+
+  expect(calls).toEqual(['a'])
+  expect(em.nativeUpdate).toHaveBeenCalledTimes(2)
+  expect(emitWebhooksEvent).not.toHaveBeenCalledWith('webhooks.inbound.processed', expect.anything())
+})
+
+it('does not emit processed when the fenced final completion update affects 0 rows', async () => {
+  const ingestion = makeIngestion()
+  const em = makeEm({
+    nativeUpdate: jest.fn()
+      .mockResolvedValueOnce(1) // claim succeeds
+      .mockResolvedValueOnce(0), // finalization fenced out
+  })
+  findOneWithDecryption.mockResolvedValue(ingestion)
+  registerWebhookHandler({
+    meta: { source: 'stripe', event: '*', id: 'only:a' },
+    handler: async () => ({ default: async () => undefined }),
+  })
+
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx)
+
+  expect(emitWebhooksEvent).not.toHaveBeenCalledWith('webhooks.inbound.processed', expect.anything())
+})
+
+it('releases its claim under the same token when an unexpected error occurs after claiming', async () => {
+  const em = makeEm({
+    nativeUpdate: jest.fn(async () => 1),
+  })
+  findOneWithDecryption.mockRejectedValueOnce(new Error('KMS unreachable'))
+
+  await expect(processInboundDispatchJob(em as unknown as EntityManager, job, ctx)).rejects.toThrow('KMS unreachable')
+
+  expect(em.nativeUpdate).toHaveBeenCalledTimes(2)
+  const [, , claimData] = em.nativeUpdate.mock.calls[0] as [unknown, unknown, { processingClaimToken: string }]
+  const [, releaseWhere, releaseData] = em.nativeUpdate.mock.calls[1] as [unknown, Record<string, unknown>, Record<string, unknown>]
+  expect(releaseWhere).toEqual({
+    id: 'ing-1',
+    tenantId: 't1',
+    organizationId: 'o1',
+    status: 'processing',
+    processingClaimToken: claimData.processingClaimToken,
+  })
+  expect(releaseData).toMatchObject({
+    status: 'received',
+    processingClaimToken: null,
+    processingClaimExpiresAt: null,
+  })
+})
+
+it('reports telemetry and preserves the original error if claim release itself fails', async () => {
+  const em = makeEm({
+    nativeUpdate: jest.fn()
+      .mockResolvedValueOnce(1)
+      .mockRejectedValueOnce(new Error('db down during release')),
+  })
+  findOneWithDecryption.mockRejectedValueOnce(new Error('primary failure'))
+
+  await expect(processInboundDispatchJob(em as unknown as EntityManager, job, ctx)).rejects.toThrow('primary failure')
+
+  expect(reportError).toHaveBeenCalledWith(
+    expect.objectContaining({ message: 'db down during release' }),
+    expect.objectContaining({
+      module: 'webhooks',
+      code: 'webhooks.inbound_dispatch_claim_release_failed',
+    }),
+  )
 })
 
 it('passes the handler the payload and headers from the ingestion, not from the job', async () => {
@@ -137,6 +460,7 @@ it('passes the handler the payload and headers from the ingestion, not from the 
     payload: { id: 'evt_from_row', type: 'payment_intent.succeeded' },
     headers: { 'stripe-signature': 'sig_from_row' },
   })
+  const em = makeEm()
   findOneWithDecryption.mockResolvedValue(ingestion)
   const seen: WebhookHandlerPayload[] = []
   registerWebhookHandler({
@@ -144,7 +468,7 @@ it('passes the handler the payload and headers from the ingestion, not from the 
     handler: async () => ({ default: async (payload: WebhookHandlerPayload) => { seen.push(payload) } }),
   })
 
-  await processInboundDispatchJob(em, job, ctx)
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx)
 
   expect(seen).toHaveLength(1)
   expect(seen[0].data).toEqual({ id: 'evt_from_row', type: 'payment_intent.succeeded' })
@@ -161,6 +485,7 @@ it('re-runs only the handlers that did not already succeed when retried after a 
       { handlerId: 'payments:boom', module: 'payments', status: 'failed', errorMessage: 'handler exploded', durationMs: 1, startedAt: '2026-06-17T00:00:00.000Z' },
     ],
   })
+  const em = makeEm()
   findOneWithDecryption.mockResolvedValue(ingestion)
   const calls: string[] = []
   registerWebhookHandler({
@@ -172,7 +497,7 @@ it('re-runs only the handlers that did not already succeed when retried after a 
     handler: async () => ({ default: async () => { calls.push('payments:boom') } }),
   })
 
-  await processInboundDispatchJob(em, job, ctx)
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx)
 
   expect(calls).toEqual(['payments:boom'])
   expect(ingestion.status).toBe('processed')
@@ -183,4 +508,102 @@ it('re-runs only the handlers that did not already succeed when retried after a 
       expect.objectContaining({ handlerId: 'payments:boom', status: 'success' }),
     ]),
   )
+})
+
+describe('reclaimStaleInboundIngestions & maybeReclaimStaleInboundIngestions', () => {
+  it('enqueues scoped expired processing rows with deduplicated jobIds and isolates enqueue failures', async () => {
+    const now = new Date('2026-12-22T12:10:00.000Z')
+    const leaseMs = 60_000
+    const row1 = makeIngestion({ id: 'ing-stale-1', status: 'processing' })
+    const row2 = makeIngestion({ id: 'ing-stale-2', status: 'processing' })
+    const em = makeEm({
+      find: jest.fn(async () => [row1, row2]),
+    })
+    enqueueInboundDispatch
+      .mockRejectedValueOnce(new Error('redis timeout'))
+      .mockResolvedValueOnce('reclaim-ok')
+
+    const result = await reclaimStaleInboundIngestions(em as unknown as EntityManager, {
+      tenantId: 't1',
+      organizationId: 'o1',
+      sourceKey: 'stripe',
+      limit: 10,
+      leaseMs,
+      now,
+    })
+
+    expect(result).toEqual({ scanned: 2, enqueued: 1, failed: 1 })
+    const bucket = Math.floor(now.getTime() / leaseMs)
+    expect(enqueueInboundDispatch).toHaveBeenNthCalledWith(
+      2,
+      {
+        ingestionId: 'ing-stale-2',
+        sourceKey: 'stripe',
+        eventType: 'payment_intent.succeeded',
+        tenantId: 't1',
+        organizationId: 'o1',
+      },
+      {
+        startLocalWorker: false,
+        jobId: buildInboundReclaimJobId('ing-stale-2', bucket),
+      },
+    )
+    expect(reportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'redis timeout' }),
+      expect.objectContaining({
+        module: 'webhooks',
+        code: 'webhooks.inbound_reclaim_enqueue_failed',
+      }),
+    )
+  })
+
+  it('throttles opportunistic reclaim per tenant/org/source scope and swallows sweep errors', async () => {
+    const em = makeEm({
+      find: jest.fn(async () => []),
+    })
+    const t0 = new Date('2026-12-22T12:00:00.000Z')
+    const t1 = new Date('2026-12-22T12:00:30.000Z')
+    const t2 = new Date('2026-12-22T12:01:05.000Z')
+
+    await expect(maybeReclaimStaleInboundIngestions(em as unknown as EntityManager, {
+      tenantId: 't1',
+      organizationId: 'o1',
+      sourceKey: 'stripe',
+      now: t0,
+    })).resolves.toEqual({ scanned: 0, enqueued: 0, failed: 0 })
+
+    // Within throttle window -> skipped
+    await expect(maybeReclaimStaleInboundIngestions(em as unknown as EntityManager, {
+      tenantId: 't1',
+      organizationId: 'o1',
+      sourceKey: 'stripe',
+      now: t1,
+    })).resolves.toBeNull()
+    expect(em.find).toHaveBeenCalledTimes(1)
+
+    // Different scope is not throttled by t1/o1
+    await expect(maybeReclaimStaleInboundIngestions(em as unknown as EntityManager, {
+      tenantId: 't2',
+      organizationId: 'o2',
+      sourceKey: 'stripe',
+      now: t1,
+    })).resolves.toEqual({ scanned: 0, enqueued: 0, failed: 0 })
+    expect(em.find).toHaveBeenCalledTimes(2)
+
+    // After throttle window, sweep failure is reported and swallowed
+    em.find.mockRejectedValueOnce(new Error('db sweep error'))
+    await expect(maybeReclaimStaleInboundIngestions(em as unknown as EntityManager, {
+      tenantId: 't1',
+      organizationId: 'o1',
+      sourceKey: 'stripe',
+      now: t2,
+    })).resolves.toBeNull()
+    expect(reportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'db sweep error' }),
+      expect.objectContaining({
+        module: 'webhooks',
+        code: 'webhooks.inbound_reclaim_sweep_failed',
+      }),
+    )
+  })
 })
