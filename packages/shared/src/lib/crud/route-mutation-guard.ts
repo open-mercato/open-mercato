@@ -127,7 +127,7 @@ async function resolveRouteUserFeatures(
  */
 export async function runRouteMutationGuards(params: {
   container: AwilixContainer
-  req: Request
+  req: Pick<Request, 'method' | 'headers'>
   auth: RouteMutationGuardAuth
   input: RouteMutationGuardInput
   /** Original operation for routes migrating from the legacy, four-operation DI contract. */
