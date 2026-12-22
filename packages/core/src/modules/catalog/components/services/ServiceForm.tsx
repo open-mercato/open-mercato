@@ -7,8 +7,8 @@ import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customF
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { AMOUNT_CURRENCIES } from '@open-mercato/ui/primitives/amount-input'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { parseLocaleDecimal, parseLocaleNumber } from '@open-mercato/shared/lib/number'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { parseLocaleDecimal, parseLocaleNumber, resolveLocaleNumberSeparators } from '@open-mercato/shared/lib/number'
 import { E } from '#generated/entities.ids.generated'
 import {
   CatalogMediaManager,
@@ -106,6 +106,17 @@ export function normalizeServiceDefaultPriceAmount(value: unknown): string {
   return /^0+$/.test(storageFraction) ? `${integerPart}.${visibleFraction}` : raw
 }
 
+function localizeServiceDefaultPriceAmount(value: unknown, locale: string): string {
+  const amount = normalizeServiceDefaultPriceAmount(value)
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(amount)
+  if (!match) return amount
+  const [, integerPart, fractionPart = ''] = match
+  const { decimal } = resolveLocaleNumberSeparators(locale)
+  // The submit parser accepts a dot or comma regardless of the app locale.
+  const displaySeparator = decimal === ',' ? ',' : '.'
+  return `${integerPart}${displaySeparator}${fractionPart.padEnd(2, '0')}`
+}
+
 function mediaUrl(item: CatalogMediaItem): string {
   return item.url || buildAttachmentImageUrl(item.id, { slug: slugifyAttachmentFileName(item.fileName) })
 }
@@ -136,7 +147,7 @@ export function buildServicePayload(values: ServiceFormValues, t: ReturnType<typ
     const message = t('catalog.services.form.errors.priceInvalid', 'Provide a valid, non-negative default price.')
     throw createCrudFormError(message, { defaultPriceAmount: message })
   }
-  if (price && !currency) {
+  if ((price !== null) !== Boolean(currency)) {
     const message = t('catalog.services.form.errors.priceCurrency', 'Provide both default price and currency, or leave both empty.')
     throw createCrudFormError(message, { defaultPriceAmount: message, defaultPriceCurrencyCode: message })
   }
@@ -228,6 +239,8 @@ function ServiceMediaField({
   )
 }
 
+const NO_CURRENCY_VALUE = '__none__'
+
 const FALLBACK_CURRENCY_OPTIONS: DictionaryOption[] = AMOUNT_CURRENCIES.map((currency) => ({
   value: currency.code,
   label: `${currency.code} — ${currency.label}`,
@@ -251,13 +264,19 @@ function DefaultServicePriceField({
   setFormValue?: (id: string, value: unknown) => void
 }) {
   const t = useT()
-  const selectedCurrency = trimOptional(values?.defaultPriceCurrencyCode) ?? trimOptional(initialCurrencyCode) ?? ''
+  const selectedCurrency = trimOptional(
+    values && 'defaultPriceCurrencyCode' in values ? values.defaultPriceCurrencyCode : initialCurrencyCode,
+  ) ?? ''
 
   const currencyOptionsLoader = React.useCallback(async (): Promise<DictionaryOption[]> => {
     const ensureSelectedOption = (options: DictionaryOption[]) => {
-      if (!selectedCurrency || options.some((option) => option.value === selectedCurrency)) return options
-      return [
+      const optionsWithEmptyChoice = [
+        { value: NO_CURRENCY_VALUE, label: t('common.none', 'None'), color: null, icon: null },
         ...options,
+      ]
+      if (!selectedCurrency || options.some((option) => option.value === selectedCurrency)) return optionsWithEmptyChoice
+      return [
+        ...optionsWithEmptyChoice,
         {
           value: selectedCurrency,
           label: selectedCurrency,
@@ -311,7 +330,7 @@ function DefaultServicePriceField({
         <DictionaryEntrySelect
           id={`${id}-currency`}
           value={selectedCurrency}
-          onChange={(next) => setFormValue?.('defaultPriceCurrencyCode', next ?? '')}
+          onChange={(next) => setFormValue?.('defaultPriceCurrencyCode', next === NO_CURRENCY_VALUE ? '' : next ?? '')}
           fetchOptions={currencyOptionsLoader}
           labels={currencyLabels}
           allowInlineCreate={false}
@@ -338,10 +357,11 @@ export function ServiceForm({
   readOnly = false,
 }: Props) {
   const t = useT()
+  const locale = useLocale()
   const normalizedInitialValues = React.useMemo<ServiceFormValues>(() => ({
     ...initialValues,
-    defaultPriceAmount: normalizeServiceDefaultPriceAmount(initialValues.defaultPriceAmount),
-  }), [initialValues])
+    defaultPriceAmount: localizeServiceDefaultPriceAmount(initialValues.defaultPriceAmount, locale),
+  }), [initialValues, locale])
 
   const fields = React.useMemo<CrudField[]>(() => [
     {
