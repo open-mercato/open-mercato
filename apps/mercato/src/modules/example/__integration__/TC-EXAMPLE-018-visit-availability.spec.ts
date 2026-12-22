@@ -424,6 +424,7 @@ for (const subjectType of ['staff', 'resource'] as const) {
         },
       })
       expect(specialHours.status(), await specialHours.text()).toBe(200)
+      await preview('2026-10-05T18:00:00Z', '2026-10-05T19:00:00Z', 'unavailable')
       await preview('2026-10-05T14:15:00Z', '2026-10-05T15:00:00Z', 'available')
 
       const acceptedVisit = await apiRequest(request, 'POST', '/api/customers/interactions', {

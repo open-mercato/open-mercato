@@ -21,6 +21,7 @@ import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { buildAiToolAccessSubject } from '@open-mercato/shared/lib/access/aiTool'
 import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
+import { normalizeCustomFieldKey } from '@open-mercato/shared/lib/custom-fields/keys'
 
 const searchToolsLogger = createLogger('search.ai-tools')
 const API_KEY_SUBJECT_PREFIX = 'api_key:'
@@ -237,10 +238,11 @@ function stripSensitiveFields(
     ...(config.fieldPolicy?.excluded ?? []),
   ])
   if (sensitive.size === 0) return record
+  const sensitiveKeys = new Set(Array.from(sensitive, normalizeCustomFieldKey))
   const safe: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(record)) {
     const fieldName = key.replace(/^cf[:_]/, '')
-    if (sensitive.has(key) || sensitive.has(fieldName)) continue
+    if (sensitive.has(fieldName) || sensitiveKeys.has(normalizeCustomFieldKey(key))) continue
     safe[key] = value
   }
   return safe
