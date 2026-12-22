@@ -444,5 +444,51 @@ describe('enforceIpRateLimit', () => {
       expect(await resolverThrow?.json()).toEqual({ error: 'Translated unavailable' })
       expect(reportTelemetryError).toHaveBeenCalledTimes(4)
     })
+
+    it('invokes telemetryAttributes, onMissingRateLimiter, onError, and onTelemetryError safely without disrupting decisions', async () => {
+      const onMissingRateLimiter = jest.fn(() => { throw new Error('hook boom') })
+      const missingRes = await enforceIpRateLimit(
+        makeRequest({ 'x-forwarded-for': '203.0.113.43' }),
+        limitConfig,
+        { rateLimiterService: null, onMissingRateLimiter },
+      )
+      expect(missingRes).toBeNull()
+      expect(onMissingRateLimiter).toHaveBeenCalledTimes(1)
+
+      const limiterError = new Error('redis down')
+      const telemetryError = new Error('telemetry sink down')
+      const onError = jest.fn(() => { throw new Error('onError boom') })
+      const onTelemetryError = jest.fn(() => { throw new Error('onTelemetryError boom') })
+      jest.mocked(reportTelemetryError).mockImplementationOnce(() => { throw telemetryError })
+
+      const throwingService = {
+        trustProxyDepth: 1,
+        consume: jest.fn(async () => { throw limiterError }),
+      } as unknown as RateLimiterService
+
+      const failOpenRes = await enforceIpRateLimit(
+        makeRequest({ 'x-forwarded-for': '203.0.113.44' }),
+        limitConfig,
+        {
+          rateLimiterService: throwingService,
+          telemetryModule: 'webhooks',
+          telemetryCode: 'webhooks.inbound_rate_limit_failed',
+          telemetryAttributes: { endpointId: 'ep_1' },
+          onError,
+          onTelemetryError,
+        },
+      )
+      expect(failOpenRes).toBeNull()
+      expect(onError).toHaveBeenCalledWith(limiterError)
+      expect(reportTelemetryError).toHaveBeenCalledWith(
+        limiterError,
+        {
+          module: 'webhooks',
+          code: 'webhooks.inbound_rate_limit_failed',
+          attributes: { endpointId: 'ep_1' },
+        },
+      )
+      expect(onTelemetryError).toHaveBeenCalledWith(telemetryError, limiterError)
+    })
   })
 })

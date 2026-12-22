@@ -165,6 +165,14 @@ export type EnforceIpRateLimitOptions = {
   telemetryModule?: string
   /** Optional telemetry error code for sanitized failure reporting. */
   telemetryCode?: string
+  /** Optional telemetry attributes attached to failure reports. */
+  telemetryAttributes?: Record<string, string | number | boolean | undefined>
+  /** Optional diagnostic hook invoked when no rate limiter service is registered. */
+  onMissingRateLimiter?: () => void
+  /** Optional diagnostic hook invoked when the rate limiter check throws unexpectedly. */
+  onError?: (error: unknown) => void
+  /** Optional diagnostic hook invoked when reporting a rate limiter error to telemetry throws. */
+  onTelemetryError?: (telemetryError: unknown, originalError: unknown) => void
 }
 
 export function rateLimitUnavailableResponse(message = RATE_LIMIT_UNAVAILABLE_FALLBACK): NextResponse {
@@ -203,19 +211,30 @@ export async function enforceIpRateLimit(
     if (!options.telemetryModule || !options.telemetryCode) return
     try {
       const payload = failClosed ? new Error('[internal] Rate limiter unavailable') : error
-      const attrs = { module: options.telemetryModule, code: options.telemetryCode }
+      const attrs = options.telemetryAttributes
+        ? { module: options.telemetryModule, code: options.telemetryCode, attributes: options.telemetryAttributes }
+        : { module: options.telemetryModule, code: options.telemetryCode }
       if (typeof reportTelemetryError === 'function') {
         reportTelemetryError(payload, attrs)
       } else if (typeof getTelemetryRuntime === 'function') {
         getTelemetryRuntime()?.reportError(payload, attrs)
       }
-    } catch {
-      // Telemetry must never disrupt rate-limit decisions.
+    } catch (telemetryError) {
+      try {
+        options.onTelemetryError?.(telemetryError, error)
+      } catch {
+        // Telemetry must never disrupt rate-limit decisions.
+      }
     }
   }
   try {
     const rateLimiterService = resolveRateLimiterService(options)
     if (!rateLimiterService) {
+      try {
+        options.onMissingRateLimiter?.()
+      } catch {
+        // Diagnostic hooks must never disrupt rate-limit decisions.
+      }
       if (!failClosed) return null
       if (!unavailableResolved) {
         const missingTranslations = await resolveTranslations().catch(() => null)
@@ -266,6 +285,11 @@ export async function enforceIpRateLimit(
     }
     return response
   } catch (error) {
+    try {
+      options.onError?.(error)
+    } catch {
+      // Diagnostic hooks must never disrupt rate-limit decisions.
+    }
     reportFailure(error)
     if (failClosed) {
       if (!unavailableResolved) {

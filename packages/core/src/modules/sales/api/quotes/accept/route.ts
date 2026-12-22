@@ -38,6 +38,20 @@ import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/com
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
+let loggedMissingRateLimiter = false
+
+function logMissingRateLimiterOnce(): void {
+  if (loggedMissingRateLimiter) return
+  loggedMissingRateLimiter = true
+  logger.error('Rate limiter service is not registered — check RATE_LIMIT_* configuration; skipping rate limit check', {
+    route: 'sales.quotes.accept',
+  })
+}
+
+/** @internal Reset the one-time absent rate-limiter diagnostic flag in unit tests. */
+export function resetMissingRateLimiterDiagnostic(): void {
+  loggedMissingRateLimiter = false
+}
 
 type ConvertToOrderResult = {
   result?: { orderId?: string } | null
@@ -88,23 +102,28 @@ export async function POST(req: Request) {
           translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
         )
       }
+      if (!rateLimiterService) {
+        logMissingRateLimiterOnce()
+      }
     }
     const limitConfig = rateLimiterService?.sharedEnabled
       ? { ...quoteAcceptRateLimitConfig, requireShared: true }
       : quoteAcceptRateLimitConfig
-    const rateLimitResponse = await enforceIpRateLimit(req, limitConfig, {
-      rateLimiterService,
-      failClosed: true,
-      errorMessage: rateLimitErrorMessage,
-      telemetryModule: 'sales',
-      telemetryCode: 'sales.quotes_accept_rate_limit_unavailable',
-      key: (ip) => {
-        if (!ip) return null
-        checkedClientIp = true
-        return ip
-      },
-    })
-    if (rateLimitResponse) return rateLimitResponse
+    if (rateLimiterService) {
+      const rateLimitResponse = await enforceIpRateLimit(req, limitConfig, {
+        rateLimiterService,
+        failClosed: true,
+        errorMessage: rateLimitErrorMessage,
+        telemetryModule: 'sales',
+        telemetryCode: 'sales.quotes_accept_rate_limit_unavailable',
+        key: (ip) => {
+          if (!ip) return null
+          checkedClientIp = true
+          return ip
+        },
+      })
+      if (rateLimitResponse) return rateLimitResponse
+    }
 
     const { token } = quoteAcceptSchema.parse(await req.json().catch(() => ({})))
     const auth = await getAuthFromRequest(req)

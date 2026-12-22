@@ -394,19 +394,25 @@ describe('shared IP rate-limit bootstrap / request-scope / DI integration', () =
       expect(mockCommandBusExecute).not.toHaveBeenCalled()
     })
 
-    it('returns 503 without mutating when the rate limiter is missing while enabled', async () => {
+    it('skips unregistered limiter on quote accept per #5083 while enforceIpRateLimit failClosed rejects missing limiters with 503', async () => {
       await resetGlobalRateLimiter(false)
       setRateLimiterResolver(() => null)
-      const quote = { ...sentQuote }
-      mockFindOneWithDecryption.mockResolvedValue(quote)
 
+      // Direct failClosed helper callers (e.g. checkout/cart/SCIM) reject unregistered limiters with 503.
+      const helperRes = await enforceIpRateLimit(
+        acceptRequest('203.0.113.41'),
+        { points: 2, duration: 60, keyPrefix: 'fail-closed-missing' },
+        { failClosed: true },
+      )
+      expect(helperRes?.status).toBe(503)
+      await expect(helperRes?.json()).resolves.toMatchObject({ error: expect.any(String) })
+
+      // Per #5083, sales/quotes/accept resolves outside the fail-closed guard and skips an absent limiter.
+      const quote = { ...sentQuote }
+      mockFindOneWithDecryption.mockResolvedValueOnce(quote).mockResolvedValueOnce({ orderNumber: 'SO-099' })
       const res = await quoteAcceptPost(acceptRequest('203.0.113.41'))
-      expect(res.status).toBe(503)
-      await expect(res.json()).resolves.toMatchObject({ error: expect.any(String) })
-      expect(quote.status).toBe('sent')
-      expect(mockEmPersist).not.toHaveBeenCalled()
-      expect(mockEmFlush).not.toHaveBeenCalled()
-      expect(mockCommandBusExecute).not.toHaveBeenCalled()
+      expect(res.status).toBe(200)
+      expect(quote.status).toBe('confirmed')
     })
 
     it('returns 503 without mutating when required-shared enforcement degrades during a backing-store outage', async () => {

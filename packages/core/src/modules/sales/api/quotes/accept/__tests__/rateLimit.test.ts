@@ -1,11 +1,26 @@
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { RATE_LIMIT_FALLBACK_KEY, setRateLimiterResolver } from '@open-mercato/shared/lib/ratelimit/helpers'
+import {
+  RATE_LIMIT_FALLBACK_KEY,
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  setRateLimiterResolver,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
-import { POST } from '../route'
+import { POST, resetMissingRateLimiterDiagnostic } from '../route'
 
 const RL_GLOBAL_KEY = '__openMercatoRateLimiterService__'
 const mockExecute = jest.fn()
 const mockFlush = jest.fn()
+const mockLoggerError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    warn: jest.fn(),
+    info: jest.fn(),
+    debug: jest.fn(),
+    child: function child() { return this },
+  }),
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: async () => null }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -63,12 +78,21 @@ it('keeps unresolved requests and verified quote resources in separate budgets',
   }
 })
 
+beforeEach(() => {
+  jest.clearAllMocks()
+  resetMissingRateLimiterDiagnostic()
+  setRateLimiterResolver(null)
+  delete (globalThis as Record<string, unknown>)[RL_GLOBAL_KEY]
+})
+
+afterEach(() => {
+  setRateLimiterResolver(null)
+  delete (globalThis as Record<string, unknown>)[RL_GLOBAL_KEY]
+})
+
 it('fails closed with 503 instead of 400 when resolving the rate limiter throws', async () => {
-  mockExecute.mockClear()
-  mockFlush.mockClear()
   const previousEnabled = process.env.RATE_LIMIT_ENABLED
   process.env.RATE_LIMIT_ENABLED = 'true'
-  delete (globalThis as Record<string, unknown>)[RL_GLOBAL_KEY]
   setRateLimiterResolver(() => {
     throw new Error('rate limit provider failed')
   })
@@ -79,8 +103,90 @@ it('fails closed with 503 instead of 400 when resolving the rate limiter throws'
     expect(mockExecute).not.toHaveBeenCalled()
     expect(mockFlush).not.toHaveBeenCalled()
   } finally {
-    setRateLimiterResolver(null)
     if (previousEnabled === undefined) delete process.env.RATE_LIMIT_ENABLED
     else process.env.RATE_LIMIT_ENABLED = previousEnabled
   }
+})
+
+it('returns 503 when the rate limiter is degraded on the trusted client-IP path', async () => {
+  const limiter = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'test', trustProxyDepth: 1 })
+  jest.spyOn(limiter, 'consume').mockResolvedValue({
+    allowed: true,
+    degraded: true,
+    remainingPoints: 10,
+    consumedPoints: 0,
+    msBeforeNext: 0,
+  })
+  ;(globalThis as Record<string, unknown>)[RL_GLOBAL_KEY] = limiter
+
+  try {
+    const response = await accept('00000000-0000-4000-8000-000000000010')
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toEqual({ error: RATE_LIMIT_UNAVAILABLE_FALLBACK })
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockFlush).not.toHaveBeenCalled()
+  } finally {
+    await limiter.destroy()
+  }
+})
+
+it('returns 503 when the rate limiter is degraded on the quote/fallback path without a trusted IP', async () => {
+  const limiter = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'test', trustProxyDepth: 0 })
+  jest.spyOn(limiter, 'consume').mockResolvedValue({
+    allowed: true,
+    degraded: true,
+    remainingPoints: 10,
+    consumedPoints: 0,
+    msBeforeNext: 0,
+  })
+  ;(globalThis as Record<string, unknown>)[RL_GLOBAL_KEY] = limiter
+  jest.mocked(findOneWithDecryption).mockResolvedValueOnce({
+    id: 'quote-id',
+    tenantId: 'tenant-id',
+    organizationId: 'organization-id',
+    status: 'sent',
+  })
+
+  try {
+    const response = await accept('00000000-0000-4000-8000-000000000011')
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toEqual({ error: RATE_LIMIT_UNAVAILABLE_FALLBACK })
+    expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockFlush).not.toHaveBeenCalled()
+  } finally {
+    await limiter.destroy()
+  }
+})
+
+it('logs the misconfiguration once per process and skips rate limiting instead of returning 503 when no limiter is registered', async () => {
+  setRateLimiterResolver(() => null)
+  jest.mocked(findOneWithDecryption)
+    .mockResolvedValueOnce({
+      id: 'quote-id-1',
+      tenantId: 'tenant-id',
+      organizationId: 'organization-id',
+      status: 'sent',
+    })
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({
+      id: 'quote-id-2',
+      tenantId: 'tenant-id',
+      organizationId: 'organization-id',
+      status: 'sent',
+    })
+    .mockResolvedValueOnce(null)
+  mockExecute.mockResolvedValue({ orderId: 'order-id' })
+
+  const firstResponse = await accept('00000000-0000-4000-8000-000000000012')
+  const secondResponse = await accept('00000000-0000-4000-8000-000000000013')
+
+  expect(firstResponse.status).toBe(200)
+  expect(secondResponse.status).toBe(200)
+  expect(mockLoggerError).toHaveBeenCalledTimes(1)
+  expect(mockLoggerError).toHaveBeenCalledWith(
+    expect.stringContaining('Rate limiter service is not registered'),
+    expect.objectContaining({ route: 'sales.quotes.accept' }),
+  )
+  expect(mockExecute).toHaveBeenCalledTimes(2)
 })

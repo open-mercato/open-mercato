@@ -113,12 +113,13 @@ describe('POST /api/webhooks/inbound/[endpointId] real RateLimiterService + DI i
     })
     mockCreateRequestContainer.mockResolvedValue(container)
 
+    const routeContext = { params: Promise.resolve({ endpointId: 'inbound_rl_test' }) }
     for (let i = 0; i < 60; i += 1) {
-      const res = await POST(buildReq('203.0.113.80', i), { params: { endpointId: 'inbound_rl_test' } })
+      const res = await POST(buildReq('203.0.113.80', i), routeContext)
       expect(res.status).toBe(200)
     }
 
-    const limited = await POST(buildReq('203.0.113.80', 60), { params: { endpointId: 'inbound_rl_test' } })
+    const limited = await POST(buildReq('203.0.113.80', 60), routeContext)
     expect(limited.status).toBe(429)
     expect(limited.headers.get('Retry-After')).toMatch(/^[1-9]\d*$/)
     expect(limited.headers.get('X-RateLimit-Limit')).toBe('60')
@@ -126,16 +127,17 @@ describe('POST /api/webhooks/inbound/[endpointId] real RateLimiterService + DI i
     expect(limited.headers.get('X-RateLimit-Reset')).toMatch(/^[1-9]\d*$/)
 
     // Fresh IP stays allowed.
-    const fresh = await POST(buildReq('203.0.113.81', 0), { params: { endpointId: 'inbound_rl_test' } })
+    const fresh = await POST(buildReq('203.0.113.81', 0), routeContext)
     expect(fresh.status).toBe(200)
   })
 
   it('fails open when rateLimiterService is missing from DI or throws during consume', async () => {
+    const routeContext = { params: Promise.resolve({ endpointId: 'inbound_rl_test' }) }
     const missingContainer = createContainer()
     missingContainer.register({ em: asValue(mockEm) })
     mockCreateRequestContainer.mockResolvedValueOnce(missingContainer)
 
-    const missingRes = await POST(buildReq('203.0.113.82', 0), { params: { endpointId: 'inbound_rl_test' } })
+    const missingRes = await POST(buildReq('203.0.113.82', 0), routeContext)
     expect(missingRes.status).toBe(200)
 
     const throwingContainer = createContainer()
@@ -150,11 +152,12 @@ describe('POST /api/webhooks/inbound/[endpointId] real RateLimiterService + DI i
     })
     mockCreateRequestContainer.mockResolvedValueOnce(throwingContainer)
 
-    const throwingRes = await POST(buildReq('203.0.113.82', 1), { params: { endpointId: 'inbound_rl_test' } })
+    const throwingRes = await POST(buildReq('203.0.113.82', 1), routeContext)
     expect(throwingRes.status).toBe(200)
   })
 
   it('honors OM_TEST_RATE_LIMIT_MODE=enabled with OM_TEST_IP_RATE_LIMIT_MODE=opt-in', async () => {
+    const routeContext = { params: Promise.resolve({ endpointId: 'inbound_rl_test' }) }
     process.env.OM_INTEGRATION_TEST = 'true'
     process.env.OM_TEST_MODE = '1'
     process.env.OM_TEST_RATE_LIMIT_MODE = 'enabled'
@@ -175,7 +178,7 @@ describe('POST /api/webhooks/inbound/[endpointId] real RateLimiterService + DI i
 
     // Without opt-in header: bypassed even past 60 calls.
     for (let i = 0; i < 62; i += 1) {
-      const res = await POST(buildReq('203.0.113.83', i), { params: { endpointId: 'inbound_rl_test' } })
+      const res = await POST(buildReq('203.0.113.83', i), routeContext)
       expect(res.status).toBe(200)
     }
 
@@ -183,13 +186,13 @@ describe('POST /api/webhooks/inbound/[endpointId] real RateLimiterService + DI i
     for (let i = 0; i < 60; i += 1) {
       const res = await POST(
         buildReq('203.0.113.84', i, { [TEST_RATE_LIMIT_HEADER]: 'on' }),
-        { params: { endpointId: 'inbound_rl_test' } },
+        routeContext,
       )
       expect(res.status).toBe(200)
     }
     const limited = await POST(
       buildReq('203.0.113.84', 60, { [TEST_RATE_LIMIT_HEADER]: 'on' }),
-      { params: { endpointId: 'inbound_rl_test' } },
+      routeContext,
     )
     expect(limited.status).toBe(429)
     expect(limited.headers.get('X-RateLimit-Limit')).toBe('60')
