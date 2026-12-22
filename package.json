@@ -245,7 +245,7 @@
     "@xmldom/xmldom": "0.8.15",
     "tmp": "0.2.7",
     "@hono/node-server": "2.1.6",
-    "hono": "4.13.16",
+    "hono": "4.13.26",
     "pg": "8.23.0",
     "zod": "4.6.6",
     "lodash": "4.18.1",
@@ -327,7 +327,9 @@
     "sharp": "0.35.5",
     "apache-ignite-client/long": "5.3.2",
     "apache-ignite-client/decimal.js": "10.6.0",
-    "parse5": "8.1.1"
+    "parse5": "8.1.1",
+    "es-toolkit": "1.53.1",
+    "cron-parser": "5.10.1"
   },
   "dependenciesMeta": {
     "@datadog/pprof": {
