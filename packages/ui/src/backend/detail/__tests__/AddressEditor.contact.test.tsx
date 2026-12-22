@@ -61,4 +61,9 @@ describe('shared AddressEditor — recipient name + phone (#5232)', () => {
       expect(node).not.toHaveClass('text-destructive')
     }
   })
+
+  it('characterizes current manage address types link rendering without manageHref', () => {
+    render()
+    expect(screen.getByRole('link', { name: 'Manage address types' })).toBeInTheDocument()
+  })
 })
