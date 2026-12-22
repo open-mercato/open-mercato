@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | Specification (rev 6.7 — slice AS6 implemented 2026-12-19; rev 6.6 — slice AS2a implemented 2026-12-18; rev 6.5 — one visibility event per proposal call 2026-11-23; rev 6.4 — one server-owned buyer context for proposal visibility and pricing 2026-11-21; rev 6.3 — Release 5 spec revision with the 2026-11-19 re-landing audit remediated; spec-only, not built on `main`; reference implementation closed PR #8268) |
+| **Status** | Specification (rev 6.8 — slice AS2b implemented 2026-12-22; rev 6.7 — slice AS6 implemented 2026-12-19; rev 6.6 — slice AS2a implemented 2026-12-18; rev 6.5 — one visibility event per proposal call 2026-11-23; rev 6.4 — one server-owned buyer context for proposal visibility and pricing 2026-11-21; rev 6.3 — Release 5 spec revision with the 2026-11-19 re-landing audit remediated; spec-only, not built on `main`; reference implementation closed PR #8268) |
 | **Created** | 2026-09-22 |
 | **Suite** | [Ecommerce Suite Roadmap](./2026-08-14-ecommerce-suite-roadmap.md) — spec 13, **suite** Phase 4 |
 | **Release 5 scope** | Phase 1 (`mode` `rep \| off`, no AI entities), Phase 2 items 1, 2 (server side), 3 (full console) and 5, Phase 4 — §11 "Release 5" block (D-R5-11, D-R5-15, D-R5-16). Out: Phase 2 item 4, Phase 3, Phase 5 |
@@ -286,7 +286,7 @@ Standard scoped columns throughout (`id`, `tenant_id`, `organization_id`, `creat
 | `customer_user_id` | uuid, nullable | `customer_accounts.CustomerUser.id`; NULL for a guest |
 | `status` | text | `open \| closed` |
 | `mode_snapshot` | text | The store `mode` in force when the thread opened, so a later settings change does not rewrite history |
-| `assigned_actor_id` | uuid, nullable | The `auth.User` currently owning the conversation in the console. AS2a leaves it NULL; AS2b's `join` sets it on the first rep join (RL-49); reassignable through `assign` |
+| `assigned_actor_id` | uuid, nullable | The `auth.User` currently owning the conversation in the console. AS2a leaves it NULL; AS2b's `join` sets it on the first rep join (RL-49); reassignable through `assign`. A staff open counts as the opener's first join: the opener becomes the assignee when the thread has none (rev 6.8, RL-67). An open that returns a thread already assigned leaves it unchanged. |
 | `live_proposal_count` | integer | Incremented by authoring (§6.3). Decremented by the §6.4 commands for author-initiated endings and by the §6.6 subscriber for buyer rejection, acceptance and expiry — one decrement per proposal, ownership split by who ended it (§5.4, D-R5-AS2). Exists so the inbox's "awaiting the buyer" filter is an indexed predicate rather than a join across a second module's table |
 | `last_activity_at` | timestamptz | Drives the console's inbox ordering and the idle sweeper |
 | `closed_at` | timestamptz, nullable | |
@@ -308,7 +308,7 @@ Indexes: unique `(tenant_id, buyer_cart_id)` **where `status = 'open'`** — one
 | `thread_id` | uuid | |
 | `actor_type` | text | `buyer \| rep \| ai_agent` |
 | `actor_id` | uuid, nullable | `customer_accounts.CustomerUser.id` for an identified buyer; `auth.User.id` for `rep` and `ai_agent` (the latter carrying `kind: 'agent'`, §4.3). NULL only for a guest buyer |
-| `display_name` | text, nullable | Snapshot of a person's name, shown to the other party. Encrypted at rest. NULL when no name is known (a guest) or after erasure (§5.10); readers then render a localized role label through i18n (`Guest`, `Customer`, `Former team member`), and no label literal is ever stored |
+| `display_name` | text, nullable | Snapshot of a person's name, shown to the other party. Encrypted at rest. NULL when no name is known (a guest) or after erasure (§5.10); readers then render a localized role label through i18n — `Guest` for a guest buyer, `Customer` for an identified buyer, `Former team member` for a rep whose `auth.User` is deleted or gone, `Team member` for a rep whose user exists but has no name (rev 6.8, D-AS2b-1) — and no label literal is ever stored |
 | `joined_at` / `left_at` | timestamptz | |
 | `presence_state` | text | `absent \| present` — Phase 5 |
 | `presence_updated_at` | timestamptz, nullable | Phase 5 |
@@ -572,7 +572,7 @@ Paths below are relative to `/api/assisted_selling`.
 | Method | Path | Feature | Purpose |
 |---|---|---|---|
 | GET | `/threads` | `assisted_selling.threads.view` | Console inbox; filter by store, status, `assigned_actor_id`, `live_proposal_count > 0`. **Not** by participant name — §5.2. Restricted to the caller's `organizationIds` (S9); `pageSize` ≤ 100 |
-| GET | `/threads/:id` | `assisted_selling.threads.view` **+ `cart.proposals.view`** | Thread with participants (including `assigned_actor_id` and the assignee's display name), messages and proposals; each proposal carries its `updatedAt` for the withdraw lock; `404` outside the caller's organizations |
+| GET | `/threads/:id` | `assisted_selling.threads.view` **+ `cart.proposals.view`** | Thread with participants (including `assigned_actor_id` and the assignee's display name), messages and proposals; each proposal carries its `updatedAt` for the withdraw lock; `404` outside the caller's organizations. Each participant carries the stored `displayName` (nullable) and a `displayLabel` that is never empty (§5.2); a proposal whose cart read is absent, purged or failing carries `lines: []` and `linesAvailable: false` (§6.0) |
 | POST | `/threads` | `assisted_selling.threads.participate` + `cart.carts.view` | **Staff opens a conversation about a basket**: body `{ cartId, message? }`. Subject to the live `mode`. The cart is read through `cartService.getForOrganizations` (S9, below) |
 | POST | `/threads/:id/join` | `assisted_selling.threads.participate` | Adds a `rep` participant. **Visible to the buyer immediately** (§8.3). Idempotent: a repeated or concurrent join by the same rep answers `200` with `alreadyJoined: true` and one participant row |
 | POST | `/threads/:id/leave` | `assisted_selling.threads.participate` | Sets `left_at` and emits `assisted_selling.participant.left`; a caller who is not a joined participant answers `200` with `alreadyLeft: true` |
@@ -589,7 +589,7 @@ Every path with `:id` resolves the record within the caller's tenant and `organi
 
 **Organization scoping of a staff open (rev 6, S9; rev 6.3, I10).** `cart.carts.view` alone does not check the caller's organization scope. `POST /threads` therefore reads the basket through `cartService.getForOrganizations` (§6.0), scoped to the caller's `organizationIds`, and answers `404` when it finds nothing — including for a proposal cart's id, which that read never returns — so a rep in organization A cannot open a thread on organization B's basket within one tenant. A basket that is not `active` answers `409 cart_not_active`, a code this module raises from the read's status. A basket with no `store_id` answers `400 store_required`. The thread inherits the cart's `organization_id` (§5.1). The console reads the buyer's basket summary for display through `GET /api/cart/carts/:id`.
 
-**Messages and participants (rev 6.3, I12).** A `closed` thread is read-only: posting a message, joining and authoring on it answer `409 thread_closed`. Posting and authoring require the caller to be a joined `rep` participant. When the caller is not one, the command joins them first through the join path — live-mode check, one participant row, `assisted_selling.participant.joined` — so a rep never becomes visible to the buyer without the join event, and never under a mode that refuses reps. A command that loses the participant unique race uses the winning row (§5.2), never `500`.
+**Messages and participants (rev 6.3, I12).** A `closed` thread is read-only: posting a message, joining and authoring on it answer `409 thread_closed`. Posting and authoring require the caller to be a joined `rep` participant. When the caller is not one, the command joins them first through the join path — live-mode check, one participant row, `assisted_selling.participant.joined` — so a rep never becomes visible to the buyer without the join event, and never under a mode that refuses reps. A command that loses the participant unique race uses the winning row (§5.2), never `500`. A join — explicit, or implicit through a message — sets `assigned_actor_id` to the joining rep when it is NULL (RL-49); a join that finds the rep already joined writes nothing. `leave` and `assign` stay available on a closed thread. A thread erased under §5.10 (soft-deleted) answers `404` on every `/threads/:id` route, with the same body as an unknown id. Each write locks the thread row before it reads the participant, so it serializes with the erase routine and the idle sweeper (rev 6.8).
 
 **The opening message (I16).** `POST /threads` takes an optional `message` (plain text, ≤ 2000 chars). With it, the thread opens with that message; without it, no message row is written. The `201` body carries the thread, the opening rep's `participantId` and `messageId`, which is `null` without a message; an empty or whitespace-only `message` counts as none.
 
@@ -819,7 +819,9 @@ Admin-facing namespace only. There is deliberately **no** `portal.*` feature: th
 
 | Status | Code | Where |
 |---|---|---|
-| `400` | validation error (zod field errors) | Any body; includes `assortmentScope` sent to authoring, more than `max_proposal_lines`, a line `quantity` ≤ 0, `bodyFormat` other than `text`, `mode` other than `rep \| off` in Release 5, any `ai_*` settings field, a settings value outside its §5.6 bounds, `assign` without a version, a `since` this route did not issue |
+| `400` | validation error (zod field errors) | Any body; includes `assortmentScope` sent to authoring, more than `max_proposal_lines`, a line `quantity` ≤ 0, `bodyFormat` other than `text`, `mode` other than `rep \| off` in Release 5, any `ai_*` settings field, a settings value outside its §5.6 bounds, a `since` this route did not issue |
+| `400` | `version_required` | `POST /threads/:id/assign` without `updatedAt` in the body or the optimistic-lock header |
+| `400` | `invalid_assignee` | `assign` to a user outside the tenant, deleted, or without `assisted_selling.threads.participate` in the thread's organization |
 | `400` | `store_required` | Staff `POST /threads` on a basket with no `store_id` |
 | `401` | — | Staff routes without a principal; `POST /threads/:id/proposals` presented with only a cart token (R9) |
 | `403` | — | Missing feature (wildcard-aware) |
@@ -1213,7 +1215,7 @@ Implementation order inside the release (cross-spec wave plan): Phase 1 with Pha
 | **AS1** — scaffold, registration, ACL, settings API | Phase 1 item 1 without the conversation tables: module scaffold (`index.ts` with `requires: ['cart']` and `ejectable: true`), registration (enabled in the app, commented out in the template), `acl.ts`, `setup.ts` with the §6.9 grants including `employee` → `cart.proposals.view` (D-R5-AS1), `events.ts`; `AssistedSellingStoreSettings` and its migration; Phase 1 item 2's `GET/PUT /settings/:storeId` with the §5.6 bounds, store-organization ownership and `withAtomicFlush` | §10.1 settings rows pass; `sync-role-acls` grants the employee features; `yarn generate` is clean |
 | **AS2a** — conversation data model, staff open/list | Thread, participant, message and proposal entities (§5.1–§5.4) and their migration, `encryption.ts` with the generated ids and the `buildEncryptionMapBackfillSql` migration (§5.7, C1, C2); the `assisted_selling.conversations` privacy class with subject export and the tenant-return allowlists (§5.10); `GET /threads` and `POST /threads` with the opening message and the live-`mode` check; `assigned_actor_id` stays NULL (RL-49) | §10.1 rows for these two routes; the §10.4 "encryption on upgrade" case; the encryption-id unit test |
 | **AS6** — retention, erasure, idle-close | Phase 2 item 5: both sweepers with their scheduling and upgrade action, the three erasure subscribers (§5.10), all under the subscriber scope rule; erasure on the `assisted_selling.conversations` privacy class through the same routine | §10.4 retention, erasure and scheduling cases, with the real `auth.user.deleted` payload; proofs as Playwright specs (RL-45): TC-ASSIST-004 (staff and buyer deletion through the real delete routes, cross-tenant), TC-ASSIST-005 (registration on organization creation, the upgrade action, gated on `UPGRADE_ACTIONS_ENABLED`); the sweepers and the basket-purge trigger are unit-proven with the real emitter's payload |
-| **AS2b** — staff thread actions | `GET /threads/:id`; join (sets `assigned_actor_id` on the first rep join, §5.1, RL-49), leave, assign, messages (§6.1 rules: closed thread read-only, implicit join, race-safe participants), the live-mode check on joining; real-Postgres proofs of the concurrent cases (the package has no `test:pg-integration` script yet; see the AS2b step) | §10.1 rows for these routes; the concurrent-join and concurrent-post cases run under Postgres |
+| **AS2b** — staff thread actions | `GET /threads/:id`; join (sets `assigned_actor_id` on the first rep join, §5.1, RL-49), leave, assign, messages (§6.1 rules: closed thread read-only, implicit join, race-safe participants), the live-mode check on joining; proofs of the concurrent cases as Playwright specs (RL-45) | §10.1 rows for these routes; TC-ASSIST-006 (the routes) and TC-ASSIST-007 (concurrent first joins, first posts, assigns) |
 | **AS3** — proposal authoring | Phase 1 items 4–5: authoring (§6.3 with compensation), withdraw and re-author (§6.4 reject-first and the saga), the counter rule (D-R5-AS2) | §10.2; the §10.1 proposal rows; the reject-first and two-connection counter cases of §10.3 |
 | **AS4** — lifecycle subscribers | Phase 1 items 6–7: the terminal-state subscriber (§6.6), the merge/adopt subscribers with re-author through the command bus, the supersede fallback, the collision policy and the system messages (§5.1, §8.1) | §10.3 terminal states; §10.4 lifecycle, including the audit-entry and trusted-scope cases |
 | **AS5** — buyer routes, `/thread/events` | Phase 2 items 1–2: the four buyer routes with host-derived scope, the identified binding, two rate-limit buckets and the fail-closed `503` (§6.2) | §10.1 buyer rows; the Phase 1 gate below, end to end |
@@ -1331,6 +1333,15 @@ Surfaces it consumes or helps freeze elsewhere:
 ---
 
 ## 13) Changelog
+
+### 2026-12-22 (rev 6.8 — slice AS2b implemented)
+
+Records how slice AS2b (#13853) implements the staff thread actions of §6.1.
+
+- **Routes.** `GET /threads/:id`, `POST /threads/:id/join`, `/leave`, `/assign`, `/messages`. Features and mutation guards are evaluated in the thread's organization (S21).
+- **Rules.** A closed thread refuses join and post (`409 thread_closed`). A post by a rep who has not joined goes through the join path. A lost participant race answers with the winner (#9359, messages half). `assign` requires a version. `join` sets `assigned_actor_id` when it is NULL (RL-49), and a staff open assigns the opener when the thread has no assignee (RL-67). An erased thread is `404`.
+- **Labels.** `Team member` is added for a nameless current rep (D-AS2b-1).
+- Proofs: unit suites; TC-ASSIST-006, TC-ASSIST-007. Upgrade note `2026-12-22-assisted-selling-thread-actions.md`.
 
 ### 2026-12-19 (rev 6.7 — slice AS6 implemented)
 
