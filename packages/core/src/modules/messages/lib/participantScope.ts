@@ -22,6 +22,21 @@ export type MessagesParticipantScopeDatabase = {
     message_id: string
     recipient_user_id: string
     deleted_at: Date | null
+<<<<<<< HEAD
+=======
+    archived_at: Date | null
+    status: string
+    read_at: Date | null
+  }
+  message_objects: {
+    message_id: string
+    action_required: boolean
+    action_type: string | null
+  }
+  attachments: {
+    entity_id: string
+    record_id: string
+>>>>>>> e4e1707309 (fix(messages): include actionable objects and defaultActions in hasActions filter (#2061) (#13841))
   }
 }
 
